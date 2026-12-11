@@ -19,6 +19,8 @@
 
 
 #include <cstdlib>
+#include <string>
+#include <vector>
 #include <openssl/ssl.h>
 #include "Poco/AutoPtr.h"
 #include "Poco/Net/NetSSL.h"
@@ -149,6 +151,14 @@ namespace Net
             std::string cipherList;
             /// Specifies the supported ciphers in OpenSSL notation.
             /// Defaults to "ALL:!ADH:!LOW:!EXP:!MD5:!3DES:@STRENGTH".
+            /// Applies to TLS 1.2 and earlier only; the TLS 1.3 cipher
+            /// suites are configured with cipherSuites.
+
+            std::string cipherSuites;
+            /// Specifies the supported TLS 1.3 cipher suites in OpenSSL notation.
+            /// If left empty, the OpenSSL default cipher suites are used.
+            /// Cipher suite names OpenSSL does not recognize are ignored; a value that
+            /// leaves no recognized suite throws SSLContextException.
 
             std::string dhParamsFile;
             /// Specifies a file containing Diffie-Hellman parameters.
@@ -331,6 +341,10 @@ namespace Net
         /// preferences.
 
         const CAPaths & getCAPaths();
+
+        static std::vector<std::string> defaultCAProbeLocations();
+        /// The well-known trust store locations that are probed, in order, when the
+        /// OpenSSL default file and directory are missing or contain no certificates.
 
     private:
         void init(const Params & params);

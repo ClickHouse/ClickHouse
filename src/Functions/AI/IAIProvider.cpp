@@ -2,6 +2,10 @@
 #include <Functions/AI/OpenAIProvider.h>
 #include <Functions/AI/AnthropicProvider.h>
 #include <Common/Exception.h>
+#include <Common/HTTPHeaderFilter.h>
+#include <Common/HiddenSecret.h>
+#include <Common/StringUtils.h>
+#include <Interpreters/Context.h>
 
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Object.h>
@@ -16,7 +20,7 @@ namespace ErrorCodes
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
 }
 
-String sanitizeForLog(std::string_view input)
+String sanitize(std::string_view input)
 {
     String output;
     output.reserve(input.size());
@@ -27,9 +31,13 @@ String sanitizeForLog(std::string_view input)
 
 /// Prefers the structured `error.message`/`error.type` fields, falling back to the first 256
 /// bytes of the body. Every part is drawn from the (external) response, so control characters are
-/// replaced with spaces to stop the endpoint from forging log lines or corrupting a terminal.
-String formatProviderError(int status_code, const String & response_body)
+/// replaced with spaces to stop the endpoint from forging log lines or corrupting a terminal. The API key
+/// is hidden.
+String formatProviderError(int status_code, String response_body, std::string_view api_key)
 {
+    /// An endpoint can quote the key it rejected.
+    replaceAll(response_body, api_key, HIDDEN_SECRET);
+
     try
     {
         Poco::JSON::Parser err_parser;
@@ -42,8 +50,11 @@ String formatProviderError(int status_code, const String & response_body)
             {
                 String msg = err->optValue<String>("message", "");
                 String type = err->optValue<String>("type", "");
+                /// Decoded, the fields can show the key that a JSON escape hid from the replacement above.
+                replaceAll(msg, api_key, HIDDEN_SECRET);
+                replaceAll(type, api_key, HIDDEN_SECRET);
                 if (!msg.empty())
-                    return fmt::format("HTTP {} [{}]: {}", status_code, sanitizeForLog(type), sanitizeForLog(msg));
+                    return fmt::format("HTTP {} [{}]: {}", status_code, sanitize(type), sanitize(msg));
             }
         }
     }
@@ -53,7 +64,7 @@ String formatProviderError(int status_code, const String & response_body)
 
     constexpr size_t max_len = 256;
     const std::string_view snippet = std::string_view(response_body).substr(0, max_len);
-    return fmt::format("HTTP {}: {}", status_code, sanitizeForLog(snippet));
+    return fmt::format("HTTP {}: {}", status_code, sanitize(snippet));
 }
 
 AIProviderHTTPException::AIProviderHTTPException(Poco::Net::HTTPResponse::HTTPStatus http_status_, PreformattedMessage msg)
@@ -68,15 +79,21 @@ void IAIProvider::embed(
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "This AI provider does not support embeddings");
 }
 
-AIProviderPtr createAIProvider(const String & provider_name, const String & endpoint, const String & api_key, const String & api_version)
+AIProviderPtr createAIProvider(
+    const ContextPtr & context, const String & provider_name, const String & endpoint, std::string_view api_key, const String & api_version)
 {
-    if (provider_name == "openai" || provider_name == "huggingface" || provider_name == "tei")
-        return std::make_unique<OpenAIProvider>(endpoint, api_key);
+    AIProviderPtr provider;
+    if (provider_name == "openai")
+        provider = std::make_unique<OpenAIProvider>(endpoint, api_key);
     else if (provider_name == "anthropic")
-        return std::make_unique<AnthropicProvider>(endpoint, api_key, api_version);
+        provider = std::make_unique<AnthropicProvider>(endpoint, api_key, api_version);
     else
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Unknown AI provider '{}'. Supported: 'openai', 'anthropic', 'huggingface', 'tei'", provider_name);
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown AI provider. Supported: 'openai', 'anthropic'");
+
+    /// Rejects forbidden headers and CR/LF in values (the key comes from a named collection).
+    auto headers = provider->getHeaders();
+    context->getHTTPHeaderFilter().checkHeaders(headers);
+    return provider;
 }
 
 }

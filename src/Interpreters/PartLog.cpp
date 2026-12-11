@@ -62,7 +62,7 @@ PartLogElement::PartMergeAlgorithm PartLogElement::getMergeAlgorithm(MergeAlgori
 
 ColumnsDescription PartLogElement::getColumnsDescription()
 {
-    auto event_type_datatype = std::make_shared<DataTypeEnum8>(
+    auto event_type_datatype = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"NewPart",       static_cast<Int8>(NEW_PART)},
@@ -76,7 +76,7 @@ ColumnsDescription PartLogElement::getColumnsDescription()
         }
     );
 
-    auto merge_reason_datatype = std::make_shared<DataTypeEnum8>(
+    auto merge_reason_datatype = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"NotAMerge",           static_cast<Int8>(NOT_A_MERGE)},
@@ -87,7 +87,7 @@ ColumnsDescription PartLogElement::getColumnsDescription()
         }
     );
 
-    auto merge_algorithm_datatype = std::make_shared<DataTypeEnum8>(
+    auto merge_algorithm_datatype = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"Undecided",  static_cast<Int8>(UNDECIDED)},
@@ -96,16 +96,16 @@ ColumnsDescription PartLogElement::getColumnsDescription()
         }
     );
 
-    auto low_cardinality_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto low_cardinality_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
 
     ColumnsWithTypeAndName columns_with_type_and_name;
 
     return ColumnsDescription
     {
-        {"hostname", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Hostname of the server executing the query."},
-        {"clickhouse_version", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
-        {"system_processor", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
-        {"query_id", std::make_shared<DataTypeString>(), "Identifier of the INSERT query that created this data part."},
+        {"hostname", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Hostname of the server executing the query."},
+        {"clickhouse_version", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
+        {"system_processor", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
+        {"query_id", make_intrusive<DataTypeString>(), "Identifier of the INSERT query that created this data part."},
         {"event_type", std::move(event_type_datatype),
             "Type of the event that occurred with the data part. "
             "Can have one of the following values: "
@@ -124,44 +124,44 @@ ColumnsDescription PartLogElement::getColumnsDescription()
             "TTLDeleteMerge, TTLDropMerge — Cleaning up expired data. "
             "TTLRecompressMerge — Recompressing data part with the. "},
         {"merge_algorithm", std::move(merge_algorithm_datatype), "Merge algorithm for the event with type MERGE_PARTS. Can have one of the following values: Undecided, Horizontal, Vertical"},
-        {"event_date", std::make_shared<DataTypeDate>(), "Event date."},
-        {"event_time", std::make_shared<DataTypeDateTime>(), "Event time."},
-        {"event_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "Event time with microseconds precision."},
+        {"event_date", make_intrusive<DataTypeDate>(), "Event date."},
+        {"event_time", make_intrusive<DataTypeDateTime>(), "Event time."},
+        {"event_time_microseconds", make_intrusive<DataTypeDateTime64>(6), "Event time with microseconds precision."},
 
-        {"duration_ms", std::make_shared<DataTypeUInt64>(), "Duration of this operation."},
+        {"duration_ms", make_intrusive<DataTypeUInt64>(), "Duration of this operation."},
 
-        {"database", std::make_shared<DataTypeString>(), "Name of the database the data part is in."},
-        {"table", std::make_shared<DataTypeString>(), "Name of the table the data part is in."},
-        {"table_uuid", std::make_shared<DataTypeUUID>(), "UUID of the table the data part belongs to."},
-        {"part_name", std::make_shared<DataTypeString>(), "Name of the data part."},
-        {"partition_id", std::make_shared<DataTypeString>(), "ID of the partition that the data part was inserted to. The column takes the `all` value if the partitioning is by `tuple()`."},
-        {"partition", std::make_shared<DataTypeString>(), "The partition name."},
-        {"part_type", std::make_shared<DataTypeString>(), "The type of the part. Possible values: Wide and Compact."},
-        {"part_storage_type", std::make_shared<DataTypeString>(), "The type of `DataPartStorage`. Possible values: `Packed` - most part files are stored in a single archive (projections and a few service files such as `txn_version.txt` are written separately), `Full` - each file is stored separately."},
-        {"disk_name", std::make_shared<DataTypeString>(), "The disk name data part lies on."},
-        {"path_on_disk", std::make_shared<DataTypeString>(), "Absolute path to the folder with data part files."},
+        {"database", make_intrusive<DataTypeString>(), "Name of the database the data part is in."},
+        {"table", make_intrusive<DataTypeString>(), "Name of the table the data part is in."},
+        {"table_uuid", make_intrusive<DataTypeUUID>(), "UUID of the table the data part belongs to."},
+        {"part_name", make_intrusive<DataTypeString>(), "Name of the data part."},
+        {"partition_id", make_intrusive<DataTypeString>(), "ID of the partition that the data part was inserted to. The column takes the `all` value if the partitioning is by `tuple()`."},
+        {"partition", make_intrusive<DataTypeString>(), "The partition name."},
+        {"part_type", make_intrusive<DataTypeString>(), "The type of the part. Possible values: Wide and Compact."},
+        {"part_storage_type", make_intrusive<DataTypeString>(), "The type of `DataPartStorage`. Possible values: `Packed` - most part files are stored in a single archive (projections and a few service files such as `txn_version.txt` are written separately), `Full` - each file is stored separately."},
+        {"disk_name", make_intrusive<DataTypeString>(), "The disk name data part lies on."},
+        {"path_on_disk", make_intrusive<DataTypeString>(), "Absolute path to the folder with data part files."},
 
-        {"rows", std::make_shared<DataTypeUInt64>(), "The number of rows in the data part."},
-        {"size_in_bytes", std::make_shared<DataTypeUInt64>(), "Size of the data part on disk in bytes."},
+        {"rows", make_intrusive<DataTypeUInt64>(), "The number of rows in the data part."},
+        {"size_in_bytes", make_intrusive<DataTypeUInt64>(), "Size of the data part on disk in bytes."},
 
         /// Merge-specific info
-        {"merged_from", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "An array of the source parts names which the current part was made up from."},
-        {"bytes_uncompressed", std::make_shared<DataTypeUInt64>(), "Uncompressed size of the resulting part in bytes."},
-        {"read_rows", std::make_shared<DataTypeUInt64>(), "The number of rows was read during the merge."},
-        {"read_bytes", std::make_shared<DataTypeUInt64>(), "The number of bytes was read during the merge."},
-        {"peak_memory_usage", std::make_shared<DataTypeUInt64>(), "The maximum amount of used during merge RAM"},
-        {"deduplication_block_ids", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "An array of block IDs used for deduplication when inserting this part."},
+        {"merged_from", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "An array of the source parts names which the current part was made up from."},
+        {"bytes_uncompressed", make_intrusive<DataTypeUInt64>(), "Uncompressed size of the resulting part in bytes."},
+        {"read_rows", make_intrusive<DataTypeUInt64>(), "The number of rows was read during the merge."},
+        {"read_bytes", make_intrusive<DataTypeUInt64>(), "The number of bytes was read during the merge."},
+        {"peak_memory_usage", make_intrusive<DataTypeUInt64>(), "The maximum amount of used during merge RAM"},
+        {"deduplication_block_ids", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "An array of block IDs used for deduplication when inserting this part."},
 
         /// Is there an error during the execution or commit
-        {"error", std::make_shared<DataTypeUInt16>(), "The error code of the occurred exception."},
-        {"exception", std::make_shared<DataTypeString>(), "Text message of the occurred error."},
+        {"error", make_intrusive<DataTypeUInt16>(), "The error code of the occurred exception."},
+        {"exception", make_intrusive<DataTypeString>(), "Text message of the occurred error."},
 
         /// Mutation IDs
-        {"mutation_ids", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "An array of mutation IDs applied to the source part (merged_from) for the event with type MUTATE_PART_START and MUTATE_PART."},
+        {"mutation_ids", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "An array of mutation IDs applied to the source part (merged_from) for the event with type MUTATE_PART_START and MUTATE_PART."},
 
-        {"ProfileEvents", std::make_shared<DataTypeMap>(low_cardinality_string, std::make_shared<DataTypeUInt64>()), "All the profile events captured during this operation."},
+        {"ProfileEvents", make_intrusive<DataTypeMap>(low_cardinality_string, make_intrusive<DataTypeUInt64>()), "All the profile events captured during this operation."},
 
-        {"projections_duration_ms", std::make_shared<DataTypeMap>(low_cardinality_string, std::make_shared<DataTypeUInt64>()), "Per-projection merge/rebuild duration in milliseconds."},
+        {"projections_duration_ms", make_intrusive<DataTypeMap>(low_cardinality_string, make_intrusive<DataTypeUInt64>()), "Per-projection merge/rebuild duration in milliseconds."},
     };
 }
 
@@ -169,9 +169,9 @@ NamesAndAliases PartLogElement::getNamesAndAliases()
 {
     return
     {
-        {"ProfileEvents.Names", {std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())}, "mapKeys(ProfileEvents)"},
-        {"ProfileEvents.Values", {std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())}, "mapValues(ProfileEvents)"},
-        {"name", {std::make_shared<DataTypeString>()}, "part_name"},
+        {"ProfileEvents.Names", {make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())}, "mapKeys(ProfileEvents)"},
+        {"ProfileEvents.Values", {make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())}, "mapValues(ProfileEvents)"},
+        {"name", {make_intrusive<DataTypeString>()}, "part_name"},
     };
 }
 
@@ -266,6 +266,7 @@ bool PartLog::addNewPartsImpl(
             return false;
 
         auto query_id = CurrentThread::getQueryId();
+        PartitionKeySamples partition_key_samples;
 
         for (size_t i = 0; i < parts.size(); ++i)
         {
@@ -290,7 +291,7 @@ bool PartLog::addNewPartsImpl(
                 element.table_name = table_id.table_name;
                 element.table_uuid = table_id.uuid;
                 element.partition_id = part->info.getPartitionId();
-                element.partition = part->partition.serializeToString(part->getMetadataSnapshot());
+                element.partition = part->partition.serializeToString(partition_key_samples.get(*part));
                 element.part_name = part->name;
                 element.disk_name = part->getDataPartStorage().getDiskName();
                 element.path_on_disk = part->getDataPartStorage().getFullPath();

@@ -1,18 +1,17 @@
 {
-  "icon": "/images/icons/icon-reference.svg",
-  "item": "Référence",
+  "item": "Reference",
   "pages": [
     "fr/reference/home",
     {
       "expandable": true,
       "expanded": true,
-      "group": "Référence SQL",
+      "group": "SQL Reference",
       "pages": [
         "fr/reference/syntax",
         {
           "expandable": true,
           "expanded": false,
-          "group": "Instructions",
+          "group": "Statements",
           "pages": [
             "fr/reference/statements/index",
             {
@@ -26,7 +25,9 @@
                 "fr/reference/statements/alter/comment",
                 "fr/reference/statements/alter/constraint",
                 "fr/reference/statements/alter/database-comment",
+                "fr/reference/statements/alter/database-setting",
                 "fr/reference/statements/alter/delete",
+                "fr/reference/statements/alter/execute",
                 "fr/reference/statements/alter/named-collection",
                 "fr/reference/statements/alter/order-by",
                 "fr/reference/statements/alter/partition",
@@ -66,7 +67,7 @@
                     "fr/reference/statements/create/dictionary/lifetime",
                     {
                       "expanded": false,
-                      "group": "Dispositions",
+                      "group": "Layouts",
                       "pages": [
                         "fr/reference/statements/create/dictionary/layouts/overview",
                         "fr/reference/statements/create/dictionary/layouts/flat",
@@ -78,6 +79,7 @@
                         "fr/reference/statements/create/dictionary/layouts/range-hashed",
                         "fr/reference/statements/create/dictionary/layouts/hierarchical",
                         "fr/reference/statements/create/dictionary/layouts/naive-bayes",
+                        "fr/reference/statements/create/dictionary/layouts/xgboost",
                         "fr/reference/statements/create/dictionary/layouts/polygon",
                         "fr/reference/statements/create/dictionary/layouts/ip-trie",
                         "fr/reference/statements/create/dictionary/layouts/regexp-tree"
@@ -109,8 +111,10 @@
                 "fr/reference/statements/create/masking-policy",
                 "fr/reference/statements/create/function",
                 "fr/reference/statements/create/handler",
+                "fr/reference/statements/create/skipping-index",
                 "fr/reference/statements/create/named-collection",
                 "fr/reference/statements/create/quota",
+                "fr/reference/statements/create/resource",
                 "fr/reference/statements/create/role",
                 "fr/reference/statements/create/row-policy",
                 "fr/reference/statements/create/settings-profile",
@@ -126,10 +130,12 @@
                 },
                 "fr/reference/statements/create/token",
                 "fr/reference/statements/create/user",
-                "fr/reference/statements/create/view"
+                "fr/reference/statements/create/view",
+                "fr/reference/statements/create/workload"
               ]
             },
             "fr/reference/statements/delete",
+            "fr/reference/statements/describe-filesystem-cache",
             "fr/reference/statements/describe-table",
             "fr/reference/statements/detach",
             "fr/reference/statements/distributed-ddl",
@@ -176,6 +182,7 @@
                 "fr/reference/statements/select/qualify",
                 "fr/reference/statements/select/replace_modifier",
                 "fr/reference/statements/select/sample",
+                "fr/reference/statements/select/shuffle",
                 "fr/reference/statements/select/union",
                 "fr/reference/statements/select/where",
                 "fr/reference/statements/select/with"
@@ -185,6 +192,7 @@
             "fr/reference/statements/set",
             "fr/reference/statements/show",
             "fr/reference/statements/system",
+            "fr/reference/statements/transactions",
             "fr/reference/statements/truncate",
             "fr/reference/statements/undrop",
             "fr/reference/statements/update",
@@ -194,11 +202,9 @@
         {
           "expandable": true,
           "expanded": false,
-          "group": "Opérateurs",
+          "group": "Operators",
           "pages": [
-            "fr/reference/operators/index",
-            "fr/reference/operators/exists",
-            "fr/reference/operators/distributed-ddl"
+            "fr/reference/operators/index"
           ]
         }
       ]
@@ -206,12 +212,12 @@
     {
       "expandable": true,
       "expanded": false,
-      "group": "Types de données",
+      "group": "Data Types",
       "pages": [
         "fr/reference/data-types/index",
         {
           "expanded": false,
-          "group": "Types numériques",
+          "group": "Numeric types",
           "pages": [
             "fr/reference/data-types/int-uint",
             "fr/reference/data-types/float",
@@ -221,7 +227,7 @@
         },
         {
           "expanded": false,
-          "group": "Types de chaînes",
+          "group": "String types",
           "pages": [
             "fr/reference/data-types/string",
             "fr/reference/data-types/fixedstring"
@@ -229,7 +235,7 @@
         },
         {
           "expanded": false,
-          "group": "Types de date et d’heure",
+          "group": "Date and time types",
           "pages": [
             "fr/reference/data-types/date",
             "fr/reference/data-types/date32",
@@ -241,7 +247,7 @@
         },
         {
           "expanded": false,
-          "group": "Types réseau",
+          "group": "Network types",
           "pages": [
             "fr/reference/data-types/ipv4",
             "fr/reference/data-types/ipv6"
@@ -249,7 +255,7 @@
         },
         {
           "expanded": false,
-          "group": "Types composites",
+          "group": "Composite types",
           "pages": [
             "fr/reference/data-types/array",
             "fr/reference/data-types/tuple",
@@ -259,7 +265,7 @@
         },
         {
           "expanded": false,
-          "group": "Types semi-structurés",
+          "group": "Semi-structured types",
           "pages": [
             "fr/reference/data-types/newjson",
             "fr/reference/data-types/dynamic",
@@ -268,7 +274,7 @@
         },
         {
           "expanded": false,
-          "group": "Types nullables et optionnels",
+          "group": "Nullable and optional types",
           "pages": [
             "fr/reference/data-types/nullable",
             "fr/reference/data-types/lowcardinality"
@@ -276,7 +282,7 @@
         },
         {
           "expanded": false,
-          "group": "Types spécialisés",
+          "group": "Specialized types",
           "pages": [
             "fr/reference/data-types/uuid",
             "fr/reference/data-types/enum",
@@ -287,7 +293,7 @@
         },
         {
           "expanded": false,
-          "group": "Types de fonctions d’agrégation",
+          "group": "Aggregate function types",
           "pages": [
             "fr/reference/data-types/aggregatefunction",
             "fr/reference/data-types/simpleaggregatefunction"
@@ -295,7 +301,7 @@
         },
         {
           "expanded": false,
-          "group": "Types de données spéciaux",
+          "group": "Special Data Types",
           "pages": [
             "fr/reference/data-types/special-data-types/index",
             "fr/reference/data-types/special-data-types/expression",
@@ -305,7 +311,7 @@
           ]
         },
         {
-          "group": "Encodage binaire",
+          "group": "Binary encoding",
           "pages": [
             "fr/reference/data-types/data-types-binary-encoding"
           ]
@@ -315,17 +321,17 @@
     {
       "expandable": true,
       "expanded": false,
-      "group": "Moteurs",
+      "group": "Engines",
       "pages": [
         "fr/reference/engines/engines",
         {
           "expanded": false,
-          "group": "Moteurs de table",
+          "group": "Table Engines",
           "pages": [
             "fr/reference/engines/table-engines/index",
             {
               "expanded": false,
-              "group": "Intégrations",
+              "group": "Integrations",
               "pages": [
                 "fr/reference/engines/table-engines/integrations/index",
                 "fr/reference/engines/table-engines/integrations/arrowflight",
@@ -333,6 +339,7 @@
                 "fr/reference/engines/table-engines/integrations/azureBlobStorage",
                 "fr/reference/engines/table-engines/integrations/bigquery",
                 "fr/reference/engines/table-engines/integrations/deltalake",
+                "fr/reference/engines/table-engines/integrations/elasticsearch",
                 "fr/reference/engines/table-engines/integrations/embedded-rocksdb",
                 "fr/reference/engines/table-engines/integrations/ExternalDistributed",
                 "fr/reference/engines/table-engines/integrations/hdfs",
@@ -343,9 +350,11 @@
                 "fr/reference/engines/table-engines/integrations/kafka",
                 "fr/reference/engines/table-engines/integrations/materialized-postgresql",
                 "fr/reference/engines/table-engines/integrations/mongodb",
+                "fr/reference/engines/table-engines/integrations/mssql",
                 "fr/reference/engines/table-engines/integrations/mysql",
                 "fr/reference/engines/table-engines/integrations/nats",
                 "fr/reference/engines/table-engines/integrations/odbc",
+                "fr/reference/engines/table-engines/integrations/oracle",
                 "fr/reference/engines/table-engines/integrations/paimon",
                 "fr/reference/engines/table-engines/integrations/postgresql",
                 "fr/reference/engines/table-engines/integrations/rabbitmq",
@@ -359,7 +368,7 @@
             },
             {
               "expanded": false,
-              "group": "Famille Log",
+              "group": "Log Family",
               "pages": [
                 "fr/reference/engines/table-engines/log-family/index",
                 "fr/reference/engines/table-engines/log-family/log",
@@ -369,7 +378,7 @@
             },
             {
               "expanded": false,
-              "group": "Famille MergeTree",
+              "group": "MergeTree Family",
               "pages": [
                 "fr/reference/engines/table-engines/mergetree-family/index",
                 "fr/reference/engines/table-engines/mergetree-family/mergetree",
@@ -388,7 +397,7 @@
             },
             {
               "expanded": false,
-              "group": "Spéciaux",
+              "group": "Special",
               "pages": [
                 "fr/reference/engines/table-engines/special/index",
                 "fr/reference/engines/table-engines/special/alias",
@@ -415,11 +424,12 @@
         },
         {
           "expanded": false,
-          "group": "Moteurs de base de données",
+          "group": "Database Engines",
           "pages": [
             "fr/reference/engines/database-engines/index",
             "fr/reference/engines/database-engines/atomic",
             "fr/reference/engines/database-engines/backup",
+            "fr/reference/engines/database-engines/cluster",
             "fr/reference/engines/database-engines/datalake",
             "fr/reference/engines/database-engines/dictionary",
             "fr/reference/engines/database-engines/filesystem",
@@ -428,6 +438,7 @@
             "fr/reference/engines/database-engines/memory",
             "fr/reference/engines/database-engines/mysql",
             "fr/reference/engines/database-engines/ordinary",
+            "fr/reference/engines/database-engines/overlay",
             "fr/reference/engines/database-engines/postgresql",
             "fr/reference/engines/database-engines/remote",
             "fr/reference/engines/database-engines/replicated",
@@ -442,12 +453,12 @@
     {
       "expandable": true,
       "expanded": false,
-      "group": "Fonctions",
+      "group": "Functions",
       "pages": [
         "fr/reference/functions/index",
         {
           "expanded": false,
-          "group": "Fonctions régulières",
+          "group": "Regular functions",
           "pages": [
             "fr/reference/functions/regular-functions/overview",
             "fr/reference/functions/regular-functions/ai-functions",
@@ -469,7 +480,7 @@
             "fr/reference/functions/regular-functions/functions-for-nulls",
             {
               "expanded": false,
-              "group": "Géospatial",
+              "group": "Geo",
               "pages": [
                 "fr/reference/functions/regular-functions/geo/index",
                 "fr/reference/functions/regular-functions/geo/coordinates",
@@ -513,7 +524,7 @@
         },
         {
           "expanded": false,
-          "group": "Fonctions d’agrégation",
+          "group": "Aggregate Functions",
           "pages": [
             "fr/reference/functions/aggregate-functions/index",
             "fr/reference/functions/aggregate-functions/combinators",
@@ -521,7 +532,7 @@
             "fr/reference/functions/aggregate-functions/parametric-functions",
             {
               "expanded": false,
-              "group": "Référence",
+              "group": "Reference",
               "pages": [
                 "fr/reference/functions/aggregate-functions/reference-index",
                 "fr/reference/functions/aggregate-functions/aggThrow",
@@ -584,7 +595,10 @@
                 "fr/reference/functions/aggregate-functions/groupBitOr",
                 "fr/reference/functions/aggregate-functions/groupBitXor",
                 "fr/reference/functions/aggregate-functions/groupConcat",
+                "fr/reference/functions/aggregate-functions/groupConvexHull",
                 "fr/reference/functions/aggregate-functions/groupFormat",
+                "fr/reference/functions/aggregate-functions/groupPolygonIntersection",
+                "fr/reference/functions/aggregate-functions/groupPolygonUnion",
                 "fr/reference/functions/aggregate-functions/groupUniqArray",
                 "fr/reference/functions/aggregate-functions/intervalLengthSum",
                 "fr/reference/functions/aggregate-functions/kolmogorovSmirnovTest",
@@ -598,6 +612,8 @@
                 "fr/reference/functions/aggregate-functions/maxIntersectionsPosition",
                 "fr/reference/functions/aggregate-functions/maxMap",
                 "fr/reference/functions/aggregate-functions/meanZTest",
+                "fr/reference/functions/aggregate-functions/merge",
+                "fr/reference/functions/aggregate-functions/mergedJSONPatch",
                 "fr/reference/functions/aggregate-functions/median",
                 "fr/reference/functions/aggregate-functions/min",
                 "fr/reference/functions/aggregate-functions/minMap",
@@ -639,6 +655,15 @@
                 "fr/reference/functions/aggregate-functions/quantileTimingWeighted",
                 "fr/reference/functions/aggregate-functions/quantilesTimingWeighted",
                 "fr/reference/functions/aggregate-functions/rankCorr",
+                "fr/reference/functions/aggregate-functions/regr_avgx",
+                "fr/reference/functions/aggregate-functions/regr_avgy",
+                "fr/reference/functions/aggregate-functions/regr_count",
+                "fr/reference/functions/aggregate-functions/regr_intercept",
+                "fr/reference/functions/aggregate-functions/regr_r2",
+                "fr/reference/functions/aggregate-functions/regr_slope",
+                "fr/reference/functions/aggregate-functions/regr_sxx",
+                "fr/reference/functions/aggregate-functions/regr_sxy",
+                "fr/reference/functions/aggregate-functions/regr_syy",
                 "fr/reference/functions/aggregate-functions/simpleLinearRegression",
                 "fr/reference/functions/aggregate-functions/singleValueOrNull",
                 "fr/reference/functions/aggregate-functions/skewPop",
@@ -659,17 +684,39 @@
                 "fr/reference/functions/aggregate-functions/sumMapWithOverflow",
                 "fr/reference/functions/aggregate-functions/sumWithOverflow",
                 "fr/reference/functions/aggregate-functions/theilsU",
+                "fr/reference/functions/aggregate-functions/timeSeriesAvgToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesBottomKMasks",
                 "fr/reference/functions/aggregate-functions/timeSeriesChangesToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesCountToGrid",
                 "fr/reference/functions/aggregate-functions/timeSeriesDeltaToGrid",
                 "fr/reference/functions/aggregate-functions/timeSeriesDerivToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesDoubleExponentialSmoothingToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesFirstToGrid",
                 "fr/reference/functions/aggregate-functions/timeSeriesGroupArray",
+                "fr/reference/functions/aggregate-functions/timeSeriesIncreaseToGrid",
                 "fr/reference/functions/aggregate-functions/timeSeriesInstantDeltaToGrid",
                 "fr/reference/functions/aggregate-functions/timeSeriesInstantRateToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesLastToGrid",
                 "fr/reference/functions/aggregate-functions/timeSeriesLastTwoSamples",
+                "fr/reference/functions/aggregate-functions/timeSeriesLimitKMasks",
+                "fr/reference/functions/aggregate-functions/timeSeriesLinearRegressionToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesMadToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesMaxToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesMinToGrid",
                 "fr/reference/functions/aggregate-functions/timeSeriesPredictLinearToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesPresentToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesQuantileToGrid",
                 "fr/reference/functions/aggregate-functions/timeSeriesRateToGrid",
                 "fr/reference/functions/aggregate-functions/timeSeriesResampleToGridWithStaleness",
                 "fr/reference/functions/aggregate-functions/timeSeriesResetsToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesStddevToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesStdvarToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesSumToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesTimestampOfFirstToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesTimestampOfLastToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesTimestampOfMaxToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesTimestampOfMinToGrid",
+                "fr/reference/functions/aggregate-functions/timeSeriesTopKMasks",
                 "fr/reference/functions/aggregate-functions/topK",
                 "fr/reference/functions/aggregate-functions/topKWeighted",
                 "fr/reference/functions/aggregate-functions/uniq",
@@ -689,7 +736,7 @@
         },
         {
           "expanded": false,
-          "group": "Fonctions de table",
+          "group": "Table functions",
           "pages": [
             "fr/reference/functions/table-functions/index",
             "fr/reference/functions/table-functions/arrowflight",
@@ -700,6 +747,7 @@
             "fr/reference/functions/table-functions/deltalake",
             "fr/reference/functions/table-functions/deltalakeCluster",
             "fr/reference/functions/table-functions/dictionary",
+            "fr/reference/functions/table-functions/elasticsearch",
             "fr/reference/functions/table-functions/executable",
             "fr/reference/functions/table-functions/eval",
             "fr/reference/functions/table-functions/file",
@@ -726,10 +774,12 @@
             "fr/reference/functions/table-functions/mergeTreeProjection",
             "fr/reference/functions/table-functions/mergeTreeTextIndex",
             "fr/reference/functions/table-functions/mongodb",
+            "fr/reference/functions/table-functions/mssql",
             "fr/reference/functions/table-functions/mysql",
             "fr/reference/functions/table-functions/null",
             "fr/reference/functions/table-functions/numbers",
             "fr/reference/functions/table-functions/odbc",
+            "fr/reference/functions/table-functions/oracle",
             "fr/reference/functions/table-functions/paimon",
             "fr/reference/functions/table-functions/paimonCluster",
             "fr/reference/functions/table-functions/postgresql",
@@ -746,6 +796,7 @@
             "fr/reference/functions/table-functions/timeSeriesSamples",
             "fr/reference/functions/table-functions/timeSeriesSelector",
             "fr/reference/functions/table-functions/timeSeriesTags",
+            "fr/reference/functions/table-functions/timeSeriesTimeRanges",
             "fr/reference/functions/table-functions/url",
             "fr/reference/functions/table-functions/urlCluster",
             "fr/reference/functions/table-functions/values",
@@ -756,7 +807,7 @@
         },
         {
           "expanded": false,
-          "group": "Fonctions de fenêtre",
+          "group": "Window functions",
           "pages": [
             "fr/reference/functions/window-functions/index",
             "fr/reference/functions/window-functions/cume_dist",
@@ -776,7 +827,7 @@
           ]
         },
         {
-          "group": "Fonctions définies par l’utilisateur",
+          "group": "User Defined Functions",
           "pages": [
             "fr/reference/functions/regular-functions/udf",
             "fr/reference/functions/regular-functions/wasm_udf"
@@ -866,6 +917,7 @@
             "fr/reference/formats/JSON/format-settings"
           ]
         },
+        "fr/reference/formats/LaTeX",
         {
           "expanded": false,
           "group": "LineAsString",
@@ -945,6 +997,7 @@
           ]
         },
         "fr/reference/formats/SQLInsert",
+        "fr/reference/formats/SQLite",
         {
           "expanded": false,
           "group": "TabSeparated",
@@ -968,22 +1021,16 @@
         },
         "fr/reference/formats/Values",
         "fr/reference/formats/Vertical",
+        "fr/reference/formats/Vortex",
+        "fr/reference/formats/XLS",
+        "fr/reference/formats/XLSX",
         "fr/reference/formats/XML"
       ]
     },
     {
       "expandable": true,
       "expanded": false,
-      "group": "Interfaces",
-      "pages": [
-        "fr/reference/interfaces/specs/NativeProtocol",
-        "fr/reference/interfaces/specs/NativeFormat"
-      ]
-    },
-    {
-      "expandable": true,
-      "expanded": false,
-      "group": "Paramètres",
+      "group": "Settings",
       "pages": [
         "fr/reference/settings/index",
         {
@@ -1004,7 +1051,7 @@
     {
       "expandable": true,
       "expanded": false,
-      "group": "Tables système",
+      "group": "System Tables",
       "pages": [
         "fr/reference/system-tables/overview",
         "fr/reference/system-tables/aggregate_function_combinators",
@@ -1025,13 +1072,16 @@
         "fr/reference/system-tables/blob_storage_log",
         "fr/reference/system-tables/build_options",
         "fr/reference/system-tables/certificates",
+        "fr/reference/system-tables/changelog",
         "fr/reference/system-tables/clusters",
         "fr/reference/system-tables/codecs",
         "fr/reference/system-tables/collations",
         "fr/reference/system-tables/columns",
+        "fr/reference/system-tables/columns_cache",
         "fr/reference/system-tables/completions",
         "fr/reference/system-tables/constraints",
         "fr/reference/system-tables/contributors",
+        "fr/reference/system-tables/connections",
         "fr/reference/system-tables/crash_log",
         "fr/reference/system-tables/current_roles",
         "fr/reference/system-tables/dashboards",
@@ -1079,6 +1129,7 @@
         "fr/reference/system-tables/iceberg_files",
         "fr/reference/system-tables/iceberg_history",
         "fr/reference/system-tables/iceberg_metadata_log",
+        "fr/reference/system-tables/iceberg_metadata_log_entries",
         "fr/reference/system-tables/information_schema",
         "fr/reference/system-tables/instrumentation",
         "fr/reference/system-tables/jemalloc_arena_bins",
@@ -1187,7 +1238,7 @@
       ]
     },
     {
-      "group": "Lacs de données",
+      "group": "Data Lakes",
       "pages": [
         "fr/reference/datalakes"
       ]

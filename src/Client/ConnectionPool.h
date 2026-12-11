@@ -29,7 +29,7 @@ public:
     using Entry = PoolEntry<Connection>;
 
     IConnectionPool() = default;
-    IConnectionPool(String host_, UInt16 port_, Priority config_priority_);
+    IConnectionPool(String host_, UInt16 port_, String default_database_, Priority config_priority_);
 
     virtual ~IConnectionPool() = default;
 
@@ -51,15 +51,17 @@ public:
     /// so the returned connection is established and checked anyway.
     virtual Entry getUnchecked(const ConnectionTimeouts & timeouts, const Settings & settings) = 0;
 
-    const std::string & getHost() const { return host; }
-    UInt16 getPort() const { return port; }
-    const String & getAddress() const { return address; }
-    Priority getConfigPriority() const { return config_priority; }
+    [[nodiscard]] const std::string & getHost() const { return host; }
+    [[nodiscard]] UInt16 getPort() const { return port; }
+    [[nodiscard]] const String & getAddress() const { return address; }
+    [[nodiscard]] const String & getDefaultDatabase() const { return default_database; }
+    [[nodiscard]] Priority getConfigPriority() const { return config_priority; }
 
 protected:
     const String host;
     const UInt16 port = 0;
     const String address;
+    const String default_database;
     const Priority config_priority;
 };
 
@@ -84,21 +86,20 @@ public:
         UInt16 port_,
         const String & default_database_,
         const String & user_,
-        const String & password_,
+        std::string_view password_,
         const String & proto_send_chunked_,
         const String & proto_recv_chunked_,
         const String & quota_key_,
         const String & cluster_,
-        const String & cluster_secret_,
+        std::string_view cluster_secret_,
         const String & client_name_,
         Protocol::Compression compression_,
         Protocol::Secure secure_,
         const String & bind_host_,
         Priority config_priority_ = Priority{1},
         Connection::SocketFactory socket_factory_ = &Connection::defaultSocketFactory)
-        : IConnectionPool(host_, port_, config_priority_)
-        , Base(max_connections_, getLogger("ConnectionPool (" + host_ + ":" + std::to_string(port_) + ")"))
-        , default_database(default_database_)
+        : IConnectionPool(host_, port_, default_database_, config_priority_)
+        , Base(max_connections_, getLogger("ConnectionPool (" + host_ + ":" + std::to_string(port_) + ")"), /* pool_outlives_query_ = */ true)
         , user(user_)
         , password(password_)
         , proto_send_chunked(proto_send_chunked_)
@@ -140,6 +141,8 @@ public:
     }
 
 protected:
+    void releaseObject(Connection & connection) noexcept override { connection.releaseQueryBuffers(); }
+
     /** Creates a new object to put in the pool. */
     ConnectionPtr allocObject() override
     {
@@ -157,16 +160,15 @@ protected:
     }
 
 private:
-    String default_database;
     String user;
-    String password;
+    SecretString password;
     String proto_send_chunked;
     String proto_recv_chunked;
     String quota_key;
 
     /// For inter-server authorization
     String cluster;
-    String cluster_secret;
+    SecretString cluster_secret;
 
     String client_name;
     Protocol::Compression compression; /// Whether to compress data when interacting with the server.
@@ -190,12 +192,12 @@ public:
         UInt16 port;
         String default_database;
         String user;
-        String password;
+        SecretString password;
         String proto_send_chunked;
         String proto_recv_chunked;
         String quota_key;
         String cluster;
-        String cluster_secret;
+        SecretString cluster_secret;
         String client_name;
         Protocol::Compression compression;
         Protocol::Secure secure;
@@ -216,12 +218,12 @@ public:
         UInt16 port,
         String default_database,
         String user,
-        String password,
+        std::string_view password,
         String proto_send_chunked,
         String proto_recv_chunked,
         String quota_key,
         String cluster,
-        String cluster_secret,
+        std::string_view cluster_secret,
         String client_name,
         Protocol::Compression compression,
         Protocol::Secure secure,

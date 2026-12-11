@@ -1,3 +1,4 @@
+#include <Common/VectorWithMemoryTracking.h>
 #include <algorithm>
 #include <cstring>
 #include <memory>
@@ -174,7 +175,7 @@ ColumnWithTypeAndName unwrapNullableTuple(const ColumnWithTypeAndName & column)
         else if (elem_type->canBeInsideNullable())
         {
             new_elements.push_back(ColumnNullable::create(elem_col, null_map_ptr));
-            new_types.push_back(std::make_shared<DataTypeNullable>(elem_type));
+            new_types.push_back(make_intrusive<DataTypeNullable>(elem_type));
         }
         else
         {
@@ -193,8 +194,8 @@ ColumnWithTypeAndName unwrapNullableTuple(const ColumnWithTypeAndName & column)
         }
     }
 
-    auto result_type = tuple_type->hasExplicitNames() ? std::make_shared<DataTypeTuple>(std::move(new_types), tuple_type->getElementNames())
-                                                      : std::make_shared<DataTypeTuple>(std::move(new_types));
+    auto result_type = tuple_type->hasExplicitNames() ? make_intrusive<DataTypeTuple>(std::move(new_types), tuple_type->getElementNames())
+                                                      : make_intrusive<DataTypeTuple>(std::move(new_types));
     return {ColumnTuple::create(std::move(new_elements)), result_type, column.name};
 }
 
@@ -235,7 +236,7 @@ static Block flattenImpl(const Block & block, bool flatten_named_tuple)
                         is_const
                             ? ColumnConst::create(column_array_of_element, block.rows())
                             : column_array_of_element,
-                        std::make_shared<DataTypeArray>(element_types[i]),
+                        make_intrusive<DataTypeArray>(element_types[i]),
                         nested_name));
                 }
             }
@@ -344,7 +345,7 @@ static void flattenTupleRecursiveImpl(
     }
 }
 
-Block flattenTupleRecursive(const Block & block, std::vector<Strings> * flattened_ancestors)
+Block flattenTupleRecursive(const Block & block, VectorWithMemoryTracking<Strings> * flattened_ancestors)
 {
     Block result;
     if (flattened_ancestors)
@@ -696,9 +697,8 @@ const NestedColumnExtractHelper::Subcolumns & NestedColumnExtractHelper::subcolu
                     auto path = substream_path;
                     path.resize(prefix_len);
                     /// The first spelling wins, as it does in `IDataType::getSubcolumnData`.
-                    subcolumns.path_by_name.try_emplace(name, std::move(path));
-                    if (case_insentive)
-                        subcolumns.name_by_lowercase.try_emplace(boost::to_lower_copy(name), name);
+                    if (subcolumns.path_by_name.try_emplace(name, std::move(path)).second && case_insentive)
+                        subcolumns.names_by_lowercase[boost::to_lower_copy(name)].push_back(name);
                 }
                 substream_path[i].visited = true;
             }
@@ -710,7 +710,7 @@ const NestedColumnExtractHelper::Subcolumns & NestedColumnExtractHelper::subcolu
 }
 
 std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::resolveSubcolumn(
-    const ColumnWithTypeAndName & root, const String & subcolumn_name, const String & result_name) const
+    const ColumnWithTypeAndName & root, const String & subcolumn_name, const String & result_name, String * name_in_block) const
 {
     String declared_name = subcolumn_name;
     if (case_insentive)
@@ -718,16 +718,21 @@ std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::resolveSubcolumn
         /// Match the listed spellings before resolving the request itself, since a root that accepts
         /// any path answers every spelling: a JSON path absent from the listing is a `Dynamic` of
         /// NULLs, which would shadow a declared path differing only by case. A declared spelling is
-        /// its own match; anything else folds onto one in listing order.
+        /// its own match; anything else matches the only declared one that differs from it only by case.
         const auto declared_names = root.type->getSubcolumnNames();
         if (std::find(declared_names.begin(), declared_names.end(), subcolumn_name) == declared_names.end())
         {
-            const auto declared_it = std::find_if(
-                declared_names.begin(),
-                declared_names.end(),
-                [&](const auto & candidate) { return boost::iequals(candidate, subcolumn_name); });
-            if (declared_it != declared_names.end())
-                declared_name = *declared_it;
+            std::optional<String> match;
+            for (const auto & candidate : declared_names)
+            {
+                if (!boost::iequals(candidate, subcolumn_name) || candidate == match)
+                    continue;
+                if (match)
+                    DataTypeTuple::throwAmbiguousCaseInsensitiveName(subcolumn_name, *match, candidate);
+                match = candidate;
+            }
+            if (match)
+                declared_name = *match;
         }
     }
 
@@ -735,13 +740,19 @@ std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::resolveSubcolumn
     if (!subcolumn_type)
         return {};
 
+    if (name_in_block)
+        *name_in_block = Nested::concatenateName(root.name, declared_name);
     return ColumnWithTypeAndName{root.type->getSubcolumn(declared_name, root.column), subcolumn_type, result_name};
 }
 
-std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::extractColumn(const String & column_name)
+std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::extractColumn(const String & column_name, String * name_in_block)
 {
-    if (block.has(column_name, case_insentive))
-        return {block.getByName(column_name, case_insentive)};
+    if (const auto * column = block.findByName(column_name, case_insentive))
+    {
+        if (name_in_block)
+            *name_in_block = column->name;
+        return *column;
+    }
 
     const auto nested_names = Nested::splitName(column_name);
     const auto * root = block.findByName(nested_names.first, case_insentive);
@@ -750,21 +761,27 @@ std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::extractColumn(co
 
     const auto & subcolumns = subcolumnsOf(*root);
     if (!subcolumns.complete)
-        return resolveSubcolumn(*root, nested_names.second, column_name);
+        return resolveSubcolumn(*root, nested_names.second, column_name, name_in_block);
 
     /// A spelling that is itself a subcolumn name resolves to it, as it does in
     /// `IDataType::getSubcolumnData`; only one that names none is matched case-insensitively.
     auto it = subcolumns.path_by_name.find(nested_names.second);
     if (it == subcolumns.path_by_name.end() && case_insentive)
     {
-        const auto folded = subcolumns.name_by_lowercase.find(boost::to_lower_copy(nested_names.second));
-        if (folded != subcolumns.name_by_lowercase.end())
-            it = subcolumns.path_by_name.find(folded->second);
+        const auto folded = subcolumns.names_by_lowercase.find(boost::to_lower_copy(nested_names.second));
+        if (folded != subcolumns.names_by_lowercase.end())
+        {
+            if (folded->second.size() > 1)
+                DataTypeTuple::throwAmbiguousCaseInsensitiveName(nested_names.second, folded->second[0], folded->second[1]);
+            it = subcolumns.path_by_name.find(folded->second.front());
+        }
     }
     if (it == subcolumns.path_by_name.end())
         return {};
 
     const auto subcolumn_data = ISerialization::createFromPath(it->second, it->second.size());
+    if (name_in_block)
+        *name_in_block = Nested::concatenateName(root->name, it->first);
     return ColumnWithTypeAndName{subcolumn_data.column, subcolumn_data.type, column_name};
 }
 
@@ -845,7 +862,7 @@ DataTypePtr getBaseTypeOfArray(DataTypePtr type, const Names & tuple_elements)
 DataTypePtr createArrayOfType(DataTypePtr type, size_t num_dimensions)
 {
     for (size_t i = 0; i < num_dimensions; ++i)
-        type = std::make_shared<DataTypeArray>(std::move(type));
+        type = make_intrusive<DataTypeArray>(std::move(type));
     return type;
 }
 

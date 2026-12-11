@@ -19,31 +19,41 @@ incompatible datatypes (for example from `String` to `Int`). Make sure to check 
 
 Example:
 
-```sql
+```sql title="Query"
 SELECT
     toTypeName(toLowCardinality('') AS val) AS source_type,
     toTypeName(toString(val)) AS to_type_result_type,
     toTypeName(CAST(val, 'String')) AS cast_result_type
+```
 
+```text title="Response"
 ┌─source_type────────────┬─to_type_result_type────┬─cast_result_type─┐
 │ LowCardinality(String) │ LowCardinality(String) │ String           │
 └────────────────────────┴────────────────────────┴──────────────────┘
+```
 
+```sql title="Query"
 SELECT
     toTypeName(toNullable('') AS val) AS source_type,
     toTypeName(toString(val)) AS to_type_result_type,
     toTypeName(CAST(val, 'String')) AS cast_result_type
+```
 
+```text title="Response"
 ┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
 │ Nullable(String) │ Nullable(String)    │ String           │
 └──────────────────┴─────────────────────┴──────────────────┘
+```
 
+```sql title="Query"
 SELECT
     toTypeName(toNullable('') AS val) AS source_type,
     toTypeName(toString(val)) AS to_type_result_type,
     toTypeName(CAST(val, 'String')) AS cast_result_type
 SETTINGS cast_keep_nullable = 1
+```
 
+```text title="Response"
 ┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
 │ Nullable(String) │ Nullable(String)    │ Nullable(String) │
 └──────────────────┴─────────────────────┴──────────────────┘
@@ -118,6 +128,51 @@ Introduced in: v1.1.0
 Converts a value to a specified data type.
 Unlike the reinterpret function, CAST tries to generate the same value in the target type.
 If that is not possible, an exception is raised.
+
+`CAST` removes the `LowCardinality` wrapper. In contrast, `to<Type>` functions retain it.
+`to<Type>` functions also retain the `Nullable` wrapper. `CAST` removes `Nullable` by default, but
+retains it when the [`cast_keep_nullable`](/reference/settings/session-settings/cast#cast_keep_nullable)
+setting is enabled.
+
+```sql title="Query"
+SELECT
+    toTypeName(toLowCardinality('') AS val) AS source_type,
+    toTypeName(toString(val)) AS to_type_result_type,
+    toTypeName(CAST(val, 'String')) AS cast_result_type
+```
+
+```text title="Response"
+┌─source_type────────────┬─to_type_result_type────┬─cast_result_type─┐
+│ LowCardinality(String) │ LowCardinality(String) │ String           │
+└────────────────────────┴────────────────────────┴──────────────────┘
+```
+
+```sql title="Query"
+SELECT
+    toTypeName(toNullable('') AS val) AS source_type,
+    toTypeName(toString(val)) AS to_type_result_type,
+    toTypeName(CAST(val, 'String')) AS cast_result_type
+```
+
+```text title="Response"
+┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
+│ Nullable(String) │ Nullable(String)    │ String           │
+└──────────────────┴─────────────────────┴──────────────────┘
+```
+
+```sql title="Query"
+SELECT
+    toTypeName(toNullable('') AS val) AS source_type,
+    toTypeName(toString(val)) AS to_type_result_type,
+    toTypeName(CAST(val, 'String')) AS cast_result_type
+SETTINGS cast_keep_nullable = 1
+```
+
+```text title="Response"
+┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
+│ Nullable(String) │ Nullable(String)    │ Nullable(String) │
+└──────────────────┴─────────────────────┴──────────────────┘
+```
 
 When `x` is written as a number and `T` is a `Decimal` or an integer wider than 64 bits, the digits
 of the number are read directly with `T`, so no precision is lost on the way. Without this,
@@ -288,6 +343,11 @@ Like [`accurateCast`](#accurateCast), but returns a default value instead of thr
 
 If a default value is provided as the second argument, it must be of the target type.
 If no default value is provided, the default value of the target type is used.
+
+Values inside an `Array` or `Map`, such as in a `Nullable(Tuple(Array(UInt8)))` target, are converted as with [`accurateCast`](#accurateCast).
+If such a value cannot be converted, an exception is thrown instead of returning the default value.
+If the element type can contain `NULL`, such as `Nullable(UInt8)`, `LowCardinality(Nullable(FixedString(2)))` or `Variant(UInt8)`, the value is converted as with `accurateCastOrNull(value, element_type)` instead.
+A `DateTime` or `DateTime64` element without a time zone does not take the time zone of the source value, unlike a top-level target.
     
 
 **Syntax**
@@ -352,6 +412,13 @@ Converts a value to a specified data type.
 Like [`accurateCast`](#accurateCast), but returns `NULL` instead of throwing an exception if the conversion cannot be performed accurately.
 
 This function combines the safety of [`accurateCast`](#accurateCast) with graceful error handling.
+
+Values inside an `Array` or `Map`, such as in a `Nullable(Tuple(Array(UInt8)))` target, are converted as with [`accurateCast`](#accurateCast).
+If such a value cannot be converted, an exception is thrown.
+If the element type can contain `NULL`, such as `Nullable(UInt8)`, `LowCardinality(Nullable(FixedString(2)))` or `Variant(UInt8)`, the value is converted as with `accurateCastOrNull(value, element_type)` instead.
+A `DateTime` or `DateTime64` element without a time zone does not take the time zone of the source value, unlike a top-level target.
+
+The syntax `TRY_CAST(x AS T)`, as in the SQL dialects of Trino, Spark, Snowflake, and SQL Server, is the same as `accurateCastOrNull(x, 'T')`.
     
 
 **Syntax**
@@ -1946,6 +2013,42 @@ SELECT hex(reinterpret([toUInt8(1), toUInt8(2), toUInt8(255)]::Array(UInt8), 'St
 └──────────────────────────┘
 ```
 
+## reinterpretAsBFloat16 {#reinterpretAsBFloat16}
+
+Introduced in: v26.8.0
+
+Reinterprets the input value as a value of type BFloat16.
+Unlike [`CAST`](#CAST), the function does not attempt to preserve the original value - if the target type is not able to represent the input type, the output is undefined.
+    
+
+**Syntax**
+
+```sql
+reinterpretAsBFloat16(x)
+```
+
+**Arguments**
+
+- `x` — Value to reinterpret as BFloat16. [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`Date`](/reference/data-types/date) or [`DateTime`](/reference/data-types/datetime) or [`UUID`](/reference/data-types/uuid) or [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring)
+
+**Returned value**
+
+Returns the reinterpreted value `x`. [`BFloat16`](/reference/data-types/float)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT reinterpretAsBFloat16(reverse(unhex('3F80'))) AS x
+```
+
+```response title=Response
+┌─x─┐
+│ 1 │
+└───┘
+```
+
 ## reinterpretAsDate {#reinterpretAsDate}
 
 Introduced in: v1.1.0
@@ -2287,6 +2390,46 @@ SELECT
 └─────┴───────────────┴─────┴─────────────────┘
 ```
 
+## reinterpretAsInt512 {#reinterpretAsInt512}
+
+Introduced in: v26.12.0
+
+Reinterprets the input value as a value of type Int512.
+Unlike [`CAST`](#CAST), the function does not attempt to preserve the original value - if the target type is not able to represent the input type, the output is undefined.
+    
+
+**Syntax**
+
+```sql
+reinterpretAsInt512(x)
+```
+
+**Arguments**
+
+- `x` — Value to reinterpret as Int512. [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`Date`](/reference/data-types/date) or [`DateTime`](/reference/data-types/datetime) or [`UUID`](/reference/data-types/uuid) or [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring)
+
+**Returned value**
+
+Returns the reinterpreted value `x`. [`Int512`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT
+    toInt128(257) AS x,
+    toTypeName(x),
+    reinterpretAsInt512(x) AS res,
+    toTypeName(res)
+```
+
+```response title=Response
+┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
+│ 257 │ Int128        │ 257 │ Int512          │
+└─────┴───────────────┴─────┴─────────────────┘
+```
+
 ## reinterpretAsInt64 {#reinterpretAsInt64}
 
 Introduced in: v1.1.0
@@ -2579,6 +2722,46 @@ SELECT
 └─────┴───────────────┴─────┴─────────────────┘
 ```
 
+## reinterpretAsUInt512 {#reinterpretAsUInt512}
+
+Introduced in: v26.12.0
+
+Reinterprets the input value as a value of type UInt512.
+Unlike [`CAST`](#CAST), the function does not attempt to preserve the original value - if the target type is not able to represent the input type, the output is undefined.
+    
+
+**Syntax**
+
+```sql
+reinterpretAsUInt512(x)
+```
+
+**Arguments**
+
+- `x` — Value to reinterpret as UInt512. [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`Date`](/reference/data-types/date) or [`DateTime`](/reference/data-types/datetime) or [`UUID`](/reference/data-types/uuid) or [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring)
+
+**Returned value**
+
+Returns the reinterpreted value `x`. [`UInt512`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT
+    toUInt128(257) AS x,
+    toTypeName(x),
+    reinterpretAsUInt512(x) AS res,
+    toTypeName(res)
+```
+
+```response title=Response
+┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
+│ 257 │ UInt128       │ 257 │ UInt512         │
+└─────┴───────────────┴─────┴─────────────────┘
+```
+
 ## reinterpretAsUInt64 {#reinterpretAsUInt64}
 
 Introduced in: v1.1.0
@@ -2774,7 +2957,7 @@ toBFloat16OrNull(x)
 
 **Returned value**
 
-Reurns a 16-bit brain-float value, otherwise `NULL`. [`BFloat16`](/reference/data-types/float) or [`NULL`](/reference/syntax#null)
+Returns a 16-bit brain-float value, otherwise `NULL`. [`BFloat16`](/reference/data-types/float) or [`NULL`](/reference/syntax#null)
 
 **Examples**
 
@@ -2894,6 +3077,7 @@ Introduced in: v1.1.0
 
 Converts an input value to type [`Date`](/reference/data-types/date).
 Supports conversion from String, FixedString, DateTime, or numeric types.
+Numeric values outside of the range of the type follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries, and in `throw` mode an exception is thrown.
     
 
 **Syntax**
@@ -2949,6 +3133,7 @@ Introduced in: v21.9.0
 Converts the argument to the [Date32](/reference/data-types/date32) data type.
 If the value is outside the `[0000-01-01, 9999-12-31]` range, `toDate32` returns the border values supported by [Date32](/reference/data-types/date32).
 If the argument is of type [`Date`](/reference/data-types/date), it's bounds are taken into account.
+Numeric values outside of the range of the type follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries, and in `throw` mode an exception is thrown.
     
 
 **Syntax**
@@ -3262,6 +3447,7 @@ If `expr` is a number, it is interpreted as the number of seconds since the begi
 If `expr` is a [String](/reference/data-types/string), it may be interpreted as a Unix timestamp or as a string representation of date / date with time.
 Thus, parsing of short numbers' string representations (up to 4 digits) is explicitly disabled due to ambiguity, e.g. a string `'1999'` may be both a year (an incomplete string representation of Date / DateTime) or a unix timestamp. Longer numeric strings are allowed.
 </Note>
+Numeric values outside of the range of the type (`1970-01-01 00:00:00` to `2106-02-07 06:28:15`) follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries, and in `throw` mode an exception is thrown.
 
 If `expr` is a [Time](/reference/data-types/time) or [Time64](/reference/data-types/time64) value, it is interpreted as the number of seconds since the beginning of the Unix Epoch: the fractional part of a `Time64` is floored towards negative infinity, and values outside of the `DateTime` range follow the `date_time_overflow_behavior` setting.
     
@@ -3304,8 +3490,8 @@ Introduced in: v20.9.0
 Converts an input value to type `DateTime`.
 Supports conversion from `String`, `FixedString`, `Date`, `Date32`, `Time`, `Time64`, `DateTime`, `DateTime64`, or numeric types (`(U)Int8`, `(U)Int16`, `(U)Int32`, `(U)Int64`, `(U)Int128`, `(U)Int256`, `BFloat16`, `Float32`, `Float64`). `Decimal` values are not supported and result in an exception.
 `DateTime32` is an alias of `DateTime` and supports dates from `1970-01-01 00:00:00` to `2106-02-07 06:28:15`.
-When converting from a string or from one of the saturating numeric types listed above, values outside of this range are saturated to the range boundaries. Non-finite floating-point values (`NaN`, `inf`, `-inf`) cannot be converted and result in an exception.
-Conversions from other date and time types such as `Date32`, `DateTime64`, `Time`, or `Time64` follow the `date_time_overflow_behavior` setting: the default `ignore` mode may produce wrapped-around values, `saturate` clamps them to the range boundaries, and `throw` throws an exception. `Time64` values are floored towards negative infinity to whole seconds first.
+When converting from a string, values outside of this range are saturated to the range boundaries.
+Conversions from the numeric types listed above and from other date and time types such as `Date32`, `DateTime64`, `Time`, or `Time64` follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: the default `ignore` mode saturates numeric values but may produce wrapped-around values for date and time sources, `saturate` clamps to the range boundaries, and `throw` throws an exception. `Time64` values are floored towards negative infinity to whole seconds first. Non-finite floating-point values (`NaN`, `inf`, `-inf`) cannot be converted and result in an exception.
     
 
 **Syntax**
@@ -3366,6 +3552,7 @@ SELECT toDateTime32('2025-01-01 00:00:00', 'Asia/Istanbul') AS value, toTypeName
 Introduced in: v20.1.0
 
 Converts an input value to a value of type [`DateTime64`](/reference/data-types/datetime64).
+Numeric values outside of the range of the type follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries (the last representable tick of the requested `scale`), and in `throw` mode an exception is thrown.
     
 
 **Syntax**
@@ -4322,6 +4509,222 @@ SELECT toDecimal32OrZero('42.7', 2), toDecimal32OrZero('invalid', 2)
 ┌─toDecimal32OrZero('42.7', 2)─┬─toDecimal32OrZero('invalid', 2)─┐
 │                         42.7 │                               0 │
 └──────────────────────────────┴─────────────────────────────────┘
+```
+
+## toDecimal512 {#toDecimal512}
+
+Introduced in: v26.12.0
+
+Converts an input value to a value of type [`Decimal(153, S)`](/reference/data-types/decimal) with scale of `S`. Throws an exception in case of an error.
+
+Supported arguments:
+- Values or string representations of type (U)Int*.
+- Values or string representations of type Float*.
+
+Unsupported arguments:
+- Values or string representations of Float* values `NaN` and `Inf` (case-insensitive).
+- String representations of binary and hexadecimal values, e.g. `SELECT toDecimal512('0xc0fe', 1);`.
+
+<Note>
+An overflow can occur if the value of `expr` exceeds the bounds of `Decimal512`:`(-1*10^(153 - S), 1*10^(153 - S))`.
+Excessive digits in a fraction are discarded (not rounded).
+Excessive digits in the integer part will lead to an exception.
+</Note>
+
+<Warning>
+Conversions drop extra digits and could operate in an unexpected way when working with Float32/Float64 inputs as the operations are performed using floating point instructions.
+For example: `toDecimal512(1.15, 2)` is equal to `1.14` because 1.15 * 100 in floating point is 114.99.
+You can use a String input so the operations use the underlying integer type: `toDecimal512('1.15', 2) = 1.15`
+</Warning>
+    
+
+**Syntax**
+
+```sql
+toDecimal512(expr, S)
+```
+
+**Arguments**
+
+- `expr` — Expression returning a number or a string representation of a number. [`Expression`](/reference/data-types/special-data-types/expression)
+- `S` — Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have. [`UInt8`](/reference/data-types/int-uint)
+
+**Returned value**
+
+Returns a value of type `Decimal(153, S)`. [`Decimal512(S)`](/reference/data-types/decimal)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT
+    toDecimal512(99, 1) AS a, toTypeName(a) AS type_a,
+    toDecimal512(99.67, 2) AS b, toTypeName(b) AS type_b,
+    toDecimal512('99.67', 3) AS c, toTypeName(c) AS type_c
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+a:      99
+type_a: Decimal(153, 1)
+b:      99.67
+type_b: Decimal(153, 2)
+c:      99.67
+type_c: Decimal(153, 3)
+```
+
+## toDecimal512OrDefault {#toDecimal512OrDefault}
+
+Introduced in: v26.12.0
+
+Like [`toDecimal512`](#toDecimal512), this function converts an input value to a value of type [Decimal(153, S)](/reference/data-types/decimal) but returns the default value in case of an error.
+If no `default` value is passed then `0` is returned in case of an error.
+    
+
+**Syntax**
+
+```sql
+toDecimal512OrDefault(expr, S[, default])
+```
+
+**Arguments**
+
+- `expr` — A String representation of a number. [`String`](/reference/data-types/string)
+- `S` — Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have. [`UInt8`](/reference/data-types/int-uint)
+- `default` — Optional. The default value to return if parsing to type Decimal512(S) is unsuccessful. [`Decimal512(S)`](/reference/data-types/decimal)
+
+**Returned value**
+
+Value of type Decimal(153, S) if successful, otherwise returns the default value if passed or 0 if not. [`Decimal512(S)`](/reference/data-types/decimal)
+
+**Examples**
+
+**Successful conversion**
+
+```sql title=Query
+SELECT toDecimal512OrDefault(toString(1/42), 153)
+```
+
+```response title=Response
+0.023809523809523808
+```
+
+**Failed conversion**
+
+```sql title=Query
+SELECT toDecimal512OrDefault('Inf', 0, CAST('-1', 'Decimal512(0)'))
+```
+
+```response title=Response
+-1
+```
+
+## toDecimal512OrNull {#toDecimal512OrNull}
+
+Introduced in: v26.12.0
+
+Converts an input value to a value of type [`Decimal(153, S)`](/reference/data-types/decimal) but returns `NULL` in case of an error.
+Like [`toDecimal512`](#toDecimal512) but returns `NULL` instead of throwing an exception on conversion errors.
+
+Supported arguments:
+- String representations of type (U)Int*.
+- String representations of type Float*.
+
+Unsupported arguments (return `NULL`):
+- String representations of Float* values `NaN` and `Inf` (case-insensitive).
+- String representations of binary and hexadecimal values.
+- Values that exceed the bounds of `Decimal512`: `(-1 * 10^(153 - S), 1 * 10^(153 - S))`.
+
+See also:
+- [`toDecimal512`](#toDecimal512).
+- [`toDecimal512OrZero`](#toDecimal512OrZero).
+- [`toDecimal512OrDefault`](#toDecimal512OrDefault).
+    
+
+**Syntax**
+
+```sql
+toDecimal512OrNull(expr, S)
+```
+
+**Arguments**
+
+- `expr` — A String representation of a number. [`String`](/reference/data-types/string)
+- `S` — Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have. [`UInt8`](/reference/data-types/int-uint)
+
+**Returned value**
+
+Returns a Decimal(153, S) value if successful, otherwise `NULL`. [`Decimal512(S)`](/reference/data-types/decimal) or [`NULL`](/reference/syntax#null)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT toDecimal512OrNull('42.7', 2), toDecimal512OrNull('invalid', 2)
+```
+
+```response title=Response
+┌─toDecimal512OrNull('42.7', 2)─┬─toDecimal512OrNull('invalid', 2)─┐
+│                          42.7 │                             ᴺᵁᴸᴸ │
+└───────────────────────────────┴──────────────────────────────────┘
+```
+
+## toDecimal512OrZero {#toDecimal512OrZero}
+
+Introduced in: v26.12.0
+
+Converts an input value to a value of type [Decimal(153, S)](/reference/data-types/decimal) but returns `0` in case of an error.
+Like [`toDecimal512`](#toDecimal512) but returns `0` instead of throwing an exception on conversion errors.
+
+Supported arguments:
+- String representations of type (U)Int*.
+- String representations of type Float*.
+
+Unsupported arguments (return `0`):
+- String representations of Float* values `NaN` and `Inf` (case-insensitive).
+- String representations of binary and hexadecimal values.
+
+<Note>
+If the input value exceeds the bounds of `Decimal512`:`(-1*10^(153 - S), 1*10^(153 - S))`, the function returns `0`.
+</Note>
+
+See also:
+- [`toDecimal512`](#toDecimal512).
+- [`toDecimal512OrNull`](#toDecimal512OrNull).
+- [`toDecimal512OrDefault`](#toDecimal512OrDefault).
+    
+
+**Syntax**
+
+```sql
+toDecimal512OrZero(expr, S)
+```
+
+**Arguments**
+
+- `expr` — A String representation of a number. [`String`](/reference/data-types/string)
+- `S` — Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have. [`UInt8`](/reference/data-types/int-uint)
+
+**Returned value**
+
+Returns a Decimal(153, S) value if successful, otherwise `0`. [`Decimal512(S)`](/reference/data-types/decimal)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT toDecimal512OrZero('42.7', 2), toDecimal512OrZero('invalid', 2)
+```
+
+```response title=Response
+┌─toDecimal512OrZero('42.7', 2)─┬─toDecimal512OrZero('invalid', 2)─┐
+│                          42.7 │                                0 │
+└───────────────────────────────┴──────────────────────────────────┘
 ```
 
 ## toDecimal64 {#toDecimal64}
@@ -5916,6 +6319,217 @@ toInt32OrZero('32'):  32
 toInt32OrZero('abc'): 0
 ```
 
+## toInt512 {#toInt512}
+
+Introduced in: v26.12.0
+
+Converts an input value to a value of type [Int512](/reference/data-types/int-uint).
+Throws an exception in case of an error.
+The function uses rounding towards zero, meaning it truncates fractional digits of numbers.
+
+Supported arguments:
+- Values or string representations of type (U)Int*.
+- Values of type Float*.
+
+Unsupported arguments:
+- String representations of Float* values, including `NaN` and `Inf`.
+- String representations of binary and hexadecimal values, e.g. `SELECT toInt512('0xc0fe');`.
+
+<Note>
+If the input value cannot be represented within the bounds of Int512, the result over or under flows.
+This is not considered an error.
+</Note>
+
+See also:
+- [`toInt512OrZero`](#toInt512OrZero).
+- [`toInt512OrNull`](#toInt512OrNull).
+- [`toInt512OrDefault`](#toInt512OrDefault).
+    
+
+**Syntax**
+
+```sql
+toInt512(expr)
+```
+
+**Arguments**
+
+- `expr` — Expression returning a number or a string representation of a number. [`Expression`](/reference/data-types/special-data-types/expression)
+
+**Returned value**
+
+Returns a 512-bit integer value. [`Int512`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT
+    toInt512(-512),
+    toInt512(-512.512),
+    toInt512('-512')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toInt512(-512):     -512
+toInt512(-512.512): -512
+toInt512('-512'):   -512
+```
+
+## toInt512OrDefault {#toInt512OrDefault}
+
+Introduced in: v26.12.0
+
+Like [`toInt512`](#toInt512), this function converts an input value to a value of type [Int512](/reference/data-types/int-uint) but returns the default value in case of an error.
+If no `default` value is passed then `0` is returned in case of an error.
+    
+
+**Syntax**
+
+```sql
+toInt512OrDefault(expr[, default])
+```
+
+**Arguments**
+
+- `expr` — Expression returning a number or a string representation of a number. [`String`](/reference/data-types/string) or [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float)
+- `default` — Optional. The default value to return if parsing is unsuccessful. [`Int512`](/reference/data-types/int-uint)
+
+**Returned value**
+
+Returns a value of type Int512 if successful, otherwise returns the default value if passed, or 0 if not. [`Int512`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Successful conversion**
+
+```sql title=Query
+SELECT toInt512OrDefault('-512', CAST('-1', 'Int512'))
+```
+
+```response title=Response
+-512
+```
+
+**Failed conversion**
+
+```sql title=Query
+SELECT toInt512OrDefault('abc', CAST('-1', 'Int512'))
+```
+
+```response title=Response
+-1
+```
+
+## toInt512OrNull {#toInt512OrNull}
+
+Introduced in: v26.12.0
+
+Like [`toInt512`](#toInt512), this function converts an input value to a value of type [Int512](/reference/data-types/int-uint) but returns `NULL` in case of an error.
+
+Supported arguments:
+- String representations of (U)Int*.
+
+Unsupported arguments (return `NULL`):
+- String representations of Float* values, including `NaN` and `Inf`.
+- String representations of binary and hexadecimal values, e.g. `SELECT toInt512OrNull('0xc0fe');`.
+
+<Note>
+If the input value cannot be represented within the bounds of [Int512](/reference/data-types/int-uint), overflow or underflow of the result occurs.
+This is not considered an error.
+</Note>
+
+See also:
+- [`toInt512`](#toInt512).
+- [`toInt512OrZero`](#toInt512OrZero).
+- [`toInt512OrDefault`](#toInt512OrDefault).
+    
+
+**Syntax**
+
+```sql
+toInt512OrNull(x)
+```
+
+**Arguments**
+
+- `x` — A String representation of a number. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns a value of type Int512, otherwise `NULL` if the conversion is unsuccessful. [`Int512`](/reference/data-types/int-uint) or [`NULL`](/reference/syntax#null)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT
+    toInt512OrNull('-512'),
+    toInt512OrNull('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toInt512OrNull('-512'): -512
+toInt512OrNull('abc'):  ᴺᵁᴸᴸ
+```
+
+## toInt512OrZero {#toInt512OrZero}
+
+Introduced in: v26.12.0
+
+Converts an input value to type [Int512](/reference/data-types/int-uint) but returns `0` in case of an error.
+Like [`toInt512`](#toInt512) but returns `0` instead of throwing an exception.
+
+See also:
+- [`toInt512`](#toInt512).
+- [`toInt512OrNull`](#toInt512OrNull).
+- [`toInt512OrDefault`](#toInt512OrDefault).
+    
+
+**Syntax**
+
+```sql
+toInt512OrZero(x)
+```
+
+**Arguments**
+
+- `x` — A String representation of a number. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns the converted input value, otherwise `0` if conversion fails. [`Int512`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT toInt512OrZero('123')
+```
+
+```response title=Response
+123
+```
+
+**Failed conversion returns zero**
+
+```sql title=Query
+SELECT toInt512OrZero('abc')
+```
+
+```response title=Response
+0
+```
+
 ## toInt64 {#toInt64}
 
 Introduced in: v1.1.0
@@ -6980,7 +7594,7 @@ Introduced in: v25.5.0
 
 Converts an input value to type [Time](/reference/data-types/time).
 Supports conversion from String, FixedString, DateTime, DateTime64, Time64, or numeric types representing seconds since midnight.
-Numeric values outside of the range of the type (`-999:59:59` to `999:59:59`, that is `-3599999` to `3599999` seconds) are saturated to the range boundaries, and non-finite floating-point values (`NaN`, `inf`, `-inf`) cannot be converted and result in an exception.
+Numeric values outside of the range of the type (`-999:59:59` to `999:59:59`, that is `-3599999` to `3599999` seconds) follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries, and in `throw` mode an exception is thrown. Non-finite floating-point values (`NaN`, `inf`, `-inf`) cannot be converted and result in an exception.
 `Time64` values are floored towards negative infinity to whole seconds and saturated to the same range.
 
 <Note title="Legacy `toTime`">
@@ -7053,6 +7667,7 @@ Introduced in: v25.6.0
 Converts an input value to type [Time64](/reference/data-types/time64).
 Supports conversion from String, FixedString, DateTime64, or numeric types representing seconds since midnight.
 Provides sub-second precision for time values, up to `scale` fractional digits.
+Numeric values outside of the range of the type (`-999:59:59.999999999` to `999:59:59.999999999`) follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries, and in `throw` mode an exception is thrown.
     
 
 **Syntax**
@@ -8140,6 +8755,224 @@ Row 1:
 ──────
 toUInt32OrZero('32'):  32
 toUInt32OrZero('abc'): 0
+```
+
+## toUInt512 {#toUInt512}
+
+Introduced in: v26.12.0
+
+Converts an input value to a value of type UInt512.
+Throws an exception in case of an error.
+The function uses rounding towards zero, meaning it truncates fractional digits of numbers.
+
+Supported arguments:
+- Values or string representations of type (U)Int*.
+- Values of type Float*.
+
+Unsupported arguments:
+- String representations of Float* values, including `NaN` and `Inf`.
+- String representations of binary and hexadecimal values, e.g. `SELECT toUInt512('0xc0fe');`.
+
+<Note>
+If the input value cannot be represented within the bounds of UInt512, the result over or under flows.
+This is not considered an error.
+</Note>
+
+See also:
+- [`toUInt512OrZero`](#toUInt512OrZero).
+- [`toUInt512OrNull`](#toUInt512OrNull).
+- [`toUInt512OrDefault`](#toUInt512OrDefault).
+    
+
+**Syntax**
+
+```sql
+toUInt512(expr)
+```
+
+**Arguments**
+
+- `expr` — Expression returning a number or a string representation of a number. [`Expression`](/reference/data-types/special-data-types/expression)
+
+**Returned value**
+
+Returns a 512-bit unsigned integer value. [`UInt512`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT
+    toUInt512(512),
+    toUInt512(512.512),
+    toUInt512('512')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512(512):     512
+toUInt512(512.512): 512
+toUInt512('512'):   512
+```
+
+## toUInt512OrDefault {#toUInt512OrDefault}
+
+Introduced in: v26.12.0
+
+Like [`toUInt512`](#toUInt512), this function converts an input value to a value of type [UInt512](/reference/data-types/int-uint) but returns the default value in case of an error.
+If no `default` value is passed then `0` is returned in case of an error.
+    
+
+**Syntax**
+
+```sql
+toUInt512OrDefault(expr[, default])
+```
+
+**Arguments**
+
+- `expr` — Expression returning a number or a string representation of a number. [`String`](/reference/data-types/string) or [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float)
+- `default` — Optional. The default value to return if parsing is unsuccessful. [`UInt512`](/reference/data-types/int-uint)
+
+**Returned value**
+
+Returns a value of type UInt512 if successful, otherwise returns the default value if passed, or 0 if not. [`UInt512`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Successful conversion**
+
+```sql title=Query
+SELECT toUInt512OrDefault('512', CAST('0', 'UInt512'))
+```
+
+```response title=Response
+512
+```
+
+**Failed conversion**
+
+```sql title=Query
+SELECT toUInt512OrDefault('abc', CAST('0', 'UInt512'))
+```
+
+```response title=Response
+0
+```
+
+## toUInt512OrNull {#toUInt512OrNull}
+
+Introduced in: v26.12.0
+
+Like [`toUInt512`](#toUInt512), this function converts an input value to a value of type [`UInt512`](/reference/data-types/int-uint) but returns `NULL` in case of an error.
+
+Supported arguments:
+- String representations of (U)Int*.
+
+Unsupported arguments (return `NULL`):
+- String representations of Float* values, including `NaN` and `Inf`.
+- String representations of binary and hexadecimal values, e.g. `SELECT toUInt512OrNull('0xc0fe');`.
+
+<Note>
+If the input value cannot be represented within the bounds of [`UInt512`](/reference/data-types/int-uint), overflow or underflow of the result occurs.
+This is not considered an error.
+</Note>
+
+See also:
+- [`toUInt512`](#toUInt512).
+- [`toUInt512OrZero`](#toUInt512OrZero).
+- [`toUInt512OrDefault`](#toUInt512OrDefault).
+    
+
+**Syntax**
+
+```sql
+toUInt512OrNull(x)
+```
+
+**Arguments**
+
+- `x` — A String representation of a number. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns a value of type UInt512, otherwise `NULL` if the conversion is unsuccessful. [`UInt512`](/reference/data-types/int-uint) or [`NULL`](/reference/syntax#null)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT
+    toUInt512OrNull('512'),
+    toUInt512OrNull('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512OrNull('512'): 512
+toUInt512OrNull('abc'): ᴺᵁᴸᴸ
+```
+
+## toUInt512OrZero {#toUInt512OrZero}
+
+Introduced in: v26.12.0
+
+Like [`toUInt512`](#toUInt512), this function converts an input value to a value of type [`UInt512`](/reference/data-types/int-uint) but returns `0` in case of an error.
+
+Supported arguments:
+- String representations of (U)Int*.
+
+Unsupported arguments (return `0`):
+- String representations of Float* values, including `NaN` and `Inf`.
+- String representations of binary and hexadecimal values, e.g. `SELECT toUInt512OrZero('0xc0fe');`.
+
+<Note>
+If the input value cannot be represented within the bounds of [`UInt512`](/reference/data-types/int-uint), overflow or underflow of the result occurs.
+This is not considered an error.
+</Note>
+
+See also:
+- [`toUInt512`](#toUInt512).
+- [`toUInt512OrNull`](#toUInt512OrNull).
+- [`toUInt512OrDefault`](#toUInt512OrDefault).
+    
+
+**Syntax**
+
+```sql
+toUInt512OrZero(x)
+```
+
+**Arguments**
+
+- `x` — A String representation of a number. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns a value of type UInt512, otherwise `0` if the conversion is unsuccessful. [`UInt512`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT
+    toUInt512OrZero('512'),
+    toUInt512OrZero('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512OrZero('512'): 512
+toUInt512OrZero('abc'): 0
 ```
 
 ## toUInt64 {#toUInt64}

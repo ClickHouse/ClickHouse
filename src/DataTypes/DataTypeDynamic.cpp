@@ -1,4 +1,5 @@
 #include <DataTypes/DataTypeDynamic.h>
+#include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationDynamic.h>
 #include <DataTypes/Serializations/SerializationDynamicElement.h>
 #include <DataTypes/Serializations/SerializationVariantElement.h>
@@ -10,6 +11,7 @@
 #include <DataTypes/NullableUtils.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
+#include <DataTypes/TypeTree.h>
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnVariant.h>
 #include <Core/Field.h>
@@ -20,6 +22,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <base/find_symbols.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <IO/WriteHelpers.h>
 
 namespace DB
 {
@@ -68,7 +71,7 @@ SerializationPtr DataTypeDynamic::doGetSerialization(const SerializationInfoSett
 static DataTypePtr create(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeDynamic>();
+        return make_intrusive<DataTypeDynamic>();
 
     if (arguments->children.size() > 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -98,7 +101,7 @@ static DataTypePtr create(const ASTPtr & arguments)
     if (!literal || literal->value.getType() != Field::Types::UInt64 || literal->value.safeGet<UInt64>() > ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT)
         throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE, "'max_types' argument for Dynamic type should be a positive integer between 0 and {}", ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT);
 
-    return std::make_shared<DataTypeDynamic>(literal->value.safeGet<UInt64>());
+    return make_intrusive<DataTypeDynamic>(literal->value.safeGet<UInt64>());
 }
 
 void registerDataTypeDynamic(DataTypeFactory & factory)
@@ -280,6 +283,8 @@ SELECT d::Nullable(Float64) FROM test;
 │                            0 │
 └──────────────────────────────┘
 ```
+
+A type that cannot be converted to the destination type causes an error only if the column contains values of this type.
 
 ### Converting a Variant column to Dynamic column {#converting-a-variant-column-to-dynamic-column}
 
@@ -899,7 +904,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
         return nullptr;
     }
 
-    const auto & dynamic_serialization = assert_cast<const SerializationDynamic &>(*removeNamedSerialization(data.serialization));
+    const auto & dynamic_serialization = removeNamedSerializationAndCast<SerializationDynamic>(data.serialization);
     auto subcolumn_serialization = dynamic_serialization.createSerializationForType(subcolumn_type);
     auto res = std::make_unique<SubcolumnInfo>();
     res->data = SubstreamData(subcolumn_serialization);
@@ -972,7 +977,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Dynamic type doesn't have subcolumn '{}'", subcolumn_name);
             return nullptr;
         }
-        res->data.type = std::make_shared<DataTypeUInt8>();
+        res->data.type = make_intrusive<DataTypeUInt8>();
     }
 
     /// The variant the subcolumn resolved to, which is what a read of it traverses.
@@ -1029,7 +1034,8 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
         nested_name_to_store,
         is_null_map_subcolumn,
         nullable_added_by_extraction,
-        selected_subcolumn_is_null_map);
+        selected_subcolumn_is_null_map,
+        subcolumn_type_before_wrap);
 
     if (data.column)
     {
@@ -1056,7 +1062,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
                     nullptr,
                     variant_column.getNumVariants(),
                     selected_subcolumn_is_null_map);
-            res->data.column = creator->create(res->data.column);
+            res->data.column = creator->create(res->data.column, subcolumn_type_before_wrap);
         }
         /// Check if requested type was extracted from shared variant. In this case we should use
         /// VariantSubcolumnCreator to create full subcolumn from variant according to created null map.
@@ -1077,7 +1083,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
                     null_map_for_variant_from_shared_variant,
                     0,
                     selected_subcolumn_is_null_map);
-                res->data.column = creator.create(res->data.column);
+                res->data.column = creator.create(res->data.column, subcolumn_type_before_wrap);
             }
         }
         /// Provided Dynamic column doesn't have subcolumn of this type, just create column filled with default values.
@@ -1091,7 +1097,10 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
         else
         {
             auto column = res->data.type->createColumn();
-            column->insertManyDefaults(data.column->size());
+            if (res->data.type->isDefaultInsertTrivial())
+                column->insertManyDefaults(data.column->size());
+            else
+                res->data.type->insertManyDefaultsInto(*column, data.column->size());
             res->data.column = std::move(column);
         }
     }
@@ -1101,11 +1110,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
 
 bool hasDynamicType(const DataTypePtr & type)
 {
-    bool result = false;
-    auto check = [&](const IDataType & t) { result |= isDynamic(t); };
-    check(*type);
-    type->forEachChild(check);
-    return result;
+    return anyInTypeTree(*type, [](const IDataType & t) { return isDynamic(t); });
 }
 
 }

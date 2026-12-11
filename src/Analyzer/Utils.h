@@ -11,17 +11,25 @@
 
 #include <Columns/IColumn_fwd.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+#include <unordered_map>
 
 namespace DB
 {
 
+struct StorageID;
 class FunctionNode;
 class ColumnNode;
 using ColumnNodePtr = std::shared_ptr<ColumnNode>;
 
 class TableNode;
 using TableNodePtr = std::shared_ptr<TableNode>;
+
+class JoinNode;
+class QueryNode;
+struct Settings;
 
 struct IdentifierResolveScope;
 
@@ -46,8 +54,8 @@ bool isNameOfGlobalInFunction(const std::string & function_name);
 /// Returns global IN function name for local IN function name
 std::string getGlobalInFunctionNameForLocalInFunctionName(const std::string & function_name);
 
-/// Add unique suffix to names of duplicate columns in block
-void makeUniqueColumnNamesInBlock(Block & block);
+/// Add unique suffix to names of duplicate columns in block, and of those that carry a name in `taken_names`
+void makeUniqueColumnNamesInBlock(Block & block, const NameSet & taken_names = {});
 
 /// Returns true, if node is allowed to be a part of expression
 bool isExpressionNodeType(QueryTreeNodeType node_type);
@@ -74,6 +82,11 @@ bool isCorrelatedQueryOrUnionNode(const QueryTreeNodePtr & node);
 /// A correlated subquery must be evaluated exactly once, so optimizations that clone or
 /// distribute an expression must not do so when the expression contains one.
 bool containsCorrelatedSubquery(const QueryTreeNodePtr & node);
+
+/// Returns the nodes of the clauses of the query other than FROM, PREWHERE and WHERE, not descending into subqueries, and
+/// copies PREWHERE or WHERE when it shares a node with them, so that a rewrite of the filter does not change the other clauses.
+/// With `keep_subqueries`, the copy shares the subqueries of the filter with the original.
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> copyFiltersSharingNodes(QueryNode & query_node, bool keep_subqueries);
 
 /* Checks, if column source is not registered in scopes that appear
  * before nearest query scope.
@@ -113,6 +126,24 @@ const Names & getColumnAliasesToRestore(const QueryTreeNodePtr & query_or_union_
 /// Extract all TableNodes from the query tree.
 QueryTreeNodes extractAllTableReferences(const QueryTreeNodePtr & tree);
 
+/** The tables of a query tree, identified by where each was written: a hash of the `SELECT` it is in, together with
+  * the path to it under that `SELECT`'s `FROM`, both taken from the AST the tree was built from. Two builds of one
+  * query agree on it although the analyzer's `__tableN` names and the join order may differ between them, so it can
+  * pair their reads of one table. The `SELECT`'s own `SETTINGS` are left out: a build may drop some of them.
+  *
+  * A table is found by the AST it was built from, which every clone of the tree keeps. One that is not in the tree's
+  * join trees, such as a table read inside a view that is not inlined or inside a table function, is not found, and
+  * neither is one that has no AST. Occurrences can share an identity - a CTE or a view expanded twice - and then
+  * none of them is kept: only an identity that exactly one table of the tree has can tell that table apart.
+  */
+struct TableOccurrences
+{
+    /// Keyed by the AST pointer itself, which also keeps it from being freed and its address reused.
+    std::unordered_map<ASTPtr, UInt128> identity_by_ast;
+};
+
+TableOccurrences collectTableOccurrences(const QueryTreeNodePtr & tree);
+
 /// Extract table, table function, query, union from join tree.
 TableExpressionNodes extractTableExpressions(const TableExpressionNodePtr & join_tree_node, bool add_array_join = false, bool recursive = false);
 
@@ -130,6 +161,9 @@ TableExpressionNodePtr extractLeftTableExpression(const TableExpressionNodePtr &
   * 5. t1
   */
 TableExpressionNodes buildTableExpressionsStack(const QueryTreeNodePtr & join_tree_node);
+
+/// Returns true if the join is GLOBAL, explicitly or through `distributed_product_mode` / `prefer_global_in_and_join`
+bool isGlobalJoin(const JoinNode & join_node, const Settings & settings);
 
 /** Assert that there are no function nodes with specified function name in node children.
   * Do not visit subqueries.
@@ -162,6 +196,12 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context);
 /// Just collect all identifiers from query tree
 NameSet collectIdentifiersFullNames(const QueryTreeNodePtr & node);
 
+/// Create and resolve an ordinary function node from already-resolved argument expressions.
+QueryTreeNodePtr createResolvedFunction(const ContextPtr & context, const String & name, QueryTreeNodes arguments);
+
+/// Create a resolved `tupleElement` expression using a one-based element index.
+QueryTreeNodePtr createTupleElementFunction(const ContextPtr & context, QueryTreeNodePtr argument, UInt64 index);
+
 /// Wrap node into `_CAST` function
 QueryTreeNodePtr createCastFunction(QueryTreeNodePtr node, DataTypePtr result_type, ContextPtr context);
 
@@ -174,6 +214,10 @@ QueryTreeNodePtr createCastFunction(QueryTreeNodePtr node, DataTypePtr result_ty
 /// resolved `_CAST`, non-constant arguments, or a value >= 1 MiB, matching `resolveFunction`) the original
 /// node is returned unchanged.
 QueryTreeNodePtr foldConstantCast(const QueryTreeNodePtr & cast_node);
+
+/// If `node` is `__getScalar('<hash>')` and the query context holds that scalar, returns it as a constant column
+/// of one row, the value `resolveFunction` folds with. Otherwise returns nullptr.
+ColumnPtr tryGetScalarConstantColumn(const QueryTreeNodePtr & node, const ContextPtr & context);
 
 /// Maps an `in`-family function name to its null-aware counterpart the way `transform_null_in` does
 /// (`in` -> `nullIn` and so on). Any other name is returned unchanged.
@@ -198,11 +242,7 @@ void resolveOrdinaryFunctionNodeByName(FunctionNode & function_node, const Strin
 
 /// Resolves function node as aggregate function with given name.
 /// Arguments and parameters are taken from the node.
-/// A node that carries a window definition stays a window function.
 void resolveAggregateFunctionNodeByName(FunctionNode & function_node, const String & function_name);
-
-/// Returns the types the arguments of a window function must be cast to before it is resolved.
-DataTypes bindWindowFunctionArgumentTypes(const String & function_name, DataTypes argument_types);
 
 /// Returns single source of expression node.
 /// First element of pair is source node, can be nullptr if there are no sources or multiple sources.
@@ -251,7 +291,9 @@ TableExpressionNodePtr buildSubqueryToReadColumnsFromTableExpression(const Names
   */
 TableExpressionNodePtr buildSubqueryToReadColumnsFromTableExpression(const TableNodePtr & table_node, const ContextPtr & context);
 
-std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, const ContextPtr & context);
+/// The {database, table} of a parameterized view call `name(...)`: `name` split as `db.view`, or, when that is not a parameterized view
+/// and the call is not compound (`db.view(...)` as written), a view whose own name is `name` in the current database.
+std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, bool is_compound_name, const ContextPtr & context);
 
 /** Does a node or its children have a dependency on column
   * NOT from a specific table expression.
@@ -271,23 +313,40 @@ void removeExpressionsThatDoNotDependOnTableIdentifiers(
     const ContextPtr & context);
 
 
+/// Recursively clears aliases from `node` and all of its descendants, stopping at
+/// nested-scope boundaries (`QUERY`, `UNION`, `LAMBDA`).
+///
+/// Background: during identifier resolution, when an identifier resolves to an alias
+/// (e.g. `cond` in `PREWHERE cond` resolves to the projection alias `cond`), the alias
+/// body is deep-cloned and the clone replaces the identifier. Only the clone's root is
+/// registered for later alias removal; the clone's descendants — which carry the
+/// original inner aliases (clone preserves aliases) — are not. A plain non-recursive
+/// `removeAlias` on each registered node therefore leaks inner aliases when the alias
+/// body itself contains alias-bearing nodes.
+///
+/// This walk catches those inner aliases. Nested subqueries / lambdas live in separate
+/// scopes that are responsible for their own alias cleanup, so the walk stops at their
+/// boundary.
+void removeAliasesRecursive(QueryTreeNodePtr & node);
+
 /// With `date_time_as_numbers`, a `DateTime` leaf becomes its raw Unix timestamp instead of local date-time
 /// text; valid only where the literal's declared type is re-applied to it.
 Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, const DataTypePtr & data_type, bool date_time_as_numbers);
 
 /// True if a value of this type needs the exact serialization provided by `columnConstantToExactLiteralAST`:
-/// it may contain a decimal-backed leaf (`Decimal`/`Time64`, or a `Dynamic` that can hold one), or a
-/// `Variant`, whose literal does not keep the active member type.
+/// it may contain a decimal-backed leaf (`Decimal`/`Time64`, or a `Dynamic` that can hold one), a
+/// `Variant`, whose literal does not keep the active member type, or a `QBit`, whose `Field` is its
+/// internal tuple of bit planes.
 bool typeNeedsExactLiteralSerialization(const IDataType & type);
 
 /// Build a literal AST for a constant column value, serializing decimal-backed leaves (Decimal,
 /// DateTime64, Time64, including those nested in Array/Tuple/Map/Variant/Dynamic) exactly so they
 /// round-trip across distributed / serialized-plan boundaries without going through Float64 or the
-/// `DateTime` text-parsing heuristics. Values with none of those types and no `Variant` use the same
-/// representation as `getFieldFromColumnForASTLiteral`. `date_time_as_numbers` is forwarded to it.
-/// The active member of a `Variant` reached through `Nullable`/`Array`/`Tuple`/`Map`/`Variant`/`Dynamic` is
-/// named by its own type; under any other wrapper, and below an `Object` whose JSON text carries no
-/// discriminator, it is not.
+/// `DateTime` text-parsing heuristics. Values with none of those types and no `Variant`, `Dynamic` or `QBit` use the
+/// same representation as `getFieldFromColumnForASTLiteral`. `date_time_as_numbers` is forwarded to it.
+/// The active member of a `Variant`, and of a `Dynamic` when `date_time_as_numbers` is set, reached through
+/// `Nullable`/`Array`/`Tuple`/`Map`/`Variant`/`Dynamic` is named by its own type; under any other wrapper, and
+/// below an `Object` whose JSON text carries no discriminator, it is not.
 ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers);
 
 /// Wrap `value` in `_CAST(value, type_name)`, but skip the wrapping when `value` is already a
@@ -305,5 +364,10 @@ bool verifyMaterializedCTESubqueryMatchesStorage(
     const std::string & cte_name,
     const QueryTreeNodePtr & scope_node,
     bool throw_on_mismatch);
+
+/// Returns true if the table is the data inserted into a table function by `INSERT INTO FUNCTION ... RETURNING`,
+/// which the RETURNING query reads instead of the table function. The access to the table function is checked when it is executed,
+/// and its name is not in the database catalog, so the `SELECT` grants are not checked for it.
+bool isInsertedDataOfTableFunction(const StoragePtr & storage, const StorageID & storage_id, const ContextPtr & context);
 
 }

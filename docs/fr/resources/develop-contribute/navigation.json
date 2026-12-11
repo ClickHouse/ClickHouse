@@ -8,11 +8,12 @@
       ]
     },
     {
-      "group": "Compilation",
+      "group": "Building",
       "pages": [
         "fr/resources/develop-contribute/build/build",
         "fr/resources/develop-contribute/build/build-osx",
         "fr/resources/develop-contribute/build/build-cross-osx",
+        "fr/resources/develop-contribute/build/build-cross-windows",
         "fr/resources/develop-contribute/build/build-cross-arm",
         "fr/resources/develop-contribute/build/build-cross-riscv",
         "fr/resources/develop-contribute/build/build-cross-s390x",
@@ -21,17 +22,15 @@
       ]
     },
     {
-      "group": "Protocole natif",
+      "group": "Native protocol",
       "pages": [
-        "fr/resources/develop-contribute/native-protocol/basics",
-        "fr/resources/develop-contribute/native-protocol/client",
-        "fr/resources/develop-contribute/native-protocol/server",
-        "fr/resources/develop-contribute/native-protocol/columns",
+        "fr/resources/develop-contribute/native-protocol/protocol",
+        "fr/resources/develop-contribute/native-protocol/format",
         "fr/resources/develop-contribute/native-protocol/hash"
       ]
     },
     {
-      "group": "Contribuer",
+      "group": "Contributing",
       "pages": [
         "fr/resources/develop-contribute/contribute/tests",
         "fr/resources/develop-contribute/contribute/continuous-integration",
@@ -44,7 +43,7 @@
       ]
     },
     {
-      "group": "Développement d’intégrations",
+      "group": "Integration development",
       "pages": [
         "fr/resources/develop-contribute/integrations/index",
         "fr/resources/develop-contribute/integrations/building-integrations",
@@ -53,13 +52,12 @@
       ]
     },
     {
-      "group": "Feuille de route",
+      "group": "Roadmap",
       "pages": [
         "fr/resources/develop-contribute/roadmap"
       ]
     }
   ],
-  "icon": "/images/icons/icon-contribute.svg",
-  "item": "Développement et contributions",
+  "item": "Development & contributing",
   "root": "fr/resources/develop-contribute/index"
 }

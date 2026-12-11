@@ -36,7 +36,6 @@ SET query_plan_join_swap_table='false';
 -- so AutoPR declines to apply (fail-closed) and result_ok stays 0. Pin the runtime filter settings
 -- to their defaults instead of disabling them, so the default code path stays covered.
 SET query_plan_optimize_join_order_randomize=0, enable_join_runtime_filters=1, join_runtime_filter_min_probe_rows=1000;
-SET enable_analyzer=1;
 SET max_threads=4, max_block_size=128;
 SET automatic_parallel_replicas_min_bytes_per_replica=0, merge_tree_min_bytes_per_task_for_remote_reading=0;
 SET max_bytes_before_external_group_by=0, max_bytes_ratio_before_external_group_by=0;
@@ -57,7 +56,7 @@ SYSTEM FLUSH LOGS query_log;
 -- log_comment, so aggregate with max() to pick the main join query.
 SELECT log_comment, max(ProfileEvents['ParallelReplicasUsedCount']) > 0 AS pr_used
 FROM system.query_log
-WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES')
+WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES')
   AND (current_database = currentDatabase()) AND (log_comment LIKE '04342_distinct_%') AND (type = 'QueryFinish')
 GROUP BY log_comment
 ORDER BY log_comment;
