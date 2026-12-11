@@ -44,3 +44,7 @@ ACCESS_DENIED
 1	ACME Corp
 2	Globex Inc
 3	ACME Corp
+=== revoked column through a hypothetical projection over _partition_value
+ACCESS_DENIED
+=== table-level grant through a hypothetical projection over _partition_value
+OK

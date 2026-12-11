@@ -32,6 +32,7 @@ INSERT INTO orders_multi VALUES ('2026-01-01', 'ACME Corp', 1);
 CREATE USER $u_revoke;
 GRANT SELECT ON $db.orders TO $u_revoke;
 REVOKE SELECT(customer) ON $db.orders FROM $u_revoke;
+GRANT ALTER ADD PROJECTION ON $db.orders TO $u_revoke;
 GRANT SELECT ON $db.orders_multi TO $u_revoke;
 REVOKE SELECT(d) ON $db.orders_multi FROM $u_revoke;
 GRANT SELECT ON $db.orders_alias TO $u_revoke;
@@ -49,6 +50,7 @@ GRANT SELECT(id, item, amount) ON $db.orders TO $u_list;
 
 CREATE USER $u_full;
 GRANT SELECT ON $db.orders TO $u_full;
+GRANT ALTER ADD PROJECTION ON $db.orders TO $u_full;
 GRANT SELECT ON $db.orders_merge TO $u_full;
 GRANT SELECT ON $db.orders_mv TO $u_full;
 
@@ -70,6 +72,23 @@ run()
     fi
 }
 
+# Like `run`, for several statements in one session; prints OK instead of the output, which depends on the build.
+run_session()
+{
+    local label="$1" user="$2" query="$3" out
+    echo "=== $label"
+    if out=$($CLICKHOUSE_CLIENT --user "$user" -n -q "$query" 2>&1); then
+        echo 'OK'
+    elif grep -q 'ACCESS_DENIED' <<< "$out"; then
+        echo 'ACCESS_DENIED'
+    else
+        echo "$out"
+    fi
+}
+
+whatif="CREATE HYPOTHETICAL PROJECTION p_pv ON orders (SELECT _partition_value, count() GROUP BY _partition_value);
+EXPLAIN WHATIF SELECT count() FROM orders SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0, optimize_use_projections = 1, optimize_read_in_order = 1, prefer_optimize_projection = 0"
+
 run "revoked column" "$u_revoke" "SELECT customer FROM orders ORDER BY id"
 run "revoked column through _partition_value" "$u_revoke" "SELECT id, _partition_value.1 FROM orders ORDER BY id"
 run "revoked column through _partition_value in WHERE" "$u_revoke" "SELECT groupArray(item) FROM orders WHERE _partition_value.1 = 'ACME Corp'"
@@ -90,5 +109,7 @@ run "table-level grant through a materialized view" "$u_full" "SELECT _partition
 run "grant on _partition_value alone" "$u_grant" "SELECT id, _partition_value.1 FROM orders ORDER BY id"
 $CLICKHOUSE_CLIENT -q "GRANT SELECT(customer) ON $db.orders TO $u_grant"
 run "grant on _partition_value and the column" "$u_grant" "SELECT id, _partition_value.1 FROM orders ORDER BY id"
+run_session "revoked column through a hypothetical projection over _partition_value" "$u_revoke" "$whatif"
+run_session "table-level grant through a hypothetical projection over _partition_value" "$u_full" "$whatif"
 
 $CLICKHOUSE_CLIENT -q "DROP USER $u_revoke, $u_list, $u_full, $u_grant"

@@ -1351,7 +1351,7 @@ std::optional<ProjectionDescription> refreshHypotheticalProjection(
         context->checkAccess(
             AccessType::SELECT,
             data.getStorageID(),
-            metadata->getColumns().getColumnNamesForSelectAccessCheck(hypothetical.projection.required_columns, context, data.getStorageID()));
+            metadata->getColumnNamesForSelectAccessCheck(hypothetical.projection.required_columns, context, data.getStorageID()));
     context->checkAccess(AccessType::ALTER_ADD_PROJECTION, data.getStorageID());
 
     /// the binding does not cover names, and the parts of a real projection would be read with this definition
