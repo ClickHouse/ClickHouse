@@ -2254,7 +2254,7 @@ void skipBOMIfExists(ReadBuffer & buf)
     if (auto * peekable_buf = dynamic_cast<PeekableReadBuffer *>(&buf))
     {
         PeekableReadBufferCheckpoint checkpoint(*peekable_buf);
-        if (!checkString(bom.data(), *peekable_buf))
+        if (!checkString(bom.data(), *peekable_buf)) // NOLINT(bugprone-suspicious-stringview-data-usage)
             peekable_buf->rollbackToCheckpoint();
     }
 }
