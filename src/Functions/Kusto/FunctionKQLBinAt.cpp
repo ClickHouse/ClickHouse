@@ -2,6 +2,7 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -17,6 +18,9 @@
 #include <Interpreters/Context.h>
 #include <Common/assert_cast.h>
 #include <base/arithmeticOverflow.h>
+
+#include <libdivide-config.h>
+#include <libdivide.h>
 
 #include <algorithm>
 #include <optional>
@@ -58,15 +62,21 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        if (!isDateTime64(removeNullable(arguments[0])) || !isInterval(removeNullable(arguments[1]))
+        const DataTypePtr value_type = removeNullable(arguments[0]);
+        if ((!isDateTime64(value_type) && !isDateTime(value_type)) || !isInterval(removeNullable(arguments[1]))
             || !isDateTime64(removeNullable(arguments[2])))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Function {} expects a datetime, a timespan and a datetime", getName());
 
+        /// A `DateTime` is read as it is, as a datetime that counts whole seconds: the conversion of a
+        /// column to `DateTime64` before the call would cost more than the rounding itself.
+        if (const auto * datetime_type = typeid_cast<const DataTypeDateTime *>(value_type.get()))
+            return makeNullable(make_intrusive<DataTypeDateTime64>(7, *datetime_type));
+
         /// KQL datetimes have 100 ns precision. Preserve a more precise physical input, but
         /// never truncate a valid bin merely because the source column uses a coarser carrier.
-        const auto & value_type = assert_cast<const DataTypeDateTime64 &>(*removeNullable(arguments[0]));
-        const UInt32 result_scale = std::max<UInt32>(value_type.getScale(), 7);
-        return makeNullable(make_intrusive<DataTypeDateTime64>(result_scale, value_type));
+        const auto & datetime64_type = assert_cast<const DataTypeDateTime64 &>(*value_type);
+        const UInt32 result_scale = std::max<UInt32>(datetime64_type.getScale(), 7);
+        return makeNullable(make_intrusive<DataTypeDateTime64>(result_scale, datetime64_type));
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows) const override
@@ -172,17 +182,21 @@ private:
             value_nulls = nullable->getNullMapData();
             values = &nullable->getNestedColumn();
         }
-        const auto * value_column = checkAndGetColumn<ColumnDecimal<DateTime64>>(values);
-        if (!value_column)
+        /// The values are the ticks of a `DateTime64` or the seconds of a `DateTime`.
+        const auto * datetime64_column = checkAndGetColumn<ColumnDecimal<DateTime64>>(values);
+        const auto * datetime_column = checkAndGetColumn<ColumnUInt32>(values);
+        if (!datetime64_column && !datetime_column)
             return nullptr;
 
-        const auto & value_type = assert_cast<const DataTypeDateTime64 &>(*removeNullable(arguments[0].type));
+        const auto & value_type = *removeNullable(arguments[0].type);
+        const auto * value_datetime64_type = typeid_cast<const DataTypeDateTime64 *>(&value_type);
+        const UInt32 value_scale = value_datetime64_type ? value_datetime64_type->getScale() : 0;
         const auto & fixed_type = *removeNullable(arguments[2].type);
         const auto & result_datetime_type = assert_cast<const DataTypeDateTime64 &>(*removeNullable(result_type));
         const auto kind = assert_cast<const DataTypeInterval &>(*removeNullable(arguments[1].type)).getKind();
 
         const UInt32 result_scale = result_datetime_type.getScale();
-        if (result_scale > 9 || value_type.getScale() > result_scale)
+        if (result_scale > 9 || value_scale > result_scale)
             return nullptr;
 
         const Int128 nanoseconds_in_tick = DecimalUtils::scaleMultiplier<Int64>(9 - result_scale);
@@ -197,49 +211,132 @@ private:
             || fixed_ticks > std::numeric_limits<Int64>::max())
             return nullptr;
 
-        const Int64 bin = static_cast<Int64>(bin_ticks);
-        const Int64 fixed = static_cast<Int64>(fixed_ticks);
-        const Int64 value_multiplier = DecimalUtils::scaleMultiplier<Int64>(result_scale - value_type.getScale());
-        const auto [min, max] = rangeOfTicks(result_scale);
+        const TicksParams params{
+            .bin = static_cast<Int64>(bin_ticks),
+            .fixed = static_cast<Int64>(fixed_ticks),
+            .value_multiplier = DecimalUtils::scaleMultiplier<Int64>(result_scale - value_scale),
+            .range = rangeOfTicks(result_scale)};
 
-        const auto & value_data = value_column->getData();
         auto nested = result_datetime_type.createColumn();
-        auto & data = assert_cast<ColumnDecimal<DateTime64> &>(*nested).getData();
-        data.reserve(rows);
         auto nulls = ColumnUInt8::create();
-        auto & null_map = nulls->getData();
-        null_map.reserve(rows);
 
+        const auto execute = [&](const auto & value_data)
+        {
+            auto & data = assert_cast<ColumnDecimal<DateTime64> &>(*nested).getData();
+            auto & null_map = nulls->getData();
+
+            if (binAllInTicks(value_data, params, data))
+            {
+                if (value_nulls)
+                {
+                    null_map.assign(value_nulls->begin(), value_nulls->end());
+                    for (size_t row = 0; row < rows; ++row)
+                        data[row] = null_map[row] ? DateTime64(0) : data[row];
+                }
+                else
+                    null_map.resize_fill(rows, UInt8(0));
+                return;
+            }
+
+            data.reserve(rows);
+            null_map.reserve(rows);
+            for (size_t row = 0; row < rows; ++row)
+            {
+                if (value_nulls && (*value_nulls)[row])
+                {
+                    data.push_back(DateTime64(0));
+                    null_map.push_back(UInt8(1));
+                    continue;
+                }
+
+                Int64 result = 0;
+                if (tryBinInTicks(ticksOf(value_data[row]), params, result))
+                    data.push_back(DateTime64(result));
+                else
+                    insertNanoseconds(*nested, result_datetime_type, binAt(nanosecondsAt(*values, value_type, row), bin_nanoseconds, fixed_nanoseconds));
+                null_map.push_back(UInt8(0));
+            }
+        };
+
+        if (datetime64_column)
+            execute(datetime64_column->getData());
+        else
+            execute(datetime_column->getData());
+
+        return ColumnNullable::create(std::move(nested), std::move(nulls));
+    }
+
+    /// The constants of the calculation in the ticks of the result.
+    struct TicksParams
+    {
+        Int64 bin = 1;
+        Int64 fixed = 0;
+        /// The number of ticks of the result in a tick of the value.
+        Int64 value_multiplier = 1;
+        /// The least and the greatest number of ticks of the result.
+        std::pair<Int64, Int64> range;
+    };
+
+    static Int64 ticksOf(DateTime64 value) { return value.value; }
+    static Int64 ticksOf(UInt32 value) { return value; }
+
+    /// The start of the bin of a value. Returns false if the calculation does not fit into 64 bits
+    /// or into the range of the result.
+    static bool tryBinInTicks(Int64 source, const TicksParams & params, Int64 & result)
+    {
+        Int64 value = 0;
+        Int64 span = 0;
+        if (common::mulOverflow(source, params.value_multiplier, value) || common::subOverflow(value, params.fixed, span))
+            return false;
+
+        /// The remainder has the sign of the span: the division is rounded down, not towards zero.
+        const Int64 remainder = span % params.bin;
+        Int64 floored = span - remainder;
+        return (remainder >= 0 || !common::subOverflow(floored, params.bin, floored))
+            && !common::addOverflow(params.fixed, floored, result)
+            && result >= params.range.first && result <= params.range.second;
+    }
+
+    /** The bins of all the values of a block, when the calculation fits for every one of them.
+      * Every step of the calculation is non-decreasing in the value, so it is enough that the least and the
+      * greatest value of the block fit: then the loop has no checks, and the division is by an invariant.
+      * Returns false, and leaves `data` as it is, if one of the two does not fit.
+      */
+    template <typename Values>
+    static bool binAllInTicks(const Values & value_data, const TicksParams & params, PaddedPODArray<DateTime64> & data)
+    {
+        const size_t rows = value_data.size();
+        if (rows == 0)
+            return true;
+
+        Int64 least = ticksOf(value_data[0]);
+        Int64 greatest = least;
+        for (size_t row = 1; row < rows; ++row)
+        {
+            const Int64 value = ticksOf(value_data[row]);
+            least = std::min(least, value);
+            greatest = std::max(greatest, value);
+        }
+
+        Int64 unused = 0;
+        if (!tryBinInTicks(least, params, unused) || !tryBinInTicks(greatest, params, unused))
+            return false;
+
+        const Int64 bin = params.bin;
+        const Int64 fixed = params.fixed;
+        const Int64 value_multiplier = params.value_multiplier;
+        const libdivide::divider<Int64> divider(bin);
+
+        data.resize(rows);
         for (size_t row = 0; row < rows; ++row)
         {
-            if (value_nulls && (*value_nulls)[row])
-            {
-                data.push_back(DateTime64(0));
-                null_map.push_back(UInt8(1));
-                continue;
-            }
-
-            Int64 value = 0;
-            Int64 span = 0;
-            Int64 result = 0;
-            bool fits = !common::mulOverflow(value_data[row].value, value_multiplier, value) && !common::subOverflow(value, fixed, span);
-            if (fits)
-            {
-                /// The remainder has the sign of the span: the division is rounded down, not towards zero.
-                const Int64 remainder = span % bin;
-                Int64 floored = span - remainder;
-                fits = (remainder >= 0 || !common::subOverflow(floored, bin, floored))
-                    && !common::addOverflow(fixed, floored, result)
-                    && result >= min && result <= max;
-            }
-
-            if (fits)
-                data.push_back(DateTime64(result));
-            else
-                insertNanoseconds(*nested, result_datetime_type, binAt(nanosecondsAt(*value_column, value_type, row), bin_nanoseconds, fixed_nanoseconds));
-            null_map.push_back(UInt8(0));
+            const Int64 span = ticksOf(value_data[row]) * value_multiplier - fixed;
+            /// The division is rounded towards zero: a negative span with a remainder goes one bin down.
+            Int64 floored = (span / divider) * bin;
+            floored -= floored > span ? bin : 0;
+            data[row] = DateTime64(fixed + floored);
         }
-        return ColumnNullable::create(std::move(nested), std::move(nulls));
+        return true;
     }
 
     static Int128 nanosecondsAt(const IColumn & column, const IDataType & type, size_t row)
@@ -522,7 +619,7 @@ from SQL.
     factory.registerFunction<FunctionKQLDateTimeBinAt>(FunctionDocumentation{
         .description = "Rounds a datetime down to a timespan multiple counted from a datetime fixed point.",
         .syntax = "kqlDateTimeBinAt(value, binSize, fixedPoint)",
-        .arguments = {{"value", "The datetime to round."}, {"binSize", "The timespan bin size."}, {"fixedPoint", "The datetime fixed point."}},
+        .arguments = {{"value", "The datetime to round: a `DateTime64` or a `DateTime`."}, {"binSize", "The timespan bin size."}, {"fixedPoint", "The datetime fixed point."}},
         .returned_value = {"The rounded datetime."},
         .introduced_in = {26, 8},
         .category = FunctionDocumentation::Category::Arithmetic,

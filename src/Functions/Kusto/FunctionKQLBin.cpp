@@ -1,5 +1,6 @@
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNothing.h>
@@ -140,12 +141,17 @@ private:
             /// Delegate the fixed-point arithmetic to `kqlDateTimeBinAt`. It works over widened
             /// physical ticks, avoiding both timezone-sensitive `dateDiff` and `Int64`
             /// nanosecond overflow for valid `DateTime64` values.
+            /// `kqlDateTimeBinAt` reads a `DateTime` as it is; a date, and a `DateTime` inside
+            /// `LowCardinality`, is widened first.
             KQLPlanBuilder plan(getContext());
             size_t value_slot = plan.argument(arguments[0].type);
             const size_t bin_slot = plan.argument(arguments[1].type);
-            if (KQLPlanBuilder::isNarrowDateTime(value_type))
+            if (KQLPlanBuilder::isNarrowDateTime(value_type) && !isDateTime(removeNullable(arguments[0].type)))
                 value_slot = plan.widenToDateTime64(value_slot);
-            const size_t epoch = plan.constant(plan.slotType(value_slot), Field(DateTime64(0)));
+            DataTypePtr epoch_type = plan.slotType(value_slot);
+            if (isDateTime(removeNullable(epoch_type)))
+                epoch_type = make_intrusive<DataTypeDateTime64>(0);
+            const size_t epoch = plan.constant(epoch_type, Field(DateTime64(0)));
             plan.step("kqlDateTimeBinAt", {value_slot, bin_slot, epoch});
             return std::move(plan).finish(name, arguments);
         }
