@@ -19,6 +19,7 @@
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
+#include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Common/logger_useful.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -1246,7 +1247,26 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
     /// Not for a `RESTORE` either: a table that was created with such a function stays restorable.
     if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
+    {
+        /// The check analyzes the `preprocessor` of a text index over the type of the index column, so the text indices are
+        /// validated first, as `checkProperties` does later: an index of a type it does not support is reported as such
+        /// instead of as a type mismatch of the `preprocessor`.
+        for (const auto & index : metadata.secondary_indices)
+        {
+            if (index.type != TEXT_INDEX_NAME)
+                continue;
+            try
+            {
+                MergeTreeIndexFactory::instance().validate(index, /*is_stored_definition=*/false, *storage_settings);
+            }
+            catch (Exception & e)
+            {
+                e.addMessage("When validating secondary index {}", backQuote(index.name));
+                throw;
+            }
+        }
         MergeTreeData::checkStabilityOfKeyExpressions(metadata, nullptr, args.getLocalContext());
+    }
 
     if (is_fresh_definition && !is_ddl_replay && !is_stored_definition)
         MergeTreeData::checkStoredExpressions(
