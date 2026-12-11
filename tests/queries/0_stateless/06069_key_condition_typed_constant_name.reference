@@ -29,3 +29,5 @@ pk Array(Float64) NaN payload	1
 pk Tuple(Map(String, Float32)) NaN payload	1
 pk LowCardinality(Nullable(Float64)) constant	1
 pk LowCardinality(Nullable(Float64)) NaN	0
+pk SimpleAggregateFunction(any, Float64)	10
+pk SimpleAggregateFunction(any, String)	10
