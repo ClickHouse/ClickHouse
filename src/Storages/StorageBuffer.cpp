@@ -37,7 +37,6 @@
 #include <Processors/Transforms/ReverseTransform.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/StorageAlias.h>
@@ -104,7 +103,6 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
-    extern const int ILLEGAL_COLUMN;
     extern const int NOT_IMPLEMENTED;
     extern const int LOGICAL_ERROR;
     extern const int INFINITE_LOOP;
@@ -1035,13 +1033,15 @@ void StorageBuffer::startup()
 
 size_t StorageBuffer::flushBufferedRowsBeforeShutdown()
 {
-    /// Sequential and without the threshold check: this runs once per shutdown, before any database
+    /// Sequential and without the threshold check: this runs at shutdown, before any database
     /// is gone, and every buffer that holds anything has to move now. The destination may be another
     /// `Buffer` that is drained by a later pass of the caller's loop.
     size_t buffers_flushed = 0;
     for (auto & buffer : buffers)
     {
-        if (flushBuffer(buffer, /*check_thresholds=*/ false, /*locked=*/ false))
+        /// An empty buffer does not count, otherwise the caller would never see a pass that moves nothing.
+        auto lock = buffer.lockForReading();
+        if (buffer.data.rows() && flushBuffer(buffer, /*check_thresholds=*/ false, /*locked=*/ true))
             ++buffers_flushed;
     }
     return buffers_flushed;
@@ -1518,10 +1518,6 @@ void StorageBuffer::checkAlterIsPossible(const AlterCommands & commands, Context
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Alter of type '{}' is not supported by storage {}",
                 command.type, getName());
 
-        if (!command.ignore && tryExtractQuantizedCodecParams(command.codec))
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't support the Quantized codec of column {}",
-                getName(), backQuote(command.column_name));
-
         if (command.type == AlterCommand::Type::DROP_COLUMN && !command.clear)
         {
             if (!name_deps)
@@ -1700,9 +1696,6 @@ void registerStorageBuffer(StorageFactory & factory)
             columns = destination_metadata->getColumns();
             columns.clearColumnTTLs();
         }
-
-        if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
-            checkNoQuantizedCodec(columns.getAll(), args.engine_name);
 
         return std::make_shared<StorageBuffer>(
             args.table_id,
