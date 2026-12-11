@@ -8037,7 +8037,7 @@ void ClientBase::addOptionsToTheClientConfiguration(const CommandLineOptions & o
         getClientConfiguration().setBool("highlight", options["highlight"].as<bool>());
     if (options.contains("hints") && !options["hints"].defaulted())
         getClientConfiguration().setBool("hints", options["hints"].as<bool>());
-    if (options.contains("autocomplete_model"))
+    if (options.contains("autocomplete_model") && !options["autocomplete_model"].defaulted())
         getClientConfiguration().setBool("autocomplete_model", options["autocomplete_model"].as<bool>());
     if (options.contains("history_file"))
     {
