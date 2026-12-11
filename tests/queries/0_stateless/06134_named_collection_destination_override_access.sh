@@ -27,6 +27,9 @@ function cleanup()
         DROP NAMED COLLECTION IF EXISTS ${nc}_s3;
         DROP NAMED COLLECTION IF EXISTS ${nc}_s3_url;
         DROP NAMED COLLECTION IF EXISTS ${nc}_remote;
+        DROP NAMED COLLECTION IF EXISTS ${nc}_kafka;
+        DROP NAMED COLLECTION IF EXISTS ${nc}_pg;
+        DROP TABLE IF EXISTS kafka_destination;
     "
 }
 trap cleanup EXIT
@@ -36,6 +39,7 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
     CREATE USER $user;
     GRANT SOURCES, CREATE TEMPORARY TABLE ON *.* TO $user;
     GRANT CREATE DICTIONARY ON ${CLICKHOUSE_DATABASE}.* TO $user;
+    GRANT CREATE TABLE ON ${CLICKHOUSE_DATABASE}.* TO $user;
     GRANT SELECT ON system.one TO $user;
     GRANT NAMED COLLECTION ON * TO $user;
     CREATE NAMED COLLECTION ${nc}_headers AS
@@ -50,6 +54,10 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
     CREATE NAMED COLLECTION ${nc}_s3_url AS
         url = 'http://127.0.0.1:1/bucket/', access_key_id = 'key', secret_access_key = 'secret', format = 'TSV', structure = 'x UInt8';
     CREATE NAMED COLLECTION ${nc}_remote AS user = 'default', password = 'secret', table = 'one', database = 'system';
+    CREATE NAMED COLLECTION ${nc}_kafka AS
+        \`kafka.sasl.mechanism\` = 'OAUTHBEARER', \`kafka.sasl.oauthbearer.method\` = 'oidc',
+        \`kafka.sasl.oauthbearer.client.id\` = 'client', \`kafka.sasl.oauthbearer.client.secret\` = 'secret';
+    CREATE NAMED COLLECTION ${nc}_pg AS host = '127.0.0.1', port = 5432, user = 'u', password = 'secret', db = 'db';
 "
 
 while IFS= read -r query; do
@@ -70,6 +78,9 @@ SELECT * FROM remote(${nc}_remote, host = '127.0.0.1')
 SELECT * FROM remote(${nc}_remote, hostname = '127.0.0.1', port = 1)
 SELECT * FROM remote(${nc}_remote_overridable, port = 1)
 CREATE DICTIONARY dict_destination (x UInt8) PRIMARY KEY x SOURCE(HTTP(NAME ${nc}_headers URL 'http://127.0.0.1:1/' FORMAT 'TSV')) LAYOUT(FLAT()) LIFETIME(0)
+CREATE DICTIONARY dict_destination (x UInt8) PRIMARY KEY x SOURCE(POSTGRESQL(NAME ${nc}_pg replica(host '127.0.0.1' port 5432 priority 1) TABLE 't')) LAYOUT(FLAT()) LIFETIME(0)
+CREATE TABLE kafka_destination (payload String) ENGINE = Kafka(${nc}_kafka, \`kafka.sasl.oauthbearer.token.endpoint.url\` = 'http://127.0.0.1:1/token') SETTINGS kafka_broker_list = 'broker:9092', kafka_topic_list = 'topic', kafka_group_name = 'group', kafka_format = 'JSONEachRow'
+CREATE TABLE kafka_destination (payload String) ENGINE = Kafka(${nc}_kafka, \`kafka.bootstrap_servers\` = 'broker:9092') SETTINGS kafka_topic_list = 'topic', kafka_group_name = 'group', kafka_format = 'JSONEachRow'
 EOF
 
 echo "absolute file names would replace the stored url"

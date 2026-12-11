@@ -401,8 +401,8 @@ void registerDictionarySourceHTTP(DictionarySourceFactory & factory)
                 {"url", maskQuotedURLCredentials},
                 {"endpoint", maskQuotedURLCredentials},
             },
-            .destination_keys = {"url", "endpoint"},
             .is_secret_source_key = isNamedCollectionHeaderValueKey,
+            .destination_keys = {"url", "endpoint"},
         },
         Documentation{
         .description = R"DOCS_MD(

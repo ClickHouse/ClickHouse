@@ -132,7 +132,7 @@ SecretArgumentsSpec kafkaSecretArguments()
                     finder.markSecretArgument(i, /* argument_is_named= */ true);
             }
         },
-        .destination_keys = {"kafka_broker_list"},
+        .destination_keys = {"kafka_broker_list", "kafka.sasl.oauthbearer.token.endpoint.url"},
     };
 }
 

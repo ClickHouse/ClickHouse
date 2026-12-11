@@ -117,6 +117,7 @@ namespace
             {"kafka_sasl_mechanism", "sasl.mechanism"},
             {"kafka_sasl_username", "sasl.username"},
             {"kafka_sasl_password", "sasl.password"},
+            {"kafka_broker_list", "metadata.broker.list"},
             {"kafka_compression_codec", "compression.codec"},
             {"kafka_compression_level", "compression.level"},
             {"kafka_autodetect_client_rack", "client.rack"},
@@ -137,6 +138,8 @@ namespace
             /// `log_level` is the only property of the Kafka client with an underscore.
             if (property.name != "log_level")
                 std::ranges::replace(property.name, '_', '.');
+            if (property.name == "bootstrap.servers")
+                property.name = "metadata.broker.list";
             return property;
         }
         return std::nullopt;
@@ -187,6 +190,16 @@ namespace
         if (key_root != key || other_root != other)
             return areEquivalentKeys(key_root, other_root);
         return false;
+    }
+
+    /// Whether `key` sets the destination `destination`. Every spelling of a Kafka client property is the same destination.
+    bool isDestinationKey(std::string_view key, std::string_view destination)
+    {
+        if (areEquivalentKeys(key, destination))
+            return true;
+        const auto key_property = getKafkaProperty(key);
+        const auto destination_property = getKafkaProperty(destination);
+        return key_property && destination_property && key_property->name == destination_property->name;
     }
 
     struct StoredKeyOverride
@@ -253,7 +266,7 @@ void checkNamedCollectionOverride(
     /// A destination the collection does not store would send the stored credentials wherever the user chooses.
     const auto normalized_key = normalizeKey(key);
     const bool is_destination = std::ranges::any_of(
-        spec.destination_keys, [&](const String & destination) { return areEquivalentKeys(normalized_key, destination); });
+        spec.destination_keys, [&](const String & destination) { return isDestinationKey(normalized_key, destination); });
     if (stored_key_override.requires_privilege || (is_destination && !stored_key_override.explicitly_overridable))
         context->checkAccess(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, collection.getName());
 }
@@ -279,6 +292,16 @@ void checkNamedCollectionOverridesInDictionarySource(
             continue;
 
         checkNamedCollectionOverride(*collection, key, context, spec);
+
+        /// The `MySQL` and `PostgreSQL` sources read `replica` elements, which set the host and the port of a replica
+        /// that receives the stored credentials. Each of their keys overrides the stored key of the same name.
+        if (key.starts_with("replica"))
+        {
+            Poco::Util::AbstractConfiguration::Keys replica_keys;
+            config.keys(config_prefix + "." + key, replica_keys);
+            for (const auto & replica_key : replica_keys)
+                checkNamedCollectionOverride(*collection, replica_key, context, spec);
+        }
     }
 }
 
