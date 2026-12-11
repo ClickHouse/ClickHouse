@@ -458,8 +458,17 @@ size_t MaterializedPostgreSQLConsumer::readTupleData(
                 }
                 break;
             }
-            case 'b': /// Binary data.
+            case 'b': /// Binary formatted value
             {
+                /// It has the layout of a text formatted value: the length and the bytes. The value is not processed,
+                /// but its bytes have to be skipped, so that the next value is read from its own position.
+                Int32 col_len = readInt32(message, pos, size);
+                if (col_len < 0)
+                    throw Exception(ErrorCodes::INCORRECT_DATA,
+                        "Replication message has a value of a negative size {} in column {}", col_len, column_idx);
+                checkMessageHasBytes(pos, size, static_cast<size_t>(col_len));
+                pos += 2 * static_cast<size_t>(col_len);
+
                 LOG_WARNING(log, "We do not yet process this format of data, will insert default value");
                 insertDefaultValue(storage_data, column_idx);
                 break;
@@ -838,9 +847,9 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
             {
                 case 'n': /// NULL
                 case 'u': /// Unchanged TOAST value
-                case 'b': /// Binary data: `readTupleData` does not read it, see there.
                     break;
                 case 't': /// Text formatted value
+                case 'b': /// Binary formatted value: the same layout, the length and the bytes
                 {
                     Int32 value_size = readInt32(replication_message, tuple_pos, size);
                     if (value_size < 0)
