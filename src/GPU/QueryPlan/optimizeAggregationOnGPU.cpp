@@ -73,9 +73,6 @@ namespace
         return {}; \
     } while (false)
 
-/// The device views the rows of a part with 32-bit indexes.
-constexpr size_t max_rows_per_part = (1UL << 31) - 1;
-
 /// The aggregation of the node, if the device can compute it: final values of one aggregation, of aggregates the device
 /// computes each on its own, a `count` of no argument and every other aggregate of one, without parameters.
 const AggregatingStep * aggregationOnDevice(const QueryPlan::Node & node, const QueryPlanOptimizationSettings & settings)
@@ -271,9 +268,8 @@ std::optional<RangesInDataParts> matchParts(
     if (!mutations)
         GPU_AGGREGATION_REFUSE("the read has no mutations snapshot");
 
-    if (mutations->hasDataMutations() || mutations->hasAlterMutations() || mutations->hasMetadataMutations()
-        || mutations->hasPatchParts() || mutations->hasLightweightDeletedMask())
-        GPU_AGGREGATION_REFUSE("the table has mutations, patch parts or a lightweight delete mask");
+    if (const char * reason = whyNotReadOnDevice(*mutations))
+        GPU_AGGREGATION_REFUSE(fmt::format("the table has {}", reason));
 
     if (reading.getMergeTreeData().hasEnabledMaskingPolicies(reading.getContext()))
         GPU_AGGREGATION_REFUSE("a masking policy applies to the table");
@@ -287,13 +283,10 @@ std::optional<RangesInDataParts> matchParts(
         if (part->isProjectionPart() || part_with_ranges.parent_part)
             GPU_AGGREGATION_REFUSE("a projection part");
 
-        if (part->hasLightweightDelete())
-            GPU_AGGREGATION_REFUSE("a part with a lightweight delete mask");
+        if (const char * reason = whyNotReadOnDevice(*mutations, part))
+            GPU_AGGREGATION_REFUSE(reason);
 
-        if (!mutations->getOnFlyMutationCommandsForPart(part).empty() || !mutations->getPatchesForPart(part).empty())
-            GPU_AGGREGATION_REFUSE("a part with an on-the-fly mutation or a patch");
-
-        if (part->rows_count > max_rows_per_part)
+        if (part->rows_count > GPU::max_batch_rows)
             GPU_AGGREGATION_REFUSE("a part with more rows than the device can view at once");
 
         if (part->rows_count == 0)
@@ -317,17 +310,16 @@ std::optional<RangesInDataParts> matchParts(
 
             /// Of a compact part, the device reads only columns of a fixed width: the bytes of a string in `data.bin`
             /// are followed by those of the next column of the granule, and only their sizes tell where they end.
-            if (compact && GPU::isStringKey(*column.type))
+            if (compact && isString(*column.type))
                 GPU_AGGREGATION_REFUSE("a string column of a compact part");
 
             /// The device reads a string's bytes from its own file and their sizes from the `.size` stream beside it,
             /// which parts written before `string_serialization_version` was `with_size_stream` do not have: their sizes
             /// are inline, a varint before each string.
-            if (GPU::isStringKey(*column.type))
+            if (isString(*column.type))
             {
-                ISerialization::SubstreamPath sizes_path;
-                sizes_path.push_back(ISerialization::Substream::StringSizes);
-                if (!IMergeTreeDataPart::getStreamNameForColumn(column, sizes_path, ".bin", part->checksums, part->storage.getSettings()))
+                if (!IMergeTreeDataPart::getStreamNameForColumn(
+                        column, MergeTreeCompressedColumnsReader::stringSizesPath(), ".bin", part->checksums, part->storage.getSettings()))
                     GPU_AGGREGATION_REFUSE("a part that keeps the sizes of a string read inline rather than in a stream of their own");
             }
         }
@@ -408,7 +400,7 @@ bool aggregatesInOrder(const ReadFromMergeTree & reading, const std::vector<Name
     }
     for (const auto & key : keys)
     {
-        if (GPU::isStringKey(*key.type))
+        if (isString(*key.type))
             GPU_IN_ORDER_REFUSE("a key of varying width");
     }
 
@@ -627,7 +619,7 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
                 for (const auto & input : compiled->columns)
                 {
                     const auto input_column = read_column_of(input.name);
-                    if (!input_column || !input_column->type->equals(*input.type) || GPU::isStringKey(*input_column->type)
+                    if (!input_column || !input_column->type->equals(*input.type) || isString(*input_column->type)
                         || !GPU::columnTypeOf(*input_column->type))
                         GPU_AGGREGATION_REFUSE("a computed argument of a column that is not a stored column of a fixed width");
                     if (key_names.contains(input_column->name))

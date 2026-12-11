@@ -27,15 +27,6 @@ namespace ErrorCodes
 namespace
 {
 
-Names namesOf(const std::vector<NameAndTypePair> & columns)
-{
-    Names names;
-    names.reserve(columns.size());
-    for (const auto & column : columns)
-        names.push_back(column.name);
-    return names;
-}
-
 /// The bytes of a mask of `rows` rows, a bit each, as cuDF allocates them: in words of 32 bits, padded to 64 bytes.
 size_t maskBytesOf(size_t rows)
 {

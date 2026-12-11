@@ -164,7 +164,6 @@ protected:
         if (!done)
         {
             done = true;
-            data->group_by->finishLane(lane);
             previous.reset();
             is_last = data->num_finished.fetch_add(1) + 1 == data->streams.size();
             if (is_last)

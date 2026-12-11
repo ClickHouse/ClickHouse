@@ -6,10 +6,13 @@
 
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
+#include <Common/memory.h>
 #include <Compression/CompressionCodecGDeflate.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/ICompressionCodec.h>
 #include <base/unaligned.h>
+
+#include <cuda/cmath>
 
 #include <algorithm>
 #include <optional>
@@ -33,11 +36,6 @@ namespace
 
 /// Where each compressed chunk starts on the device, see `nvcompZstdRequiredDecompressionAlignment`.
 constexpr size_t compressed_alignment = 8;
-
-size_t alignedUp(size_t bytes)
-{
-    return (bytes + compressed_alignment - 1) / compressed_alignment * compressed_alignment;
-}
 
 }
 
@@ -73,7 +71,7 @@ void CompressedHostColumn::append(std::string_view block, size_t decompressed_by
     kept_bytes += kept;
     expanded_bytes += decompressed_bytes;
 
-    bytes.resize_fill(alignedUp(bytes.size()), 0);
+    bytes.resize_fill(Memory::alignUp(bytes.size(), compressed_alignment), 0);
     const size_t offset = bytes.size();
     appendHostBytes(bytes, payload);
 
@@ -90,14 +88,14 @@ void CompressedHostColumn::append(std::string_view block, size_t decompressed_by
         throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "A GDeflate block of {} bytes", payload.size());
     const size_t num_chunks = unalignedLoadLittleEndian<UInt32>(payload.data());
     const size_t header_bytes = sizeof(UInt32) * (1 + num_chunks);
-    if (num_chunks != (decompressed_bytes + chunk_bytes - 1) / chunk_bytes || header_bytes > payload.size())
+    if (num_chunks != cuda::ceil_div(decompressed_bytes, chunk_bytes) || header_bytes > payload.size())
         throw Exception(
             ErrorCodes::CANNOT_DECOMPRESS,
             "A GDeflate block of {} bytes holds {} chunks, where {} expanded bytes make {}",
             payload.size(),
             num_chunks,
             decompressed_bytes,
-            (decompressed_bytes + chunk_bytes - 1) / chunk_bytes);
+            cuda::ceil_div(decompressed_bytes, chunk_bytes));
 
     size_t at = header_bytes;
     for (size_t i = 0; i < num_chunks; ++i)
@@ -112,7 +110,7 @@ void CompressedHostColumn::append(std::string_view block, size_t decompressed_by
             .compressed_bytes = compressed_bytes,
             .decompressed_bytes = std::min(chunk_bytes, decompressed_bytes - i * chunk_bytes),
         });
-        at = (at + compressed_bytes + chunk_alignment - 1) / chunk_alignment * chunk_alignment;
+        at = Memory::alignUp(at + compressed_bytes, chunk_alignment);
     }
 }
 

@@ -42,9 +42,6 @@ constexpr size_t remote_read_buffer_bytes = 4UL << 20;
 /// ran out of the 24 GB of an A10G; of 128 MiB took 1.4 s, as long as of 64 MiB.
 constexpr size_t device_memory_share_of_batches = 8;
 
-/// cuDF takes at most this many rows in a column.
-constexpr size_t max_batch_rows = (1UL << 31) - 1;
-
 /// The batches of a task that a reader takes from the pool: it reads its streams on from one batch of a task to the next,
 /// while a task of one batch would start them, and their prefetches, anew at every batch. Over S3, tasks of 16 batches
 /// took cold queries of TPC-H 30-45% longer than of 4, too few to keep 32 readers busy to the end.
@@ -54,9 +51,31 @@ constexpr size_t batches_per_task = 4;
 /// TPC-H A15 that a skip index leaves made two tasks of the batches by bytes, which two of the 32 readers read in 1.1 s.
 constexpr size_t min_batch_rows = 1UL << 18;
 
+}
+
 /// The reader reads the columns of a part as they are stored. The read on the CPU changes them as it reads them where a
 /// mutation is not applied to the part yet: an `UPDATE`, an `ALTER` of a type, a `DROP COLUMN` of a column added again since,
 /// whose obsolete values are still in the part, a patch part or a lightweight delete. So none of them may be pending.
+const char * whyNotReadOnDevice(const MergeTreeData::IMutationsSnapshot & mutations)
+{
+    if (mutations.hasDataMutations() || mutations.hasAlterMutations() || mutations.hasMetadataMutations() || mutations.hasPatchParts()
+        || mutations.hasLightweightDeletedMask())
+        return "mutations, patch parts or a lightweight delete mask";
+    return nullptr;
+}
+
+const char * whyNotReadOnDevice(const MergeTreeData::IMutationsSnapshot & mutations, const MergeTreeData::DataPartPtr & part)
+{
+    if (part->hasLightweightDelete())
+        return "a part with a lightweight delete mask";
+    if (!mutations.getOnFlyMutationCommandsForPart(part).empty() || !mutations.getPatchesForPart(part).empty())
+        return "a part with an on-the-fly mutation or a patch";
+    return nullptr;
+}
+
+namespace
+{
+
 void checkNoPendingMutations(const StorageSnapshotPtr & storage_snapshot, const RangesInDataParts & parts)
 {
     const auto * snapshot_data
@@ -65,18 +84,13 @@ void checkNoPendingMutations(const StorageSnapshotPtr & storage_snapshot, const 
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A read on the GPU without the mutations snapshot of its table");
 
     const auto & mutations = *snapshot_data->mutations_snapshot;
-    if (mutations.hasDataMutations() || mutations.hasAlterMutations() || mutations.hasMetadataMutations() || mutations.hasPatchParts()
-        || mutations.hasLightweightDeletedMask())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A read on the GPU of a table with mutations, patch parts or a lightweight delete mask");
+    if (const char * reason = whyNotReadOnDevice(mutations))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A read on the GPU of a table with {}", reason);
 
     for (const auto & part : parts)
     {
-        if (part.data_part->hasLightweightDelete() || !mutations.getOnFlyMutationCommandsForPart(part.data_part).empty()
-            || !mutations.getPatchesForPart(part.data_part).empty())
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "A read on the GPU of part {}, which has a lightweight delete, a mutation to apply on the fly or a patch",
-                part.data_part->name);
+        if (const char * reason = whyNotReadOnDevice(mutations, part.data_part))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A read on the GPU of part {}, {}", part.data_part->name, reason);
     }
 }
 
@@ -115,7 +129,7 @@ size_t batchRowsOf(const RangesInDataParts & parts, const GPUReadSettings & read
     }
 
     const double batch_rows = static_cast<double>(batch_bytes) / std::max(row_bytes, 1.0);
-    return std::clamp<size_t>(static_cast<size_t>(batch_rows), 1, max_batch_rows);
+    return std::clamp<size_t>(static_cast<size_t>(batch_rows), 1, GPU::max_batch_rows);
 }
 
 /// The ranges of the parts cut into batches of at most `batch_rows` rows and at least a granule, so that every column of a

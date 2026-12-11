@@ -4,6 +4,8 @@
 
 #include <cuda/stream_ref>
 
+#include <string>
+
 namespace DB::GPU
 {
 
@@ -20,6 +22,13 @@ public:
     virtual DeviceColumnView value(size_t index) const = 0;
 };
 
+/// That `lane` is one of the `num_lanes` of a `GROUP BY`.
+__host__ inline void checkLane(size_t lane, size_t num_lanes)
+{
+    if (lane >= num_lanes)
+        throwGPUError(("lane " + std::to_string(lane) + " of a `GROUP BY` of " + std::to_string(num_lanes)).c_str());
+}
+
 /** A device `GROUP BY` of one step, which the batches of several lanes go into at once, and whose groups come out in
   * parts, finalized each on its own, several at once, as many as the strategy makes; of some strategies, also parts of the
   * groups that batches finish as they come, see `takeFinishedGroups`. A lane is one of the `num_lanes` the object is made
@@ -33,7 +42,7 @@ public:
     virtual ~IGroupByStrategy() = default;
 
     /// Leaves out the rows that `kept` leaves out. The columns and the mask must stay alive until the next batch of `lane`,
-    /// or its `finishLane`.
+    /// or after its last batch until the lane is done.
     virtual void addBatch(
         size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
         = 0;
@@ -43,10 +52,7 @@ public:
     /// them, a raw pointer, as the island and ClickHouse have their standard libraries of their own.
     virtual IFinishedGroups * takeFinishedGroups(size_t /*lane*/) { return nullptr; }
 
-    /// After the last batch of `lane`: its columns may go.
-    virtual void finishLane(size_t lane) = 0;
-
-    /// Once every lane is finished: how many parts the groups come out in, at least one.
+    /// Once every lane has added its last batch: how many parts the groups come out in, at least one.
     virtual size_t finalize() = 0;
 
     /// After `finalize`: the groups of part `part`, on `stream`, which `key` and `value` view until the object goes. Every

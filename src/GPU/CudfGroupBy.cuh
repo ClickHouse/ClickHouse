@@ -33,7 +33,6 @@ public:
     __host__ void addBatch(
         size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
         override;
-    __host__ void finishLane(size_t lane) override;
     /// The buckets: `num_buckets`.
     __host__ size_t finalize() override;
     __host__ size_t finalizePart(size_t part, cuda::stream_ref stream) override;
@@ -67,7 +66,6 @@ public:
         size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
         override;
     __host__ IFinishedGroups * takeFinishedGroups(size_t lane) override;
-    __host__ void finishLane(size_t lane) override;
     /// One part: the open groups of the batches, merged by `finalizePart`.
     __host__ size_t finalize() override;
     __host__ size_t finalizePart(size_t part, cuda::stream_ref stream) override;

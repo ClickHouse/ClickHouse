@@ -679,8 +679,7 @@ struct CucoGroupBy::Impl
     void addBatch(
         size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref batch_stream)
     {
-        if (lane >= last_passes.size())
-            throwGPUError(("lane " + std::to_string(lane) + " of a `GROUP BY` of " + std::to_string(last_passes.size())).c_str());
+        checkLane(lane, last_passes.size());
         const size_t rows = keys.empty() ? 0 : keys[0].rows();
         if (rows == 0)
             return;
@@ -690,16 +689,8 @@ struct CucoGroupBy::Impl
         const auto device_aggregates
             = cudf::detail::make_device_uvector_async(host_aggregates, batch_stream, cudf::get_current_device_resource_ref());
         batch.aggregates = device_aggregates.data();
-        try
-        {
-            addRows(lane, batch, rows, batch_stream);
-        }
-        catch (...)
-        {
-            /// The copy may be queued yet, and `host_aggregates` goes with the exception.
-            cudaStreamSynchronize(batch_stream.get());
-            throw;
-        }
+        /// The copy may be queued yet, and `host_aggregates` goes with an exception.
+        waitOnFailure(batch_stream, [&] { addRows(lane, batch, rows, batch_stream); });
 
         /// The rows of strings too long for the table, by a mask that lives until the next batch of the lane, as the
         /// columns do.
@@ -709,12 +700,6 @@ struct CucoGroupBy::Impl
             long_strings->addBatch(
                 lane, keys, values, DeviceBitmask{.words = static_cast<const uint32_t *>(long_rows[lane].data()), .rows = rows}, batch_stream);
         }
-    }
-
-    void finishLane(size_t lane)
-    {
-        if (long_strings)
-            long_strings->finishLane(lane);
     }
 
     size_t finalize()
@@ -832,8 +817,8 @@ private:
             throwGPUError("a batch of other columns than its `GROUP BY` takes");
         if (rows > std::numeric_limits<uint32_t>::max())
             throwGPUError(("a batch of " + std::to_string(rows) + " rows for a `GROUP BY` in a hash table").c_str());
-        if (!kept.keepsAll() && kept.rows != rows)
-            throwGPUError(("a filter of " + std::to_string(kept.rows) + " rows over " + std::to_string(rows)).c_str());
+        if (!kept.keepsAll())
+            checkFilterOf(kept, rows);
 
         Batch batch{
             .num_aggregates = static_cast<uint32_t>(aggregates.size()),
@@ -902,7 +887,8 @@ private:
                     empty_key_seen.data(),
                     first_pass && long_strings ? static_cast<uint32_t *>(long_rows[lane].data()) : nullptr,
                     first_pass && long_strings ? num_long_rows->data() : nullptr);
-                try
+                /// The kernel may run, and no event has it: the table must not go before it.
+                waitOnFailure(batch_stream, [&]
                 {
                     checkLaunch("Cannot launch the kernel that adds a batch to a `GROUP BY`");
                     checkCuda(
@@ -917,13 +903,7 @@ private:
                                 batch_stream.get()),
                             "Cannot copy the count of the rows of long strings of a `GROUP BY`");
                     last_pass->record(batch_stream);
-                }
-                catch (...)
-                {
-                    /// The kernel may run, and no event has it: the table must not go before it.
-                    cudaStreamSynchronize(batch_stream.get());
-                    throw;
-                }
+                });
             }
 
             /// Without the mutex, so that the other lanes go on. Not for the whole stream, which other lanes and queries share.
@@ -1254,7 +1234,7 @@ CucoGroupBy::CucoGroupBy(
 {
     if (!canGroup(keys, values, aggregates))
         throwGPUError("a `GROUP BY` in a hash table of keys or aggregates it does not take");
-    if (stream.get() == cudaStreamLegacy || stream.get() == nullptr)
+    if (isDefaultStream(stream))
         throwGPUError("a `GROUP BY` in a hash table on the device's default stream, which every other stream waits for");
     impl = guarded("making a `GROUP BY` in a hash table", [&]
     {
@@ -1268,11 +1248,6 @@ void CucoGroupBy::addBatch(
     size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
 {
     guarded("adding a batch to a `GROUP BY` in a hash table", [&] { impl->addBatch(lane, keys, values, kept, stream); });
-}
-
-void CucoGroupBy::finishLane(size_t lane)
-{
-    guarded("finishing a lane of a `GROUP BY` in a hash table", [&] { impl->finishLane(lane); });
 }
 
 size_t CucoGroupBy::finalize()

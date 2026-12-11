@@ -69,30 +69,13 @@ public:
     /// piece of each column, for a part opened ahead. Reading prefetches the next piece of a column after each one.
     void prefetchStart();
 
-    /// The stream of `column` of a wide part at `substream_path`, read by its `ranges`.
-    static std::unique_ptr<MergeTreeReaderStream> openStream(
-        const IMergeTreeDataPart & part,
-        const NameAndTypePair & column,
-        const MergeTreeReaderSettings & settings,
-        const MarkRanges & ranges,
-        const ISerialization::SubstreamPath & substream_path = {});
-
-    /// The one stream of `data.bin` of a compact part, which every column of it reads, read by its `ranges`.
-    static std::shared_ptr<MergeTreeReaderStream> openCompactStream(
-        const IMergeTreeDataPart & part, const MergeTreeReaderSettings & settings, const MarkRanges & ranges);
-
     /// Whether each block of `data.bin` of a compact part that holds any of `columns` of a granule holds nothing else, as
     /// the part is written with `compress_per_column_in_compact_parts`: the device then takes every block whole.
     static bool compactBlocksHoldOneColumn(
         const IMergeTreeDataPart & part, const std::vector<NameAndTypePair> & columns, const MergeTreeReaderSettings & settings);
 
+    /// The substream of the sizes of a `String`, the `.size` stream.
     static ISerialization::SubstreamPath stringSizesPath();
-
-    /// The column of the marks of `column` in `part`: 0 of a wide part.
-    static size_t markColumnOf(const IMergeTreeDataPart & part, const NameAndTypePair & column);
-
-    /// The decompressed bytes of the stream of `column` at `substream_path` in `part`.
-    static size_t streamBytesOf(const IMergeTreeDataPart & part, const NameAndTypePair & column, const ISerialization::SubstreamPath & substream_path);
 
 private:
     struct ColumnStream;

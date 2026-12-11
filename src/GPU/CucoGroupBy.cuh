@@ -39,8 +39,6 @@ public:
     void addBatch(
         size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
         override;
-    /// Nothing for the table: `addBatch` returns once its rows are in.
-    void finishLane(size_t lane) override;
     /// Gathers the groups, waiting for their count.
     size_t finalize() override;
     /// A view of the gathered groups: nothing to finalize.
