@@ -2339,7 +2339,6 @@ static QueryPlanNode buildPhysicalJoinImpl(
                 throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION, "ASOF join does not support multiple inequality predicates in JOIN ON expression");
             found_asof_predicate_it = it;
 
-            /// the common type string would order enums by name, not by value
             if (comparesStringWithEnum(lhs.getType(), rhs.getType()) || comparesStringWithEnum(rhs.getType(), lhs.getType()))
                 throw Exception(
                     ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
