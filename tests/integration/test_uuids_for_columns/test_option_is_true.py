@@ -26,6 +26,7 @@ node_1 = cluster.add_instance(
         "configs/enable_uuids_for_columns_is_true.xml",
     ],
     with_zookeeper=True,
+    stay_alive=True,
     macros={"shard": 1, "replica": 1},
 )
 
@@ -36,6 +37,7 @@ node_2 = cluster.add_instance(
         "configs/enable_uuids_for_columns_is_true.xml",
     ],
     with_zookeeper=True,
+    stay_alive=True,
     macros={"shard": 1, "replica": 2},
 )
 
@@ -47,6 +49,7 @@ node_3 = cluster.add_instance(
         "configs/enable_uuids_for_columns_is_true.xml",
     ],
     with_zookeeper=True,
+    stay_alive=True,
     macros={"shard": 1, "replica": 2},
 )
 
@@ -221,7 +224,7 @@ def test_uuid_survives_restart(started_cluster):
     uuid_before = column_uuid(node_1, "uuid_restart_table", "value")
     assert uuid_before != "00000000-0000-0000-0000-000000000000"
 
-    node_1.restart()
+    node_1.restart_clickhouse()
 
     assert column_uuid(node_1, "uuid_restart_table", "value") == uuid_before
 
@@ -362,7 +365,7 @@ def test_create_as_table_after_disabling(started_cluster):
         node_1.exec_in_container(
             ["bash", "-c", f"sed -i 's|true|false|' {config}"]
         )
-        node_1.restart()
+        node_1.restart_clickhouse()
 
         assert (
             node_1.query(
@@ -389,4 +392,4 @@ def test_create_as_table_after_disabling(started_cluster):
         node_1.exec_in_container(
             ["bash", "-c", f"sed -i 's|false|true|' {config}"]
         )
-        node_1.restart()
+        node_1.restart_clickhouse()
