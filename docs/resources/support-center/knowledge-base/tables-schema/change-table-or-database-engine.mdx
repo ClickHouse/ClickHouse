@@ -30,9 +30,10 @@ Copying and cloning take the data as it is when they start, so later changes are
 
 1. Stop all inserts, updates and deletes. For a `Merge` table, stop them on the tables it reads from.
 2. Wait for the running ones to finish. A mutation such as `ALTER TABLE ... DELETE` is finished when [`system.mutations`](/reference/system-tables/mutations) shows `is_done = 1` for it.
-3. If you use [asynchronous inserts](/concepts/features/operations/insert/asyncinserts) with `wait_for_async_insert = 0`, run [`SYSTEM FLUSH ASYNC INSERT QUEUE`](/reference/statements/system#flush-async-insert-queue).
+3. If you use [asynchronous inserts](/concepts/features/operations/insert/asyncinserts) with `wait_for_async_insert = 0`, run [`SYSTEM FLUSH ASYNC INSERT QUEUE`](/reference/statements/system#flush-async-insert-queue) on every node.
 4. If you insert through a [`Distributed`](/reference/engines/table-engines/special/distributed) table, run [`SYSTEM FLUSH DISTRIBUTED`](/reference/statements/system#flush-distributed) for that table on every node.
 5. For a `Replicated*MergeTree` table, run [`SYSTEM SYNC REPLICA`](/reference/statements/system#sync-replica) on the replica where you copy or clone it. Then it has the rows inserted on the other replicas.
+6. If the table has [lightweight updates](/reference/statements/update), run [`ALTER TABLE ... APPLY PATCHES`](/reference/statements/alter/apply-patches) and wait for it as in step 2. `CLONE AS` and `ALTER TABLE ... ATTACH PARTITION ALL FROM` fail while the updates are not applied. A `CLONE AS` that fails for this reason leaves an empty table: drop it before you try again.
 
 Resume the writes when the new table or database is in place.
 
@@ -160,5 +161,7 @@ Stop the queries to the database first. Until the last statement has run, its ta
 For other changes, for example from `Atomic` to [`Replicated`](/reference/engines/database-engines/replicated), create the new database and its tables. Then copy the rows with `INSERT INTO ... SELECT`. [Stop the writes](#stop-the-writes-first) to the tables before the copy: changes made after it has started are not in the new database.
 
 Create the materialized views after you copy the rows of their source tables. Otherwise, the copy of a source table also writes into the target table of the view, and copying the target table adds the same rows again. A view without `TO` keeps its rows in an inner table. After you create the view, copy them with `INSERT INTO new_db.view SELECT * FROM old_db.view`.
+
+A [refreshable materialized view](/reference/statements/create/view#refreshable-materialized-view) refreshes as soon as it is created. If you copy its target table, create the view with `EMPTY`, so that its first refresh happens at its next scheduled time. Don't copy the target table of an `APPEND INCREMENTAL` view: its first refresh reads all the rows of its source table again.
 
 In a `Replicated` database, only the rows of `Replicated*MergeTree` tables are replicated. `RENAME TABLE` cannot move a table into or out of a `Replicated` database.
