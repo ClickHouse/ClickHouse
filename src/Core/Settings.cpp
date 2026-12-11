@@ -2420,7 +2420,7 @@ Possible values:
         {"26.1", false, true, "Default enable"}, \
         {"25.9", false, false, "New setting"}) \
     DECLARE(UInt64, use_skip_indexes_on_data_read_per_task, 1, R"(
-Lets each read task evaluate the skip indexes at data reading time (`use_skip_indexes_on_data_read`) over its own ranges, instead of one thread evaluating them over the whole part while the other threads reading the part wait. Applies to reads without order, without `FINAL` and without `use_indexes_refiner_in_read_pools`, when every skip index evaluated at read time has granules much smaller than a task and there is no top-K pruning, runtime filter or projection index.
+Lets each read task evaluate the skip indexes at data reading time (`use_skip_indexes_on_data_read`) over its own ranges, instead of one thread evaluating them over the whole part while the other threads reading the part wait. Applies to reads without order, without `FINAL` and without `use_indexes_refiner_in_read_pools`, when every skip index evaluated at read time has `GRANULARITY 1` and there is no top-K pruning, runtime filter or projection index.
 
 Possible values:
 

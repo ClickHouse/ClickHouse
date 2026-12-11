@@ -37,8 +37,6 @@ public:
     MergeTreeReadTaskPtr getTask(size_t task_idx, MergeTreeReadTask * previous_task) override;
 
     size_t getMinMarksPerRequest() const { return min_marks_per_request; }
-    /// The marks a task reads at least, while the assignment lasts; a request is for this many per thread.
-    size_t getMarksPerTask() const { return min_marks_per_task; }
     size_t getMarkSegmentSize() const { return mark_segment_size; }
 
 private:
@@ -63,7 +61,6 @@ private:
     /// Retained for backward compatibility with old initiators that read it from each read request.
     /// New initiators (protocol >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_MIN_MARKS_PER_TASK)
     /// use the value from the initial announcement instead.
-    size_t min_marks_per_task{0};
     size_t min_marks_per_request{0};
     size_t mark_segment_size{0};
 

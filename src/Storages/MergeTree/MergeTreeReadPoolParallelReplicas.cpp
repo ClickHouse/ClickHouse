@@ -140,7 +140,7 @@ MergeTreeReadPoolParallelReplicas::MergeTreeReadPoolParallelReplicas(
     , extension(std::move(extension_))
     , coordination_mode(CoordinationMode::Default)
 {
-    min_marks_per_task = getMinMarksPerTask(pool_settings.min_marks_for_concurrent_read, per_part_infos);
+    const size_t min_marks_per_task = getMinMarksPerTask(pool_settings.min_marks_for_concurrent_read, per_part_infos);
     /// Huge task size settings mean "as many marks as possible", so the product saturates.
     if (common::mulOverflow(min_marks_per_task, pool_settings.threads, min_marks_per_request))
         min_marks_per_request = std::numeric_limits<size_t>::max();

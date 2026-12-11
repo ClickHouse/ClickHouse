@@ -928,7 +928,7 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
         query_condition_cache_read_ranges,
         createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, context->getSettingsRef())));
 
-    setEvaluateSkipIndexesPerTask(index_build_context, pool->getMarksPerTask());
+    setEvaluateSkipIndexesPerTask(index_build_context);
 
     /// Default mode needs the announcement response only for the analyzed ranges, so it is requested only by a follower
     /// whose read-time skip-index reader would otherwise evaluate over whole parts.
@@ -972,8 +972,7 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
 }
 
 
-void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(
-    const MergeTreeIndexBuildContextPtr & index_build_context, size_t min_marks_per_task) const
+void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context) const
 {
     const auto & settings = context->getSettingsRef();
     /// The refiner cuts ranges of one mark after a cut it rejects, and an evaluation per cut costs more than the one per
@@ -982,9 +981,10 @@ void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(
         || settings[Setting::use_indexes_refiner_in_read_pools] || isQueryWithFinal() || output_each_partition_through_separate_port)
         return;
 
-    /// A granule of an index this much smaller than a task is rarely read by two tasks.
-    const size_t max_index_granularity = std::max<size_t>(1, min_marks_per_task / 8);
-    if (!index_build_context->index_reader_pool->hasOnlyFineGrainedSkipIndexes(max_index_granularity))
+    /// A granule of an index of `GRANULARITY 1` is one mark, which only one task reads. A coarser granule can span tasks,
+    /// and each would read it: the coordinator sets the task size from the initiator's analysis, so no size known here
+    /// bounds it from below.
+    if (!index_build_context->index_reader_pool->hasOnlyFineGrainedSkipIndexes(/*max_granularity=*/1))
         return;
 
     index_build_context->evaluate_skip_indexes_per_task = true;
@@ -1029,7 +1029,7 @@ Pipe ReadFromMergeTree::readFromPool(
     }
 
     if (settings[Setting::use_skip_indexes_on_data_read_per_task] >= 2)
-        setEvaluateSkipIndexesPerTask(index_build_context, pool_settings.min_marks_for_concurrent_read);
+        setEvaluateSkipIndexesPerTask(index_build_context);
 
     MergeTreeReadPoolPtr pool;
 
