@@ -135,11 +135,10 @@ class StorageRabbitMQ::QueueUsage
 public:
     explicit QueueUsage(const StorageRabbitMQ & storage)
     {
-        const auto broker = storage.configuration.getConnectionSettings().address;
+        const auto vhost = storage.configuration.getConnectionSettings().address.vhost;
         auto add = [&](std::string_view name)
         {
-            entries.push_back(
-                {.key = {StringWithMemoryTracking(broker.host), broker.port, StringWithMemoryTracking(broker.vhost), StringWithMemoryTracking(name)}});
+            entries.push_back({.key = {StringWithMemoryTracking(vhost), StringWithMemoryTracking(name)}});
         };
         if (storage.use_user_setup)
             add(storage.queue_base);
@@ -217,8 +216,9 @@ public:
     }
 
 private:
-    /// The host, the port and the virtual host of the broker, and the name of the queue.
-    using Key = std::tuple<StringWithMemoryTracking, UInt16, StringWithMemoryTracking, StringWithMemoryTracking>;
+    /// The virtual host and the name of the queue, not the broker address: tables that reach one broker through
+    /// different host names share its queues.
+    using Key = std::tuple<StringWithMemoryTracking, StringWithMemoryTracking>;
 
     struct Entry
     {
@@ -242,7 +242,7 @@ private:
 
     const Key * findKey(std::string_view queue) const
     {
-        const auto it = std::ranges::find_if(entries, [&](const Entry & entry) { return std::string_view(std::get<3>(entry.key)) == queue; });
+        const auto it = std::ranges::find_if(entries, [&](const Entry & entry) { return std::string_view(std::get<1>(entry.key)) == queue; });
         return it == entries.end() ? nullptr : &it->key;
     }
 

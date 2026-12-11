@@ -2528,14 +2528,16 @@ def test_rabbitmq_drop_table_keeps_queues_of_unread_table(rabbitmq_cluster, db, 
     base = f"{unique}_{num_queues}"
     queues = [base] if num_queues == 1 else [f"{i}_{base}" for i in range(1, num_queues + 1)]
     settings = f"""
-        rabbitmq_host_port = 'rabbitmq1:5672',
         rabbitmq_exchange_name = '{base}',
         rabbitmq_queue_base = '{base}',
         rabbitmq_num_queues = {num_queues},
         rabbitmq_format = 'JSONEachRow',
         rabbitmq_flush_interval_ms = 1000"""
-    instance.query(f"CREATE TABLE {db}.a (key UInt64) ENGINE = RabbitMQ SETTINGS {settings}")
-    instance.query(f"CREATE TABLE {db}.b AS {db}.a")
+    a_settings = f"rabbitmq_host_port = 'rabbitmq1:5672', {settings}"
+    # `b` reaches the same broker through its IP address.
+    b_settings = f"rabbitmq_address = 'amqp://root:clickhouse@{rabbitmq_cluster.rabbitmq_ip}:5672/', {settings}"
+    instance.query(f"CREATE TABLE {db}.a (key UInt64) ENGINE = RabbitMQ SETTINGS {a_settings}")
+    instance.query(f"CREATE TABLE {db}.b (key UInt64) ENGINE = RabbitMQ SETTINGS {b_settings}")
 
     connection = rabbitmq_connection(rabbitmq_cluster)
     # One message per queue, through the default exchange, so that it does not depend on the routing.
@@ -2547,7 +2549,7 @@ def test_rabbitmq_drop_table_keeps_queues_of_unread_table(rabbitmq_cluster, db, 
 
     # This table fails after it was counted as a user of the queues: it must not keep them after that.
     error = instance.query_and_get_error(
-        f"CREATE TABLE {db}.c (key UInt64) ENGINE = RabbitMQ SETTINGS {settings}, rabbitmq_exchange_type = 'direct'"
+        f"CREATE TABLE {db}.c (key UInt64) ENGINE = RabbitMQ SETTINGS {a_settings}, rabbitmq_exchange_type = 'direct'"
     )
     assert "CANNOT_DECLARE_RABBITMQ_EXCHANGE" in error, error
 
