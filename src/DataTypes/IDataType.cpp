@@ -34,6 +34,17 @@ IDataType::IDataType() = default;
 
 IDataType::~IDataType() = default;
 
+void intrusive_ptr_add_ref(const IDataType * p) noexcept
+{
+    p->ref_counter.fetch_add(1, std::memory_order_relaxed);
+}
+
+void intrusive_ptr_release(const IDataType * p) noexcept
+{
+    if (p->ref_counter.fetch_sub(1, std::memory_order_acq_rel) == 1)
+        delete p;
+}
+
 String IDataType::getName() const
 {
     if (custom_name)
@@ -72,7 +83,7 @@ DataTypePtr IDataType::cloneWithChildren(const DataTypes & new_children) const
 DataTypePtr IDataType::doCloneWithChildren(const DataTypes &) const
 {
     /// Reached only for a type without children, which `cloneWithChildren` has already checked.
-    return shared_from_this();
+    return getPtr();
 }
 
 String IDataType::getPrettyName(size_t indent) const
@@ -183,12 +194,12 @@ std::unique_ptr<IDataType::SubcolumnInfo> wrapDynamicSubcolumn(
                 creator = std::move(specialized);
         }
 
-        /// Build the serialization before the type is wrapped, so that a creator
+        /// Build the serialization and the column before the type is wrapped, so that a creator
         /// inspecting its prev_type argument sees the type the serialization
         /// actually serializes. Same order as in ISerialization::createFromPath.
         dynamic_subcolumn_info->data.serialization = creator->create(dynamic_subcolumn_info->data.serialization, dynamic_subcolumn_info->data.type);
+        dynamic_subcolumn_info->data.column = creator->create(dynamic_subcolumn_info->data.column, dynamic_subcolumn_info->data.type);
         dynamic_subcolumn_info->data.type = creator->create(dynamic_subcolumn_info->data.type);
-        dynamic_subcolumn_info->data.column = creator->create(dynamic_subcolumn_info->data.column);
     }
 
     path[i].data = dynamic_subcolumn_info->data;
@@ -444,6 +455,12 @@ void IDataType::insertDefaultInto(IColumn & column) const
 
 void IDataType::insertManyDefaultsInto(IColumn & column, size_t n) const
 {
+    if (isDefaultInsertTrivial())
+    {
+        column.insertManyDefaults(n);
+        return;
+    }
+
     column.reserve(column.size() + n);
     for (size_t i = 0; i < n; ++i)
         insertDefaultInto(column);
@@ -489,6 +506,9 @@ SerializationPtr IDataType::getDefaultSerialization() const
 
 SerializationPtr IDataType::wrapSerializationBasedOnKindStack(SerializationPtr serialization, const ISerialization::KindStack & kind_stack, const SerializationInfoSettings & settings) const
 {
+    /// The loop below builds a wrapper for each kind. A stack with a wrong order or a repeat gives wrappers that no reader can unwrap.
+    ISerialization::checkKindStack(kind_stack, ISerialization::KindSet::all());
+
     for (auto kind : kind_stack)
     {
         if (settings.canUseSparseSerialization(*this) && kind == ISerialization::Kind::SPARSE)
@@ -569,6 +589,7 @@ bool isUInt32(TYPE data_type) { return WhichDataType(data_type).isUInt32(); } \
 bool isUInt64(TYPE data_type) { return WhichDataType(data_type).isUInt64(); } \
 bool isUInt128(TYPE data_type) { return WhichDataType(data_type).isUInt128(); } \
 bool isUInt256(TYPE data_type) { return WhichDataType(data_type).isUInt256(); } \
+bool isUInt512(TYPE data_type) { return WhichDataType(data_type).isUInt512(); } \
 bool isNativeUInt(TYPE data_type) { return WhichDataType(data_type).isNativeUInt(); } \
 bool isUInt(TYPE data_type) { return WhichDataType(data_type).isUInt(); } \
 \
@@ -578,6 +599,7 @@ bool isInt32(TYPE data_type) { return WhichDataType(data_type).isInt32(); } \
 bool isInt64(TYPE data_type) { return WhichDataType(data_type).isInt64(); } \
 bool isInt128(TYPE data_type) { return WhichDataType(data_type).isInt128(); } \
 bool isInt256(TYPE data_type) { return WhichDataType(data_type).isInt256(); } \
+bool isInt512(TYPE data_type) { return WhichDataType(data_type).isInt512(); } \
 bool isNativeInt(TYPE data_type) { return WhichDataType(data_type).isNativeInt(); } \
 bool isInt(TYPE data_type) { return WhichDataType(data_type).isInt(); } \
 \

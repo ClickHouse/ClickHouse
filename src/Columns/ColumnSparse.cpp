@@ -216,7 +216,7 @@ void ColumnSparse::doInsertRangeFrom(const IColumn & src, size_t start, size_t l
     size_t end = start + length;
     if (const auto * src_sparse = typeid_cast<const ColumnSparse *>(&src))
     {
-        const auto & src_offsets = src_sparse->getOffsetsData();
+        auto src_offsets = src_sparse->getOffsetsData();
         const auto & src_values = src_sparse->getValuesColumn();
 
         size_t offset_start = std::lower_bound(src_offsets.begin(), src_offsets.end(), start) - src_offsets.begin();
@@ -226,13 +226,15 @@ void ColumnSparse::doInsertRangeFrom(const IColumn & src, size_t start, size_t l
         if (offset_start != offset_end)
         {
             offsets_data.reserve(offsets_data.size() + offset_end - offset_start);
+            /// The source can be this column, and then the reservation has moved its offsets.
+            src_offsets = src_sparse->getOffsetsData();
             insertManyDefaults(src_offsets[offset_start] - start);
             offsets_data.push_back(_size);
             ++_size;
 
             for (size_t i = offset_start + 1; i < offset_end; ++i)
             {
-                size_t current_diff = src_offsets[i] - src_offsets[i - 1];
+                size_t current_diff = src_offsets[i] - src_offsets[static_cast<ssize_t>(i) - 1];
                 insertManyDefaults(current_diff - 1);
                 offsets_data.push_back(_size);
                 ++_size;
@@ -240,7 +242,7 @@ void ColumnSparse::doInsertRangeFrom(const IColumn & src, size_t start, size_t l
 
             /// 'end' <= 'src_offsets[offsets_end]', but end is excluded, so index is 'offsets_end' - 1.
             /// Since 'end' is excluded, need to subtract one more row from result.
-            insertManyDefaults(end - src_offsets[offset_end - 1] - 1);
+            insertManyDefaults(end - src_offsets[static_cast<ssize_t>(offset_end) - 1] - 1);
             values->insertRangeFrom(src_values, offset_start + 1, offset_end - offset_start);
         }
         else
@@ -413,7 +415,7 @@ private:
 
 }
 
-ColumnPtr ColumnSparse::filter(const Filter & filt, ssize_t) const
+ColumnPtr ColumnSparse::filter(FilterView filt, ssize_t) const
 {
     if (_size != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), _size);
@@ -458,7 +460,7 @@ ColumnPtr ColumnSparse::filter(const Filter & filt, ssize_t) const
     return create(res_values, std::move(res_offsets), res_offset);
 }
 
-void ColumnSparse::filter(const Filter & filt)
+void ColumnSparse::filter(FilterView filt)
 {
     if (_size != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), _size);
@@ -500,7 +502,7 @@ void ColumnSparse::filter(const Filter & filt)
     _size = res_offset;
 }
 
-void ColumnSparse::expand(const Filter & mask, bool inverted)
+void ColumnSparse::expand(FilterView mask, bool inverted)
 {
     if (mask.size() < _size)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mask size should be no less than data size.");
@@ -532,7 +534,7 @@ void ColumnSparse::expand(const Filter & mask, bool inverted)
     _size = mask.size();
 }
 
-ColumnPtr ColumnSparse::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnSparse::permute(PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -543,7 +545,7 @@ ColumnPtr ColumnSparse::index(const IColumn & indexes, size_t limit) const
 }
 
 template <typename Type>
-ColumnPtr ColumnSparse::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnSparse::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
     if (limit == 0)
@@ -873,7 +875,7 @@ void ColumnSparse::protect()
     offsets->protect();
 }
 
-ColumnPtr ColumnSparse::replicate(const Offsets & replicate_offsets) const
+ColumnPtr ColumnSparse::replicate(OffsetsView replicate_offsets) const
 {
     /// TODO: implement specializations.
     if (_size != replicate_offsets.size())
@@ -895,7 +897,7 @@ ColumnPtr ColumnSparse::replicate(const Offsets & replicate_offsets) const
         {
             if (!offset_it.isDefault())
             {
-                size_t replicate_size = replicate_offsets[i] - replicate_offsets[i - 1];
+                size_t replicate_size = replicate_offsets[i] - replicate_offsets[static_cast<ssize_t>(i) - 1];
                 total_offsets_size += replicate_size;
             }
         }
@@ -907,8 +909,8 @@ ColumnPtr ColumnSparse::replicate(const Offsets & replicate_offsets) const
     {
         if (!offset_it.isDefault())
         {
-            size_t replicate_size = replicate_offsets[i] - replicate_offsets[i - 1];
-            for (size_t row = replicate_offsets[i - 1]; row < replicate_offsets[i]; ++row)
+            size_t replicate_size = replicate_offsets[i] - replicate_offsets[static_cast<ssize_t>(i) - 1];
+            for (size_t row = replicate_offsets[static_cast<ssize_t>(i) - 1]; row < replicate_offsets[i]; ++row)
             {
                 res_offsets_data.push_back(row);
             }
@@ -1055,7 +1057,7 @@ void ColumnSparse::forEachSubcolumnRecursively(RecursiveColumnCallback callback)
     offsets->forEachSubcolumnRecursively(callback);
 }
 
-const IColumn::Offsets & ColumnSparse::getOffsetsData() const
+IColumn::OffsetsView ColumnSparse::getOffsetsData() const
 {
     return assert_cast<const ColumnUInt64 &>(*offsets).getData();
 }

@@ -1,0 +1,162 @@
+---
+title: '为什么带有 DateTime 参数的参数化视图返回的行与直接在表上执行相同查询的结果不同？'
+sidebarTitle: '视图中的 DateTime 参数与时区'
+slug: /resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone
+description: '参数化视图的 DateTime 参数按服务器时区解析，而不是按与之比较的列的时区解析。了解如何让两者保持一致。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Settings']
+keywords: ['参数化视图', '查询参数', 'DateTime', '时区', 'session_timezone', 'serverTimeZone']
+---
+
+声明为 `{name:DateTime}` 的参数本身不带时区，因此其值会按服务器时区解析 (如果设置了 [`session_timezone`](/zh/reference/settings/session-settings/other#session_timezone)，则按该时区解析) 。而与 `DateTime('Europe/Rome')` 列进行比较的字符串字面量，则按该列的时区解析。如果两个时区不同，参数化视图和直接查询所过滤的时间点就会不同。要让两者保持一致，请使用该列的时区来声明参数，即 `{name:DateTime('Europe/Rome')}`。
+
+## 复现差异 {#reproduce-the-difference}
+
+以下输出来自时区为 UTC 的服务器。可运行 `SELECT serverTimeZone()` 查看您的服务器时区。
+
+```sql
+CREATE TABLE events
+(
+    id UInt64,
+    timestamp DateTime('Europe/Rome')
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events VALUES
+    (1, '2024-01-01 12:30:00'),
+    (2, '2024-01-01 12:31:00'),
+    (3, '2024-01-01 12:31:30'),
+    (4, '2024-01-01 15:15:32');
+```
+
+直接使用字符串字面量执行查询，会返回三行：
+
+```sql
+SELECT *
+FROM events
+WHERE timestamp <= '2024-01-01 15:00:00'
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬───────────timestamp─┐
+1. │  1 │ 2024-01-01 12:30:00 │
+2. │  2 │ 2024-01-01 12:31:00 │
+3. │  3 │ 2024-01-01 12:31:30 │
+   └────┴─────────────────────┘
+```
+
+使用相同条件的参数化视图会返回四行：
+
+```sql
+CREATE VIEW events_until AS
+SELECT *
+FROM events
+WHERE timestamp <= {end_date:DateTime};
+
+SELECT *
+FROM events_until(end_date = '2024-01-01 15:00:00')
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬───────────timestamp─┐
+1. │  1 │ 2024-01-01 12:30:00 │
+2. │  2 │ 2024-01-01 12:31:00 │
+3. │  3 │ 2024-01-01 12:31:30 │
+4. │  4 │ 2024-01-01 15:15:32 │
+   └────┴─────────────────────┘
+```
+
+## 原因 {#why-this-happens}
+
+`DateTime` 值存储为一个时间点，时区只决定文本与该值之间如何相互转换。
+
+* 在直接查询中，字符串 `'2024-01-01 15:00:00'` 会被转换为与之比较的列的类型，即 `DateTime('Europe/Rome')`，表示罗马时间 15:00。
+* 在视图中，该值会先被转换为参数的类型。不带时区的 `DateTime` 使用服务器时区，因此在 UTC 服务器上，它表示 UTC 时间 15:00，即罗马时间 16:00。罗马时间为 `15:15:32` 的那一行早于该时刻，因此能够通过过滤器。
+
+```sql
+SELECT
+    toDateTime('2024-01-01 15:00:00', 'UTC') AS parameter_value,
+    toTimeZone(parameter_value, 'Europe/Rome') AS same_instant_in_rome;
+```
+
+```text
+   ┌─────parameter_value─┬─same_instant_in_rome─┐
+1. │ 2024-01-01 15:00:00 │  2024-01-01 16:00:00 │
+   └─────────────────────┴──────────────────────┘
+```
+
+这并非视图所特有的问题。在普通查询中，类型为 `DateTime` 的[查询参数](/zh/reference/syntax#defining-and-using-query-parameters)也会出现同样的行为。
+
+## 解决方法：为参数指定与列相同的时区 {#fix-give-the-parameter-the-time-zone-of-the-column}
+
+```sql
+CREATE VIEW events_until_rome AS
+SELECT *
+FROM events
+WHERE timestamp <= {end_date:DateTime('Europe/Rome')};
+
+SELECT *
+FROM events_until_rome(end_date = '2024-01-01 15:00:00')
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬───────────timestamp─┐
+1. │  1 │ 2024-01-01 12:30:00 │
+2. │  2 │ 2024-01-01 12:31:00 │
+3. │  3 │ 2024-01-01 12:31:30 │
+   └────┴─────────────────────┘
+```
+
+结果不再取决于服务器或会话的时区。
+
+## 替代方案 {#alternatives}
+
+将参数声明为 `String`。这样，该值会在比较时按该列的时区进行转换，与直接查询中的字面量的处理方式完全一致：
+
+```sql
+CREATE VIEW events_until_string AS
+SELECT *
+FROM events
+WHERE timestamp <= {end_date:String};
+
+SELECT *
+FROM events_until_string(end_date = '2024-01-01 15:00:00')
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬───────────timestamp─┐
+1. │  1 │ 2024-01-01 12:30:00 │
+2. │  2 │ 2024-01-01 12:31:00 │
+3. │  3 │ 2024-01-01 12:31:30 │
+   └────┴─────────────────────┘
+```
+
+或者，保持视图不变，为查询或会话设置 `session_timezone`。该设置会改变查询中所有未显式指定时区的 `DateTime` 值的隐式时区，而不只是该参数的时区：
+
+```sql
+SELECT *
+FROM events_until(end_date = '2024-01-01 15:00:00')
+ORDER BY id
+SETTINGS session_timezone = 'Europe/Rome';
+```
+
+```text
+   ┌─id─┬───────────timestamp─┐
+1. │  1 │ 2024-01-01 12:30:00 │
+2. │  2 │ 2024-01-01 12:31:00 │
+3. │  3 │ 2024-01-01 12:31:30 │
+   └────┴─────────────────────┘
+```
+
+## 相关页面 {#related-pages}
+
+* [参数化视图](/zh/reference/statements/create/view#parameterized-view)
+* [如何使用参数化视图](/zh/resources/support-center/knowledge-base/materialized-views/how-to-use-parametrised-views)
+* [`DateTime` 数据类型](/zh/reference/data-types/datetime)
+* [`session_timezone` 设置](/zh/reference/settings/session-settings/other#session_timezone)

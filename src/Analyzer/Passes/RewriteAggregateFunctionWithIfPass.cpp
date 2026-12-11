@@ -62,7 +62,7 @@ bool aggregateFunctionPreservesNullPayload(const AggregateFunctionPtr & function
     /// substitution does not change which adapter is returned.
     auto nullable_argument_type = makeNullableSafe(argument_types[0]);
     if (!nullable_argument_type->isNullable())
-        nullable_argument_type = makeNullable(std::make_shared<DataTypeUInt8>());
+        nullable_argument_type = makeNullable(make_intrusive<DataTypeUInt8>());
 
     AggregateFunctionProperties properties;
     return function->getOwnNullAdapter(function, {nullable_argument_type}, function->getParameters(), properties) == function;
@@ -138,7 +138,7 @@ public:
             return;
 
         auto * function_node = node->as<FunctionNode>();
-        if (!function_node || !function_node->isAggregateFunction())
+        if (!function_node || !function_node->isAggregationCall())
             return;
 
         auto lower_name = Poco::toLower(function_node->getFunctionName());
