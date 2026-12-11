@@ -247,6 +247,9 @@ protected:
 
 private:
     void unsafeRotate();
+    void unsafePurgeOnNoSpace();
+    /// May remove/truncate current file as well
+
     LogFile * newLogFile();
     void archiveCorrupted(const std::string & path);
     bool setNoPurge(const std::string & value);

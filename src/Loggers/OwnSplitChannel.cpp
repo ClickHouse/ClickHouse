@@ -17,6 +17,10 @@
 #include <base/sleep.h>
 #include <base/scope_guard.h>
 
+#include <algorithm>
+#include <array>
+#include <mutex>
+
 #if defined(MEMORY_SANITIZER)
 #include <sanitizer/msan_interface.h>
 #endif
@@ -110,6 +114,34 @@ void OwnSplitChannel::log(Poco::Message && msg)
 namespace
 {
 
+void writeCurrentExceptionToStderr(const char * prefix, const std::string & log_message = {})
+{
+    static std::mutex mutex;
+    /// Small cache of recent exceptions to avoid too much noise in logs
+    static std::array<std::string, 8> recent_exception_messages;
+    static size_t next_position = 0;
+
+    std::string exception_message = getCurrentExceptionMessage(false);
+    {
+        std::lock_guard lock(mutex);
+        if (std::ranges::find(recent_exception_messages, exception_message) == recent_exception_messages.end())
+        {
+            recent_exception_messages[next_position] = exception_message;
+            next_position = (next_position + 1) % recent_exception_messages.size();
+            exception_message = getCurrentExceptionMessage(true);
+        }
+    }
+
+    writeRetry(STDERR_FILENO, prefix);
+    if (!log_message.empty())
+    {
+        writeRetry(STDERR_FILENO, log_message.data(), log_message.size());
+        writeRetry(STDERR_FILENO, "\n");
+    }
+    writeRetry(STDERR_FILENO, exception_message.data(), exception_message.size());
+    writeRetry(STDERR_FILENO, "\n");
+}
+
 /// Sleep between polls of an empty queue (consumers poll instead of futex-waiting, keeping pushes cheap).
 constexpr size_t sleep_on_empty_queue_ms = 10;
 
@@ -199,16 +231,24 @@ void OwnSplitChannel::logSplit(
 {
     const Poco::Message & msg = *msg_ext.base;
 
-    try
+    /// Log data to child channels
+    for (auto & channel : channels | std::views::values)
     {
-        /// Log data to child channels
-        for (auto & channel : channels | std::views::values)
+        /// A failure of one channel (e.g. an unwritable log file) must not prevent logging to the others.
+        try
         {
             auto priority = channel->getPriority();
             if (priority >= msg.getPriority())
                 channel->logExtended(msg_ext);
         }
+        catch (...) /// Ok
+        {
+            writeCurrentExceptionToStderr("Cannot add message to the log: ", msg.getText());
+        }
+    }
 
+    try
+    {
         /// Log to "TCP queue" if message is not too noisy
         if (logs_queue && logs_queue->isNeeded(msg.getPriority(), msg.getSource()))
             pushExtendedMessageToInternalTCPTextLogQueue(msg_ext, logs_queue);
@@ -234,17 +274,9 @@ void OwnSplitChannel::logSplit(
     /// Also note, that we cannot log the exception here, since this
     /// will lead to recursion, using regular tryLogCurrentException().
     /// but let's log it into the stderr at least.
-    catch (...)
+    catch (...) /// Ok
     {
-        const std::string & exception_message = getCurrentExceptionMessage(true);
-        const std::string & message = msg.getText();
-
-        /// NOTE: errors are ignored, since nothing can be done.
-        writeRetry(STDERR_FILENO, "Cannot add message to the log: ");
-        writeRetry(STDERR_FILENO, message.data(), message.size());
-        writeRetry(STDERR_FILENO, "\n");
-        writeRetry(STDERR_FILENO, exception_message.data(), exception_message.size());
-        writeRetry(STDERR_FILENO, "\n");
+        writeCurrentExceptionToStderr("Cannot add message to the log: ", msg.getText());
     }
 }
 
@@ -343,12 +375,9 @@ void OwnAsyncSplitChannel::close()
     {
         closeAndJoinThreads();
     }
-    catch (...)
+    catch (...) /// Ok
     {
-        const std::string & exception_message = getCurrentExceptionMessage(true);
-        writeRetry(STDERR_FILENO, "Cannot close OwnAsyncSplitChannel: ");
-        writeRetry(STDERR_FILENO, exception_message.data(), exception_message.size());
-        writeRetry(STDERR_FILENO, "\n");
+        writeCurrentExceptionToStderr("Cannot close OwnAsyncSplitChannel: ");
 
         /// A thread whose join failed would never serve a waiting flusher, so release them here too.
         releaseWaitingFlushers();
@@ -482,8 +511,16 @@ void OwnAsyncSplitChannel::log(Poco::Message && msg)
         {
             for (const auto & channel : channels)
             {
-                if (channel->getPriority() >= msg_priority)
-                    channel->logExtended(notification->msg_ext);
+                /// A failure of one channel (e.g. an unwritable log file) must not prevent logging to the others.
+                try
+                {
+                    if (channel->getPriority() >= msg_priority)
+                        channel->logExtended(notification->msg_ext);
+                }
+                catch (...) /// Ok
+                {
+                    writeCurrentExceptionToStderr("Cannot add message to the log: ", notification->msg.getText());
+                }
             }
 
             if (text_log_max_priority_loaded >= msg_priority)
@@ -531,14 +568,9 @@ void OwnAsyncSplitChannel::log(Poco::Message && msg)
         if (text_log_max_priority_loaded >= msg_priority)
             enqueueMessage(text_log_queue, std::move(notification));
     }
-    catch (...)
+    catch (...) /// Ok
     {
-        const std::string & exception_message = getCurrentExceptionMessage(true);
-
-        /// NOTE: errors are ignored, since nothing can be done.
-        writeRetry(STDERR_FILENO, "Failed to add message to the log queue: ");
-        writeRetry(STDERR_FILENO, exception_message.data(), exception_message.size());
-        writeRetry(STDERR_FILENO, "\n");
+        writeCurrentExceptionToStderr("Failed to add message to the log queue: ");
     }
 }
 
@@ -657,12 +689,9 @@ void OwnAsyncSplitChannel::runChannel(size_t i)
                     report_dropped_messages();
             }
         }
-        catch (...)
+        catch (...) /// Ok
         {
-            const std::string & exception_message = getCurrentExceptionMessage(true);
-            writeRetry(STDERR_FILENO, "Cannot log message in OwnAsyncSplitChannel channel: ");
-            writeRetry(STDERR_FILENO, exception_message.data(), exception_message.size());
-            writeRetry(STDERR_FILENO, "\n");
+            writeCurrentExceptionToStderr("Cannot log message in OwnAsyncSplitChannel channel: ");
         }
     }
 
@@ -677,12 +706,9 @@ void OwnAsyncSplitChannel::runChannel(size_t i)
         flush_queue();
         report_dropped_messages();
     }
-    catch (...)
+    catch (...) /// Ok
     {
-        const std::string & exception_message = getCurrentExceptionMessage(true);
-        writeRetry(STDERR_FILENO, "Cannot flush messages in OwnAsyncSplitChannel channel: ");
-        writeRetry(STDERR_FILENO, exception_message.data(), exception_message.size());
-        writeRetry(STDERR_FILENO, "\n");
+        writeCurrentExceptionToStderr("Cannot flush messages in OwnAsyncSplitChannel channel: ");
     }
 }
 
@@ -765,12 +791,9 @@ void OwnAsyncSplitChannel::runTextLog()
                     report_dropped_messages(text_log_locked);
             }
         }
-        catch (...)
+        catch (...) /// Ok
         {
-            const std::string & exception_message = getCurrentExceptionMessage(true);
-            writeRetry(STDERR_FILENO, "Cannot log message in OwnAsyncSplitChannel text log: ");
-            writeRetry(STDERR_FILENO, exception_message.data(), exception_message.size());
-            writeRetry(STDERR_FILENO, "\n");
+            writeCurrentExceptionToStderr("Cannot log message in OwnAsyncSplitChannel text log: ");
         }
     }
 
@@ -793,12 +816,9 @@ void OwnAsyncSplitChannel::runTextLog()
         text_log_flush_completed.store(flush_requested, std::memory_order_release);
         text_log_flush_completed.notify_all();
     }
-    catch (...)
+    catch (...) /// Ok
     {
-        const std::string & exception_message = getCurrentExceptionMessage(true);
-        writeRetry(STDERR_FILENO, "Cannot flush queue in OwnAsyncSplitChannel text log: ");
-        writeRetry(STDERR_FILENO, exception_message.data(), exception_message.size());
-        writeRetry(STDERR_FILENO, "\n");
+        writeCurrentExceptionToStderr("Cannot flush queue in OwnAsyncSplitChannel text log: ");
     }
 }
 

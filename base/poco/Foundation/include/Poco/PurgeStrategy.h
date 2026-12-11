@@ -36,9 +36,10 @@ public:
     PurgeStrategy();
     virtual ~PurgeStrategy();
 
-    virtual void purge(const std::string & path) = 0;
+    virtual bool purge(const std::string & path) = 0;
     /// Purges archived log files. The path to the
     /// current "hot" log file is given.
+    /// Returns true if any file has been removed.
     /// To find archived log files, look for files
     /// with a name consisting of the given path
     /// plus any suffix (e.g., .1, .20050929081500, .1.gz).
@@ -69,7 +70,7 @@ public:
     PurgeByAgeStrategy(const Timespan & age);
     ~PurgeByAgeStrategy();
 
-    void purge(const std::string & path);
+    bool purge(const std::string & path);
 
 private:
     Timespan _age;
@@ -85,7 +86,7 @@ public:
     PurgeByCountStrategy(int count);
     ~PurgeByCountStrategy();
 
-    void purge(const std::string & path);
+    bool purge(const std::string & path);
 
 private:
     int _count;
@@ -94,11 +95,11 @@ private:
 
 class Foundation_API PurgeOneFileStrategy : public PurgeStrategy
 /// This purge strategy unconditionally purges one oldest file.
-/// If there are no archived files, it will truncate current "hot" log file.
+/// If there are no archived files, the caller should drop the current "hot" log file.
 /// Intended usage: when there are no space left on device with logs.
 {
 public:
-    void purge(const std::string & path);
+    bool purge(const std::string & path);
 };
 
 
