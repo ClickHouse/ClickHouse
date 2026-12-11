@@ -1,9 +1,11 @@
 #pragma once
 
 #include <algorithm>
+#include <optional>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
@@ -40,7 +42,7 @@ inline ColumnWithTypeAndName widenDecimalTo512(const ColumnWithTypeAndName & arg
         return argument;
 
     const DataTypePtr widened_type
-        = std::make_shared<DataTypeDecimal<Decimal512>>(DecimalUtils::max_precision<Decimal512>, getDecimalScale(*argument.type));
+        = make_intrusive<DataTypeDecimal<Decimal512>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal512>), getDecimalScale(*argument.type));
     return {castColumn(argument, widened_type), widened_type, argument.name};
 }
 
@@ -51,7 +53,7 @@ inline ColumnWithTypeAndName widenArgumentForDecimal512(const ColumnWithTypeAndN
     const WhichDataType which(argument.type);
     if ((which.isInt() || which.isUInt()) && !which.isInt512() && !which.isUInt512())
     {
-        const DataTypePtr widened_type = std::make_shared<DataTypeInt512>();
+        const DataTypePtr widened_type = make_intrusive<DataTypeInt512>();
         return {castColumn(argument, widened_type), widened_type, argument.name};
     }
 
@@ -87,7 +89,7 @@ inline ColumnWithTypeAndName decimalValuesTo512(const ColumnWithTypeAndName & ar
     ColumnPtr column = std::move(widened);
     if (is_const)
         column = ColumnConst::create(column, argument.column->size());
-    return {column, std::make_shared<DataTypeDecimal<Decimal512>>(DecimalUtils::max_precision<Decimal512>, scale), argument.name};
+    return {column, make_intrusive<DataTypeDecimal<Decimal512>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal512>), scale), argument.name};
 }
 
 /// Converts a 512-bit integer to the 256-bit integer of the same signedness, for an operation with a narrower
@@ -100,7 +102,7 @@ inline ColumnWithTypeAndName decimalValuesTo512(const ColumnWithTypeAndName & ar
 /// where the divisor is `NULL`, so a value in such a row cannot be an overflow. It has one element if the divisor
 /// is a constant.
 inline ColumnWithTypeAndName narrowIntegerFrom512(
-    const ColumnWithTypeAndName & argument, bool check_overflow, const PaddedPODArray<UInt8> * rows_without_result = nullptr)
+    const ColumnWithTypeAndName & argument, bool check_overflow, std::optional<NullMapView> rows_without_result = std::nullopt)
 {
     const WhichDataType which(argument.type);
     if (!which.isInt512() && !which.isUInt512())
@@ -151,7 +153,7 @@ inline ColumnWithTypeAndName narrowIntegerFrom512(
             check(assert_cast<const ColumnVector<UInt512> &>(source).getData());
     }
 
-    const DataTypePtr narrowed_type = which.isInt512() ? DataTypePtr(std::make_shared<DataTypeInt256>()) : DataTypePtr(std::make_shared<DataTypeUInt256>());
+    const DataTypePtr narrowed_type = which.isInt512() ? DataTypePtr(make_intrusive<DataTypeInt256>()) : DataTypePtr(make_intrusive<DataTypeUInt256>());
     return {castColumn(argument, narrowed_type), narrowed_type, argument.name};
 }
 
@@ -163,7 +165,7 @@ inline ColumnPtr widenNumberColumnFor512BitInteger(const ColumnPtr & column)
 {
     const auto convert = [&]<typename From, typename To>(TypeList<From, To>) -> ColumnPtr
     {
-        return castColumn({column, std::make_shared<DataTypeNumber<From>>(), ""}, std::make_shared<DataTypeNumber<To>>());
+        return castColumn({column, make_intrusive<DataTypeNumber<From>>(), ""}, make_intrusive<DataTypeNumber<To>>());
     };
 
     switch (column->getDataType())
