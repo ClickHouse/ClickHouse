@@ -6554,7 +6554,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     /// Check that needed transformations can be applied to the list of columns without considering type conversions.
     auto storage_metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
     StorageInMemoryMetadata new_metadata = *storage_metadata_snapshot;
-    const StorageInMemoryMetadata & old_metadata = *storage_metadata_snapshot;
+    StorageInMemoryMetadata old_metadata = *storage_metadata_snapshot;
 
     const auto & settings = local_context->getSettingsRef();
     const auto & settings_from_storage = getSettings();
@@ -6822,6 +6822,25 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (auto txn = local_context->getZooKeeperMetadataTransaction(); !txn || txn->isInitialQuery())
         apply_context->setAnalyzingBackgroundExpressions(true);
     commands.apply(new_metadata, apply_context, share_nested_offsets, settings_defaults.get());
+
+    /// Compare an initial pin with the mode the table already uses. The on-disk
+    /// metadata is unchanged here, and an explicit mode still cannot be changed or reset.
+    if (old_metadata.hasSettingsChanges() && new_metadata.hasSettingsChanges())
+    {
+        auto old_changes = old_metadata.getSettingsChanges();
+        auto & current_settings = old_changes->as<ASTSetQuery &>().changes;
+        constexpr auto modulo_setting = "use_pre_26_9_modulo_for_sorting_key";
+        if (!current_settings.tryGet(modulo_setting))
+        {
+            const auto new_changes = new_metadata.getSettingsChanges();
+            if (const auto * value = new_changes->as<const ASTSetQuery &>().changes.tryGet(modulo_setting);
+                value && SettingFieldBool{*value}.value == old_metadata.sorting_key.use_pre_26_9_modulo)
+            {
+                current_settings.setSetting(modulo_setting, *value);
+                old_metadata.setSettingsChanges(old_changes);
+            }
+        }
+    }
 
     /// Under a Replicated database every replica re-runs this interpreter over an entry the initiator already
     /// committed. A replica catching up on an ALTER accepted by an older version must not be failed by a check
@@ -7840,11 +7859,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             MergeTreeSettings::checkCanSet(setting_name, new_value);
             const Field * current_value = current_changes.tryGet(setting_name);
 
-            /// An upgraded table can persist the arithmetic it already uses from server
-            /// configuration. Switching arithmetic while parts exist is not supported.
-            const bool pinning_modulo = !current_value && setting_name == "use_pre_26_9_modulo_for_sorting_key"
-                && SettingFieldBool{new_value}.value == old_metadata.sorting_key.use_pre_26_9_modulo;
-            if ((!current_value || *current_value != new_value) && isReadonlySetting(setting_name) && !pinning_modulo)
+            if ((!current_value || *current_value != new_value) && isReadonlySetting(setting_name))
             {
                 throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
             }

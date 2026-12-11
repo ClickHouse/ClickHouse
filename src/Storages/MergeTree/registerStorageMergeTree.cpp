@@ -738,39 +738,14 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
     const bool check_aliases = !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
 
-    if (is_extended_storage_def)
-    {
-        /// We use the local (query) context here so that user-level settings profiles can control
-        /// access to dynamic disk features such as `from_env`, `include`, and `from_zk`
-        /// (settings `dynamic_disk_allow_from_env`, `dynamic_disk_allow_include`, `dynamic_disk_allow_from_zk`).
-        /// When loading from existing metadata (`FORCE_ATTACH` / `FORCE_RESTORE`, e.g. server
-        /// restart or `UNDROP TABLE`), security checks inside `getDiskConfigurationFromAST` are
-        /// intentionally skipped because the disk configuration was already validated when the
-        /// table was originally created.
-        /// User-initiated `ATTACH TABLE` queries, with a definition or in the short form, use
-        /// an `ATTACH` level and must still be subject to these checks.
-        storage_settings->loadFromQuery(
-            *args.storage_def, args.getLocalContext(), isLoadingFromExistingMetadata(args.mode),
-            args.table_id.database_name == DatabaseCatalog::SYSTEM_DATABASE,
-            /* stored_definition */ args.query.attach_short_syntax || is_stored_definition);
-
-        /// What this query changes from the settings the server has in effect, which already include the
-        /// `merge_tree` config section and `compatibility`: those are not changes made by the query. A
-        /// full-definition `ATTACH` states its settings itself, so it is checked like a `CREATE`.
-        if (is_fresh_definition)
-            args.getLocalContext()->checkMergeTreeSettingsConstraints(
-                initial_storage_settings, storage_settings->changesFrom(initial_storage_settings));
-    }
-
-    if (replicated && (*storage_settings)[MergeTreeSetting::use_pre_26_9_modulo_for_sorting_key])
-    {
-        if (args.storage_def->settings && args.storage_def->settings->changes.tryGet("use_pre_26_9_modulo_for_sorting_key"))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "The setting 'use_pre_26_9_modulo_for_sorting_key' is only supported for non-replicated MergeTree tables");
-        (*storage_settings)[MergeTreeSetting::use_pre_26_9_modulo_for_sorting_key] = false;
-    }
-
-    const bool use_pre_26_9_modulo = (*storage_settings)[MergeTreeSetting::use_pre_26_9_modulo_for_sorting_key];
+    /// Resolve only the sorting-key compatibility setting before key analysis.
+    /// Other settings, including dynamic disks, are loaded and checked in the usual order.
+    const auto explicit_modulo_mode = MergeTreeSettings::getExplicitPre2609ModuloForSortingKey(*args.storage_def);
+    if (replicated && explicit_modulo_mode.value_or(false))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The setting 'use_pre_26_9_modulo_for_sorting_key' is only supported for non-replicated MergeTree tables");
+    const bool use_pre_26_9_modulo = !replicated && explicit_modulo_mode.value_or(
+        (*storage_settings)[MergeTreeSetting::use_pre_26_9_modulo_for_sorting_key].value);
 
     if (is_extended_storage_def)
     {
@@ -992,17 +967,46 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                 args.storage_def->ttl_table->ptr(), metadata.columns, args.getLocalContext(), metadata.primary_key, ttl_validation_mode);
         }
 
+        /// We use the local (query) context here so that user-level settings profiles can control
+        /// access to dynamic disk features such as `from_env`, `include`, and `from_zk`
+        /// (settings `dynamic_disk_allow_from_env`, `dynamic_disk_allow_include`, `dynamic_disk_allow_from_zk`).
+        /// When loading from existing metadata (`FORCE_ATTACH` / `FORCE_RESTORE`, e.g. server
+        /// restart or `UNDROP TABLE`), security checks inside `getDiskConfigurationFromAST` are
+        /// intentionally skipped because the disk configuration was already validated when the
+        /// table was originally created.
+        /// User-initiated `ATTACH TABLE` queries, with a definition or in the short form, use
+        /// an `ATTACH` level and must still be subject to these checks.
+        storage_settings->loadFromQuery(
+            *args.storage_def, args.getLocalContext(), isLoadingFromExistingMetadata(args.mode),
+            args.table_id.database_name == DatabaseCatalog::SYSTEM_DATABASE,
+            /* stored_definition */ args.query.attach_short_syntax || is_stored_definition);
+
+        /// What this query changes from the settings the server has in effect, which already include the
+        /// `merge_tree` config section and `compatibility`: those are not changes made by the query. A
+        /// full-definition `ATTACH` states its settings itself, so it is checked like a `CREATE`.
+        if (is_fresh_definition)
+            args.getLocalContext()->checkMergeTreeSettingsConstraints(
+                initial_storage_settings, storage_settings->changesFrom(initial_storage_settings));
+
+        /// Pin newly defined modulo keys and leave only the effective value when the
+        /// definition supplies the setting more than once.
+        if (explicit_modulo_mode.has_value()
+            || (!replicated && is_fresh_definition
+                && (use_pre_26_9_modulo || KeyDescription::rewritePre2609Modulo(metadata.sorting_key.definition_ast)
+                    != metadata.sorting_key.definition_ast)))
+        {
+            auto & changes = args.storage_def->settings->changes;
+            constexpr auto setting_name = "use_pre_26_9_modulo_for_sorting_key";
+            changes.erase(std::remove_if(changes.begin(), changes.end(), [setting_name](const auto & change)
+            {
+                return change.name == setting_name;
+            }), changes.end());
+            changes.setSetting(setting_name, use_pre_26_9_modulo);
+        }
+
         /// After the constraints, so a forbidden `storage_policy` is reported as such and not as an unknown policy.
         if ((*storage_settings)[MergeTreeSetting::storage_policy].changed)
             (void)args.getStoragePolicy((*storage_settings)[MergeTreeSetting::storage_policy]);
-
-        /// Pin the arithmetic for newly defined keys that may depend on modulo, including
-        /// current-format tables that are restarted later with a legacy upgrade configuration.
-        if (!replicated && is_fresh_definition
-            && (use_pre_26_9_modulo
-                || KeyDescription::rewritePre2609Modulo(metadata.sorting_key.definition_ast)
-                    != metadata.sorting_key.definition_ast))
-            args.storage_def->settings->changes.setSetting("use_pre_26_9_modulo_for_sorting_key", use_pre_26_9_modulo);
 
         /// Updates the default storage_settings with settings specified via SETTINGS arg in a query
         if (args.storage_def->settings)
@@ -1232,6 +1236,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         if (args.storage_def->ttl_table && is_fresh_definition)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table TTL is not allowed for MergeTree in old syntax");
     }
+
+    if (replicated)
+        (*storage_settings)[MergeTreeSetting::use_pre_26_9_modulo_for_sorting_key] = false;
 
     /// Only a fresh definition, so that a table stored by an earlier version keeps loading.
     if (is_fresh_definition && !is_ddl_replay && !is_stored_definition && !args.columns.empty())

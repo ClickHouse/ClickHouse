@@ -92,3 +92,18 @@ def test_mixed_sign_modulo_sorting_key_after_upgrade(started_cluster):
     ]
     assert marks == sorted(marks)
     assert set(marks) == set(range(11)) | set(range(294967286, 294967296))
+
+    node.query(
+        "CREATE TABLE explicit_mode (value Int32) ENGINE = MergeTree "
+        f"ORDER BY value % 4000000000 SETTINGS {LEGACY_SETTING} = 0, "
+        f"{LEGACY_SETTING} = 1"
+    )
+    assert node.query("SHOW CREATE TABLE explicit_mode").count(LEGACY_SETTING) == 1
+    node.query("INSERT INTO explicit_mode VALUES (-1)")
+    assert (
+        node.query(
+            "SELECT min(`moduloPre2609(value, 4000000000)`) "
+            "FROM mergeTreeIndex('default', 'explicit_mode')"
+        )
+        == "294967295\n"
+    )

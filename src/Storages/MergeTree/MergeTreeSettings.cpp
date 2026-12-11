@@ -3914,13 +3914,23 @@ std::string_view MergeTreeSettings::resolveName(std::string_view name)
     return MergeTreeSettingsImpl::Traits::resolveName(name);
 }
 
+std::optional<bool> MergeTreeSettings::getExplicitPre2609ModuloForSortingKey(const ASTStorage & storage_def)
+{
+    /// Loading settings applies changes in order, so the last override wins.
+    if (storage_def.settings)
+    {
+        const auto & changes = storage_def.settings->changes;
+        for (auto change = changes.rbegin(); change != changes.rend(); ++change)
+            if (change->name == "use_pre_26_9_modulo_for_sorting_key")
+                return SettingFieldBool{change->value}.value;
+    }
+    return std::nullopt;
+}
+
 bool MergeTreeSettings::usePre2609ModuloForSortingKey(const ASTStorage & storage_def, const ContextPtr & context)
 {
-    if (storage_def.settings)
-        if (const Field * setting = storage_def.settings->changes.tryGet("use_pre_26_9_modulo_for_sorting_key"))
-            return SettingFieldBool{*setting}.value;
-
-    return context->getMergeTreeSettings()[MergeTreeSetting::use_pre_26_9_modulo_for_sorting_key];
+    return getExplicitPre2609ModuloForSortingKey(storage_def).value_or(
+        context->getMergeTreeSettings()[MergeTreeSetting::use_pre_26_9_modulo_for_sorting_key].value);
 }
 
 bool MergeTreeSettings::isReadonlySetting(const String & name)
