@@ -14,4 +14,6 @@ t_skip_index_stats_replacing	MergeParts	s_text	Calculated	10000	1	1
 06134_or_at_read	t_skip_index_stats_or.ib	1	1	1
 06134_or_before_read	t_skip_index_stats_or.ia	1	1	1
 06134_or_before_read	t_skip_index_stats_or.ib	1	1	1
+06134_text_count	t_skip_index_stats.s_text	1	1	0
 06134_top_k	t_skip_index_stats_fact.idx_id	1	1	1
+06134_definer_view	0	t_skip_index_stats_or.ia	1	1	1	1

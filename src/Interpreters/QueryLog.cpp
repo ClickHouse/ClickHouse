@@ -111,6 +111,7 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
             "the numbers of granules that came to the index and that it kept, `elapsed_us` is the time to read and check the index in microseconds. "
             "An index that comes after another one gets only the granules that the other one kept. With `use_skip_indexes_for_disjunctions` "
             "the granules that several indexes exclude together under `OR` count for each of them. "
+            "A text index that answers `count()` itself (`query_plan_optimize_count_from_text_index`) keeps no granule. "
             "The granules skipped while reading by the running threshold of `ORDER BY ... LIMIT` are not counted."},
         {"views", array_low_cardinality_string, "Names of the (materialized or live) views present in the query."},
         {"exception_code", std::make_shared<DataTypeInt32>(), "Code of an exception."},

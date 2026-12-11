@@ -5,6 +5,7 @@ DROP TABLE IF EXISTS t_skip_index_stats_replacing;
 DROP TABLE IF EXISTS t_skip_index_stats_fact;
 DROP TABLE IF EXISTS t_skip_index_stats_dim;
 DROP TABLE IF EXISTS t_skip_index_stats_or;
+DROP VIEW IF EXISTS v_skip_index_stats_definer;
 
 CREATE TABLE t_skip_index_stats
 (
@@ -98,6 +99,22 @@ SETTINGS use_skip_indexes = 1, use_skip_indexes_for_disjunctions = 1, use_skip_i
     use_query_condition_cache = 0, use_statistics_for_part_pruning = 0, enable_parallel_replicas = 0, log_comment = '06134_or_at_read'
 FORMAT Null;
 
+-- A text index that answers `count()` itself.
+SELECT count() FROM t_skip_index_stats WHERE hasToken(s, 'w3')
+SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, query_plan_direct_read_from_text_index = 1, optimize_trivial_count_query = 1,
+    query_plan_optimize_count_from_text_index = 1, max_rows_to_group_by = 0, make_distributed_plan = 0, serialize_query_plan = 0,
+    max_rows_to_read = 0, use_query_condition_cache = 0, enable_parallel_replicas = 0, log_comment = '06134_text_count'
+FORMAT Null;
+
+-- The body of a `SQL SECURITY DEFINER` view is logged as a child row.
+CREATE VIEW v_skip_index_stats_definer DEFINER = CURRENT_USER SQL SECURITY DEFINER
+AS SELECT sum(k) AS total FROM t_skip_index_stats_or WHERE a = 5;
+
+SELECT * FROM v_skip_index_stats_definer
+SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, use_statistics_for_part_pruning = 0,
+    enable_parallel_replicas = 0, log_comment = '06134_definer_view'
+FORMAT Null;
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT log_comment, replaceOne(index, currentDatabase() || '.', ''), s.parts, s.granules_after < s.granules_before, s.granules_after > 0
@@ -108,9 +125,21 @@ ARRAY JOIN
 WHERE current_database = currentDatabase()
     AND type = 'QueryFinish'
     AND is_initial_query
-    AND log_comment IN ('06134_before_read', '06134_at_read', '06134_join_runtime_filter', '06134_top_k', '06134_or_before_read', '06134_or_at_read')
+    AND log_comment IN ('06134_before_read', '06134_at_read', '06134_join_runtime_filter', '06134_top_k', '06134_or_before_read', '06134_or_at_read', '06134_text_count')
 ORDER BY log_comment, index;
 
+SELECT log_comment, is_initial_query, replaceOne(index, currentDatabase() || '.', ''), s.parts, s.granules_after < s.granules_before, s.granules_after > 0,
+    has(used_data_skipping_indices, index)
+FROM system.query_log
+ARRAY JOIN
+    mapKeys(data_skipping_indices_stats) AS index,
+    mapValues(data_skipping_indices_stats) AS s
+WHERE type = 'QueryFinish'
+    AND log_comment = '06134_definer_view'
+    AND startsWith(index, currentDatabase() || '.')
+ORDER BY is_initial_query, index;
+
+DROP VIEW v_skip_index_stats_definer;
 DROP TABLE t_skip_index_stats;
 DROP TABLE t_skip_index_stats_replacing;
 DROP TABLE t_skip_index_stats_fact;

@@ -1056,6 +1056,8 @@ static void logSQLSecurityOverriddenBodies(
             row.query_columns = body_access_info.columns;
             row.query_partitions = body_access_info.partitions;
             row.query_projections = body_access_info.projections;
+            row.used_data_skipping_indices = body_access_info.data_skipping_indices;
+            row.data_skipping_indices_stats = body_access_info.data_skipping_indices_stats;
             row.query_views = body_access_info.views;
             row.used_row_policies = body_access_info.row_policies;
         }
