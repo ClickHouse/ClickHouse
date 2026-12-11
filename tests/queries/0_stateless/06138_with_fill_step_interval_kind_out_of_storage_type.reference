@@ -1,0 +1,50 @@
+-- Date DESC: a day step that lands before 1970-01-01 stops the filling
+1970-01-05
+1970-01-02
+-- Date32 DESC: a day step far before the first day of the type stops the filling
+1900-01-02
+-- DateTime: a week step fills up to the last week inside the type
+2106-01-20 00:00:00
+2106-01-27 00:00:00
+2106-02-03 00:00:00
+-- Date, Date32: a step shorter than one day is rejected
+-- Date: a minute step longer than the type fills nothing
+2020-01-01
+2020-01-04
+-- Date32: an hour step longer than the type fills nothing
+2020-01-01
+2020-01-04
+-- DateTime: a millisecond step longer than the type fills nothing
+2020-01-01 00:00:00
+2020-01-01 00:00:03
+-- DateTime: a microsecond step longer than the type fills nothing
+2020-01-01 00:00:00
+2020-01-01 00:00:03
+-- DateTime: a nanosecond step longer than the type fills nothing
+2020-01-01 00:00:00
+2020-01-01 00:00:03
+-- DateTime: a minute step generates the two missing minute values
+2020-01-01 00:00:00
+2020-01-01 00:30:00
+2020-01-01 01:00:00
+2020-01-01 01:30:00
+-- DateTime: an hour step generates the two missing hour values
+2020-01-01 00:00:00
+2020-01-01 06:00:00
+2020-01-01 12:00:00
+2020-01-01 18:00:00
+-- DateTime64(3): a millisecond step generates the two missing millisecond values
+2020-01-01 00:00:00.000
+2020-01-01 00:00:00.001
+2020-01-01 00:00:00.002
+2020-01-01 00:00:00.003
+-- DateTime64(6): a microsecond step generates the two missing microsecond values
+2020-01-01 00:00:00.000000
+2020-01-01 00:00:00.000001
+2020-01-01 00:00:00.000002
+2020-01-01 00:00:00.000003
+-- DateTime64(9): a nanosecond step generates the two missing nanosecond values
+2020-01-01 00:00:00.000000000
+2020-01-01 00:00:00.000000001
+2020-01-01 00:00:00.000000002
+2020-01-01 00:00:00.000000003
