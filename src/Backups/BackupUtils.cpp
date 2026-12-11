@@ -1,14 +1,13 @@
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Backups/BackupUtils.h>
-#include <Backups/DDLAdjustingForBackupVisitor.h>
 #include <Backups/IBackup.h>
+#include <Backups/DDLAdjustingForBackupVisitor.h>
 #include <Databases/DDLRenamingVisitor.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Disks/IStoragePolicy.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/ProcessList.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSQLSecurity.h>
@@ -23,7 +22,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
-#include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
@@ -33,7 +32,7 @@
 
 namespace DB::ErrorCodes
 {
-    extern const int WRONG_BASE_BACKUP;
+    extern const int BACKUP_DAMAGED;
 }
 
 namespace DB::BackupUtils
@@ -215,19 +214,6 @@ AccessRightsElements getRequiredAccessToBackup(
     }
 
     return required_access;
-}
-
-void checkAccessToBaseBackupChain(const std::shared_ptr<const IBackup> & backup, const QueryStatusPtr & process_list_element)
-{
-    SetWithMemoryTracking<UUID> seen_uuids{backup->getUUID()};
-    for (auto base_backup = backup->getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
-    {
-        if (process_list_element)
-            process_list_element->checkTimeLimit();
-        if (!seen_uuids.insert(base_backup->getUUID()).second)
-            throw Exception(ErrorCodes::WRONG_BASE_BACKUP, "Backup {}: Its chain of base backups returns to {}",
-                backup->getNameForLogging(), base_backup->getNameForLogging());
-    }
 }
 
 bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context, const String & restoring_user_name)
@@ -444,6 +430,16 @@ bool isCreatedOnBackupMetadataOnlyStoragePolicy(const ASTCreateQuery & create_qu
 
     auto policy = context->tryGetStoragePolicy(policy_name->safeGet<String>());
     return policy && policy->isBackupMetadataOnly();
+}
+
+void openBaseBackups(const IBackup & backup)
+{
+    UnorderedSetWithMemoryTracking<UUID> opened{backup.getUUID()};
+    for (auto base_backup = backup.getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
+    {
+        if (!opened.insert(base_backup->getUUID()).second)
+            throw Exception(ErrorCodes::BACKUP_DAMAGED, "Backup {}: Its base backups form a cycle", backup.getNameForLogging());
+    }
 }
 
 }

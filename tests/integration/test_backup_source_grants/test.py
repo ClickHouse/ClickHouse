@@ -4,6 +4,8 @@
 check, the user can write a backup to (and read one from) any bucket the server can reach.
 """
 
+import re
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -255,12 +257,13 @@ def test_restore_on_cluster_authorizes_an_embedded_definition_over_an_existing_d
     # cannot stand in for the host that will actually create the database. Without the mode conjunct
     # the check is skipped here and the restricted user reaches the embedded locator unchecked.
     #
-    # The outer locator is File and IS granted, so a denial naming READ ON DISK can only come from the
-    # embedded Disk locator, which is why the manifest is rewritten to hold one - the
+    # The outer locator is File and IS granted, so a denial naming READ ON S3 can only come from the
+    # embedded S3 locator, which is why the manifest is rewritten to hold one - the
     # attacker-controlled-manifest shape this authorization exists for.
-    # Every locator here is credential-free (File locally, a Disk locator in the manifest): the
-    # later definition-mismatch error logs both definitions, and a masked credential in that line
-    # trips the tests-only `throw_on_match` masking rule and aborts the server.
+    # The embedded S3 locator carries explicit credentials: the preflight opens the backup with the
+    # context of the user, which refuses the credentials of the server. The backup does not exist, so the
+    # restore fails on opening it and never logs the definitions, where a masked credential would trip
+    # the tests-only `throw_on_match` masking rule.
     node.query("DROP DATABASE IF EXISTS dbembedded SYNC")
     node.query("BACKUP DATABASE d67785 TO File('inner10') FORMAT Null")
     node.query("CREATE DATABASE dbembedded ENGINE = Backup('d67785', File('inner10'))")
@@ -270,13 +273,11 @@ def test_restore_on_cluster_authorizes_an_embedded_definition_over_an_existing_d
             "bash",
             "-c",
             "printf \"CREATE DATABASE dbembedded ENGINE = Backup('d67785', "
-            "Disk('backup_disk', 'b10'))\\n\" "
+            f"{s3(DENIED + '/b10')})\\n\" "
             "> /var/lib/clickhouse/backups/outer10/metadata/dbembedded.sql",
         ],
         user="root",
     )
-    # The preflight opens the embedded backup to authorize its base backups, so it must exist.
-    node.query("BACKUP DATABASE d67785 TO Disk('backup_disk', 'b10') FORMAT Null")
 
     # The target database exists on the initiator, which is what used to skip the check.
     assert node.query("SELECT count() FROM system.databases WHERE name = 'dbembedded'") == "1\n"
@@ -287,16 +288,15 @@ def test_restore_on_cluster_authorizes_an_embedded_definition_over_an_existing_d
     )
     assert "ACCESS_DENIED" in error, error
     # Not the outer File locator, and not some other missing privilege.
-    assert "READ ON DISK" in error, error
+    assert "READ ON S3" in error, error
 
-    # With the grant, authorization passes: the restore proceeds past CHECKING_ACCESS_RIGHTS and
-    # fails later on the mismatch between the pre-existing definition and the rewritten one instead.
-    node.query(f"GRANT READ ON DISK TO {USER}")
+    # With the grant, authorization passes: the restore fails on opening the missing embedded backup,
+    # not on a missing privilege (code 497).
+    node.query(f"GRANT READ ON S3 TO {USER}")
     error = node.query_and_get_error(
         "RESTORE DATABASE dbembedded ON CLUSTER one_shard FROM File('outer10')", user=USER
     )
-    assert "ACCESS_DENIED" not in error, error
-    assert "CANNOT_RESTORE_DATABASE" in error, error
+    assert "Code: 497" not in error, error
 
     node.query("DROP DATABASE dbembedded SYNC")
 
@@ -483,3 +483,52 @@ def test_on_cluster_is_authorized_on_the_initiator(started_cluster):
         f"BACKUP TABLE d67785.secrets ON CLUSTER one_shard TO {s3(ALLOWED + '/b4')} FORMAT Null",
         user=USER,
     )
+
+
+def test_restore_on_cluster_refuses_a_cyclic_base_backup_chain(started_cluster):
+    # The initiator opens the whole base chain to authorize it, and the metadata is writable by
+    # whoever can write the backup, so a -> b -> a must be refused instead of being walked forever.
+    # The comment change keeps `.sql` in each backup, so no file of `cyc_a` needs its crafted base:
+    # without the walk this RESTORE succeeds.
+    node.query("DROP TABLE IF EXISTS d67785.cyclic SYNC")
+    node.query(
+        "CREATE TABLE d67785.cyclic (x UInt64) ENGINE = MergeTree ORDER BY x "
+        "COMMENT 'a comment long enough that dropping it shrinks the .sql file'"
+    )
+    node.query("INSERT INTO d67785.cyclic VALUES (5)")
+    node.query("BACKUP TABLE d67785.cyclic TO File('cyc_a') FORMAT Null")
+    node.query("ALTER TABLE d67785.cyclic MODIFY COMMENT ''")
+    node.query(
+        "BACKUP TABLE d67785.cyclic TO File('cyc_b') "
+        "SETTINGS base_backup = File('cyc_a') FORMAT Null"
+    )
+
+    metadata_b = node.exec_in_container(
+        ["cat", "/var/lib/clickhouse/backups/cyc_b/.backup"], user="root"
+    )
+    uuid_b = re.search(r"<uuid>([^<]+)</uuid>", metadata_b).group(1)
+    base_of_a = (
+        f"<base_backup>File('cyc_b')</base_backup><base_backup_uuid>{uuid_b}</base_backup_uuid>"
+    )
+    node.exec_in_container(
+        [
+            "bash",
+            "-c",
+            f"sed -i \"s#</uuid>#</uuid>{base_of_a}#\" /var/lib/clickhouse/backups/cyc_a/.backup",
+        ],
+        user="root",
+    )
+    assert base_of_a in node.exec_in_container(
+        ["cat", "/var/lib/clickhouse/backups/cyc_a/.backup"], user="root"
+    )
+
+    error = node.query_and_get_error(
+        "RESTORE TABLE d67785.cyclic AS d67785.r_cyc ON CLUSTER one_shard FROM File('cyc_b')",
+        timeout=60,
+    )
+    assert "WRONG_BASE_BACKUP" in error, error
+    assert (
+        node.query("SELECT count() FROM system.tables WHERE database = 'd67785' AND name = 'r_cyc'")
+        == "0\n"
+    )
+    node.query("DROP TABLE d67785.cyclic SYNC")

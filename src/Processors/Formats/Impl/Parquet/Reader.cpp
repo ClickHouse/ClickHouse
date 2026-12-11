@@ -31,6 +31,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/SipHash.h>
 #include <Common/findExtreme.h>
+#include <Common/iota.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/castColumnToRequestedType.h>
 #include <Functions/FunctionTopKFilter.h>
@@ -61,7 +62,6 @@
 #include <algorithm>
 #include <bit>
 #include <mutex>
-#include <numeric>
 #include <fmt/ranges.h>
 #include <lz4.h>
 #include <zstd.h>
@@ -402,10 +402,14 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     if (file_size <= 8)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Parquet file too short: {} bytes", file_size);
 
-    /// A second read of a local file is cheap. Elsewhere a tail sized to the file (1%, clamped to [128 KiB, 2 MiB])
-    /// usually covers the whole footer in one round trip. A non-zero `footer_read_size` is a fixed read size.
+    /// A second read of a local file or a locally cached tail is cheap; elsewhere one adaptive-size read usually covers the footer.
     if (footer_read_size == 0)
-        footer_read_size = prefetcher.isLocalFile() ? 64ul << 10 : std::clamp<size_t>(file_size / 100, 128ul << 10, 2ul << 20);
+    {
+        const size_t adaptive_read_size = std::min(file_size, std::clamp<size_t>(file_size / 100, 128ul << 10, 2ul << 20));
+        const bool second_read_is_cheap = prefetcher.isLocalFile()
+            || prefetcher.isRangeCachedLocally(file_size - adaptive_read_size, adaptive_read_size);
+        footer_read_size = second_read_is_cheap ? 64ul << 10 : adaptive_read_size;
+    }
     /// The read must cover at least the 8-byte trailer (metadata size + magic) so the offsets below
     /// don't underflow; an explicit `footer_read_size` smaller than that is bumped up to 8.
     size_t initial_read_size = std::min(file_size, std::max<size_t>(footer_read_size, 8));
@@ -884,13 +888,9 @@ std::optional<Chunk> Reader::readMinMaxFromStatistics(const std::optional<Unorde
             || !file_metadata().column_orders[column_info.column_idx].__isset.TYPE_ORDER)
             return std::nullopt;
 
-        /// Statistics of these types are the exact extremes in `min` / `max` order; strings may be truncated, floats
-        /// omit `nan`, and `Bool` or physical `BOOLEAN` statistics can hold integers above 1.
-        const DataTypePtr type = removeNullable(sample_block->getByPosition(i).type);
-        const WhichDataType which(type);
-        if (isBool(type) || column_info.decoder.physical_type == parq::Type::BOOLEAN
-            || !(which.isNativeInt() || which.isNativeUInt() || which.isDate() || which.isDate32()
-                || which.isDateTime() || which.isDateTime64() || which.isDecimal()))
+        /// Physical `BOOLEAN` statistics can hold integers above 1, like those of `Bool`.
+        if (!FormatFilterInfo::canTakeMinMaxFromStatistics(sample_block->getByPosition(i).type)
+            || column_info.decoder.physical_type == parq::Type::BOOLEAN)
             return std::nullopt;
 
         columns_info[i] = &column_info;
@@ -1923,7 +1923,7 @@ std::shared_ptr<const VectorWithMemoryTracking<size_t>> Reader::collectSortedMet
     for (size_t row_group_idx = 0; row_group_idx < file_metadata().row_groups.size(); ++row_group_idx)
         max_column_chunks = std::max(max_column_chunks, numColumnChunks(row_group_idx));
     ColumnIndices all_column_indices(max_column_chunks);
-    std::iota(all_column_indices.begin(), all_column_indices.end(), 0);
+    iota(all_column_indices.data(), all_column_indices.size(), size_t{0});
     ensureColumnChunks(all_column_indices);
 
     VectorWithMemoryTracking<size_t> all_offsets;
@@ -2894,7 +2894,7 @@ struct DictionaryValueHashes
 static MutableColumnPtr materializeDictionary(Dictionary & dictionary, const IDataType & type)
 {
     auto indexes = ColumnUInt32::create(dictionary.count);
-    std::iota(indexes->getData().begin(), indexes->getData().end(), UInt32(0));
+    iota(indexes->getData().data(), indexes->getData().size(), UInt32(0));
     auto values = type.createColumn();
     values->reserve(dictionary.count);
     /// One entry per distinct value says nothing about scan frequency, so it must not feed `StringValueFilter` statistics.
@@ -5179,7 +5179,9 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
     if (output_info.needs_cast)
     {
         ColumnWithTypeAndName column{std::move(res), output_info.input_type, output_info.name};
-        const auto * null_map = rows_without_values ? &assert_cast<const ColumnUInt8 &>(*rows_without_values).getData() : nullptr;
+        std::optional<NullMapView> null_map;
+        if (rows_without_values)
+            null_map = assert_cast<const ColumnUInt8 &>(*rows_without_values).getData();
         if (null_map && !memoryIsZero(null_map->data(), 0, null_map->size()))
             castColumnToRequestedType(column, output_info.output_type, *null_map);
         else
@@ -5327,7 +5329,7 @@ void Reader::applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_grou
 
         ColumnPtr filter_column = block.getByName(step.filter_column_name.value()).column;
         filter_column = FilterDescription::preprocessFilterColumn(std::move(filter_column));
-        const IColumnFilter & filter = typeid_cast<const ColumnUInt8 &>(*filter_column).getData();
+        IColumnFilterView filter = typeid_cast<const ColumnUInt8 &>(*filter_column).getData();
         chassert(filter.size() == row_subgroup.filter.rows_pass);
         size_t rows_pass = countBytesInFilter(filter.data(), 0, filter.size());
         if (rows_pass == 0 || !row_group.need_to_process)

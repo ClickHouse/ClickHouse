@@ -34,11 +34,11 @@ BackupFactory::CreateParams BackupFactory::CreateParams::getCreateParamsForBaseB
     read_params.backup_info = std::move(base_backup_info_);
     read_params.context = context;
     read_params.is_internal_backup = is_internal_backup;
+    read_params.download_packs = download_packs;
     read_params.allow_s3_native_copy = allow_s3_native_copy;
     read_params.allow_azure_native_copy = allow_azure_native_copy;
     read_params.use_same_s3_credentials_for_base_backup = use_same_s3_credentials_for_base_backup;
     read_params.use_same_password_for_base_backup = use_same_password_for_base_backup;
-    read_params.for_authorization_only = for_authorization_only;
     if (read_params.use_same_password_for_base_backup)
         read_params.password = old_password;
     return read_params;

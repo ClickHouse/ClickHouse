@@ -6,6 +6,7 @@
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Core/Names.h>
 #include <future>
+#include <ostream>
 #include <unordered_map>
 
 
