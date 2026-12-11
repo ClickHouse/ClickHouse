@@ -22,6 +22,13 @@ FILE_DOESNT_EXIST
 FILE_DOESNT_EXIST
 -- through a cluster
 ACCESS_DENIED
+-- through a cluster whose nodes run as the cluster user
+ACCESS_DENIED
+own
+0
+-- through a cluster with an interserver secret, whose nodes run as the user
+own
+ACCESS_DENIED
 -- an insert into a table whose metadata names a data directory elsewhere
 ACCESS_DENIED
 0

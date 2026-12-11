@@ -283,7 +283,7 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
     bool is_insert_query) const
 {
     chassert(configuration);
-    if (cached_columns.empty())
+    if (!isTableDefinition(cached_columns))
         confinePathsIfSourceGrantFiltered(context, is_insert_query);
     ColumnsDescription columns;
 
@@ -315,7 +315,8 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
     /// Stored columns accompany a table definition rather than an ad-hoc query, so creation and
     /// replay must resolve to the same storage.
     if (can_use_parallel_replicas && !is_secondary_query && !is_insert_query && cached_columns.empty()
-        && !context->isSQLSecurityOverriddenBody())
+        && !context->isSQLSecurityOverriddenBody()
+        && StorageObjectStorageCluster::confinementHoldsOnNodes(*configuration, context, parallel_replicas_cluster_name))
     {
         storage = std::make_shared<StorageObjectStorageCluster>(
             parallel_replicas_cluster_name,

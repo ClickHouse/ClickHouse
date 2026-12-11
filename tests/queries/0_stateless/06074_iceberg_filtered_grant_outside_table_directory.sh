@@ -121,6 +121,17 @@ as_user --iceberg_metadata_staleness_ms 3600000 -q "DESCRIBE icebergS3('$URL/min
 as_user --iceberg_metadata_staleness_ms 3600000 -q "SELECT count() FROM icebergS3('$URL/mine/uuid/', 'test', 'testtest', SETTINGS iceberg_metadata_table_uuid = '$uuid')"
 echo '-- through a cluster'
 as_user -q "SELECT s FROM icebergS3Cluster('test_shard_localhost', '$URL/mine/escape/', 'test', 'testtest')"
+echo '-- through a cluster whose nodes run as the cluster user'
+as_user -q "SELECT s FROM icebergS3Cluster('test_shard_localhost', '$URL/mine/own/', 'test', 'testtest')"
+pr_query_id="06074_pr_${CLICKHOUSE_DATABASE}"
+as_user --query_id "$pr_query_id" -q "SELECT s FROM $(f own) SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 2,
+    cluster_for_parallel_replicas = 'test_shard_localhost', parallel_replicas_for_cluster_engines = 1, parallel_replicas_mode = 'read_tasks',
+    parallel_replicas_plan_based = 0, automatic_parallel_replicas_mode = 0"
+$CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log; SELECT count() FROM system.query_log WHERE initial_query_id = '$pr_query_id' AND NOT is_initial_query
+    AND endsWith(log_comment, currentDatabase())"
+echo '-- through a cluster with an interserver secret, whose nodes run as the user'
+as_user -q "SELECT s FROM icebergS3Cluster('test_cluster_interserver_secret', '$URL/mine/own/', 'test', 'testtest')"
+as_user -q "SELECT s FROM icebergS3Cluster('test_cluster_interserver_secret', '$URL/mine/escape/', 'test', 'testtest')"
 
 echo '-- an insert into a table whose metadata names a data directory elsewhere'
 edit_metadata mine/wpath mine/wpath v100.metadata.json "

@@ -45,6 +45,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
@@ -463,6 +464,15 @@ std::optional<UInt64> StorageObjectStorageCluster::totalBytes(ContextPtr query_c
     return configuration->totalBytes(query_context);
 }
 
+bool StorageObjectStorageCluster::confinementHoldsOnNodes(
+    const StorageObjectStorageConfiguration & configuration, const ContextPtr & context, const String & cluster_name)
+{
+    if (!configuration.isSourceAccessFiltered())
+        return true;
+    const auto cluster = cluster_name.empty() ? nullptr : context->tryGetCluster(cluster_name);
+    return cluster && !cluster->getSecret().empty();
+}
+
 void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
     ASTPtr & query,
     const DB::StorageSnapshotPtr & storage_snapshot,
@@ -470,6 +480,12 @@ void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
     const String & target_cluster_name,
     bool add_structure_and_format)
 {
+    if (!confinementHoldsOnNodes(*configuration, context, target_cluster_name))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Not enough privileges. To execute this query, it's necessary to have the grant on the source without a filter: "
+            "the nodes of the cluster without an interserver secret read the Iceberg table as the cluster user");
+
     auto * table_function = extractTableFunctionFromSelectQuery(query);
     if (!table_function)
         return;
