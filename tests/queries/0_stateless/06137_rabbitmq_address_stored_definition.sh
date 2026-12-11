@@ -14,6 +14,7 @@ invalid_settings="rabbitmq_address = 'amqp://u:p@127.0.0.1:x/', rabbitmq_exchang
 $CLICKHOUSE_LOCAL -m -q "
     ATTACH TABLE literal UUID '00000000-0000-0000-0000-000000000001' (x UInt64) ENGINE = RabbitMQ SETTINGS ${literal_settings};
     CREATE TABLE invalid (x UInt64) ENGINE = RabbitMQ SETTINGS ${invalid_settings}; -- { serverError BAD_ARGUMENTS }
+    ATTACH TABLE invalid UUID '00000000-0000-0000-0000-000000000002' (x UInt64) ENGINE = RabbitMQ SETTINGS ${invalid_settings}; -- { serverError BAD_ARGUMENTS }
     SELECT name FROM system.tables WHERE database = currentDatabase();
 "
 
