@@ -75,14 +75,15 @@ aplicar un recurso gestionado por él durante la reconciliación.
 | `FailedUpdate` | Warning | El operador no pudo actualizar un recurso.                                                                                           |
 | `FailedDelete` | Warning | El operador no pudo eliminar un recurso gestionado por él durante la reconciliación o la reducción de escala.                        |
 
-### Disponibilidad del clúster {#cluster-readiness}
+### Disponibilidad del cluster {#cluster-readiness}
 
-Se emite en ambos tipos cuando el clúster cambia de estado de disponibilidad.
+Se emite en ambos tipos cuando el cluster cambia de estado de disponibilidad. Detener un
+cluster escalándolo a cero no emite `ClusterNotReady`.
 
-| Motivo            | Tipo        | Significado                                                                                                                                                                                                           |
-| ----------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ClusterReady`    | Normal      | El clúster pasó a estar listo: cada segmento de ClickHouse tiene al menos una réplica lista, o el cuórum de Keeper tiene un líder y suficientes seguidores (o su única réplica independiente está en funcionamiento). |
-| `ClusterNotReady` | Warning | El clúster dejó de estar listo: un segmento de ClickHouse se quedó sin réplicas listas, o el cuórum de Keeper perdió a su líder o a demasiados seguidores.                                                            |
+| Motivo            | Tipo    | Significado                                                                                                                                                                                                                                                                   |
+| ----------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ClusterReady`    | Normal  | El cluster pasó a estar listo: cada segmento de ClickHouse tiene al menos una réplica lista, o el quorum de Keeper tiene un líder y suficientes seguidores (o su única réplica independiente está en funcionamiento), o el cluster está escalado a cero y no quedan réplicas. |
+| `ClusterNotReady` | Advertencia | El cluster dejó de estar listo: un segmento de ClickHouse se quedó sin réplicas listas, o el quorum de Keeper perdió a su líder o a demasiados seguidores.                                                                                                                    |
 
 ### Escalado {#scaling}
 
@@ -113,6 +114,17 @@ el operador no puede usar. Consulta la función External Secret en la
 | ------------------------ | ------- | --------------------------------------------------------------------------------------------------- |
 | `ExternalSecretNotFound` | Warning | El Secret referenciado no existe en el espacio de nombres del clúster.                              |
 | `ExternalSecretInvalid`  | Warning | El Secret existe, pero no contiene las claves requeridas (solo se informa con la policy `Observe`). |
+
+### Disponibilidad de Keeper {#keeper-availability}
+
+Se emite repetidamente en `ClickHouseCluster` mientras el cluster tiene réplicas pero su
+Keeper no tiene nodos; por ejemplo, si el `KeeperCluster` se ha
+[escalado a cero](/es/products/kubernetes-operator/guides/scaling#scaling-to-zero)
+antes que el `ClickHouseCluster`.
+
+| Motivo          | Tipo        | Significado                                                                                                              |
+| --------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `NoKeeperNodes` | Advertencia | El Keeper no tiene nodos, por lo que las tablas replicadas quedan en modo de solo lectura hasta que se vuelva a escalar. |
 
 ### Comprobaciones de versión {#version-checks}
 
@@ -163,16 +175,16 @@ Un evento `Warning` y una condición `False` a menudo describen el mismo problem
 ángulos: el evento captura el momento y el mensaje; la condición refleja el
 estado hasta que se despeja.
 
-## Solución de problemas con eventos {#troubleshooting}
+## Resolución de problemas con eventos {#troubleshooting}
 
 Algunas señales habituales y lo que suelen indicar:
 
 * **`FailedCreate` / `FailedUpdate` repetidos** — el operador no puede aplicar un
   recurso. El mensaje del evento incluye el error de la API (rechazo en admisión, cuota,
   spec no válida). La reconciliación vuelve a intentarlo, así que una causa transitoria se resuelve sola; una
-  persistente requiere corregir la spec o el clúster.
-* **`ClusterNotReady` sin un `ClusterReady` correspondiente** — el clúster no se está
-  recuperando. El mensaje del evento indica qué segmentos no están listos o cuál es el problema de cuórum;
+  persistente requiere corregir la spec o el cluster.
+* **`ClusterNotReady` sin un `ClusterReady` correspondiente** — el cluster no se está
+  recuperando. El mensaje del evento indica qué segmentos no están listos o cuál es el problema de quorum;
   compruebe los pods que hay detrás de ellos.
 * **`HorizontalScaleBlocked`** — un escalado previsto se está reteniendo por seguridad. Lea
   el mensaje para conocer la restricción exacta antes de forzar nada.
@@ -181,6 +193,8 @@ Algunas señales habituales y lo que suelen indicar:
   operador puede usarlo.
 * **`ClickHouseWarning`** — el problema está dentro de ClickHouse, no en el operador.
   Trate el mensaje como trataría una fila de `system.warnings`.
+* **`NoKeeperNodes`** — ClickHouse se está ejecutando mientras su `KeeperCluster` está escalado a
+  cero. Vuelva a escalar Keeper o detenga primero el `ClickHouseCluster`.
 
 ## Guías relacionadas {#related-guides}
 

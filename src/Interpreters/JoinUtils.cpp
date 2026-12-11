@@ -30,8 +30,6 @@
 #include <Common/MemoryTracker.h>
 #include <Common/typeid_cast.h>
 
-#include <Core/BlockNameMap.h>
-
 #include <base/FnTraits.h>
 #include <algorithm>
 #include <ranges>
@@ -224,7 +222,7 @@ void changeLowCardinalityInplace(ColumnWithTypeAndName & column)
     }
     else
     {
-        column.type = std::make_shared<DataTypeLowCardinality>(column.type);
+        column.type = make_intrusive<DataTypeLowCardinality>(column.type);
         MutableColumnPtr lc = column.type->createColumn();
         typeid_cast<ColumnLowCardinality &>(*lc).insertRangeFromFullColumn(*column.column, 0, column.column->size());
         column.column = std::move(lc);
@@ -276,7 +274,7 @@ DataTypePtr compareBoolKeysAsUInt8(DataTypePtr type, const DataTypePtr & left_ty
                 if (is_bool(leaf) && !is_bool(key_leaf) && leaf->equals(*key_leaf))
                 {
                     replaced = true;
-                    return std::make_shared<DataTypeUInt8>();
+                    return make_intrusive<DataTypeUInt8>();
                 }
                 return leaf;
             },
@@ -321,8 +319,8 @@ DataTypePtr removeNullableInsideTuple(const DataTypePtr & type)
     /// `accurateCastOrNull` matches the elements of two named Tuples by name and the elements of
     /// unnamed ones by position, so the names have to be carried over.
     if (tuple_type->hasExplicitNames())
-        return std::make_shared<DataTypeTuple>(elements, tuple_type->getElementNames());
-    return std::make_shared<DataTypeTuple>(elements);
+        return make_intrusive<DataTypeTuple>(elements, tuple_type->getElementNames());
+    return make_intrusive<DataTypeTuple>(elements);
 }
 
 bool keyMatchesValuesEqualsRejects(const DataTypePtr & type)
@@ -357,7 +355,7 @@ DataTypePtr convertTypeToNullable(const DataTypePtr & type)
     {
         const auto & dict_type = low_cardinality_type->getDictionaryType();
         if (dict_type->canBeInsideNullable())
-            return std::make_shared<DataTypeLowCardinality>(makeNullable(dict_type));
+            return make_intrusive<DataTypeLowCardinality>(makeNullable(dict_type));
     }
 
     if (type->canBeInsideNullable())
@@ -443,7 +441,7 @@ void removeColumnNullability(ColumnWithTypeAndName & column)
     {
         /// LowCardinality(Nullable(T)) case
         const auto & dict_type = typeid_cast<const DataTypeLowCardinality *>(column.type.get())->getDictionaryType();
-        column.type = std::make_shared<DataTypeLowCardinality>(removeNullable(dict_type));
+        column.type = make_intrusive<DataTypeLowCardinality>(removeNullable(dict_type));
 
         if (column.column && column.column->lowCardinality())
         {
@@ -991,7 +989,7 @@ NotJoinedBlocks::NotJoinedBlocks(std::unique_ptr<RightColumnsFiller> filler_,
 
     /// `saved_block_sample` may contains non unique column names, get any of them
     /// (e.g. in case of `... JOIN (SELECT a, a, b FROM table) as t2`)
-    for (const auto & [right_name, right_pos] : getNamesToIndexesMap(saved_block_sample))
+    for (const auto & [right_name, right_pos] : saved_block_sample.getIndexByName())
     {
         String column_name(right_name);
         if (table_join.getStorageJoin())
@@ -1054,7 +1052,7 @@ void NotJoinedBlocks::correctLowcardAndNullability(Block & block)
         if (added)
         {
             if (!col.type->lowCardinality())
-                col.type = std::make_shared<DataTypeLowCardinality>(col.type);
+                col.type = make_intrusive<DataTypeLowCardinality>(col.type);
             col.column = changeLowCardinality(col.column, col.type->createColumn());
         }
         else

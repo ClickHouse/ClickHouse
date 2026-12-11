@@ -1,0 +1,99 @@
+---
+title: 'BACKUP と RESTORE で ON CLUSTER を使用する'
+sidebarTitle: 'BACKUP と RESTORE の ON CLUSTER'
+slug: /resources/support-center/knowledge-base/data-management/backup-restore-on-cluster
+description: 'セルフマネージドクラスターで BACKUP と RESTORE に ON CLUSTER を指定した場合の動作、すべてのホストで同じバックアップ先が必要な理由、およびレプリケートテーブルと非レプリケーションテーブルの復元方法について説明します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Deployments and Scaling', 'Errors and Exceptions']
+keywords: ['BACKUP', 'RESTORE', 'ON CLUSTER', 'ReplicatedMergeTree', 'backup destination', 'archive']
+---
+
+セルフマネージドクラスターでは、`BACKUP ... ON CLUSTER` を実行するとクラスター内の各ホストが自身のテーブルを 1 つのバックアップに書き込み、`RESTORE ... ON CLUSTER` を実行するとすべてのホストでテーブルが再作成されます。その際、守るべきルールが 2 つあります。宛先はすべてのホストから共有されるストレージである必要があり、アーカイブファイルは指定できません。
+
+```sql
+BACKUP TABLE db.events ON CLUSTER 'my_cluster'
+TO Disk('backups', 'events_2026_12_01');
+
+RESTORE TABLE db.events AS db.events_restored ON CLUSTER 'my_cluster'
+FROM Disk('backups', 'events_2026_12_01');
+```
+
+<Note>
+  この記事はセルフマネージドの ClickHouse を対象としています。ClickHouse Cloud では、バックアップはサービス側で自動的に取得されます。詳しくは [バックアップ](/ja/products/cloud/features/backups/overview) を参照してください。
+</Note>
+
+## ON CLUSTER の動作 {#what-on-cluster-does}
+
+ステートメントを受け取ったホストは、それを[分散DDLクエリ](/ja/reference/statements/distributed-ddl)としてクラスター内の他のホストに送信します。各ホストは、[`backups`](/ja/reference/settings/server-settings/settings/backups#backups) サーバー設定の `zookeeper_path` で指定されたパス配下で ClickHouse Keeper を介して処理を調整し、すべてのホストが同じ宛先に書き込みます。
+
+* レプリケートテーブル (`ReplicatedMergeTree` ファミリー) の場合、各データパーツをどのレプリカが保存するかをレプリカ間で取り決め、複数のレプリカが持つファイルは1回だけ保存されます。バックアップには、まだすべてのレプリカに行き渡っていないパーツも含まれます。
+* 非レプリケーションテーブル (`MergeTree`) の場合、各ホストは自身のデータを、クラスター内の分片番号とレプリカ番号 ([`system.clusters`](/ja/reference/system-tables/clusters) の `shard_num` と `replica_num`) の配下に個別に保存します。
+* `BACKUP TABLE` で指定するテーブルは、クラスター内のすべてのホストに存在している必要があります。存在しない場合、ステートメントは失敗し、そのテーブルを持たないホストのエラーが返されます。
+
+`ON CLUSTER` を指定しない場合、`BACKUP` はステートメントを実行したホストが保持するデータのみを保存します。分片が1つだけのクラスター内のレプリケートテーブルであれば、レプリカが同期している限り完全なコピーになります。複数の分片を持つクラスターの場合や非レプリケーションテーブルの場合は、そのホストのデータのみとなります。
+
+## 宛先はすべてのホストで共有されている必要があります {#the-destination-must-be-shared-by-all-hosts}
+
+`Disk('backups', ...)` と `File(...)` は、各ホストがそれぞれ個別に解決します。これらがローカルディレクトリを指している場合、各ホストはそれぞれ異なる場所を参照することになります。ステートメントを受け取ったホストは宛先にロックファイルを作成しますが、他のホストからはそのファイルが見つからないため、バックアップは失敗します。
+
+```text
+Lock file .lock suddenly disappeared while writing backup Disk('backups', 'events_2026_12_01'). (FAILED_TO_SYNC_BACKUP_OR_RESTORE)
+```
+
+宛先には、すべてのホストから同一のストレージとして参照できるものを使用してください。
+
+* [`S3(...)`](/ja/concepts/features/backup-restore/s3-endpoint)、[`AzureBlobStorage(...)`](/ja/concepts/features/backup-restore/azure-blob-storage)、または[オブジェクトストレージ上のディスク](/ja/concepts/features/backup-restore/local-disk#backuprestore-using-an-s3-disk)を使用したオブジェクトストレージ
+* すべてのホストで同じパスにマウントされ、かつすべてのホストでディスクと `backups` の設定が共通の共有ファイルシステム
+
+## アーカイブはサポートされていません {#archives-are-not-supported}
+
+宛先に `.zip` や `.tar` などのアーカイブの拡張子が付いている場合は、拒否されます。
+
+```text
+Using archives with backups on clusters is disabled. (SUPPORT_IS_DISABLED)
+```
+
+拡張子のない名前を使用してください。この場合、バックアップはファイルを格納したディレクトリとして保存されます。このチェックは、`BACKUP ... ON CLUSTER` または `RESTORE ... ON CLUSTER` に参加するすべてのホストで行われます。`ON CLUSTER` を使用しなければ、単一のホストでアーカイブの書き込みと読み取りを行えます。
+
+## ON CLUSTER を使用した復元 {#restoring-with-on-cluster}
+
+`RESTORE ... ON CLUSTER` は、クラスター内のすべてのホストにテーブルを作成したうえで、データを復元します。
+
+* **レプリケートテーブル。** 1 つのレプリカがバックアップからパーツをアタッチし、他のレプリカはレプリケーションによってそれらを受け取ります。ホスト間でデータを比較する前に、たとえば `SYSTEM SYNC REPLICA ON CLUSTER 'my_cluster' db.events_restored` を実行して、レプリケーションの完了を待ってください。
+* **非レプリケートテーブル。** 各ホストは、自身の分片番号とレプリカ番号に対応して保存されていたデータを復元します。バックアップ取得時にテーブルが空だったホストでは、復元後もテーブルは空のままです。`ON CLUSTER` によって、あるホストの行が他のホストへコピーされることはありません。
+
+## ON CLUSTER を使用しない復元 {#restoring-without-on-cluster}
+
+`ON CLUSTER` を指定しない場合、`RESTORE` はステートメントを実行したホスト上でのみテーブルを作成し、データを補完します。
+
+* **Keeper パスに `{uuid}` を含むレプリケートテーブル** (デフォルトのパス `/clickhouse/tables/{uuid}/{shard}` など) には新しい UUID が割り当てられるため、パスも新しくなります。その結果、そのホスト上に 1 つのレプリカのみを持つ別個のテーブルになります。
+
+* **固定の Keeper パスを持つレプリケートテーブル**は、元のテーブルと同じパスで復元されます。元のテーブルが残っているホスト上で別名で復元すると、`REPLICA_ALREADY_EXISTS` で失敗します。このホスト上でのみテーブルを削除していた場合、復元されたテーブルは残りのレプリカに参加し、レプリケーションによってそれらのデータを受け取ります。残りのレプリカにデータが存在する場合、`RESTORE` は `Cannot restore the table ... because it already contains some data` (`CANNOT_RESTORE_TABLE`) で失敗します。このエラーの後もテーブルは存在しますが、保持しているのはバックアップのデータではなく、他のレプリカの現在のデータです。つまり、バックアップ取得後に削除または変更された行は元に戻りません。現在のデータを持つ新しいレプリカを作成したい場合は、定義のみを復元してください。エラーを発生させずに同じテーブルを作成できます。
+
+  ```sql
+  RESTORE TABLE db.events FROM Disk('backups', 'events_2026_12_01')
+  SETTINGS structure_only = true;
+  ```
+
+  バックアップの行を取得するには、元のテーブルとは Keeper パスのみ (またはエンジンのみ: `ReplicatedMergeTree` の代わりに `MergeTree`) が異なる空のテーブルを作成し、そこに復元します。
+
+  ```sql
+  RESTORE TABLE db.events AS db.events_from_backup FROM Disk('backups', 'events_2026_12_01')
+  SETTINGS allow_different_table_def = true;
+  ```
+
+  この目的で、再作成したレプリカに `allow_non_empty_tables = true` を使用しないでください。他のレプリカから受け取ったデータにバックアップのパーツが追加されるため、両方に存在する行が二重に保存されます。
+
+* **`ON CLUSTER` バックアップに含まれる非レプリケーションテーブル**には、最初の分片の最初のレプリカ用に保存されたデータが補完されます。別のホストのデータを使用するには、`RESTORE` の設定 `shard_num_in_backup` と `replica_num_in_backup` でそのホストを指定します。
+
+  ```sql
+  RESTORE TABLE db.events AS db.events_copy FROM Disk('backups', 'events_2026_12_01')
+  SETTINGS replica_num_in_backup = 2;
+  ```
+
+## 関連ページ {#related-pages}
+
+* 両ステートメントの構文と設定については、[ClickHouse におけるバックアップと復元](/ja/concepts/features/backup-restore/overview)を参照してください。
+* バックアップディスクの設定については、[ディスクへの `BACKUP` / `RESTORE`](/ja/concepts/features/backup-restore/local-disk)を参照してください。
+* 操作のステータスとエラーについては、[`system.backups`](/ja/reference/system-tables/backups)を参照してください。

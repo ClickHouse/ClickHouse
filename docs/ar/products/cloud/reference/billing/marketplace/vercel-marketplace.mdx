@@ -1,0 +1,252 @@
+---
+slug: /cloud/billing/marketplace/vercel-marketplace
+title: 'Vercel Marketplace'
+description: 'استخدم ClickHouse Cloud وClickHouse Managed Postgres من خلال Vercel Marketplace: أدلة البدء السريع، وتغيير الخطط، والفوترة، واستكشاف الأخطاء وإصلاحها.'
+keywords: ['vercel', 'marketplace', 'billing', 'postgres', 'next.js', 'integration']
+doc_type: 'guide'
+hidden: true
+---
+
+يتيح لك تكامل ClickHouse في [Vercel Marketplace](https://vercel.com/marketplace/clickhouse) إنشاء خدمات ClickHouse Cloud وقواعد بيانات Managed Postgres مباشرةً من Vercel وربطها بمشاريعك على Vercel. إذ يضيف Vercel بيانات الاتصال إلى مشاريعك تلقائيًا في صورة متغيرات بيئة، وتدفع التكاليف ضمن فاتورة Vercel الخاصة بك.
+
+## نظرة عامة {#overview}
+
+يوفّر هذا التكامل منتجين:
+
+| المنتج     | ما تحصل عليه                             | مزود الخدمات السحابية |
+| ---------- | ---------------------------------------- | --------------------- |
+| ClickHouse | خدمة ClickHouse Cloud للتحليلات          | AWS                   |
+| Postgres   | قاعدة بيانات ClickHouse Managed Postgres | AWS                   |
+
+بالنسبة إلى المؤسسة المُنشأة عبر Vercel Marketplace:
+
+* تتولى Vercel إدارة تسجيل الدخول والأعضاء والأدوار والخطة والفوترة.
+* لا يمكنك استخدام تسجيل الدخول الموحّد باستخدام SAML أو دعوة أعضاء من ClickHouse Cloud، إذ يُستمد الأعضاء من فريقك في Vercel.
+* لا يمكن تفعيل منتجات ClickHouse Cloud الأخرى، مثل ClickStack وLangfuse وInference.
+* يؤدي تثبيت التكامل إلى إنشاء مؤسسة جديدة في ClickHouse Cloud. وعلى خلاف أسواق AWS وGCP وAzure، لا يمكن ربط مؤسسة قائمة.
+
+تختار المنطقة عند إنشاء المورد. يتوفر ClickHouse في مناطق Vercel التالية: Washington, D.C.‎، وCleveland، وPortland، وMontréal، وDublin، وLondon، وFrankfurt، وMumbai، وSingapore، وSydney، وTokyo، وSeoul. ويتوفر Postgres في المناطق نفسها باستثناء Montréal. ويعرض نموذج المورد في Vercel القائمة المحدّثة.
+
+## المتطلبات المسبقة {#prerequisites}
+
+* فريق على Vercel.
+* دور في هذا الفريق يملك صلاحية تثبيت التكاملات.
+
+## البدء السريع: ClickHouse {#quick-start-clickhouse}
+
+<Steps>
+  <Step title="تثبيت التكامل" id="clickhouse-install">
+    افتح [تكامل ClickHouse](https://vercel.com/marketplace/clickhouse) في Vercel Marketplace، ثم اختر **Install**، ووافق على [شروط الخدمة](https://clickhouse.com/legal/agreements/terms-of-service)، واختر خطة. انظر أيضًا [سياسة الخصوصية](https://clickhouse.com/legal/privacy-policy).
+  </Step>
+
+  <Step title="إنشاء مورد" id="clickhouse-create-resource">
+    اختر **ClickHouse**، ثم حدّد منطقة، وأنشئ المورد. تُنشئ ClickHouse خدمة ClickHouse Cloud في منطقة AWS المحددة لعملية التثبيت الخاصة بك. لا يمكن تغيير المنطقة بعد الإنشاء.
+  </Step>
+
+  <Step title="ربط مشروع" id="clickhouse-connect-project">
+    اربط المورد بمشروع Vercel. يضيف Vercel متغيرات البيئة التالية إلى المشروع:
+
+    | المتغير               | القيمة                                                                         |
+    | --------------------- | ------------------------------------------------------------------------------ |
+    | `CLICKHOUSE_HOST`     | عنوان URL الكامل للخدمة، مثل `https://abc.us-east-1.aws.clickhouse.cloud:8443` |
+    | `CLICKHOUSE_USER`     | اسم المستخدم                                                                   |
+    | `CLICKHOUSE_PASSWORD` | كلمة المرور                                                                    |
+
+    لاستخدامها محليًا، اربط الدليل بمشروع Vercel الخاص بك، ثم اسحب المتغيرات:
+
+    ```bash
+    npx vercel link
+    npx vercel env pull .env.local
+    ```
+  </Step>
+
+  <Step title="الاستعلام من Next.js" id="clickhouse-nextjs">
+    ثبّت [عميل JavaScript الرسمي](/ar/integrations/language-clients/js/index):
+
+    ```bash
+    npm install @clickhouse/client
+    ```
+
+    استخدمه داخل Server Component. تضمن `connection()` تنفيذ الاستعلام وقت الطلب لا وقت البناء:
+
+    ```tsx
+    // app/page.tsx
+    import { createClient } from '@clickhouse/client';
+    import { connection } from 'next/server';
+    import { Suspense } from 'react';
+
+    const client = createClient({
+      url: process.env.CLICKHOUSE_HOST,
+      username: process.env.CLICKHOUSE_USER,
+      password: process.env.CLICKHOUSE_PASSWORD,
+    });
+
+    async function Version() {
+      await connection();
+      const result = await client.query({
+        query: 'SELECT version() AS version',
+        format: 'JSONEachRow',
+      });
+      const rows = await result.json<{ version: string }>();
+      return <p>ClickHouse {rows[0].version}</p>;
+    }
+
+    export default function Page() {
+      return (
+        <Suspense fallback={<p>Loading…</p>}>
+          <Version />
+        </Suspense>
+      );
+    }
+    ```
+  </Step>
+</Steps>
+
+للبدء بتطبيق جاهز للعمل، استخدم
+[قالب `vercel-clickhouse`](https://github.com/ClickHouse/examples/tree/main/applications/vercel-clickhouse).
+يتولّى زر **Deploy with Vercel** فيه توفير خدمة وتهيئتها، ثم ينشر عدّادًا لمشاهدات الصفحة.
+
+## البدء السريع: Postgres {#quick-start-postgres}
+
+<Steps>
+  <Step title="تثبيت التكامل" id="postgres-install">
+    إن لم تكن قد ثبّتَّ [تكامل ClickHouse](https://vercel.com/marketplace/clickhouse) من Vercel Marketplace بعد، فثبّته الآن. يمكن أن يضم التثبيت الواحد موارد من كلا المنتجين.
+  </Step>
+
+  <Step title="إنشاء مورد" id="postgres-create-resource">
+    اختر **Postgres**، وحدّد منطقة، ثم أنشئ المورد. تُنشئ ClickHouse قاعدة بيانات Managed Postgres في منطقة AWS المحددة. لا يمكن تغيير المنطقة بعد الإنشاء.
+  </Step>
+
+  <Step title="ربط مشروع" id="postgres-connect-project">
+    اربط المورد بمشروع Vercel. يضيف Vercel متغيرات البيئة التالية إلى المشروع، وجميعها خاصة بالاتصال المباشر بقاعدة البيانات:
+
+    | المتغير        | القيمة             |
+    | -------------- | ------------------ |
+    | `DATABASE_URL` | سلسلة الاتصال      |
+    | `PGHOST`       | المضيف             |
+    | `PGPORT`       | المنفذ             |
+    | `PGUSER`       | اسم المستخدم       |
+    | `PGPASSWORD`   | كلمة المرور        |
+    | `PGDATABASE`   | اسم قاعدة البيانات |
+
+    قد تفتح الدوال بلا خادم عدداً كبيراً من الاتصالات قصيرة العمر. ولتجميعها في مجمّع اتصالات، استخدم [PgBouncer](/ar/products/managed-postgres/connection#pgbouncer): انسخ سلسلة الاتصال من وحدة التحكم بعد تفعيل خيار **via PgBouncer**، واحفظها في المشروع كمتغير خاص بك، مثل `DATABASE_POOLED_URL`، ثم اقرأ هذا المتغير بدلاً من `DATABASE_URL` في المقتطف أدناه.
+  </Step>
+
+  <Step title="الاستعلام من Next.js" id="postgres-nextjs">
+    ثبّت [`pg`](https://node-postgres.com) وأنواعه و[`@vercel/functions`](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package):
+
+    ```bash
+    npm install pg @vercel/functions
+    npm install -D @types/pg
+    ```
+
+    للتشغيل محلياً، اسحب المتغيرات كما هو موضح في دليل البدء السريع لـ ClickHouse.
+
+    يستخدم هذا المثال المجمّع داخل Server Component. ويتصل باستخدام `sslmode=require` بالمعنى المعتمد في `libpq` (`uselibpqcompat=true`): أي أن الاتصال يكون مشفّراً، دون التحقق من شهادة الخادم. للاطلاع على خيارات TLS الأخرى، راجع [تهيئة TLS](/ar/products/managed-postgres/connection#tls).
+
+    ```tsx
+    // app/page.tsx
+    import { attachDatabasePool } from '@vercel/functions';
+    import { connection } from 'next/server';
+    import { Pool } from 'pg';
+    import { Suspense } from 'react';
+
+    const url = new URL(process.env.DATABASE_URL!);
+    url.searchParams.delete('sslrootcert');
+    url.searchParams.set('sslmode', 'require');
+    url.searchParams.set('uselibpqcompat', 'true');
+
+    const pool = new Pool({
+      connectionString: url.toString(),
+    });
+
+    // قد يقطع الخادم اتصال العميل الخامل، على سبيل المثال أثناء تجاوز الفشل.
+    // بدون هذا المعالج، سيؤدي الخطأ إلى انهيار العملية.
+    pool.on('error', (err) => {
+      console.error('Idle client error:', err.message);
+    });
+
+    // يغلق الاتصالات الخاملة قبل أن يعلّق Vercel الدالة، حتى لا تتسرّب.
+    attachDatabasePool(pool);
+
+    async function Version() {
+      await connection();
+      const { rows } = await pool.query('SELECT version()');
+      return <p>{rows[0].version}</p>;
+    }
+
+    export default function Page() {
+      return (
+        <Suspense fallback={<p>Loading…</p>}>
+          <Version />
+        </Suspense>
+      );
+    }
+    ```
+  </Step>
+</Steps>
+
+للبدء من تطبيق جاهز للعمل، استخدم
+[قالب `vercel-postgres`](https://github.com/ClickHouse/examples/tree/main/applications/vercel-postgres).
+يتولى زر **Deploy with Vercel** في هذا القالب تجهيز قاعدة بيانات ونشر تطبيق لقائمة المهام.
+
+## ما تتم إدارته في Vercel وفي وحدة تحكم ClickHouse Cloud {#managed-in-vercel-and-console}
+
+| المهمة                                                      | المكان                     |
+| ----------------------------------------------------------- | -------------------------- |
+| تسجيل الدخول وإدارة الأعضاء                                 | Vercel                     |
+| تغيير الخطة وعرض الفواتير وإدارة الدفع                      | Vercel                     |
+| إنشاء الموارد وحذفها                                        | Vercel                     |
+| ربط الموارد بالمشاريع وإدارة متغيرات البيئة                 | Vercel                     |
+| تشغيل الاستعلامات وإدارة جداول الخدمة ومستخدميها وإعداداتها | وحدة تحكم ClickHouse Cloud |
+| عرض الاستخدام ومراقبة الخدمة                                | وحدة تحكم ClickHouse Cloud |
+
+لفتح وحدة التحكم، اختر **Open in ClickHouse** في صفحة المورد على Vercel، وستسجّل وحدة التحكم دخولك تلقائيًا باستخدام حسابك في Vercel. يحدّد ClickHouse صلاحيات وصول العضو عند إضافته وكلما تغيّر دوره في Vercel: يحصل الأعضاء الذين يتيح لهم دورهم في Vercel إدارة التكاملات على دور مسؤول، بينما يحصل أعضاء Billing وViewer على وصول للقراءة فقط. وإذا أُزيل عضو من وحدة التحكم، فإنه يعود في المرة التالية التي يفتح فيها ClickHouse من Vercel؛ لذا احرص على إدارة الأعضاء والأدوار من Vercel.
+
+## الخطط والتسعير {#plans-and-pricing}
+
+يوفّر التكامل الخطط التالية: الأساسية وScale وEnterprise. وتسري الخطة على عملية التثبيت بأكملها، إذ تشترك خدمات ClickHouse وقواعد بيانات Postgres التابعة لها في خطة واحدة وفاتورة واحدة. لمعرفة ما تتضمنه كل خطة وتكلفتها، راجع صفحة [التسعير](https://clickhouse.com/pricing).
+
+## تغيير الخطة {#change-plan}
+
+يمكنك تغيير الخطة في Vercel من **Installation Settings** &gt; **Update Billing Plan** ضمن إعدادات التكامل. يسري التغيير مباشرةً دون الحاجة إلى إعادة التثبيت.
+
+قد يُرفض الانتقال إلى خطة أدنى ما دامت المؤسسة تستخدم ميزات الخطة الأعلى. وفي هذه الحالة، يعرض Vercel السبب مع عنوان صفحة الخطط في وحدة تحكم ClickHouse Cloud.
+
+## إلغاء التثبيت وإعادة التثبيت {#uninstall-and-reinstall}
+
+يؤدي حذف أحد الموارد أو إلغاء تثبيت التكامل إلى حذف الخدمة أو قاعدة البيانات، ولا يمكن استعادتها بعد ذلك، لذا صدِّر البيانات التي تحتاجها أولاً. ويؤدي إلغاء التثبيت إلى حذف جميع موارد التثبيت.
+
+بعد إلغاء التثبيت، تحتفظ Vercel بالتثبيت مدة تصل إلى 24 ساعة، لتتمكن ClickHouse من إرسال الفاتورة النهائية عن الاستخدام حتى تلك اللحظة. وقد لا تتمكن من تثبيت التكامل مجددًا قبل انقضاء هذه المدة.
+
+## الفوترة {#invoicing}
+
+تُصدر Vercel لك فواتير استخدام ClickHouse. وإلى جانب الفاتورة الشهرية، قد تتلقى فاتورة خلال الشهر عندما يبلغ الاستخدام عتبة الدفع (USD 1,000 وقت كتابة هذا النص).
+
+لذا قد تتضمن فترة الفوترة الواحدة أكثر من فاتورة. تظهر جميع الفواتير في Vercel، ولا تظهر الرسوم فيها إلا بعد إصدار فواتيرها. لعرض الاستخدام الحالي، افتح وحدة تحكم ClickHouse Cloud.
+
+إذا لم تُسدَّد إحدى الفواتير، فقد يوقف ClickHouse الموارد، وتعرضها Vercel حينئذٍ على أنها معلّقة.
+
+## استكشاف الأخطاء وإصلاحها {#troubleshooting}
+
+### يفشل الاتصال مباشرةً بعد الإنشاء {#connection-after-creation}
+
+يعرض Vercel المورد الجديد على أنه جاهز فورًا، في حين لا تزال خدمة ClickHouse أو قاعدة بيانات Postgres في طور البدء. ولذلك قد تفشل الاتصالات الأولى لبضع دقائق، وقد يُرجع أي نشر يتصل خلال هذه الفترة أخطاء. انتظر بضع دقائق ثم أعِد المحاولة.
+
+### لا يمكنني تثبيت التكامل مرة أخرى {#reinstall-blocked}
+
+قد يتعذّر عليك تثبيت التكامل مرة أخرى أثناء حذف التثبيت القديم. وتستمر هذه الحالة مدةً تصل إلى 24 ساعة بعد إلغاء التثبيت، إلى أن ترسل ClickHouse الفاتورة النهائية، وبعدها يمكنك إعادة التثبيت. راجع [إلغاء التثبيت وإعادة التثبيت](#uninstall-and-reinstall).
+
+### متغيرات البيئة غير متوفرة في أحد المشاريع {#missing-environment-variables}
+
+تحقّق من أن المورد متصل بالمشروع، ومن أن المتغيرات مفعّلة للبيئة التي تنشر إليها. ثم أعد النشر، إذ لا يرى النشر إلا المتغيرات التي كانت موجودة وقت بنائه.
+
+في غياب المتغيرات، يتصل عميل ClickHouse بـ `localhost:8123`، ويفشل مقتطف Postgres بالخطأ `Invalid URL`.
+
+### لا يمكنني استخدام تسجيل الدخول الموحّد باستخدام SAML أو دعوة أعضاء {#members-and-sso}
+
+تتولى Vercel إدارة تسجيل الدخول وأعضاء المؤسسة، لذا أضف الأعضاء أو أزلهم من خلال فريقك في Vercel.
+
+## الدعم {#support}
+
+تواصل مع [ClickHouse Support](https://clickhouse.com/support/program) بشأن مشكلات الخدمة واستفسارات الفوترة. أما الاستفسارات المتعلقة بالحساب وخطة الاشتراك في تثبيت Vercel لديك، فتواصل مع Vercel أولًا.

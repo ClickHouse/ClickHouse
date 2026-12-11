@@ -30,7 +30,7 @@ struct JoinOnKeyColumns
     Columns materialized_keys_holder;
     ColumnRawPtrs key_columns;
 
-    ConstNullMapPtr null_map;
+    std::optional<NullMapView> null_map;
     ColumnPtr null_map_holder;
 
     /// Only rows where mask == true can be joined
@@ -40,7 +40,7 @@ struct JoinOnKeyColumns
         const ScatteredBlock & block, const Names & key_names_, const String & cond_column_name, bool keep_lowcardinality = false);
     /// Borrows key columns prepared as the build prepares those of a right block, and the `NULL` map taken out of them. The
     /// caller keeps both alive.
-    JoinOnKeyColumns(const ColumnRawPtrs & key_columns_, ConstNullMapPtr null_map_, JoinCommon::JoinMask join_mask_column_);
+    JoinOnKeyColumns(const ColumnRawPtrs & key_columns_, std::optional<NullMapView> null_map_, JoinCommon::JoinMask join_mask_column_);
 
     /// A row with a NULL key and a row filtered out by the ON-section mask have the same
     /// effect - the row matches nothing - so the probe loop needs a single skip byte per
@@ -53,7 +53,7 @@ struct JoinOnKeyColumns
 };
 
 /// `JoinOnKeyColumns::buildRowSkipData` for the given NULL key map and ON-section mask.
-const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer);
+const UInt8 * buildRowSkipData(std::optional<NullMapView> null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer);
 
 struct LazyOutput
 {

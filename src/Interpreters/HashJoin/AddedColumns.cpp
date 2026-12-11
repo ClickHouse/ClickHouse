@@ -2,6 +2,8 @@
 #include <DataTypes/NullableUtils.h>
 #include <Columns/replaceNegativeZeros.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -14,7 +16,6 @@ JoinOnKeyColumns::JoinOnKeyColumns(
           ? JoinCommon::materializeColumnsKeepLowCardinality(block.getSourceBlock(), key_names)
           : JoinCommon::materializeColumns(block.getSourceBlock(), key_names))
     , key_columns(JoinCommon::getRawPointers(materialized_keys_holder))
-    , null_map(nullptr)
     , join_mask_column(JoinCommon::getColumnAsMask(block.getSourceBlock(), cond_column_name))
 {
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
@@ -22,7 +23,8 @@ JoinOnKeyColumns::JoinOnKeyColumns(
     null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
 }
 
-JoinOnKeyColumns::JoinOnKeyColumns(const ColumnRawPtrs & key_columns_, ConstNullMapPtr null_map_, JoinCommon::JoinMask join_mask_column_)
+JoinOnKeyColumns::JoinOnKeyColumns(
+    const ColumnRawPtrs & key_columns_, std::optional<NullMapView> null_map_, JoinCommon::JoinMask join_mask_column_)
     : key_columns(key_columns_)
     , null_map(null_map_)
     , join_mask_column(std::move(join_mask_column_))
@@ -36,7 +38,7 @@ namespace
 /// to every row position the caller is going to probe.
 template <typename FillSelected>
 const UInt8 * buildRowSkipDataImpl(
-    ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer, FillSelected && fill_selected)
+    std::optional<NullMapView> null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer, FillSelected && fill_selected)
 {
     const UInt8 * null_map_data = null_map ? null_map->data() : nullptr;
     const auto mask_kind = mask.getKind();
@@ -64,7 +66,7 @@ const UInt8 * buildRowSkipDataImpl(
 
 }
 
-const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer)
+const UInt8 * buildRowSkipData(std::optional<NullMapView> null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer)
 {
     const size_t rows = mask.getSize();
     return buildRowSkipDataImpl(null_map, mask, buffer, [&](auto && set_at)

@@ -86,7 +86,8 @@ struct HashJoinBuildLayout
     bool two_level;
     size_t num_build_streams;
     size_t num_slots;
-    bool widen_probe = false;
+    /// See `IJoin::getProbeStreamsCutoff`.
+    size_t probe_streams_cutoff = 0;
 
     /// One-bucket maps behind one slot, whatever the number of build streams.
     static HashJoinBuildLayout oneBucket(size_t num_build_streams) { return {false, std::max<size_t>(1, num_build_streams), 1}; }
@@ -98,10 +99,10 @@ struct HashJoinBuildLayout
         return {true, streams, std::min<size_t>(std::bit_ceil(streams), NUM_HASH_TABLE_BUCKETS)};
     }
 
-    [[nodiscard]] HashJoinBuildLayout withWideProbe() const
+    [[nodiscard]] HashJoinBuildLayout withProbeStreamsCutoff(size_t cutoff) const
     {
         HashJoinBuildLayout layout = *this;
-        layout.widen_probe = true;
+        layout.probe_streams_cutoff = cutoff;
         return layout;
     }
 };
@@ -342,7 +343,7 @@ public:
     /// stream, so its output row order stays reproducible.
     bool supportParallelJoin() const override { return build_layout.num_slots > 1; }
     size_t getMaxBuildThreads() const override { return build_layout.num_build_streams; }
-    bool resizeProbeSideToMaxStreams() const override { return build_layout.widen_probe; }
+    size_t getProbeStreamsCutoff() const override { return build_layout.probe_streams_cutoff; }
 
     bool supportParallelNonJoinedBlocksProcessing() const override;
 
@@ -424,11 +425,10 @@ public:
     /// waits for the next call.
     void insertStorageJoinBlock(const Block & block);
 
-    void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override
-    {
-        hash_table_matches = matched_right_rows;
-        probe_phase_finished = true;
-    }
+    void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override;
+
+    /// Counts a block of the probe side for the statistics of the probe. `joinBlock` counts the blocks it joins.
+    void countProbeBlock(size_t rows);
 
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;
@@ -1029,10 +1029,9 @@ private:
 
     const HashJoinStatsCollectingParams stats_collecting_params;
     bool build_phase_finished = false;
-    bool probe_phase_finished = false;
 
-    /// Rows emitted from hash-table matches across all probe threads (excludes default/miss rows).
-    std::optional<size_t> hash_table_matches;
+    std::atomic<size_t> probe_rows{0};
+    std::atomic<size_t> probe_blocks{0};
 
     /// Whether the maps store keys alone, see `JoinMapsKind::Set`. Decided once, before they are created.
     bool use_set_maps = false;
@@ -1100,6 +1099,9 @@ private:
     BlockState insertStoredBlock(const WaitingBlock & waiting, size_t stream, bool check_spill_budget);
     /// Whether the stored blocks must shrink, with `total_bytes_in_join` in the join.
     bool shouldShrinkStoredBlocks(size_t total_bytes_in_join) const;
+    /// Sets `shrink_blocks`, and logs the start of the shrink if it was not set yet.
+    void startShrinkingStoredBlocks(size_t total_bytes_in_join);
+    void logShrinkingStoredBlocks(size_t total_bytes_in_join, Int64 current_memory_usage) const;
     /// Replaces the columns of `stored_block` with copies that fit their rows, but keeps the null maps of the nullable columns.
     void shrinkStoredBlock(StoredBlock & stored_block);
     /// The bytes of the spill budget that one insert holds for the growth of its arena: taken from
@@ -1125,7 +1127,7 @@ private:
     /// such a row, if given. `words` is a buffer for the match words. Only for a join that drops blocks, while no insert runs.
     size_t findNewKeyRows(
         const ColumnRawPtrs & key_columns,
-        ConstNullMapPtr null_map,
+        std::optional<NullMapView> null_map,
         const JoinCommon::JoinMask & join_mask,
         PaddedPODArray<UInt64> & words,
         IColumn::Filter * new_key_rows) const;
