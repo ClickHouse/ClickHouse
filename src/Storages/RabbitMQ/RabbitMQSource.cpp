@@ -240,9 +240,20 @@ Chunk RabbitMQSource::generateImpl()
     std::optional<String> exception_message;
     size_t total_rows = 0;
     bool is_dead_letter = false;
+    bool read_message_again = false;
 
     auto on_error = [&](const MutableColumns & result_columns, const ColumnCheckpoints & checkpoints, Exception & e)
     {
+        /// A memory limit is more likely caused by the rows read before this message: the block ends before it,
+        /// and the message is read again as the first one of the next block.
+        if (handle_error_mode != StreamingHandleErrorMode::DEFAULT && total_rows != 0 && isMemoryAllocationError(e))
+        {
+            for (size_t i = 0; i < result_columns.size(); ++i)
+                result_columns[i]->rollback(*checkpoints[i]);
+            read_message_again = true;
+            return 0;
+        }
+
         switch (handle_error_mode)
         {
             case StreamingHandleErrorMode::STREAM:
@@ -319,6 +330,13 @@ Chunk RabbitMQSource::generateImpl()
                     throw;
                 }
             }
+        }
+
+        if (read_message_again)
+        {
+            consumer->putBackCurrentMessage();
+            LOG_DEBUG(log, "Memory limit exceeded while reading a message after {} rows, the block ends before it", total_rows);
+            break;
         }
 
         if (new_rows || is_dead_letter)

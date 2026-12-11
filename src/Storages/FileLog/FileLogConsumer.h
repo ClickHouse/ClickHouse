@@ -25,6 +25,10 @@ public:
 
     ReadBufferPtr consume();
 
+    /// The record that `consume` returned last and the records polled after it are not consumed: the files are
+    /// read again from the first of them, by the next `consume` and by the next read of the table.
+    void readAgainFromLastRecord();
+
     bool noRecords() { return buffer_status == BufferStatus::NO_RECORD_RETURNED; }
 
     [[nodiscard]] auto getFileName() const { return current[-1].file_name; }

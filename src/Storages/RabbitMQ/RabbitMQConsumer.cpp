@@ -58,6 +58,7 @@ void RabbitMQConsumer::updateChannel()
     last_skipped_delivery_tag = 0;
     last_received_delivery_tag = 0;
     last_consumed_delivery_tag = 0;
+    last_consumed_delivery_tag_before_current = 0;
     /// A delivery of the old channel can no longer be acked and the broker redelivers it.
     pending.reset();
 
@@ -179,10 +180,23 @@ ReadBufferPtr RabbitMQConsumer::consume()
         .redelivered = pending->redelivered,
         .delivery_tag = pending->delivery_tag,
         .channel_id = channel_id};
+    last_consumed_delivery_tag_before_current = last_consumed_delivery_tag;
     last_consumed_delivery_tag = std::max(last_consumed_delivery_tag, current.delivery_tag);
     pending.reset();
 
     return std::make_shared<ReadBufferFromMemory>(current.message);
+}
+
+void RabbitMQConsumer::putBackCurrentMessage()
+{
+    chassert(!pending);
+    pending = AMQP::Delivery{
+        .body = std::move(current.message),
+        .message_id = std::move(current.message_id),
+        .timestamp = current.timestamp,
+        .delivery_tag = current.delivery_tag,
+        .redelivered = current.redelivered};
+    last_consumed_delivery_tag = last_consumed_delivery_tag_before_current;
 }
 
 bool RabbitMQConsumer::ackMessages(const CommitInfo & commit_info)

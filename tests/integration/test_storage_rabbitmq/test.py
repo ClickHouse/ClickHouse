@@ -15,6 +15,7 @@ import requests
 
 from helpers.client import QueryRuntimeException
 from helpers.cluster import ClickHouseCluster
+from helpers.kafka.common import row_binary_message
 from helpers.test_tools import TSV
 from . import poll_direct_select_result
 
@@ -4584,6 +4585,79 @@ def test_rabbitmq_view_acks_a_window_selects_left_unacked(rabbitmq_cluster, db, 
     _select_until(f"SELECT key FROM {db}.rabbitmq", lambda out, err: out == "0\n")
 
     _attach_view_and_check(rabbitmq_cluster, db, unique, 1, f"SELECT countIf(key = 1) FROM {db}.view")
+
+
+def _memory_limit_errors():
+    return int(
+        instance.query("SELECT sum(value) FROM system.errors WHERE name = 'MEMORY_LIMIT_EXCEEDED' AND NOT remote")
+    )
+
+
+@pytest.mark.parametrize("handle_error_mode", ["stream", "dead_letter_queue"])
+def test_rabbitmq_memory_limit_after_other_messages_ends_the_block(rabbitmq_cluster, db, unique, handle_error_mode):
+    # A memory limit while reading a message after other messages of the block ends the block before that message,
+    # which is read again as the first one of the next block. Only then, as it does not fit alone, it goes to the
+    # error mode. It declares a 15 GiB string, under the hard limit of 16 GiB once `format_binary_max_string_size`
+    # is disabled, and over the server memory limit.
+    server_memory_limit = int(
+        instance.query("SELECT value FROM system.server_settings WHERE name = 'max_server_memory_usage'")
+    )
+    if server_memory_limit >= 15 * 1024**3:
+        pytest.skip("the server memory limit fits the unreadable message")
+
+    good = [row_binary_message(key, b"v") for key in range(1, 15)]
+    unreadable = row_binary_message(0, b"", declared_size=15 * 1024**3)
+    _prequeue(rabbitmq_cluster, unique, good[:2] + [unreadable] + good[2:])
+
+    stream = handle_error_mode == "stream"
+    error_column = ", error Nullable(String)" if stream else ""
+    error_select = ", _error AS error" if stream else ""
+    memory_errors_before = _memory_limit_errors()
+    instance.query(
+        f"""
+        CREATE TABLE {db}.view (key UInt64, value String{error_column}) ENGINE = MergeTree ORDER BY key;
+        SYSTEM STOP MERGES {db}.view;
+        CREATE TABLE {db}.rabbitmq (key UInt64, value String)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_queue_consume = 1,
+                     rabbitmq_queue_base = '{unique}',
+                     rabbitmq_format = 'RowBinary',
+                     rabbitmq_max_block_size = 4,
+                     rabbitmq_num_consumers = 1,
+                     rabbitmq_flush_interval_ms = 3000,
+                     rabbitmq_handle_error_mode = '{handle_error_mode}',
+                     format_binary_max_string_size = 0;
+        CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS SELECT key, value{error_select} FROM {db}.rabbitmq;
+        """
+    )
+    try:
+        check_expected_result_polling(14, f"SELECT count() FROM {db}.view WHERE value = 'v'")
+        assert instance.query(f"SELECT key FROM {db}.view WHERE value = 'v' ORDER BY key") == "".join(
+            f"{key}\n" for key in range(1, 15)
+        )
+
+        if stream:
+            errors = instance.query(f"SELECT error FROM {db}.view WHERE error IS NOT NULL")
+        else:
+            instance.query("SYSTEM FLUSH LOGS dead_letter_queue")
+            errors = instance.query(
+                f"SELECT error FROM system.dead_letter_queue WHERE database = '{db}' AND table = 'rabbitmq'"
+            )
+        errors = errors.strip().splitlines()
+        assert len(errors) == 1 and "memory limit exceeded" in errors[0], errors
+
+        # The first block ends before the unreadable message: it holds only the two messages before it.
+        first_part = f"SELECT count() FROM {db}.view WHERE _part = (SELECT _part FROM {db}.view WHERE key = 1)"
+        assert int(instance.query(first_part)) == 2
+        # Once after the other messages of the block, once more when the message is read alone.
+        assert _memory_limit_errors() - memory_errors_before >= 2
+
+        instance.query(f"DROP TABLE {db}.rabbitmq SYNC", timeout=60)
+    finally:
+        connection = _rabbitmq_connection(rabbitmq_cluster)
+        connection.channel().queue_delete(queue=unique)
+        connection.close()
 
 
 def test_rabbitmq_insert_fails_on_a_message_that_cannot_be_encoded(rabbitmq_cluster, db, unique):
