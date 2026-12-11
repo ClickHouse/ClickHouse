@@ -1621,6 +1621,10 @@ try
         throw;
     }
 
+    /// Whether `chargeFlushToQuotas` was already called for this flush, so that a failure after it does not charge
+    /// the quotas a second time.
+    bool flush_charged_to_quotas = false;
+
     auto finish_entries = [&](QueryPipeline && pileline_, size_t num_rows, size_t num_bytes)
     {
         if (!log_elements.empty())
@@ -1645,7 +1649,18 @@ try
 
         /// After `logQueryFinish`, which finalizes the profile events of the flush, and before the waiting clients
         /// are notified, so that a client sees its quota charged as soon as its insert returns.
-        chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), /*failed_before_start=*/ false);
+        /// The rows are already written at this point, so a failure to charge the quotas (e.g. `MEMORY_LIMIT_EXCEEDED`)
+        /// must not be reported to the clients as a failure of their inserts: they would retry and duplicate the data.
+        /// It is logged instead, and the quotas are not charged again in the `catch` block below.
+        flush_charged_to_quotas = true;
+        try
+        {
+            chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), /*failed_before_start=*/ false);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Cannot charge the quotas for the flushed asynchronous insert query id {}", insert_query_id));
+        }
 
         /// Finish entries (and notify waiting clients) after logging,
         /// so that SYSTEM FLUSH LOGS issued right after the async insert
@@ -1699,7 +1714,8 @@ try
         countFailureOfUnfinishedEntries(*data);
         bool log_error = true;
         logQueryException(query_log_elem, insert_context, start_watch, key.query, query_span, internal, /*log_as_internal=*/ internal, log_error);
-        chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), /*failed_before_start=*/ false);
+        if (!flush_charged_to_quotas)
+            chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), /*failed_before_start=*/ false);
         if (!log_elements.empty())
         {
             auto exception = getCurrentExceptionMessage(false);
