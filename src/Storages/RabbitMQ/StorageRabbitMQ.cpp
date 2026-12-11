@@ -39,6 +39,7 @@
 #include <Common/RemoteHostFilter.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/Stopwatch.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
@@ -135,7 +136,11 @@ public:
     explicit QueueUsage(const StorageRabbitMQ & storage)
     {
         const auto broker = storage.configuration.getConnectionSettings().address;
-        auto add = [&](String name) { entries.push_back({.key = {broker.host, broker.port, broker.vhost, std::move(name)}}); };
+        auto add = [&](std::string_view name)
+        {
+            entries.push_back(
+                {.key = {StringWithMemoryTracking(broker.host), broker.port, StringWithMemoryTracking(broker.vhost), StringWithMemoryTracking(name)}});
+        };
         if (storage.use_user_setup)
             add(storage.queue_base);
         else
@@ -174,7 +179,7 @@ public:
     }
 
     /// Whether a table of this server uses the queue.
-    bool isUsed(const String & queue) const
+    bool isUsed(std::string_view queue) const
     {
         const Key * key = findKey(queue);
         if (!key)
@@ -186,7 +191,7 @@ public:
 
     /// If no table of this server uses the queue and no table deletes it yet, the queue is marked as being deleted until
     /// `finishDeletion`.
-    bool tryStartDeletion(const String & queue)
+    bool tryStartDeletion(std::string_view queue)
     {
         const Key * key = findKey(queue);
         if (!key)
@@ -198,7 +203,7 @@ public:
         return users.deleting.insert(*key).second;
     }
 
-    void finishDeletion(const String & queue) noexcept
+    void finishDeletion(std::string_view queue) noexcept
     {
         const Key * key = findKey(queue);
         if (!key)
@@ -213,7 +218,7 @@ public:
 
 private:
     /// The host, the port and the virtual host of the broker, and the name of the queue.
-    using Key = std::tuple<String, UInt16, String, String>;
+    using Key = std::tuple<StringWithMemoryTracking, UInt16, StringWithMemoryTracking, StringWithMemoryTracking>;
 
     struct Entry
     {
@@ -235,9 +240,9 @@ private:
         return users;
     }
 
-    const Key * findKey(const String & queue) const
+    const Key * findKey(std::string_view queue) const
     {
-        const auto it = std::ranges::find_if(entries, [&](const Entry & entry) { return std::get<3>(entry.key) == queue; });
+        const auto it = std::ranges::find_if(entries, [&](const Entry & entry) { return std::string_view(std::get<3>(entry.key)) == queue; });
         return it == entries.end() ? nullptr : &it->key;
     }
 
@@ -1065,7 +1070,7 @@ void StorageRabbitMQ::cleanupRabbitMQ() const
     if (use_user_setup)
         return;
 
-    VectorWithMemoryTracking<String> queues_to_delete;
+    VectorWithMemoryTracking<std::string_view> queues_to_delete;
     for (const auto & queue : queues)
     {
         if (queue_usage->isUsed(queue))
@@ -1107,7 +1112,7 @@ void StorageRabbitMQ::cleanupRabbitMQ() const
             /// The broker closes the channel when it refuses to delete a queue.
             if (!cleanup_connection.isConnected())
                 cleanup_connection.connect();
-            const UInt32 num_messages = cleanup_connection.get().deleteQueue(queue, /* if_unused */ true);
+            const UInt32 num_messages = cleanup_connection.get().deleteQueue(String(queue), /* if_unused */ true);
             LOG_TRACE(log, "Successfully deleted queue {}, messages contained {}", queue, num_messages);
         }
         catch (...)
