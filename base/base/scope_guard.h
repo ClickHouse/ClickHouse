@@ -3,14 +3,14 @@
 #include <exception>
 #include <functional>
 #include <utility>
-#include <Common/Exception.h>
 
+/// `may_throw` is off by default: a `scope_guard` member must not make its owner's destructor potentially throwing when it overrides a `noexcept` one.
 template <class F, bool may_throw = false>
 class [[nodiscard]] BasicScopeGuard
 {
 public:
     constexpr BasicScopeGuard() = default;
-    constexpr BasicScopeGuard(BasicScopeGuard && src) : function{src.release()}, exceptions{src.exceptions} {} // NOLINT(hicpp-noexcept-move, performance-noexcept-move-constructor, cppcoreguidelines-noexcept-move-operations)
+    constexpr BasicScopeGuard(BasicScopeGuard && src) : function{src.release()} {} // NOLINT(hicpp-noexcept-move, performance-noexcept-move-constructor, cppcoreguidelines-noexcept-move-operations)
 
     constexpr BasicScopeGuard & operator=(BasicScopeGuard && src) // NOLINT(hicpp-noexcept-move, performance-noexcept-move-constructor, cppcoreguidelines-noexcept-move-operations)
     {
@@ -18,7 +18,6 @@ public:
         {
             invoke();
             function = src.release();
-            exceptions = src.exceptions;
         }
         return *this;
     }
@@ -31,24 +30,7 @@ public:
     requires std::is_convertible_v<G, F>
     constexpr BasicScopeGuard(G && function_) : function{std::move(function_)} {} // NOLINT(google-explicit-constructor, bugprone-forwarding-reference-overload, bugprone-move-forwarding-reference, cppcoreguidelines-missing-std-forward)
 
-    ~BasicScopeGuard() noexcept(!may_throw)
-    {
-        if (exceptions == std::uncaught_exceptions())
-        {
-            invoke();
-        }
-        else
-        {
-            try
-            {
-                invoke();
-            }
-            catch (...) // NOLINT(bugprone-empty-catch)
-            {
-                DB::tryLogCurrentException(__PRETTY_FUNCTION__);
-            }
-        }
-    }
+    ~BasicScopeGuard() noexcept(!may_throw) { invoke(); }
 
     static constexpr bool is_nullable = std::is_constructible_v<bool, F>;
 
@@ -84,7 +66,6 @@ private:
     }
 
     F function = F{};
-    int exceptions{std::uncaught_exceptions()};
 };
 
 using scope_guard = BasicScopeGuard<std::function<void()>>;
