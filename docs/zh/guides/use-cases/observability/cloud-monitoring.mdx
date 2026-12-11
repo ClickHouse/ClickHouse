@@ -66,6 +66,8 @@ ClickHouse Cloud 提供 Prometheus 端点。这让您能够保留现有工作流
 * 过滤指标选项：可选参数 `filtered_metrics=true` 可将 1000+ 个可用指标的载荷缩减为 125 个“关键”指标，从而优化成本，并让监控重点更清晰
 * 缓存指标提供：使用每分钟刷新的 materialized view，以尽量降低生产系统上的查询负载
 
+组织级端点已弃用，建议改用[自动服务发现](/zh/products/cloud/features/monitoring/prometheus#automatic-service-discovery)。新组织已无法使用该端点，现有组织则将于 2027-01-01 起禁用。有关迁移详情，请参阅云端 [Prometheus 文档](/zh/products/cloud/features/monitoring/prometheus)。
+
 <Note>
   这种方式兼容服务的空闲行为，因此在服务未主动处理查询时可进一步优化成本。此 API 端点依赖 ClickHouse Cloud API 凭证。有关完整的端点配置详情，请参阅云端 [Prometheus 文档](/zh/products/cloud/features/monitoring/prometheus)。
 </Note>
