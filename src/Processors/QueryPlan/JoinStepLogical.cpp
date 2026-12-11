@@ -162,7 +162,7 @@ static void addToNullableIfNeeded(
 
     if (outputs.empty())
     {
-        auto column_type = std::make_shared<DataTypeUInt8>();
+        auto column_type = make_intrusive<DataTypeUInt8>();
         auto column = column_type->createColumnConst(0, 0);
         const auto * node = &actions_dag->addColumn(std::move(column), column_type, String(join_dummy_result_name));
         actions_after_join.push_back(node);
@@ -641,7 +641,7 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
 
     if (plan.adds_dummy_output)
     {
-        auto column_type = std::make_shared<DataTypeUInt8>();
+        auto column_type = make_intrusive<DataTypeUInt8>();
         auto column = column_type->createColumnConst(0, 0);
         const auto * node = &actions_dag.addColumn(std::move(column), column_type, String(join_dummy_result_name));
         new_actions_after_join.push_back(node);
@@ -829,7 +829,7 @@ static JoinActionRef toBoolIfNeeded(JoinActionRef condition)
     if (WhichDataType(removeNullable(condition_type)).isUInt8())
         return condition;
 
-    DataTypePtr bool_type = std::make_shared<DataTypeUInt8>();
+    DataTypePtr bool_type = make_intrusive<DataTypeUInt8>();
     if (isNullableOrLowCardinalityNullable(condition_type))
         bool_type = makeNullable(bool_type);
 
@@ -907,7 +907,7 @@ static const ActionsDAG::Node * addTrimZeroBytes(ActionsDAG & dag, const Actions
     const auto & factory = FunctionFactory::instance();
     if (!isTuple(removeNullable(node->result_type)))
     {
-        auto string_type = std::make_shared<DataTypeString>();
+        auto string_type = make_intrusive<DataTypeString>();
         const auto & zero_byte = dag.addColumn(string_type->createColumnConst(1, String(1, '\0')), string_type, "'\\0'_String");
         return &dag.addFunction(factory.get("trimRight", nullptr), {node, &zero_byte}, {});
     }
@@ -917,7 +917,7 @@ static const ActionsDAG::Node * addTrimZeroBytes(ActionsDAG & dag, const Actions
 
     const auto other_tuple_type = removeLowCardinalityAndNullable(other_type);
     const auto & other_elements = assert_cast<const DataTypeTuple &>(*other_tuple_type).getElements();
-    auto index_type = std::make_shared<DataTypeUInt64>();
+    auto index_type = make_intrusive<DataTypeUInt64>();
     ActionsDAG::NodeRawConstPtrs elements;
     for (size_t i = 0; i < other_elements.size(); ++i)
     {

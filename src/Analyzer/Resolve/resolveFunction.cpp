@@ -1207,7 +1207,7 @@ static void validateInColumnsCountMatch(const QueryTreeNodePtr & in_first_argume
         /// check and reach `FunctionIn`'s empty-set fast path, silently returning `0` instead of
         /// throwing `NUMBER_OF_COLUMNS_DOESNT_MATCH`.
         if (right_columns_determined && right_projection_columns.empty())
-            right_projection_columns.emplace_back("1", std::make_shared<DataTypeUInt64>());
+            right_projection_columns.emplace_back("1", make_intrusive<DataTypeUInt64>());
 
         size_t right_columns_count = right_projection_columns.size();
 
@@ -1377,7 +1377,7 @@ QueryTreeNodePtr QueryAnalyzer::makeNullSafeHas(
 
     auto null_const = std::make_shared<ConstantNode>(
         Field{},
-        std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()));
+        make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()));
 
     auto raw_if = std::make_shared<FunctionNode>("if");
     raw_if->getArguments().getNodes() = {is_null_fn, null_const, in_result};
@@ -1489,7 +1489,7 @@ static QueryTreeNodePtr buildScalarInComparison(
 
     auto null_const = std::make_shared<ConstantNode>(
         Field{},
-        std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()));
+        make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()));
 
     auto raw_if = std::make_shared<FunctionNode>("if");
     raw_if->getArguments().getNodes() = {is_null_fn, null_const, ifnull_fn};
@@ -1545,7 +1545,7 @@ QueryTreeNodePtr QueryAnalyzer::castNodeToType(
     auto cast_args = std::make_shared<ListNode>();
     cast_args->getNodes().push_back(node);
     cast_args->getNodes().push_back(
-        std::make_shared<ConstantNode>(target_type->getName(), std::make_shared<DataTypeString>()));
+        std::make_shared<ConstantNode>(target_type->getName(), make_intrusive<DataTypeString>()));
     cast_node->getArgumentsNode() = cast_args;
 
     QueryTreeNodePtr result = cast_node;
@@ -2114,7 +2114,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 scope.scope_node->formatASTForErrorMessage());
         }
 
-        auto constant_data_type = std::make_shared<DataTypeUInt64>();
+        auto constant_data_type = make_intrusive<DataTypeUInt64>();
         auto new_exists_subquery = std::make_shared<QueryNode>(Context::createCopy(scope.context));
 
         new_exists_subquery->setIsSubquery(true);
@@ -2184,7 +2184,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 auto res_col = ColumnUInt8::create();
                 const auto * const_node = new_exists_argument->as<ConstantNode>();
                 res_col->getData().push_back(static_cast<UInt8>(const_node->getColumn()->isNullAt(0) ? 0 : 1));
-                ConstantValue const_value(ColumnConst::create(std::move(res_col), 1), std::make_shared<DataTypeUInt8>());
+                ConstantValue const_value(ColumnConst::create(std::move(res_col), 1), make_intrusive<DataTypeUInt8>());
                 auto tme_const_node = std::make_shared<ConstantNode>(std::move(const_value), std::move(node));
                 auto res = tme_const_node->getValueStringRepresentation();
                 node = std::move(tme_const_node);
@@ -2627,7 +2627,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             /// of diverging into `FunctionIn`'s empty-set fast path.
             if (column_nodes_to_select->getNodes().empty())
             {
-                auto constant_data_type = std::make_shared<DataTypeUInt64>();
+                auto constant_data_type = make_intrusive<DataTypeUInt64>();
                 column_nodes_to_select->getNodes().emplace_back(std::make_shared<ConstantNode>(1UL, constant_data_type));
                 projection_columns.emplace_back("1", std::move(constant_data_type));
             }
@@ -2822,14 +2822,14 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     {
                         auto proj = calculateFunctionProjectionName(node, parameters_projection_names, arguments_projection_names);
                         node = std::make_shared<ConstantNode>(Field{},
-                            std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()));
+                            make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()));
                         return ProjectionNames{proj};
                     }
 
                     if (left_is_null && compare_nulls && std::any_of(tuple_args.begin(), tuple_args.end(), isNullConstant))
                     {
                         auto proj = calculateFunctionProjectionName(node, parameters_projection_names, arguments_projection_names);
-                        node = std::make_shared<ConstantNode>(is_not_in ? Field{0u} : Field{1u}, std::make_shared<DataTypeUInt8>());
+                        node = std::make_shared<ConstantNode>(is_not_in ? Field{0u} : Field{1u}, make_intrusive<DataTypeUInt8>());
                         return ProjectionNames{proj};
                     }
 
@@ -2846,7 +2846,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
                         if (set_elements.empty())
                         {
-                            node = std::make_shared<ConstantNode>(is_not_in ? Field{1u} : Field{0u}, std::make_shared<DataTypeUInt8>());
+                            node = std::make_shared<ConstantNode>(is_not_in ? Field{1u} : Field{0u}, make_intrusive<DataTypeUInt8>());
                             return ProjectionNames{proj};
                         }
 
@@ -2962,12 +2962,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         if (lambda_node)
         {
             size_t lambda_arguments_size = lambda_node->getArguments().getNames().size();
-            argument_column.type = std::make_shared<DataTypeFunction>(DataTypes(lambda_arguments_size, nullptr), nullptr);
+            argument_column.type = make_intrusive<DataTypeFunction>(DataTypes(lambda_arguments_size, nullptr), nullptr);
             function_lambda_arguments_indexes.push_back(function_argument_index);
         }
         else if (is_special_function_in && function_argument_index == 1)
         {
-            argument_column.type = std::make_shared<DataTypeSet>();
+            argument_column.type = make_intrusive<DataTypeSet>();
         }
         else
         {
@@ -3520,7 +3520,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 arguments_projection_names[function_lambda_argument_index] = lambda_argument_projection_name_buffer.str();
             }
 
-            auto lambda_resolved_type = std::make_shared<DataTypeFunction>(function_data_type_argument_types, lambda_to_resolve_typed.getExpression()->getResultType());
+            auto lambda_resolved_type = make_intrusive<DataTypeFunction>(function_data_type_argument_types, lambda_to_resolve_typed.getExpression()->getResultType());
             lambda_to_resolve_typed.resolve(lambda_resolved_type);
 
             argument_types[function_lambda_argument_index] = lambda_resolved_type;
@@ -3570,7 +3570,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             argument_columns[1].column = ColumnConst::create(std::move(column_set), 1);
         }
 
-        argument_columns[1].type = std::make_shared<DataTypeSet>();
+        argument_columns[1].type = make_intrusive<DataTypeSet>();
     }
 
     ConstantNodePtr constant_node;
