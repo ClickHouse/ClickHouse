@@ -174,27 +174,13 @@ target_include_directories (clickhouse PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 # page cache, the startup then reads a small contiguous part of the code instead of faulting in pages all over it.
 # The link of the binary traces the functions that it executes at startup and in a few common queries, and links it
 # again in their order (`utils/startup-symbol-order/link.py`), so the build must be able to run the binary.
-# The second link takes the native objects of ThinLTO from its cache, so it is on by default only with ThinLTO.
-if (CMAKE_HOST_SYSTEM_NAME STREQUAL CMAKE_SYSTEM_NAME AND CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL CMAKE_SYSTEM_PROCESSOR)
-    set (STARTUP_SYMBOL_ORDERING_CAN_RUN_BINARY ON)
-else ()
-    set (STARTUP_SYMBOL_ORDERING_CAN_RUN_BINARY OFF)
-endif ()
-if (OS_LINUX AND NOT SANITIZE AND ENABLE_THINLTO AND LINKER_IS_LLD AND NOT ENABLE_DUMMY_LAUNCHERS AND STARTUP_SYMBOL_ORDERING_CAN_RUN_BINARY)
-    set (ENABLE_STARTUP_SYMBOL_ORDER_TRACING_DEFAULT ON)
-else ()
-    set (ENABLE_STARTUP_SYMBOL_ORDER_TRACING_DEFAULT OFF)
-endif ()
-option (ENABLE_STARTUP_SYMBOL_ORDER_TRACING "Trace the functions that run at startup and place them next to each other" ${ENABLE_STARTUP_SYMBOL_ORDER_TRACING_DEFAULT})
+# The release builds of CI enable it: with ThinLTO, the second link takes the native objects from the cache.
+option (ENABLE_STARTUP_SYMBOL_ORDER_TRACING "Trace the functions that run at startup and place them next to each other" OFF)
 if (ENABLE_STARTUP_SYMBOL_ORDER_TRACING)
-    if (NOT STARTUP_SYMBOL_ORDERING_CAN_RUN_BINARY)
-        message (FATAL_ERROR "ENABLE_STARTUP_SYMBOL_ORDER_TRACING runs the binary during the link, which needs a build on the platform that it is for")
+    if (NOT OS_LINUX OR NOT CMAKE_HOST_SYSTEM_NAME STREQUAL CMAKE_SYSTEM_NAME OR NOT CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL CMAKE_SYSTEM_PROCESSOR)
+        message (FATAL_ERROR "ENABLE_STARTUP_SYMBOL_ORDER_TRACING runs the binary during the link, which needs a build for Linux on the platform that it is for")
     endif ()
-    # The link writes the list, so the list is not a dependency of the link.
     set (STARTUP_SYMBOL_ORDER_FILE "${CMAKE_CURRENT_BINARY_DIR}/startup_symbol_order.txt")
-    if (NOT EXISTS "${STARTUP_SYMBOL_ORDER_FILE}")
-        file (WRITE "${STARTUP_SYMBOL_ORDER_FILE}" "")
-    endif ()
     set (STARTUP_SYMBOL_ORDER_DIR "${ClickHouse_SOURCE_DIR}/utils/startup-symbol-order")
     set_property (TARGET clickhouse PROPERTY CXX_LINKER_LAUNCHER "${STARTUP_SYMBOL_ORDER_DIR}/link.py" "${STARTUP_SYMBOL_ORDER_FILE}")
     target_link_options (clickhouse PRIVATE
@@ -202,6 +188,11 @@ if (ENABLE_STARTUP_SYMBOL_ORDER_TRACING)
         "LINKER:--no-warn-symbol-ordering")
     set_property (TARGET clickhouse APPEND PROPERTY LINK_DEPENDS
         "${STARTUP_SYMBOL_ORDER_DIR}/link.py" "${STARTUP_SYMBOL_ORDER_DIR}/generate.py" "${STARTUP_SYMBOL_ORDER_DIR}/first_execution.py")
+    # `link.py` writes the list during the link: declare it as an output of the link, not as an input.
+    add_custom_command (TARGET clickhouse POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E true
+        BYPRODUCTS "${STARTUP_SYMBOL_ORDER_FILE}"
+        VERBATIM)
 endif ()
 
 # Start `.text` at a multiple of 2 MiB, so that a change of the size of the read-only data in front of it
