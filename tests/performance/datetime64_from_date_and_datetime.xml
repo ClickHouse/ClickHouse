@@ -1,0 +1,6 @@
+<test>
+    <!-- The conversion of whole days and whole seconds to `DateTime64` is a multiplication by the scale. -->
+    <query>SELECT count() FROM hits_100m_single WHERE NOT ignore(toDateTime64(EventDate, 9, 'UTC'))</query>
+    <query>SELECT count() FROM hits_100m_single WHERE NOT ignore(toDateTime64(EventTime, 3, 'UTC'))</query>
+    <query>SELECT count() FROM hits_100m_single WHERE NOT ignore(toDateTime64(toDate32(EventDate), 3, 'UTC'))</query>
+</test>
