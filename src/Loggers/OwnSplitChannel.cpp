@@ -45,6 +45,7 @@ std::atomic<size_t> max_log_message_size = 0;
 
 /// A secret that crosses a cut is masked only if it is inside the part of the text that is masked before the cut:
 /// the kept head and tail, and this many bytes of the text that is going to be dropped next to each of them.
+/// A secret longer than this that crosses a cut can be partially kept; it is not realistic, so it is not handled.
 constexpr size_t masking_margin_at_cut = 64 * 1024;
 
 /// Applies `query_masking_rules`, then hides credentials with `maskSecretsInText`: the configured rules may match text
