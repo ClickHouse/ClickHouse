@@ -352,16 +352,6 @@ Tests are run by the `ci/jobs/performance_tests.py` CI job, in the `ci/docker/pe
 
 Each test run one or multiple queries (possibly with combinations of parameters) in a loop.
 
-To add a test, put a `<test>` element in a new XML file under `tests/performance/`. Use `<query>` for each workload to time and `<settings>` for its SQL session settings. If the workload needs tables, use `<create_query>`, `<fill_query>`, and `<drop_query>` to prepare and clean up the data outside the measured runs.
-
-Use `--print-queries` to check how the runner reads the file and expands substitutions before starting a comparison.
-
-```sh
-tests/performance/scripts/perf.py tests/performance/test-name.xml --print-queries
-```
-
-The authoring guide includes an XML template and examples of generating query text in a shell benchmark. See [How to write a performance test](https://github.com/ClickHouse/ClickHouse/blob/master/tests/performance/README.md#how-to-write-a-performance-test).
-
 If you want to improve performance of ClickHouse in some scenario, and if improvements can be observed on simple queries, it is highly recommended to write a performance test.
 Also, it is recommended to write performance tests when you add or modify SQL functions which are relatively isolated and not too obscure.
 It always makes sense to use `perf top` or other `perf` tools during your tests.
