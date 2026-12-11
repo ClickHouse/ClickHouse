@@ -59,12 +59,10 @@ extern const SettingsMilliseconds stream_flush_interval_ms;
 extern const SettingsBool stream_like_engine_allow_direct_select;
 extern const SettingsString stream_like_engine_insert_queue;
 extern const SettingsUInt64 output_format_avro_rows_in_file;
-extern const SettingsString format_schema_source;
 }
 
 namespace NATSSetting
 {
-extern const NATSSettingsString format_schema_source;
 extern const NATSSettingsSecretString nats_credentials;
 extern const NATSSettingsString nats_credential_file;
 extern const NATSSettingsString nats_ca_file;
@@ -1536,14 +1534,8 @@ void registerStorageNATS(StorageFactory & factory)
                  "nats_token",
                  "nats_credentials"});
             if (definer_key_from_named_collection.empty())
-            {
-                const auto & schema_source = (*nats_settings)[NATSSetting::format_schema_source];
-                const String consumer_schema_source = schema_source.changed
-                    ? schema_source.value
-                    : args.getContext()->getGlobalContext()->getSettingsRef()[Setting::format_schema_source].value;
                 definer_key_from_named_collection = StreamingSQLSecurity::findSchemaKeyFromNamedCollection(
-                    *named_collection, *args.storage_def, consumer_schema_source, "nats_schema");
-            }
+                    *named_collection, *args.storage_def, "nats_schema");
             StreamingSQLSecurity::checkDefinerNotFromNamedCollection(
                 args.query, args.mode, named_collection->getName(), definer_key_from_named_collection);
         }

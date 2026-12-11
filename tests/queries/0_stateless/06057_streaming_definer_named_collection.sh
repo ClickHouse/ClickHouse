@@ -18,8 +18,8 @@ URL="http://localhost:11111/test/${CLICKHOUSE_DATABASE}_06057/*.csv"
 
 cleanup()
 {
-    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS q_plain SYNC; DROP TABLE IF EXISTS q_over SYNC" 2>/dev/null
-    $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${NC}_s3; DROP NAMED COLLECTION IF EXISTS ${NC}_nats; DROP NAMED COLLECTION IF EXISTS ${NC}_rmq" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS q_plain SYNC; DROP TABLE IF EXISTS q_over SYNC; DROP TABLE IF EXISTS k_inline SYNC" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${NC}_s3; DROP NAMED COLLECTION IF EXISTS ${NC}_nats; DROP NAMED COLLECTION IF EXISTS ${NC}_rmq; DROP NAMED COLLECTION IF EXISTS ${NC}_schema; DROP NAMED COLLECTION IF EXISTS ${NC}_kafka_schema" 2>/dev/null
 }
 trap cleanup EXIT
 
@@ -37,6 +37,8 @@ $CLICKHOUSE_CLIENT -q "
     CREATE NAMED COLLECTION ${NC}_s3 AS url = '${URL}', format = 'CSV', no_sign_request = 1;
     CREATE NAMED COLLECTION ${NC}_nats AS nats_url = '127.0.0.1:1', nats_subjects = 's', nats_format = 'JSONEachRow';
     CREATE NAMED COLLECTION ${NC}_rmq AS rabbitmq_host_port = '127.0.0.1:1', rabbitmq_exchange_name = 'e', rabbitmq_format = 'JSONEachRow';
+    CREATE NAMED COLLECTION ${NC}_schema AS format_schema = 'SELECT 1';
+    CREATE NAMED COLLECTION ${NC}_kafka_schema AS kafka_schema = 'SELECT 1';
 "
 
 echo "-- S3Queue"
@@ -56,3 +58,14 @@ expect_error -q "CREATE TABLE n_def (a String) ENGINE = NATS(${NC}_nats) SETTING
 echo "-- RabbitMQ"
 expect_error -q "CREATE TABLE r_def (a String) ENGINE = RabbitMQ(${NC}_rmq) SQL SECURITY DEFINER"
 expect_error -q "CREATE TABLE r_def (a String) ENGINE = RabbitMQ(${NC}_rmq, rabbitmq_host_port = '127.0.0.1:1') SQL SECURITY DEFINER"
+
+# A schema from the collection is refused even while `format_schema_source` is `file`: the background consumer reads the
+# source live and the server default can be changed to `query` at any time, which would run the schema as the definer.
+echo "-- Schema from named collection"
+expect_error -q "CREATE TABLE k_schema (a String) ENGINE = Kafka(${NC}_kafka_schema) SETTINGS kafka_broker_list = 'localhost:9092', kafka_topic_list = 't', kafka_group_name = 'g', kafka_format = 'ProtobufSingle', format_schema_source = 'file', format_schema_message_name = 'M' SQL SECURITY DEFINER"
+expect_error -q "CREATE TABLE n_schema (a String) ENGINE = NATS(${NC}_schema) SETTINGS nats_url = '127.0.0.1:1', nats_subjects = 's', nats_format = 'ProtobufSingle', format_schema_source = 'file', format_schema_message_name = 'M' SQL SECURITY DEFINER"
+expect_error -q "CREATE TABLE r_schema (a String) ENGINE = RabbitMQ(${NC}_schema) SETTINGS rabbitmq_host_port = '127.0.0.1:1', rabbitmq_exchange_name = 'e', rabbitmq_format = 'ProtobufSingle', format_schema_source = 'file', format_schema_message_name = 'M' SQL SECURITY DEFINER"
+# An inline schema in the table definition is still accepted with a definer, even with `format_schema_source = 'query'`.
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE k_inline (a String) ENGINE = Kafka SETTINGS kafka_broker_list = 'localhost:9092', kafka_topic_list = 't', kafka_group_name = 'g', kafka_format = 'ProtobufSingle', format_schema_source = 'query', format_schema = 'SELECT 1', format_schema_message_name = 'M' SQL SECURITY DEFINER;
+    SELECT create_table_query LIKE '%SQL SECURITY DEFINER%' FROM system.tables WHERE database = currentDatabase() AND name = 'k_inline'"

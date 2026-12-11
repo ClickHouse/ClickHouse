@@ -39,12 +39,12 @@ BAD_ARGUMENTS
 1
 1
 BAD_ARGUMENTS
--- no schema query: format_schema_source is file or string
-1
-1
-1
-1
-created
+-- a collection schema is refused for any format_schema_source: the consumer reads the source live
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
 BAD_ARGUMENTS
 BAD_ARGUMENTS
 -- the source or the format from the named collection

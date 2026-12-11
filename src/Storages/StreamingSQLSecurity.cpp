@@ -72,12 +72,8 @@ String findKeyFromNamedCollection(const NamedCollection & collection, const ASTS
 }
 
 String findSchemaKeyFromNamedCollection(
-    const NamedCollection & collection, const ASTStorage & storage, std::string_view schema_source, std::string_view schema_alias)
+    const NamedCollection & collection, const ASTStorage & storage, std::string_view schema_alias)
 {
-    /// A schema that is not a query is a file reference and runs no SQL, so only a query schema can escalate to the definer.
-    if (schema_source != FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
-        return {};
-
     auto in_definition = [&](std::string_view key)
     { return collection.isQueryOverridden(String(key)) || (storage.settings && storage.settings->changes.tryGet(key)); };
 
@@ -155,7 +151,7 @@ A table without the clause, such as one created before version 26.12, parses the
 
 A direct `SELECT` from the table parses the data with the rights of the user who runs it. `ALTER TABLE ... MODIFY SQL SECURITY` changes the clause. A user can't be dropped while it is the definer of a table, except of a table in an `Ordinary` database, which then stops consuming. A server of version 26.11 or older can't load a table with the clause.
 
-A table can't have a definer if it takes the source of the data, such as the address, the topic or the path, or the format from a [named collection](/reference/statements/create/named-collection): set them in the table definition, so that `ALTER NAMED COLLECTION` can't change what is parsed as the definer. A stored table with a definer that takes them from the collection loads, but parses the data without a user.
+A table can't have a definer if it takes the source of the data, such as the address, the topic or the path, the format, or the schema from a [named collection](/reference/statements/create/named-collection): set them in the table definition, so that `ALTER NAMED COLLECTION` can't change what is parsed as the definer. A stored table with a definer that takes them from the collection loads, but parses the data without a user.
 
 )DOCS_MD";
 }

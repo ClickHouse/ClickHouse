@@ -49,14 +49,14 @@ void initialize(IStorage & storage, const ASTPtr & sql_security);
 /// engine arguments nor the `SETTINGS` of `storage` set it. Returns an empty string if there is none.
 String findKeyFromNamedCollection(const NamedCollection & collection, const ASTStorage & storage, std::initializer_list<std::string_view> keys);
 
-/// Returns the schema key that the table takes from `collection` and that would run SQL as the definer, or an empty string.
-/// With `format_schema_source = 'query'` the schema is a `SELECT` executed as the definer, so a collection that supplies it
-/// (which `ALTER NAMED COLLECTION` could later change) must block `SQL SECURITY DEFINER`, exactly as a source or format key
-/// does. The schema in use is `format_schema` if set, else the engine's `schema_alias` (such as `kafka_schema`); a value in
-/// the table definition wins over the collection. A schema that is not a query is a file reference and runs no SQL, so
-/// `schema_source` other than `query` returns an empty string.
+/// Returns the schema key that the table takes from `collection`, or an empty string. With `format_schema_source = 'query'`
+/// the schema is a `SELECT` executed as the definer, so a collection that supplies it (which `ALTER NAMED COLLECTION` could
+/// later change) must block `SQL SECURITY DEFINER`, exactly as a source or format key does. The source is read live by the
+/// background consumer and the server default can be changed to `query` at any time, so the schema is blocked whenever the
+/// collection supplies it, regardless of the current `format_schema_source`. The schema in use is `format_schema` if set,
+/// else the engine's `schema_alias` (such as `kafka_schema`); a value in the table definition wins over the collection.
 String findSchemaKeyFromNamedCollection(
-    const NamedCollection & collection, const ASTStorage & storage, std::string_view schema_source, std::string_view schema_alias);
+    const NamedCollection & collection, const ASTStorage & storage, std::string_view schema_alias);
 
 /// Throws if `sql_security` is `DEFINER` and the table takes `key`, which decides what it consumes or how it parses it, from
 /// the named collection `collection`, see `IStreamingStorage::setDefinerKeyFromNamedCollection`. Does nothing if `key` is empty.

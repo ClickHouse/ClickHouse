@@ -164,27 +164,26 @@ expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKH
     SETTINGS $source, format_schema_source = 'query', kafka_schema = 'SELECT 2'
     DEFINER = ${u}_def4 SQL SECURITY DEFINER"
 
-echo "-- no schema query: format_schema_source is file or string"
-$CLICKHOUSE_CLIENT -q "
+echo "-- a collection schema is refused for any format_schema_source: the consumer reads the source live"
+# Even with a file or string source the schema is refused, because the server's `format_schema_source` can be changed to
+# `query` on the running server, which would then run the collection's schema as the definer without this guard re-running.
+expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_CLIENT -q "
     CREATE TABLE k_nc8 (x String) ENGINE = Kafka(${nc}_schema)
     SETTINGS $source, format_schema_source = 'file'
     DEFINER = ${u}_def4 SQL SECURITY DEFINER"
-has_definer k_nc8 "${u}_def4"
 $CLICKHOUSE_CLIENT -q "
     CREATE NAMED COLLECTION ${nc}_string AS kafka_group_name = 'g', format_schema_source = 'string', format_schema = 'SELECT 1'"
-$CLICKHOUSE_CLIENT -q "CREATE TABLE k_nc9 (x String) ENGINE = Kafka(${nc}_string) SETTINGS $source DEFINER = ${u}_def4 SQL SECURITY DEFINER"
-has_definer k_nc9 "${u}_def4"
+expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_CLIENT -q "CREATE TABLE k_nc9 (x String) ENGINE = Kafka(${nc}_string) SETTINGS $source DEFINER = ${u}_def4 SQL SECURITY DEFINER"
 # Neither sets it: the server's default is `file`.
 $CLICKHOUSE_CLIENT -q "
     CREATE NAMED COLLECTION ${nc}_file AS kafka_group_name = 'g', format_schema = 'SELECT 1'"
-$CLICKHOUSE_CLIENT -q "CREATE TABLE k_nc10 (x String) ENGINE = Kafka(${nc}_file) SETTINGS $source DEFINER = ${u}_def4 SQL SECURITY DEFINER"
-has_definer k_nc10 "${u}_def4"
+expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_CLIENT -q "CREATE TABLE k_nc10 (x String) ENGINE = Kafka(${nc}_file) SETTINGS $source DEFINER = ${u}_def4 SQL SECURITY DEFINER"
+# Without a definer the table is accepted; a later MODIFY SQL SECURITY DEFINER is refused.
 $CLICKHOUSE_CLIENT -q "CREATE TABLE k_nc11 (x String) ENGINE = Kafka(${nc}_file) SETTINGS $source"
-$CLICKHOUSE_CLIENT -q "ALTER TABLE k_nc11 MODIFY SQL SECURITY DEFINER DEFINER = ${u}_def4"
-has_definer k_nc11 "${u}_def4"
+expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_CLIENT -q "ALTER TABLE k_nc11 MODIFY SQL SECURITY DEFINER DEFINER = ${u}_def4"
 # clickhouse-local applies command-line settings to its global context, which the consumer inherits.
 local_nc="CREATE NAMED COLLECTION nc AS kafka_group_name = 'g', format_schema = 'SELECT 1';"
-$CLICKHOUSE_LOCAL -q "$local_nc CREATE TABLE k (x String) ENGINE = Kafka(nc) SETTINGS $source SQL SECURITY DEFINER; SELECT 'created'"
+expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_LOCAL -q "$local_nc CREATE TABLE k (x String) ENGINE = Kafka(nc) SETTINGS $source SQL SECURITY DEFINER"
 expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_LOCAL --format_schema_source query -q "
     $local_nc CREATE TABLE k (x String) ENGINE = Kafka(nc) SETTINGS $source SQL SECURITY DEFINER"
 expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_LOCAL --format_schema_source query -q "
