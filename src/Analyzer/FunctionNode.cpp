@@ -65,7 +65,7 @@ ColumnsWithTypeAndName FunctionNode::getArgumentColumns() const
         auto * constant = argument->as<ConstantNode>();
         if (isNameOfInFunction(function_name) && i == 1)
         {
-            argument_column.type = std::make_shared<DataTypeSet>();
+            argument_column.type = make_intrusive<DataTypeSet>();
             if (constant)
             {
                 /// Created but not filled for the analysis during function resolution.

@@ -1,0 +1,123 @@
+---
+title: '장애가 발생한 레플리카를 교체한 후 ON CLUSTER 쿼리가 실패하는 문제'
+sidebarTitle: '레플리카 교체 후 ON CLUSTER 실패'
+slug: /resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica
+description: '레플리카가 유실되어 교체된 후 새 호스트에서 ON CLUSTER 쿼리가 타임아웃되거나 실패합니다. 클러스터 정의를 업데이트하고, 새 호스트에서 테이블을 재생성한 다음, 유실된 레플리카를 삭제하십시오.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Deployments and Scaling', 'Server Admin']
+keywords: ['ON CLUSTER', 'distributed DDL', 'replace replica', 'distributed_ddl_queue', 'TIMEOUT_EXCEEDED', 'SYSTEM DROP REPLICA', 'distributed_ddl_task_timeout']
+---
+
+[`ON CLUSTER`](/ko/reference/statements/distributed-ddl) 쿼리는 해당 시점의 클러스터 정의에 포함된 호스트 목록과 함께 ClickHouse Keeper의 큐에 기록됩니다. 각 호스트가 쿼리를 실행하며, 쿼리를 수신한 서버는 모든 호스트의 실행이 끝날 때까지 대기합니다. 이 때문에 자가 관리형 클러스터의 레플리카가 유실되어 교체되면 다음 두 가지 문제가 발생합니다.
+
+* 유실된 호스트가 클러스터 정의에 남아 있는 동안에는 모든 `ON CLUSTER` 쿼리가 해당 호스트를 기다리다가 `TIMEOUT_EXCEEDED`로 종료됩니다.
+* 교체 호스트는 데이터베이스와 테이블이 없는 상태로 시작되며, 큐가 이 호스트에 데이터베이스와 테이블을 생성해 주지 않습니다. 따라서 기존 테이블을 대상으로 하는 `ON CLUSTER` 쿼리는 이 호스트에서 실패합니다.
+
+두 문제를 모두 해결하려면 모든 서버에서 클러스터 정의를 업데이트하고, 새 호스트에서 스키마(schema)를 재생성한 다음, 복제된 테이블(replicated tables)에서 유실된 레플리카를 삭제하십시오.
+
+예시에서는 세그먼트가 1개인 클러스터 `my_cluster`, 레플리카 이름이 `replica_3`인 유실된 호스트 `host-3`, 그리고 이를 교체하는 `host-4`를 사용합니다.
+
+## 쿼리 시간이 초과되는 경우 {#the-query-times-out}
+
+```sql
+ALTER TABLE db.events ON CLUSTER my_cluster ADD COLUMN level String;
+```
+
+```text
+Code: 159. DB::Exception: Distributed DDL task /clickhouse/task_queue/ddl/query-0000000042 is not finished on 1 of 3 hosts (0 of them are currently executing the task, 0 are inactive). They are going to execute the query in background. Was waiting for ... seconds, which is longer than distributed_ddl_task_timeout. (TIMEOUT_EXCEEDED)
+```
+
+정상 동작 중인 호스트에서는 쿼리가 이미 실행되었습니다. 실패한 것은 대기 과정뿐입니다. 서버가 응답할 수 없는 호스트를 [`distributed_ddl_task_timeout`](/ko/reference/settings/session-settings/distributed-ddl#distributed_ddl_task_timeout)초(기본값 180초) 동안 기다린 것입니다.
+
+모든 서버의 구성에 있는 `remote_servers`에서 유실된 호스트를 제거하거나 새 호스트로 교체하십시오. 클러스터 정의는 재시작 없이 다시 로드되며, 모든 서버의 클러스터 정의가 동일해야 합니다. 각 서버에서 결과를 확인하십시오.
+
+```sql
+SELECT cluster, shard_num, replica_num, host_name, port
+FROM system.clusters
+WHERE cluster = 'my_cluster'
+ORDER BY shard_num, replica_num;
+```
+
+구성을 수정하기 전에 `ON CLUSTER` 쿼리를 실행해야 한다면 세션의 [`distributed_ddl_output_mode`](/ko/reference/settings/session-settings/distributed-ddl#distributed_ddl_output_mode) 설정을 변경하십시오. `null_status_on_timeout`으로 설정하면 쿼리는 완료되지 않은 호스트에 대해 예외를 발생시키는 대신 `NULL` 상태를 반환하며, `throw_only_active`로 설정하면 오프라인 상태인 호스트를 기다리지 않습니다.
+
+## 교체 호스트에서 쿼리가 실패하는 경우 {#the-query-fails-on-the-replacement-host}
+
+새 호스트가 클러스터 정의에 포함되면 동일한 `ALTER TABLE ... ON CLUSTER` 쿼리가 이 호스트에도 전달됩니다. 그러나 이 호스트에는 아직 해당 데이터베이스나 테이블이 없으므로 쿼리가 실패합니다:
+
+```text
+Code: 81. DB::Exception: There was an error on [host-4:9000]: Code: 81. DB::Exception: Database db does not exist. (UNKNOWN_DATABASE) ...
+```
+
+다른 호스트에서는 이미 쿼리가 실행되었습니다. `ON CLUSTER` 쿼리 큐는 새 호스트를 최신 상태로 맞춰 주지 않습니다. 모든 엔트리는 쿼리가 실행된 시점의 클러스터 정의에 포함되어 있던 호스트를 대상으로 하기 때문입니다.
+
+* 새 호스트 이름을 사용하는 대체 호스트는 기존 엔트리의 대상에 포함되어 있지 않으므로 해당 엔트리를 건너뜁니다.
+* 유실된 호스트의 호스트 이름과 포트를 재사용하는 대체 호스트는 유실된 호스트가 완료하지 못한 채 아직 큐에 남아 있는 엔트리만 실행합니다. 엔트리는 `task_max_lifetime`(기본값 7일)보다 오래되었거나 큐에 쌓인 엔트리가 `max_tasks_in_queue`개(기본값 1000개)를 초과하면 제거됩니다. 자세한 내용은 [`distributed_ddl`](/ko/reference/settings/server-settings/settings/distributed-ddl#distributed_ddl)을 참고하십시오.
+
+두 경우 모두 장애 이전에 존재하던 데이터베이스와 테이블이 새 호스트에는 없습니다. `ON CLUSTER` 없이 동일한 SQL 문을 실행하여 새 호스트에 직접 생성하십시오. 정의는 정상 레플리카에서 `SHOW CREATE TABLE`로 확인할 수 있습니다. `ReplicatedMergeTree` 테이블은 다음 사항에 유의하십시오.
+
+* 다른 레플리카와 동일한 ClickHouse Keeper 경로를 사용하고, 이 테이블에 아직 등록되지 않은 레플리카 이름을 지정하십시오. 엔진 인수에 `{shard}` 및 `{replica}` 매크로가 포함되어 있다면 새 호스트의 구성에 해당 매크로를 정의하고 SQL 문은 그대로 사용하십시오.
+* 경로에 `{uuid}` 매크로가 포함되어 있다면 모든 레플리카에서 테이블의 UUID가 동일해야 합니다. `SHOW CREATE TABLE db.events SETTINGS show_table_uuid_in_table_create_query_if_not_nil = 1`을 실행하면 `UUID` 절이 포함된 정의가 출력됩니다.
+
+`CREATE TABLE`을 실행하고 나면 새 레플리카가 다른 레플리카로부터 데이터를 자동으로 복사합니다.
+
+새 호스트가 유실된 호스트의 레플리카 이름을 그대로 사용하면, 유실된 레플리카가 등록되어 있는 동안에는 `CREATE TABLE`이 실패합니다.
+
+```text
+Code: 253. DB::Exception: Replica /clickhouse/tables/01/db/events/replicas/replica_3 already exists. (REPLICA_ALREADY_EXISTS)
+```
+
+다음 섹션에서 설명하는 대로 유실된 레플리카를 먼저 삭제하거나, [스토리지 장애 후 레플리카를 복원하는 방법](/ko/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure) 및 [전체 데이터 손실 후 복구](/ko/reference/engines/table-engines/mergetree-family/replication#recovery-after-complete-data-loss)에 설명된 대로 레플리카를 기존 이름으로 복원하십시오.
+
+## 유실된 레플리카 삭제 {#drop-the-lost-replica}
+
+유실된 레플리카는 모든 복제된 테이블(replicated table)에서 여전히 ClickHouse Keeper에 등록된 상태로 남아 있습니다. 정상 레플리카에서 `system.replicas`를 조회하면 해당 레플리카가 비활성 상태로 표시됩니다.
+
+```sql
+SELECT database, table, replica_name, replica_is_active
+FROM system.replicas
+WHERE database = 'db';
+```
+
+`replica_is_active` 맵에서 유실된 레플리카의 값은 `0`입니다. 정상 레플리카에서 [`SYSTEM DROP REPLICA`](/ko/reference/statements/system#drop-replica)를 실행하여 해당 레플리카를 제거하십시오.
+
+```sql
+SYSTEM DROP REPLICA 'replica_3' FROM TABLE db.events;
+```
+
+`SYSTEM DROP REPLICA 'replica_3' FROM DATABASE db`는 해당 데이터베이스의 모든 복제된 테이블(replicated tables)에 대해 동일한 작업을 수행하며, `FROM` 절 없이 실행하면 서버의 모든 복제된 테이블을 대상으로 수행합니다. 이 SQL 문은 attached 상태인 테이블에서 동작하고, 비활성 레플리카만 제거하며, 로컬 데이터는 전혀 건드리지 않습니다.
+
+## 큐에 남은 엔트리 {#entries-left-in-the-queue}
+
+호스트가 다운된 동안 실행된 쿼리는 해당 호스트에서 미완료 상태로 큐에 남아 있습니다. [`system.distributed_ddl_queue`](/ko/reference/system-tables/distributed_ddl_queue)에서 이러한 쿼리 목록을 확인할 수 있습니다:
+
+```sql
+SELECT entry, host, port, status, exception_code, query
+FROM system.distributed_ddl_queue
+WHERE status != 'Finished'
+ORDER BY entry, host;
+```
+
+엔트리를 한 번도 실행하지 않은 호스트는 상태가 `Inactive`로 표시됩니다. 이러한 행(rows)은 따로 정리할 필요가 없습니다. 다른 호스트가 이 행을 기다리지 않으며, 엔트리도 앞서 설명한 대로 자동으로 제거되기 때문입니다.
+
+## 호스트가 큐 엔트리에서 더 이상 진행하지 못하는 경우 {#if-a-host-does-not-get-past-a-queue-entry}
+
+호스트는 큐를 순서대로 처리합니다. DDL worker가 특정 엔트리에서 예기치 않은 오류로 실패하면 서버 로그에 `Unexpected error (N times in a row), will try to restart main thread`를 기록한 뒤 잠시 대기했다가 다시 시작합니다. 따라서 이 호스트에서는 해당 엔트리 이후의 엔트리가 실행되지 않으며, `ON CLUSTER` 쿼리도 시간 초과됩니다. 문제가 되는 엔트리는 그 앞에 기록된 `DDLWorker` 메시지(`Checking task query-...`)에서 확인할 수 있습니다.
+
+1. 가능하다면 오류 메시지에 나타난 원인을 해결하십시오.
+2. ClickHouse 26.2부터는 [`SYSTEM RESET DDL WORKER`](/ko/reference/statements/system#reset-ddl-worker)를 사용하여 호스트의 worker가 상태를 초기화하고 큐를 다시 읽도록 할 수 있습니다.
+3. 엔트리를 끝내 처리할 수 없다면 최후의 수단으로 [`clickhouse-keeper-client`](/ko/concepts/features/tools-and-utilities/clickhouse-keeper-client)를 사용하여 ClickHouse Keeper에서 해당 엔트리를 제거하십시오:
+
+```bash
+clickhouse-keeper-client -h localhost -p 9181 -q "rmr '/clickhouse/task_queue/ddl/query-0000000042'"
+```
+
+<Warning>
+  제거된 엔트리는 모든 호스트에서 사라집니다. 아직 이 엔트리를 실행하지 않은 호스트는 앞으로도 실행하지 않으므로, 먼저 `system.distributed_ddl_queue`에서 완료되지 않은 호스트를 확인하십시오. 그런 다음 여전히 필요하다면 해당 호스트에서 엔트리의 SQL 문을 직접 실행하십시오.
+</Warning>
+
+## 관련 페이지 {#related-pages}
+
+* [분산 DDL 쿼리(`ON CLUSTER`)](/ko/reference/statements/distributed-ddl)
+* [데이터 복제](/ko/reference/engines/table-engines/mergetree-family/replication)
+* [스토리지 장애 후 레플리카를 복원하는 방법](/ko/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure)

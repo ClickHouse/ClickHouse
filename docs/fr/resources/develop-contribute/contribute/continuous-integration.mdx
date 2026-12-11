@@ -30,11 +30,13 @@ Pour que cette vérification réussisse, résolvez le conflit comme indiqué dan
 
 ## Vérification des fils de revue {#review-threads-check}
 
-Lorsque l’intégration continue démarre alors que votre pull request comporte des fils de revue non résolus, elle n’exécute qu’un pipeline limité (les constructions et les vérifications préliminaires telles que le test rapide et la vérification du style), et les statuts `Review Threads` et `Mergeable Check` restent rouges : le code est censé évoluer encore pendant le traitement des commentaires de revue, si bien qu’exécuter la suite de tests complète gaspillerait des ressources.
+Lorsque l’intégration continue démarre alors que votre pull request comporte des fils de revue bloquants non résolus, elle n’exécute qu’un pipeline limité (les constructions et les vérifications préliminaires telles que le test rapide et la vérification du style), et les statuts `Review Threads` et `Mergeable Check` restent rouges : le code est censé évoluer encore pendant le traitement des commentaires de revue, si bien qu’exécuter la suite de tests complète gaspillerait des ressources.
 
-Seuls les fils bloquants sont pris en compte. Un fil est informatif, et ne bloque pas la vérification, lorsque son premier commentaire commence par une étiquette de sévérité non bloquante : `[Major]`, `[Minor]`, `[Nit]`, `[P2]`, `[P3]` ou `Nit:`. La revue par IA étiquette ainsi ses remarques en ligne ; laisser ouvertes ses remarques `[Major]` ne bloque donc ni la suite de tests complète ni la fusion. Tous les autres fils non résolus, y compris ceux sans étiquette et les remarques `[Blocker]` de la revue par IA, doivent être résolus.
+Seuls les fils ouverts par la revue par IA (`clickhouse-gh`) sont pris en compte, à l’exception de ceux dont le premier commentaire commence par une étiquette non bloquante : `[Major]`, `[Minor]`, `[Nit]`, `[P2]`, `[P3]` ou `Nit:`. Les fils ouverts par des personnes ne bloquent pas la vérification. Pour bloquer une fusion, soumettez une revue `Request changes`.
 
-Lorsque le dernier fil de revue bloquant est résolu, l’intégration continue le détecte automatiquement : si cela se produit alors qu’elle est encore en cours d’exécution, elle réévalue la condition d’activation une fois terminée ; sinon, une vérification planifiée le détecte dans un délai d’environ dix minutes. Dans les deux cas, les statuts sont rafraîchis et la partie ignorée de la suite de tests est exécutée. Si de nouveaux fils de revue sont ajoutés après la fin d’une exécution de l’intégration continue, relancez-la pour rafraîchir les statuts. Si vous estimez que les fils non résolus ne devraient pas bloquer les tests et la fusion, un mainteneur du dépôt peut ajouter l’étiquette `ignore-unresolved-threads` à la pull request.
+Lorsque le dernier fil de revue bloquant est résolu, l’intégration continue le détecte automatiquement : si cela se produit alors qu’elle est encore en cours d’exécution, elle réévalue la condition d’activation une fois terminée ; sinon, une vérification planifiée le détecte dans un délai d’environ dix minutes. Dans les deux cas, les statuts sont rafraîchis et la partie ignorée de la suite de tests est exécutée. Inutile de pousser un nouveau commit pour cela : il suffit de résoudre les fils, par exemple après avoir répondu qu’une remarque ne s’applique pas. Si la suite de tests complète avait déjà été exécutée et que la vérification `Finish Workflow` a échoué à cause des fils non résolus, l’intégration continue relance uniquement cette vérification, ce qui rafraîchit également le statut `PR` et le rapport d’intégration continue. Si de nouveaux fils de revue sont ajoutés après la fin d’une exécution de l’intégration continue, relancez-la pour rafraîchir les statuts. Si vous estimez que les fils non résolus ne devraient pas bloquer les tests et la fusion, un mainteneur du dépôt peut ajouter l’étiquette `ignore-unresolved-threads` à la pull request.
+
+Les relances automatiques sont soumises à des limites. L’intégration continue ne relance une exécution que dans les 29 jours suivant son démarrage (GitHub autorise les relances pendant 30 jours), et cesse dès qu’une exécution a atteint cinq tentatives. Au-delà de ces limites, le résultat dépend de ce qui avait été exécuté. Si la suite de tests complète avait déjà été exécutée, le statut `Review Threads` est tout de même rafraîchi, et `Mergeable Check` passe au vert si les fils non résolus étaient la seule cause de son échec : les fils résolus ne bloquent alors plus la fusion. La vérification `Finish Workflow`, le statut `PR` et le rapport d’intégration continue affichent toujours l’ancien échec, et un `Mergeable Check` ayant également échoué pour d’autres raisons conserve sa description d’échec précédente. Si seul le pipeline limité avait été exécuté, rien n’est relancé : poussez un nouveau commit, par exemple en fusionnant la branche `master`, pour démarrer une nouvelle exécution de l’intégration continue.
 
 ## Vérification de la documentation (Mintlify) {#docs-check}
 
@@ -201,44 +203,43 @@ python -m ci.praktika run "<BUILD_JOB_NAME>"
 
 Aucune dépendance autre que Python 3 et Docker n’est nécessaire.
 
-#### Jobs de build disponibles {#available-build-jobs}
+#### Jobs de construction disponibles {#available-build-jobs}
 
-Les noms des jobs de build sont exactement ceux qui apparaissent dans le rapport CI :
+Les noms des jobs de construction sont exactement ceux qui apparaissent dans le rapport CI :
 
-**Builds AMD64 :**
+**Constructions AMD64 :**
 
-* `Build (amd_debug)` - Compilation de débogage avec symboles
-* `Build (amd_release)` - Compilation optimisée de release
-* `Build (amd_asan)` - Compilation avec Address Sanitizer
-* `Build (amd_tsan)` - Compilation avec Thread Sanitizer
-* `Build (amd_msan)` - Compilation avec Memory Sanitizer
-* `Build (amd_ubsan)` - Compilation avec Undefined Behavior Sanitizer
-* `Build (amd_binary)` - Compilation de release rapide sans Thin LTO
-* `Build (amd_compat)` - Compilation de compatibilité pour les anciens systèmes
-* `Build (amd_musl)` - Compilation avec musl libc
-* `Build (amd_darwin)` - Compilation macOS
-* `Build (amd_freebsd)` - Compilation FreeBSD
+* `Build (amd_debug)` - Construction de débogage avec symboles
+* `Build (amd_release)` - Construction optimisée de release
+* `Build (amd_asan)` - Construction avec Address Sanitizer
+* `Build (amd_tsan)` - Construction avec Thread Sanitizer
+* `Build (amd_msan)` - Construction avec Memory Sanitizer
+* `Build (amd_ubsan)` - Construction avec Undefined Behavior Sanitizer
+* `Build (amd_binary)` - Construction de release rapide sans Thin LTO
+* `Build (amd_compat)` - Construction de compatibilité pour les anciens systèmes
+* `Build (amd_darwin)` - Construction macOS
+* `Build (amd_freebsd)` - Construction FreeBSD
 
-**Builds ARM64 :**
+**Constructions ARM64 :**
 
-* `Build (arm_release)` - Compilation de release optimisée ARM64
-* `Build (arm_asan)` - Compilation ARM64 avec Address Sanitizer
-* `Build (arm_coverage)` - Compilation ARM64 avec instrumentation de couverture
-* `Build (arm_binary)` - Compilation de release rapide ARM64 sans Thin LTO
-* `Build (arm_darwin)` - Compilation macOS ARM64
-* `Build (arm_v80compat)` - Compilation de compatibilité ARMv8.0
+* `Build (arm_release)` - Construction de release optimisée ARM64
+* `Build (arm_asan)` - Construction ARM64 avec Address Sanitizer
+* `Build (arm_coverage)` - Construction ARM64 avec instrumentation de couverture
+* `Build (arm_binary)` - Construction de release rapide ARM64 sans Thin LTO
+* `Build (arm_darwin)` - Construction macOS ARM64
+* `Build (arm_v80compat)` - Construction de compatibilité ARMv8.0
 
-**Autres architectures :**
+**Autres architectures :**
 
 * `Build (ppc64le)` - PowerPC 64 bits Little Endian
 * `Build (riscv64)` - RISC-V 64 bits
 * `Build (s390x)` - IBM System/390 64 bits
 * `Build (loongarch64)` - LoongArch 64 bits
-* `Build (wasm64)` - WebAssembly 64 bits, via Emscripten. Expérimental : compile le binaire `clickhouse` et vérifie que `clickhouse local` exécute des requêtes sous Node.js ≥ 24 (le module s’exécute également dans les navigateurs, mais CI ne le vérifie pas encore)
+* `Build (wasm64)` - WebAssembly 64 bits, via Emscripten. Expérimental : compile le binaire `clickhouse` et vérifie que `clickhouse local` exécute des requêtes sous Node.js ≥ 24 (le module s’exécute également dans les navigateurs, mais CI ne le vérifie pas encore)
 
-Si le job réussit, les résultats de la compilation seront disponibles dans le répertoire `<repo_root>/ci/tmp/build`.
+Si le job réussit, les résultats de la construction seront disponibles dans le répertoire `<repo_root>/ci/tmp/build`.
 
-**Remarque :** Pour les builds qui ne relèvent pas de la catégorie « Autres architectures » (qui utilisent la compilation croisée), l’architecture de votre machine locale doit correspondre au type de build afin de produire la compilation demandée par `BUILD_JOB_NAME`.
+**Remarque :** Pour les constructions qui ne relèvent pas de la catégorie « Autres architectures » (qui utilisent la compilation croisée), l’architecture de votre machine locale doit correspondre au type de construction afin de produire la construction demandée par `BUILD_JOB_NAME`.
 
 #### Exemple {#example-run-local}
 
@@ -302,7 +303,7 @@ Exécuter les [tests d’intégration](/fr/resources/develop-contribute/contribu
 
 À chaque commit, la branche master exécute les tests sans état, d&#39;intégration et unitaires sur une construction instrumentée pour la couverture LLVM, puis publie le rapport de couverture.
 Les pull requests n&#39;exécutent ces Jobs qu&#39;avec l&#39;étiquette `ci-coverage` (ou lorsqu&#39;elles modifient le code qui collecte et publie la couverture) : ajoutez-la pour obtenir le rapport de couverture de la pull request ainsi que la couverture des lignes modifiées.
-Sans cette étiquette, les pull requests exécutent à la place les mêmes configurations de tests sans état et d&#39;intégration sur la construction `arm_binary` ; dans chaque pull request, les tests unitaires s&#39;exécutent sur la construction `amd_debug` et sur les constructions avec sanitizers.
+Sans cette étiquette, les pull requests exécutent à la place les mêmes configurations de tests sans état et d&#39;intégration sur la construction `arm_binary` ; dans chaque pull request, les tests unitaires s&#39;exécutent sur les constructions `arm_debug`, `arm_asan_ubsan`, `arm_tsan` et `amd_msan`.
 Les modules de tests d&#39;intégration qui s&#39;ignorent d&#39;eux-mêmes sur ARM s&#39;exécutent dans les Jobs sanitizer ciblés lorsque la modification touche le code qu&#39;ils couvrent.
 Une pull request qui se contente d&#39;ajouter des tests sans état et qui a besoin du rapport de couverture peut utiliser à la place l&#39;étiquette `ci-llvm-coverage` : celle-ci exécute les Jobs de couverture, les Jobs des tests exclus de la couverture, les vérifications d&#39;instabilité des tests sans état modifiés, la vérification du style ainsi que la revue de code par IA, et ignore tous les autres Jobs. Une telle pull request peut être fusionnée avec cette étiquette ; ce n&#39;est pas le cas d&#39;une pull request qui modifie quoi que ce soit d&#39;autre.
 
