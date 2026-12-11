@@ -11,6 +11,7 @@
 DROP TABLE IF EXISTS t_cc_slices_wide;
 DROP TABLE IF EXISTS t_cc_slices_compact;
 DROP TABLE IF EXISTS t_cc_slices_copy;
+DROP TABLE IF EXISTS t_cc_slices_fixed;
 
 CREATE TABLE t_cc_slices_wide
 (
@@ -41,6 +42,11 @@ SETTINGS index_granularity = 128, index_granularity_bytes = '1G', min_bytes_for_
 
 CREATE TABLE t_cc_slices_copy AS t_cc_slices_wide ENGINE = MergeTree ORDER BY k;
 
+-- Two wide columns, 4 MB in memory, in a part that is smaller than a stripe of the cache.
+CREATE TABLE t_cc_slices_fixed (k UInt64, n UInt32, f1 FixedString(100), f2 FixedString(100))
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 128, index_granularity_bytes = '1G', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
 -- 625 granules of 128 rows: a stripe of the columns cache is 256 granules, so there are two whole stripes and a part of one.
 INSERT INTO t_cc_slices_wide SELECT
     number,
@@ -61,6 +67,8 @@ INSERT INTO t_cc_slices_wide SELECT
 FROM numbers(80000);
 
 INSERT INTO t_cc_slices_compact SELECT * FROM t_cc_slices_wide SETTINGS use_columns_cache = 0;
+
+INSERT INTO t_cc_slices_fixed SELECT number, number % 100, toFixedString(toString(number), 100), toFixedString(toString(number * 3), 100) FROM numbers(20000);
 
 SELECT table, groupUniqArray(part_type), sum(rows) FROM system.parts
 WHERE database = currentDatabase() AND table IN ('t_cc_slices_wide', 't_cc_slices_compact') AND active GROUP BY table ORDER BY table;
@@ -120,6 +128,21 @@ INSERT INTO t_cc_slices_copy SELECT * FROM t_cc_slices_compact WHERE k % 2 = 1 S
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_copy SETTINGS use_columns_cache = 0;
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact WHERE k % 2 = 1 SETTINGS use_columns_cache = 0;
 
+-- What keeps the blocks of a read counts their memory: here it is the right side of a join, against `max_bytes_in_join`.
+-- A column that refers to the memory of a cached column counts the rows that it refers to, so the limit is reached
+-- with the cache as it is without it. The rest of the join (the hash table, the references to rows) takes less than 1 MB.
+SELECT 'the memory of the rows is counted';
+SELECT count(), sum(cityHash64(*)) FROM t_cc_slices_fixed;
+SELECT count(), sum(cityHash64(*)) FROM t_cc_slices_fixed SETTINGS use_columns_cache = 0;
+SELECT count(), sum(cityHash64(r.k, r.f1, r.f2)) FROM (SELECT n FROM t_cc_slices_fixed WHERE k < 100) AS l INNER JOIN t_cc_slices_fixed AS r ON l.n = r.n
+SETTINGS max_block_size = 4096, join_algorithm = 'hash', query_plan_join_swap_table = 0, max_bytes_before_external_join = 0, log_comment = 'cc_slices_join';
+SELECT count(), sum(cityHash64(r.k, r.f1, r.f2)) FROM (SELECT n FROM t_cc_slices_fixed WHERE k < 100) AS l INNER JOIN t_cc_slices_fixed AS r ON l.n = r.n
+SETTINGS max_block_size = 4096, join_algorithm = 'hash', query_plan_join_swap_table = 0, max_bytes_before_external_join = 0, use_columns_cache = 0;
+SELECT count(), sum(cityHash64(r.k, r.f1, r.f2)) FROM (SELECT n FROM t_cc_slices_fixed WHERE k < 100) AS l INNER JOIN t_cc_slices_fixed AS r ON l.n = r.n
+SETTINGS max_block_size = 4096, join_algorithm = 'hash', query_plan_join_swap_table = 0, max_bytes_before_external_join = 0, max_bytes_in_join = 2000000, join_overflow_mode = 'throw'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT count(), sum(cityHash64(r.k, r.f1, r.f2)) FROM (SELECT n FROM t_cc_slices_fixed WHERE k < 100) AS l INNER JOIN t_cc_slices_fixed AS r ON l.n = r.n
+SETTINGS max_block_size = 4096, join_algorithm = 'hash', query_plan_join_swap_table = 0, max_bytes_before_external_join = 0, max_bytes_in_join = 2000000, join_overflow_mode = 'throw', use_columns_cache = 0; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
 SELECT 'the cached columns are intact';
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide SETTINGS log_comment = 'cc_slices_wide_again';
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact SETTINGS log_comment = 'cc_slices_compact_again';
@@ -133,3 +156,4 @@ ORDER BY log_comment;
 DROP TABLE t_cc_slices_wide;
 DROP TABLE t_cc_slices_compact;
 DROP TABLE t_cc_slices_copy;
+DROP TABLE t_cc_slices_fixed;

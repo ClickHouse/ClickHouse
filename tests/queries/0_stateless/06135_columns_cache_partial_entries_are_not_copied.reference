@@ -41,6 +41,11 @@ appending to the columns of a block
 80000	2899618292547277833
 40000	5131272260904629909
 40000	5131272260904629909
+the memory of the rows is counted
+20000	3671491727800479008
+20000	3671491727800479008
+20000	3087663727801548449
+20000	3087663727801548449
 the cached columns are intact
 80000	2899618292547277833
 80000	2899618292547277833
@@ -48,6 +53,7 @@ cc_slices_compact_again	1
 cc_slices_compact_blocks	1
 cc_slices_compact_prewhere	1
 cc_slices_compact_range	1
+cc_slices_join	1
 cc_slices_wide_again	1
 cc_slices_wide_blocks	1
 cc_slices_wide_insert	1

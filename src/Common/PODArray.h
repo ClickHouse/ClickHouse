@@ -315,14 +315,11 @@ protected:
                              PODArrayDetails::minimum_memory_for_elements(1, ELEMENT_SIZE, pad_left, pad_right)),
                     std::forward<TAllocatorParams>(allocator_params)...);
         }
-        else if (isBorrowed())
-        {
-            /// Borrowed memory has no capacity: twice the memory of the elements, as if the array was full.
-            realloc(PODArrayDetails::minimum_memory_for_elements(size(), ELEMENT_SIZE, pad_left, pad_right) * 2,
-                    std::forward<TAllocatorParams>(allocator_params)...);
-        }
         else
+        {
+            /// For borrowed memory, which has no capacity, this is twice the memory of the elements, as if the array was full.
             realloc(allocated_bytes() * 2, std::forward<TAllocatorParams>(allocator_params)...);
+        }
     }
 
     template <typename ... TAllocatorParams>
@@ -358,7 +355,19 @@ public:
     [[nodiscard]] size_t capacity() const { return (c_end_of_storage - c_start) / ELEMENT_SIZE; }
 
     /// This method is safe to use only for information about memory usage.
-    size_t allocated_bytes() const { return c_end_of_storage - c_start + pad_right + pad_left; } /// NOLINT
+    /// For an array that refers to borrowed memory it is the memory that the array refers to, as if it was
+    /// the array's own: whoever holds such an array keeps that much memory in use, and what decides
+    /// by the memory of columns (when to spill a join or a sort to disk) must count it.
+    size_t allocated_bytes() const /// NOLINT
+    {
+        if constexpr (can_borrow)
+        {
+            if (borrowed_memory_holder) [[unlikely]]
+                return c_end - c_start + pad_right + pad_left;
+        }
+
+        return c_end_of_storage - c_start + pad_right + pad_left;
+    }
 
     void clear() { c_end = c_start; }
 

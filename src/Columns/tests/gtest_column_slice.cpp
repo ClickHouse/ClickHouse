@@ -226,6 +226,9 @@ TEST(ColumnSlice, EqualsCut)
             /// A slice of `LowCardinality` shares the dictionary, and `cut` of what contains it makes a dictionary of the range.
             if (!std::string_view(type_name).contains("LowCardinality"))
                 EXPECT_EQ(slice->byteSize(), expected->byteSize());
+            /// A slice counts the memory that it refers to. What holds columns and decides by their memory
+            /// (a join or a sort that spills to disk) sees no less than it would see for a copy of the rows.
+            EXPECT_GE(slice->allocatedBytes(), slice->byteSize());
             for (size_t row = 0; row < length; ++row)
                 ASSERT_EQ(slice->compareAt(row, row, *expected, 1), 0);
 
@@ -324,6 +327,9 @@ TEST(ColumnSlice, RefersToTheMemoryOfTheSource)
         auto slice = source->slice(10, 20);
         EXPECT_EQ(assert_cast<const ColumnUInt64 &>(*slice).getData().data(), source_data + 10);
         EXPECT_EQ(source->use_count(), 2);
+
+        /// It has allocated nothing, and it counts the memory of its rows, with the padding of an array.
+        EXPECT_EQ(slice->allocatedBytes(), 20 * sizeof(UInt64) + ColumnUInt64::Container::pad_left + ColumnUInt64::Container::pad_right);
 
         /// A slice of the slice refers to the source directly, through what already keeps the source alive.
         auto inner = slice->slice(5, 10);
