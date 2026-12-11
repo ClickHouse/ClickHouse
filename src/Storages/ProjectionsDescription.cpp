@@ -5,42 +5,40 @@
 #include <Access/AccessControl.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
+#include <Columns/FilterDescription.h>
 #include <Common/iota.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/ExpressionAnalyzer.h>
-#include <Interpreters/IdentifierSemantic.h>
-#include <Interpreters/InterpreterSelectQuery.h>
-#include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/TreeRewriter.h>
 #include <Analyzer/AggregationUtils.h>
+#include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
-#include <Analyzer/HashUtils.h>
 #include <Analyzer/QueryNode.h>
-#include <Analyzer/QueryTreeBuilder.h>
-#include <Analyzer/QueryTreePassManager.h>
-#include <Analyzer/TableNode.h>
+#include <Analyzer/SortNode.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
-#include <Planner/PlannerActionsVisitor.h>
-#include <Planner/PlannerContext.h>
+#include <Planner/PlannerProjection.h>
+#include <Planner/PlannerProjectionAnalysis.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTProjectionSelectQuery.h>
+#include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/ISink.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
+#include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/Sources/NullSource.h>
 #include <Processors/Transforms/PlanSquashingTransform.h>
 #include <Processors/Transforms/SquashingTransform.h>
 #include <QueryPipeline/Pipe.h>
@@ -51,6 +49,9 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/StorageInMemoryMetadata.h>
+
+#include <algorithm>
+#include <ranges>
 
 namespace DB
 {
@@ -64,14 +65,6 @@ namespace ErrorCodes
     extern const int NO_SUCH_PROJECTION_IN_TABLE;
     extern const int BAD_ARGUMENTS;
     extern const int SUPPORT_IS_DISABLED;
-}
-
-namespace Setting
-{
-
-extern const SettingsBool enable_positional_arguments_for_projections;
-extern const SettingsBool prefer_column_name_to_alias;
-
 }
 
 namespace MergeTreeSetting
@@ -151,42 +144,15 @@ bool ProjectionDescription::operator==(const ProjectionDescription & other) cons
 namespace
 {
 
-/// Provides source data for the projection pipeline
-class ProjectionDataSource final : public ISource
-{
-public:
-    explicit ProjectionDataSource(SharedHeader block)
-        : ISource(std::make_shared<const Block>(block->cloneEmpty()))
-        , chunk(block->getColumns(), block->rows())
-    {
-    }
-
-    String getName() const override { return "ProjectionDataSource"; }
-
-    /// Avoid tracking read progress for projection calculation pipeline.
-    std::optional<ReadProgress> getReadProgress() override { return std::nullopt; }
-
-protected:
-    Chunk generate() override { return std::move(chunk); }
-
-private:
-    Chunk chunk;
-};
-
-/// Fake storage which stands in for the missing `FROM` clause of a projection query,
-/// both when the projection metadata is built and when the projection is calculated.
+/// Fake storage which stands in for the missing `FROM` clause of a projection query
+/// when the projection metadata is built.
 ///
-/// It borrows the name of `system.one`, which is what a `SELECT` without a `FROM` clause reads from
-/// anyway. The Analyzer plans a read from a table expression as a read from a table, so it checks the
-/// access rights and applies the quotas for it, and calculating a projection must not require
-/// anything beyond the rights of the query which writes the data: `system.one` is readable by every
-/// user and is exempt from quotas and limits.
+/// It has the name of `system.one`, which is what a `SELECT` without a `FROM` clause reads from anyway.
 class StorageProjectionSource final : public IStorage
 {
 public:
-    StorageProjectionSource(const ColumnsDescription & columns_description, VirtualColumnsDescription virtuals, Block data_)
+    StorageProjectionSource(const ColumnsDescription & columns_description, VirtualColumnsDescription virtuals)
         : IStorage({DatabaseCatalog::SYSTEM_DATABASE, "one"})
-        , data(std::move(data_))
     {
         StorageInMemoryMetadata storage_metadata;
         storage_metadata.setColumns(columns_description);
@@ -198,34 +164,12 @@ public:
 
     /// The storage is not a table of the catalog, it only borrows the name of `system.one`, so the
     /// row policies and the `additional_table_filters` of that name must not be applied to it: they
-    /// would silently reshape the data written into the projection part.
+    /// would change the metadata of the projection.
     bool isSyntheticDataSource() const override { return true; }
 
     bool supportsSubcolumns() const override { return true; }
 
     bool supportsColumnsWithDynamicStructure() const override { return true; }
-
-    Pipe read(
-        const Names & column_names,
-        const StorageSnapshotPtr & storage_snapshot,
-        SelectQueryInfo &,
-        ContextPtr /*context*/,
-        QueryProcessingStage::Enum /*processing_stage*/,
-        size_t /*max_block_size*/,
-        size_t /*num_streams*/) override
-    {
-        if (data.columns() == 0)
-            return Pipe(std::make_shared<NullSource>(std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names))));
-
-        Block block;
-        for (const auto & name : column_names)
-            block.insert(data.getColumnOrSubcolumnByName(name));
-
-        return Pipe(std::make_shared<ProjectionDataSource>(std::make_shared<const Block>(std::move(block))));
-    }
-
-private:
-    Block data;
 };
 
 /// Collects processed data from the projection pipeline into a single chunk,
@@ -275,161 +219,66 @@ private:
     const size_t max_rows_allowed;
 };
 
-/// The names the expressions of a projection query have before the Analyzer resolves them.
-/// The nodes are held, so that the address of a node discarded by the analysis is not reused by another one.
-using ProjectionUnresolvedNodeNames = std::unordered_map<QueryTreeNodePtr, String>;
-
-/// Remembers the names of the functions of `node` as they are written in the projection query.
-void collectUnresolvedNodeNames(const QueryTreeNodePtr & node, ProjectionUnresolvedNodeNames & result)
+StoragePtr createProjectionQuerySource(const ColumnsDescription & columns, VirtualColumnsDescription virtuals)
 {
-    if (node->getNodeType() == QueryTreeNodeType::FUNCTION)
-    {
-        ConvertToASTOptions ast_options;
-        ast_options.add_cast_for_constants = false;
-        ast_options.fully_qualified_identifiers = false;
-        result.emplace(node, node->toAST(ast_options)->getColumnName());
-    }
-
-    for (const auto & child : node->getChildren())
-        if (child)
-            collectUnresolvedNodeNames(child, result);
+    return std::make_shared<StorageProjectionSource>(columns, std::move(virtuals));
 }
 
-/** The Analyzer names the columns of a query plan by its own rules: a column is named by the
-  * identifier of its table expression (`__table1.a`), a constant is suffixed with its data type
-  * (`1_UInt8`), a set is named by its key. A projection, on the other hand, stores its columns under
-  * the names of the expressions of its query as they are written, because those names are the names
-  * of the files in the projection part (see `sample_block`).
-  *
-  * Collects the map from the names the Analyzer gives to the expressions of `query_tree` to the
-  * candidate names the projection may store them under, so that the result of the pipeline can be
-  * renamed back. There may be more than one candidate, because resolving a function changes its name:
-  * the canonical name replaces an alias (`SUM` becomes `sum`), and the nulls action and the types of
-  * the arguments may select another aggregate function (`count() IGNORE NULLS` becomes `count`, `sum`
-  * of `NULL` becomes `nothingNull`). The name the function has before the resolution is the one the
-  * query is written with, while the name after it is the one of a rewrite the old analysis also does
-  * (`countDistinct` becomes `uniqExact`).
-  */
-void collectProjectionColumnNames(
-    const QueryTreeNodePtr & node,
-    const PlannerContext & planner_context,
-    const ProjectionUnresolvedNodeNames & unresolved_node_names,
-    std::unordered_map<String, Names> & result)
+/// parts keep the column order of the table
+void sortByPositionInTable(NamesAndTypes & source_columns, const ColumnsDescription & columns)
 {
-    auto node_type = node->getNodeType();
-    if (node_type == QueryTreeNodeType::COLUMN || node_type == QueryTreeNodeType::CONSTANT
-        || node_type == QueryTreeNodeType::FUNCTION)
+    auto positions = std::views::zip(columns | std::views::transform(&ColumnDescription::name), std::views::iota(0uz))
+        | std::ranges::to<std::unordered_map<String, size_t>>();
+
+    std::ranges::stable_sort(source_columns, {}, [&](const NameAndTypePair & column)
     {
-        /// The names must be exactly the ones the AST of the projection query gives: a constant is
-        /// written as the expression it was folded from (`toIntervalSecond(300)`) or as a plain
-        /// literal (`NULL`, never `_CAST(NULL, 'Nullable(Nothing)')`), and a column is not qualified
-        /// with its table expression.
-        ConvertToASTOptions ast_options;
-        ast_options.use_source_expression_for_constants = true;
-        ast_options.add_cast_for_constants = false;
-        ast_options.fully_qualified_identifiers = false;
-
-        auto & candidates = result[calculateActionNodeName(node, planner_context)];
-        auto add_candidate = [&](String candidate)
-        {
-            if (std::find(candidates.begin(), candidates.end(), candidate) == candidates.end())
-                candidates.push_back(std::move(candidate));
-        };
-
-        add_candidate(node->toAST(ast_options)->getColumnName());
-
-        const QueryTreeNodePtr * unresolved_node = &node;
-        if (const auto * constant_node = node->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
-            unresolved_node = &constant_node->getSourceExpression();
-        if (auto it = unresolved_node_names.find(*unresolved_node); it != unresolved_node_names.end())
-            add_candidate(it->second);
-    }
-
-    for (const auto & child : node->getChildren())
-        if (child)
-            collectProjectionColumnNames(child, planner_context, unresolved_node_names, result);
+        auto it = positions.find(column.name);
+        return it == positions.end() ? positions.size() : it->second;
+    });
 }
 
-/** The `ORDER BY` expression of a projection is appended to its `SELECT` list
-  * (see `ASTProjectionSelectQuery::cloneToASTSelect`), so the list of the projection columns may
-  * contain the same expression twice, while a projection stores every column only once.
-  *
-  * Aliases are ignored, because the projection metadata is built with `ignoreAlias`: the columns
-  * `a AS x` and `a AS y` are both stored as the single column `a`.
-  *
-  * Returns the removed columns: they may be spelled differently from the remaining ones
-  * (`count() IGNORE NULLS` and `count()`), and the projection metadata stores a column for every spelling.
-  */
-QueryTreeNodes removeDuplicateProjectionColumns(QueryTreeNodePtr & query_tree)
+/// prepares the stored query and its source; returns the planner and the table columns it reads
+std::pair<ProjectionPlanner, NamesAndTypes> planProjectionQuery(
+    ProjectionDescription & result, const ColumnsDescription & columns, const KeyDescription * partition_key, const ContextPtr & context)
 {
-    auto & query_node = query_tree->as<QueryNode &>();
-    const auto & projection_nodes = query_node.getProjection().getNodes();
+    auto table = createProjectionQuerySource(columns, MergeTreeData::createVirtuals(partition_key));
+    storeValuesOfScalarSubqueries(result.query_ast, table, context);
 
-    QueryTreeNodePtrWithHashIgnoreAliasesSet unique_projection_nodes;
-    std::unordered_set<size_t> unique_projection_column_indexes;
-    QueryTreeNodes removed_projection_nodes;
+    ProjectionPlanner planner(result.query_ast, table, context);
 
-    for (size_t i = 0; i < projection_nodes.size(); ++i)
-    {
-        if (unique_projection_nodes.emplace(projection_nodes[i]).second)
-            unique_projection_column_indexes.emplace(i);
-        else
-            removed_projection_nodes.push_back(projection_nodes[i]);
-    }
+    auto source_columns = planner.getSourceColumns();
+    sortByPositionInTable(source_columns, columns);
 
-    query_node.removeUnusedProjectionColumns(unique_projection_column_indexes);
-    return removed_projection_nodes;
+    /// a part has no `EPHEMERAL` columns
+    auto ephemeral_columns = columns.getEphemeral();
+    result.required_columns = source_columns
+        | std::views::transform(&NameAndTypePair::name)
+        | std::views::filter([&](const auto & name) { return !ephemeral_columns.contains(name); })
+        | std::ranges::to<Names>();
+    /// one column is needed to count the rows
+    if (result.required_columns.empty())
+        result.required_columns.push_back(ExpressionActions::getSmallestColumn(columns.getAllPhysical()).name);
+
+    return {std::move(planner), std::move(source_columns)};
 }
 
-StoragePtr createProjectionQuerySource(const ColumnsDescription & columns, VirtualColumnsDescription virtuals, Block data = {})
+Block makeEmptyBlock(const NamesAndTypes & columns)
 {
-    return std::make_shared<StorageProjectionSource>(columns, std::move(virtuals), std::move(data));
+    Block block;
+    for (const auto & column : columns)
+        block.insert({column.type->createColumn(), column.type, column.name});
+    return block;
 }
 
-/// Builds the query tree of the `SELECT` of a projection over `source` and runs the analysis passes on it.
-/// If `unresolved_node_names` is set, remembers the names of the functions before the analysis.
-QueryTreeNodePtr buildProjectionQueryTree(
-    const ASTPtr & query_ast,
-    const StoragePtr & source,
-    const ContextPtr & context,
-    ProjectionUnresolvedNodeNames * unresolved_node_names = nullptr)
+/// A projection part stores a persistent virtual column only when its query selects it, so only ephemeral ones are always available.
+VirtualColumnsDescription createProjectionVirtuals(const KeyDescription * partition_key)
 {
-    auto query_tree = buildQueryTree(query_ast, context);
-    auto & query_node = query_tree->as<QueryNode &>();
+    VirtualColumnsDescription virtuals;
+    for (const auto & virtual_column : MergeTreeData::createVirtuals(partition_key))
+        if (virtual_column.isEphemeral())
+            virtuals.add(virtual_column);
 
-    /// A projection query is stored without a `FROM` clause, so its join tree is a reference to
-    /// `system.one` which has to be replaced with the table expression providing the input columns.
-    query_node.getJoinTreeNode() = std::make_shared<TableNode>(source, context);
-
-    /** The Analyzer unwraps a `tuple` at the top level of `GROUP BY` into separate keys, while a
-      * projection stores such a key as a single column named after the whole tuple. Wrap the key into
-      * one more `tuple` so that unwrapping gives back the key the projection stores.
-      */
-    if (query_node.hasGroupBy() && !query_node.isGroupByWithGroupingSets())
-    {
-        for (auto & group_by_key_node : query_node.getGroupBy().getNodes())
-        {
-            const auto * function_node = group_by_key_node->as<FunctionNode>();
-            if (!function_node || function_node->getFunctionName() != "tuple")
-                continue;
-
-            auto wrapped_key_node = std::make_shared<FunctionNode>("tuple");
-            wrapped_key_node->getArguments().getNodes().push_back(group_by_key_node);
-            group_by_key_node = std::move(wrapped_key_node);
-        }
-    }
-
-    if (unresolved_node_names)
-        collectUnresolvedNodeNames(query_tree, *unresolved_node_names);
-
-    QueryTreePassManager query_tree_pass_manager(context);
-    addQueryTreePasses(query_tree_pass_manager, /*only_analyze=*/true);
-    /// Optimization passes are not applied because some of them are invalid for projections.
-    /// Example: 'SELECT min(c0), max(c0), count() GROUP BY -c0' for minmax_count projection can be rewritten to
-    /// 'SELECT min(c0), max(c0), count() GROUP BY c0' which is incorrect cause we store a column '-c0' in projection.
-    query_tree_pass_manager.runOnlyResolve(query_tree);
-
-    return query_tree;
+    return virtuals;
 }
 
 }
@@ -439,8 +288,7 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     const ColumnsDescription & columns,
     const KeyDescription * partition_key,
     const ContextPtr & query_context,
-    LoadingStrictnessLevel mode,
-    bool attach_short_syntax)
+    LoadingStrictnessLevel mode)
 {
     const auto * projection_definition = definition_ast->as<ASTProjectionDeclaration>();
 
@@ -465,13 +313,49 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
         result.index = ProjectionIndexFactory::instance().get(*projection_definition);
     }
 
+    static const std::unordered_set<std::string_view> ALLOWED_PROJECTION_SETTINGS = {
+        "index_granularity",
+        "index_granularity_bytes",
+        "add_minmax_index_for_numeric_columns",
+        "add_minmax_index_for_string_columns",
+        "add_minmax_index_for_temporal_columns",
+        "add_minmax_index_for_block_number_column",
+        "add_minmax_index_for_block_offset_column",
+        "min_compress_block_size",
+        "max_compress_block_size",
+        "min_bytes_for_wide_part",
+        "min_level_for_wide_part",
+        "min_rows_for_wide_part",
+        "ratio_of_defaults_for_sparse_serialization",
+        "write_marks_for_substreams_in_compact_parts",
+        "serialization_info_version",
+        "nullable_serialization_version",
+        "string_serialization_version",
+        "replace_long_file_name_to_hash",
+        "map_serialization_version",
+        "map_serialization_version_for_zero_level_parts",
+        "propagate_types_serialization_versions_to_nested_types",
+    };
+
     /// Compute effective MergeTree settings for the projection (defaults possibly contributed by
     /// the projection index, with user-supplied WITH SETTINGS overrides applied on top). This must
     /// happen before fillProjectionDescription[ByQuery] because the latter reconstructs settings
     /// from result.settings_changes to drive implicit-minmax skip-index creation.
     auto merge_tree_settings = result.index ? result.index->getDefaultSettings() : std::make_shared<MergeTreeSettings>();
     if (projection_definition->with_settings)
+    {
+        /// Before applying, because applying some settings has effects, e.g. `disk` creates a custom disk.
+        if (isFreshDefinition(mode))
+        {
+            for (const auto & change : projection_definition->with_settings->changes)
+            {
+                if (MergeTreeSettings::hasBuiltin(change.name)
+                    && !ALLOWED_PROJECTION_SETTINGS.contains(MergeTreeSettings::resolveName(change.name)))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting {} is not allowed for projections", change.name);
+            }
+        }
         merge_tree_settings->applyChanges(projection_definition->with_settings->changes, query_context, isLoadingFromExistingMetadata(mode));
+    }
     result.settings_changes = merge_tree_settings->changes();
 
     /// Track whether the effective settings include index_granularity or index_granularity_bytes overrides
@@ -492,11 +376,18 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     }
     else
     {
-        fillProjectionDescriptionByQuery(result, projection_definition->query->as<ASTProjectionSelectQuery &>(), columns, partition_key, query_context, *merge_tree_settings);
+        fillProjectionDescriptionByQuery(
+            result,
+            projection_definition->query->as<ASTProjectionSelectQuery &>(),
+            columns,
+            partition_key,
+            query_context,
+            *merge_tree_settings,
+            /*check_settings_of_query=*/isFreshDefinition(mode));
     }
 
     /// `WITH SETTINGS` is part of the table definition, so it is checked whenever that is
-    if (isFreshTableDefinition(mode, attach_short_syntax))
+    if (isFreshDefinition(mode))
     {
         /// `arrayJoin` is the one function that changes the number of rows, while a projection part is
         /// written alongside the parent part row by row: `ProjectionDataSink` rejects a block with more
@@ -508,30 +399,6 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
         if (expressionContainsArrayJoin(projection_definition->query))
             throw Exception(ErrorCodes::INCORRECT_QUERY,
                 "Projection '{}' cannot contain arrayJoin, because it changes the number of rows", result.name);
-
-        static const std::unordered_set<std::string_view> ALLOWED_PROJECTION_SETTINGS = {
-            "index_granularity",
-            "index_granularity_bytes",
-            "add_minmax_index_for_numeric_columns",
-            "add_minmax_index_for_string_columns",
-            "add_minmax_index_for_temporal_columns",
-            "add_minmax_index_for_block_number_column",
-            "add_minmax_index_for_block_offset_column",
-            "min_compress_block_size",
-            "max_compress_block_size",
-            "min_bytes_for_wide_part",
-            "min_level_for_wide_part",
-            "min_rows_for_wide_part",
-            "ratio_of_defaults_for_sparse_serialization",
-            "write_marks_for_substreams_in_compact_parts",
-            "serialization_info_version",
-            "nullable_serialization_version",
-            "string_serialization_version",
-            "replace_long_file_name_to_hash",
-            "map_serialization_version",
-            "map_serialization_version_for_zero_level_parts",
-            "propagate_types_serialization_versions_to_nested_types",
-        };
 
         for (const auto & change : result.settings_changes)
         {
@@ -566,7 +433,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     const ColumnsDescription & columns,
     const KeyDescription * partition_key,
     const ContextPtr & query_context,
-    const MergeTreeSettings & projection_settings)
+    const MergeTreeSettings & projection_settings,
+    bool check_settings_of_query)
 {
     auto projection_order_by = query.orderBy();
     result.query_ast = query.cloneToASTSelect();
@@ -583,51 +451,49 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     /// physical column either because it's used to build part offset mapping during merge.
     bool can_hold_parent_part_offset = !(columns.has("_part_index") || columns.has("_part_offset") || columns.has("_parent_part_offset"));
 
-    StoragePtr storage = createProjectionQuerySource(columns, MergeTreeData::createVirtuals(partition_key));
+    /// a stored projection was checked when it was defined; only a fresh definition is checked with the settings of the query
+    ContextPtr key_context = check_settings_of_query ? query_context : createContextForStoredDefinition(query_context);
 
-    bool positional_arguments_for_projections = query_context->getSettingsRef()[Setting::enable_positional_arguments_for_projections];
-
-    /// Force INITIAL_QUERY so that the Analyzer's replaceNodesWithPositionalArguments
-    /// works correctly even in DatabaseReplicated mode (where query_kind == SECONDARY_QUERY).
-    auto mut_context = Context::createCopy(query_context);
-    mut_context->setSetting("enable_positional_arguments", positional_arguments_for_projections);
-    /// Projection required-columns must always expand ALIAS columns, regardless of session settings.
-    mut_context->setSetting("optimize_respect_aliases", true);
-    /// Resolve aliases as a reload of the stored definition does, which analyzes it with the server settings.
-    mut_context->setSetting(
-        "prefer_column_name_to_alias", query_context->getGlobalContext()->getSettingsRef()[Setting::prefer_column_name_to_alias].value);
-    /// A projection is always calculated locally. With parallel replicas the analysis treats the source as remote
-    /// and replaces the right hand side of `GLOBAL IN` in the stored query in place with a temporary table, which
-    /// does not exist when the projection is calculated. The context may be the global one (with the settings of the
-    /// default profile) when the storage is created or attached, so a session setting cannot prevent it.
-    mut_context->setSetting("enable_parallel_replicas", Field(0));
-    mut_context->setQueryKindInitial();
-
-    bool is_aggregate = false;
+    /// make it a real `ORDER BY`; `tuple` because a matcher is valid only as a function argument
+    auto & select_query = result.query_ast->as<ASTSelectQuery &>();
+    if (projection_order_by)
     {
-        /// Use all column names and types but as Ordinary columns for the Analyzer. This avoids
-        /// QueryAnalyzer::initializeTableExpressionData eagerly resolving ALIAS column expressions
-        /// (which may fail when session settings like allow_nonconst_timezone_arguments are unavailable,
-        /// e.g. during ATTACH TABLE), while still allowing the projection query to reference any column
-        /// including table-level ALIAS columns by name.
-        StoragePtr analyzer_storage
-            = createProjectionQuerySource(ColumnsDescription(columns.getAll()), MergeTreeData::createVirtuals(partition_key));
+        auto order_by_element = make_intrusive<ASTOrderByElement>();
+        order_by_element->direction = 1;
+        order_by_element->nulls_direction = 1;
+        order_by_element->children.push_back(makeASTFunction("tuple", select_query.select()->children.back()));
+        select_query.select()->children.pop_back();
 
-        auto query_tree = buildProjectionQueryTree(result.query_ast, analyzer_storage, mut_context);
-        auto & query_node = query_tree->as<QueryNode &>();
+        auto order_by = make_intrusive<ASTExpressionList>();
+        order_by->children.push_back(std::move(order_by_element));
+        select_query.setExpression(ASTSelectQuery::Expression::ORDER_BY, std::move(order_by));
+    }
 
-        is_aggregate = query_node.hasGroupBy() || hasAggregateFunctionNodes(query_tree);
+    storeSettingsOfProjectionQuery(result.query_ast, query_context);
 
+    auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, key_context);
+    const auto & query_tree = planner.getQueryTree();
+    const auto & query_node = query_tree->as<QueryNode &>();
+
+    bool is_aggregate = query_node.hasGroupBy() || hasAggregateFunctionNodes(query_tree);
+
+    {
         ConvertToASTOptions ast_options;
         ast_options.fully_qualified_identifiers = false;
 
         /// Expand aliases in projection ORDER BY using the Analyzer-resolved query tree.
-        /// cloneToASTSelect() appends the ORDER BY expression as the last SELECT child,
-        /// so the last resolved projection column has aliases fully expanded.
+        /// the sorting key is the last `ORDER BY` expression, as before
         if (projection_order_by)
         {
-            auto & projection_nodes = query_node.getProjection().getNodes();
-            projection_order_by = projection_nodes.back()->toAST(ast_options);
+            /// the analyzer folds a `tuple` of constants, the `tuple` is then the source of the constant
+            auto sort_expression = query_node.getOrderBy().getNodes().front()->as<SortNode &>().getExpression();
+            if (const auto * constant_node = sort_expression->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
+                sort_expression = constant_node->getSourceExpression();
+
+            /// a matcher can give no columns: the key is then the last expression of `SELECT`, as before
+            const auto & order_by_nodes = sort_expression->as<FunctionNode &>().getArguments().getNodes();
+            const auto & key_node = order_by_nodes.empty() ? query_node.getProjection().getNodes().back() : order_by_nodes.back();
+            projection_order_by = key_node->toAST(ast_options);
             projection_order_by->setAlias({});
         }
 
@@ -637,43 +503,33 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
             result.where_clause_ast = query_node.getWhere()->toAST(ast_options);
     }
 
-    /// With `WHERE` the query runs to `WithMergeableState`, whose header holds the results of the `SELECT` expressions,
-    /// so the `ORDER BY` appended to `SELECT` is replaced with the columns it reads: the part stores those, not its result.
-    if (projection_order_by && result.where_clause_ast && !is_aggregate)
+    const auto & aggregation_keys = planner.getAggregationKeys();
+    if (is_aggregate || result.where_clause_ast)
     {
-        auto metadata_snapshot = storage->getInMemoryMetadataPtr(query_context, false);
-        const auto virtuals = metadata_snapshot->virtuals;
-        auto & select_list = result.query_ast->as<ASTSelectQuery &>().select()->children;
-        select_list.pop_back();
-        for (const auto & column :
-             KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, query_context).expression->getRequiredColumns())
+        result.sample_block = is_aggregate ? planner.getHeaderOfAggregateProjection() : planner.getHeaderOfNormalProjection();
+
+        /// table columns first, as before
+        if (!is_aggregate)
         {
-            /// A column of the source table, which an alias of the same name does not replace.
-            auto identifier = make_intrusive<ASTIdentifier>(column);
-            IdentifierSemantic::setMembership(*identifier, 0);
-            select_list.push_back(std::move(identifier));
+            Block ordered_block;
+            for (const auto & column : source_columns)
+                if (const auto * stored_column = result.sample_block.findByName(column.name))
+                    ordered_block.insert(*stored_column);
+            for (const auto & column : result.sample_block)
+                if (!ordered_block.has(column.name))
+                    ordered_block.insert(column);
+            result.sample_block = std::move(ordered_block);
         }
     }
-
-    InterpreterSelectQuery select(
-        result.query_ast,
-        mut_context,
-        storage,
-        {},
-        /// Here we ignore ast optimizations because otherwise aggregation keys may be removed from result header as constants.
-        SelectQueryOptions{(is_aggregate || result.where_clause_ast) ? QueryProcessingStage::WithMergeableState : QueryProcessingStage::FetchColumns}
-            .modify()
-            .ignoreAlias()
-            .ignoreASTOptimizations()
-            .ignoreSettingConstraints());
-
-    result.required_columns = select.getRequiredColumns();
-    result.sample_block = *select.getSampleBlock();
+    else
+    {
+        /// no `WHERE`: the part stores the columns it reads as they are
+        result.sample_block = makeEmptyBlock(source_columns);
+    }
 
     StorageInMemoryMetadata metadata;
     metadata.partition_key = KeyDescription::buildEmptyKey();
 
-    const auto & query_select = result.query_ast->as<const ASTSelectQuery &>();
     if (is_aggregate)
     {
         /// Aggregate projections cannot hold parent part offset.
@@ -687,28 +543,18 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         /// aggregate projection is only selected when the query's filter covers it.
 
         result.type = ProjectionDescription::Type::Aggregate;
-        if (const auto & group_expression_list = query_select.groupBy())
+        if (!aggregation_keys.empty())
         {
-            ASTPtr order_expression;
-            if (group_expression_list->children.size() == 1)
-            {
-                result.key_size = 1;
-                order_expression = make_intrusive<ASTIdentifier>(group_expression_list->children.front()->getColumnName());
-            }
-            else
-            {
-                auto function_node = make_intrusive<ASTFunction>();
-                function_node->name = "tuple";
-                function_node->arguments = group_expression_list->clone();
-                result.key_size = function_node->arguments->children.size();
-                for (auto & child : function_node->arguments->children)
-                    child = make_intrusive<ASTIdentifier>(child->getColumnName());
-                function_node->children.push_back(function_node->arguments);
-                order_expression = function_node;
-            }
+            /// a key that the query repeats is repeated in the sorting key, as before
+            auto key_columns = query_node.getGroupBy().getNodes()
+                | std::views::transform([&](const auto & key_node) -> ASTPtr { return make_intrusive<ASTIdentifier>(getStoredName(key_node, query_node.getContext())); })
+                | std::ranges::to<ASTs>();
+
+            result.key_size = key_columns.size();
+            auto order_expression = key_columns.size() == 1 ? key_columns.front() : makeASTFunction("tuple", std::move(key_columns));
             auto columns_with_state = ColumnsDescription(result.sample_block.getNamesAndTypesList());
-            metadata.sorting_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, query_context);
-            metadata.primary_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, query_context);
+            metadata.sorting_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, key_context);
+            metadata.primary_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, key_context);
             metadata.primary_key.definition_ast = nullptr;
         }
         else
@@ -716,17 +562,17 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
             metadata.sorting_key = KeyDescription::buildEmptyKey();
             metadata.primary_key = KeyDescription::buildEmptyKey();
         }
-        for (const auto & key : select.getQueryAnalyzer()->aggregationKeys())
-            result.sample_block_for_keys.insert({nullptr, key.type, key.name});
+        for (const auto & key : aggregation_keys)
+            if (result.sample_block.has(key))
+                result.sample_block_for_keys.insert({nullptr, result.sample_block.getByName(key).type, key});
     }
     else
     {
         result.type = ProjectionDescription::Type::Normal;
 
-        auto metadata_snapshot = storage->getInMemoryMetadataPtr(query_context, false);
-        const auto virtuals = metadata_snapshot->virtuals;
-        metadata.sorting_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, query_context);
-        metadata.primary_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, query_context);
+        const auto virtuals = MergeTreeData::createVirtuals(partition_key);
+        metadata.sorting_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, key_context);
+        metadata.primary_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, key_context);
         metadata.primary_key.definition_ast = nullptr;
     }
 
@@ -772,7 +618,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     }
 
     metadata.setColumns(std::move(metadata_columns));
-    metadata.setVirtuals(MergeTreeData::createVirtuals(partition_key));
+    metadata.setVirtuals(createProjectionVirtuals(partition_key));
 
     /// Initialize implicit-minmax skip indices from the effective projection-level MergeTree settings
     /// (defaults from the projection index plus any user-supplied WITH SETTINGS overrides).
@@ -793,6 +639,7 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     const ASTPtr & partition_columns,
     const Names & minmax_columns,
     const KeyDescription & primary_key,
+    const KeyDescription & sorting_key,
     const KeyDescription * partition_key,
     const ContextPtr & query_context)
 {
@@ -813,7 +660,7 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     auto primary_key_asts = primary_key.expression_list_ast->children;
     if (!primary_key_asts.empty())
     {
-        if (!primary_key.reverse_flags.empty() && primary_key.reverse_flags[0])
+        if (!sorting_key.reverse_flags.empty() && sorting_key.reverse_flags[0])
         {
             select_expression_list->children.push_back(makeASTFunction("max", primary_key_asts.front()->clone()));
             select_expression_list->children.push_back(makeASTFunction("min", primary_key_asts.front()->clone()));
@@ -839,39 +686,15 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     result.name = MINMAX_COUNT_PROJECTION_NAME;
     result.query_ast = select_query->cloneToASTSelect();
 
-    StoragePtr storage = createProjectionQuerySource(columns, MergeTreeData::createVirtuals(partition_key));
-    InterpreterSelectQuery select(
-        result.query_ast,
-        query_context,
-        storage,
-        {},
-        /// Here we ignore ast optimizations because otherwise aggregation keys may be removed from result header as constants.
-        SelectQueryOptions{QueryProcessingStage::WithMergeableState}
-            .modify()
-            .ignoreAlias()
-            .ignoreASTOptimizations()
-            .ignoreSettingConstraints());
-    result.required_columns = select.getRequiredColumns();
-    result.sample_block = *select.getSampleBlock();
+    auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, query_context);
+    result.sample_block = planner.getHeaderOfAggregateProjection();
 
-    std::set<size_t> constant_positions;
-    for (size_t i = 0; i < result.sample_block.columns(); ++i)
+    for (const auto & key : planner.getAggregationKeys())
     {
-        if (typeid_cast<const ColumnConst *>(result.sample_block.getByPosition(i).column.get()))
-            constant_positions.insert(i);
-    }
-    result.sample_block.erase(constant_positions);
-
-    const auto & analysis_result = select.getAnalysisResult();
-    if (analysis_result.need_aggregate)
-    {
-        for (const auto & key : select.getQueryAnalyzer()->aggregationKeys())
+        if (result.sample_block.has(key))
         {
-            if (result.sample_block.has(key.name))
-            {
-                result.sample_block_for_keys.insert({nullptr, key.type, key.name});
-                result.partition_value_indices.push_back(result.sample_block.getPositionByName(key.name));
-            }
+            result.sample_block_for_keys.insert({nullptr, result.sample_block.getByName(key).type, key});
+            result.partition_value_indices.push_back(result.sample_block.getPositionByName(key));
         }
     }
 
@@ -889,7 +712,7 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     result.type = ProjectionDescription::Type::Aggregate;
     StorageInMemoryMetadata metadata;
     metadata.setColumns(ColumnsDescription(result.sample_block.getNamesAndTypesList()));
-    metadata.setVirtuals(MergeTreeData::createVirtuals(partition_key));
+    metadata.setVirtuals(createProjectionVirtuals(partition_key));
     metadata.partition_key = KeyDescription::buildEmptyKey();
     metadata.sorting_key = KeyDescription::buildEmptyKey();
     metadata.primary_key = KeyDescription::buildEmptyKey();
@@ -897,8 +720,17 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     return result;
 }
 
+StoragePtr ProjectionDescription::createQuerySource(const StorageInMemoryMetadata & table_metadata) const
+{
+    return createProjectionQuerySource(table_metadata.getColumns(), MergeTreeData::createVirtuals(&table_metadata.partition_key));
+}
+
 Block ProjectionDescription::calculate(
-    const Block & block, UInt64 starting_offset, ContextPtr context, const IColumnPermutation * perm_ptr) const
+    const Block & block,
+    UInt64 starting_offset,
+    const StorageInMemoryMetadata & table_metadata,
+    ContextPtr context,
+    const IColumnPermutation * perm_ptr) const
 {
     if (index)
     {
@@ -913,14 +745,18 @@ Block ProjectionDescription::calculate(
                 name,
                 index->getName());
         }
-        return index->calculate(*this, block, starting_offset, context, perm_ptr);
+        return index->calculate(*this, block, starting_offset, table_metadata, context, perm_ptr);
     }
 
-    return calculateByQuery(block, starting_offset, context, perm_ptr);
+    return calculateByQuery(block, starting_offset, table_metadata, context, perm_ptr);
 }
 
 Block ProjectionDescription::calculateByQuery(
-    const Block & block, UInt64 starting_offset, ContextPtr context, const IColumnPermutation * perm_ptr) const
+    const Block & block,
+    UInt64 starting_offset,
+    const StorageInMemoryMetadata & table_metadata,
+    ContextPtr context,
+    const IColumnPermutation * perm_ptr) const
 {
     /// Nothing to project from an empty block. This can happen when TTL deletes all rows during merge.
     /// Aggregate projections with constant GROUP BY keys (e.g., GROUP BY 0.674) would produce 1 row
@@ -928,60 +764,17 @@ Block ProjectionDescription::calculateByQuery(
     if (block.rows() == 0)
         return sample_block.cloneEmpty();
 
-    auto mut_context = Context::createCopy(context);
-    /// We ignore aggregate_functions_null_for_empty cause it changes aggregate function types.
-    /// Now, projections do not support in on SELECT, and (with this change) should ignore on INSERT as well.
-    mut_context->setSetting("aggregate_functions_null_for_empty", Field(0));
-    mut_context->setSetting("transform_null_in", Field(0));
-    /// The projection is calculated locally from the block, see `getProjectionFromAST`.
-    mut_context->setSetting("enable_parallel_replicas", Field(0));
-    /// Building the metadata analyzes `query_ast` in place, which already replaces its positional arguments,
-    /// so resolving them again would re-interpret the integer literals they were replaced with.
-    mut_context->setSetting("enable_positional_arguments", false);
-    /// Analyze the projection query as an initial one, as its metadata is built, also when the data
-    /// comes from a remote `INSERT`, which is executed as a `SECONDARY_QUERY`.
-    mut_context->setQueryKindInitial();
-
-    ASTPtr query_ast_copy = nullptr;
-
     /// Only keep required columns
     Block source_block;
     for (const auto & column : required_columns)
         source_block.insert(block.getByName(column));
-
-    /// Respect the _row_exists column.
-    if (block.has(RowExistsColumn::name))
-    {
-        query_ast_copy = query_ast->clone();
-        auto * select_row_exists = query_ast_copy->as<ASTSelectQuery>();
-        if (!select_row_exists)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot get ASTSelectQuery when adding _row_exists = 1. It's a bug");
-
-        auto row_exists_condition = makeASTOperator("equals", make_intrusive<ASTIdentifier>(RowExistsColumn::name), make_intrusive<ASTLiteral>(1));
-
-        /// If the projection already has a WHERE clause (e.g., from a filtered projection),
-        /// we must AND the _row_exists condition with the existing WHERE rather than replacing it.
-        /// Otherwise the projection's own filter would be lost during mutations.
-        auto existing_where = select_row_exists->where();
-        if (existing_where)
-        {
-            auto combined_where = makeASTFunction("and", std::move(existing_where), std::move(row_exists_condition));
-            select_row_exists->setExpression(ASTSelectQuery::Expression::WHERE, std::move(combined_where));
-        }
-        else
-        {
-            select_row_exists->setExpression(ASTSelectQuery::Expression::WHERE, std::move(row_exists_condition));
-        }
-
-        source_block.insert(block.getByName(RowExistsColumn::name));
-    }
 
     /// Create "_part_offset" column when needed for projection with parent part offsets
     if (with_parent_part_offset)
     {
         chassert(sample_block.has("_parent_part_offset"));
         chassert(!source_block.has("_part_offset"));
-        auto uint64 = std::make_shared<DataTypeUInt64>();
+        auto uint64 = make_intrusive<DataTypeUInt64>();
         auto column = uint64->createColumn();
         auto & offset = assert_cast<ColumnUInt64 &>(*column).getData();
         offset.resize_exact(block.rows());
@@ -1001,25 +794,23 @@ Block ProjectionDescription::calculateByQuery(
         source_block.insert({std::move(column), std::move(uint64), "_part_offset"});
     }
 
-    const auto processing_stage = type == ProjectionDescription::Type::Normal && !where_clause_ast
-        ? QueryProcessingStage::FetchColumns
-        : QueryProcessingStage::WithMergeableState;
-
-    /** A normal projection without `WHERE` stores the columns it requires as they are: the query is
-      * only executed up to `FetchColumns`, which applies no expressions and no filters. The result is
-      * taken from the source block directly instead of from a query plan, because the Analyzer folds
-      * the expressions which are constant by the types of their arguments (`isNull` of a column which
-      * is not `Nullable`), so it would not read the columns they use, while the projection metadata,
-      * built by the required columns of the query, still describes them.
-      * The rows deleted by a lightweight delete are filtered out by `_row_exists` here, because the
-      * `_row_exists = 1` condition added to the query above is not applied at `FetchColumns`.
-      */
-    if (processing_stage == QueryProcessingStage::FetchColumns)
+    /// Drop lightweight-deleted rows, after `_part_offset` is generated so the survivors keep their parent offsets
+    if (block.has(RowExistsColumn::name))
     {
-        ColumnPtr row_exists_column;
-        if (source_block.has(RowExistsColumn::name))
-            row_exists_column = source_block.getByName(RowExistsColumn::name).column->convertToFullIfWrapped();
+        FilterDescription row_exists_filter(*block.getByName(RowExistsColumn::name).column);
+        const size_t existing_rows = row_exists_filter.countBytesInFilter();
+        if (existing_rows == 0)
+            return sample_block.cloneEmpty();
+        if (existing_rows != block.rows())
+            for (auto & column : source_block)
+                column.column = row_exists_filter.filter(*column.column, static_cast<ssize_t>(existing_rows));
+    }
 
+    /** A normal projection without `WHERE` stores the columns it requires as they are, so they are
+      * taken from the source block directly.
+      */
+    if (type == ProjectionDescription::Type::Normal && !where_clause_ast)
+    {
         Block projection_block;
         for (const auto & column : sample_block)
         {
@@ -1027,85 +818,31 @@ Block ProjectionDescription::calculateByQuery(
                 = with_parent_part_offset && column.name == "_parent_part_offset" ? String("_part_offset") : column.name;
             auto source_column = source_block.getColumnOrSubcolumnByName(source_column_name);
             source_column.name = column.name;
-            if (row_exists_column)
-                source_column.column = source_column.column->filter(assert_cast<const ColumnUInt8 &>(*row_exists_column).getData(), -1);
             projection_block.insert(std::move(source_column));
         }
         return projection_block;
     }
 
-    /// A projection query has no `FROM` clause, the source block is provided by a fake storage.
-    /// Note that the columns of the source block are not necessarily the physical columns of the
-    /// table: `_row_exists` and `_part_offset` are added above, so they are exposed as ordinary
-    /// columns instead of virtual ones.
-    ColumnsDescription source_columns(source_block.getNamesAndTypesList());
-    auto source = createProjectionQuerySource(source_columns, /*virtuals=*/{}, std::move(source_block));
+    /// `_part_offset` is added above, so it is an ordinary column of the source block.
+    ProjectionPlanner planner(query_ast, createQuerySource(table_metadata), createContextForStoredDefinition(context));
+    auto plan = type == ProjectionDescription::Type::Aggregate
+        ? planner.buildPlanForAggregateProjection(std::move(source_block))
+        : planner.buildPlanForNormalProjection(std::move(source_block));
 
-    auto select_query_options = SelectQueryOptions{processing_stage}.ignoreASTOptimizations().ignoreSettingConstraints();
-
-    ProjectionUnresolvedNodeNames unresolved_node_names;
-    auto query_tree = buildProjectionQueryTree(query_ast_copy ? query_ast_copy : query_ast, source, mut_context, &unresolved_node_names);
-    auto removed_projection_nodes = removeDuplicateProjectionColumns(query_tree);
-
-    InterpreterSelectQueryAnalyzer interpreter(query_tree, mut_context, select_query_options);
-    auto builder = interpreter.buildQueryPipeline();
-    std::unordered_map<String, Names> projection_column_names;
-    const auto & planner_context = *interpreter.getPlanner().getPlannerContext();
-    collectProjectionColumnNames(query_tree, planner_context, unresolved_node_names, projection_column_names);
-    for (const auto & removed_projection_node : removed_projection_nodes)
-        collectProjectionColumnNames(removed_projection_node, planner_context, unresolved_node_names, projection_column_names);
-    builder.resize(1);
+    auto builder = plan.buildQueryPipeline(QueryPlanOptimizationSettings(context), BuildQueryPipelineSettings(context));
+    builder->resize(1);
 
     // Generate aggregated blocks with rows less or equal than the original block.
     // There should be only one output block after this transformation.
-    auto sink = std::make_shared<ProjectionDataSink>(builder.getSharedHeader(), block.rows());
-    auto pipeline = QueryPipelineBuilder::getPipeline(std::move(builder));
+    auto sink = std::make_shared<ProjectionDataSink>(builder->getSharedHeader(), block.rows());
+    auto pipeline = QueryPipelineBuilder::getPipeline(std::move(*builder));
     pipeline.complete(sink);
     CompletedPipelineExecutor executor(pipeline);
     executor.execute();
 
     /// Always return the proper header, even if nothing was accumulated, in case the caller needs to use it
-    Block pipeline_block = sink->isAccumulatedSomething() ? sink->getPort().getHeader().cloneWithColumns(sink->detachAccumulatedColumns())
-                                                          : sink->getPort().getHeader().cloneEmpty();
-
-    /// Bring the columns of the result to the names the projection stores them under.
-    /// Distinct columns of the pipeline must not be brought to the same name: a block with two
-    /// columns of the same name (possibly of different types, like `1_UInt8` and `1_Int32` would be)
-    /// is ambiguous, and only one of them would be written into the projection part.
-    /// One column of the pipeline may be stored under several names: the projection metadata keeps
-    /// the expressions which are spelled differently but resolved by the Analyzer to the same one
-    /// (`count()` and `count() IGNORE NULLS`) as separate columns, while the pipeline calculates it once.
-    Block projection_block;
-    for (const auto & column : pipeline_block)
-    {
-        /// Prefer the candidate names the projection metadata describes.
-        Names projection_column_names_for_column;
-        if (auto it = projection_column_names.find(column.name); it != projection_column_names.end())
-        {
-            const auto & candidates = it->second;
-            for (const auto & candidate : candidates)
-                if (sample_block.has(candidate))
-                    projection_column_names_for_column.push_back(candidate);
-            if (projection_column_names_for_column.empty())
-                projection_column_names_for_column.push_back(candidates.front());
-        }
-        else
-        {
-            projection_column_names_for_column.push_back(column.name);
-        }
-
-        for (const auto & projection_column_name : projection_column_names_for_column)
-        {
-            if (projection_block.has(projection_column_name))
-                throw Exception(
-                    ErrorCodes::LOGICAL_ERROR,
-                    "Projection {} calculated more than one column named {}: the columns {}. It's a bug",
-                    name,
-                    projection_column_name,
-                    pipeline_block.dumpNames());
-            projection_block.insert({column.column, column.type, projection_column_name});
-        }
-    }
+    Block projection_block = sink->isAccumulatedSomething() ? sink->getPort().getHeader().cloneWithColumns(sink->detachAccumulatedColumns())
+                                                            : sink->getPort().getHeader().cloneEmpty();
 
     /// Rename parent _part_offset to _parent_part_offset column
     if (with_parent_part_offset)
@@ -1296,18 +1033,6 @@ VectorWithMemoryTracking<String> ProjectionsDescription::getAllRegisteredNames()
     for (const auto & pair : map)
         names.push_back(pair.first);
     return names;
-}
-
-ExpressionActionsPtr
-ProjectionsDescription::getSingleExpressionForProjections(const ColumnsDescription & columns, ContextPtr query_context) const
-{
-    ASTPtr combined_expr_list = make_intrusive<ASTExpressionList>();
-    for (const auto & projection : projections)
-        for (const auto & projection_expr : projection.query_ast->children)
-            combined_expr_list->children.push_back(projection_expr->clone());
-
-    auto syntax_result = TreeRewriter(query_context).analyze(combined_expr_list, columns.getAllPhysical());
-    return ExpressionAnalyzer(combined_expr_list, syntax_result, query_context).getActions(false);
 }
 
 }

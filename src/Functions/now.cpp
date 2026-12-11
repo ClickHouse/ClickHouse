@@ -33,9 +33,9 @@ class ExecutableFunctionNow final : public IExecutableFunction
 public:
     explicit ExecutableFunctionNow(time_t time_) : time_value(time_) {}
 
-    String getName() const override { return "now"; }
+    [[nodiscard]] String getName() const override { return "now"; }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
     {
         return DataTypeDateTime().createColumnConst(
                 input_rows_count,
@@ -137,9 +137,9 @@ public:
         if (arguments.size() == 1)
             return std::make_unique<FunctionBaseNow>(
                 spec.tv_sec, DataTypes{arguments.front().type},
-                std::make_shared<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 0, 0, allow_nonconst_timezone_arguments)));
+                make_intrusive<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 0, 0, allow_nonconst_timezone_arguments)));
 
-        return std::make_unique<FunctionBaseNow>(spec.tv_sec, DataTypes(), std::make_shared<DataTypeDateTime>());
+        return std::make_unique<FunctionBaseNow>(spec.tv_sec, DataTypes(), make_intrusive<DataTypeDateTime>());
     }
 private:
     const bool allow_nonconst_timezone_arguments;

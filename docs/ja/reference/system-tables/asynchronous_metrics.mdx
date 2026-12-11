@@ -114,7 +114,11 @@ OS の I/O スケジューラによって、すべてのブロックデバイス
 
 ### CGroupMaxCPU {#cgroupmaxcpu}
 
-CGroups に基づく CPU コア数の最大値です。
+CGroups に基づく CPU コア数の最大値です。CPU QUOTA をその周期で割った値と、有効な cpuset 内の CPU 数のうち、小さい方の値になります。
+
+### CGroupMemoryInactiveFile {#cgroupmemoryinactivefile}
+
+CGroupMemoryUsed の読み取り元と同じ cgroup において、非アクティブなファイルバックのページキャッシュに使用されているメモリ量 (バイト単位) です。これは回収可能なメモリであり、メモリ逼迫時にはカーネルがこれを削除できます。Kubernetes と cAdvisor は、未加工の cgroup メモリ使用量 (cgroup v2 では memory.current、cgroup v1 では memory.usage&#95;in&#95;bytes) からこの値を差し引いて、ワーキングセットサイズ (WSS) を算出します。なお、CGroupMemoryUsed はこの未加工の使用量とは異なり、ファイルバックのページキャッシュがすでに除外されている点に注意してください。この値は、cgroup v2 の場合、および cgroup v1 でサーバーがコンテナ内で実行され、メモリコントローラーのマウントがそのコンテナ自身の cgroup である場合に、キューブレットがそのコンテナに対して使用する値と一致します。cgroup v1 では値がメモリコントローラーのマウントのルートから読み取られるため、サーバーがネストされた v1 cgroup 内で実行されているホストでは、サーバー自身の cgroup ではなく、そのルート配下の階層全体が対象になります。カーネルが memory.stat でこの統計値を公開していない場合、このメトリクスは存在しません。
 
 ### CGroupMemoryTotal {#cgroupmemorytotal}
 
@@ -160,9 +164,37 @@ CPU コアがユーザー空間のコードを実行していた時間の比率�
 
 ディスクのオブジェクトストレージから削除するためにエンキューされているブロブの推定数 (ブロブマネージャーのデッドキュー) で、ディスク名をキーとします。ブロブレプリケーションを使用していないディスクでは 0 が報告されます。
 
+### DictionaryFailedCount {#dictionaryfailedcount}
+
+現在失敗状態にある Dictionary の数 (一時的な状態である FAILED&#95;AND&#95;RELOADING も含む) 。
+
+### DictionaryLoadedCount {#dictionaryloadedcount}
+
+現在読み込み済みの状態にある Dictionary の数です (一時的な状態である LOADED&#95;AND&#95;RELOADING を含みます) 。
+
+### DictionaryLoadingCount {#dictionaryloadingcount}
+
+現在、初回の読み込み中である Dictionary の数 (読み込み済み、または読み込みに失敗した Dictionary の再読み込みは含まない) 。
+
+### DictionaryMaxQueryCount {#dictionarymaxquerycount}
+
+読み込み済みの Dictionary におけるクエリ数の最大値です。クエリ数は、各 Dictionary が最後に読み込まれた時点からカウントされます。
+
 ### DictionaryMaxUpdateDelay {#dictionarymaxupdatedelay}
 
 Dictionary 更新の最大遅延時間 (秒)
+
+### DictionaryTotalBytesAllocated {#dictionarytotalbytesallocated}
+
+現在読み込まれているすべての Dictionary が割り当てているメモリの合計バイト数 (各 Dictionary インスタンスの `getBytesAllocated` の合計値) 。
+
+### DictionaryTotalCount {#dictionarytotalcount}
+
+サーバーが認識している Dictionary の総数 (読み込み状態は問わない) 。
+
+### DictionaryTotalElementCount {#dictionarytotalelementcount}
+
+現在読み込まれているすべての Dictionary に格納されているキーの総数。
 
 ### DictionaryTotalFailedUpdates {#dictionarytotalfailedupdates}
 
@@ -418,7 +450,7 @@ OS にパージして返却可能な、JIT アリーナ内のダーティバイ�
 
 ### jemalloc.mergetree_arena.active_bytes {#jemallocmergetree_arenaactive_bytes}
 
-専用の jemalloc MergeTree アリーナプール (`jemalloc.mergetree_arena.count` アリーナ) 全体で合計したアクティブなバイト数です。MergeTree に限らず、すべてのエンジンについて長期間存続するテーブルの状態を保持します。これには、`StorageFactory::get` によって構築されるストレージオブジェクトとそのメタデータが含まれ、MergeTree の場合はさらに、パーツごとのメタデータ (`SerializationInfoByName`、`MergeTreeDataPartChecksums` tree、各 `IMergeTreeDataPart` 内の `Poco::LRUCache<String, ColumnSize>` delegates、パーツごとの `ColumnSize`/`IndexSize` maps、`MinMaxIndex`、`VersionMetadataOnDisk`、および `MergeTreeDataPart{Compact,Wide}` オブジェクト自体)、テーブルのパーツ間で共有されるメタデータ (`NamesAndTypesList`、`column_name_to_position`、`serializations` map、および `ColumnsSubstreams`。`SharedPartColumns.h` を参照) に加え、テーブルごとのメタデータ (`setProperties` によって設定される `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription` の clones、`serialization_hints` aggregation、`shared_part_columns_cache`) も含まれます。アクティブなパーツと、クリーンアップ待ちの outdated parts の両方がこの値に含まれます。cache アリーナおよび JIT アリーナとは別です。パーツごとのカラム `system.parts.primary_key_bytes_in_memory[_allocated]` と `system.parts.index_granularity_bytes_in_memory[_allocated]` は、このメトリクスの subset です (これらの値が 0 でない場合) 。プライマリインデックスは `PrimaryIndexCache` が所有している場合でもここで割り当てられます (パーツがすでに committed された後では、cache 境界での再配置に失敗する可能性があるため、意図的です) 。そのため、`PrimaryIndexCacheBytes` はこのメトリクスと重複します。
+専用の jemalloc MergeTree アリーナプール (`jemalloc.mergetree_arena.count` アリーナ) 全体で合計したアクティブなバイト数です。MergeTree に限らず、すべてのエンジンについて長期間存続するテーブルの状態を保持します。これには、`StorageFactory::get` によって構築されるストレージオブジェクトとそのメタデータが含まれ、MergeTree の場合はさらに、パーツごとのメタデータ (`SerializationInfoByName`、`MergeTreeDataPartChecksums` tree、各 `IMergeTreeDataPart` のサブカラムサイズの cache、パーツごとの `ColumnSize`/`IndexSize` maps、`MinMaxIndex`、`VersionMetadataOnDisk`、および `MergeTreeDataPart{Compact,Wide}` オブジェクト自体)、テーブルのパーツ間で共有されるメタデータ (`NamesAndTypesList`、`column_name_to_position`、`serializations` map、および `ColumnsSubstreams`。`SharedPartColumns.h` を参照) に加え、テーブルごとのメタデータ (`setProperties` によって設定される `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription` の clones、`serialization_hints` aggregation、`shared_part_columns_cache`) も含まれます。アクティブなパーツと、クリーンアップ待ちの outdated parts の両方がこの値に含まれます。cache アリーナおよび JIT アリーナとは別です。パーツごとのカラム `system.parts.primary_key_bytes_in_memory[_allocated]` と `system.parts.index_granularity_bytes_in_memory[_allocated]` は、このメトリクスの 部分集合 です (これらの値が 0 でない場合) 。プライマリインデックスは `PrimaryIndexCache` が所有している場合でもここで割り当てられます (パーツがすでに コミット済み となった後では、cache 境界での再配置に失敗する可能性があるため、意図的です) 。そのため、`PrimaryIndexCacheBytes` はこのメトリクスと重複します。
 
 ### jemalloc.mergetree_arena.count {#jemallocmergetree_arenacount}
 
@@ -542,7 +574,7 @@ ClickHouse Keeper に保存されている最後の ログ の Raft ターム。
 
 ### KeeperLatestLogsCacheSize {#keeperlatestlogscachesize}
 
-最新ログのメモリ内cacheが保持するメモリ量。ログエントリ自体と、エントリごとの割り当てオーバーヘッドを含みます。この値は `latest_logs_cache_size_threshold` によって上限が設定されます
+最新ログのメモリ内cacheが保持するメモリ量。ログエントリ自体と、エントリごとの割り当てオーバーヘッドを含みます。この値は `latest_logs_cache_size_threshold` によって上限が設定されますが、この上限はログを圧縮する場合 (`compress_logs`) には無視されます
 
 ### KeeperLatestSnapshotSize {#keeperlatestsnapshotsize}
 

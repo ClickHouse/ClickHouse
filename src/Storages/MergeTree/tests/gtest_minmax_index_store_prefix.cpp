@@ -1,4 +1,5 @@
 #include <Core/Field.h>
+#include <Formats/FormatSettings.h>
 #include <Core/Range.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -55,7 +56,7 @@ struct MinMaxIndexStoreFixture : public ::testing::Test
     }
 
     /// Stores `index` into a fresh part directory and returns the names of the files it left behind.
-    std::set<String> store(const String & part_dir, const IMergeTreeDataPart::MinMaxIndex & index, const NamesAndTypesList & columns) const
+    [[nodiscard]] std::set<String> store(const String & part_dir, const IMergeTreeDataPart::MinMaxIndex & index, const NamesAndTypesList & columns) const
     {
         fs::create_directories(tmp_dir / part_dir);
         DataPartStorageOnDiskFull part_storage(volume, "", part_dir);
@@ -84,9 +85,9 @@ struct MinMaxIndexStoreFixture : public ::testing::Test
 NamesAndTypesList threeColumns()
 {
     return {
-        {"p", std::make_shared<DataTypeUInt64>()},
-        {"_block_number", std::make_shared<DataTypeUInt64>()},
-        {"_block_offset", std::make_shared<DataTypeUInt64>()},
+        {"p", DB::make_intrusive<DataTypeUInt64>()},
+        {"_block_number", DB::make_intrusive<DataTypeUInt64>()},
+        {"_block_offset", DB::make_intrusive<DataTypeUInt64>()},
     };
 }
 
@@ -107,7 +108,7 @@ TEST_F(MinMaxIndexStoreFixture, StoresEveryColumnWhenEveryRangeIsKnown)
 
 TEST_F(MinMaxIndexStoreFixture, DoesNotWriteThroughAFileTheCallerCarriedOver)
 {
-    const NamesAndTypesList columns = {{"p", std::make_shared<DataTypeUInt64>()}};
+    const NamesAndTypesList columns = {{"p", DB::make_intrusive<DataTypeUInt64>()}};
 
     /// The source part's index, stored the usual way.
     IMergeTreeDataPart::MinMaxIndex source_index;
@@ -184,8 +185,8 @@ TEST_F(MinMaxIndexStoreFixture, StopsWhenTheIndexIsNarrowerThanTheColumnList)
 TEST_F(MinMaxIndexStoreFixture, StopsBeforeANullableColumnThatFollowsAnUnknownRange)
 {
     const NamesAndTypesList columns = {
-        {"p", std::make_shared<DataTypeUInt64>()},
-        {"n", makeNullable(std::make_shared<DataTypeUInt64>())},
+        {"p", DB::make_intrusive<DataTypeUInt64>()},
+        {"n", makeNullable(DB::make_intrusive<DataTypeUInt64>())},
     };
 
     IMergeTreeDataPart::MinMaxIndex index;
@@ -201,7 +202,7 @@ TEST_F(MinMaxIndexStoreFixture, StopsBeforeANullableColumnThatFollowsAnUnknownRa
     nullable_only.hyperrectangle = {Range::createWholeUniverse()};
     nullable_only.initialized = true;
 
-    const NamesAndTypesList nullable_column = {{"n", makeNullable(std::make_shared<DataTypeUInt64>())}};
+    const NamesAndTypesList nullable_column = {{"n", makeNullable(DB::make_intrusive<DataTypeUInt64>())}};
     ASSERT_EQ(store("all_1_3_1_6", nullable_only, nullable_column), (std::set<String>{"minmax_n.idx"}));
 
     /// `load` maps a `NULL` bound to `+inf`, so the whole universe comes back as the range of a part that

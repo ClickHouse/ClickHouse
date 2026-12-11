@@ -17,6 +17,8 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
+#include <WindowFunctions/WindowFunctionFactory.h>
+
 #include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeString.h>
@@ -72,6 +74,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SetUtils.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
+#include <Columns/ColumnString.h>
 
 
 namespace DB
@@ -141,7 +144,7 @@ std::pair<ColumnPtr, DataTypePtr> buildCollectionColumnAndTypeFromASTFunction(
         }
 
         auto tuple_column = ColumnTuple::create(std::move(element_columns));
-        return {std::move(tuple_column), std::make_shared<DataTypeTuple>(std::move(element_types))};
+        return {std::move(tuple_column), make_intrusive<DataTypeTuple>(std::move(element_types))};
     }
 
     if (func->name == "array")
@@ -161,7 +164,7 @@ std::pair<ColumnPtr, DataTypePtr> buildCollectionColumnAndTypeFromASTFunction(
 
         DataTypePtr nested_type;
         if (element_types.empty())
-            nested_type = std::make_shared<DataTypeNothing>();
+            nested_type = make_intrusive<DataTypeNothing>();
         else
             nested_type = getLeastSupertype(element_types);
 
@@ -177,7 +180,7 @@ std::pair<ColumnPtr, DataTypePtr> buildCollectionColumnAndTypeFromASTFunction(
         auto offsets = ColumnArray::ColumnOffsets::create();
         offsets->insertValue(element_columns.size());
         auto array_column = ColumnArray::create(std::move(data), std::move(offsets));
-        return {std::move(array_column), std::make_shared<DataTypeArray>(std::move(nested_type))};
+        return {std::move(array_column), make_intrusive<DataTypeArray>(std::move(nested_type))};
     }
 
     /// For non tuple/array functions, we fall back to the generic path
@@ -279,19 +282,17 @@ bool isTupleFunction(const ASTPtr & ast)
     return function && function->name == "tuple";
 }
 
-size_t getTupleElementCount(const DataTypePtr & type, const ASTPtr & ast)
+/// The number of key columns that `IN` compares separately for the left operand, see `getInKeyColumnTypes`.
+/// Without a resolved type, a `tuple(...)` call has one key column per argument.
+size_t getInKeyColumnCount(const DataTypePtr & type, const ASTPtr & ast)
 {
     if (type)
-    {
-        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(type).get());
-        if (tuple_type)
-            return tuple_type->getElements().size();
-    }
+        return getInKeyColumnTypes(type).size();
 
     if (const auto * function = ast->as<ASTFunction>(); function && function->name == "tuple")
         return function->arguments->children.size();
 
-    return 0;
+    return 1;
 }
 
 ASTPtr makeTupleHasNoNullElementsPredicate(const ASTPtr & tuple_value, size_t tuple_size)
@@ -409,7 +410,7 @@ ASTPtr makeNonConstantInReplacement(
     bool include_right_operand_tuple_value,
     const DataTypePtr & right_operand_type,
     bool left_operand_is_tuple,
-    size_t left_operand_tuple_size,
+    size_t left_operand_key_column_count,
     bool left_operand_is_always_null,
     const DataTypePtr & cast_elements_to)
 {
@@ -491,13 +492,14 @@ ASTPtr makeNonConstantInReplacement(
         left_operand->clone());
 
     ASTPtr result = has_function;
-    /// `has` treats tuple values with equal `NULL` elements as a match, while `IN`
-    /// with `transform_null_in = 0` skips such tuple values. Guard tuple LHS
-    /// elements to preserve `IN` semantics in the row-wise rewrite.
-    if (!inFunctionComparesNulls(node.name) && left_operand_tuple_size != 0)
+    /// `IN` compares the columns of a multi-column key separately, and with `transform_null_in = 0` a NULL
+    /// element never matches, while `has` compares the tuples as values, where equal NULL elements match.
+    /// Guard the elements to preserve the `IN` semantics; a single key needs no guard, its NULL fields are
+    /// values.
+    if (!inFunctionComparesNulls(node.name) && left_operand_key_column_count > 1)
         result = makeASTFunction(
             "and",
-            makeTupleHasNoNullElementsPredicate(left_operand, left_operand_tuple_size),
+            makeTupleHasNoNullElementsPredicate(left_operand, left_operand_key_column_count),
             std::move(result));
 
     if (!inFunctionComparesNulls(node.name))
@@ -585,7 +587,7 @@ public:
         index.push_back(node);
     }
 
-    const ActionsDAG::Node * tryGetNode(const std::string & name) const
+    [[nodiscard]] const ActionsDAG::Node * tryGetNode(const std::string & name) const
     {
         auto it = map.find(name);
         if (it == map.end())
@@ -594,7 +596,7 @@ public:
         return it->second;
     }
 
-    const ActionsDAG::Node & getNode(const std::string & name) const
+    [[nodiscard]] const ActionsDAG::Node & getNode(const std::string & name) const
     {
         const auto * node = tryGetNode(name);
         if (!node)
@@ -603,9 +605,9 @@ public:
         return *node;
     }
 
-    bool contains(const std::string & name) const { return map.contains(name); }
+    [[nodiscard]] bool contains(const std::string & name) const { return map.contains(name); }
 
-    std::vector<std::string_view> getAllNames() const
+    [[nodiscard]] std::vector<std::string_view> getAllNames() const
     {
         std::vector<std::string_view> result;
         result.reserve(map.size());
@@ -1159,12 +1161,11 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                         if (nullable_left_tuple_type && rhs_tuple_all_null)
                         {
                             right_argument_tuple_function_is_set = true;
-                            /// Match the constant `Set` path: an explicit all-`NULL` tuple contributes
-                            /// top-level `NULL` set elements and, when representable, the tuple value too.
-                            include_right_argument_tuple_value = inFunctionComparesNulls(node.name)
-                                && right_argument_function->arguments->children.size() == nullable_left_tuple_type->getElements().size()
-                                && std::all_of(nullable_left_tuple_type->getElements().begin(), nullable_left_tuple_type->getElements().end(),
-                                    [](const auto & type) { return type->isNullable(); });
+                            /// An explicit all-`NULL` RHS tuple, such as `(NULL, NULL)`, is read as in the
+                            /// constant `Set` path: as top-level `NULL` set elements and, when the key can
+                            /// hold it, as the tuple value too (see `nullableTupleKeyCanHoldAllNullTuple`).
+                            include_right_argument_tuple_value = nullableTupleKeyCanHoldAllNullTuple(
+                                *nullable_left_tuple_type, right_argument_function->arguments->children.size());
                         }
                     }
                 }
@@ -1293,7 +1294,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                         include_right_argument_tuple_value,
                         right_argument_type,
                         left_argument_is_tuple,
-                        getTupleElementCount(left_argument_type, node.arguments->children.at(0)),
+                        getInKeyColumnCount(left_argument_type, node.arguments->children.at(0)),
                         left_argument_type && left_argument_type->onlyNull(),
                         cast_elements_to);
                 }
@@ -1448,6 +1449,9 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
     if (AggregateUtils::isAggregateFunction(node))
         return;
 
+    if (WindowFunctionFactory::instance().isWindowFunctionName(node.name))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function {} is a window function and requires an OVER clause", node.name);
+
     FunctionOverloadResolverPtr function_builder;
 
     auto current_context = data.getContext();
@@ -1534,7 +1538,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                     throw Exception(ErrorCodes::TYPE_MISMATCH, "First argument of lambda must be a tuple");
 
                 has_lambda_arguments = true;
-                argument_types.emplace_back(std::make_shared<DataTypeFunction>(DataTypes(lambda_args_tuple->arguments->children.size())));
+                argument_types.emplace_back(make_intrusive<DataTypeFunction>(DataTypes(lambda_args_tuple->arguments->children.size())));
                 /// Select the name in the next cycle.
                 argument_names.emplace_back();
             }
@@ -1563,7 +1567,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
             }
             else if (checkFunctionIsInOrGlobalInOperator(node) && arg == 1 && prepared_set)
             {
-                auto type = std::make_shared<DataTypeSet>();
+                auto type = make_intrusive<DataTypeSet>();
                 std::string name;
 
                 /// If the argument is a set given by an enumeration of values (so, the set was already built), give it a unique name,
@@ -1590,7 +1594,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                 auto column_string = ColumnString::create();
                 column_string->insert(table_id.getDatabaseName() + "." + table_id.getTableName());
                 ColumnConstPtr column = ColumnConst::create(std::move(column_string), 1);
-                auto type = std::make_shared<DataTypeString>();
+                auto type = make_intrusive<DataTypeString>();
                 auto name = data.getUniqueName("__" + node.name);
                 data.addColumn(std::move(column), type, name);
                 argument_types.push_back(std::move(type));
@@ -1707,7 +1711,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                             std::move(lambda_dag), actions_settings, captured, lambda_arguments, result_type, result_name, false);
                     data.addFunction(function_capture, captured, lambda_name);
 
-                    argument_types[i] = std::make_shared<DataTypeFunction>(lambda_type->getArgumentTypes(), result_type);
+                    argument_types[i] = make_intrusive<DataTypeFunction>(lambda_type->getArgumentTypes(), result_type);
                     argument_names[i] = lambda_name;
                 }
             }
