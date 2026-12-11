@@ -7,7 +7,6 @@
 #include <Core/Types.h>
 #include <base/DayNum.h>
 #include <base/IPv4andIPv6.h>
-#include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -20,6 +19,7 @@ constexpr Null NEGATIVE_INFINITY{Null::Value::NegativeInfinity};
 constexpr Null POSITIVE_INFINITY{Null::Value::PositiveInfinity};
 
 class Field;
+class SecretString;
 using FieldVector = VectorWithMemoryTracking<Field>;
 
 /// Array and Tuple use the same storage type -- FieldVector, but we declare
@@ -178,6 +178,7 @@ extern template class DecimalField<Decimal32>;
 extern template class DecimalField<Decimal64>;
 extern template class DecimalField<Decimal128>;
 extern template class DecimalField<Decimal256>;
+extern template class DecimalField<Decimal512>;
 extern template class DecimalField<DateTime64>;
 extern template class DecimalField<Time64>;
 
@@ -186,6 +187,7 @@ template <> constexpr inline bool is_decimal_field<DecimalField<Decimal32>> = tr
 template <> constexpr inline bool is_decimal_field<DecimalField<Decimal64>> = true;
 template <> constexpr inline bool is_decimal_field<DecimalField<Decimal128>> = true;
 template <> constexpr inline bool is_decimal_field<DecimalField<Decimal256>> = true;
+template <> constexpr inline bool is_decimal_field<DecimalField<Decimal512>> = true;
 
 template <typename T, typename SFINAE = void>
 struct NearestFieldTypeImpl;
@@ -223,17 +225,21 @@ template <> struct NearestFieldTypeImpl<UInt256> { using Type = UInt256; };
 template <> struct NearestFieldTypeImpl<Int256> { using Type = Int256; };
 template <> struct NearestFieldTypeImpl<UInt128> { using Type = UInt128; };
 template <> struct NearestFieldTypeImpl<Int128> { using Type = Int128; };
+template <> struct NearestFieldTypeImpl<UInt512> { using Type = UInt512; };
+template <> struct NearestFieldTypeImpl<Int512> { using Type = Int512; };
 
 template <> struct NearestFieldTypeImpl<Decimal32> { using Type = DecimalField<Decimal32>; };
 template <> struct NearestFieldTypeImpl<Decimal64> { using Type = DecimalField<Decimal64>; };
 template <> struct NearestFieldTypeImpl<Decimal128> { using Type = DecimalField<Decimal128>; };
 template <> struct NearestFieldTypeImpl<Decimal256> { using Type = DecimalField<Decimal256>; };
+template <> struct NearestFieldTypeImpl<Decimal512> { using Type = DecimalField<Decimal512>; };
 template <> struct NearestFieldTypeImpl<DateTime64> { using Type = DecimalField<DateTime64>; };
 template <> struct NearestFieldTypeImpl<Time64> { using Type = DecimalField<Time64>; };
 template <> struct NearestFieldTypeImpl<DecimalField<Decimal32>> { using Type = DecimalField<Decimal32>; };
 template <> struct NearestFieldTypeImpl<DecimalField<Decimal64>> { using Type = DecimalField<Decimal64>; };
 template <> struct NearestFieldTypeImpl<DecimalField<Decimal128>> { using Type = DecimalField<Decimal128>; };
 template <> struct NearestFieldTypeImpl<DecimalField<Decimal256>> { using Type = DecimalField<Decimal256>; };
+template <> struct NearestFieldTypeImpl<DecimalField<Decimal512>> { using Type = DecimalField<Decimal512>; };
 template <> struct NearestFieldTypeImpl<DecimalField<DateTime64>> { using Type = DecimalField<DateTime64>; };
 template <> struct NearestFieldTypeImpl<DecimalField<Time64>> { using Type = DecimalField<Time64>; };
 template <> struct NearestFieldTypeImpl<BFloat16> { using Type = Float64; };
@@ -242,6 +248,7 @@ template <> struct NearestFieldTypeImpl<Float64> { using Type = Float64; };
 template <> struct NearestFieldTypeImpl<const char *> { using Type = String; };
 template <> struct NearestFieldTypeImpl<std::string_view> { using Type = String; };
 template <> struct NearestFieldTypeImpl<String> { using Type = String; };
+template <> struct NearestFieldTypeImpl<SecretString> { using Type = String; };
 template <> struct NearestFieldTypeImpl<Array> { using Type = Array; };
 template <> struct NearestFieldTypeImpl<Tuple> { using Type = Tuple; };
 template <> struct NearestFieldTypeImpl<Map> { using Type = Map; };
@@ -326,6 +333,9 @@ public:
             IPv6 = 31,
             CustomType = 32,
             Number = 33,
+            Decimal512 = 34,
+            UInt512 = 35,
+            Int512  = 36,
         };
     };
 
@@ -339,7 +349,8 @@ public:
         return which == Types::Decimal32
             || which == Types::Decimal64
             || which == Types::Decimal128
-            || which == Types::Decimal256;
+            || which == Types::Decimal256
+            || which == Types::Decimal512;
     }
 
     /// Whether values of the type are single scalar values with a plain value comparison, as opposed
@@ -361,8 +372,11 @@ public:
             case Types::Decimal64:
             case Types::Decimal128:
             case Types::Decimal256:
+            case Types::Decimal512:
             case Types::UInt256:
             case Types::Int256:
+            case Types::UInt512:
+            case Types::Int512:
             case Types::UUID:
             case Types::Bool:
             case Types::IPv4:
@@ -553,9 +567,11 @@ public:
             case Types::UInt64:  return f(field.template get<UInt64>());
             case Types::UInt128: return f(field.template get<UInt128>());
             case Types::UInt256: return f(field.template get<UInt256>());
+            case Types::UInt512: return f(field.template get<UInt512>());
             case Types::Int64:   return f(field.template get<Int64>());
             case Types::Int128:  return f(field.template get<Int128>());
             case Types::Int256:  return f(field.template get<Int256>());
+            case Types::Int512:  return f(field.template get<Int512>());
             case Types::UUID:    return f(field.template get<UUID>());
             case Types::IPv4:    return f(field.template get<IPv4>());
             case Types::IPv6:    return f(field.template get<IPv6>());
@@ -574,6 +590,7 @@ public:
             case Types::Decimal64:  return f(field.template get<DecimalField<Decimal64>>());
             case Types::Decimal128: return f(field.template get<DecimalField<Decimal128>>());
             case Types::Decimal256: return f(field.template get<DecimalField<Decimal256>>());
+            case Types::Decimal512: return f(field.template get<DecimalField<Decimal512>>());
             case Types::AggregateFunctionState: return f(field.template get<AggregateFunctionStateData>());
             case Types::CustomType: return f(field.template get<CustomType>());
             case Types::Number: return f(field.template get<NumberLiteral>());
@@ -589,10 +606,17 @@ public:
     [[nodiscard]] Field resolveNumberLiteral() const;
 
 private:
+    /// The 512-bit values are larger than anything else a Field holds. If they were stored in place, every Field
+    /// would grow from 56 to 80 bytes, so they live on the heap and the Field keeps only a pointer to them.
+    template <typename T>
+    static constexpr bool is_stored_out_of_line
+        = std::is_same_v<T, UInt512> || std::is_same_v<T, Int512> || std::is_same_v<T, DecimalField<Decimal512>>;
+
     AlignedUnionT<DBMS_MIN_FIELD_SIZE - sizeof(Types::Which),
         Null, UInt64, UInt128, UInt256, Int64, Int128, Int256, UUID, IPv4, IPv6, Float64, String, Array, Tuple, Map,
         DecimalField<Decimal32>, DecimalField<Decimal64>, DecimalField<Decimal128>, DecimalField<Decimal256>,
-        AggregateFunctionStateData, CustomType, NumberLiteral
+        AggregateFunctionStateData, CustomType, NumberLiteral,
+        UInt512 *, Int512 *, DecimalField<Decimal512> *
         > storage; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - raw union storage; the active value is always placement-constructed by `create`/`createConcrete` before any read, and zero-initializing it would clear the whole buffer on every construction of this very hot object
 
     Types::Which which{};
@@ -608,7 +632,17 @@ private:
         // value to a different and incompatible type.
         // For example, a Float32 value is stored as Float64, and it is incorrect to
         // return a reference to this value as Float32.
-        return *reinterpret_cast<NearestFieldType<std::decay_t<T>>*>(&storage);
+        using StorageType = NearestFieldType<std::decay_t<T>>;
+        if constexpr (is_stored_out_of_line<StorageType>)
+        {
+            /// A Field of such a type always owns a value: it is allocated when the Field is created,
+            /// and a move turns the source into a `Null`.
+            StorageType * value = *reinterpret_cast<StorageType **>(&storage);
+            chassert(value);
+            return *value;
+        }
+        else
+            return *reinterpret_cast<StorageType *>(&storage);
     }
 
     template <typename T>
@@ -629,7 +663,10 @@ private:
         // we must initialize the entire wide stored type, and not just the
         // nominal type.
         using StorageType = NearestFieldType<UnqualifiedType>;
-        new (&storage) StorageType(std::forward<T>(x));
+        if constexpr (is_stored_out_of_line<StorageType>)
+            new (&storage) StorageType *(new StorageType(std::forward<T>(x)));
+        else
+            new (&storage) StorageType(std::forward<T>(x));
         which = TypeToEnum<UnqualifiedType>::value;
     }
 
@@ -639,8 +676,15 @@ private:
     {
         using JustT = std::decay_t<T>;
         chassert(which == TypeToEnum<JustT>::value);
-        JustT * MAY_ALIAS ptr = reinterpret_cast<JustT *>(&storage);
-        *ptr = std::forward<T>(x);
+        if constexpr (is_stored_out_of_line<JustT>)
+        {
+            **reinterpret_cast<JustT **>(&storage) = std::forward<T>(x);
+        }
+        else
+        {
+            JustT * MAY_ALIAS ptr = reinterpret_cast<JustT *>(&storage);
+            *ptr = std::forward<T>(x);
+        }
     }
 
     template <typename CharT>
@@ -679,7 +723,34 @@ private:
     /// the move paths only need the iterative teardown of the value being overwritten.
     void create(Field && x)
     {
-        dispatch([this] (auto & value) { createConcrete(std::move(value)); }, x);
+        dispatch([this, &x] (auto & value)
+        {
+            /// A value that is stored out of line is taken over together with its allocation, and the source becomes
+            /// a `Null`. Nothing is allocated, so a move cannot throw: the move operations are `noexcept`.
+            ///
+            /// The type is told apart here, inside `dispatch`, and not by a check in front of it. A move of a Field
+            /// is inlined into a lot of code, and `dispatch` is not, so a check in front would make every such place
+            /// larger (and some of them no longer inlined into their callers) for the sake of types that are rare.
+            using StoredType = std::decay_t<decltype(value)>;
+            if constexpr (is_stored_out_of_line<StoredType>)
+                takeOverOutOfLine<StoredType>(x);
+            else
+                createConcrete(std::move(value));
+        }, x);
+    }
+
+    /// Assuming there was no allocated state or it was deallocated (see destroy), and `x` holds a `T` out of line.
+    template <typename T>
+    void takeOverOutOfLine(Field & x)
+    {
+        memcpy(&storage, &x.storage, sizeof(void *));
+        /// A `Null` holds a value as well (it is also an infinity), so it is constructed in place of the pointer.
+        new (&x.storage) Null{};
+        x.which = Types::Null;
+        /// The type is stored the way `createConcrete` does it, as a constant and after everything else. Then all
+        /// the types in `dispatch` end with a store of the value that was switched on, and the compiler makes one
+        /// store of them, as it did before these types.
+        which = TypeToEnum<T>::value;
     }
 
     void assign(const Field & x)
@@ -733,7 +804,12 @@ private:
             case Types::Tuple:
             case Types::Map:
             case Types::Object:
-                destroyContainerIteratively(old_which);
+            /// The values stored out of line share the call with the containers: this function is inlined into every
+            /// place that destroys a Field, and a call of their own would make all these places larger.
+            case Types::UInt512:
+            case Types::Int512:
+            case Types::Decimal512:
+                destroyContainerOrOutOfLine(old_which);
                 break;
             case Types::AggregateFunctionState:
                 destroy<AggregateFunctionStateData>();
@@ -763,9 +839,16 @@ private:
     /// worklist so the native stack depth stays bounded regardless of the nesting depth.
     void createContainerIteratively(const Field & src);
     void destroyContainerIteratively(Types::Which old_which) noexcept;
+
+    /// Frees a value that is stored out of line, or destroys a container with `destroyContainerIteratively`.
+    /// It is small, and it must not be inlined into `destroy` nevertheless: `destroy` is inlined everywhere.
+    NO_INLINE void destroyContainerOrOutOfLine(Types::Which old_which) noexcept;
 };
 
 #undef DBMS_MIN_FIELD_SIZE
+
+/// Fields are copied and stored in large numbers (literals, sets, key ranges), so the size matters.
+static_assert(sizeof(Field) <= 56);
 
 
 using Row = std::vector<Field>;
@@ -775,9 +858,11 @@ template <> struct Field::TypeToEnum<Null> { static constexpr Types::Which value
 template <> struct Field::TypeToEnum<UInt64>  { static constexpr Types::Which value = Types::UInt64; };
 template <> struct Field::TypeToEnum<UInt128> { static constexpr Types::Which value = Types::UInt128; };
 template <> struct Field::TypeToEnum<UInt256> { static constexpr Types::Which value = Types::UInt256; };
+template <> struct Field::TypeToEnum<UInt512> { static constexpr Types::Which value = Types::UInt512; };
 template <> struct Field::TypeToEnum<Int64>   { static constexpr Types::Which value = Types::Int64; };
 template <> struct Field::TypeToEnum<Int128>  { static constexpr Types::Which value = Types::Int128; };
 template <> struct Field::TypeToEnum<Int256>  { static constexpr Types::Which value = Types::Int256; };
+template <> struct Field::TypeToEnum<Int512>  { static constexpr Types::Which value = Types::Int512; };
 template <> struct Field::TypeToEnum<UUID>    { static constexpr Types::Which value = Types::UUID; };
 template <> struct Field::TypeToEnum<IPv4>    { static constexpr Types::Which value = Types::IPv4; };
 template <> struct Field::TypeToEnum<IPv6>    { static constexpr Types::Which value = Types::IPv6; };
@@ -791,6 +876,7 @@ template <> struct Field::TypeToEnum<DecimalField<Decimal32>>{ static constexpr 
 template <> struct Field::TypeToEnum<DecimalField<Decimal64>>{ static constexpr Types::Which value = Types::Decimal64; };
 template <> struct Field::TypeToEnum<DecimalField<Decimal128>>{ static constexpr Types::Which value = Types::Decimal128; };
 template <> struct Field::TypeToEnum<DecimalField<Decimal256>>{ static constexpr Types::Which value = Types::Decimal256; };
+template <> struct Field::TypeToEnum<DecimalField<Decimal512>>{ static constexpr Types::Which value = Types::Decimal512; };
 template <> struct Field::TypeToEnum<DecimalField<DateTime64>>{ static constexpr Types::Which value = Types::Decimal64; };
 template <> struct Field::TypeToEnum<DecimalField<Time64>>{ static constexpr Types::Which value = Types::Decimal64; };
 template <> struct Field::TypeToEnum<AggregateFunctionStateData>{ static constexpr Types::Which value = Types::AggregateFunctionState; };
@@ -802,9 +888,11 @@ template <> struct Field::EnumToType<Field::Types::Null>    { using Type = Null;
 template <> struct Field::EnumToType<Field::Types::UInt64>  { using Type = UInt64; };
 template <> struct Field::EnumToType<Field::Types::UInt128> { using Type = UInt128; };
 template <> struct Field::EnumToType<Field::Types::UInt256> { using Type = UInt256; };
+template <> struct Field::EnumToType<Field::Types::UInt512> { using Type = UInt512; };
 template <> struct Field::EnumToType<Field::Types::Int64>   { using Type = Int64; };
 template <> struct Field::EnumToType<Field::Types::Int128>  { using Type = Int128; };
 template <> struct Field::EnumToType<Field::Types::Int256>  { using Type = Int256; };
+template <> struct Field::EnumToType<Field::Types::Int512>  { using Type = Int512; };
 template <> struct Field::EnumToType<Field::Types::UUID>    { using Type = UUID; };
 template <> struct Field::EnumToType<Field::Types::IPv4>    { using Type = IPv4; };
 template <> struct Field::EnumToType<Field::Types::IPv6>    { using Type = IPv6; };
@@ -818,6 +906,7 @@ template <> struct Field::EnumToType<Field::Types::Decimal32> { using Type = Dec
 template <> struct Field::EnumToType<Field::Types::Decimal64> { using Type = DecimalField<Decimal64>; };
 template <> struct Field::EnumToType<Field::Types::Decimal128> { using Type = DecimalField<Decimal128>; };
 template <> struct Field::EnumToType<Field::Types::Decimal256> { using Type = DecimalField<Decimal256>; };
+template <> struct Field::EnumToType<Field::Types::Decimal512> { using Type = DecimalField<Decimal512>; };
 template <> struct Field::EnumToType<Field::Types::AggregateFunctionState> { using Type = AggregateFunctionStateData; };
 template <> struct Field::EnumToType<Field::Types::CustomType> { using Type = CustomType; };
 template <> struct Field::EnumToType<Field::Types::Number> { using Type = NumberLiteral; };

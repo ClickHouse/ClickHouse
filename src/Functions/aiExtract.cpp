@@ -25,11 +25,10 @@ class FunctionAiExtract final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiExtract";
 
-    explicit FunctionAiExtract(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiExtract(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiExtract) {}
 
     static FunctionPtr create(ContextPtr context_)
     {
-        context_->checkAccess(AccessType::aiExtract);
         return std::make_shared<FunctionAiExtract>(context_);
     }
 
@@ -48,13 +47,13 @@ public:
     {
         FunctionArgumentDescriptors mandatory_args{
             {"text", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringOrNullableString), nullptr, "String"},
-            {"instruction_or_schema", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isColumnConst, "const String"},
+            {"instruction_or_schema", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
         };
         FunctionArgumentDescriptors optional_args{
-            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isColumnConst, "const Map(String, String)"},
+            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isConstArgumentColumn, "const Map(String, String)"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
-        return wrapReturnTypeForNullablePrompt(arguments, 0, std::make_shared<DataTypeString>());
+        return wrapReturnTypeForNullablePrompt(arguments, 0, make_intrusive<DataTypeString>());
     }
 
 private:
@@ -197,11 +196,14 @@ private:
         return root;
     }
 
-    /// Unwrap a single-key `{"result": "..."}` response; in free-text mode the model is constrained to this shape
-    /// and we return just the string value. If the object has multiple fields (schema mode), return the raw JSON.
+    /// In instruction mode the reply is constrained to `{"result": "..."}`: return the value, or an empty string for `null`.
+    /// In schema mode, return the JSON object as is.
     /// Parse errors are swallowed on purpose — the user will see the output anyway.
-    [[nodiscard]] String postProcessResponse(const String & raw) const override
+    [[nodiscard]] String postProcessResponse(const ColumnsWithTypeAndName & arguments, const String & raw) const override
     {
+        if (isJSONSchema(getInstruction(arguments)))
+            return raw;
+
         if (raw.empty() || raw.front() != '{')
             return raw;
 

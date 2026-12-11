@@ -4,6 +4,7 @@
 #include <Common/NamedCollections/NamedCollectionsMetadataStorage.h>
 #include <Common/logger_useful.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
+#include <Interpreters/Context_fwd.h>
 #include <Interpreters/StorageID.h>
 #include <boost/noncopyable.hpp>
 #include <boost/multi_index_container.hpp>
@@ -66,13 +67,21 @@ public:
 
     ~NamedCollectionFactory();
 
-    bool exists(const std::string & collection_name) const;
+    /// Every read of a collection checks `NAMED COLLECTION ON <name>` in `context` before the lookup, so a missing
+    /// grant is reported before whether the collection exists. An object authorized when it was created (a table
+    /// loaded in the background, a disk of the server configuration) is loaded with the global context.
+    NamedCollectionPtr get(const std::string & collection_name, const ContextPtr & context);
+    NamedCollectionPtr tryGet(const std::string & collection_name, const ContextPtr & context);
 
-    NamedCollectionPtr get(const std::string & collection_name) const;
+    /// The check of `get` and `tryGet`, for an object which uses a collection without reading it now (a reused disk).
+    /// An empty name is refused.
+    static void checkAccess(const std::string & collection_name, const ContextPtr & context);
 
-    NamedCollectionPtr tryGet(const std::string & collection_name) const;
+    /// The collections that `context` may see with `SHOW NAMED COLLECTIONS`.
+    NamedCollectionsMap getAllVisible(const ContextPtr & context);
 
-    NamedCollectionsMap getAll() const;
+    /// Where a collection is defined. Reads no value of the collection.
+    std::optional<NamedCollection::SourceId> tryGetSourceId(const std::string & collection_name);
 
     void reloadFromConfig(const Poco::Util::AbstractConfiguration & config);
 
@@ -130,6 +139,12 @@ public:
     std::vector<StorageID> getDependents(const String & collection_name) const;
 
 protected:
+    /// Not checked: only for the checked accessors above and for tests.
+    bool exists(const std::string & collection_name) const;
+    NamedCollectionPtr get(const std::string & collection_name) const;
+    NamedCollectionPtr tryGet(const std::string & collection_name) const;
+    NamedCollectionsMap getAll() const;
+
     mutable NamedCollectionsMap loaded_named_collections;
     mutable std::mutex mutex;
     NamedCollectionDependencies dependencies;
@@ -146,6 +161,19 @@ protected:
     bool exists(
         const std::string & collection_name,
         std::lock_guard<std::mutex> & lock) const;
+
+    /// A collection missing from `loaded_named_collections` may still be in the metadata storage:
+    /// created through another server sharing the storage and not picked up by the background
+    /// update yet, or an entry which cannot be decrypted (see `NamedCollectionsMetadataStorage::getAll`).
+    enum class StoredEntry
+    {
+        none,
+        loaded, /// Readable, and in `loaded_named_collections` now.
+        unreadable,
+    };
+
+    /// Loads a collection missing from `loaded_named_collections` if the storage holds it and it is readable.
+    StoredEntry loadIfInStorage(const std::string & collection_name, std::lock_guard<std::mutex> & lock);
 
     MutableNamedCollectionPtr getMutable(const std::string & collection_name, std::lock_guard<std::mutex> & lock) const;
 
