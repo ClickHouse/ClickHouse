@@ -19,7 +19,7 @@ ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS text_log"
 ${CLICKHOUSE_CLIENT} -q "
     SELECT
         count() > 0,
-        max(length(message)) < 1100000,
+        max(length(message)) <= 1048576,
         countIf(message LIKE '%truncated%') > 0
     FROM system.text_log
     WHERE event_date >= yesterday() AND query_id = '$query_id' AND logger_name = 'executeQuery' AND length(message) > 500000"

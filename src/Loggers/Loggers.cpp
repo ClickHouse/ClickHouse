@@ -372,6 +372,8 @@ void Loggers::buildLoggers(
 
 void Loggers::updateLevels(Poco::Util::AbstractConfiguration & config, Poco::Logger & logger)
 {
+    DB::setMaxLogMessageSize(config.getUInt64("logger.max_message_size", 1_MiB));
+
     int max_log_level = 0;
 
     const auto log_level_string = config.getString("logger.level", "trace");

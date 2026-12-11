@@ -80,6 +80,9 @@ public:
     void log(const Poco::Message & msg) override;
     void log(Poco::Message && msg) override;
 
+    /// Logs a message that is already masked and cut if `is_masked_and_cut`.
+    void logImpl(Poco::Message && msg, bool is_masked_and_cut);
+
     void open() override;
     void close() override;
 
@@ -126,6 +129,9 @@ public:
 
     void log(const Poco::Message & msg) override;
     void log(Poco::Message && msg) override;
+
+    /// Logs a message that is already masked and cut if `is_masked_and_cut`.
+    void logImpl(Poco::Message && msg, bool is_masked_and_cut);
     void runChannel(size_t i);
     void runTextLog();
 
