@@ -12,7 +12,9 @@
     </create_query>
     <create_query>CREATE TABLE dim_of_fact (id UInt32, name String, weight UInt8) ENGINE = MergeTree ORDER BY id</create_query>
 
-    <fill_query>INSERT INTO fact_with_projection SELECT toDateTime('2026-01-01 00:00:00', 'UTC') + intDiv(number, 10), number % 1000, cityHash64(number) % 1000000, number FROM numbers_mt(20000000)</fill_query>
+    <!-- A group of the projection has about 833 rows of 100 distinct users, so the states of `uniq` are small compared to the rows they stand for.
+         If nearly every row of a group had its own user, the projection would be as large as the table, and reading it would not be faster. -->
+    <fill_query>INSERT INTO fact_with_projection SELECT toDateTime('2026-01-01 00:00:00', 'UTC') + intDiv(number, 10), number % 1000, cityHash64(number) % 100, number FROM numbers_mt(20000000)</fill_query>
     <fill_query>INSERT INTO dim_of_fact SELECT number, 'name' || toString(number % 50), number % 7 FROM numbers(900)</fill_query>
     <fill_query>OPTIMIZE TABLE fact_with_projection FINAL</fill_query>
 
