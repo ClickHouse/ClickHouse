@@ -236,12 +236,16 @@ class ElOraculoDeTablas:
         "last_exception != '' AND NOT startsWith(last_exception, 'Code: 710.') AND "
         "NOT (startsWith(last_exception, 'Code: 241.') AND last_exception LIKE '%fault injected%') AND NOT (type = 'MUTATE_PART' AND "
         f"toUInt32OrZero(extract(last_exception, '^Code: ([0-9]+)[.]')) IN {DATA_CONVERSION_ERRORS})"
+        # A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
+        # fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
+        " AND NOT (startsWith(last_exception, 'Code: 344.') AND last_exception LIKE '%merges with CLEANUP are not allowed%')"
     )
     # Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart
     UNEXPECTED_PART_ERROR = (
         f"exception != '' AND error != 710 AND error NOT IN {DATA_CONVERSION_ERRORS} "
         "AND NOT (error = 241 AND exception LIKE '%fault injected%') "
-        "AND NOT (error = 900 AND exception LIKE '%no server is available%')"
+        "AND NOT (error = 900 AND exception LIKE '%no server is available%') "
+        "AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')"
     )
 
     HEALTH_CHECKS = [
