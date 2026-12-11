@@ -3635,6 +3635,11 @@ TEST_P(CoordinationTest, TestReadBatchPrefetchGroups)
     using namespace DB;
     using namespace Coordination;
 
+    /// Only the in-memory storage prefetches. Also, the LSMT storage collects the children of a node into a new hash set
+    /// for every listing, so their order can change between two runs, and its responses cannot be compared byte by byte.
+    if (this->use_lsmt_storage)
+        GTEST_SKIP() << "Read prefetching is implemented only for the in-memory storage";
+
     constexpr size_t num_children = 300;
     constexpr size_t num_kinds = 11;
     constexpr size_t num_new_nodes = 30;
@@ -3932,13 +3937,11 @@ TEST_P(CoordinationTest, TestReadBatchPrefetchGroups)
         (*settings)[CoordinationSetting::parallel_read_min_batch] = 128;
         this->keeper_context->updateSettings(settings);
 
-        /// Only the in-memory storage prefetches.
-        if (auto * memory_storage = dynamic_cast<KeeperMemoryStorage *>(&storage))
-        {
-            EXPECT_EQ(
-                memory_storage->nodes.getReadPrefetchBatchSize(),
-                std::min<UInt64>(prefetch_batch_size, KeeperMemNodesStorage::max_read_prefetch_batch_size));
-        }
+        auto * memory_storage = dynamic_cast<KeeperMemoryStorage *>(&storage);
+        ASSERT_NE(memory_storage, nullptr);
+        EXPECT_EQ(
+            memory_storage->nodes.getReadPrefetchBatchSize(),
+            std::min<UInt64>(prefetch_batch_size, KeeperMemNodesStorage::max_read_prefetch_batch_size));
     };
 
     struct BatchResult
