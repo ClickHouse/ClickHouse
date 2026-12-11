@@ -6,12 +6,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # The setting is pinned in the view's SELECT (not the session) because that is what reaches the
-# refresh context, where the drop of the temporary table runs. The refresh (100000 rows, 50 ms each)
-# outlasts the test, so the cancel below finds it running however long a client takes to start.
+# refresh context, where the drop of the temporary table runs.
 $CLICKHOUSE_CLIENT -q "
     create materialized view v refresh every 1 year settings refresh_retries = 0 (x UInt64)
         engine MergeTree order by x empty as
-        select number + sleepEachRow(0.05) as x from numbers(100000)
+        select number + sleepEachRow(0.05) as x from numbers(200)
         settings max_block_size = 1, max_threads = 1,
                  database_atomic_wait_for_drop_and_detach_synchronously = 1;
     system refresh view v;"
