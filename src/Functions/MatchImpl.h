@@ -139,7 +139,8 @@ struct MatchImpl
         const size_t sample_rows = std::min<size_t>(input_rows_count, 8192);
         const UInt8 * const begin = haystack_data.data();
         const UInt8 * const end = begin + haystack_offsets[sample_rows - 1];
-        VolnitskyUTF8 searcher(substring.data(), substring.size(), end - begin);
+        const size_t sample_bytes = end - begin;
+        VolnitskyUTF8 searcher(substring.data(), substring.size(), sample_bytes);
         size_t bytes_with_substring = 0;
         size_t row = 0;
         const UInt8 * pos = begin;
@@ -148,10 +149,13 @@ struct MatchImpl
             while (begin + haystack_offsets[row] <= pos)
                 ++row;
             bytes_with_substring += haystack_offsets[row] - (row ? haystack_offsets[row - 1] : 0);
+            /// A frequent substring is known to be so after a few rows.
+            if (bytes_with_substring * 20 >= sample_bytes)
+                return false;
             pos = begin + haystack_offsets[row];
             ++row;
         }
-        return bytes_with_substring * 20 < static_cast<size_t>(end - begin);
+        return true;
     }
 
 #ifndef NDEBUG
