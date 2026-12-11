@@ -350,27 +350,27 @@ size_t NO_INLINE Set::insertFromBlockImpl(
     ColumnUInt64::Container * out_new_rows,
     size_t max_keys)
 {
-    auto insert = [&]<bool has_null_map>() -> size_t
+    auto insert = [&]<bool has_null_map, bool track_null_rows>() -> size_t
     {
         if (out_filter)
-            return insertFromBlockImplCase<Method, has_null_map, true, false>(
+            return insertFromBlockImplCase<Method, has_null_map, true, false, track_null_rows>(
                 method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys);
         else if (out_new_rows)
-            return insertFromBlockImplCase<Method, has_null_map, false, true>(
+            return insertFromBlockImplCase<Method, has_null_map, false, true, track_null_rows>(
                 method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys);
         else
-            return insertFromBlockImplCase<Method, has_null_map, false, false>(
+            return insertFromBlockImplCase<Method, has_null_map, false, false, track_null_rows>(
                 method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys);
     };
 
+    const bool track_null_rows = transform_null_in && keys_size == 1;
     if (null_map)
-        return insert.template operator()<true>();
-    else
-        return insert.template operator()<false>();
+        return track_null_rows ? insert.template operator()<true, true>() : insert.template operator()<true, false>();
+    return track_null_rows ? insert.template operator()<false, true>() : insert.template operator()<false, false>();
 }
 
 
-template <typename Method, bool has_null_map, bool build_filter, bool collect_new_rows>
+template <typename Method, bool has_null_map, bool build_filter, bool collect_new_rows, bool track_null_rows>
 size_t NO_INLINE Set::insertFromBlockImplCase(
     Method & method,
     const ColumnRawPtrs & key_columns,
@@ -385,6 +385,9 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
 
     typename Method::State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});
 
+    if (rows != 0)
+        has_input_rows.store(true);
+
     /// For all rows
     for (size_t i = 0; i < rows; ++i)
     {
@@ -392,8 +395,6 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
         {
             if ((*null_map)[i])
             {
-                if (i == 0)
-                    has_input_rows.store(true);
                 if constexpr (build_filter)
                 {
                     (*out_filter)[i] = false;
@@ -404,15 +405,15 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
 
         auto emplace_result = state.emplaceKey(method.data, i, variants.string_pool);
 
-        if (i == 0)
-            has_input_rows.store(true);
-
         /// Publish the null marker only after its key was accepted. A later row
         /// can throw while the already inserted keys remain visible.
-        if (transform_null_in && keys_size == 1 && key_columns[0]->isNullAt(i))
-            contains_null_row.store(true);
-        else if (transform_null_in && keys_size == 1)
-            contains_non_null_row.store(true);
+        if constexpr (track_null_rows)
+        {
+            if (key_columns[0]->isNullAt(i))
+                contains_null_row.store(true);
+            else
+                contains_non_null_row.store(true);
+        }
 
         if constexpr (build_filter)
             (*out_filter)[i] = emplace_result.isInserted();
