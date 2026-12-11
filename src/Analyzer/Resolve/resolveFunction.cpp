@@ -3575,7 +3575,16 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     const auto & right_type = non_const_set_candidate->getResultType();
                     const bool is_number_comparison = isNumber(removeNullable(removeLowCardinality(left_type)))
                         && isNumber(removeNullable(removeLowCardinality(right_type)));
-                    if (is_number_comparison && scope.context->getSettingsRef()[Setting::allow_lossy_numeric_supertype])
+                    const bool mixed_decimal_float = is_number_comparison
+                        && (isDecimal(removeNullable(removeLowCardinality(left_type)))
+                            != isDecimal(removeNullable(removeLowCardinality(right_type))))
+                        && (isFloat(removeNullable(removeLowCardinality(left_type)))
+                            || isFloat(removeNullable(removeLowCardinality(right_type))));
+                    /// The exact Decimal/Float expression is expensive per row. Keep this
+                    /// scalar case on the ordinary comparison path; heterogeneous value
+                    /// lists above still use exact pairwise comparisons.
+                    if (is_number_comparison && !mixed_decimal_float
+                        && scope.context->getSettingsRef()[Setting::allow_lossy_numeric_supertype])
                     {
                         node = buildNumericScalarInComparison(
                             fn_args[0], right_argument, is_not_in, compare_nulls, scope.context, true, true);
