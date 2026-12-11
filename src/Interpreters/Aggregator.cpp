@@ -1305,10 +1305,15 @@ bool Aggregator::shouldAggregateDictionaryByValue(const ColumnLowCardinality & c
     /// tables, is several times slower than into a single-level one (as for a plain `UInt64` key with a few
     /// thousand values). Only the single-level index-keyed table is faster than the value-keyed method, so keep
     /// the value-keyed method for a dictionary whose index-keyed table could become two-level. The estimate of
-    /// the bytes is the buffer of a table with a cell for every value of the dictionary at the maximum fill.
+    /// the bytes is the buffer of a table with a cell for every value of the dictionary: the grower of the table
+    /// is stepped the same way as by the insertions, so the estimate includes the rounding of the capacity
+    /// (a table grows its buffer several times at once while it is small).
     /// `executeOnBlock` compares `group_by_two_level_threshold_bytes` with the memory of the tables of all
     /// producers together, so the estimate counts a table for each of the `max_threads` producers.
-    const size_t estimated_table_bytes = dictionary_size * 2 * sizeof(AggregatedDataWithUInt64Key::cell_type);
+    AggregatedDataWithUInt64Key::grower_type grower;
+    while (grower.overflow(dictionary_size))
+        grower.increaseSize();
+    const size_t estimated_table_bytes = grower.bufSize() * sizeof(AggregatedDataWithUInt64Key::cell_type);
     const size_t producers = std::max<size_t>(params.max_threads, 1);
     return worthConvertToTwoLevel(
         params.group_by_two_level_threshold,
