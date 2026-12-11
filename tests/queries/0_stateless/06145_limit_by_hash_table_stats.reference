@@ -6,6 +6,8 @@
 650000	211249675000	211249675000
 650010	649999
 650010	649999
+1020000
+1020000
 q06145_01_cold	0	0
 q06145_02_warm	650000	0
 q06145_03_stopped	0	0
@@ -18,3 +20,9 @@ q06145_09_union_cold	0	0
 q06145_10_union_warm	650000	0
 q06145_11_mv_cold	0	0
 q06145_12_mv_warm	0	0
+q06145_13_stopped_late_1	0	0
+q06145_14_stopped_late_2	0	0
+q06145_15_limit_hint_whole_1	0	0
+q06145_16_limit_hint_whole_2	0	0
+q06145_17_partitions_1	0	0
+q06145_18_partitions_2	0	0

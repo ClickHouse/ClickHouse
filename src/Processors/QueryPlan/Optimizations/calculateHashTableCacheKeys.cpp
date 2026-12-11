@@ -30,6 +30,7 @@
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageInput.h>
 #include <Storages/StorageValues.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
@@ -41,10 +42,12 @@ using namespace DB;
 namespace
 {
 
-/// `StorageValues` holds data that exists only for the query reading it, e.g. the block inserted into
-/// the source table of a materialized view: the same plan reads other rows on every execution.
+/// `StorageValues` and `input()` hold data that exists only for the query reading it, e.g. the block inserted into
+/// the source table of a materialized view, or the rows sent with an `INSERT ... SELECT ... FROM input()`.
 bool readsQueryLocalData(const IQueryPlanStep & step)
 {
+    if (typeid_cast<const ReadFromInput *>(&step))
+        return true;
     const auto * read = typeid_cast<const ReadFromStorageStep *>(&step);
     return read && typeid_cast<const StorageValues *>(read->getStorage().get());
 }

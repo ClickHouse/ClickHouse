@@ -1,7 +1,8 @@
 -- Random settings limits: index_granularity=(8192, None); index_granularity_bytes=(10485760, None)
 -- A repeated `LIMIT BY` presizes its hash table for the number of groups that its previous runs recorded in the
 -- hash table statistics, checked through `AggregationPreallocatedElementsInHashTables`; 650e3 groups exceed the
--- 500e3 preallocation bound. A run whose consumer stopped it, or that spilled, records nothing.
+-- 500e3 preallocation bound. A run that a consumer stopped, a pushed-down limit, a spill, or several transforms
+-- over one step record nothing.
 
 SET enable_parallel_replicas = 0;
 SET collect_hash_table_stats_during_aggregation = 1;
@@ -52,6 +53,21 @@ CREATE MATERIALIZED VIEW mv_06145 TO dst_06145 AS SELECT k, v FROM src_06145 LIM
 INSERT INTO src_06145 SELECT number, number FROM numbers(650000) SETTINGS max_block_size = 1000000, min_insert_block_size_rows = 1000000, max_insert_threads = 1, max_threads = 1, log_comment = 'q06145_11_mv_cold';
 INSERT INTO src_06145 SELECT number, number FROM numbers(650000) SETTINGS max_block_size = 1000000, min_insert_block_size_rows = 1000000, max_insert_threads = 1, max_threads = 1, log_comment = 'q06145_12_mv_warm';
 
+-- A consumer that stops the `LIMIT BY` after more than 500e3 groups: the stopped run records nothing.
+SELECT k FROM (SELECT k, v FROM t_06145 LIMIT 1 BY k) WHERE rowNumberInAllBlocks() = 600000 LIMIT 1 FORMAT Null SETTINGS max_threads = 1, max_block_size = 8192, log_comment = 'q06145_13_stopped_late_1';
+SELECT k FROM (SELECT k, v FROM t_06145 LIMIT 1 BY k) WHERE rowNumberInAllBlocks() = 600000 LIMIT 1 FORMAT Null SETTINGS max_threads = 1, max_block_size = 8192, log_comment = 'q06145_14_stopped_late_2';
+
+-- A pushed-down limit keeps no statistics, even one above the number of groups, where the input is read whole.
+SELECT k FROM t_06145 LIMIT 1 BY k LIMIT 1000000 FORMAT Null SETTINGS log_comment = 'q06145_15_limit_hint_whole_1';
+SELECT k FROM t_06145 LIMIT 1 BY k LIMIT 1000000 FORMAT Null SETTINGS log_comment = 'q06145_16_limit_hint_whole_2';
+
+-- Per-partition `LIMIT BY` transforms each see a part of the groups and keep no statistics.
+DROP TABLE IF EXISTS t_06145_part;
+CREATE TABLE t_06145_part (k UInt64) ENGINE = MergeTree PARTITION BY k % 2 ORDER BY tuple();
+INSERT INTO t_06145_part SELECT number FROM numbers(1020000);
+SELECT count() FROM (SELECT k FROM t_06145_part LIMIT 1 BY k) SETTINGS max_threads = 2, log_comment = 'q06145_17_partitions_1';
+SELECT count() FROM (SELECT k FROM t_06145_part LIMIT 1 BY k) SETTINGS max_threads = 2, log_comment = 'q06145_18_partitions_2';
+
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['AggregationPreallocatedElementsInHashTables'], ProfileEvents['ExternalLimitByWritePart'] > 0
 FROM system.query_log
@@ -61,4 +77,5 @@ ORDER BY log_comment;
 DROP TABLE mv_06145;
 DROP TABLE dst_06145;
 DROP TABLE src_06145;
+DROP TABLE t_06145_part;
 DROP TABLE t_06145;

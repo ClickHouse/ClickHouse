@@ -577,6 +577,8 @@ void LimitByGroupFilter::preallocate(const InsertionCheck & can_allocate)
     data->init(data->type, AggregatedDataVariants::SizeHint{
         .keys = hint->median_size, .keys_with_empty_string = hint->medianSizeWithEmptyString()});
     group_counts.reserve(hint->median_size);
+    if (retains_fingerprints)
+        group_fingerprints.reserve(hint->median_size);
 }
 
 template <typename Method>

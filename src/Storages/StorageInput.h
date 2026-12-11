@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Processors/QueryPlan/ISourceStep.h>
 #include <QueryPipeline/Pipe.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 
@@ -40,5 +41,26 @@ private:
     bool was_pipe_initialized = false;
     bool was_pipe_used = false;
     bool is_input_initialized = false;
+};
+
+class ReadFromInput : public ISourceStep
+{
+public:
+    [[nodiscard]] std::string getName() const override { return "ReadFromInput"; }
+    void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
+
+    ReadFromInput(
+        SharedHeader sample_block,
+        Pipe pipe_,
+        StorageInput & storage_)
+        : ISourceStep(std::move(sample_block))
+        , pipe(std::move(pipe_))
+        , storage(storage_)
+    {
+    }
+
+private:
+    Pipe pipe;
+    StorageInput & storage;
 };
 }
