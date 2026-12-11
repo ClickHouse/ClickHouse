@@ -214,17 +214,34 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             /// The stand-in of a lazily loaded table (see the `lazy_load_tables` database setting) does not know
             /// its row count, so the table is loaded to check it. Authorize first: a user without the right
             /// to drop the table must not be able to load it.
+            const auto check_access_before_loading = [&]
+            {
+                if (query.kind == ASTDropQuery::Kind::Truncate)
+                    context_->checkAccess(AccessType::TRUNCATE, table_id);
+                else if (query.kind != ASTDropQuery::Kind::Drop || !query.no_access_check)
+                    context_->checkAccess(drop_storage, table_id);
+            };
             const StoragePtr storage_to_count = [&]
             {
                 const auto * proxy = dynamic_cast<const StorageProxy *>(table.get());
                 if (!proxy || !proxy->isLazyStandIn())
                     return table;
-                if (query.kind == ASTDropQuery::Kind::Truncate)
-                    context_->checkAccess(AccessType::TRUNCATE, table_id);
-                else if (query.kind != ASTDropQuery::Kind::Drop || !query.no_access_check)
-                    context_->checkAccess(drop_storage, table_id);
+                check_access_before_loading();
                 return proxy->getNested();
             }();
+            /// A materialized view reports the row count of the inner table it owns, which can be
+            /// such a stand-in as well, so it is loaded too. The operation removes or truncates
+            /// the data of that inner table, so the right to do it on the view is required to load it.
+            if (const auto * view = dynamic_cast<const StorageMaterializedView *>(storage_to_count.get()); view && view->hasInnerTable())
+            {
+                const auto target = view->tryGetTargetTable();
+                const auto * target_proxy = dynamic_cast<const StorageProxy *>(target.get());
+                if (target_proxy && target_proxy->isLazyStandIn() && !target_proxy->tryGetNested())
+                {
+                    check_access_before_loading();
+                    target_proxy->getNested();
+                }
+            }
             /// An `Alias` reports the row count of its target, which can be such a stand-in as well.
             /// `TRUNCATE` goes on to the target, so the right to truncate it is required to load it,
             /// which was checked above. `DROP` and `DETACH` remove only the alias, so the target is loaded
