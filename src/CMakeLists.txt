@@ -180,6 +180,10 @@ if (TARGET ch_contrib::sz3)
     target_link_libraries (clickhouse_compression PUBLIC ch_contrib::sz3)
 endif()
 
+if (TARGET ch_contrib::misa77)
+    target_link_libraries (clickhouse_compression PRIVATE ch_contrib::misa77)
+endif()
+
 add_headers_and_sources(dbms Disks/IO)
 add_headers_and_sources(dbms Disks/DiskObjectStorage)
 add_headers_and_sources(dbms Disks/DiskObjectStorage/Replication)
@@ -451,6 +455,7 @@ add_object_library(clickhouse_interpreters_jit Interpreters/JIT)
 add_object_library(clickhouse_interpreters_wasm Interpreters/WebAssembly)
 add_object_library(clickhouse_interpreters_merge_tree_transaction Interpreters/MergeTreeTransaction)
 add_object_library(clickhouse_interpreters_streaming Interpreters/Streaming)
+add_object_library(clickhouse_interpreters_system_commands Interpreters/SystemCommands)
 add_object_library(clickhouse_columns Columns)
 add_object_library(clickhouse_storages Storages)
 
@@ -479,6 +484,7 @@ add_object_library(clickhouse_storages_time_series Storages/TimeSeries)
 add_object_library(clickhouse_storages_time_series_prometheus_query_to_sql Storages/TimeSeries/PrometheusQueryToSQL)
 add_object_library(clickhouse_storages_arrowflight Storages/ArrowFlight)
 add_object_library(clickhouse_client Client)
+add_object_library(clickhouse_client_line_editor Client/LineEditor)
 # Always compile this file with the highest possible level of optimizations, even in Debug builds.
 # https://github.com/ClickHouse/ClickHouse/issues/65745
 set_source_files_properties(Client/ClientApplicationBaseParser.cpp PROPERTIES COMPILE_FLAGS "-O3")
@@ -1067,6 +1073,8 @@ if (ENABLE_TESTS)
         # gtest prints pointers in its assertion messages, so the ban on printing of pointers (see the root CMakeLists.txt) is lifted for tests.
         -UFMT_DISALLOW_POINTERS
         -U_LIBCPP_DISALLOW_PRINTING_POINTERS
+        # gtest prints std::chrono values with their operator<<, which LIBCXX_NO_TRANSITIVE_FORMAT_INCLUDE leaves to <format>.
+        -U_LIBCPP_NO_TRANSITIVE_FORMAT_INCLUDE
     )
 
     target_compile_definitions(unit_tests_dbms PRIVATE

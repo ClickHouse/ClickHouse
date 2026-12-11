@@ -151,7 +151,7 @@ namespace
 {
     DataTypePtr rowLineageColumnType()
     {
-        return makeNullable(std::make_shared<DataTypeInt64>());
+        return makeNullable(make_intrusive<DataTypeInt64>());
     }
 
     Names getMaterializedRowLineageColumns(
@@ -618,7 +618,7 @@ static void addRequestedSubcolumns(
         }
 
         const String subcolumn_name = name.substr(source->result_name.size() + 1);
-        auto string_type = std::make_shared<DataTypeString>();
+        auto string_type = make_intrusive<DataTypeString>();
         const auto & subcolumn_name_node = dag.addColumn(string_type->createColumnConst(1, subcolumn_name), string_type, subcolumn_name);
         dag.getOutputs().push_back(&dag.addFunction(
             FunctionFactory::instance().get("getSubcolumn", context), {source, &subcolumn_name_node}, name));
@@ -734,7 +734,7 @@ static std::shared_ptr<const ActionsDAG> getFilterOverFileColumns(const ActionsD
             if (const auto * index_hint = FunctionIndexHint::tryGet(node.function_base); index_hint && reads_changed_column(index_hint->getActions()))
                 hints_over_changed_columns.emplace(
                     &node,
-                    ColumnWithTypeAndName{DataTypeUInt8().createColumnConst(1, 1u), std::make_shared<DataTypeUInt8>(), node.result_name});
+                    ColumnWithTypeAndName{DataTypeUInt8().createColumnConst(1, 1u), make_intrusive<DataTypeUInt8>(), node.result_name});
     filter_copy.substitute(hints_over_changed_columns);
 
     auto file_to_current = ActionsDAG::cloneSubDAG(needed, /*remove_aliases=*/ false);
@@ -1913,10 +1913,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     {
         if (!format_filter_info || !format_filter_info->top_k_filter)
             return false;
-        /// Only the Parquet reader consumes the filter, and a data lake table configured as `Parquet`
-        /// can also contain files of other formats (e.g. ORC in Iceberg). Such a file is read as
-        /// without TopN, so it keeps using the query condition cache.
-        if (!boost::iequals(object->getFileFormat().value_or(configuration->format), "Parquet"))
+        /// Only the Parquet and Vortex readers consume the filter, and a data lake table can also contain
+        /// files of other formats (e.g. ORC in Iceberg). Such a file is read as without TopN, so it keeps
+        /// using the query condition cache.
+        const auto file_format = object->getFileFormat().value_or(configuration->format);
+        if (!boost::iequals(file_format, "Parquet") && !boost::iequals(file_format, "Vortex"))
             return false;
         if (object->data_lake_metadata && object->data_lake_metadata->schema_transform)
             return false;
@@ -2399,6 +2400,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     nullptr, nullptr);
                 result->current_schema_column_mapper
                     = filter_over_file_columns ? nullptr : format_filter_info->current_schema_column_mapper;
+                if (top_k_filter_allowed)
+                    result->top_k_filter = format_filter_info->top_k_filter;
                 return result;
             }
 
