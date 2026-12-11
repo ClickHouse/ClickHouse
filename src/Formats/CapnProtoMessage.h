@@ -150,23 +150,34 @@ public:
 
     [[nodiscard]] UInt32 size() const { return element_count; }
 
+    /// The type of the value must be the one that corresponds to the element size the list was requested with.
     template <typename T>
     [[nodiscard]] T getDataElement(UInt32 index) const
     {
-        UInt64 bit = static_cast<UInt64>(index) * step_bits;
+        chassert(index < element_count);
         if constexpr (std::is_same_v<T, bool>)
-            return (static_cast<UInt8>(data[bit / 8]) >> (bit % 8)) & 1;
+        {
+            /// The size of the element is not taken into account, like in the reference implementation:
+            /// a list of bits cannot be upgraded, and if the elements of the list are larger, its data is read as bits.
+            return (static_cast<UInt8>(data[index / 8]) >> (index % 8)) & 1;
+        }
         else
+        {
+            chassert(sizeof(T) * 8 <= step_bits);
+            UInt64 bit = static_cast<UInt64>(index) * step_bits;
             return unalignedLoadLittleEndian<T>(data + bit / 8);
+        }
     }
 
     [[nodiscard]] PointerReader getPointerElement(UInt32 index) const
     {
+        chassert(index < element_count && struct_pointer_count != 0);
         return PointerReader(message, segment, pointers_word + static_cast<UInt64>(index) * (step_bits / bits_per_word));
     }
 
     [[nodiscard]] StructReader getStructElement(UInt32 index) const
     {
+        chassert(index < element_count);
         UInt64 bit = static_cast<UInt64>(index) * step_bits;
         return StructReader(
             message, segment, data + bit / 8, data_word + (bit + struct_data_bits) / bits_per_word, struct_data_bits, struct_pointer_count);

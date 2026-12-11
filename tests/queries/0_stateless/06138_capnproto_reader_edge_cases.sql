@@ -101,6 +101,9 @@ SELECT 'numbers written as 8 byte numbers';
 SELECT * FROM format(CapnProto, 'number Int64, text String, point Tuple(x Int32, y Int32), values Array(Int32), points Array(Tuple(x Int32, y Int32))', unhex('000000000800000000000000010004000100000000000000000000000000000000000000000000000500000015000000000000000000000001000000020000000300000004000000'));
 SELECT 'list of structs overruns its size';
 SELECT * FROM format(CapnProto, 'number Int64, text String, point Tuple(x Int32, y Int32), values Array(Int32), points Array(Tuple(x Int32, y Int32))', unhex('000000000800000000000000010004000100000000000000000000000000000000000000000000000000000000000000010000000F00000008000000010000000100000002000000')); -- { serverError INCORRECT_DATA }
+-- The number of elements in the tag of a list of structs has 29 bits: the highest bit of the field is not used.
+SELECT 'list of structs with a count above 29 bits';
+SELECT * FROM format(CapnProto, 'number Int64, text String, point Tuple(x Int32, y Int32), values Array(Int32), points Array(Tuple(x Int32, y Int32))', unhex('000000000800000000000000010004000100000000000000000000000000000000000000000000000000000000000000010000000F00000004000080010000000100000002000000'));
 SELECT 'list of structs with a tag that is not a struct';
 SELECT * FROM format(CapnProto, 'number Int64, text String, point Tuple(x Int32, y Int32), values Array(Int32), points Array(Tuple(x Int32, y Int32))', unhex('000000000800000000000000010004000100000000000000000000000000000000000000000000000000000000000000010000000F000000050000000D0000000100000002000000')); -- { serverError INCORRECT_DATA }
 
@@ -133,3 +136,22 @@ SELECT 'truncated segment';
 SELECT * FROM format(CapnProto, 'number Int64, text String, point Tuple(x Int32, y Int32), values Array(Int32), points Array(Tuple(x Int32, y Int32))', unhex('000000000D00000000000000010004002A000000000000000D000000220000000C000000010000000D0000001C0000001100000017000000616263000000000001000000FEFFFFFF0A000000140000001E00000000000000080000000100000003000000040000000500000006')); -- { serverError CANNOT_READ_ALL_DATA }
 SELECT 'two messages';
 SELECT * FROM format(CapnProto, 'number Int64, text String, point Tuple(x Int32, y Int32), values Array(Int32), points Array(Tuple(x Int32, y Int32))', unhex('010000000600000002000000000000000000000001000400010000000000000000000000000000000200000001000000000000000000000000000000000000000000000001000000070000000800000000000000010000000000000000000000'));
+
+-- A list of bits cannot be read from a list of structs. If the elements of the list are larger than a bit,
+-- the size of the element is ignored, and the data of the list is read as bits.
+SET format_schema = '
+@0xc8b5a2d1e3f40719;
+struct Message { flags @0 :List(Bool); }
+';
+SELECT 'bits';
+SELECT * FROM format(CapnProto, 'flags Array(Bool)', unhex('0000000003000000000000000000010001000000190000000500000000000000'));
+SELECT 'bits written as bytes';
+SELECT * FROM format(CapnProto, 'flags Array(Bool)', unhex('00000000030000000000000000000100010000001A0000000500000000000000'));
+SELECT 'bits written as 8 byte numbers';
+SELECT * FROM format(CapnProto, 'flags Array(Bool)', unhex('00000000050000000000000000000100010000001D000000060000000000000001000000000000000100000000000000'));
+SELECT 'bits written as structs';
+SELECT * FROM format(CapnProto, 'flags Array(Bool)', unhex('00000000040000000000000000000100010000000F00000004000000010000000500000000000000')); -- { serverError INCORRECT_DATA }
+SELECT 'bits written as pointers';
+SELECT * FROM format(CapnProto, 'flags Array(Bool)', unhex('00000000030000000000000000000100010000000E0000000000000000000000')); -- { serverError INCORRECT_DATA }
+SELECT 'bits written as nothing';
+SELECT * FROM format(CapnProto, 'flags Array(Bool)', unhex('000000000200000000000000000001000100000018000000')); -- { serverError INCORRECT_DATA }

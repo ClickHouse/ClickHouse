@@ -153,6 +153,9 @@ size_t MessageReader::readSegmentTable(ReadBuffer & in, VectorWithMemoryTracking
 
 void MessageReader::read(ReadBuffer & in, UInt64 max_message_size)
 {
+    /// The segments of the previous message must not be left if reading fails.
+    segments.clear();
+
     VectorWithMemoryTracking<UInt32> segment_sizes;
     size_t table_size = readSegmentTable(in, segment_sizes);
 
@@ -168,10 +171,10 @@ void MessageReader::read(ReadBuffer & in, UInt64 max_message_size)
             message_size,
             max_message_size);
 
-    data.resize(total_words * bytes_per_word);
+    /// The exact size, so that the allocation is not larger than the limit of the message size.
+    data.resize_exact(total_words * bytes_per_word);
     in.readStrict(data.data(), data.size());
 
-    segments.clear();
     segments.reserve(segment_sizes.size());
     const char * position = data.data();
     for (auto size : segment_sizes)
@@ -313,7 +316,8 @@ ListReader PointerReader::getList(ElementSize expected_element_size) const
         if (getKind(tag) != PointerKind::Struct)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Message contains list of structs whose tag is not a struct pointer");
 
-        UInt64 element_count = static_cast<UInt32>(tag) >> 2;
+        /// The number of elements is in the place of the offset, but it has 29 bits like the other sizes of lists.
+        UInt64 element_count = (static_cast<UInt32>(tag) >> 2) & max_list_elements;
         auto struct_size = getStructSize(tag);
         if (element_count * struct_size.total() > word_count)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Message contains list of structs whose elements overrun its size");

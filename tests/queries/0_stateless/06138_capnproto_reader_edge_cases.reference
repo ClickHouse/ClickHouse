@@ -56,6 +56,8 @@ numbers written as 2 byte numbers
 numbers written as 8 byte numbers
 1		(0,0)	[1,3]	[]
 list of structs overruns its size
+list of structs with a count above 29 bits
+1		(0,0)	[]	[(1,2)]
 list of structs with a tag that is not a struct
 text is not terminated
 empty text without terminator
@@ -72,3 +74,12 @@ truncated segment
 two messages
 1		(7,8)	[]	[]
 0		(0,0)	[]	[]
+bits
+[true,false,true]
+bits written as bytes
+[true,false,true]
+bits written as 8 byte numbers
+[false,true,true]
+bits written as structs
+bits written as pointers
+bits written as nothing
