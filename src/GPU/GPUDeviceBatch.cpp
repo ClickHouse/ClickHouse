@@ -7,6 +7,7 @@
 
 #include <Common/Exception.h>
 
+#include <algorithm>
 #include <utility>
 
 namespace DB::ErrorCodes
@@ -105,7 +106,7 @@ GPUDeviceColumn::GPUDeviceColumn(const GPUHostColumn & host, DecompressionBatch 
     decompression.add(host_sizes, sizes_base + before);
 }
 
-void GPUDeviceColumn::finish(size_t rows, cuda::stream_ref stream)
+void GPUDeviceColumn::finish(size_t rows, uint64_t * end, cuda::stream_ref stream)
 {
     if (!isVariable())
     {
@@ -118,20 +119,14 @@ void GPUDeviceColumn::finish(size_t rows, cuda::stream_ref stream)
     if (sizes_bytes != rows * sizeof(UInt64))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The sizes of a GPU column of {} bytes of a batch of {} rows", sizes_bytes, rows);
 
-    /// The sizes are untrusted: bounded as on the CPU, and by the bytes the blocks have, before they become offsets.
+    /// The sizes are untrusted: bounded as on the CPU, and by the bytes the blocks have.
+    chars_limit = std::min<UInt64>(values_bytes, max_total_string_bytes);
     checkCuda(cudaMemsetAsync(offsets, 0, sizeof(UInt64), stream.get()), "Cannot start the offsets of a column of varying width");
-    const UInt64 chars_bytes = endOfSizesUpTo(offsets, offsets + 1, rows, max_total_string_bytes, stream);
-    if (chars_bytes > max_total_string_bytes || chars_bytes > values_bytes)
-        throw Exception(
-            ErrorCodes::INCORRECT_DATA,
-            "The sizes of a String column read on the GPU declare {} bytes, where its blocks have {}, most likely the data is corrupted",
-            chars_bytes,
-            values_bytes);
-    offsetsFromSizes(offsets + 1, rows, offsets, stream);
-    column_view.emplace(DeviceVariableColumn{.offsets = offsets, .chars = values, .rows = rows, .chars_bytes = chars_bytes});
+    offsetsFromSizesWithin(offsets, rows, chars_limit, end, stream);
+    column_view.emplace(DeviceVariableColumn{.offsets = offsets, .chars = values, .rows = rows, .chars_bytes = chars_limit});
 }
 
-GPUFuture<GPUDeviceBatch> copyHostToDevice(const GPUHostBatch & host, std::shared_ptr<StreamPtr> stream)
+GPUUpload copyHostToDevice(const GPUHostBatch & host, std::shared_ptr<StreamPtr> stream)
 {
     if (host.rows > max_batch_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A GPU batch of {} rows, more than a column of cuDF takes", host.rows);
@@ -139,6 +134,16 @@ GPUFuture<GPUDeviceBatch> copyHostToDevice(const GPUHostBatch & host, std::share
     const cuda::stream_ref own{stream->get()};
     GPUPromise<GPUDeviceBatch> promise(GPUDeviceBatch(stream), own);
     GPUDeviceBatch & batch = promise.value();
+    GPUPromise<GPUUploadCheck> checked(GPUUploadCheck{}, own);
+    GPUUploadCheck & check = checked.value();
+
+    /// Whole before anything is queued, as the device fills it.
+    const size_t num_strings = std::ranges::count_if(
+        host.columns, [](const GPUHostColumn & column) { return columnKindOf(column.type) == GPUColumnKind::Variable; });
+    check.string_ends.resize(num_strings * sizeof(UInt64));
+    auto * const ends = reinterpret_cast<uint64_t *>(check.string_ends.data());
+
+    std::optional<GPUUpload> upload;
     waitOnFailure(own, [&]
     {
         DecompressionBatch decompression(own);
@@ -146,13 +151,39 @@ GPUFuture<GPUDeviceBatch> copyHostToDevice(const GPUHostBatch & host, std::share
         for (const GPUHostColumn & column : host.columns)
             batch.device_columns.push_back(GPUDeviceColumn(column, decompression, own));
 
-        /// The host batch is free once it returns.
-        decompression.expand().waitOn(own);
+        check.statuses = decompression.expand();
+        size_t string = 0;
         for (auto & column : batch.device_columns)
-            column.finish(host.rows, own);
+        {
+            if (!column.isVariable())
+            {
+                column.finish(host.rows, nullptr, own);
+                continue;
+            }
+            column.finish(host.rows, ends + string, own);
+            check.string_limits.push_back(column.chars_limit);
+            ++string;
+        }
         batch.num_rows = host.rows;
+
+        /// Recording the events may throw too, while the check owns memory the copies fill.
+        upload.emplace(GPUUpload{.batch = std::move(promise).fulfill(), .check = std::move(checked).fulfill()});
     });
-    return std::move(promise).fulfill();
+    return std::move(*upload);
+}
+
+void GPUUploadCheck::check() const
+{
+    statuses.check();
+    const auto * const ends = reinterpret_cast<const uint64_t *>(string_ends.data());
+    for (size_t i = 0; i < string_limits.size(); ++i)
+    {
+        if (ends[i] > string_limits[i])
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "The sizes of a String column read on the GPU declare more than the {} bytes its blocks have, most likely the data is corrupted",
+                string_limits[i]);
+    }
 }
 
 }

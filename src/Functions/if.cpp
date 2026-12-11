@@ -38,6 +38,7 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
+#include <optional>
 #include <type_traits>
 
 namespace DB
@@ -90,7 +91,7 @@ concept is_native_int_or_decimal_v
     (vr) = *(reinterpret_cast<ResultType *>(&tmp));
 
 template <typename ArrayCond, typename ArrayA, typename ArrayB, typename ArrayResult, typename ResultType>
-inline void fillVectorVector(const ArrayCond & cond, const ArrayA & a, const ArrayB & b, ArrayResult & res)
+inline void fillVectorVector(ArrayCond cond, ArrayA a, ArrayB b, ArrayResult & res)
 {
 
     size_t size = cond.size();
@@ -110,7 +111,7 @@ inline void fillVectorVector(const ArrayCond & cond, const ArrayA & a, const Arr
 }
 
 template <typename ArrayCond, typename ArrayA, typename B, typename ArrayResult, typename ResultType>
-inline void fillVectorConstant(const ArrayCond & cond, const ArrayA & a, B b, ArrayResult & res)
+inline void fillVectorConstant(ArrayCond cond, ArrayA a, B b, ArrayResult & res)
 {
     size_t size = cond.size();
     for (size_t i = 0; i < size; ++i)
@@ -127,7 +128,7 @@ inline void fillVectorConstant(const ArrayCond & cond, const ArrayA & a, B b, Ar
 }
 
 template <typename ArrayCond, typename A, typename ArrayB, typename ArrayResult, typename ResultType>
-inline void fillConstantVector(const ArrayCond & cond, A a, const ArrayB & b, ArrayResult & res)
+inline void fillConstantVector(ArrayCond cond, A a, ArrayB b, ArrayResult & res)
 {
     size_t size = cond.size();
     for (size_t i = 0; i < size; ++i)
@@ -144,7 +145,7 @@ inline void fillConstantVector(const ArrayCond & cond, A a, const ArrayB & b, Ar
 }
 
 template <typename ArrayCond, typename A, typename B, typename ArrayResult, typename ResultType>
-inline void fillConstantConstant(const ArrayCond & cond, A a, B b, ArrayResult & res)
+inline void fillConstantConstant(ArrayCond cond, A a, B b, ArrayResult & res)
 {
     size_t size = cond.size();
 
@@ -186,13 +187,13 @@ inline void fillConstantConstant(const ArrayCond & cond, A a, B b, ArrayResult &
 template <typename A, typename B, typename ResultType>
 struct NumIfImpl
 {
-    using ArrayCond = PaddedPODArray<UInt8>;
-    using ArrayA = typename ColumnVector<A>::Container;
-    using ArrayB = typename ColumnVector<B>::Container;
+    using ArrayCond = PaddedSpan<const UInt8>;
+    using ArrayA = typename ColumnVector<A>::ContainerView;
+    using ArrayB = typename ColumnVector<B>::ContainerView;
     using ColVecResult = ColumnVector<ResultType>;
     using ArrayResult = typename ColVecResult::Container;
 
-    static ColumnPtr vectorVector(const ArrayCond & cond, const ArrayA & a, const ArrayB & b, UInt32)
+    static ColumnPtr vectorVector(ArrayCond cond, ArrayA a, ArrayB b, UInt32)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size);
@@ -201,7 +202,7 @@ struct NumIfImpl
         return col_res;
     }
 
-    static ColumnPtr vectorConstant(const ArrayCond & cond, const ArrayA & a, B b, UInt32)
+    static ColumnPtr vectorConstant(ArrayCond cond, ArrayA a, B b, UInt32)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size);
@@ -210,7 +211,7 @@ struct NumIfImpl
         return col_res;
     }
 
-    static ColumnPtr constantVector(const ArrayCond & cond, A a, const ArrayB & b, UInt32)
+    static ColumnPtr constantVector(ArrayCond cond, A a, ArrayB b, UInt32)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size);
@@ -219,7 +220,7 @@ struct NumIfImpl
         return col_res;
     }
 
-    static ColumnPtr constantConstant(const ArrayCond & cond, A a, B b, UInt32)
+    static ColumnPtr constantConstant(ArrayCond cond, A a, B b, UInt32)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size);
@@ -234,14 +235,14 @@ template <typename A, typename B, typename R>
 struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
 {
     using ResultType = Decimal<R>;
-    using ArrayCond = PaddedPODArray<UInt8>;
-    using ArrayA = typename ColumnDecimal<Decimal<A>>::Container;
-    using ArrayB = typename ColumnDecimal<Decimal<B>>::Container;
+    using ArrayCond = PaddedSpan<const UInt8>;
+    using ArrayA = typename ColumnDecimal<Decimal<A>>::ContainerView;
+    using ArrayB = typename ColumnDecimal<Decimal<B>>::ContainerView;
     using ColVecResult = ColumnDecimal<ResultType>;
     using Block = ColumnsWithTypeAndName;
     using ArrayResult = typename ColVecResult::Container;
 
-    static ColumnPtr vectorVector(const ArrayCond & cond, const ArrayA & a, const ArrayB & b, UInt32 scale)
+    static ColumnPtr vectorVector(ArrayCond cond, ArrayA a, ArrayB b, UInt32 scale)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size, scale);
@@ -250,7 +251,7 @@ struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
         return col_res;
     }
 
-    static ColumnPtr vectorConstant(const ArrayCond & cond, const ArrayA & a, B b, UInt32 scale)
+    static ColumnPtr vectorConstant(ArrayCond cond, ArrayA a, B b, UInt32 scale)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size, scale);
@@ -259,7 +260,7 @@ struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
         return col_res;
     }
 
-    static ColumnPtr constantVector(const ArrayCond & cond, A a, const ArrayB & b, UInt32 scale)
+    static ColumnPtr constantVector(ArrayCond cond, A a, ArrayB b, UInt32 scale)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size, scale);
@@ -268,7 +269,7 @@ struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
         return col_res;
     }
 
-    static ColumnPtr constantConstant(const ArrayCond & cond, A a, B b, UInt32 scale)
+    static ColumnPtr constantConstant(ArrayCond cond, A a, B b, UInt32 scale)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size, scale);
@@ -518,20 +519,25 @@ private:
         {
             right_column = executeConstRightType<T0, T1, ColVecT0, ColVecT1>(cond_col, arguments, col_const_left);
         }
-        else if (const auto * col_arr_left = checkAndGetColumn<ColumnArray>(col_left_untyped))
+        else if constexpr (std::is_same_v<T0, T1>)
         {
-            if (auto col_arr_left_elems = checkAndGetColumn<ColVecT0>(&col_arr_left->getData()))
+            /// Arrays of numbers of different types do not get here: `executeImpl` converts them to the type of the result.
+            /// So the loops over arrays are compiled for every type, and not for every pair of types.
+            if (const auto * col_arr_left = checkAndGetColumn<ColumnArray>(col_left_untyped))
             {
-                right_column = executeRightTypeArray<T0, T1, ColVecT0, ColVecT1>(
-                    cond_col, arguments, result_type, col_arr_left, input_rows_count);
+                if (auto col_arr_left_elems = checkAndGetColumn<ColVecT0>(&col_arr_left->getData()))
+                {
+                    right_column = executeRightTypeArray<T0, T1, ColVecT0, ColVecT1>(
+                        cond_col, arguments, result_type, col_arr_left, input_rows_count);
+                }
             }
-        }
-        else if (const auto * col_const_arr_left = checkAndGetColumnConst<ColumnArray>(col_left_untyped))
-        {
-            if (checkColumn<ColVecT0>(&assert_cast<const ColumnArray &>(col_const_arr_left->getDataColumn()).getData()))
+            else if (const auto * col_const_arr_left = checkAndGetColumnConst<ColumnArray>(col_left_untyped))
             {
-                right_column = executeConstRightTypeArray<T0, T1, ColVecT0, ColVecT1>(
-                    cond_col, arguments, result_type, col_const_arr_left, input_rows_count);
+                if (checkColumn<ColVecT0>(&assert_cast<const ColumnArray &>(col_const_arr_left->getDataColumn()).getData()))
+                {
+                    right_column = executeConstRightTypeArray<T0, T1, ColVecT0, ColVecT1>(
+                        cond_col, arguments, result_type, col_const_arr_left, input_rows_count);
+                }
             }
         }
 
@@ -552,7 +558,7 @@ private:
         const ColumnConst * col_then_const_fixed = checkAndGetColumnConst<ColumnFixedString>(col_then_untyped);
         const ColumnConst * col_else_const_fixed = checkAndGetColumnConst<ColumnFixedString>(col_else_untyped);
 
-        const PaddedPODArray<UInt8> & cond_data = cond_col->getData();
+        PaddedSpan<const UInt8> cond_data = cond_col->getData();
         size_t rows = cond_data.size();
 
         if (isFixedString(result_type))
@@ -641,7 +647,7 @@ private:
         const ColumnConst * col_arr_then_const = checkAndGetColumnConst<ColumnArray>(col_then_untyped);
         const ColumnConst * col_arr_else_const = checkAndGetColumnConst<ColumnArray>(col_else_untyped);
 
-        const PaddedPODArray<UInt8> & cond_data = cond_col->getData();
+        PaddedSpan<const UInt8> cond_data = cond_col->getData();
         size_t rows = cond_data.size();
 
         if ((col_arr_then || col_arr_then_const)
@@ -650,7 +656,13 @@ private:
             auto res = result_type->createColumn();
             auto * col_res = assert_cast<ColumnArray *>(res.get());
 
-            if (col_arr_then && col_arr_else)
+            if (typeid_cast<const ColumnString *>(&col_res->getData()))
+            {
+                const ColumnArray & then_array = col_arr_then ? *col_arr_then : assert_cast<const ColumnArray &>(col_arr_then_const->getDataColumn());
+                const ColumnArray & else_array = col_arr_else ? *col_arr_else : assert_cast<const ColumnArray &>(col_arr_else_const->getDataColumn());
+                executeArraysOfStrings(cond_data, then_array, col_arr_then_const != nullptr, else_array, col_arr_else_const != nullptr, *col_res);
+            }
+            else if (col_arr_then && col_arr_else)
                 conditional(GenericArraySource(*col_arr_then), GenericArraySource(*col_arr_else), GenericArraySink(col_res->getData(), col_res->getOffsets(), rows), cond_data);
             else if (col_arr_then && col_arr_else_const)
                 conditional(GenericArraySource(*col_arr_then), ConstSource<GenericArraySource>(*col_arr_else_const), GenericArraySink(col_res->getData(), col_res->getOffsets(), rows), cond_data);
@@ -664,6 +676,73 @@ private:
         }
 
         return nullptr;
+    }
+
+    static void executeArraysOfStrings(
+        PaddedSpan<const UInt8> cond,
+        const ColumnArray & then_array,
+        bool then_is_const,
+        const ColumnArray & else_array,
+        bool else_is_const,
+        ColumnArray & res)
+    {
+        const auto & then_strings = assert_cast<const ColumnString &>(then_array.getData());
+        const auto & else_strings = assert_cast<const ColumnString &>(else_array.getData());
+        const auto & then_offsets_column = assert_cast<const ColumnArray::ColumnOffsets &>(then_array.getOffsetsColumn());
+        const auto & else_offsets_column = assert_cast<const ColumnArray::ColumnOffsets &>(else_array.getOffsetsColumn());
+
+        auto & res_offsets = res.getOffsets();
+        const size_t rows = cond.size();
+        res_offsets.resize(rows);
+
+        /// In both loops the choice is between the two columns, and the views are taken from the chosen column
+        /// inside the loop, not from both columns before it. A view is a pair of values, and a choice between values
+        /// that are known before the loop is a choice that the compiler may turn into a branch. That branch follows
+        /// the condition, which is data: for a random condition it is mispredicted for half of the rows. It happened
+        /// both ways: with the views taken before the loop, the row number of a constant array was chosen by a branch
+        /// on AArch64 (15% slower), and with the views in an array indexed by the condition, the argument was chosen
+        /// by a branch on x86-64 (up to 17% slower). `__builtin_unpredictable` does not prevent it inside a loop.
+        size_t elements = 0;
+        size_t chars = 0;
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const bool from_then = cond[i];
+            const auto offsets = (from_then ? then_offsets_column : else_offsets_column).getData();
+            const auto string_offsets = (from_then ? then_strings : else_strings).getOffsets();
+            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+            elements += offsets[row] - offsets[row - 1];
+            chars += string_offsets[ssize_t(offsets[row]) - 1] - string_offsets[ssize_t(offsets[row - 1]) - 1];
+            res_offsets[i] = elements;
+        }
+
+        auto & res_strings = assert_cast<ColumnString &>(res.getData());
+        auto & res_chars = res_strings.getChars();
+        auto & res_string_offsets = res_strings.getOffsets();
+        res_chars.resize_exact(chars);
+        res_string_offsets.resize_exact(elements);
+
+        UInt8 * out_chars = res_chars.data();
+        ColumnString::Offset * out_offsets = res_string_offsets.data();
+        ColumnString::Offset out_chars_offset = 0;
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const bool from_then = cond[i];
+            const auto offsets = (from_then ? then_offsets_column : else_offsets_column).getData();
+            const ColumnString & strings = from_then ? then_strings : else_strings;
+            const auto string_offsets = strings.getOffsets();
+            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+
+            const ssize_t begin = offsets[row - 1];
+            const size_t size = offsets[row] - offsets[row - 1];
+            const size_t chars_begin = string_offsets[begin - 1];
+            const size_t chars_size = string_offsets[begin + ssize_t(size) - 1] - chars_begin;
+
+            memcpy(out_chars + out_chars_offset, strings.getChars().data() + chars_begin, chars_size);
+            for (size_t k = 0; k < size; ++k)
+                out_offsets[k] = string_offsets[begin + ssize_t(k)] - chars_begin + out_chars_offset;
+            out_offsets += size;
+            out_chars_offset += chars_size;
+        }
     }
 
     [[nodiscard]] ColumnPtr executeTuple(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
@@ -807,7 +886,7 @@ private:
     }
 
     static void insertFromThenOrElse(
-        IColumn & result, const PaddedPODArray<UInt8> & cond, const IColumn & then_col, const IColumn & else_col)
+        IColumn & result, PaddedSpan<const UInt8> cond, const IColumn & then_col, const IColumn & else_col)
     {
         const bool then_is_const = isColumnConst(then_col);
         const bool else_is_const = isColumnConst(else_col);
@@ -1427,11 +1506,11 @@ public:
             return nullptr;
 
         const ColumnUInt8 * cond_data_col = nullptr;
-        const NullMap * cond_null_map = nullptr;
+        std::optional<NullMapView> cond_null_map;
         if (const auto * cond_nullable = checkAndGetColumn<ColumnNullable>(cond_col.get()))
         {
             cond_data_col = checkAndGetColumn<ColumnUInt8>(&cond_nullable->getNestedColumn());
-            cond_null_map = &cond_nullable->getNullMapData();
+            cond_null_map = cond_nullable->getNullMapData();
         }
         else
             cond_data_col = checkAndGetColumn<ColumnUInt8>(cond_col.get());
@@ -1534,18 +1613,60 @@ public:
             using T0 = typename Types::LeftType;
             using T1 = typename Types::RightType;
 
-            res = executeTyped<T0, T1>(cond_col, arguments, result_type, input_rows_count);
-            return res != nullptr;
+            /// A pair of different types with a 512-bit type has no kernel of its own: there would be many of them
+            /// for the types that are rarely used. The generic implementation converts both branches to the result type.
+            if constexpr (!std::is_same_v<T0, T1> && (sizeof(T0) == sizeof(Int512) || sizeof(T1) == sizeof(Int512)))
+            {
+                return false;
+            }
+            else
+            {
+                res = executeTyped<T0, T1>(cond_col, arguments, result_type, input_rows_count);
+                return res != nullptr;
+            }
         };
 
         DataTypePtr left_type = arg_then.type;
         DataTypePtr right_type = arg_else.type;
 
-        if (const auto * left_array = checkAndGetDataType<DataTypeArray>(arg_then.type.get()))
+        const auto * left_array = checkAndGetDataType<DataTypeArray>(arg_then.type.get());
+        const auto * right_array = checkAndGetDataType<DataTypeArray>(arg_else.type.get());
+
+        if (left_array)
             left_type = left_array->getNestedType();
 
-        if (const auto * right_array = checkAndGetDataType<DataTypeArray>(arg_else.type.get()))
+        if (right_array)
             right_type = right_array->getNestedType();
+
+        /// The typed implementations below select the values as they are stored. In two cases the arguments are converted
+        /// to the type of the result first, and then the implementation for two arguments of the same type does the rest:
+        /// - Decimals with different scales, in arrays or not: their values cannot be selected as they are stored.
+        /// - Arrays of numbers that are stored differently (`Array(UInt8)` and `Array(Int32)`). The loops over arrays
+        ///   are compiled for every type, and not for every pair of types: it would be a lot of code for a rare case.
+        const bool different_scales = isDecimal(left_type) && isDecimal(right_type) && getDecimalScale(*left_type) != getDecimalScale(*right_type);
+
+        bool convert_to_result_type = false;
+        if (left_array && right_array)
+        {
+            /// The types that `callOnBasicTypes` below dispatches.
+            auto is_basic_type = [](const DataTypePtr & type) { return isNumber(type) || isEnum(type); };
+
+            convert_to_result_type = isArray(result_type) && is_basic_type(left_type) && is_basic_type(right_type)
+                && (left_type->getTypeId() != right_type->getTypeId() || different_scales);
+        }
+        else if (!left_array && !right_array)
+        {
+            convert_to_result_type = isDecimal(result_type) && different_scales;
+        }
+
+        if (convert_to_result_type)
+        {
+            arguments[1] = ColumnWithTypeAndName(castColumn(arg_then, result_type), result_type, arg_then.name);
+            arguments[2] = ColumnWithTypeAndName(castColumn(arg_else, result_type), result_type, arg_else.name);
+
+            left_type = left_array ? assert_cast<const DataTypeArray &>(*result_type).getNestedType() : result_type;
+            right_type = left_type;
+        }
 
         /// Special case when one column is Integer and another is UInt64 that can be actually Int64.
         /// The result type for this case is Int64 and we need to change UInt64 type to Int64
