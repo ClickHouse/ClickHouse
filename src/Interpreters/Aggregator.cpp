@@ -2915,8 +2915,10 @@ void Aggregator::prepareAggregateInstructions(
             auto converted_column = column->convertToFullColumnIfConst();
 
             /// A function that ignores repeated values gets every used value of a replicated column once,
-            /// instead of the rows (see `executeWithoutKeyImpl`).
-            if (allow_replicated_argument && converted_column->isReplicated())
+            /// instead of the rows (see `executeWithoutKeyImpl`). Finding the used values pays off only for the blocks
+            /// that repeat their rows, as it is with the dictionary of a `LowCardinality` column below.
+            if (allow_replicated_argument && converted_column->isReplicated()
+                && assert_cast<const ColumnReplicated &>(*converted_column).hasManyRepeatedRows(0, converted_column->size()))
             {
                 has_replicated_argument = true;
                 if (converted_column.get() != aggregate_columns[i][j])
