@@ -4,6 +4,10 @@ left
 right
 -- a LIMIT above the sub-join gives its own estimate: swapped
 right
+-- ORDER BY ... LIMIT pushed below the joins, a LIMIT equal to the estimate of the sub-join: swapped
+right
+-- LIMIT ... WITH TIES equal to the estimate of the sub-join (2 thousand rows, ties keep 2574): written sides
+left
 -- query_plan_join_swap_table = true: swapped
 right
 -- a sub-join with NDV: swapped

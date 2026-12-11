@@ -172,6 +172,9 @@ bool applyRowLimit(RelationStats & stats, UInt64 limit, UInt64 offset, bool with
         if (with_ties && stats.source == RowEstimateSource::PrimaryIndex)
             stats.source = RowEstimateSource::NoStatistics;
     }
+    /// A limit without `WITH TIES` equal to the estimate bounds it, whatever join key was assumed unique.
+    else if (!with_ties && *stats.estimated_rows == limit)
+        stats.estimate_assumes_unique_key = false;
     stats.rows_exact = false;
     return true;
 }

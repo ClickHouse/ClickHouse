@@ -77,6 +77,22 @@ SELECT extract(explain, 'Type: (\\w+)')
 FROM (EXPLAIN SELECT count(), sum(c2.v) FROM (SELECT f.k AS k FROM f JOIN d ON d.k = f.k LIMIT 100) AS s LEFT JOIN c2 ON c2.k = s.k)
 WHERE explain ILIKE '%Type:%' LIMIT 1;
 
+SELECT '-- ORDER BY ... LIMIT pushed below the joins, a LIMIT equal to the estimate of the sub-join: swapped';
+SELECT extract(explain, 'Type: (\\w+)')
+FROM (
+    EXPLAIN SELECT f.k FROM f LEFT JOIN c2 ON c2.k = f.k LEFT JOIN c2 AS c3 ON c3.k = f.k ORDER BY f.v DESC LIMIT 10
+    SETTINGS query_plan_top_k_through_join = 1, query_plan_max_limit_for_top_k_optimization = 1000
+)
+WHERE explain ILIKE '%Type:%' LIMIT 1;
+
+SELECT '-- LIMIT ... WITH TIES equal to the estimate of the sub-join (2 thousand rows, ties keep 2574): written sides';
+SELECT extract(explain, 'Type: (\\w+)')
+FROM (
+    EXPLAIN SELECT count(), sum(c2.v)
+    FROM (SELECT f.k AS k FROM f LEFT JOIN c ON c.k = f.k ORDER BY f.v LIMIT 2000 WITH TIES) AS s LEFT JOIN c2 ON c2.k = s.k
+)
+WHERE explain ILIKE '%Type:%' LIMIT 1;
+
 SELECT '-- query_plan_join_swap_table = true: swapped';
 SELECT extract(explain, 'Type: (\\w+)')
 FROM (
