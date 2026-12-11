@@ -68,14 +68,14 @@ static DataTypePtr rawByteLeafType(const IColumn & column)
 {
     switch (column.getDataType())
     {
-        case TypeIndex::UUID: return std::make_shared<DataTypeUUID>();
-        case TypeIndex::IPv6: return std::make_shared<DataTypeIPv6>();
-        case TypeIndex::Int128: return std::make_shared<DataTypeInt128>();
-        case TypeIndex::UInt128: return std::make_shared<DataTypeUInt128>();
-        case TypeIndex::Int256: return std::make_shared<DataTypeInt256>();
-        case TypeIndex::UInt256: return std::make_shared<DataTypeUInt256>();
-        case TypeIndex::Int512: return std::make_shared<DataTypeInt512>();
-        case TypeIndex::UInt512: return std::make_shared<DataTypeUInt512>();
+        case TypeIndex::UUID: return make_intrusive<DataTypeUUID>();
+        case TypeIndex::IPv6: return make_intrusive<DataTypeIPv6>();
+        case TypeIndex::Int128: return make_intrusive<DataTypeInt128>();
+        case TypeIndex::UInt128: return make_intrusive<DataTypeUInt128>();
+        case TypeIndex::Int256: return make_intrusive<DataTypeInt256>();
+        case TypeIndex::UInt256: return make_intrusive<DataTypeUInt256>();
+        case TypeIndex::Int512: return make_intrusive<DataTypeInt512>();
+        case TypeIndex::UInt512: return make_intrusive<DataTypeUInt512>();
         default: return nullptr;
     }
 }
@@ -97,7 +97,7 @@ DataTypePtr matchColumnNullability(const DataTypePtr & type, const ColumnPtr & c
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(nested_type.get()))
     {
         const auto & array_column = assert_cast<const ColumnArray &>(nested_column);
-        nested_type = std::make_shared<DataTypeArray>(
+        nested_type = make_intrusive<DataTypeArray>(
             matchColumnNullability(array_type->getNestedType(), array_column.getDataPtr()));
     }
     else if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_type.get()))
@@ -107,13 +107,13 @@ DataTypePtr matchColumnNullability(const DataTypePtr & type, const ColumnPtr & c
         for (size_t i = 0; i < elements.size(); ++i)
             elements[i] = matchColumnNullability(tuple_type->getElement(i), tuple_column.getColumnPtr(i));
         nested_type = tuple_type->hasExplicitNames()
-            ? std::make_shared<DataTypeTuple>(elements, tuple_type->getElementNames())
-            : std::make_shared<DataTypeTuple>(elements);
+            ? make_intrusive<DataTypeTuple>(elements, tuple_type->getElementNames())
+            : make_intrusive<DataTypeTuple>(elements);
     }
     else if (const auto * map_type = typeid_cast<const DataTypeMap *>(nested_type.get()))
     {
         const auto & entries = assert_cast<const ColumnMap &>(nested_column).getNestedData();
-        nested_type = std::make_shared<DataTypeMap>(
+        nested_type = make_intrusive<DataTypeMap>(
             matchColumnNullability(map_type->getKeyType(), entries.getColumnPtr(0)),
             matchColumnNullability(map_type->getValueType(), entries.getColumnPtr(1)));
     }
@@ -125,7 +125,7 @@ DataTypePtr matchColumnNullability(const DataTypePtr & type, const ColumnPtr & c
             const DataTypePtr & dictionary_type = low_cardinality_type->getDictionaryType();
             if (isStringOrFixedString(removeNullable(dictionary_type)))
                 if (DataTypePtr leaf = rawByteLeafType(*low_cardinality_column->getDictionary().getNestedNotNullableColumn()))
-                    nested_type = std::make_shared<DataTypeLowCardinality>(dictionary_type->isNullable() ? makeNullable(leaf) : leaf);
+                    nested_type = make_intrusive<DataTypeLowCardinality>(dictionary_type->isNullable() ? makeNullable(leaf) : leaf);
         }
     }
     else if (isStringOrFixedString(nested_type))
@@ -140,7 +140,7 @@ DataTypePtr matchColumnNullability(const DataTypePtr & type, const ColumnPtr & c
                 nested_type->getName(), nested_column.getName());
     }
 
-    return is_nullable ? std::make_shared<DataTypeNullable>(nested_type) : nested_type;
+    return is_nullable ? make_intrusive<DataTypeNullable>(nested_type) : nested_type;
 }
 
 namespace
@@ -233,7 +233,7 @@ DataTypes tupleElementHints(const DataTypePtr & hint, const Strings & field_name
 DataTypePtr mapEntriesHint(const DataTypePtr & hint)
 {
     if (const auto * map = typeid_cast<const DataTypeMap *>(stripHint(hint).get()))
-        return std::make_shared<DataTypeTuple>(DataTypes{map->getKeyType(), map->getValueType()});
+        return make_intrusive<DataTypeTuple>(DataTypes{map->getKeyType(), map->getValueType()});
     return nullptr;
 }
 
@@ -446,13 +446,13 @@ DataTypePtr mergeDecodingRequirements(const DataTypePtr & kept, const DataTypePt
     if (const auto * kept_array = typeid_cast<const DataTypeArray *>(kept_stripped.get()))
     {
         if (const auto * other_array = typeid_cast<const DataTypeArray *>(other_stripped.get()))
-            merged = std::make_shared<DataTypeArray>(
+            merged = make_intrusive<DataTypeArray>(
                 mergeDecodingRequirements(kept_array->getNestedType(), other_array->getNestedType(), case_insensitive));
     }
     else if (const auto * kept_map = typeid_cast<const DataTypeMap *>(kept_stripped.get()))
     {
         if (const auto * other_map = typeid_cast<const DataTypeMap *>(other_stripped.get()))
-            merged = std::make_shared<DataTypeMap>(
+            merged = make_intrusive<DataTypeMap>(
                 mergeDecodingRequirements(kept_map->getKeyType(), other_map->getKeyType(), case_insensitive),
                 mergeDecodingRequirements(kept_map->getValueType(), other_map->getValueType(), case_insensitive));
     }
@@ -477,7 +477,7 @@ DataTypePtr mergeDecodingRequirements(const DataTypePtr & kept, const DataTypePt
                     names.push_back(other_name);
                 }
             }
-            merged = std::make_shared<DataTypeTuple>(std::move(elements), std::move(names));
+            merged = make_intrusive<DataTypeTuple>(std::move(elements), std::move(names));
         }
         else if (other_tuple && !kept_tuple->hasExplicitNames() && !other_tuple->hasExplicitNames()
             && kept_tuple->getElements().size() == other_tuple->getElements().size())
@@ -485,11 +485,11 @@ DataTypePtr mergeDecodingRequirements(const DataTypePtr & kept, const DataTypePt
             DataTypes elements(kept_tuple->getElements().size());
             for (size_t i = 0; i < elements.size(); ++i)
                 elements[i] = mergeDecodingRequirements(kept_tuple->getElement(i), other_tuple->getElement(i), case_insensitive);
-            merged = std::make_shared<DataTypeTuple>(std::move(elements));
+            merged = make_intrusive<DataTypeTuple>(std::move(elements));
         }
         /// A `Nullable` tuple keeps the null map of the struct.
         if (merged && (kept->isNullable() || other->isNullable()))
-            merged = std::make_shared<DataTypeNullable>(merged);
+            merged = make_intrusive<DataTypeNullable>(merged);
     }
 
     if (merged)
@@ -506,7 +506,7 @@ DataTypePtr mergeDecodingRequirements(const DataTypePtr & kept, const DataTypePt
 DataTypePtr nameTuplesAsDecoded(const DataTypePtr & hint, const ArrowField & field, bool case_insensitive)
 {
     if (const auto * nullable = typeid_cast<const DataTypeNullable *>(hint.get()))
-        return std::make_shared<DataTypeNullable>(nameTuplesAsDecoded(nullable->getNestedType(), field, case_insensitive));
+        return make_intrusive<DataTypeNullable>(nameTuplesAsDecoded(nullable->getNestedType(), field, case_insensitive));
 
     const ArrowType & type = field.type;
     switch (type.kind)
@@ -517,7 +517,7 @@ DataTypePtr nameTuplesAsDecoded(const DataTypePtr & hint, const ArrowField & fie
         case TypeKind::ListView:
         case TypeKind::LargeListView:
             if (const auto * array = typeid_cast<const DataTypeArray *>(hint.get()))
-                return std::make_shared<DataTypeArray>(nameTuplesAsDecoded(array->getNestedType(), type.children.at(0), case_insensitive));
+                return make_intrusive<DataTypeArray>(nameTuplesAsDecoded(array->getNestedType(), type.children.at(0), case_insensitive));
             return hint;
         case TypeKind::Map:
         {
@@ -525,7 +525,7 @@ DataTypePtr nameTuplesAsDecoded(const DataTypePtr & hint, const ArrowField & fie
             const auto & entries = type.children.at(0).type.children;
             if (!map || entries.size() != 2)
                 return hint;
-            return std::make_shared<DataTypeMap>(
+            return make_intrusive<DataTypeMap>(
                 nameTuplesAsDecoded(map->getKeyType(), entries[0], case_insensitive),
                 nameTuplesAsDecoded(map->getValueType(), entries[1], case_insensitive));
         }
@@ -542,7 +542,7 @@ DataTypePtr nameTuplesAsDecoded(const DataTypePtr & hint, const ArrowField & fie
                 DataTypes elements = tuple->getElements();
                 for (size_t i = 0; i < elements.size() && i < children.size(); ++i)
                     elements[i] = nameTuplesAsDecoded(elements[i], children[i], case_insensitive);
-                return std::make_shared<DataTypeTuple>(std::move(elements));
+                return make_intrusive<DataTypeTuple>(std::move(elements));
             }
             if (tuple->hasExplicitNames())
             {
@@ -565,7 +565,7 @@ DataTypePtr nameTuplesAsDecoded(const DataTypePtr & hint, const ArrowField & fie
                     elements[i] = nameTuplesAsDecoded(elements[i], children[*fields[i]], case_insensitive);
                     names[i] = field_names[*fields[i]];
                 }
-                return std::make_shared<DataTypeTuple>(std::move(elements), std::move(names));
+                return make_intrusive<DataTypeTuple>(std::move(elements), std::move(names));
             }
             /// The elements past the fields of the struct are matched with none, and do not affect decoding.
             const size_t size = std::min(tuple->getElements().size(), children.size());
@@ -578,7 +578,7 @@ DataTypePtr nameTuplesAsDecoded(const DataTypePtr & hint, const ArrowField & fie
                 elements.push_back(nameTuplesAsDecoded(tuple->getElement(i), children[i], case_insensitive));
                 names.push_back(children[i].name);
             }
-            return std::make_shared<DataTypeTuple>(std::move(elements), std::move(names));
+            return make_intrusive<DataTypeTuple>(std::move(elements), std::move(names));
         }
         default:
             return hint;
@@ -594,7 +594,7 @@ DataTypePtr nameTuplesBelowListsAsDecoded(const DataTypePtr & type, const ArrowF
     const auto * array = typeid_cast<const DataTypeArray *>(type.get());
     if (!array)
         return type;
-    return std::make_shared<DataTypeArray>(nameTuplesBelowListsAsDecoded(array->getNestedType(), field, list_depth - 1, case_insensitive));
+    return make_intrusive<DataTypeArray>(nameTuplesBelowListsAsDecoded(array->getNestedType(), field, list_depth - 1, case_insensitive));
 }
 
 String hintName(const DataTypePtr & hint)
@@ -2222,7 +2222,7 @@ ColumnPtr RecordBatchDecoder::decodeDictionary(
     /// and other value types gather the same compact keys into a plain column.
     if (allow_low_cardinality && value_type->canBeInsideLowCardinality())
     {
-        auto low_cardinality_type = std::make_shared<DataTypeLowCardinality>(value_type);
+        auto low_cardinality_type = make_intrusive<DataTypeLowCardinality>(value_type);
         auto column = low_cardinality_type->createColumn();
         assert_cast<ColumnLowCardinality &>(*column).insertRangeFromDictionaryEncodedColumn(*keys, *indexes);
         return column;
@@ -2354,7 +2354,7 @@ ColumnPtr RecordBatchDecoder::decodeUnion(const ArrowField & field, size_t rows,
     const DataTypes element_types = unionElementTypes(type, settings, /*allow_null_type=*/true);
     chassert(element_types.size() == variant_types.size());
     const auto converted = [&](size_t l) { return element_types[l]->getName() != variant_types[l]->getName(); };
-    auto variant_data_type = std::make_shared<DataTypeVariant>(element_types);
+    auto variant_data_type = make_intrusive<DataTypeVariant>(element_types);
     /// `DataTypeVariant` deduplicates its element types by name, but the decoder keeps one local column
     /// per Arrow union child. If two children map to the same ClickHouse type, the locals would both point
     /// at a single global discriminator, producing a `ColumnVariant` whose physical layout does not match
@@ -3001,7 +3001,7 @@ RecordBatchDecoder::DecodedColumn RecordBatchDecoder::decodeBatchColumn(
         const DataTypePtr & value_type = dictionary.segments.front().type;
         decoded.type = effective_field.nullable ? value_type : removeNullable(value_type);
         if (decoded.type->canBeInsideLowCardinality())
-            decoded.type = std::make_shared<DataTypeLowCardinality>(decoded.type);
+            decoded.type = make_intrusive<DataTypeLowCardinality>(decoded.type);
     }
     else
         decoded.type = fieldToCHType(effective_field, settings, isNullableField(effective_field), /*allow_null_type=*/true);

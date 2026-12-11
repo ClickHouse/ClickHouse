@@ -734,7 +734,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
                 return {col, from_type};
             if (new_nested->canBeInsideNullable())
                 return {ColumnNullable::create(new_nested, col_nullable->getNullMapColumnPtr()),
-                        std::make_shared<DataTypeNullable>(new_nested_type)};
+                        make_intrusive<DataTypeNullable>(new_nested_type)};
             return {std::move(new_nested), std::move(new_nested_type)};
         }
     }
@@ -753,7 +753,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
         /// The immutable factory shares both children; `IColumn::mutate` here would deep-clone the
         /// (possibly unchanged and shared) element column just to rewrap it.
         auto new_arr = ColumnArray::create(new_data, col_arr.getOffsetsPtr());
-        return {std::move(new_arr), std::make_shared<DataTypeArray>(new_data_type)};
+        return {std::move(new_arr), make_intrusive<DataTypeArray>(new_data_type)};
     }
 
     if (from_tup)
@@ -791,8 +791,8 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
         if (!changed)
             return {col, from_type};
         DataTypePtr new_tuple_type = from_tup->hasExplicitNames()
-            ? std::make_shared<DataTypeTuple>(new_types, from_names)
-            : std::make_shared<DataTypeTuple>(new_types);
+            ? make_intrusive<DataTypeTuple>(new_types, from_names)
+            : make_intrusive<DataTypeTuple>(new_types);
         return {ColumnTuple::create(new_cols), std::move(new_tuple_type)};
     }
 
@@ -804,7 +804,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
         const auto & col_entries = assert_cast<const ColumnMap &>(*col).getNestedColumn();
         /// A Map is physically an Array(Tuple(key, value)); recurse into the entries so raw-byte keys/values
         /// convert, then rewrap. The entries are never NULL, so no struct covers the keys and values.
-        auto from_entries = std::make_shared<DataTypeTuple>(DataTypes{from_map->getKeyType(), from_map->getValueType()});
+        auto from_entries = make_intrusive<DataTypeTuple>(DataTypes{from_map->getKeyType(), from_map->getValueType()});
         auto [new_entries, new_entries_type] = reinterpretRawBytes(
             col_entries.getDataPtr(), from_entries, entries_target, /*ancestor_nulls=*/std::nullopt, case_insensitive,
             childField(field, 0), format_settings, repair_variants,
@@ -813,7 +813,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
         if (new_entries.get() == col_entries.getDataPtr().get() && new_entries_type.get() == from_entries.get())
             return {col, from_type};
         const auto & new_tuple = assert_cast<const DataTypeTuple &>(*new_entries_type);
-        auto new_map_type = std::make_shared<DataTypeMap>(new_tuple.getElement(0), new_tuple.getElement(1));
+        auto new_map_type = make_intrusive<DataTypeMap>(new_tuple.getElement(0), new_tuple.getElement(1));
         return {ColumnMap::create(ColumnArray::create(new_entries, col_entries.getOffsetsPtr())), std::move(new_map_type)};
     }
 
@@ -839,14 +839,14 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
     /// restored by the later cast.
     const auto with_source_nullability = [&](DataTypePtr type) -> DataTypePtr
     {
-        return nullable ? std::make_shared<DataTypeNullable>(std::move(type)) : type;
+        return nullable ? make_intrusive<DataTypeNullable>(std::move(type)) : type;
     };
 
     /// A `date32` under a Decimal hint was read as the raw day number (`date32_as_number` in the
     /// decoder), and no `Date32` -> Decimal cast exists; re-declare the (physically `Int32`) column as
     /// `Int32` so the ordinary Int -> Decimal cast finishes the conversion.
     if (WhichDataType(from_no_null).isDate32() && isDecimal(to_leaf))
-        return {col, with_source_nullability(std::make_shared<DataTypeInt32>())};
+        return {col, with_source_nullability(make_intrusive<DataTypeInt32>())};
     /// The same for the values of a dictionary, which are registered without the post-decode rewrite when the
     /// field is decoded for several requested columns (see `DictionaryUse::keep_raw_bytes`). The values of a
     /// `LowCardinality(Date32)` are physically `Int32` too, so only the declared type changes.
@@ -855,8 +855,8 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
         const DataTypePtr & dictionary_type = low_cardinality_type->getDictionaryType();
         if (WhichDataType(removeNullable(dictionary_type)).isDate32() && isDecimal(to_leaf))
         {
-            const DataTypePtr int_type = std::make_shared<DataTypeInt32>();
-            return {col, with_source_nullability(std::make_shared<DataTypeLowCardinality>(
+            const DataTypePtr int_type = make_intrusive<DataTypeInt32>();
+            return {col, with_source_nullability(make_intrusive<DataTypeLowCardinality>(
                 dictionary_type->isNullable() ? makeNullable(int_type) : int_type))};
         }
     }
@@ -882,7 +882,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
             {
                 if (nullable && to_leaf->canBeInsideNullable())
                     return {ColumnNullable::create(std::move(typed), nullable->getNullMapColumnPtr()),
-                            std::make_shared<DataTypeNullable>(to_leaf)};
+                            make_intrusive<DataTypeNullable>(to_leaf)};
                 return {ColumnPtr(std::move(typed)), to_leaf};
             }
         }
@@ -1009,7 +1009,7 @@ std::pair<ColumnPtr, DataTypePtr> repairVariantElements(
         new_types[local] = std::move(element_type);
     }
 
-    auto new_variant_type = std::make_shared<DataTypeVariant>(new_types);
+    auto new_variant_type = make_intrusive<DataTypeVariant>(new_types);
     const DataTypes & new_alternatives = new_variant_type->getVariants();
     chassert(new_alternatives.size() == new_types.size());
     VectorWithMemoryTracking<ColumnVariant::Discriminator> new_local_to_global(num_elements);
@@ -1072,7 +1072,7 @@ DataTypePtr requestedTypeOrSubcolumns(
             array->getNestedType(), path, array_depth + 1, find_requested, case_insensitive, requested_element);
         if (element.get() == requested_element.get())
             return requested;
-        return std::make_shared<DataTypeArray>(element);
+        return make_intrusive<DataTypeArray>(element);
     }
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(stripped.get()))
     {
@@ -1093,8 +1093,8 @@ DataTypePtr requestedTypeOrSubcolumns(
         if (!merged)
             return requested;
         if (tuple->hasExplicitNames())
-            return std::make_shared<DataTypeTuple>(std::move(elements), tuple->getElementNames());
-        return std::make_shared<DataTypeTuple>(std::move(elements));
+            return make_intrusive<DataTypeTuple>(std::move(elements), tuple->getElementNames());
+        return make_intrusive<DataTypeTuple>(std::move(elements));
     }
     if (const auto * map = typeid_cast<const DataTypeMap *>(stripped.get()))
     {
@@ -1107,7 +1107,7 @@ DataTypePtr requestedTypeOrSubcolumns(
             map->getValueType(), childRequestPath(path, "values"), array_depth + 1, find_requested, case_insensitive, requested_value);
         if (key.get() == requested_key.get() && value.get() == requested_value.get())
             return requested;
-        return std::make_shared<DataTypeMap>(key ? mapKeyHint(key) : map->getKeyType(), value ? value : map->getValueType());
+        return make_intrusive<DataTypeMap>(key ? mapKeyHint(key) : map->getKeyType(), value ? value : map->getValueType());
     }
     return requested;
 }
@@ -1132,7 +1132,7 @@ std::pair<ColumnPtr, DataTypePtr> dropVisibilityOnlyNulls(
             return {std::move(nested), std::move(nested_type)};
         if (nested.get() == nullable->getNestedColumnPtr().get())
             return {column, type};
-        return {ColumnNullable::create(nested, nullable->getNullMapColumnPtr()), std::make_shared<DataTypeNullable>(nested_type)};
+        return {ColumnNullable::create(nested, nullable->getNullMapColumnPtr()), make_intrusive<DataTypeNullable>(nested_type)};
     }
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
     {
@@ -1143,7 +1143,7 @@ std::pair<ColumnPtr, DataTypePtr> dropVisibilityOnlyNulls(
             array->getDataPtr(), array_type->getNestedType(), position, visibility_only);
         if (data.get() == array->getDataPtr().get())
             return {column, type};
-        return {ColumnArray::create(data, array->getOffsetsPtr()), std::make_shared<DataTypeArray>(data_type)};
+        return {ColumnArray::create(data, array->getOffsetsPtr()), make_intrusive<DataTypeArray>(data_type)};
     }
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))
     {
@@ -1162,8 +1162,8 @@ std::pair<ColumnPtr, DataTypePtr> dropVisibilityOnlyNulls(
         if (!changed)
             return {column, type};
         return {ColumnTuple::create(columns),
-                tuple_type->hasExplicitNames() ? std::make_shared<DataTypeTuple>(types, tuple_type->getElementNames())
-                                               : std::make_shared<DataTypeTuple>(types)};
+                tuple_type->hasExplicitNames() ? make_intrusive<DataTypeTuple>(types, tuple_type->getElementNames())
+                                               : make_intrusive<DataTypeTuple>(types)};
     }
     if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
     {
@@ -1178,7 +1178,7 @@ std::pair<ColumnPtr, DataTypePtr> dropVisibilityOnlyNulls(
         if (keys.get() == entries.getColumnPtr(0).get() && values.get() == entries.getColumnPtr(1).get())
             return {column, type};
         return {ColumnMap::create(ColumnArray::create(ColumnTuple::create(Columns{keys, values}), map->getNestedColumn().getOffsetsPtr())),
-                std::make_shared<DataTypeMap>(keys_type, values_type)};
+                make_intrusive<DataTypeMap>(keys_type, values_type)};
     }
     return {column, type};
 }
@@ -1207,7 +1207,7 @@ std::pair<ColumnPtr, DataTypePtr> restoreOwnNulls(
             own_nullable->getNestedColumnPtr(), own_nullable_type->getNestedType());
         if (!nested->canBeInsideNullable())
             return {std::move(nested), std::move(nested_type)};
-        return {ColumnNullable::create(nested, own_nullable->getNullMapColumnPtr()), std::make_shared<DataTypeNullable>(nested_type)};
+        return {ColumnNullable::create(nested, own_nullable->getNullMapColumnPtr()), make_intrusive<DataTypeNullable>(nested_type)};
     }
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
     {
@@ -1220,7 +1220,7 @@ std::pair<ColumnPtr, DataTypePtr> restoreOwnNulls(
             array->getDataPtr(), array_type->getNestedType(), own_array->getDataPtr(), own_array_type->getNestedType());
         if (data.get() == array->getDataPtr().get())
             return {column, type};
-        return {ColumnArray::create(data, array->getOffsetsPtr()), std::make_shared<DataTypeArray>(data_type)};
+        return {ColumnArray::create(data, array->getOffsetsPtr()), make_intrusive<DataTypeArray>(data_type)};
     }
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))
     {
@@ -1242,8 +1242,8 @@ std::pair<ColumnPtr, DataTypePtr> restoreOwnNulls(
         if (!changed)
             return {column, type};
         return {ColumnTuple::create(columns),
-                tuple_type->hasExplicitNames() ? std::make_shared<DataTypeTuple>(types, tuple_type->getElementNames())
-                                               : std::make_shared<DataTypeTuple>(types)};
+                tuple_type->hasExplicitNames() ? make_intrusive<DataTypeTuple>(types, tuple_type->getElementNames())
+                                               : make_intrusive<DataTypeTuple>(types)};
     }
     if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
     {
@@ -1261,7 +1261,7 @@ std::pair<ColumnPtr, DataTypePtr> restoreOwnNulls(
         if (keys.get() == entries.getColumnPtr(0).get() && values.get() == entries.getColumnPtr(1).get())
             return {column, type};
         return {ColumnMap::create(ColumnArray::create(ColumnTuple::create(Columns{keys, values}), map->getNestedColumn().getOffsetsPtr())),
-                std::make_shared<DataTypeMap>(keys_type, values_type)};
+                make_intrusive<DataTypeMap>(keys_type, values_type)};
     }
     return {column, type};
 }
@@ -1310,7 +1310,7 @@ std::pair<ColumnPtr, DataTypePtr> pushDownVisibilityOnlyNulls(
                         nested_nullable->getNestedColumnPtr(),
                         unionNullMapColumns(nested_nullable->getNullMapColumn(), nullable->getNullMapColumn())),
                     new_nested_type};
-        return {ColumnNullable::create(nested, nullable->getNullMapColumnPtr()), std::make_shared<DataTypeNullable>(new_nested_type)};
+        return {ColumnNullable::create(nested, nullable->getNullMapColumnPtr()), make_intrusive<DataTypeNullable>(new_nested_type)};
     }
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
     {
@@ -1321,7 +1321,7 @@ std::pair<ColumnPtr, DataTypePtr> pushDownVisibilityOnlyNulls(
             array->getDataPtr(), array_type->getNestedType(), position, visibility_only, /*hidden=*/nullptr);
         if (data.get() == array->getDataPtr().get())
             return {column, type};
-        return {ColumnArray::create(data, array->getOffsetsPtr()), std::make_shared<DataTypeArray>(data_type)};
+        return {ColumnArray::create(data, array->getOffsetsPtr()), make_intrusive<DataTypeArray>(data_type)};
     }
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))
     {
@@ -1340,8 +1340,8 @@ std::pair<ColumnPtr, DataTypePtr> pushDownVisibilityOnlyNulls(
         if (!changed)
             return {column, type};
         return {ColumnTuple::create(columns),
-                tuple_type->hasExplicitNames() ? std::make_shared<DataTypeTuple>(types, tuple_type->getElementNames())
-                                               : std::make_shared<DataTypeTuple>(types)};
+                tuple_type->hasExplicitNames() ? make_intrusive<DataTypeTuple>(types, tuple_type->getElementNames())
+                                               : make_intrusive<DataTypeTuple>(types)};
     }
     if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
     {
@@ -1356,7 +1356,7 @@ std::pair<ColumnPtr, DataTypePtr> pushDownVisibilityOnlyNulls(
         if (keys.get() == entries.getColumnPtr(0).get() && values.get() == entries.getColumnPtr(1).get())
             return {column, type};
         return {ColumnMap::create(ColumnArray::create(ColumnTuple::create(Columns{keys, values}), map->getNestedColumn().getOffsetsPtr())),
-                std::make_shared<DataTypeMap>(keys_type, values_type)};
+                make_intrusive<DataTypeMap>(keys_type, values_type)};
     }
 
     if (!hidden)
@@ -1373,7 +1373,7 @@ std::pair<ColumnPtr, DataTypePtr> pushDownVisibilityOnlyNulls(
                 leaf_type};
     if (!leaf->canBeInsideNullable())
         return {column, type};
-    return {ColumnNullable::create(leaf, hidden), std::make_shared<DataTypeNullable>(leaf_type)};
+    return {ColumnNullable::create(leaf, hidden), make_intrusive<DataTypeNullable>(leaf_type)};
 }
 
 /// `type` without `Nullable` and `LowCardinality` at every level: what `pushDownVisibilityOnlyNulls` can change.
@@ -1381,17 +1381,17 @@ DataTypePtr typeWithoutNullability(const DataTypePtr & type)
 {
     DataTypePtr stripped = removeNullable(recursiveRemoveLowCardinality(type));
     if (const auto * array = typeid_cast<const DataTypeArray *>(stripped.get()))
-        return std::make_shared<DataTypeArray>(typeWithoutNullability(array->getNestedType()));
+        return make_intrusive<DataTypeArray>(typeWithoutNullability(array->getNestedType()));
     if (const auto * map = typeid_cast<const DataTypeMap *>(stripped.get()))
-        return std::make_shared<DataTypeMap>(typeWithoutNullability(map->getKeyType()), typeWithoutNullability(map->getValueType()));
+        return make_intrusive<DataTypeMap>(typeWithoutNullability(map->getKeyType()), typeWithoutNullability(map->getValueType()));
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(stripped.get()))
     {
         DataTypes elements = tuple->getElements();
         for (auto & element : elements)
             element = typeWithoutNullability(element);
         if (tuple->hasExplicitNames())
-            return std::make_shared<DataTypeTuple>(std::move(elements), tuple->getElementNames());
-        return std::make_shared<DataTypeTuple>(std::move(elements));
+            return make_intrusive<DataTypeTuple>(std::move(elements), tuple->getElementNames());
+        return make_intrusive<DataTypeTuple>(std::move(elements));
     }
     return stripped;
 }
@@ -1425,7 +1425,7 @@ std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
         auto [nested, new_nested_type] = dropUnrequestedStructNulls(nullable->getNestedColumnPtr(), nested_type, to_stripped, case_insensitive);
         if (nested.get() == nullable->getNestedColumnPtr().get())
             return {column, type};
-        return {ColumnNullable::create(nested, nullable->getNullMapColumnPtr()), std::make_shared<DataTypeNullable>(new_nested_type)};
+        return {ColumnNullable::create(nested, nullable->getNullMapColumnPtr()), make_intrusive<DataTypeNullable>(new_nested_type)};
     }
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
     {
@@ -1436,7 +1436,7 @@ std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
             array->getDataPtr(), array_type->getNestedType(), ArrowIPC::arrayElementHint(to_stripped), case_insensitive);
         if (data.get() == array->getDataPtr().get())
             return {column, type};
-        return {ColumnArray::create(data, array->getOffsetsPtr()), std::make_shared<DataTypeArray>(data_type)};
+        return {ColumnArray::create(data, array->getOffsetsPtr()), make_intrusive<DataTypeArray>(data_type)};
     }
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))
     {
@@ -1457,8 +1457,8 @@ std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
         if (!changed)
             return {column, type};
         return {ColumnTuple::create(columns),
-                tuple_type->hasExplicitNames() ? std::make_shared<DataTypeTuple>(types, tuple_type->getElementNames())
-                                               : std::make_shared<DataTypeTuple>(types)};
+                tuple_type->hasExplicitNames() ? make_intrusive<DataTypeTuple>(types, tuple_type->getElementNames())
+                                               : make_intrusive<DataTypeTuple>(types)};
     }
     if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
     {
@@ -1474,7 +1474,7 @@ std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
         if (keys.get() == entries.getColumnPtr(0).get() && values.get() == entries.getColumnPtr(1).get())
             return {column, type};
         return {ColumnMap::create(ColumnArray::create(ColumnTuple::create(Columns{keys, values}), map->getNestedColumn().getOffsetsPtr())),
-                std::make_shared<DataTypeMap>(keys_type, values_type)};
+                make_intrusive<DataTypeMap>(keys_type, values_type)};
     }
     return {column, type};
 }
@@ -1569,7 +1569,7 @@ DataTypePtr keyLookupSourceHint(
             path, array_depth + 1, find_requested, case_insensitive, format_settings);
         if (!element_hint)
             return nullptr;
-        return std::make_shared<DataTypeArray>(element_hint);
+        return make_intrusive<DataTypeArray>(element_hint);
     }
 
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(stripped.get()))
@@ -1609,10 +1609,10 @@ DataTypePtr keyLookupSourceHint(
             /// decoded. An unnamed tuple is matched by position, so the other elements get their decoded types,
             /// which keep them as they are.
             if (tuple->hasExplicitNames())
-                return std::make_shared<DataTypeTuple>(DataTypes{element_hint}, Strings{element_name});
+                return make_intrusive<DataTypeTuple>(DataTypes{element_hint}, Strings{element_name});
             DataTypes elements = tuple->getElements();
             elements[i] = std::move(element_hint);
-            return std::make_shared<DataTypeTuple>(std::move(elements));
+            return make_intrusive<DataTypeTuple>(std::move(elements));
         }
         return nullptr;
     }
@@ -1629,7 +1629,7 @@ DataTypePtr keyLookupSourceHint(
             if (!key_hint)
                 key_hint = map->getKeyType();
             /// The whole rest of the name is the serialized key, so the looked-up value has the requested type.
-            return std::make_shared<DataTypeMap>(mapKeyHint(key_hint), subcolumn_type);
+            return make_intrusive<DataTypeMap>(mapKeyHint(key_hint), subcolumn_type);
         }
         if ((component == "keys" || component == "values") && !rest.empty())
         {
@@ -1637,14 +1637,14 @@ DataTypePtr keyLookupSourceHint(
             const DataTypePtr & element_type = keys ? map->getKeyType() : map->getValueType();
             DataTypePtr requested_elements;
             if (requested_map)
-                requested_elements = std::make_shared<DataTypeArray>(keys ? requested_map->getKeyType() : requested_map->getValueType());
+                requested_elements = make_intrusive<DataTypeArray>(keys ? requested_map->getKeyType() : requested_map->getValueType());
             DataTypePtr elements_hint = keyLookupSourceHint(
-                std::make_shared<DataTypeArray>(element_type), rest, subcolumn_type, requested_elements, child_path(component),
+                make_intrusive<DataTypeArray>(element_type), rest, subcolumn_type, requested_elements, child_path(component),
                 array_depth, find_requested, case_insensitive, format_settings);
             if (!elements_hint)
                 return nullptr;
             const DataTypePtr element_hint = assert_cast<const DataTypeArray &>(*elements_hint).getNestedType();
-            return std::make_shared<DataTypeMap>(
+            return make_intrusive<DataTypeMap>(
                 keys ? mapKeyHint(element_hint) : map->getKeyType(), keys ? map->getValueType() : element_hint);
         }
     }
