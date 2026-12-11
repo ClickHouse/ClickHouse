@@ -1770,7 +1770,7 @@ size_t visitFingerprintSample(
             if (short_block_history && row + 1 < rows)
             {
                 if (auto next = keys.eligibleValueRow(block.getSelector()[row + 1]))
-                    short_block_history->observeShortBlockPair(key, keys.key(*next));
+                    short_block_history->observeShortBlockPair(short_block_history->monitored_short_rows - rows + row, key, keys.key(*next));
             }
         }
     };
@@ -2292,21 +2292,23 @@ bool HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block, std:
     return inactive_bucket_rows == eligible;
 }
 
-void FingerprintProbeHistory::observeShortBlockPair(uint64_t first, uint64_t second)
+void FingerprintProbeHistory::observeShortBlockPair(uint64_t row, uint64_t first, uint64_t second)
 {
-    /// Thin by the ordered pair so repeated transitions enter together.
-    const auto hash = intHash64(intHash64(first ^ sample_seed) ^ second);
-    if (hash & 31)
+    if (pattern.distance)
         return;
 
-    short_block_tags[short_block_tag_count++] = static_cast<uint16_t>(hash >> 48);
-    if (short_block_tag_count == short_block_tags.size())
+    const auto hash = intHash64(intHash64(first ^ sample_seed) ^ second);
+    auto & slot = pattern.recent[hash % pattern.recent.size()];
+    const auto previous = slot;
+    slot = {hash, row};
+    const auto distance = row - previous.position;
+    /// Shorter periods already fit in a full sample. Bound the time to recheck a changed stream.
+    if (previous.hash == hash && distance >= AutoFingerprintPolicy::initial_sample_rows
+        && distance <= AutoFingerprintPolicy::monitor_sample_rows * fingerprint_sample_stride)
     {
-        std::sort(short_block_tags.begin(), short_block_tags.end());
-        const size_t distinct = std::unique(short_block_tags.begin(), short_block_tags.end()) - short_block_tags.begin();
-        /// Tag collisions can affect the choice, so keep the index and reconsider in the next window.
-        short_block_pairs_recur = AutoFingerprintPolicy::hasFrequentKeyReuse(distinct, short_block_tags.size());
-        short_block_tag_count = 0;
+        pattern.distance = distance;
+        pattern.next_row = monitored_short_rows + intHash64(sample_seed ^ row) % distance;
+        pattern.capture = true;
     }
 }
 
@@ -2332,6 +2334,37 @@ bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block, Fingerprint
             if (!preceding_rows && !stream->completed_rows)
                 stream->sample_seed = intHash64(late_admission.nextStreamNumber() + 1);
             stream->monitored_short_rows += block.rows();
+            auto & pattern = stream->pattern;
+            if (pattern.distance && pattern.next_row < stream->monitored_short_rows)
+            {
+                const size_t row = pattern.next_row - preceding_rows;
+                auto probe_keys = fingerprintProbeKeys(block, *table_join, keyType());
+                const auto first = probe_keys ? probe_keys->eligibleValueRow(block.getSelector()[row]) : std::nullopt;
+                const auto second = probe_keys && row + 1 < block.rows()
+                    ? probe_keys->eligibleValueRow(block.getSelector()[row + 1]) : std::nullopt;
+                if (first && second && pattern.capture)
+                {
+                    pattern.first = probe_keys->key(*first);
+                    pattern.second = probe_keys->key(*second);
+                    pattern.next_row += pattern.distance;
+                    pattern.capture = false;
+                }
+                else if (first && second && pattern.first == probe_keys->key(*first) && pattern.second == probe_keys->key(*second))
+                {
+                    /// Move to another phase so one recurring marker cannot mask a change in the rest of the stream.
+                    pattern.next_row = stream->monitored_short_rows + intHash64(stream->sample_seed ^ pattern.next_row) % pattern.distance;
+                    pattern.capture = true;
+                    pattern.ordinary = true;
+                }
+                else
+                {
+                    pattern.distance = 0;
+                    pattern.ordinary = false;
+                    stream->last_monitor_used_ordinary = false;
+                }
+            }
+            if (pattern.ordinary)
+                return true;
         }
         else
             preceding_rows = shared_monitor_rows.fetch_add(block.rows(), std::memory_order_relaxed);
@@ -2351,11 +2384,11 @@ bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block, Fingerprint
     }
     constexpr size_t rows = AutoFingerprintPolicy::monitor_sample_rows;
     std::array<UInt64, rows> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - `sampleFingerprintKeys` fills the eligible prefix before lookup
-    if (stream && positions.empty())
+    if (stream && positions.empty() && stream->monitored_short_rows)
     {
         /// Full-size blocks have their own reuse checks. Start a fresh window if short blocks resume.
-        stream->short_block_tag_count = 0;
-        stream->short_block_pairs_recur = false;
+        stream->pattern = {};
+        stream->monitored_short_rows = 0;
     }
     /// Ordered misses can be cheap in a lightly occupied table. Denser tables need longer ordinary probe chains.
     auto * pair_history = stream && !positions.empty() && table.keys() <= table.bufferSizeInCells() / 4 ? stream : nullptr;
@@ -2372,7 +2405,7 @@ bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block, Fingerprint
         disableFingerprintBucket(0);
         return false;
     }
-    return stream && stream->short_block_pairs_recur;
+    return false;
 }
 
 JoinResultPtr HashJoin::runJoinDispatch(

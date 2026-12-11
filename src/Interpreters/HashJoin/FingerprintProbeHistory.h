@@ -32,11 +32,25 @@ struct FingerprintProbeHistory
     uint64_t monitored_short_rows = 0;
     bool last_monitor_used_ordinary = false;
 
-    /// A sparse sample of ordered pairs of adjacent probe keys from successive short blocks, private to this probe stream.
-    std::array<uint16_t, 128> short_block_tags{};
-    uint8_t short_block_tag_count = 0;
-    bool short_block_pairs_recur = false;
-    void observeShortBlockPair(uint64_t first, uint64_t second);
+    /// Repeated sampled pairs nominate a distance. Only an exact match of a different pair at
+    /// that distance enables ordinary probing. Every key still goes through the chosen lookup.
+    struct ShortBlockPattern
+    {
+        struct Observation
+        {
+            uint64_t hash = 0;
+            uint64_t position = 0;
+        };
+        std::array<Observation, 16> recent{};
+        uint64_t distance = 0;
+        uint64_t next_row = 0;
+        uint64_t first = 0;
+        uint64_t second = 0;
+        bool capture = false;
+        bool ordinary = false;
+    } pattern;
+
+    void observeShortBlockPair(uint64_t row, uint64_t first, uint64_t second);
 };
 
 }
