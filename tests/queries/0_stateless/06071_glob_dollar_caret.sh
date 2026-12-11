@@ -21,11 +21,17 @@ do
     echo 1 > "$DIR/c${char}d_1.csv"
 done
 
-# The path is passed as a query parameter, so that it does not have to be quoted for SQL;
+# The paths are passed as query parameters, so that they do not have to be quoted for SQL;
 # a backslash is doubled, because a parameter is read as an escaped string.
-for char in "${CHARS[@]}"
+# All the globs go to one `clickhouse-local`: starting it for every character would take most of the time of the test.
+PARAMS=()
+QUERIES=""
+for i in "${!CHARS[@]}"
 do
-    ${CLICKHOUSE_LOCAL} --param_path "$DIR/c${char//\\/\\\\}d_*.csv" --query "SELECT _file, count() FROM file({path:String}, 'CSV', 'x UInt8') GROUP BY _file ORDER BY _file"
+    char="${CHARS[i]}"
+    PARAMS+=("--param_path${i}" "$DIR/c${char//\\/\\\\}d_*.csv")
+    QUERIES+="SELECT _file, count() FROM file({path${i}:String}, 'CSV', 'x UInt8') GROUP BY _file ORDER BY _file;"
 done
+${CLICKHOUSE_LOCAL} "${PARAMS[@]}" --query "$QUERIES"
 
 rm -rf "$DIR"
