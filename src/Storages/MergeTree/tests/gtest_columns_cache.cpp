@@ -667,7 +667,7 @@ TEST(ColumnsCache, AutoResizeCountsADictionarySharedByEntriesOnce)
     /// the entries of a part do when its granules need no additional keys. Returns the bytes of the dictionary.
     const auto fill = [&]
     {
-        auto column = DataTypeLowCardinality(std::make_shared<DataTypeString>()).createColumn();
+        auto column = DataTypeLowCardinality(make_intrusive<DataTypeString>()).createColumn();
         for (size_t i = 0; i < 20000; ++i)
             column->insert(fmt::format("a value of the dictionary that is not short, number {}", i));
         ColumnPtr full = std::move(column);
