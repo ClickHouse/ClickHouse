@@ -411,11 +411,12 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
 
     /// `ATTACH DATABASE` with the definition of a database whose metadata does not exist makes a new database,
     /// as `CREATE DATABASE` does: the settings which allow the experimental engines are for it too. A database
-    /// which exists is attached without them, also when the query has its definition, but only with the engine
-    /// of its metadata: the database is made from the definition of the query, not from the metadata.
+    /// which exists is attached without them, also when the query has its definition, but only with the same engine
+    /// definition (the engine, its arguments and settings) as in its metadata: the database is made from the definition
+    /// of the query, not from the metadata.
     bool need_write_metadata = !create.attach || !default_db_disk->existsFile(pathToGenericString(metadata_file_path));
 
-    auto is_allowed_without_setting = [&](const Strings & engine_names)
+    auto is_allowed_without_setting = [&]
     {
         if (need_write_metadata)
             return false;
@@ -425,12 +426,12 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
         const auto * stored_create = stored_ast ? stored_ast->as<ASTCreateQuery>() : nullptr;
         if (!stored_create || !stored_create->storage || !stored_create->storage->engine)
             return false;
-        return std::find(engine_names.begin(), engine_names.end(), stored_create->storage->engine->name) != engine_names.end();
+        return stored_create->storage->formatIgnoringRedundantParentheses() == create.storage->formatIgnoringRedundantParentheses();
     };
 
     if (create.storage->engine->name == "MaterializedPostgreSQL"
         && !getContext()->getSettingsRef()[Setting::enable_database_materialized_postgresql] && !internal && isFreshDefinition(mode)
-        && !is_allowed_without_setting({"MaterializedPostgreSQL"}))
+        && !is_allowed_without_setting())
     {
         throw Exception(ErrorCodes::UNKNOWN_DATABASE_ENGINE,
                         "MaterializedPostgreSQL is an experimental database engine. "
@@ -439,7 +440,7 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
 
     if ((create.storage->engine->name == "MaterializedMySQL" || create.storage->engine->name == "MaterializeMySQL")
         && !getContext()->getSettingsRef()[Setting::enable_database_materialized_mysql] && !internal && isFreshDefinition(mode)
-        && !is_allowed_without_setting({"MaterializedMySQL", "MaterializeMySQL"}))
+        && !is_allowed_without_setting())
     {
         throw Exception(ErrorCodes::UNKNOWN_DATABASE_ENGINE,
                         "MaterializedMySQL is an experimental database engine. "
