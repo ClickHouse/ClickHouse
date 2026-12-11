@@ -863,11 +863,12 @@ struct Reader
     /// metadata has no length of the strings, and the dictionary is not decoded.
     bool decodedSizeIsUnknown(const ColumnChunk & column, const PrimitiveColumnInfo & column_info) const;
     /// Takes the columns whose chunks the columns cache has no room for out of the writes planned for the row group,
-    /// see `ColumnsCache::hasRoomForEntry`.
-    void dropColumnsCacheWritesWithoutRoom(RowGroup & row_group) const;
-    /// Whether the decoder itself filters the values of an output column that `PREWHERE` reads, so the column does not
-    /// use the columns cache.
-    bool isFilteredWhileDecoded(const OutputColumnInfo & info, bool has_string_value_filter) const;
+    /// see `ColumnsCache::hasRoomForEntry`: all the writes, if such a column would be decoded in whole chunks only
+    /// for the other columns (`rows_per_subgroup` is the block size that the settings ask for).
+    void dropColumnsCacheWritesWithoutRoom(RowGroup & row_group, size_t rows_per_subgroup) const;
+    /// Whether `PREWHERE` is evaluated over the dictionary of the output column that is its only input, once per
+    /// distinct value, so the column does not use the columns cache.
+    bool isFilteredOverDictionary(const OutputColumnInfo & info) const;
     /// Bound for memory estimates charged to the read scheduler: the larger memory watermark plus one,
     /// capped far below overflow.
     size_t memoryEstimateLimit() const;

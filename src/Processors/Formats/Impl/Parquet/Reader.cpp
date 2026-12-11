@@ -3506,7 +3506,7 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
     /// decoded, without a copy. The chunk is read whole even if the block size settings ask for less,
     /// since the cache holds those rows anyway (but see below), and never together with another chunk.
     /// But not for the sake of a column that the cache has no room for.
-    dropColumnsCacheWritesWithoutRoom(row_group);
+    dropColumnsCacheWritesWithoutRoom(row_group, rows_per_subgroup);
     const bool aligned_with_columns_cache = !row_group.cached_columns.empty() || !row_group.columns_cache_writes.empty();
     if (aligned_with_columns_cache)
     {
@@ -3940,7 +3940,7 @@ bool Reader::decodedSizeIsUnknown(const ColumnChunk & column, const PrimitiveCol
         && !column.dictionary.isInitialized();
 }
 
-void Reader::dropColumnsCacheWritesWithoutRoom(RowGroup & row_group) const
+void Reader::dropColumnsCacheWritesWithoutRoom(RowGroup & row_group, size_t rows_per_subgroup) const
 {
     if (row_group.columns_cache_writes.empty())
         return;
@@ -3952,6 +3952,7 @@ void Reader::dropColumnsCacheWritesWithoutRoom(RowGroup & row_group) const
     const ColumnsCache & cache = *options.columns_cache->cache;
     const size_t chunk_rows = std::min(COLUMNS_CACHE_CHUNK_ROWS, size_t(std::max<Int64>(0, row_group.meta->num_rows)));
     bool any_write = false;
+    bool any_dropped = false;
     for (size_t idx = 0; idx < row_group.columns_cache_writes.size(); ++idx)
     {
         auto & write = row_group.columns_cache_writes[idx];
@@ -3969,12 +3970,18 @@ void Reader::dropColumnsCacheWritesWithoutRoom(RowGroup & row_group) const
         }
 
         if (!size_unknown && !cache.hasRoomForEntry(static_cast<size_t>(bytes_per_row * static_cast<double>(chunk_rows))))
+        {
             write.active = false;
+            any_dropped = true;
+        }
         else
             any_write = true;
     }
 
-    if (!any_write)
+    /// The column without room is still decoded, together with the columns that are written. Unless the block size
+    /// settings ask for whole chunks anyway, it is the heavy one that decides how the row group is read: the other
+    /// columns are not written either, as when a whole chunk is too large for the memory of the query.
+    if (!any_write || (any_dropped && rows_per_subgroup < COLUMNS_CACHE_CHUNK_ROWS))
         row_group.columns_cache_writes.clear();
 }
 
@@ -5476,19 +5483,15 @@ void Reader::initColumnsCache()
     const UInt64 defaults_hash = format_filter_info && format_filter_info->column_mapper
         ? format_filter_info->column_mapper->getIcebergInitialDefaultsHash()
         : 0;
-    /// The columns that `PREWHERE` reads, and its substring conditions that `preparePrewhere` pushes down into the
-    /// decoding of strings: see `isFilteredWhileDecoded`.
-    NameSet prewhere_inputs;
-    if (format_filter_info && format_filter_info->prewhere_info)
-        for (const auto & input_name : format_filter_info->prewhere_info->prewhere_actions.getRequiredColumnsNames())
-            prewhere_inputs.insert(input_name);
-    StringValueFiltersPtr string_value_filters;
-    if (format_filter_info && format_filter_info->prewhere_info && format_filter_info->prewhere_info->need_filter
-        && options.format.parquet.apply_string_filters)
-        string_value_filters = extractStringValueFilters(
-            format_filter_info->prewhere_info->prewhere_actions,
-            format_filter_info->prewhere_info->prewhere_column_name,
-            format_filter_info->row_level_filter ? &format_filter_info->row_level_filter->actions : nullptr);
+    /// The only column that `PREWHERE` reads, if any: see `isFilteredOverDictionary`.
+    String only_prewhere_input;
+    if (format_filter_info && format_filter_info->prewhere_info
+        && !QueryPlanOptimizations::isSensitiveToEvaluationCount(format_filter_info->prewhere_info->prewhere_actions))
+    {
+        Names prewhere_inputs = format_filter_info->prewhere_info->prewhere_actions.getRequiredColumnsNames();
+        if (prewhere_inputs.size() == 1)
+            only_prewhere_input = std::move(prewhere_inputs.front());
+    }
     for (size_t idx = 0; idx < extended_sample_block.columns(); ++idx)
     {
         const auto & output_idx = sample_block_to_output_columns_idx.at(idx);
@@ -5497,8 +5500,7 @@ void Reader::initColumnsCache()
         const OutputColumnInfo & info = output_columns.at(*output_idx);
         if (info.is_missing_column || info.report_as_missing || info.primitive_start == info.primitive_end)
             continue;
-        const String & name = extended_sample_block.getByPosition(idx).name;
-        if (prewhere_inputs.contains(name) && isFilteredWhileDecoded(info, string_value_filters && string_value_filters->contains(name)))
+        if (extended_sample_block.getByPosition(idx).name == only_prewhere_input && isFilteredOverDictionary(info))
             continue;
 
         SipHash hash;
@@ -5628,30 +5630,27 @@ void Reader::initColumnsCache()
     }
 }
 
-bool Reader::isFilteredWhileDecoded(const OutputColumnInfo & info, bool has_string_value_filter) const
+bool Reader::isFilteredOverDictionary(const OutputColumnInfo & info) const
 {
-    /// A string column that `PREWHERE` reads is filtered while it is decoded: by a substring condition pushed down
-    /// into the decoder, which does not copy the values that do not match (see `StringValueFilter`), or over the values
-    /// of its dictionary, once per distinct value (see `decode_dictionary_as_replicated`). An entry of the columns
-    /// cache holds every value of every row, so neither applies to a column that is served from the cache or written
-    /// to it, and filtering the cached column row by row costs more than decoding it filtered again: by times, for
-    /// a dictionary of a few values. Such a column does not use the cache.
-    /// This is decided before the steps of `PREWHERE` are built (see `preparePrewhere`), so by the column alone:
-    /// a column of this shape that ends up decoded in full (e.g. read by a step with several inputs) is decoded
-    /// without the cache, as it is when the cache is off.
+    /// A dictionary-encoded column that is the only input of `PREWHERE` is decoded as its dictionary and the indexes
+    /// into it, and `PREWHERE` runs once per distinct value: see `decode_dictionary_as_replicated`. An entry of the
+    /// columns cache holds the value of every row, so a column that is served from the cache or written to it is
+    /// filtered row by row instead, which costs more than decoding it again: by times, for a dictionary of a few
+    /// values. Such a column does not use the cache.
+    /// This is decided before the steps of `PREWHERE` are built (see `preparePrewhere`), so by the same conditions on
+    /// the column, but not on the steps: a column of this shape that ends up decoded in full (e.g. another step reads
+    /// it too) is decoded without the cache, as it is when the cache is off.
+    /// A column that is not dictionary-encoded stays in the cache: a condition evaluated over the cached values is
+    /// cheaper than decoding them, also with the substring conditions pushed down into the decoder.
     if (!info.is_primitive || info.needs_cast || info.nullable_group || info.primitive_start + 1 != info.primitive_end)
         return false;
     const PrimitiveColumnInfo & primitive = primitive_columns.at(info.primitive_start);
-    if (primitive.max_array_def != 0 || !primitive.decoder.string_converter || !primitive.decoder.string_converter->isTrivial())
+    if (primitive.output_nullable || primitive.group_nullable || primitive.levels.back().rep != 0
+        || !isLazyReplicationUseful(primitive.decoded_type->createColumn()))
         return false;
 
-    if (has_string_value_filter)
-        return true;
-
-    /// The dictionary is worth it when it is small and holds all the values of the column chunk: the same condition
-    /// as for filtering a row group by its dictionary.
-    if (primitive.output_nullable || primitive.group_nullable)
-        return false;
+    /// The dictionary is small and holds all the values of the column chunk: the same condition as for filtering
+    /// a row group by its dictionary.
     for (const RowGroup & row_group : row_groups)
         if (row_group.need_to_process && columnChunkCanUseDictionaryFilter(*row_group.columns.at(info.primitive_start).meta))
             return true;
