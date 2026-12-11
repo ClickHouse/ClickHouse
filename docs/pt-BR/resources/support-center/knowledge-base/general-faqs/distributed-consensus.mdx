@@ -1,0 +1,233 @@
+---
+title: 'Qual implementação de consenso distribuído o ClickHouse usa?'
+sidebarTitle: 'Implementação de consenso distribuído'
+slug: /resources/support-center/knowledge-base/general-faqs/distributed-consensus
+description: 'O ClickHouse usa o algoritmo de consenso Raft, implementado no ClickHouse Keeper com base em um fork amplamente modificado da biblioteca NuRaft. Esta página lista cada patch do fork e o bug que ele corrigiu.'
+doc_type: 'reference'
+date: 2026-11-30
+tags: ['Concepts']
+keywords: ['Raft', 'NuRaft', 'ClickHouse Keeper', 'consenso', 'consenso distribuído', 'coordenação']
+---
+
+O ClickHouse usa o algoritmo de consenso [Raft](https://raft.github.io/), implementado no [ClickHouse Keeper](/pt-BR/guides/oss/deployment-and-scaling/keeper/index), o serviço de coordenação incorporado ao binário `clickhouse`.
+
+A implementação do Raft no ClickHouse Keeper é baseada na biblioteca [NuRaft](https://github.com/eBay/NuRaft), desenvolvida originalmente pelo eBay. O ClickHouse não usa a biblioteca original, e sim [seu próprio fork](https://github.com/ClickHouse/NuRaft), no qual tivemos de aplicar inúmeras correções após testes exaustivos e que foi amplamente modificado para o ClickHouse.
+
+<Warning>
+  **A biblioteca NuRaft original não é adequada para uso em produção.** Os testes com injeção de falhas e sanitizadores, bem como sua execução em produção, revelaram defeitos que interrompem a replicação para um seguidor, fazem um servidor deixar de aceitar conexões Raft até ser reiniciado, encerram o processo do líder e permitem a perda de uma entrada de log confirmada. Muitas das correções listadas nesta página ainda não existem na biblioteca original. A confiabilidade do ClickHouse Keeper é uma característica do fork, e não da biblioteca original.
+</Warning>
+
+## Para que o consenso é usado no ClickHouse? {#what-is-consensus-used-for}
+
+O consenso é usado para metadados de coordenação, e não para dados de tabelas. O ClickHouse Keeper armazena o log de replicação e os metadados das partes de dados de tabelas `ReplicatedMergeTree`, os metadados de bancos de dados `Replicated`, a fila de consultas DDL distribuídas, entre outros dados semelhantes. Toda alteração nesses dados passa pelo Raft. Já as partes de dados em si são transferidas diretamente entre as réplicas.
+
+O ClickHouse também funciona com o ZooKeeper, que usa um algoritmo diferente (ZAB), mas [recomenda-se o ClickHouse Keeper](/pt-BR/resources/support-center/knowledge-base/general-faqs/why-recommend-clickhouse-keeper-over-zookeeper).
+
+## Por que o ClickHouse mantém um fork? {#why-does-clickhouse-maintain-a-fork}
+
+O desenvolvimento do ClickHouse Keeper começou com base na biblioteca original no final de 2020. Cinco semanas depois, passou a usar um fork para obter a correção de uma condição de corrida, e continua usando esse fork desde então. Problemas encontrados por testes ou em produção precisavam ser corrigidos na biblioteca, e o ClickHouse Keeper precisava de funcionalidades que a biblioteca original não oferece, como snapshots maiores que 2 GiB.
+
+Em 2026-11-30, a branch `master` do fork contém 124 pull requests mesclados:
+
+| Tipo de alteração                                | Pull requests |
+| ------------------------------------------------ | ------------- |
+| Correções de bugs                                | 54            |
+| Verificações defensivas                          | 2             |
+| Funcionalidades necessárias ao ClickHouse Keeper | 29            |
+| Registro de logs e diagnóstico                   | 9             |
+| Compilação, portabilidade e testes               | 9             |
+| Sincronização com a biblioteca original          | 21            |
+
+O fork difere da última revisão da biblioteca original com a qual foi sincronizado em 4422 linhas adicionadas e 1018 removidas em 45 arquivos de código da biblioteca, além de cerca de 6000 linhas de testes adicionais.
+
+Das 56 correções de bugs e verificações defensivas, 10 complementam patches anteriores do próprio fork. As outras 46 tratam do código da biblioteca original, e 8 delas também envolvem alterações nossas.
+
+O fork é sincronizado regularmente com a biblioteca original, e alguns patches foram enviados ao projeto original e aceitos. As entradas abaixo indicam quais. Em 2026-11-30, cerca de vinte correções de defeitos no código original ainda não foram incorporadas a ele. Entre elas estão as correções para uma entrada confirmada que era perdida ([#155](https://github.com/ClickHouse/NuRaft/pull/155)), para o caso em que o líder encerra o próprio processo ([#96](https://github.com/ClickHouse/NuRaft/pull/96)) e para um servidor que deixa de aceitar conexões Raft ([#128](https://github.com/ClickHouse/NuRaft/pull/128)).
+
+A própria sincronização é uma fonte de defeitos: as correções #42, #80, #81, #83 e #85 tratam de problemas introduzidos por um merge com a biblioteca original.
+
+## Como o fork é testado? {#how-is-the-fork-tested}
+
+O fork é testado como parte do ClickHouse Keeper:
+
+* **Testes Jepsen.** A suíte de testes [Jepsen](https://jepsen.io/) do ClickHouse Keeper verifica a linearizabilidade de um registrador compare-and-set e a consistência das cargas de trabalho de conjunto, contador, fila e identificador único. As falhas simuladas incluem encerrar e pausar nós, partições de rede e corrupção dos logs mais recentes e dos snapshots. Todas as noites, a integração contínua executa as cargas de trabalho de conjunto, contador, fila e identificador único enquanto nós são encerrados e pausados e a rede é particionada. A carga de trabalho de registrador e as falhas de corrupção não fazem parte da execução noturna.
+* **Testes de estresse.** Um cluster de três nós processa uma combinação de requisições semelhante à de produção. Os testes são executados sem falhas em pull requests e em quatro noites por semana. Nas outras três noites, são executados com injeção de atraso de rede, atraso de disco, escassez de CPU e pressão de memória. As métricas são registradas para comparação ao longo do tempo.
+* **Testes de integração.** Cerca de 90 suítes de testes cobrem clusters com múltiplos nós: restarts, reconfiguração, remoção e adição de servidores, transferência de snapshots, recuperação após perda de quórum e rotação de certificados TLS.
+* **Sanitizadores.** Os testes de integração são executados em builds com AddressSanitizer (ASan), ThreadSanitizer (TSan), MemorySanitizer (MSan) e UndefinedBehaviorSanitizer (UBSan). Os sanitizadores encontraram as condições de corrida de dados e os erros de ciclo de vida corrigidos em #54, #55, #103, #106, #108, #119, #128 e #144.
+* **Testes de regressão no fork.** Muitas correções vêm acompanhadas de um teste unitário que reproduz o bug em uma rede simulada. O fork tem cerca de 6000 linhas desses testes.
+* **Produção.** O ClickHouse Cloud executa o ClickHouse Keeper para milhares de serviços. Os bugs corrigidos em #102, #118, #121 e #129 foram encontrados em produção.
+
+## Lista de patches {#list-of-patches}
+
+A lista contém todos os pull requests mesclados no branch `master` do fork até 2026-11-30, com a data da mesclagem. Os nomes de funções e variáveis referem-se ao código-fonte da biblioteca.
+
+Uma entrada que começa com &quot;Follow-up to&quot; corrige um defeito introduzido por um patch anterior do fork. Todas as demais correções se referem ao código da biblioteca original, isoladamente ou, quando indicado, em combinação com nossas alterações.
+
+### Replicação e commit do log {#log-replication-and-commit}
+
+* [#7](https://github.com/ClickHouse/NuRaft/pull/7), 2021-02-24. **Despertar perdido da thread de commit.** `raft_server::commit_in_bg` verificava se havia algo para fazer commit sem manter o bloqueio e, em seguida, aguardava na variável de condição sem um predicado. Uma notificação que chegasse nesse intervalo era perdida, a thread de commit ficava dormindo até o próximo commit, e uma requisição de cliente podia aguardar até atingir o tempo limite. Aceito no upstream como [eBay/NuRaft#187](https://github.com/eBay/NuRaft/pull/187).
+* [#8](https://github.com/ClickHouse/NuRaft/pull/8), 2021-02-24. Complemento ao #7: o novo predicado de espera não incluía `stopping_`, de modo que a thread de commit não podia ser despertada para o desligamento quando não havia nada para fazer commit.
+* [#27](https://github.com/ClickHouse/NuRaft/pull/27), 2021-08-02. **Entradas aplicadas na inicialização eram reportadas como requisições canceladas.** Quando um líder aplicava, na inicialização, entradas que já estavam em seu log, `commit_app_log` presumia que um cliente estava prestes a aguardar cada uma delas e registrava um elemento de resultado que nada consumia. Posteriormente, cada uma delas era reportada como uma requisição de cliente cancelada.
+* [#36](https://github.com/ClickHouse/NuRaft/pull/36), 2022-01-21. **Crescimento ilimitado de memória em requisições em lote.** Uma requisição de cliente com um lote de N entradas tem quem aguarde apenas a última entrada, mas a thread de commit registrava um elemento de resultado para cada uma das outras N - 1 entradas, e nada os removia. `commit_ret_elems_` crescia até que o servidor perdesse a liderança ou ficasse sem memória. Aceito no upstream como [eBay/NuRaft#278](https://github.com/eBay/NuRaft/pull/278).
+* [#53](https://github.com/ClickHouse/NuRaft/pull/53), 2023-02-01. **Deadlock em uma falha ao acrescentar ao log.** Com `parallel_log_appending_`, um seguidor aguarda que seu log se torne durável enquanto mantém `lock_`, e a notificação sobre uma falha ao acrescentar precisava do mesmo bloqueio, de modo que nunca chegava a parar o servidor. Agora o servidor é parado sem adquirir o bloqueio, tanto no líder quanto no seguidor.
+* [#79](https://github.com/ClickHouse/NuRaft/pull/79), 2024-11-19. **`commit` chamado antes de `pre_commit`.** Uma mudança de configuração avançava o índice de pre-commit mantendo apenas `lock_`, concorrentemente com `handle_cli_req`, que acrescenta entradas de cliente mantendo apenas `cli_lock_`. A thread de commit podia chamar `commit` da máquina de estados para uma entrada de cliente antes que `pre_commit` tivesse sido chamado para ela. Aceito no upstream como [eBay/NuRaft#554](https://github.com/eBay/NuRaft/pull/554).
+* [#93](https://github.com/ClickHouse/NuRaft/pull/93), 2026-03-17. **Um despertar espúrio retornava um resultado vazio.** `cmd_result::get` aguardava na variável de condição uma única vez e sem um predicado, de modo que um despertar espúrio fazia com que retornasse antes de o resultado ser definido. A biblioteca original corrigiu o mesmo bug em [eBay/NuRaft#601](https://github.com/eBay/NuRaft/pull/601).
+* [#102](https://github.com/ClickHouse/NuRaft/pull/102), 2026-04-16. **Replicação travada após uma transferência de snapshot.** Uma resposta obsoleta em condição de corrida com uma reconexão forçada podia deixar o líder sondando o log de um seguidor de trás para frente, uma entrada por ida e volta, abaixo do índice coberto pelo snapshot que o seguidor acabara de instalar. Em produção, isso durou cerca de 15 minutos, até que a compactação do log forçou outro snapshot. Agora, um piso por par, `next_log_idx_floor_`, limita a sondagem.
+* [#106](https://github.com/ClickHouse/NuRaft/pull/106), 2026-05-21. **Condição de corrida de dados em `cmd_result::code_`.** `set_result` escrevia `code_` fora do bloqueio que o protege em todos os outros métodos. Encontrado pelo TSan.
+* [#107](https://github.com/ClickHouse/NuRaft/pull/107), 2026-05-19. Continuação do #101: um seguidor decidia por conta própria enviar respostas em pipeline, algo que um líder de versão mais antiga não consegue tratar, de modo que uma atualização gradual exigia uma ordem específica dos nós. Agora, o líder solicita o pipeline por meio de uma flag na requisição. O patch também corrige um deadlock ao colocar as respostas pendentes sob um mutex dedicado.
+* [#109](https://github.com/ClickHouse/NuRaft/pull/109), 2026-05-21. **Sondagem do log abaixo do snapshot de um seguidor.** Quando o próximo índice que o líder mantinha para um seguidor estava abaixo do que o seguidor já havia compactado em seu snapshot, a dica contida na rejeição não fazia o líder avançar, e ele recuava ainda mais. Agora, o seguidor informa a fronteira do seu snapshot e o líder continua a partir dela.
+* [#115](https://github.com/ClickHouse/NuRaft/pull/115), 2026-06-01. Continuação dos #98 e #114: com o limite de entradas não confirmadas, o líder podia rejeitar uma requisição em pipeline e aceitar a seguinte, fazendo com que `client_req_stream` ignorasse entradas. Agora, a conexão é encerrada após a primeira requisição rejeitada.
+* [#116](https://github.com/ClickHouse/NuRaft/pull/116), 2026-06-01. Continuação do #101: um seguidor adiava a resposta a uma requisição `append_entries` sem entradas até que seu log se tornasse durável. No ClickHouse Keeper, isso gera uma espera circular na inicialização, e a eleição de líder podia ficar travada. O patch também corrige a perda de um sinal de despertar entre a verificação do índice durável e o registro da resposta pendente.
+* [#137](https://github.com/ClickHouse/NuRaft/pull/137), 2026-11-04. **Entradas confirmadas podiam ser revertidas.** Ao receber uma requisição `append_entries` que entra em conflito com o log local no índice de commit ou abaixo dele, o código original reduz ambos os índices de commit e reverte entradas confirmadas. Isso acontece quando um líder inválido, por exemplo, um nó reiniciado com um diretório de dados vazio, envia uma requisição desse tipo. Agora, a requisição é recusada e a aplicação é notificada por meio do novo callback `RejectedCommittedLogRollback`.
+* [#141](https://github.com/ClickHouse/NuRaft/pull/141), 2026-11-09. Continuação do #137: após a recusa, o seguidor ainda aceitava a requisição seguinte do mesmo termo e reiniciava seu temporizador de eleição, de modo que o cluster mantinha o líder inválido. Agora, todas as requisições `append_entries` desse termo são recusadas.
+* [#145](https://github.com/ClickHouse/NuRaft/pull/145), 2026-11-24. **Reenvio infinito de um snapshot no modo stream.** No modo stream, a próxima requisição é montada a partir do último índice transmitido em fluxo. Quando o líder compactava seu log além desse índice, só podia enviar um snapshot, e nada redefinia a posição do stream. O líder reenviava o mesmo snapshot a cada heartbeat, o seguidor o recusava e a replicação para esse seguidor ficava paralisada.
+* [#155](https://github.com/ClickHouse/NuRaft/pull/155), 2026-11-26. **Uma entrada confirmada podia ser perdida.** `become_leader` redefinia todos os campos de replicação por par, exceto `matched_idx_`. Um valor remanescente de uma liderança anterior do mesmo servidor permitia que o novo líder considerasse que um par possuía entradas que ele não tinha e fizesse commit de uma entrada armazenada em menos da maioria dos servidores. Um líder posterior poderia, então, sobrescrevê-la.
+
+### Snapshots {#snapshots}
+
+* [#47](https://github.com/ClickHouse/NuRaft/pull/47), 2022-08-29. **Falha de segmentação durante a instalação de um snapshot.** Um seguidor compactou seu log enquanto a thread de commit em segundo plano lia entradas do mesmo intervalo. `entry_at` retornava um ponteiro nulo, que era desreferenciado. A máquina de estados agora fica pausada durante a instalação. Aceito no upstream como [eBay/NuRaft#373](https://github.com/eBay/NuRaft/pull/373).
+* [#77](https://github.com/ClickHouse/NuRaft/pull/77), 2024-10-07. **Snapshots criados cedo demais.** `snapshot_and_compact` lia o último snapshot antes de adquirir a Flag que marca um snapshot em andamento, de modo que a verificação de distância podia usar um valor inativo e iniciar um novo snapshot logo depois de outra thread concluir um. Aceito no upstream como [eBay/NuRaft#539](https://github.com/eBay/NuRaft/pull/539).
+* [#96](https://github.com/ClickHouse/NuRaft/pull/96), 2026-03-19. **O líder encerrava o próprio processo.** A Flag por par `snapshot_sync_is_needed_` podia permanecer definida depois que o par já havia alcançado ou ultrapassado o último snapshot do líder. O líder então chamava `create_sync_snapshot_req`, que não encontrava nenhum snapshot adequado e chamava `system_exit`. Ambos os casos agora são recuperáveis.
+* [#118](https://github.com/ClickHouse/NuRaft/pull/118), 2026-06-15. **Livelock na instalação de snapshots com E/S de snapshot em segundo plano.** Enquanto a leitura do primeiro objeto do snapshot aguardava na fila, o ciclo de acrescentar do líder podia substituir ou limpar o contexto da transferência. A confirmação do seguidor era então descartada, e a transferência recomeçava a partir do primeiro objeto indefinidamente. Encontrado em produção em um cluster que cria snapshots com frequência. Uma das duas causas era o caminho de recuperação adicionado pelo #96.
+* [#121](https://github.com/ClickHouse/NuRaft/pull/121), 2026-08-10. **Uma confirmação tardia de snapshot era descartada.** O líder destrói o contexto de uma transferência quando uma ida e volta excede o tempo limite, e a última ida e volta inclui a aplicação do snapshot inteiro pelo seguidor. A resposta final bem-sucedida então não encontrava nenhum contexto e era descartada; o líder nunca ficava sabendo a posição do seguidor, e o seguidor permanecia fora do quórum (em produção, por 17.5 minutos). A confirmação agora carrega o índice do snapshot instalado.
+* [#144](https://github.com/ClickHouse/NuRaft/pull/144), 2026-11-30. **Uma transferência de snapshot iniciada após o desligamento.** Uma resposta tratada depois que `shutdown` havia liberado os contextos de snapshot podia iniciar uma nova transferência, cujo contexto nunca era liberado. Encontrado pelo LeakSanitizer.
+
+### Eleição de líder e transferência de liderança {#leader-election-and-leadership-transfer}
+
+* [#70](https://github.com/ClickHouse/NuRaft/pull/70), 2024-02-21. **Encerramento do processo após rejeições repetidas de pré-votação.** Foi removido o código em `handle_prevote_resp` que chama `send_reconnect_request` depois que um quórum rejeita a pré-votação `pre_vote_rejection_limit_` vezes. Essa função encerra o processo com `N22_unrecoverable_isolation` quando o líder não é conhecido.
+* [#85](https://github.com/ClickHouse/NuRaft/pull/85), 2025-04-08. **Não era possível alterar `busy_connection_limit_`.** O campo estava ausente de `raft_server::limits::operator=`, de modo que `set_raft_limits` nunca o alterava. Esse limite determina quando um nó desiste após falhas repetidas de pré-votação em conexões ocupadas. Aceito no upstream como [eBay/NuRaft#587](https://github.com/eBay/NuRaft/pull/587).
+* [#91](https://github.com/ClickHouse/NuRaft/pull/91), 2026-03-09. **Falha de segmentação quando um servidor se tornava o líder.** Um servidor que deixa de receber mensagens do líder após ser removido chama `cancel_schedulers`, que encerra todos os pares e redefine a tarefa de heartbeat de cada um. Se o servidor depois se tornasse o líder, `enable_hb_for_peer` agendava uma tarefa nula. Agora os pares são reabertos. A biblioteca original corrigiu o mesmo problema mais tarde, de outra forma, em [eBay/NuRaft#645](https://github.com/eBay/NuRaft/pull/645).
+* [#92](https://github.com/ClickHouse/NuRaft/pull/92), 2026-03-18. Complemento ao #91: os heartbeats eram habilitados antes de o par ser reaberto, o que não tem efeito em um par encerrado; com isso, os heartbeats para um par reaberto paravam após o primeiro.
+* [#99](https://github.com/ClickHouse/NuRaft/pull/99), 2026-04-08. **`request_leadership` falhava silenciosamente sem fazer nada.** A requisição era enviada pelo objeto de par do líder sem verificar se o cliente RPC dele estava utilizável. Com uma conexão interrompida, nada era enviado, e mesmo assim a função retornava `true`.
+* [#100](https://github.com/ClickHouse/NuRaft/pull/100), 2026-04-09. Complemento ao #99: a reconexão era executada depois que o par era marcado como ocupado, e o resultado dela era ignorado. Agora a reconexão é executada primeiro, e a função retorna `false` se ela falhar.
+
+### Alterações na composição do grupo do cluster {#cluster-membership-changes}
+
+O ClickHouse Keeper permite remover um servidor de um cluster e adicioná-lo de volta sem interromper seu processo. Um novo nó do ClickHouse Keeper obtém a configuração inicial do cluster do seu arquivo de configuração, portanto pode já listar vários servidores antes de se juntar a um cluster. Já após um restart, o nó restaura a configuração mais recente a partir do seu snapshot ou log. A biblioteca original rejeita uma requisição de junção em um servidor cuja configuração já lista vários servidores, por isso o fork desabilita essa verificação (#80). As correções de #129 a #135 fazem com que o fluxo de junção funcione corretamente para um servidor que já era membro.
+
+* [#80](https://github.com/ClickHouse/NuRaft/pull/80), 2024-11-28. Duas mudanças após uma sincronização com a biblioteca original. Uma resposta com código de resultado e sem contexto era lida como uma resposta com contexto vazio, o que não é o mesmo que ausência de contexto; aceita no upstream como [eBay/NuRaft#555](https://github.com/eBay/NuRaft/pull/555). A verificação que recusa uma requisição de junção em um servidor cuja configuração já lista mais de um servidor foi desabilitada, pois impedia a adição de nós a um cluster do ClickHouse Keeper.
+* [#123](https://github.com/ClickHouse/NuRaft/pull/123), 2026-08-13. **Um novo servidor nunca ingressava com E/S de snapshot em segundo plano.** `sync_log_to_new_srv` escolhia o encaminhamento com base no modo de E/S, e não no que havia preparado. Com `use_bg_thread_for_snapshot_io_`, a requisição de sincronização do log era criada, mas nunca enviada, e a mudança de configuração nunca era confirmada.
+* [#129](https://github.com/ClickHouse/NuRaft/pull/129), 2026-09-08. **O índice de commit retrocedia em um reingresso.** Ao aceitar uma requisição de junção, o índice de commit capturado na inicialização era gravado de volta no servidor. Em um servidor removido e adicionado novamente sem restart, o índice de commit retrocedia para abaixo do que sua máquina de estados já havia aplicado, e o líder reaplicava entradas já aplicadas, o que o ClickHouse Keeper rejeita com uma exceção de erro lógico. Encontrado em produção.
+* [#130](https://github.com/ClickHouse/NuRaft/pull/130), 2026-09-16. **Um servidor que reingressava não conseguia solicitar votos.** Os pares mantinham as Flags de ocupado de antes da remoção, de modo que o servidor não conseguia enviar requisições de voto em uma eleição posterior. Os clientes RPC dos pares ocupados passam a ser recriados em uma junção. Substituído por #135.
+* [#131](https://github.com/ClickHouse/NuRaft/pull/131), 2026-09-17. **Respostas de conexões substituídas ainda eram processadas.** Uma resposta de um cliente RPC que havia sido substituído, ou de um par removido da configuração, era registrada no log como inativa e, mesmo assim, entregue a `raft_server`. Uma resposta de pré-votação atrasada podia iniciar uma eleição enquanto o servidor ainda estava em sincronização. Essas respostas agora são descartadas.
+* [#132](https://github.com/ClickHouse/NuRaft/pull/132), 2026-09-17. Três correções na sequência de reingresso. Um callback tardio de um cliente RPC substituído podia liberar a Flag de ocupado de uma requisição enviada pelo novo cliente, complementando #120 e #130. Os clientes RPC de todos os pares passam a ser recriados em uma junção, porque #130 deixava de fora um cliente com um callback em andamento. O objeto de par de uma junção abandonada não era encerrado, de modo que sua resposta pendente atualizava o progresso de outro servidor em processo de junção.
+* [#133](https://github.com/ClickHouse/NuRaft/pull/133), 2026-09-18. **Uma resposta tardia de uma junção concluída afetava a junção seguinte.** Após a conclusão de uma junção, seu objeto de par temporário era liberado sem ser encerrado, e uma resposta atrasada era aplicada ao servidor adicionado por uma junção posterior.
+* [#135](https://github.com/ClickHouse/NuRaft/pull/135), 2026-09-21. **O estado anterior à remoção persistia após um reingresso.** Pares encerrados enquanto o servidor estava removido não podiam ser reconectados, a autorremoção pendente não era cancelada e o estado de saída em `srv_to_leave_`, `config_changing_` e `uncommitted_config_` era mantido. Uma eleição posterior podia ser bloqueada, e uma remoção posterior podia ser montada a partir de uma configuração inativa. Agora, em uma junção, cada par retido é substituído por um novo objeto, o que substitui o mecanismo de #130 e #132.
+* [#136](https://github.com/ClickHouse/NuRaft/pull/136), 2026-11-30. **Um servidor recém-ingressado removia a si mesmo após ser eleito.** Se um servidor que acabara de ingressar fosse eleito antes de aplicar a entrada de configuração que o adiciona, `become_leader` interrompia a varredura do log na primeira entrada de configuração mais antiga e anexava uma configuração sem ele próprio. Os seguidores então o removiam, e ele passava a liderar um cluster do qual não era membro. A interrupção prematura vinha de #37. O patch também corrige a limpeza prematura de `config_changing_` e uma Flag de sincronização que permanecia definida em um servidor que se tornava líder.
+
+### Transporte de rede e RPC {#network-transport-and-rpc}
+
+* [#4](https://github.com/ClickHouse/NuRaft/pull/4), 2021-02-01. **Condições de corrida de dados em `peer::config_` e na duração do temporizador.** `peer::config_` era substituído e lido sem um bloqueio em comum, assim como `timer_helper::duration_us_`. A parte do temporizador está na biblioteca original desde [eBay/NuRaft#217](https://github.com/eBay/NuRaft/pull/217).
+* [#12](https://github.com/ClickHouse/NuRaft/pull/12), 2021-03-25. **O envio de uma requisição modificava uma entrada de log compartilhada.** `asio_rpc_client::send` redefinia a posição de leitura do buffer de uma entrada de log antes de copiá-lo, e esse buffer é compartilhado com outras threads. O patch também substitui os dois layouts do cabeçalho do buffer por um único.
+* [#14](https://github.com/ClickHouse/NuRaft/pull/14), 2021-04-03. Complemento do #5: o tempo limite de uma requisição encaminhada era descartado nos caminhos que conectam, realizam o handshake SSL ou fazem novas tentativas antes do envio.
+* [#54](https://github.com/ClickHouse/NuRaft/pull/54), 2023-01-24. **Condição de corrida de dados em `asio_rpc_listener`.** `stop` fechava o acceptor enquanto uma thread de trabalho o utilizava em `handle_accept`. Detectado pelo TSan. Aceito no upstream, junto com o #55, como [eBay/NuRaft#392](https://github.com/eBay/NuRaft/pull/392).
+* [#55](https://github.com/ClickHouse/NuRaft/pull/55), 2023-01-25. **Condição de corrida de dados no handler de `asio_rpc_listener`.** `handler_` era escrito por `listen` e por `shutdown` enquanto threads de trabalho o copiavam para novas sessões. Agora o bloqueio do #54 também o protege.
+* [#75](https://github.com/ClickHouse/NuRaft/pull/75), 2024-08-02. **As threads de trabalho não eram aguardadas (join) quando a criação de uma thread falhava.** Se a criação de uma das threads de trabalho lançasse uma exceção, o construtor de `asio_service_impl` encerrava sem parar e aguardar as threads que já estavam em execução. Aceito no upstream como [eBay/NuRaft#525](https://github.com/eBay/NuRaft/pull/525).
+* [#81](https://github.com/ClickHouse/NuRaft/pull/81), 2024-11-29. **Condição de corrida de dados no temporizador de conexão.** O temporizador de tempo limite era armado depois do início de `async_connect`, concorrentemente com o handler de conclusão que o cancela. Aceito no upstream como [eBay/NuRaft#556](https://github.com/eBay/NuRaft/pull/556).
+* [#83](https://github.com/ClickHouse/NuRaft/pull/83), 2024-12-03. **Contextos SSL personalizados eram ignorados com o Boost.Asio.** O código para contextos SSL fornecidos pela aplicação é protegido pela macro `ASIO_VERSION`, que o Boost.Asio não define. Em um build com Boost.Asio, esse código ficava fora da compilação, e os provedores eram ignorados silenciosamente.
+* [#103](https://github.com/ClickHouse/NuRaft/pull/103), 2026-05-06. **Reescrita dos caminhos de envio e recebimento do cliente RPC.** No modo streaming, um único temporizador era armado pelo caminho de envio e cancelado concorrentemente pelo caminho de recebimento; duas condições de corrida podiam chamar duas vezes o callback de conclusão de uma requisição; o cliente podia travar após um erro recuperável, como uma divergência de CRC; e `ctx_read` ignorava um erro de leitura e analisava o buffer mesmo assim. Detectado ao executar o #101 sob o TSan. Agora o envio e o recebimento têm temporizadores e flags de ocupado separados, e qualquer erro faz a conexão ser abandonada.
+* [#108](https://github.com/ClickHouse/NuRaft/pull/108), 2026-05-20. **Ciclo de referências entre o cliente RPC e suas requisições pendentes.** O handler de resposta mantinha um ponteiro para o cliente RPC ao qual o próprio handler pertencia, de modo que as requisições ainda enfileiradas no desligamento nunca eram liberadas. O LeakSanitizer apontou o problema após o #103. O patch também corrige o handler do handshake SSL, que capturava um ponteiro `this` bruto.
+* [#119](https://github.com/ClickHouse/NuRaft/pull/119), 2026-06-14. **Condição de corrida de dados em `peer::config_`.** Seis locais liam `config_` sem o mutex adicionado pelo #4, concorrentemente com o commit de uma alteração de configuração. Detectado pelo TSan.
+* [#128](https://github.com/ClickHouse/NuRaft/pull/128), 2026-09-08. **Quatro bugs encontrados em uma única execução de teste.** Uma exceção de `remote_endpoint` em uma conexão redefinida logo após o `accept` fazia `handle_accept` retornar antes de o acceptor ser rearmado; com isso, o servidor nunca mais aceitava outra conexão Raft e permanecia como candidato até ser reiniciado. Nada limitava o tempo do connect TCP e do handshake SSL das requisições sem tempo limite, que são todas as requisições Raft, exceto as requisições de cliente encaminhadas: um par que nunca concluía o handshake mantinha a requisição em andamento indefinidamente, e o líder deixava de replicar para ele. O destrutor do cliente RPC lia as opções do serviço depois que elas já haviam sido destruídas, problema detectado pelo MSan. Os manipuladores de temporizador capturavam um ponteiro `this` bruto e podiam ser executados em um cliente já destruído.
+
+### Inicialização e desligamento {#startup-and-shutdown}
+
+* [#9](https://github.com/ClickHouse/NuRaft/pull/9), 2021-03-03. Complemento do #6: o callback só era lançado se a máquina de estados iniciasse no índice 0 ou imediatamente antes do início do log, mas não se fosse restaurada a partir de um snapshot em um índice dentro do log.
+* [#32](https://github.com/ClickHouse/NuRaft/pull/32), 2021-12-15. Complemento do #30: um argumento duplicado na mensagem de log de inicialização deslocava todos os argumentos seguintes, fazendo com que um inteiro fosse formatado como `%s`, o que é comportamento indefinido.
+* [#42](https://github.com/ClickHouse/NuRaft/pull/42), 2022-07-28. **`parallel_log_appending_` não inicializado.** O novo campo de `raft_params` não tinha inicializador, portanto o modo ficava indeterminado, a menos que a aplicação o definisse. Aceito no upstream como [eBay/NuRaft#366](https://github.com/eBay/NuRaft/pull/366).
+* [#49](https://github.com/ClickHouse/NuRaft/pull/49), 2022-09-02. **O desligamento aguardava todos os commits pendentes.** O loop de commit não verificava `stopping_`, então um desligamento durante o commit de um log longo, por exemplo na inicialização, aguardava o log inteiro. O patch também remove o limite de 1 GiB no tamanho de uma requisição: uma requisição maior era tratada como corrompida e a conexão era encerrada, e um snapshot grande ultrapassa esse limite.
+* [#52](https://github.com/ClickHouse/NuRaft/pull/52), 2022-12-02. Verificação defensiva: uma notificação de operação de acrescentar ao log concluída que chegue após o início do desligamento é ignorada.
+* [#86](https://github.com/ClickHouse/NuRaft/pull/86), 2025-07-07. **Requisições eram processadas após o início do desligamento.** `process_req` verificava `stopping_` apenas antes de adquirir `lock_`. Uma requisição que aguardava o bloqueio durante o `shutdown` ainda era processada depois dele. Agora, a Flag é verificada novamente com o bloqueio adquirido.
+
+### Funcionalidades adicionadas para o ClickHouse Keeper {#features-added-for-clickhouse-keeper}
+
+Replicação e contrapressão:
+
+* [#69](https://github.com/ClickHouse/NuRaft/pull/69), 2024-02-20. `log_store::is_conf`, para que a busca por entradas de configuração na inicialização e em `become_leader` não carregue todas as entradas de log.
+* [#88](https://github.com/ClickHouse/NuRaft/pull/88), 2025-11-17. `max_append_size_bytes_`, um limite, em bytes, para o tamanho de uma requisição `append_entries`.
+* [#98](https://github.com/ClickHouse/NuRaft/pull/98), 2026-05-06. `client_req_stream`, encaminhamento em pipeline das requisições de cliente de um seguidor para o líder por uma única conexão, com a garantia de que as entradas sejam confirmadas em ordem e sem lacunas.
+* [#101](https://github.com/ClickHouse/NuRaft/pull/101), 2026-05-06. Operação assíncrona de acrescentar ao log em um seguidor: o seguidor não fica bloqueado em cada requisição `append_entries` até que o log se torne durável, e responde assim que isso acontece.
+* [#110](https://github.com/ClickHouse/NuRaft/pull/110), 2026-05-22. `client_req_stream` repassa as requisições diretamente a um líder no mesmo nó, sem passar pela rede.
+* [#113](https://github.com/ClickHouse/NuRaft/pull/113), 2026-05-29. Um limite para a sondagem retroativa: após várias sondas rejeitadas, o líder passa a enviar uma entrada de log por requisição em vez de um lote completo.
+* [#114](https://github.com/ClickHouse/NuRaft/pull/114), 2026-05-29. `max_uncommitted_log_entries_`, que faz o líder rejeitar requisições de cliente enquanto houver entradas não confirmadas em excesso.
+* [#120](https://github.com/ClickHouse/NuRaft/pull/120), 2026-08-10. Um identificador de par em `log_entries_ext` e o novo `entry_at_ext`, para o read-ahead do log por par no ClickHouse Keeper. A Flag de ocupado de um par agora é liberada após a atualização de sua posição, para que uma requisição concorrente não envie o mesmo intervalo do log duas vezes.
+* [#126](https://github.com/ClickHouse/NuRaft/pull/126), 2026-09-10. Contrapressão para um membro lento: o líder pode segurar o índice de commit em função do membro acessível mais lento, para que esse membro se atualize. O patch também corrige dois defeitos do código original: `limits::operator=` não copiava dois campos, e uma resposta a uma notificação personalizada podia fazer o próximo índice de um par retroceder.
+* [#127](https://github.com/ClickHouse/NuRaft/pull/127), 2026-09-10. `log_entry::user_data` e a entrada de log em `ext_op_params`, para que o ClickHouse Keeper repasse entradas desserializadas à máquina de estados.
+
+Callbacks e integração:
+
+* [#6](https://github.com/ClickHouse/NuRaft/pull/6), 2021-02-19. O callback `InitialBatchCommited`, disparado quando as entradas que estavam no log na inicialização são confirmadas.
+* [#16](https://github.com/ClickHouse/NuRaft/pull/16), 2021-04-07. `start_server`, para construir um servidor primeiro e iniciá-lo depois. Aceito no upstream como [eBay/NuRaft#195](https://github.com/eBay/NuRaft/pull/195).
+* [#19](https://github.com/ClickHouse/NuRaft/pull/19), 2021-04-16. `cmd_result::has_result`.
+* [#40](https://github.com/ClickHouse/NuRaft/pull/40), 2022-06-17. O callback `PreAppendLog`, disparado no líder antes que uma entrada de log seja armazenada. É usado para o cálculo de digests.
+* [#43](https://github.com/ClickHouse/NuRaft/pull/43), 2022-08-03. O callback `AppendLogFailed`, disparado quando o armazenamento de log lança uma exceção, para que a aplicação possa desfazer o que preparou.
+* [#44](https://github.com/ClickHouse/NuRaft/pull/44), 2022-08-04. `commit_in_bg` é virtual, para que o ClickHouse Keeper possa encapsular a thread de commit.
+* [#61](https://github.com/ClickHouse/NuRaft/pull/61), 2023-06-10. O callback `PreAppendLogFollower`, disparado em um seguidor antes que uma entrada de log seja armazenada.
+* [#73](https://github.com/ClickHouse/NuRaft/pull/73), 2024-04-02. As threads da biblioteca podem ser executadas no pool de threads do ClickHouse.
+
+Liderança e configuração:
+
+* [#5](https://github.com/ClickHouse/NuRaft/pull/5), 2021-02-08. Um tempo limite para as requisições que um seguidor encaminha ao líder. A biblioteca original não tinha nenhum. Aceito no upstream, junto com o #14, como [eBay/NuRaft#191](https://github.com/eBay/NuRaft/pull/191).
+* [#37](https://github.com/ClickHouse/NuRaft/pull/37), 2022-04-25. Uma configuração definida pela aplicação tem prioridade sobre entradas de configuração mais antigas e não confirmadas quando um servidor se torna o líder. É usada na recuperação de um cluster que perdeu o quórum.
+* [#46](https://github.com/ClickHouse/NuRaft/pull/46), 2022-09-15. A mensagem `leader_status_request`, à qual o líder responde com seu termo e índice de commit.
+* [#89](https://github.com/ClickHouse/NuRaft/pull/89), 2026-03-10. Qualquer nó pode pedir ao líder que transfira a liderança para qualquer nó, e `set_priority_v2` encaminha uma alteração de prioridade ao líder em vez de difundi-la.
+
+Rede e limites:
+
+* [#10](https://github.com/ClickHouse/NuRaft/pull/10), 2021-03-10. O listener aceita conexões IPv6. A biblioteca original escuta apenas em IPv4.
+* [#17](https://github.com/ClickHouse/NuRaft/pull/17), 2021-04-12. Opções para usar as autoridades certificadoras padrão e para omitir o arquivo de certificado raiz. Sem efeito desde o #72.
+* [#23](https://github.com/ClickHouse/NuRaft/pull/23), 2021-06-17. Tamanhos dos buffers de 64 bits. A biblioteca original lança uma exceção para buffers de 2 GiB ou mais, e um snapshot do ClickHouse Keeper pode ultrapassar esse tamanho.
+* [#28](https://github.com/ClickHouse/NuRaft/pull/28), 2021-10-22. A opção `SO_REUSEADDR` no socket do listener.
+* [#35](https://github.com/ClickHouse/NuRaft/pull/35), 2022-01-07. Um interruptor para alternar entre IPv4 e IPv6. Desde o #10, o listener sempre abria um socket IPv6, e o ClickHouse Keeper não iniciava em hosts com IPv6 desabilitado.
+* [#45](https://github.com/ClickHouse/NuRaft/pull/45), 2022-08-17. Vários listeners, cada um vinculado a um endereço específico.
+* [#56](https://github.com/ClickHouse/NuRaft/pull/56), 2023-04-12. Contextos SSL fornecidos pela aplicação para os lados cliente e servidor. Aceito no upstream como [eBay/NuRaft#412](https://github.com/eBay/NuRaft/pull/412).
+
+### Registro de logs e diagnóstico {#logging-and-diagnostics}
+
+* [#11](https://github.com/ClickHouse/NuRaft/pull/11), 2021-03-25. A mensagem sobre um rollback do índice de commit da máquina de estados é registrada como erro e informa que isso pode indicar perda de dados. Aceito no upstream como [eBay/NuRaft#186](https://github.com/eBay/NuRaft/pull/186).
+* [#29](https://github.com/ClickHouse/NuRaft/pull/29), 2021-12-14. A mensagem sobre falha ao criar um listener inclui a porta.
+* [#30](https://github.com/ClickHouse/NuRaft/pull/30), 2021-12-14. Mensagens mais claras na inicialização do servidor.
+* [#38](https://github.com/ClickHouse/NuRaft/pull/38), 2022-04-28. A mensagem sobre divergência de CRC inclui o cabeçalho da requisição e o endereço do par.
+* [#39](https://github.com/ClickHouse/NuRaft/pull/39), 2022-04-28. A mesma mensagem inclui o cabeçalho em forma hexadecimal.
+* [#48](https://github.com/ClickHouse/NuRaft/pull/48), 2023-04-11. A mensagem sobre falha na instalação de um snapshot inclui o texto da exceção.
+* [#66](https://github.com/ClickHouse/NuRaft/pull/66), 2024-01-05. Um novo nível de log, o mais detalhado de todos, para as mensagens registradas a cada requisição.
+* [#125](https://github.com/ClickHouse/NuRaft/pull/125), 2026-08-27. Dez mensagens registradas a cada requisição passaram do nível debug para o nível trace.
+* [#140](https://github.com/ClickHouse/NuRaft/pull/140), 2026-11-06. As mensagens de log não contêm ponteiros. Endereços do heap no log anulam a aleatorização do layout do espaço de endereçamento (ASLR) para qualquer pessoa com acesso de leitura ao log.
+
+### Compilação, portabilidade e testes {#build-portability-and-tests}
+
+* [#20](https://github.com/ClickHouse/NuRaft/pull/20), 2021-04-28. Compilação no illumos.
+* [#26](https://github.com/ClickHouse/NuRaft/pull/26), 2021-07-29. Um cabeçalho público incluía um cabeçalho privado, `event_awaiter.h`, o que impedia uma aplicação de compilá-lo. O cabeçalho foi movido para o diretório público.
+* [#34](https://github.com/ClickHouse/NuRaft/pull/34), 2021-12-23. Compilação com Boost 1.78 sem biblioteca SSL.
+* [#68](https://github.com/ClickHouse/NuRaft/pull/68), 2024-01-11. Removidos o include de `regex` e o código morto que usava `std::regex`.
+* [#74](https://github.com/ClickHouse/NuRaft/pull/74), 2024-04-04. Renomeado o tipo de thread introduzido pelo #73.
+* [#94](https://github.com/ClickHouse/NuRaft/pull/94), 2026-03-18. Removido o submódulo `asio`.
+* [#97](https://github.com/ClickHouse/NuRaft/pull/97), 2026-03-19. Teste para a recuperação de um snapshot ausente, adicionada pelo #96.
+* [#124](https://github.com/ClickHouse/NuRaft/pull/124), 2026-08-17. O teste adicionado pelo #123 passa a falhar em caso de tempo limite, em vez de ignorá-lo.
+* [#142](https://github.com/ClickHouse/NuRaft/pull/142), 2026-11-09. A compilação de cobertura funciona com o `lcov` 2.4.
+
+### Sincronização com a biblioteca original {#synchronization-with-the-original-library}
+
+* [#2](https://github.com/ClickHouse/NuRaft/pull/2), 2021-01-31. Um branch do mantenedor da biblioteca original que adiciona o endereço do cliente RPC às mensagens de log.
+* [#3](https://github.com/ClickHouse/NuRaft/pull/3), 2021-02-01. Mesclagem da biblioteca original, incluindo sua correção para limpar a flag de ocupado de um par sem bloqueio.
+* [#13](https://github.com/ClickHouse/NuRaft/pull/13), 2021-04-03. Mesclagem da biblioteca original, incluindo as versões upstream de #7, #8 e #11.
+* [#18](https://github.com/ClickHouse/NuRaft/pull/18), 2021-04-16. Mesclagem da biblioteca original, incluindo as versões upstream de #5, #14 e #16.
+* [#21](https://github.com/ClickHouse/NuRaft/pull/21), 2021-05-12. Mesclagem da biblioteca original.
+* [#22](https://github.com/ClickHouse/NuRaft/pull/22), 2021-05-30. Mesclagem da biblioteca original.
+* [#25](https://github.com/ClickHouse/NuRaft/pull/25), 2021-07-28. Mesclagem da biblioteca original, incluindo E/S de snapshot em segundo plano e a API para pausar a máquina de estados.
+* [#33](https://github.com/ClickHouse/NuRaft/pull/33), 2021-12-15. Mesclagem da biblioteca original.
+* [#41](https://github.com/ClickHouse/NuRaft/pull/41), 2022-07-26. Mesclagem da biblioteca original, incluindo o acréscimo paralelo de entradas ao log.
+* [#51](https://github.com/ClickHouse/NuRaft/pull/51), 2022-10-17. Mesclagem da biblioteca original, incluindo as versões upstream de #42 e #47.
+* [#58](https://github.com/ClickHouse/NuRaft/pull/58), 2023-04-11. Mesclagem da biblioteca original, incluindo as versões upstream de #54 e #55.
+* [#59](https://github.com/ClickHouse/NuRaft/pull/59), 2023-04-12. Mesclagem da biblioteca original, como continuação de #58.
+* [#63](https://github.com/ClickHouse/NuRaft/pull/63), 2023-06-29. A alteração upstream [eBay/NuRaft#432](https://github.com/eBay/NuRaft/pull/432): `set_priority` retorna seu status.
+* [#65](https://github.com/ClickHouse/NuRaft/pull/65), 2023-09-13. A alteração upstream [eBay/NuRaft#470](https://github.com/eBay/NuRaft/pull/470): o callback `ServerJoinFailed`.
+* [#72](https://github.com/ClickHouse/NuRaft/pull/72), 2024-04-02. Mesclagem da biblioteca original.
+* [#76](https://github.com/ClickHouse/NuRaft/pull/76), 2024-10-04. Mesclagem da biblioteca original, incluindo a versão upstream de #75.
+* [#84](https://github.com/ClickHouse/NuRaft/pull/84), 2025-02-18. Mesclagem da biblioteca original, incluindo o modo stream e as versões upstream de #77, #79 e #81.
+* [#87](https://github.com/ClickHouse/NuRaft/pull/87), 2025-07-07. Mesclagem da biblioteca original, incluindo a versão upstream de #85.
+* [#117](https://github.com/ClickHouse/NuRaft/pull/117), 2026-06-08. Mesclagem da biblioteca original. O mesmo pull request contém três alterações nossas: um snapshot já coberto pelo índice de commit não é aplicado, o contexto de usuário de um snapshot não é liberado enquanto a thread em segundo plano faz leituras dele, e o `snapshot_io_mgr` pode ser encerrado explicitamente.
+* [#150](https://github.com/ClickHouse/NuRaft/pull/150), 2026-11-26. A correção upstream [eBay/NuRaft#668](https://github.com/eBay/NuRaft/pull/668): depois que todo o log era compactado em um snapshot, o handler de requisições de voto comparava o log de um candidato com o termo 0, de modo que um candidato com um log inativo podia obter o voto.
+* [#168](https://github.com/ClickHouse/NuRaft/pull/168), 2026-11-27. A correção upstream [eBay/NuRaft#670](https://github.com/eBay/NuRaft/pull/670): no modo bloqueante, o resultado de uma requisição do cliente era lido novamente após a liberação do bloqueio; por isso, uma requisição que excedeu o tempo limite podia ser reportada como bem-sucedida com um valor vazio. O ClickHouse Keeper não usa esse modo.
+
+Outros quatro commits foram enviados em 2021 sem pull request: um fluxo de trabalho de integração contínua, uma alteração de formatação vinda da biblioteca original, a migração para C++17 e uma correção de compilação.

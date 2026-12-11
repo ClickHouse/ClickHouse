@@ -1,0 +1,1113 @@
+---
+description: 'Documentación de la interfaz del Client de línea de comandos de ClickHouse'
+sidebarTitle: 'ClickHouse Client'
+slug: /concepts/features/connect-to-clickhouse/native-tools/clickhouse-client
+title: 'ClickHouse Client'
+doc_type: 'reference'
+---
+
+ClickHouse proporciona un Client de línea de comandos nativo para ejecutar consultas SQL directamente en un servidor de ClickHouse.
+Admite tanto el modo interactivo (para ejecutar consultas en directo) como el modo por lotes (para scripts y automatización).
+Los resultados de las consultas se pueden mostrar en la terminal o exportar a un archivo en cualquiera de los [formatos](/es/reference/formats/index) de salida de ClickHouse, como Pretty, CSV o JSON, entre otros.
+
+El Client ofrece información en real-time sobre la ejecución de consultas mediante una barra de progreso e indica el número de filas leídas, los bytes procesados y el tiempo de ejecución de la consulta.
+Admite tanto [opciones de la línea de comandos](#command-line-options) como [archivos de configuración](#configuration_files).
+
+## Instalación {#install}
+
+Para descargar ClickHouse, ejecute:
+
+```bash
+curl https://clickhouse.com/ | sh
+```
+
+Para instalarlo también, ejecute:
+
+```bash
+sudo ./clickhouse install
+```
+
+Consulte [Instalar ClickHouse](/es/get-started/setup/install) para ver más opciones de instalación.
+
+Las distintas versiones del Client y del servidor son compatibles entre sí, pero es posible que algunas funcionalidades no estén disponibles en versiones anteriores del Client. Recomendamos utilizar la misma versión para el Client y el servidor.
+
+## Ejecución {#run}
+
+<Note>
+  Si solo descargó ClickHouse y no lo instaló, use `./clickhouse client` en lugar de `clickhouse-client`.
+</Note>
+
+Para conectarse a un servidor de ClickHouse, ejecute:
+
+```bash
+$ clickhouse-client --host server
+
+ClickHouse client version 24.12.2.29 (official build).
+Connecting to server:9000 as user default.
+Connected to ClickHouse server version 24.12.2.
+
+:)
+```
+
+Especifique datos de conexión adicionales según sea necesario:
+
+| Opción                           | Descripción                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--port <port>`                  | El puerto en el que el servidor de ClickHouse acepta conexiones. Los puertos predeterminados son 9440 (TLS) y 9000 (sin TLS). Si no se especifica ni `--port` ni `--secure`, se prueban ambos puertos predeterminados de forma concurrente y se utiliza el que responda primero; así, la conexión a un servidor que solo escucha en uno de ellos se establece sin esperar a que se agote el tiempo de espera de conexión del otro. Tenga en cuenta que ClickHouse Client utiliza el protocolo nativo y no HTTP(S). |
+| `-s [ --secure ]`                | Indica si se debe usar TLS (normalmente se detecta automáticamente).                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `-u [ --user ] <username>`       | El usuario de base de datos con el que conectarse. De forma predeterminada, se conecta como el usuario `default`.                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `--password <password>`          | La contraseña del usuario de base de datos. También puede especificar la contraseña de una conexión en el archivo de configuración. Si no especifica la contraseña, el Client se la solicitará.                                                                                                                                                                                                                                                                                                                   |
+| `-c [ --config ] <path-to-file>` | La ubicación del archivo de configuración de ClickHouse Client, si no se encuentra en ninguna de las ubicaciones predeterminadas. Consulte [Archivos de configuración](#configuration_files).                                                                                                                                                                                                                                                                                                                      |
+| `--connection <name>`            | El nombre de un conjunto de datos de conexión preconfigurados en el [archivo de configuración](#connection-credentials).                                                                                                                                                                                                                                                                                                                                                                                           |
+
+Para obtener la lista completa de opciones de la línea de comandos, consulte [Opciones de la línea de comandos](#command-line-options).
+
+### Conexión a ClickHouse Cloud {#connecting-cloud}
+
+Los datos de conexión de su servicio de ClickHouse Cloud están disponibles en la Consola de ClickHouse Cloud. Seleccione el servicio al que desea conectarse y haga clic en **Conectar**:
+
+<div className="ch-image-md">
+  <Frame>
+    ![Botón para conectarse al servicio de ClickHouse Cloud](/images/_snippets/cloud-connect-button.webp)
+  </Frame>
+</div>
+
+<br />
+
+<br />
+
+Seleccione **Native** para ver los datos de conexión junto con un comando de ejemplo de `clickhouse-client`:
+
+<div className="ch-image-md">
+  <Frame>
+    ![Datos de conexión mediante TCP nativo a ClickHouse Cloud](/images/_snippets/connection-details-native.webp)
+  </Frame>
+</div>
+
+### Almacenamiento de conexiones en un archivo de configuración {#connection-credentials}
+
+Puede almacenar los datos de conexión de uno o varios servidores de ClickHouse en un [archivo de configuración](#configuration_files).
+
+El formato es el siguiente:
+
+```xml
+<config>
+    <connections_credentials>
+        <connection>
+            <name>default</name>
+            <hostname>hostname</hostname>
+            <port>9440</port>
+            <secure>1</secure>
+            <user>default</user>
+            <password>password</password>
+            <!-- <history_file></history_file> -->
+            <!-- <history_max_entries></history_max_entries> -->
+            <!-- <accept-invalid-certificate>false</accept-invalid-certificate> -->
+            <!-- <prompt></prompt> -->
+        </connection>
+    </connections_credentials>
+</config>
+```
+
+Consulte la [sección sobre archivos de configuración](#configuration_files) para obtener más información.
+
+<Note>
+  Para centrarnos en la sintaxis de consulta, en el resto de los ejemplos se omiten los datos de conexión (`--host`, `--port`, etc.). Recuerde añadirlos cuando ejecute los comandos.
+</Note>
+
+## Modo interactivo {#interactive-mode}
+
+### Uso del modo interactivo {#using-interactive-mode}
+
+Para ejecutar ClickHouse en modo interactivo, basta con lanzar:
+
+```bash
+clickhouse-client
+```
+
+Se abrirá el bucle de lectura-evaluación-impresión (REPL), donde puede empezar a escribir consultas SQL de forma interactiva.
+Una vez conectado, verá un prompt en el que podrá escribir consultas:
+
+```bash
+ClickHouse client version 25.x.x.x
+Connecting to localhost:9000 as user default.
+Connected to ClickHouse server version 25.x.x.x
+
+hostname :)
+```
+
+En modo interactivo, el formato de salida predeterminado es `PrettyCompact`.
+Puede cambiar el formato mediante la cláusula `FORMAT` de la consulta o la opción de línea de comandos `--format`.
+Para utilizar el formato Vertical, puede usar `--vertical` o especificar `\G` al final de la consulta.
+En este formato, cada valor se imprime en una línea independiente, lo que resulta práctico para tablas anchas.
+
+En modo interactivo, de forma predeterminada, todo lo introducido se ejecuta al pulsar `Enter`.
+No es necesario incluir un punto y coma al final de la consulta.
+
+Puede iniciar el Client con el parámetro `-m, --multiline`.
+Para escribir una consulta multilínea, introduzca una barra invertida `\` antes del salto de línea.
+Tras pulsar `Enter`, se le pedirá que introduzca la siguiente línea de la consulta.
+Para ejecutar la consulta, termínela con un punto y coma y pulse `Enter`.
+
+ClickHouse Client se basa en `replxx` (similar a `readline`), por lo que utiliza atajos de teclado conocidos y mantiene un historial.
+El historial se guarda en `~/.clickhouse-client-history` de forma predeterminada.
+
+Para salir del Client, pulse `Ctrl+D` o introduzca una de las siguientes opciones en lugar de una consulta:
+
+* `exit` o `exit;`
+* `quit` o `quit;`
+* `q`, `Q` o `:q`
+* `logout` o `logout;`
+
+### Obtener ayuda {#getting-help}
+
+Puede consultar la documentación de cualquier función, motor de table, tipo de datos, formato, parámetro de configuración u otro componente del sistema sin salir del Client. Escriba `help` seguido de un nombre (también funcionan las formas equivalentes `/help`, `man` y `/man`):
+
+```text
+help domainWithoutWWW
+```
+
+La búsqueda no distingue entre mayúsculas y minúsculas y consulta la table [`system.documentation`](/es/reference/system-tables/documentation). La documentación correspondiente se renderiza desde Markdown en la terminal, con texto en negrita/cursiva, tables y bloques de código con resaltado de sintaxis. Cuando varios componentes comparten un mismo nombre (por ejemplo, `file`, que es tanto una función como un motor de table), se muestran todos.
+
+Si no hay ninguna coincidencia exacta, el Client muestra una lista de nombres similares (teniendo en cuenta posibles errores tipográficos) y de los componentes cuya documentación menciona la palabra:
+
+```text
+help maxx_threads
+```
+
+Si escribe `help` sin argumentos, se muestra un breve resumen de uso.
+
+### Comandos {#slash-commands}
+
+El Client ejecuta por sí mismo algunos comandos con el prefijo `/` en lugar de enviarlos al servidor:
+
+| Comando                                               | Descripción                                                                                                                |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `/help <name>`, `/man <name>`                         | Muestra la documentación de `<name>`, igual que `help` más arriba                                                          |
+| `/clear`                                              | Limpia la terminal                                                                                                         |
+| `/dialect <name>`, `/lang <name>`, `/language <name>` | Cambia el dialecto SQL o, si se introduce sin argumento, muestra el actual (véase [más abajo](#switching-the-sql-dialect)) |
+
+Al escribir `/` al principio de la entrada, se muestran los comandos como [indicaciones](#command-line-options-formatting), y la lista se va acotando a medida que se escribe más del nombre; `Tab` completa el comando que se está escribiendo, y es también la forma de completar los comandos cuando las indicaciones están deshabilitadas. Los comandos también funcionan en el modo [Asistente de IA](#ai-sql-generation), donde se ejecutan como comandos en lugar de enviarse al asistente, y un comando mal escrito se notifica como se describe a continuación en lugar de enviarse al asistente como pregunta. Una `/` enviada sola no es un comando: al igual que en Oracle SQL*Plus, repite la última entrada. Si un nombre de comando está mal escrito, se notifica como tal, junto con los comandos que probablemente se querían usar, en lugar de ejecutarse como consulta:
+
+```text
+:) /hepl
+
+Exception on client:
+Code: 36. DB::Exception: Unknown command `/hepl`. Maybe you meant: ['/help']. Type `/` at the beginning of the line to see all the commands. (BAD_ARGUMENTS)
+```
+
+### Cambiar el dialecto SQL {#switching-the-sql-dialect}
+
+El Client puede analizar consultas en varios dialectos (consulte el parámetro de configuración [`dialect`](/es/reference/settings/session-settings/other#dialect)). Para cambiar de dialecto, escriba `/dialect` seguido de su nombre (también funcionan las formas equivalentes `/language` y `/lang`):
+
+```text
+/dialect polyglot
+```
+
+El comando es equivalente a `SET dialect = 'polyglot'`, pero, a diferencia de una consulta `SET`, no necesita analizarse en el dialecto actual, por lo que también funciona cuando el dialecto actual no permite expresar dicha consulta (por ejemplo, PromQL no tiene sentencia `SET`). Mientras haya activo un dialecto distinto del predeterminado, este se muestra en el prompt después del nombre visible del servidor:
+
+```text
+clickhouse-cloud (polyglot) :)
+```
+
+Un prompt personalizado (consulte la opción `--prompt`) no tiene por qué contener el marcador de posición `{display_name}`; en ese caso, el dialecto se añade al final del prompt.
+
+Si se introduce `/dialect` sin argumentos, se muestra el dialecto actual.
+
+El comando solo se reconoce en modo interactivo: un script no interactivo se analiza íntegramente como SQL, y su dialecto se selecciona con la opción `--dialect` o con una sentencia `SET dialect = ...`. Cuando todo el texto de la consulta de `clickhouse-local` consiste únicamente en el comando (por ejemplo, `clickhouse-local -q '/dialect kusto'`), se rechaza con un mensaje que indica que el comando solo está disponible en modo interactivo. Dentro de un script más largo, el comando no se reconoce en absoluto y se analiza como una parte más del script, igual que cualquier otro texto.
+
+### Información sobre el procesamiento de consultas {#processing-info}
+
+Al procesar una consulta, el Client muestra:
+
+1. El progreso, que de forma predeterminada se actualiza como máximo 10 veces por segundo.
+   En consultas rápidas, es posible que el progreso no llegue a mostrarse.
+2. La consulta formateada tras el análisis, con fines de depuración.
+3. El resultado en el formato especificado.
+4. El número de líneas del resultado, el tiempo transcurrido y la velocidad media de procesamiento de la consulta.
+   Todas las cantidades de datos se refieren a datos sin comprimir.
+
+Puede cancelar una consulta larga pulsando `Ctrl+C`.
+Sin embargo, tendrá que esperar un poco a que el servidor aborte la solicitud.
+En determinadas etapas no es posible cancelar una consulta.
+Si no espera y pulsa `Ctrl+C` por segunda vez, el Client se cerrará.
+
+ClickHouse Client permite pasar datos externos (tablas temporales externas) para usarlos en las consultas.
+Para obtener más información, consulte la sección [Datos externos para el procesamiento de consultas](/es/reference/engines/table-engines/special/external-data).
+
+### Alias {#cli_aliases}
+
+Puede usar los siguientes alias desde el REPL:
+
+* `\l` - `SHOW DATABASES`
+* `\d` - `SHOW TABLES`
+* `\d <TABLE>` - `DESCRIBE TABLE <TABLE>`
+* `\c <DATABASE>` - `USE <DATABASE>`
+* `.` - repetir la última consulta
+
+Si el argumento de `\d` continúa la consulta `SHOW TABLES` en lugar de nombrar una table (como en `\d FROM system` o `\d LIKE 'hits%'`), se mantiene la enumeración. Una table cuyo nombre coincida con una de estas cláusulas debe escribirse entre comillas: `` \d `format` ``.
+
+### Atajos de teclado {#keyboard_shortcuts}
+
+* `Alt (Option) + Shift + e`: abre el editor con la consulta actual. Puede especificar qué editor utilizar mediante la variable de entorno `EDITOR`. De forma predeterminada, se utiliza `vim`.
+* `Alt (Option) + #`: comenta la línea.
+* `Ctrl + r`: búsqueda difusa en el historial.
+
+La lista completa de atajos de teclado disponibles se encuentra en [replxx](https://github.com/AmokHuginnsson/replxx/blob/1f149bf/src/replxx_impl.cxx#L262).
+
+<Tip>
+  Para que la tecla meta (Option) funcione correctamente en MacOS:
+
+  iTerm2: vaya a Preferences -&gt; Profile -&gt; Keys -&gt; Left Option key y haga clic en Esc+
+</Tip>
+
+### Modo Vim {#vim-mode}
+
+Inicie el Client con el parámetro `--vim` para editar consultas con atajos de teclado al estilo de `vim`.
+La entrada comienza en modo de inserción; `Esc` cambia al modo normal, donde están disponibles los movimientos (`h`, `j`, `k`, `l`, `w`, `b`, `e`, `0`, `$`, `f`, `t`, `%`, `gg`, `G`, ...), los operadores (`d`, `c`) con recuentos y objetos de texto (`iw`, `aw`, `i(`, `a(`, ...), así como comandos como `x`, `r`, `s`, `o`, `A`, `I`, `D` y `C`.
+En el modo Vim, `Enter` inserta una nueva línea en el modo de inserción y salta a la línea siguiente en el modo normal; pulse `Ctrl + j` para enviar la consulta.
+En el modo normal, `v` abre la consulta actual en el editor (no disponible en el Client integrado).
+Los atajos de búsqueda en el historial (`Ctrl + r`, `Ctrl + s`, `Ctrl + t`, `Alt + r`) y `Alt + #` también funcionan en el modo normal.
+
+## Modo por lotes {#batch-mode}
+
+### Uso del modo por lotes {#using-batch-mode}
+
+En lugar de usar ClickHouse Client de forma interactiva, puede ejecutarlo en modo por lotes.
+En el modo por lotes, ClickHouse ejecuta una única consulta y finaliza de inmediato: no hay prompt interactivo ni bucle.
+
+Puede especificar una única consulta de la siguiente manera:
+
+```bash
+$ clickhouse-client "SELECT sum(number) FROM numbers(10)"
+45
+```
+
+También puede usar la opción de línea de comandos `--query`:
+
+```bash
+$ clickhouse-client --query "SELECT uniq(number) FROM numbers(10)"
+10
+```
+
+Puede pasar una consulta a través de `stdin`:
+
+```bash
+$ echo "SELECT avg(number) FROM numbers(10)" | clickhouse-client
+4.5
+```
+
+Si existe una table `messages`, también puede insertar datos desde la línea de comandos:
+
+```bash
+$ echo "Hello\nGoodbye" | clickhouse-client --query "INSERT INTO messages FORMAT CSV"
+```
+
+Cuando se especifica `--query`, cualquier entrada se añade al final de la solicitud tras un salto de línea.
+
+### Inserción de un archivo CSV en un servicio de ClickHouse remoto {#cloud-example}
+
+En este ejemplo se inserta un archivo CSV del conjunto de datos de ejemplo, `cell_towers.csv`, en la table existente `cell_towers` de la base de datos `default`:
+
+```bash
+clickhouse-client --host HOSTNAME.clickhouse.cloud \
+  --port 9440 \
+  --user default \
+  --password PASSWORD \
+  --query "INSERT INTO cell_towers FORMAT CSVWithNames" \
+  < cell_towers.csv
+```
+
+### Ejemplos de inserción de datos desde la línea de comandos {#more-examples}
+
+Hay varias formas de insertar datos desde la línea de comandos.
+En el siguiente ejemplo se insertan dos filas de datos CSV en una tabla de ClickHouse mediante el modo por lotes:
+
+```bash
+echo -ne "1, 'some text', '2016-08-14 00:00:00'\n2, 'some more text', '2016-08-14 00:00:01'" | \
+  clickhouse-client --database=test --query="INSERT INTO test FORMAT CSV";
+```
+
+En el siguiente ejemplo, `cat <<_EOF` inicia un heredoc que lee todo hasta volver a encontrar `_EOF` y, a continuación, lo muestra como salida:
+
+```bash
+cat <<_EOF | clickhouse-client --database=test --query="INSERT INTO test FORMAT CSV";
+3, 'some text', '2016-08-14 00:00:00'
+4, 'some more text', '2016-08-14 00:00:01'
+_EOF
+```
+
+En el siguiente ejemplo, el contenido de file.csv se envía a stdout con `cat` y se canaliza como entrada a `clickhouse-client`:
+
+```bash
+cat file.csv | clickhouse-client --database=test --query="INSERT INTO test FORMAT CSV";
+```
+
+En modo por lotes, el [formato](/es/reference/formats/index) de datos predeterminado es `TabSeparated`.
+Puede especificar el formato en la cláusula `FORMAT` de la consulta, como se muestra en el ejemplo anterior.
+
+## Consultas con parámetros {#cli-queries-with-parameters}
+
+Puede especificar parámetros en una consulta y pasarle valores mediante opciones de la línea de comandos.
+Así se evita tener que formatear la consulta con valores dinámicos concretos en el lado del cliente.
+Por ejemplo:
+
+```bash
+$ clickhouse-client --param_parName="[1, 2]" --query "SELECT {parName: Array(UInt16)}"
+[1,2]
+```
+
+También es posible definir parámetros desde una [sesión interactiva](#interactive-mode):
+
+```text highlight={4,14}
+$ clickhouse-client
+ClickHouse client version 25.X.X.XXX (official build).
+
+:) SET param_parName='[1, 2]';
+
+SET param_parName = '[1, 2]'
+
+Query id: 7ac1f84e-e89a-4eeb-a4bb-d24b8f9fd977
+
+Ok.
+
+0 rows in set. Elapsed: 0.000 sec.
+
+:) SELECT {parName:Array(UInt16)}
+
+SELECT {parName:Array(UInt16)}
+
+Query id: 0358a729-7bbe-4191-bb48-29b063c548a7
+
+   ┌─_CAST([1, 2]⋯y(UInt16)')─┐
+1. │ [1,2]                    │
+   └──────────────────────────┘
+
+1 row in set. Elapsed: 0.006 sec.
+```
+
+### Sintaxis de consulta {#cli-queries-with-parameters-syntax}
+
+En la consulta, coloque entre llaves los valores que desea completar mediante parámetros de línea de comandos, con el siguiente formato:
+
+```sql
+{<name>:<data type>}
+```
+
+| Parámetro   | Descripción                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`      | Identificador del marcador de posición. La opción de línea de comandos correspondiente es `--param_<name> = value`.                                                                                                                                                                                                                                                                                                                                                                        |
+| `data type` | [Tipo de datos](/es/reference/data-types/index) del parámetro. <br /><br />Por ejemplo, una estructura de datos como `(integer, ('string', integer))` puede tener el tipo de datos `Tuple(UInt8, Tuple(String, UInt8))` (también puede usar otros tipos [integer](/es/reference/data-types/int-uint)). <br /><br />También es posible pasar como parámetros el nombre de tabla, el nombre de la base de datos y los nombres de columnas; en ese caso, debe usar `Identifier` como tipo de datos. |
+
+### Ejemplos {#cli-queries-with-parameters-examples}
+
+```bash
+$ clickhouse-client --param_tuple_in_tuple="(10, ('dt', 10))" \
+    --query "SELECT * FROM table WHERE val = {tuple_in_tuple:Tuple(UInt8, Tuple(String, UInt8))}"
+
+$ clickhouse-client --param_tbl="numbers" --param_db="system" --param_col="number" --param_alias="top_ten" \
+    --query "SELECT {col:Identifier} as {alias:Identifier} FROM {db:Identifier}.{tbl:Identifier} LIMIT 10"
+```
+
+## Asistente de IA {#ai-sql-generation}
+
+ClickHouse Client y `clickhouse-local` incluyen un Asistente de IA integrado que le ayuda a explorar sus datos, escribir y ejecutar SQL e investigar errores directamente desde el prompt interactivo. Para hacer una pregunta, añada el prefijo `?`:
+
+```bash
+:) ? how many orders did we get per day last week?
+```
+
+El asistente es agéntico: puede inspeccionar el esquema, consultar la documentación integrada, revisar sus consultas recientes y ejecutar consultas en su conexión para responder a la pregunta. Ejecuta por su cuenta consultas seguras de solo lectura y pide confirmación para cualquier otra acción. Las consultas que ejecuta se muestran y se ejecutan en su terminal exactamente como si usted las hubiera escrito, de modo que puede ver y conservar cada resultado.
+
+La conversación conserva su contexto entre preguntas dentro de la misma sesión, por lo que puede refinar sus preguntas y hacer otras de seguimiento. Escriba `? clear` para iniciar una conversación nueva.
+
+Cada conversación está vinculada a una única conexión con el servidor. Cuando el Client vuelve a conectarse (tras un error de red, cuando el servidor ha cerrado una conexión inactiva o para usar un token de acceso renovado), se trata de una sesión nueva, posiblemente en otro servidor detrás de la misma dirección, y lo que el asistente aprendió sobre la anterior deja de ser válido. Si hay una reconexión pendiente, se realiza antes de que el asistente empiece a responder una pregunta. Si se produce una reconexión mientras está respondiendo, la respuesta se detiene: no se ejecutan más consultas, no se vuelve a llamar al modelo y no se envía ninguna consulta del asistente por la nueva conexión. La siguiente pregunta inicia una nueva conversación.
+
+### Corregir una consulta fallida {#ai-sql-generation-fix}
+
+Cuando una consulta que escribe en el Prompt de SQL falla, ya sea por un error de sintaxis, del servidor o del Client, el Client añade una línea sobre el asistente a continuación del mensaje de error:
+
+```text
+:) SELECT nmae FROM users
+
+Received exception from server (version 26.1.1):
+Code: 47. DB::Exception: Received from localhost:9000. DB::Exception: Unknown expression identifier `nmae` in scope SELECT nmae FROM users. Maybe you meant: ['name']. (UNKNOWN_IDENTIFIER)
+
+Type ? fix to have the AI agent fix the error.
+```
+
+Escriba `? fix` para hacerlo. El asistente recibe la consulta fallida junto con su error, además de todo lo que haya visto de sus consultas anteriores. Identifica la causa, le explica qué estaba mal y ejecuta la consulta corregida: automáticamente si se trata de una consulta segura de solo lectura y, en caso contrario, tras su confirmación (consulte [Qué puede hacer el asistente](#ai-sql-generation-usage)). Si la consulta en sí es correcta y el error se debe a otra causa, como la falta de un privilegio o un límite, el asistente le explica qué debe hacer en su lugar.
+
+Si el asistente aún no dispone de ningún provider, la línea indica primero `? login`:
+
+```text
+Type ? login to set up the AI agent, and ? fix to have it fix the error.
+```
+
+Un provider se considera configurado cuando está definido en el archivo de configuración del Client, se eligió con `? login`, tiene su credencial en el entorno o el asistente ya lo está usando en esta sesión (consulte [Proveedores](#ai-sql-generation-providers)). Los comandos que hay que escribir se muestran en el color intenso cuando los errores se envían a una terminal, y entre acentos graves en caso contrario o cuando la opción `highlight` está desactivada.
+
+`? fix` hace referencia a la última consulta que escribió, si ha fallado. Si no ha fallado, o si el Client se ha vuelto a conectar al servidor desde entonces, `fix` se envía al asistente como una pregunta normal.
+
+### Qué puede hacer el asistente {#ai-sql-generation-usage}
+
+Para responder a una pregunta, el asistente utiliza un conjunto de herramientas:
+
+* **Consultas recientes** — recibe las últimas consultas que ejecutó en esta sesión, con sus resultados truncados a las primeras y últimas filas y los mensajes de error que haya, y puede consultar el historial más antiguo en la tabla [`system.user_query_log`](/es/reference/system-tables/user_query_log). Cuando usted dice &quot;mi consulta&quot; o &quot;ese error&quot;, sabe a qué se refiere.
+* **Exploración del esquema** — lista bases de datos y tablas y lee sentencias `CREATE TABLE` en lugar de adivinar nombres de columnas. Las credenciales de las tablas con motores externos siempre aparecen enmascaradas en lo que ve el asistente: cada consulta que ejecuta —confirmada o no— fuerza [`format_display_secrets_in_show_and_select = 0`](/es/reference/settings/formats/format#format_display_secrets_in_show_and_select), incluso cuando la sesión lo habilita, y cuando ese parámetro de configuración no puede enviarse junto con la consulta (una sesión `readonly = 1` que muestra secretos, o un servidor que no admite el parámetro) las herramientas se niegan a ejecutarla en lugar de mostrar la definición sin enmascarar. También se rechaza cualquier consulta del asistente que modifique el propio `format_display_secrets_in_show_and_select` —en una cláusula `SETTINGS`, o con un `SET` junto a la sentencia a la que se aplica—, porque desharía el enmascaramiento del resultado que se le muestra al asistente; si quiere ver las credenciales, ejecute usted mismo esa consulta. Este es el único paso sin confirmación que puede salir de este servidor, y solo para metadatos: leer la sentencia `CREATE TABLE` de una base de datos respaldada por un sistema externo (`MySQL`, `PostgreSQL`, un catálogo de data lake) resuelve la tabla igual que cualquier consulta, por lo que la definición se obtiene de ese sistema. La enumeración, en cambio, no: las tablas de una base de datos de este tipo se leen de `system.tables` con [`show_remote_databases_in_system_tables = 0`](/es/reference/settings/session-settings/show#show_remote_databases_in_system_tables) y [`show_data_lake_catalogs_in_system_tables = 0`](/es/reference/settings/session-settings/show#show_data_lake_catalogs_in_system_tables), de modo que aparece vacía y no se contacta con ningún sistema, salvo cuando esos ajustes no pueden enviarse junto con la consulta —una sesión `readonly = 1`, que no acepta cambios de ajustes, o un servidor que no los admite—, en cuyo caso se aplica la visibilidad de la sesión. Establezca `enable_schema_access` en `false` para desactivar ambas herramientas.
+* **Documentación** — busca entidades en la documentación integrada (la tabla [`system.documentation`](/es/operations/system-tables/documentation)), la misma fuente que usa el comando `help`.
+* **Consultas de solo lectura sin confirmación** — ejecuta sentencias `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN` y `EXISTS` dentro de un entorno aislado: `readonly = 1`, un límite de tiempo de 30 segundos y un límite de memoria de 10 GiB. Puede leer sus tablas ordinarias, cualificadas o no: primero se comprueba en `system.tables` el motor de cada tabla mencionada en la consulta, y esta solo se ejecuta sin confirmación cuando todas ellas se limitan a contener datos de este servidor. En cambio, requiere confirmación todo aquello que pueda llegar más lejos: tablas cuyo motor ejecuta una definición almacenada o redirige a otro lugar (`View`, `MaterializedView`, `Dictionary`, `Merge`, `Buffer`, `Distributed`) o reside en un sistema externo (`S3`, `URL`, `MySQL`, `Kafka`, ...), bases de datos respaldadas por un catálogo externo, funciones de tabla como `file`, `url`, `s3`, `remote` y `executable`, las funciones de IA que llaman a proveedores externos, las búsquedas en diccionarios, las sentencias sobre un diccionario (`EXISTS DICTIONARY`, `SHOW CREATE DICTIONARY`) y las pocas tablas `system` cuya lectura accede a Keeper o al almacenamiento de objetos (`system.zookeeper`, `system.replicas`, `system.iceberg_history`, ...), así como una estructura pasada a `values`, `generateRandom` o `format` que declare una columna con una expresión (`DEFAULT`, `MATERIALIZED`, `ALIAS`, `EPHEMERAL`, `TTL`). Estas consultas se muestran y se ejecutan en su conexión sin preguntar. Su resultado tiene el mismo aspecto que el de una consulta escrita por usted, con los colores y el resaltado de los formatos `Pretty` y de `Vertical`, salvo que todos los caracteres de control de los datos se hacen visibles (`ESC` como `␛`, por ejemplo), tanto en los valores como en los nombres de las columnas, para que los datos no puedan enviar secuencias de control a su terminal. La salida de los demás formatos, que no tienen colores, también se imprime con todos los caracteres de control visibles.
+* **Cualquier consulta, con confirmación** — para escrituras, DDL, `SET` o consultas de lectura más pesadas, le pide confirmación antes de ejecutarlas. La consulta se muestra en el prompt antes de que usted decida.
+
+Cuando la sesión permite que el Client establezca `log_comment`, las consultas que el asistente ejecuta por su cuenta (exploración del esquema, búsquedas en la documentación y sus propias consultas de solo lectura) quedan etiquetadas en el registro de consultas con `log_comment = 'clickhouse-ai-agent'`, de modo que pueda distinguirlas de las consultas que haya escrito usted. El asistente también las excluye cuando vuelve a leer el registro de consultas; en las sesiones en las que no se puede establecer ese marcador, la herramienta de registro de consultas no está disponible. Una consulta que usted haya confirmado se ejecuta exactamente igual que si la hubiera escrito usted mismo, sin la etiqueta.
+
+### Ejemplo {#ai-sql-generation-example}
+
+```bash
+:) ? which product category made the most revenue last month?
+
+⚙ list_tables (database: sales_db)
+  ✓ orders, products, categories
+⚙ show_create_table (database: sales_db, table: orders)
+  ✓ CREATE TABLE orders (order_id UInt64, product_id UInt64, amount Decimal(10, 2), created_at DateTime, ...)
+Let me total the revenue per category for last month.
+
+:) SELECT c.name AS category, sum(o.amount) AS revenue
+   FROM sales_db.orders o
+   JOIN sales_db.products p ON o.product_id = p.product_id
+   JOIN sales_db.categories c ON p.category_id = c.category_id
+   WHERE o.created_at >= date_trunc('month', now() - INTERVAL 1 MONTH)
+     AND o.created_at <  date_trunc('month', now())
+   GROUP BY category ORDER BY revenue DESC
+
+Run this query? [Y/n] y
+
+   ┌─category────┬───revenue─┐
+   │ Electronics │ 184320.50 │
+   │ Home        │  93110.00 │
+   └─────────────┴───────────┘
+
+Electronics led last month with $184,320.50 in revenue, about twice the Home category.
+```
+
+### Providers {#ai-sql-generation-providers}
+
+El asistente necesita un backend de modelo y lo selecciona en este orden:
+
+1. Un provider de IA configurado en el archivo de configuración del Client (véase más abajo).
+2. El provider que eligió con `? login` (véase [Elegir un provider de forma interactiva](#ai-sql-generation-login)).
+3. Una variable de entorno `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `GOOGLE_API_KEY`, `GEMINI_API_KEY` o `AWS_BEARER_TOKEN_BEDROCK`.
+4. La función [`aiGenerate`](/es/sql-reference/functions/ai-functions) del servidor al que está conectado (o de `clickhouse-local`), que se utiliza cuando no hay ningún provider Client-side disponible, el servidor tiene credenciales predeterminadas configuradas para las funciones de IA (el parámetro de configuración `ai_function_text_default_credentials`) y no las ha desactivado (el parámetro de configuración `allow_ai_functions`, habilitado de forma predeterminada). Así, el asistente puede funcionar sin ninguna configuración Client-side cuando el administrador del servidor ya ha configurado las funciones de IA.
+
+Si no hay ninguna de estas opciones disponible, la primera pregunta de la sesión ofrece configurar un provider, tal como hace `? login`.
+
+La primera vez que cambia al asistente con la tecla `?` en una sesión, el prompt sugiere el comando `login` como pista, a menos que haya un provider definido en el archivo de configuración del Client o que se haya guardado previamente con `? login`. Pulse `Tab` o `Right` para aceptar la pista, o escriba su pregunta y la pista desaparecerá.
+
+Cuando la credencial proviene de una variable de entorno, el Client pide confirmación una vez por sesión antes de conectarse con el provider. La pregunta indica el nombre de la variable y, si hay una URL base definida, adónde se enviarán las solicitudes. En el caso de Amazon Bedrock, también indica la Región de AWS.
+
+### Selección interactiva del provider {#ai-sql-generation-login}
+
+Escriba `? login` para elegir el provider del asistente sin editar ningún archivo de configuración:
+
+```text
+:) ? login
+Choose the AI provider of the `?` command.
+The agent sends your questions, your recent queries with their results and errors, and what it
+looks up in the schema to the provider you choose.
+
+❯ Anthropic: the sign-in of the `ant` command-line tool
+  Ollama at http://127.0.0.1:11434
+  Anthropic: an API key
+  OpenAI: an API key
+  Google: an API key
+  Amazon Bedrock: the credentials of AWS
+
+A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
+
+↑/↓ to move, Enter to choose, Esc to cancel
+```
+
+Es un menú: las teclas `Up` y `Down` mueven la selección, `Enter` acepta la opción seleccionada y `Esc` o `Ctrl+C` cancela. La línea situada bajo el menú ofrece más información sobre la opción seleccionada. El menú muestra lo que el Client ha encontrado en su máquina, seguido de las opciones que solo requieren una clave y de Amazon Bedrock. No se utiliza nada hasta que usted lo elige:
+
+* **La herramienta de línea de comandos `ant` de Anthropic**, si está instalada. Inicia sesión en una cuenta de Claude Console en el navegador, y el uso se factura a esa cuenta igual que el uso con una clave de API. Si no hay ninguna sesión iniciada, el Client ofrece ejecutar `ant auth login` por usted. El Client guarda el comando que imprime un token de acceso de corta duración (`ant auth print-credentials --access-token`), nunca un token: ejecuta el comando cada vez que necesita uno.
+* **Un servidor de modelos propio**: [Ollama](https://ollama.com) (en la dirección indicada por la variable de entorno `OLLAMA_HOST`, `127.0.0.1:11434` de forma predeterminada) o [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`). Un servidor en su máquina se ofrece si responde. Si `OLLAMA_HOST` apunta a otra máquina, se ofrece el Ollama de esa máquina sin enviarle ninguna solicitud, y el Client solo lo consulta cuando usted lo elige. El Client enumera los modelos del servidor para que elija uno. El asistente necesita un modelo que admita llamadas a herramientas.
+* **Una clave de API** de Anthropic, de OpenAI o de la API de Gemini de Google, que usted escribe o pega. La clave no se muestra: en su lugar aparece un punto por cada carácter.
+* **Amazon Bedrock**, con las credenciales de AWS que tenga en su máquina (consulte [Amazon Bedrock](#ai-sql-generation-bedrock)). El Client solicita la Región de AWS, enumera los modelos y los perfiles de inferencia que Bedrock ofrece en ella, y usted elige uno. Guarda la Región y el modelo, nunca una credencial.
+
+A continuación, el Client pregunta si desea conservar la elección para futuras sesiones. Si acepta, se escribe en `ai.xml`, en el directorio de configuración del Client (`~/.config/clickhouse/` o `$XDG_CONFIG_HOME/clickhouse/`), un archivo que solo usted puede leer. Contiene una sección `ai` con los mismos ajustes que el archivo de configuración del Client. El archivo vacío `ai.xml.lock` que se encuentra junto a él actúa como bloqueo: pueden ejecutarse varios Clients a la vez, y cada uno lo retiene mientras modifica `ai.xml`. Si no acepta, la elección se utiliza hasta que el Client finaliza.
+
+Escriba `? logout` para olvidar la elección: se elimina el archivo, junto con cualquier modelo elegido con `? model`.
+
+La primera pregunta de una sesión muestra el mismo menú cuando no hay ningún provider configurado en ningún sitio. Un provider definido en el archivo de configuración del Client tiene precedencia, por lo que en ese caso `? login` no ofrece ninguna opción.
+
+<Note>
+  El Client no lee las credenciales que guardan otras herramientas, como el inicio de sesión con la suscripción de Claude o ChatGPT en Claude Code o Codex. Una cuenta de Claude Console (a través de la herramienta `ant`) y las claves de API se facturan como uso de API, y Amazon Bedrock se factura a la cuenta de AWS.
+</Note>
+
+### Elegir un modelo {#ai-sql-generation-model}
+
+Si no elige un modelo, el asistente usa el modelo predeterminado del provider. Escriba `? model` para ver los modelos que el provider ofrece a su credencial y elegir uno:
+
+```text
+:) ? model
+The AI agent uses openai (gpt-6.2-sol). The models to choose from:
+
+❯ gpt-6.2-sol (in use)
+  gpt-6.2-astra
+  gpt-6.1-terra
+  gpt-6-luna
+  ↓ 48 more
+
+↑/↓ to move, Enter to choose, Esc to cancel, type to search
+```
+
+El menú se abre en el modelo en uso. Muestra diez modelos a la vez y se desplaza con la selección; también funcionan `Page Up`, `Page Down`, `Home` y `End`. Al escribir, el menú se reduce a los modelos cuyo nombre contiene el texto escrito, y `Esc` borra lo escrito.
+
+`? model <name>` establece un modelo sin pasar por el menú, y basta con una parte del nombre: `? model luna` establece el único modelo que contiene `luna` en su nombre o muestra los modelos que lo contienen para que elija uno. La conversación continúa con el nuevo modelo.
+
+Cuando el provider responde que el modelo no está disponible para su credencial (por ejemplo, porque el modelo predeterminado no está habilitado para su proyecto), el asistente muestra de inmediato el mismo menú y repite la pregunta con el modelo que elija.
+
+El lugar donde se guarda el modelo depende de la procedencia del provider:
+
+* Si el provider se eligió con `? login` y se guardó, el modelo se escribe en el mismo archivo `ai.xml`.
+* Si la credencial procede de una variable de entorno, el Client pregunta si debe recordar el modelo. Si acepta, en `ai.xml` se guardan el nombre del provider y el del modelo (y la Región de AWS para Amazon Bedrock), pero nunca la credencial, que permanece en el entorno.
+* Si el provider está definido en el archivo de configuración del Client, y en el caso de la función `aiGenerate` del lado del servidor, el modelo se usa hasta que se cierra el Client. Para conservarlo, establezca `model` en la sección `ai` del archivo de configuración.
+
+Si el provider no ofrece una lista de sus modelos, `? model <name>` establece el modelo con el nombre exactamente como lo escribió. La función `aiGenerate` del lado del servidor tampoco dispone de lista: el nombre se pasa a la función en su parámetro `model`.
+
+### Configuración {#ai-sql-generation-configuration}
+
+Para controlar el provider, el modelo y los parámetros de generación, configure la sección `ai` del archivo de configuración de ClickHouse Client, ubicado en:
+
+* `$XDG_CONFIG_HOME/clickhouse/config.xml` (o `~/.config/clickhouse/config.xml` si `XDG_CONFIG_HOME` no está definida) (formato XML)
+* `$XDG_CONFIG_HOME/clickhouse/config.yaml` (o `~/.config/clickhouse/config.yaml` si `XDG_CONFIG_HOME` no está definida) (formato YAML)
+* `~/.clickhouse-client/config.xml` (formato XML, ubicación heredada)
+* `~/.clickhouse-client/config.yaml` (formato YAML, ubicación heredada)
+* O especifique una ubicación personalizada con `--config-file`
+
+#### Alternativa de respaldo basada en variables de entorno {#ai-sql-generation-fallback}
+
+Si no se especifica ningún proveedor de IA en el archivo de configuración y no se ha elegido ninguno con `? login`, ClickHouse Client intenta usar automáticamente las variables de entorno:
+
+1. Primero comprueba la variable de entorno `OPENAI_API_KEY`.
+2. Si no la encuentra, comprueba la variable de entorno `ANTHROPIC_API_KEY`.
+3. Si no la encuentra, comprueba la variable de entorno `ANTHROPIC_AUTH_TOKEN`: un token bearer para la API de Anthropic o para una puerta de enlace situada delante de ella, que se envía como `Authorization: Bearer` en lugar del encabezado `x-api-key` propio de una clave de API.
+4. Si no la encuentra, comprueba la variable de entorno `GOOGLE_API_KEY` y, a continuación, `GEMINI_API_KEY`: una clave de la API de Gemini de Google. Si ambas están configuradas, se usa `GOOGLE_API_KEY`, igual que en los SDK de Google.
+5. Si no la encuentra, comprueba la variable de entorno `AWS_BEARER_TOKEN_BEDROCK`: una clave de API de Amazon Bedrock. La región de AWS se toma de la variable de entorno `AWS_REGION` o `AWS_DEFAULT_REGION`, o de `region` en el perfil del archivo de configuración compartido de AWS; si no hay ninguna, se produce un error, ya que Bedrock no tiene una región predeterminada. Las demás credenciales de AWS (claves de acceso, un perfil, un rol) no seleccionan Amazon Bedrock por sí solas: configure `provider` como `bedrock` o selecciónelo con `? login`.
+6. Si no encuentra ninguna, intenta usar la función `aiGenerate` del lado del servidor (disponible cuando el servidor tiene configurado `ai_function_text_default_credentials` y habilitado `allow_ai_functions`, que es el valor predeterminado).
+
+Esto permite una configuración rápida sin necesidad de un archivo de configuración:
+
+```bash
+# Using OpenAI
+export OPENAI_API_KEY=your-openai-key
+clickhouse-client
+
+# Using Anthropic
+export ANTHROPIC_API_KEY=your-anthropic-key
+clickhouse-client
+
+# Using the Gemini API of Google
+export GEMINI_API_KEY=your-gemini-key
+clickhouse-client
+```
+
+Si se configuran las credenciales de varios proveedores, se usa la primera según el orden anterior, y el Client menciona las demás cuando solicita confirmación. Para usar otra, configure `provider` en el archivo de configuración.
+
+Cuando la credencial proviene del entorno, la variable de entorno `OPENAI_BASE_URL` o `ANTHROPIC_BASE_URL` determina adónde se envían las solicitudes, igual que en los SDK de estos proveedores:
+
+```bash
+# An LLM gateway in front of the Anthropic API
+export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
+export ANTHROPIC_AUTH_TOKEN=your-gateway-token
+clickhouse-client
+```
+
+El provider `google` no tiene ninguna variable equivalente: la dirección de una puerta de enlace situada delante de la API de Gemini se configura con `base_url` en el archivo de configuración. El provider `bedrock` usa las variables de endpoint de AWS (consulte [Amazon Bedrock](#ai-sql-generation-bedrock)).
+
+#### Archivo de configuración {#ai-sql-generation-configuration-file}
+
+<Tabs>
+  <TabItem value="xml" label="XML" default>
+    ```xml
+    <config>
+        <ai>
+            <!-- Su clave de API (o configúrela mediante una variable de entorno) -->
+            <api_key>your-api-key-here</api_key>
+
+            <!-- O un comando que imprima la clave, para guardarla en un gestor de contraseñas -->
+            <!-- <api_key_command>op read "op://Private/Anthropic/credential"</api_key_command> -->
+
+            <!-- Tipo de provider (openai, anthropic, google, bedrock) -->
+            <provider>anthropic</provider>
+
+            <!-- Modelo que se utilizará (el valor predeterminado varía según el provider) -->
+            <model>claude-sonnet-5-5</model>
+
+            <!-- Opcional: endpoint de API personalizado (un servicio compatible con OpenAI o una puerta de enlace delante de la API de Anthropic o de la API de Gemini) -->
+            <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
+
+            <!-- Permite que el asistente use herramientas de esquema y consultas de metadata del esquema sin confirmación (predeterminado: true) -->
+            <enable_schema_access>true</enable_schema_access>
+
+            <!-- Parámetros de generación -->
+            <!-- Opcional: la temperatura solo se envía al modelo si se establece aquí.
+                 Se omite de forma predeterminada porque algunos modelos no admiten este parámetro. -->
+            <!-- <temperature>0.0</temperature> -->
+            <max_tokens>4096</max_tokens>
+
+            <!-- Número máximo de pasos del modelo (rondas de llamadas a herramientas) por pregunta -->
+            <max_steps>24</max_steps>
+
+            <!-- Opcional: instrucción del sistema personalizada -->
+            <!-- <system_prompt>You are an expert ClickHouse assistant...</system_prompt> -->
+        </ai>
+    </config>
+    ```
+  </TabItem>
+
+  <TabItem value="yaml" label="YAML">
+    ```yaml
+    ai:
+      # Su clave de API (o configúrela mediante una variable de entorno)
+      api_key: your-api-key-here
+
+      # O un comando que imprima la clave, para guardarla en un gestor de contraseñas
+      # api_key_command: op read "op://Private/Anthropic/credential"
+
+      # Tipo de provider (openai, anthropic, google, bedrock)
+      provider: anthropic
+
+      # Modelo que se utilizará
+      model: claude-sonnet-5-5
+
+      # Opcional: endpoint de API personalizado (un servicio compatible con OpenAI o una puerta de enlace delante de la API de Anthropic o de la API de Gemini)
+      # base_url: https://openrouter.ai/api/v1
+
+      # Permite que el asistente use herramientas de esquema y consultas de metadata del esquema sin confirmación
+      enable_schema_access: true
+
+      # Parámetros de generación
+      # La temperatura solo se envía al modelo si se establece aquí; se omite de forma predeterminada
+      # porque algunos modelos no admiten este parámetro.
+      # temperature: 0.0    # Controla la aleatoriedad (0.0 = determinista)
+      max_tokens: 4096      # Longitud máxima de la respuesta por llamada al modelo
+      max_steps: 24         # Número máximo de pasos del modelo (rondas de llamadas a herramientas) por pregunta
+
+      # Opcional: instrucción del sistema personalizada
+      # system_prompt: |
+      #   You are an expert ClickHouse assistant.
+    ```
+  </TabItem>
+</Tabs>
+
+<br />
+
+**Uso de API compatibles con OpenAI (p. ej., OpenRouter):**
+
+```yaml
+ai:
+  provider: openai  # Use 'openai' for compatibility
+  api_key: your-openrouter-api-key
+  base_url: https://openrouter.ai/api/v1
+  model: anthropic/claude-3.5-sonnet  # Use OpenRouter model naming
+```
+
+**Uso de su propio servidor de modelos (p. ej., Ollama):**
+
+```yaml
+ai:
+  provider: openai  # The server speaks the OpenAI-compatible API
+  base_url: http://127.0.0.1:11434/v1
+  api_key: not-needed  # The server takes no key, but one has to be set
+  model: qwen3  # A model that supports tool calling
+```
+
+**Inicio de sesión con una cuenta de Claude Console en lugar de una clave de API (la herramienta de línea de comandos `ant`):**
+
+```yaml
+ai:
+  provider: anthropic
+  # Prints a short-lived access token; run `ant auth login` once to sign in
+  auth_token_command: ant auth print-credentials --access-token
+```
+
+**Ejemplos de configuración mínima:**
+
+```yaml
+# Minimal config - uses an environment variable for the API key
+ai:
+  provider: openai  # Will use OPENAI_API_KEY env var
+
+# No config at all - automatic fallback
+# (Empty or no ai section: uses the provider chosen with `? login`, then tries
+#  OPENAI_API_KEY, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GOOGLE_API_KEY,
+#  GEMINI_API_KEY and AWS_BEARER_TOKEN_BEDROCK, then the server-side aiGenerate function)
+
+# Only override the model - uses env var for the API key
+ai:
+  provider: openai
+  model: gpt-6-luna
+```
+
+### Amazon Bedrock {#ai-sql-generation-bedrock}
+
+Con el provider `bedrock`, el asistente consulta un modelo de [Amazon Bedrock](https://aws.amazon.com/bedrock/) mediante su API Converse:
+
+```yaml
+ai:
+  provider: bedrock
+  aws_region: us-east-1
+  # A model ID, or the ID of an inference profile
+  model: global.anthropic.claude-sonnet-5-5
+```
+
+El Client no tiene ningún parámetro de configuración para la credencial. Las solicitudes se firman con las credenciales de AWS que haya en la máquina, del mismo modo en que ClickHouse las localiza para los demás servicios de AWS. Se buscan en este orden: un token de identidad web (`AWS_WEB_IDENTITY_TOKEN_FILE`), las variables de entorno `AWS_ACCESS_KEY_ID` y `AWS_SECRET_ACCESS_KEY`, un inicio de sesión de IAM Identity Center, el rol del contenedor o de la instancia y las claves del perfil en el archivo de credenciales compartido de AWS (`~/.aws/credentials`, donde `AWS_PROFILE` indica el perfil). Si no encuentra ninguna, el Client lo indica y no envía nada. Si la variable de entorno `AWS_BEARER_TOKEN_BEDROCK` está definida, se envía la clave de API de Amazon Bedrock que contiene en lugar de una firma, y solo a un endpoint `https`. La identidad necesita permiso para invocar el modelo (`bedrock:InvokeModel`) y, para obtener la lista de modelos, para listar los modelos fundacionales y los perfiles de inferencia (`bedrock:ListFoundationModels`, `bedrock:ListInferenceProfiles`).
+
+La Región se define con el parámetro de configuración `aws_region`. Si no está definido, se toma de la variable de entorno `AWS_REGION` o `AWS_DEFAULT_REGION`, o bien de `region` en el perfil del archivo de configuración compartido de AWS (`~/.aws/config`). Los modelos disponibles dependen de la Región y de la cuenta, por lo que `? login` y `? model` muestran lo que Bedrock ofrece allí: primero los perfiles de inferencia y después los modelos que pueden solicitarse por su propio ID. Lo que no aparece en la lista, como un perfil de inferencia de aplicación, se configura indicando su ARN en `model`.
+
+`base_url` define el endpoint del tiempo de ejecución de Bedrock, al que se envían las preguntas: un punto de conexión de VPC o una puerta de enlace situada delante de él. La lista de modelos se solicita a otro endpoint, el de Amazon Bedrock en la Región, que `base_url` no modifica. La variable de entorno `AWS_ENDPOINT_URL_BEDROCK` o `AWS_ENDPOINT_URL`, o `endpoint_url` en el perfil, sustituye ambos endpoints, y `base_url` tiene precedencia sobre ellas para el tiempo de ejecución. El Client no sigue redirecciones de ninguno de los dos endpoints, de modo que una solicitud, con su credencial, nunca se envía a otro destino: cualquier redirección se notifica como error.
+
+### Parámetros {#ai-sql-generation-parameters}
+
+<Accordion title="Proveedor y modelo">
+  * `provider` - El provider de IA: `openai`, `anthropic`, `google` (la Gemini API de Google) o `bedrock` ([Amazon Bedrock](#ai-sql-generation-bedrock)). Si se omite, se usa el provider elegido con `? login`; a continuación, la alternativa de respaldo automática basada en las variables de entorno disponibles y, por último, la función `aiGenerate` del lado del servidor.
+  * `api_key` - Su clave de API para el servicio de IA. Puede omitirse si se define mediante una variable de entorno (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, o `GOOGLE_API_KEY` y `GEMINI_API_KEY` para el provider `google`); el archivo de configuración tiene precedencia sobre la variable de entorno. El provider `bedrock` no toma ninguna clave de la configuración: usa las credenciales de AWS.
+  * `auth_token` - Un token Bearer para el provider `anthropic`, que se usa en lugar de una clave de API y se envía como `Authorization: Bearer`: un token de acceso OAuth de la API de Anthropic o el token de una puerta de enlace de LLM. Puede omitirse si se define mediante la variable de entorno `ANTHROPIC_AUTH_TOKEN`; en ese caso, una clave de API tiene precedencia sobre un token. El provider `openai` no tiene este parámetro de configuración, porque su clave de API ya se envía como token Bearer, y tampoco lo tienen el provider `google`, que usa una clave de API, ni el provider `bedrock`.
+  * `api_key_command`, `auth_token_command` - Un comando de shell que imprime la clave de API o el token Bearer, para una credencial que se guarda en un gestor de contraseñas (`op read ...`, `pass show ...`) o que es de corta duración (`ant auth print-credentials --access-token`). El Client ejecuta el comando la primera vez que el asistente necesita la credencial, y de nuevo cuando el provider la rechaza, de modo que un token expirado se renueva. Solo puede definirse uno de `api_key`, `auth_token`, `api_key_command` y `auth_token_command`, y los comandos requieren `provider`.
+  * `aws_region` - La región de AWS del provider `bedrock`, por ejemplo, `us-east-1`. Si se omite, se usa la variable de entorno `AWS_REGION` o `AWS_DEFAULT_REGION` o, en su defecto, `region` en el perfil del archivo de configuración compartido de AWS. Solo para el provider `bedrock`.
+  * `model` - El modelo que se usará. `? model` enumera los modelos del provider y permite seleccionar uno sin editar el archivo (consulte [Elegir un modelo](#ai-sql-generation-model)). Si se omite, se usa el modelo predeterminado del provider:
+    * OpenAI: `gpt-6.2-sol`. Otros modelos: `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6-luna`, etc.
+    * Anthropic: `claude-sonnet-5-5`. Otros modelos: `claude-opus-5-5`, `claude-haiku-5-5`, etc.
+    * Google: `gemini-4-hydrogen`. `? model` enumera los demás modelos que puede usar la clave.
+    * Amazon Bedrock: `global.anthropic.claude-sonnet-5-5`, un perfil de inferencia. `? model` enumera los perfiles de inferencia y los modelos de la Región.
+    * Un servicio compatible con OpenAI tiene sus propios modelos, así que debe indicar el modelo: `anthropic/claude-3.5-sonnet` según la nomenclatura de OpenRouter, o `qwen3` en un servidor de modelos propio.
+  * `base_url` - Punto de conexión de API personalizado (opcional): un servicio compatible con OpenAI con el provider `openai`, una puerta de enlace delante de la API de Anthropic con el provider `anthropic` o de la Gemini API con el provider `google`, o el endpoint de Bedrock Runtime con el provider `bedrock`. Requiere `provider`. El `/v1` final es opcional: `https://openrouter.ai/api` y `https://openrouter.ai/api/v1` son el mismo endpoint. Lo mismo ocurre con un `/v1beta` final con el provider `google`, cuya API se encuentra bajo esa ruta. Cuando la credencial procede del entorno y `base_url` no está definido, se usa la variable de entorno `OPENAI_BASE_URL` o `ANTHROPIC_BASE_URL`.
+  * `api` - Qué API del provider `openai` se usa: `responses` (la Responses API, `/v1/responses`) o `chat_completions` (la Chat Completions API, `/v1/chat/completions`). De forma predeterminada, a OpenAI se le consulta mediante la Responses API, en la que sus modelos actuales admiten llamadas a herramientas, y a un `base_url` personalizado mediante Chat Completions, que es lo que implementan los servicios compatibles con OpenAI. Defínalo para una puerta de enlace delante de OpenAI que sirva la Responses API, o para seguir usando Chat Completions con OpenAI. Requiere que `provider` esté establecido en `openai`. Con cualquiera de las dos API, cada solicitud incluye la conversación completa, por lo que el asistente no mantiene ninguna conversación en el provider. Además, solicita a OpenAI que no almacene la solicitud ni la respuesta (`store: false`). A un servicio en un `base_url` personalizado se le solicita lo mismo a través de la Responses API. A través de Chat Completions no se le indica nada sobre el almacenamiento, porque un servicio compatible podría no aceptar el parámetro: que las solicitudes se conserven o no depende de ese servicio.
+</Accordion>
+
+<Accordion title="Comportamiento">
+  * `enable_schema_access` - Permite que el asistente explore los esquemas de base de datos sin pedir confirmación. Cuando está deshabilitado, las herramientas de esquema y las consultas de metadata del esquema sin confirmación no están disponibles: solo se permiten `SELECT` y `EXPLAIN`; se rechazan todas las sentencias `SHOW` (incluidas `SHOW PROCESSLIST`, `SHOW GRANTS` y `SHOW CREATE USER`), `DESCRIBE` y `EXISTS`, así como la lectura de las bases de datos propias del servidor: `system` y ambas grafías de `information_schema`, que consiste en vistas sobre `system` (valor predeterminado: `true`).
+  * `max_steps` - Número máximo de pasos del modelo (rondas de llamadas a herramientas) por pregunta (valor predeterminado: `24`).
+  * `temperature` - Controla la aleatoriedad: 0.0 = determinista, 1.0 = creativo. Se omite de forma predeterminada y solo se envía al modelo cuando se establece explícitamente, ya que algunos modelos rechazan este parámetro.
+  * `max_tokens` - Longitud máxima de la respuesta, en tokens, por llamada al modelo (valor predeterminado: `4096`).
+  * `system_prompt` - Instrucciones personalizadas para el asistente (opcional).
+</Accordion>
+
+### Seguridad {#ai-sql-generation-security}
+
+* Las claves de API nunca se envían al servidor de ClickHouse; el cliente las lee de su configuración o de su entorno.
+* Una clave que introduzca con `? login` no se muestra mientras la escribe (aparece un punto por cada carácter) y solo se guarda si usted lo acepta, en un archivo que solo usted puede leer (`ai.xml` en el directorio de configuración del cliente). `? logout` elimina el archivo. Para el inicio de sesión de la herramienta `ant`, el archivo contiene el comando que imprime un token, y no el token.
+* Los comandos de `api_key_command` y `auth_token_command` se ejecutan con `/bin/sh`, al igual que el comando del ajuste `pager`: se confía en que un archivo de configuración del cliente indique lo que ejecuta el cliente.
+* El asistente se ejecuta sobre su conexión, por lo que actúa exactamente con sus permisos y no puede hacer nada que usted no pudiera hacer por sí mismo.
+* Las consultas de solo lectura se ejecutan con `readonly = 1`, con un límite de 30 segundos y de 10 GiB, y no pueden usar funciones de tabla que lean archivos o servidores externos (`file`, `url`, `s3`, `remote`, `executable`, ...) ni las funciones de IA que llaman a proveedores externos (`aiGenerate`, ...); cualquier otra consulta requiere su confirmación explícita, y la consulta se muestra antes de que usted decida. Si la sesión no puede restringirse a estos límites (por ejemplo, porque un perfil de configuración `readonly` prohíbe modificarlos), o si el servidor conectado no admite los ajustes que mantienen una consulta no confirmada dentro de él (`show_remote_databases_in_system_tables`, `show_data_lake_catalogs_in_system_tables`, `format_display_secrets_in_show_and_select`) y, por tanto, los ignoraría, la consulta no confirmada falla en lugar de ejecutarse sin ese aislamiento.
+* Una consulta no confirmada debe expresar en su propio texto todo lo que hace. Los parámetros de consulta (`{t:Identifier}`, `{x:UInt8}`), los ajustes que el servidor incorpora a la consulta después de comprobarla (`select`, `filter`, `order`, `sort`, `additional_table_filters`, `additional_result_filter`, `implicit_table_at_top_level`, `database`) y las funciones que resuelven una tabla indicada mediante una cadena (`hasColumnInTable`, `joinGet`) requieren su confirmación. Lo mismo ocurre con el transformador de columnas `APPLY` (`SELECT * APPLY(f)`), que llama a una función sin que la consulta la escriba como llamada, y con una función de tabla escrita de forma distinta a como la registra el servidor (`NUMBERS` en lugar de `numbers`): el servidor no resuelve ese nombre como la función, sino como una vista parametrizada con ese nombre. Por la misma razón, cada función de tabla de una consulta no confirmada se busca primero en el servidor conectado: un servidor que no tenga la función, por ejemplo uno más antiguo, leería una vista parametrizada con ese nombre, por lo que en ese caso la consulta requiere su confirmación. Mientras la propia sesión tenga establecido `additional_table_filters` o `additional_result_filter`, cualquier consulta de solo lectura también la requiere; los demás ajustes de este tipo que tenga la sesión se restablecen para las consultas de solo lectura y para las consultas internas del asistente, de modo que nunca se evalúan a sus espaldas.
+* Se permite leer sin confirmación las tablas ordinarias, y el cliente lo verifica en lugar de fiarse del nombre: antes de ejecutar una consulta no confirmada, consulta en `system.tables` el motor de cada tabla que nombra la consulta —resolviendo en el servidor los nombres no calificados, las tablas temporales y la base de datos actual— y solo continúa si cada motor contiene exclusivamente datos de este servidor (las familias MergeTree y Log, `Memory`, `Null`, `Set`, `Join`, `EmbeddedRocksDB`). Las tablas que el servidor define en `system`, en cambio, se admiten por nombre, salvo las enumeradas anteriormente. También quedan excluidas las tablas con los textos de las consultas y de los errores (`system.processes`, las tablas `*_log`), las entidades de acceso (`system.users`, `system.grants`), las definiciones de bases de datos, con los parámetros de sus motores (`system.databases`; los nombres están disponibles en `SHOW DATABASES`), las definiciones almacenadas de objetos de ámbito de servidor (`system.functions`, `system.named_collections`, las consultas de `system.dashboards`), las macros de la configuración del servidor (`system.macros`, `getMacro`) y la introspección del proceso del servidor, que muestra las direcciones de su código (`system.stack_trace`, `system.symbols`, el perfil de heap de jemalloc). Las tablas que describen el almacenamiento del servidor siguen siendo legibles (`system.parts`, `system.disks`, `system.storage_policies`), al igual que `DESCRIBE CACHE`: son las que usa el asistente para responder preguntas sobre tamaños, partes y espacio libre. Muestran los directorios del servidor, que no contienen credenciales y no se consideran información secreta. Las vistas de `information_schema`, en cambio, no se admiten: un usuario puede reemplazar una de ellas bajo su nombre predefinido con `CREATE OR REPLACE VIEW`, por lo que se rechazan como cualquier otra vista y deben leerse mediante una consulta confirmada. La comprobación abarca también la base de datos: una base de datos respaldada por un catálogo externo (`S3`, `Iceberg`, `MySQL`, ...) se rechaza directamente, porque puede resolver un nombre que `system.tables` nunca ha listado.
+* La misma comprobación abarca lo que el servidor evalúa cuando se lee una tabla sin que la consulta lo escriba: las expresiones predeterminadas de las columnas y los filtros de las políticas de filas de cada tabla que nombra la consulta deben cumplir por sí mismos las reglas de una consulta no confirmada. Un `SELECT` sin `FROM` no nombra ninguna tabla, pero el servidor lo lee de `system.one`, y una sentencia `SHOW` se lee de una tabla de `system` (`SHOW ENGINES` de `system.table_engines`, `SHOW SETTINGS` de `system.settings`), por lo que en esas consultas también se comprueban las políticas de filas de dichas tablas. Consultar las políticas de filas requiere el permiso `SHOW ROW POLICIES`; sin él, la comprobación falla y la consulta tiene que pasar por una confirmación. Estas búsquedas nunca se resuelven desde la caché de resultados de consultas, aunque la sesión la tenga activada, porque una respuesta almacenada en caché describiría una tabla tal como era antes de ser reemplazada.
+* La lectura del esquema es la excepción documentada a ese límite: las dos herramientas de esquema no requieren confirmación, y `SHOW CREATE TABLE` sobre una base de datos respaldada por un sistema externo (`MySQL`, `PostgreSQL`, un catálogo de data lake) obtiene la definición de ese sistema, porque la tabla se resuelve en el catálogo del servidor y no a través de `system.tables`. Lo que puede mostrar es una definición de tabla, con las credenciales enmascaradas; no se leen datos, y la parte de listado del mismo par se mantiene en este servidor, salvo que los ajustes que la mantienen ahí no puedan acompañar a la consulta (una sesión con `readonly = 1` o un servidor que no los tenga). Ambas herramientas desaparecen cuando `enable_schema_access` es `false`.
+* La definición de una tabla forma parte del esquema, y el asistente la lee sin confirmación: las columnas con sus tipos y sus expresiones predeterminadas, de alias y materializadas, los códecs, el TTL, las claves, las restricciones, los índices de omisión de datos y las proyecciones. Los obtiene de `SHOW CREATE TABLE` en la herramienta de esquema, y las consultas de solo lectura pueden leer las mismas expresiones desde `DESCRIBE`, `SHOW COLUMNS`, `SHOW INDEXES`, `system.columns`, `system.constraints`, `system.data_skipping_indices` y `system.projections`. El servidor enmascara lo que clasifica como secreto en estas expresiones, como la clave de una función de cifrado; cualquier otro literal escrito en la definición de una tabla se muestra tal cual, del mismo modo que los datos de la tabla se muestran a una consulta de solo lectura. Lo que no se lee sin su confirmación es el texto de una consulta almacenada: la consulta de una vista o de una vista materializada, el cuerpo de una función definida por el usuario o una colección con nombre.
+* La garantía de enmascaramiento cubre las consultas del asistente. Las consultas que escribe **usted** mismo forman parte del contexto de la sesión que se muestra al asistente (las consultas recientes, con resultados truncados, y el log de consultas cuando la herramienta `read_query_log` está disponible), por lo que, en una sesión que muestra secretos, un `SHOW CREATE TABLE` que ejecute usted mismo se comparte con el provider tal como se le mostró a usted.
+* Una consulta suya que no se pudo analizar es un caso especial de ese contexto. El servidor localiza las partes secretas de una consulta (las credenciales de un motor externo o de un usuario, una URL prefirmada) en su forma analizada, que aquí no existe, por lo que el cliente oculta en su lugar todos los literales de cadena de dicha consulta y omite el texto del error de sintaxis siempre que haya ocultado algo, porque el error cita la consulta. Todo lo demás se muestra, para que el asistente pueda ver qué falla en la consulta. En particular, una credencial escrita como identificador en lugar de como cadena entre comillas, algo que admiten algunos motores como `MySQL`, no se oculta cuando la sentencia no se puede analizar.
+* El riesgo residual es lo que esta comprobación no puede ver. Se ejecuta en el cliente y antes de la consulta, por lo que no está vinculada a los metadatos que el servidor resuelve al ejecutar la consulta: no detecta una tabla que otra sesión haya intercambiado entre la comprobación y la lectura (`EXCHANGE TABLES`, `CREATE OR REPLACE`), ni una expresión almacenada o una política de filas modificada en ese intervalo, y un nombre que no se resuelve en nada se permite con el argumento de que el servidor lo rechazará. La comprobación también confía en lo que le indica el catálogo del servidor. Una política de filas aplicada a las propias `system.tables`, `system.columns`, `system.databases` o `system.row_policies` puede ocultar un objeto a la comprobación, y su filtro se evalúa en las consultas de la comprobación, igual que en cualquier otra consulta que lea esas tablas, como un `SHOW TABLES` que escriba usted mismo. Ambos casos requieren que un tercero ya pueda modificar los objetos de sus bases de datos o administrar el acceso en el servidor; el asistente no puede provocarlos por sí solo, porque las sentencias DDL y de gestión de accesos requieren su confirmación. Una confirmación tampoco los evitaría: muestra el texto de una consulta, no aquello en lo que se resuelven sus nombres cuando se ejecuta. Una tabla `Alias` es un tercer caso: el servidor abre el destino de un alias siempre que una tabla del catálogo lo describe, como hacen `system.tables` y `system.columns`, también en las búsquedas de la propia comprobación. Si el alias apunta a una base de datos respaldada por un sistema externo, el servidor solicita a ese sistema la definición de la tabla, y la configuración que impide que `system.tables` enumere una base de datos remota no se aplica a un alias que reside en una local. De este modo no se leen datos, y solo se devuelve una definición de la tabla, igual que con las herramientas de esquema anteriores. La comprobación es una protección frente a lo que el modelo decide ejecutar, no una barrera de seguridad frente a otros usuarios del servidor. Además, el asistente actúa con sus propios permisos y no puede leer nada que usted mismo no pueda leer, y cada consulta que ejecuta se muestra en su terminal.
+* Con la función `aiGenerate` del lado del servidor, el modelo solo devuelve texto, por lo que invoca una herramienta escribiendo un bloque en su respuesta. Las etiquetas de dicho bloque llevan un token aleatorio de la conversación, que el modelo recibe junto con sus instrucciones y que no aparece en ningún otro texto. Un bloque `<tool_call>` sin el token se muestra como texto y nunca se ejecuta: por ejemplo, un ejemplo de la sintaxis o un bloque que el modelo repite a partir de su mensaje o de un resultado de consulta. Un bloque dentro de código Markdown (un fragmento de código en línea, un bloque delimitado, una línea con sangría) tampoco es una llamada. Se indica al modelo que escriba el token solo para invocar una herramienta. Si escribe un bloque con el token por otro motivo, como repetir una de sus propias llamadas anteriores fuera de código, se trata como una llamada. Lo único que puede ejecutarse de este modo es lo que el asistente ya puede hacer por sí solo: las herramientas de esquema y las consultas de solo lectura dentro de los límites anteriores; todo lo demás sigue requiriendo su confirmación.
+* En el cliente integrado (los protocolos SSH y WebSocket), los providers de IA del lado del cliente están deshabilitados, porque leerían las claves de API del entorno del proceso del servidor; allí solo se utiliza el backend `aiGenerate` del lado del servidor.
+
+## Cadena de conexión {#connection_string}
+
+### Uso {#connection-string-usage}
+
+ClickHouse Client también permite conectarse a un servidor de ClickHouse mediante una cadena de conexión similar a las de [MongoDB](https://www.mongodb.com/docs/manual/reference/connection-string/), [PostgreSQL](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING) y [MySQL](https://dev.mysql.com/doc/refman/8.0/en/connecting-using-uri-or-key-value-pairs.html#connecting-using-uri). Su sintaxis es la siguiente:
+
+```text
+clickhouse:[//[user[:password]@][hosts_and_ports]][/database][?query_parameters]
+```
+
+| Componente (todos opcionales) | Descripción                                                                                                                                                                                      | Valor predeterminado |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------- |
+| `user`                        | Nombre de usuario de la base de datos.                                                                                                                                                           | `default`            |
+| `password`                    | Contraseña del usuario de la base de datos. Si se especifica `:` y la contraseña está vacía, el Client solicitará la contraseña del usuario.                                                    | -                    |
+| `hosts_and_ports`             | Lista de anfitriones con puertos opcionales `host[:port] [, host:[port]], ...`.                                                                                                                  | `localhost:9000`     |
+| `database`                    | Nombre de la base de datos.                                                                                                                                                                      | `default`            |
+| `query_parameters`            | Lista de pares clave-valor `param1=value1[,&param2=value2], ...`. Algunos parámetros no requieren ningún valor. Los nombres y valores de los parámetros son sensibles a mayúsculas y minúsculas. | -                    |
+
+### Notas {#connection-string-notes}
+
+Si el nombre de usuario, la contraseña o la base de datos se han especificado en la cadena de conexión, no se pueden especificar mediante `--user`, `--password` o `--database` (y viceversa).
+
+El componente host puede ser un nombre del host o una dirección IPv4 o IPv6.
+Las direcciones IPv6 deben ir entre corchetes (`[]`):
+
+```text
+clickhouse://[2001:db8::1234]
+```
+
+Las cadenas de conexión pueden contener varios anfitriones.
+ClickHouse Client intentará conectarse a estos anfitriones en orden (de izquierda a derecha).
+Una vez establecida la conexión, no se intentará conectar con los anfitriones restantes.
+
+La cadena de conexión debe especificarse como primer argumento de `clickhouse-client`.
+La cadena de conexión se puede combinar con cualquier número de [opciones de la línea de comandos](#command-line-options), excepto `--host` y `--port`.
+
+Se permiten las siguientes claves para `query_parameters`:
+
+| Clave            | Descripción                                                                                                                                                                     |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `secure` (o `s`) | Si se especifica, el Client se conectará al servidor mediante una conexión segura (TLS). Consulte `--secure` en las [opciones de la línea de comandos](#command-line-options). |
+
+**Codificación porcentual**
+
+Los caracteres que no pertenecen al conjunto US-ASCII, los espacios y los caracteres especiales de los siguientes parámetros deben representarse mediante [codificación porcentual](https://en.wikipedia.org/wiki/URL_encoding):
+
+* `user`
+* `password`
+* `hosts`
+* `database`
+* `query parameters`
+
+### Ejemplos {#connection_string_examples}
+
+Conéctese a `localhost` por el puerto 9000 y ejecute la consulta `SELECT 1`.
+
+```bash
+clickhouse-client clickhouse://localhost:9000 --query "SELECT 1"
+```
+
+Conéctese a `localhost` con el usuario `john`, la contraseña `secret`, el host `127.0.0.1` y el puerto `9000`
+
+```bash
+clickhouse-client clickhouse://john:secret@127.0.0.1:9000
+```
+
+Conéctese a `localhost` como usuario `default`, usando la dirección IPv6 `[::1]` y el puerto `9000`.
+
+```bash
+clickhouse-client clickhouse://[::1]:9000
+```
+
+Conéctese a `localhost` por el puerto 9000 en modo multilínea.
+
+```bash
+clickhouse-client clickhouse://localhost:9000 '-m'
+```
+
+Conéctese a `localhost` por el puerto 9000 con el usuario `default`.
+
+```bash
+clickhouse-client clickhouse://default@localhost:9000
+
+# equivalent to:
+clickhouse-client clickhouse://localhost:9000 --user default
+```
+
+Conéctese a `localhost` en el puerto 9000 y use `my_database` como base de datos predeterminada.
+
+```bash
+clickhouse-client clickhouse://localhost:9000/my_database
+
+# equivalent to:
+clickhouse-client clickhouse://localhost:9000 --database my_database
+```
+
+Conéctese a `localhost` en el puerto 9000, utilice como base de datos predeterminada `my_database`, especificada en la cadena de conexión, y establezca una conexión segura mediante el parámetro abreviado `s`.
+
+```bash
+clickhouse-client clickhouse://localhost/my_database?s
+
+# equivalent to:
+clickhouse-client clickhouse://localhost/my_database -s
+```
+
+Conéctese al host predeterminado con el puerto predeterminado, el usuario `default` y la base de datos predeterminada.
+
+```bash
+clickhouse-client clickhouse:
+```
+
+Conéctese al host predeterminado a través del puerto predeterminado, con el usuario `my_user` y sin contraseña.
+
+```bash
+clickhouse-client clickhouse://my_user@
+
+# Using a blank password between : and @ means to asking the user to enter the password before starting the connection.
+clickhouse-client clickhouse://my_user:@
+```
+
+Conéctese a `localhost` usando la dirección de correo electrónico como nombre de usuario. El símbolo `@` se representa como `%40` en la codificación porcentual.
+
+```bash
+clickhouse-client clickhouse://some_user%40some_mail.com@localhost:9000
+```
+
+Conéctese a uno de los dos anfitriones: `192.168.1.15`, `192.168.1.25`.
+
+```bash
+clickhouse-client clickhouse://192.168.1.15,192.168.1.25
+```
+
+## Formato del ID de consulta {#query-id-format}
+
+En modo interactivo, ClickHouse Client muestra el ID de cada consulta. De forma predeterminada, el ID tiene el siguiente formato:
+
+```sql
+Query id: 927f137d-00f1-4175-8914-0dd066365e96
+```
+
+Se puede especificar un formato personalizado en un archivo de configuración dentro de una etiqueta `query_id_formats`. El marcador de posición `{query_id}` de la cadena de formato se reemplaza por el ID de consulta. La etiqueta admite varias cadenas de formato.
+Esta funcionalidad permite generar URL que faciliten el perfilado de consultas.
+
+**Ejemplo**
+
+```xml
+<config>
+  <query_id_formats>
+    <speedscope>http://speedscope-host/#profileURL=qp%3Fid%3D{query_id}</speedscope>
+  </query_id_formats>
+</config>
+```
+
+Con la configuración anterior, el ID de una consulta se muestra en el siguiente formato:
+
+```response
+speedscope:http://speedscope-host/#profileURL=qp%3Fid%3Dc8ecc783-e753-4b38-97f1-42cddfb98b7d
+```
+
+## Archivos de configuración {#configuration_files}
+
+ClickHouse Client utiliza el primer archivo que encuentre en el siguiente orden:
+
+* El archivo especificado mediante el parámetro `-c [ -C, --config, --config-file ]`.
+* `./clickhouse-client.[xml|yaml|yml]`
+* `$XDG_CONFIG_HOME/clickhouse/config.[xml|yaml|yml]` (o `~/.config/clickhouse/config.[xml|yaml|yml]` si `XDG_CONFIG_HOME` no está definido)
+* `~/.clickhouse-client/config.[xml|yaml|yml]`
+* `/etc/clickhouse-client/config.[xml|yaml|yml]`
+
+Consulte el archivo de configuración de ejemplo en el repositorio de ClickHouse: [`clickhouse-client.xml`](https://github.com/ClickHouse/ClickHouse/blob/master/programs/client/clickhouse-client.xml)
+
+<Tabs>
+  <Tab title="XML">
+    ```xml
+    <config>
+        <user>username</user>
+        <password>password</password>
+        <secure>true</secure>
+        <openSSL>
+          <client>
+            <caConfig>/etc/ssl/cert.pem</caConfig>
+          </client>
+        </openSSL>
+    </config>
+    ```
+  </Tab>
+
+  <Tab title="YAML">
+    ```yaml
+    user: username
+    password: 'password'
+    secure: true
+    openSSL:
+      client:
+        caConfig: '/etc/ssl/cert.pem'
+    ```
+  </Tab>
+</Tabs>
+
+## Opciones de variables de entorno {#environment-variable-options}
+
+El nombre de usuario, la contraseña y el host se pueden configurar mediante las variables de entorno `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` y `CLICKHOUSE_HOST`.
+Los argumentos de línea de comandos `--user`, `--password` o `--host`, o una [cadena de conexión](#connection_string), si se especifica, tienen prioridad sobre las variables de entorno.
+
+## Opciones de la línea de comandos {#command-line-options}
+
+Todas las opciones de la línea de comandos se pueden especificar directamente en la línea de comandos o como valores predeterminados en el [archivo de configuración](#configuration_files).
+
+### Opciones generales {#command-line-options-general}
+
+| Opción                                              | Descripción                                                                                                                                                                       | Valor predeterminado           |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `-c [ -C, --config, --config-file ] <path-to-file>` | Ubicación del archivo de configuración del Client, si no se encuentra en ninguna de las ubicaciones predeterminadas. Consulte [Archivos de configuración](#configuration_files). | -                              |
+| `--help`                                            | Muestra un resumen de uso y sale. Combine esta opción con `--verbose` para mostrar todas las opciones disponibles, incluidos los ajustes de consulta.                             | -                              |
+| `--history_file <path-to-file>`                     | Ruta al archivo que contiene el historial de comandos.                                                                                                                            | -                              |
+| `--history_max_entries`                             | Número máximo de entradas en el archivo de historial.                                                                                                                             | `1000000` (1 millón)           |
+| `--prompt <prompt>`                                 | Especifica un indicador de entrada personalizado.                                                                                                                                 | El `display_name` del servidor |
+| `--verbose`                                         | Aumenta el nivel de detalle de la salida.                                                                                                                                         | -                              |
+| `--vim`                                             | Emula el modo de edición de `vim` en el modo interactivo. Consulte [Modo Vim](#vim-mode).                                                                                         | -                              |
+| `-V [ --version ]`                                  | Muestra la versión y sale.                                                                                                                                                        | -                              |
+
+### Opciones de conexión {#command-line-options-connection}
+
+| Opción                               | Descripción                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Valor predeterminado                                                                                                                                                                                                                                                                                               |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--connection <name>`                | El nombre de los datos de conexión preconfigurados en el archivo de configuración. Consulte [Credenciales de conexión](#connection-credentials).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | *                                                                                                                                                                                                                                                                                                                  |
+| `-d [ --database ] <database>`       | Seleccione la base de datos que se usará de forma predeterminada para esta conexión.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | La base de datos actual definida en los ajustes del servidor (`default` de forma predeterminada)                                                                                                                                                                                                                   |
+| `-h [ --host ] <host>`               | El nombre del host del servidor de ClickHouse al que se conectará. Puede ser un nombre del host o una dirección IPv4 o IPv6. Se pueden especificar varios anfitriones mediante varios argumentos.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `localhost`                                                                                                                                                                                                                                                                                                        |
+| `--jwt <value>`                      | Utilice un JSON Web Token (JWT) para la autenticación. <br /><br />La autorización mediante JWT en el servidor solo está disponible en ClickHouse Cloud.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | -                                                                                                                                                                                                                                                                                                                  |
+| `--login`                            | Inicia el flujo de autorización de dispositivos de OAuth 2.0 para autenticarse mediante un proveedor de identidad (IdP). <br /><br />Para los anfitriones de ClickHouse Cloud, los ajustes de OAuth se infieren cuando no se proporciona ninguna opción `--oauth-*`. En los demás casos, incluidos los anfitriones de Cloud que utilizan autenticación con JWT con su propio IdP, proporcione `--oauth-url` (emisor OIDC) y `--oauth-client-id`, o bien `--oauth-client-id` junto con valores explícitos para `--oauth-device-uri` / `--oauth-token-uri`. Opcional: `--oauth-audience`, `--oauth-scope`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | *                                                                                                                                                                                                                                                                                                                  |
+| `--oauth-url`                        | URL base del emisor OAuth / OIDC. El cliente descubre `device_authorization_endpoint` y `token_endpoint` a partir de `/.well-known/openid-configuration` (y las URL de metadatos relacionadas). Si el descubrimiento falla, se notifica un error; utilice `--oauth-device-uri` y `--oauth-token-uri` cuando los metadatos no estén disponibles.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | -                                                                                                                                                                                                                                                                                                                  |
+| `--oauth-client-id`                  | ID de cliente de OAuth 2.0 utilizado para el flujo de autorización de dispositivos.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | *                                                                                                                                                                                                                                                                                                                  |
+| `--oauth-client-secret`              | Secreto de cliente opcional para clientes confidenciales.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | -                                                                                                                                                                                                                                                                                                                  |
+| `--oauth-client-auth`                | Método de autenticación del client confidencial: `basic` (HTTP Basic, opción predeterminada cuando se configura un secreto) o `post` (`client_secret` en el cuerpo del formulario).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `basic` si se ha configurado un secreto                                                                                                                                                                                                                                                                            |
+| `--oauth-audience`                   | Parámetro opcional de formulario `audience` (al estilo de Auth0).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | *                                                                                                                                                                                                                                                                                                                  |
+| `--oauth-scope`                      | Cadena de ámbitos de OAuth. El valor predeterminado es `openid profile email offline_access`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | -                                                                                                                                                                                                                                                                                                                  |
+| `--oauth-device-uri`                 | Endpoint de autorización de dispositivos especificado explícitamente. Debe configurarse junto con `--oauth-token-uri` para omitir el descubrimiento.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | *                                                                                                                                                                                                                                                                                                                  |
+| `--oauth-token-uri`                  | Endpoint de tokens especificado explícitamente. Debe configurarse junto con `--oauth-device-uri` para omitir el descubrimiento.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | -                                                                                                                                                                                                                                                                                                                  |
+| `--no-warnings`                      | Desactiva la visualización de las advertencias de `system.warnings` cuando el client se conecta al servidor.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | *                                                                                                                                                                                                                                                                                                                  |
+| `--no-server-client-version-message` | Suprime el mensaje que indica que las versiones del servidor y del client no coinciden cuando el client se conecta al servidor.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | -                                                                                                                                                                                                                                                                                                                  |
+| `--password <password>`              | La contraseña del usuario de base de datos. También puede especificar la contraseña de una conexión en el archivo de configuración. Si no la especifica, el client se la solicitará.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | *                                                                                                                                                                                                                                                                                                                  |
+| `--port <port>`                      | El puerto en el que el servidor acepta conexiones. Los puertos predeterminados son 9440 (TLS) y 9000 (sin TLS). <br /><br />Nota: El client utiliza el protocolo nativo y no HTTP(S).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `9440` si se especifica `--secure`; `9000` en caso contrario. El valor predeterminado siempre es `9440` si el nombre del host termina en `.clickhouse.cloud`. Si no se especifican ni `--port` ni `--secure`, se comprueban los puertos `9000` y `9440` de forma concurrente y se utiliza el que responda primero. |
+| `-s [ --secure ]`                    | Indica si se debe usar TLS. <br /><br />Se habilita automáticamente al conectarse al puerto 9440 (el puerto seguro predeterminado) o a ClickHouse Cloud, así como cuando no se especifica ni `--port` ni `--secure` y el puerto seguro es el primero en responder a la comprobación. Esto ocurre siempre en los servidores que solo responden en el puerto seguro (p. ej., `play.clickhouse.com`, donde el puerto sin cifrar está bloqueado por un cortafuegos) y puede ocurrir en los que escuchan en ambos puertos. Como en ese caso no se ha solicitado TLS, si el puerto seguro resulta inutilizable (por ejemplo, porque el certificado no es de confianza), no se considera un error: el cliente recurre como alternativa al puerto sin cifrar, al que se habría conectado sin la selección automática. Especifique `--secure` para exigir el uso de TLS. <br /><br />Es posible que deba configurar sus certificados de CA en el [archivo de configuración](#configuration_files). Los parámetros de configuración disponibles son los mismos que para la [configuración TLS del lado del servidor](/es/reference/settings/server-settings/settings/other#openssl). | Habilitado automáticamente al conectarse al puerto 9440 o a ClickHouse Cloud                                                                                                                                                                                                                                       |
+| `--ssh-key-file [path-to-file]`      | Archivo que contiene la clave privada SSH para autenticarse en el servidor. <br /><br />El nombre del archivo se puede omitir: el cliente selecciona el primer archivo de identity disponible configurado para este host en `~/.ssh/config` y, si no encuentra ninguno, busca entre los archivos de identity predeterminados, como `~/.ssh/id_ed25519`. Para cada identity, se da preferencia a la copia almacenada en `ssh-agent`, ya que no requiere una frase de contraseña; el agente se selecciona mediante el parámetro de configuración `IdentityAgent` correspondiente o, si este no está configurado, mediante `SSH_AUTH_SOCK`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | -                                                                                                                                                                                                                                                                                                                  |
+| `--ssh-key-passphrase <value>`       | Frase de contraseña de la clave privada SSH especificada en `--ssh-key-file`. <br /><br />Si no se especifica y el archivo de clave está cifrado, se solicita la frase de contraseña de forma interactiva.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | *                                                                                                                                                                                                                                                                                                                  |
+| `--tls-sni-override <server name>`   | Si se utiliza TLS, el nombre del servidor (SNI) que se enviará durante el handshake.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | El host especificado mediante `-h` o `--host`.                                                                                                                                                                                                                                                                     |
+| `-u [ --user ] <username>`           | El usuario de base de datos con el que se establecerá la conexión.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `default`                                                                                                                                                                                                                                                                                                          |
+
+<Note>
+  En lugar de las opciones `--host`, `--port`, `--user` y `--password`, el Client también admite [cadenas de conexión](#connection_string).
+</Note>
+
+### Opciones de consulta {#command-line-options-query}
+
+| Opción                          | Descripción                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--param_<name>=<value>`        | Valor de sustitución para un parámetro de una [consulta con parámetros](#cli-queries-with-parameters).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `-q [ --query ] <query>`        | La consulta que se ejecutará en modo por lotes. Puede especificarse varias veces (`--query "SELECT 1" --query "SELECT 2"`) o una sola vez con varias consultas separadas por punto y coma (`--query "SELECT 1; SELECT 2;"`). En este último caso, las consultas `INSERT` con formatos distintos de `VALUES` deben separarse mediante líneas en blanco. <br /><br />También puede especificarse una única consulta sin indicar un parámetro: `clickhouse-client "SELECT 1"` <br /><br />No puede utilizarse junto con `--queries-file`.                                                                                                                                                                                                                        |
+| `--queries-file <path-to-file>` | Ruta a un archivo que contiene consultas. `--queries-file` puede especificarse varias veces, por ejemplo, `--queries-file queries1.sql --queries-file queries2.sql`. <br /><br />No puede utilizarse junto con `--query`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `-m [ --multiline ]`            | Si se especifica, permite consultas multilínea (no envía la consulta al pulsar Intro). Las consultas solo se enviarán cuando terminen con un punto y coma.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `--ignore-error`                | No se detiene si falla una consulta: informa del error en `stderr` y continúa con la siguiente consulta. Como los errores se ignoran, el proceso finaliza con un código de éxito incluso si algunas consultas han fallado. Solo se aplica en modo por lotes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `--inline-insert-data`          | Envía `INSERT ... VALUES` (y otros formatos en línea) tal cual en el texto de la consulta, en lugar de convertir los datos en bloques en el formato Native. El propio servidor analiza los datos en línea, lo que evita el intercambio de ida y vuelta necesario para devolver al Client la estructura de la tabla y los valores predeterminados de las columnas. Esto puede mejorar el rendimiento cuando se realizan muchas inserciones pequeñas a través del protocolo nativo. Establece automáticamente [`send_table_structure_on_insert_with_inline_data`](/es/reference/settings/session-settings/send#send_table_structure_on_insert_with_inline_data) en `0`. No puede combinarse con datos en línea y datos externos (procedentes de stdin o `INFILE`). |
+
+### Ajustes de consulta {#command-line-options-query-settings}
+
+Los ajustes de consulta se pueden especificar como opciones de la línea de comandos en el Client, por ejemplo:
+
+```bash
+$ clickhouse-client --max_threads 1
+```
+
+Consulte [Configuración](/es/reference/settings/session-settings) para ver la lista de ajustes.
+
+### Opciones de formato {#command-line-options-formatting}
+
+| Opción                            | Descripción                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Valor predeterminado                                               |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `-f [ --format ] <format>`        | Use el formato especificado para mostrar el resultado. <br /><br />Consulte [Formatos de datos de entrada y salida](/es/reference/formats/index) para ver una lista de formatos compatibles.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `TabSeparated`                                                     |
+| `--pager <command>`               | Redirija toda la salida a este comando mediante una tubería. Normalmente se usa `less` (p. ej., `less -S` para mostrar conjuntos de resultados anchos) o un comando similar.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | -                                                                  |
+| `-E [ --vertical ]`               | Use el [Formato vertical](/es/reference/formats/Vertical) para mostrar el resultado. Equivale a `–-format Vertical`. En este formato, cada valor se imprime en una línea independiente, lo que resulta útil al mostrar tablas anchas.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | -                                                                  |
+| `--echo [ <bool> ]`               | Imprima cada consulta antes de ejecutarla. Acepta un valor boolean opcional.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `true` en modo interactivo, `false` en modo no interactivo (por lotes) |
+| `--echo-formatted [ <bool> ]`     | Aplique formato a las consultas que se muestran antes de su ejecución. Acepta un valor boolean opcional.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `true` en modo interactivo, `false` en modo no interactivo (por lotes) |
+| `--echo-query-id [ <bool> ]`      | Imprima el identificador de la consulta antes de ejecutarla. Acepta un valor boolean opcional.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `true` en modo interactivo, `false` en modo no interactivo (por lotes) |
+| `--echo-query-separator <string>` | Imprima este separador antes de mostrar la consulta formateada (requiere `--echo-formatted`), para distinguir más fácilmente la consulta introducida de su versión reformateada.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Vacío (deshabilitado)                                              |
+| `--highlight [ --hilite ] <bool>` | Active o desactive el resaltado de sintaxis del indicador de comandos y de las consultas que se muestran antes de su ejecución.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `true`                                                             |
+| `--hints <bool>`                  | Muestre sugerencias de autocompletado mientras escribe (texto «fantasma» en línea) con la mejor coincidencia cuando el cursor esté al final de la entrada. Recorra las sugerencias con las flechas Arriba/Abajo (o Ctrl-Arriba/Ctrl-Abajo); acepte la sugerencia en línea con Tab o la flecha Derecha; `Enter` acepta una sugerencia solo si se ha seleccionado explícitamente; de lo contrario, ejecuta la consulta; `Tab` también abre la lista clásica de autocompletado. Requiere `--highlight` (las sugerencias necesitan color). Las sugerencias también dependen del mecanismo de sugerencias, por lo que `--disable_suggestion` las desactiva; los [comandos `/`](#slash-commands) del Client constituyen una lista estática y se siguen sugiriendo mientras `--hints` y `--highlight` estén activados. `Tab` completa los comandos `/` incluso cuando las sugerencias están desactivadas. | `true`                                                             |
+
+### Detalles de ejecución {#command-line-options-execution-details}
+
+| Opción                           | Descripción                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Valor predeterminado                                                |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `--chime [N]`                    | Escribe el carácter de control `BEL` en `stderr` cuando una consulta finaliza (tanto correctamente como con error) tras ejecutarse durante al menos `N` segundos. Solo se emite cuando `stderr` está conectado a un terminal (TTY); redirigir `stderr` (p. ej., `2>err.log`) suprime su emisión, mientras que redirigir `stdout` (p. ej., `> result.tsv`) no la afecta. Si se pasa `--chime` sin un valor, se utiliza el umbral predeterminado. Utilice `--chime 0` para desactivarlo. | `5` segundos                                                        |
+| `--enable-progress-table-toggle` | Permite mostrar u ocultar la tabla de progreso pulsando la tecla de control (barra espaciadora). Solo se aplica en modo interactivo cuando la visualización de la tabla de progreso está habilitada.                                                                                                                                                                                                                                                                                   | `enabled`                                                           |
+| `--hardware-utilization`         | Muestra información sobre la utilización del hardware en la barra de progreso.                                                                                                                                                                                                                                                                                                                                                                                                         | -                                                                   |
+| `--memory-usage`                 | Si se especifica, muestra el uso de memoria en `stderr` en modo no interactivo. <br /><br />Valores posibles: <br />• `none` - no muestra el uso de memoria <br />• `default` - muestra el número de bytes <br />• `readable` - muestra el uso de memoria en un formato legible para humanos                                                                                                                                                                                           | -                                                                   |
+| `--print-profile-events`         | Muestra los paquetes `ProfileEvents`.                                                                                                                                                                                                                                                                                                                                                                                                                                                  | -                                                                   |
+| `--progress`                     | Muestra el progreso de la ejecución de consultas. <br /><br />Valores posibles: <br />• `tty\|on\|1\|true\|yes` - muestra la salida en el terminal en modo interactivo <br />• `err` - muestra la salida en `stderr` en modo no interactivo <br />• `off\|0\|false\|no` - deshabilita la visualización del progreso                                                                                                                                                                    | `tty` en modo interactivo, `off` en modo no interactivo (por lotes) |
+| `--progress-table`               | Muestra una tabla de progreso con métricas que se actualizan durante la ejecución de consultas. <br /><br />Valores posibles: <br />• `tty\|on\|1\|true\|yes` - muestra la salida en el terminal en modo interactivo <br />• `err` - muestra la salida en `stderr` en modo no interactivo <br />• `off\|0\|false\|no` - deshabilita la tabla de progreso                                                                                                                               | `tty` en modo interactivo, `off` en modo no interactivo (por lotes) |
+| `--stacktrace`                   | Muestra las trazas de pila de las excepciones.                                                                                                                                                                                                                                                                                                                                                                                                                                         | -                                                                   |
+| `-t [ --time ]`                  | Muestra el tiempo de ejecución de la consulta en `stderr` en modo no interactivo (para pruebas de rendimiento).                                                                                                                                                                                                                                                                                                                                                                        | -                                                                   |

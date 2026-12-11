@@ -48,8 +48,11 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
+#include <Common/iota.h>
 
 #include <Core/Settings.h>
+#include <Core/Streaming/StreamColumns.h>
 
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -650,7 +653,12 @@ std::optional<JoinTableSide> QueryAnalyzer::getColumnSideFromJoinTree(const Quer
         return result;
     }
 
-    const auto * column_src = resolved_identifier->as<ColumnNode &>().getColumnSource().get();
+    /// A lambda, or the subquery or table of IN, has no side.
+    const auto * column_node = resolved_identifier->as<ColumnNode>();
+    if (!column_node)
+        return {};
+
+    const auto * column_src = column_node->getColumnSource().get();
 
     if (isFromJoinTree(column_src, join_node.getLeftTableExpressionNode().get()))
         return JoinTableSide::Left;
@@ -1039,7 +1047,7 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
     // We support limit in the range [INT64_MIN, UINT64_MAX] for integral limit or (0, 1) for fractional limit
     // Consider the nonnegative limit case first as they are more common
     {
-        auto uint_type = std::make_shared<DataTypeUInt64>();
+        auto uint_type = make_intrusive<DataTypeUInt64>();
         if (ColumnPtr converted = convertColumnToTypeOrNull(value, value_type, uint_type))
         {
             make_result(converted, uint_type);
@@ -1050,7 +1058,7 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
     // If we are here, then the number is either negative or outside the supported range or float
     // Consider the negative limit value case
     {
-        auto int_type = std::make_shared<DataTypeInt64>();
+        auto int_type = make_intrusive<DataTypeInt64>();
         if (ColumnPtr converted = convertColumnToTypeOrNull(value, value_type, int_type))
         {
             make_result(converted, int_type);
@@ -1059,7 +1067,7 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
     }
 
     {
-        auto float_type = std::make_shared<DataTypeFloat64>();
+        auto float_type = make_intrusive<DataTypeFloat64>();
         if (ColumnPtr converted = convertColumnToTypeOrNull(value, value_type, float_type))
         {
             if (auto value_float = converted->getFloat64(0); value_float < 1 && value_float > 0)
@@ -1075,12 +1083,37 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
         applyVisitor(FieldVisitorToString(), limit_offset_constant_node->getValue()) , expression_description);
 }
 
+static bool hasTableExpressionNode(const QueryTreeNodePtr & node)
+{
+    if (isTableExpressionNodeType(node->getNodeType()))
+        return true;
+
+    /// The analysis replaces a scalar subquery with a constant whose source expression is the subquery.
+    if (const auto * constant = node->as<ConstantNode>(); constant && constant->hasSourceExpression()
+        && hasTableExpressionNode(constant->getSourceExpression()))
+        return true;
+
+    for (const auto & child : node->getChildren())
+        if (child && hasTableExpressionNode(child))
+            return true;
+
+    return false;
+}
+
 [[maybe_unused]] static void validateWatermarkSettings(
     const WatermarkSettings & watermark,
     const StorageSnapshotPtr & storage_snapshot,
     IdentifierResolveScope & scope)
 {
     const auto & columns = storage_snapshot->metadata->getColumns();
+
+    /// Table should not contain stream columns in schema.
+    for (const auto & table_column : columns)
+        if (isStreamColumnName(table_column.name))
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "Table {} has a column '{}', which is the name of a stream column, so it cannot be read with WATERMARK",
+                storage_snapshot->storage.getStorageID().getFullNameNotQuoted(),
+                table_column.name);
 
     /// Watermark target column must exist in table.
     const auto column = columns.tryGetColumn(GetColumnsOptions::AllPhysical, watermark.time_attribute_column);
@@ -1094,11 +1127,23 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
     auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, storage_snapshot->metadata->getColumns());
     auto dummy_table_node = std::make_shared<TableNode>(std::move(dummy_storage), scope.context);
     auto expression_node = buildQueryTree(watermark.expression, scope.context);
+    if (hasTableExpressionNode(expression_node))
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression cannot contain a subquery or a table");
     QueryAnalyzer(/*only_analyze=*/true).resolve(expression_node, dummy_table_node, scope.context);
 
     auto expression_type = expression_node->getResultType();
     if (!expression_type->equals(*column->type))
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression result type {} does not match column '{}' type {}", expression_type->getName(), watermark.time_attribute_column, column->type->getName());
+
+    /// A SQL UDF is inlined, and a table on the right side of `IN` is resolved, only by the analysis.
+    if (hasTableExpressionNode(expression_node))
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression cannot contain a subquery or a table");
+
+    /// After the analysis, the `unnest` alias is named `arrayJoin`.
+    if (hasAggregateFunctionNodes(expression_node) || hasWindowFunctionNodes(expression_node)
+        || hasFunctionNode(expression_node, "arrayJoin"))
+        throw Exception(ErrorCodes::ILLEGAL_STREAM,
+            "WATERMARK expression is computed for each row, so it cannot contain aggregate functions, window functions or arrayJoin");
 }
 
 void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & table_expression_node, IdentifierResolveScope & scope)
@@ -3138,6 +3183,8 @@ static bool lambdaBodyMayUseArgument(const QueryTreeNodePtr & node, const std::s
   */
 static bool resolvedExpressionNameMayContainMatchedColumn(const QueryTreeNodePtr & node, const QueryTreeNodePtr & matched_node)
 {
+    checkStackSize();
+
     if (!node || node->hasAlias())
         return false;
 
@@ -5254,7 +5301,7 @@ bool convertNestedGroupByKeysToNullable(
                 "Lambda node {} result type is not a function type",
                 lambda_node->formatASTForErrorMessage());
 
-        lambda_node->resolve(std::make_shared<DataTypeFunction>(lambda_type->getArgumentTypes(), lambda_node->getExpression()->getResultType()));
+        lambda_node->resolve(make_intrusive<DataTypeFunction>(lambda_type->getArgumentTypes(), lambda_node->getExpression()->getResultType()));
     }
 
     return true;
@@ -5437,7 +5484,7 @@ void updateLambdaArgumentTypes(FunctionNode & function_node, const ContextPtr & 
     for (const auto & argument : arguments)
     {
         if (const auto * lambda_node = argument->as<LambdaNode>())
-            argument_types.push_back(std::make_shared<DataTypeFunction>(DataTypes(lambda_node->getArguments().getNames().size(), nullptr), nullptr));
+            argument_types.push_back(make_intrusive<DataTypeFunction>(DataTypes(lambda_node->getArguments().getNames().size(), nullptr), nullptr));
         else
             argument_types.push_back(argument->getResultType());
     }
@@ -5479,7 +5526,7 @@ void updateLambdaArgumentTypes(FunctionNode & function_node, const ContextPtr & 
             continue;
 
         lambda_node->getArguments().resolve(new_types);
-        lambda_node->resolve(std::make_shared<DataTypeFunction>(new_types, old_lambda_type->getReturnType()));
+        lambda_node->resolve(make_intrusive<DataTypeFunction>(new_types, old_lambda_type->getReturnType()));
         state.retyped_lambda_arguments.insert(&lambda_node->getArguments());
     }
 }
@@ -5585,7 +5632,7 @@ bool restoreNullableGroupByKeysImpl(
                     "Lambda node {} result type is not a function type",
                     lambda_node.formatASTForErrorMessage());
 
-            lambda_node.resolve(std::make_shared<DataTypeFunction>(lambda_type->getArgumentTypes(), lambda_node.getExpression()->getResultType()));
+            lambda_node.resolve(make_intrusive<DataTypeFunction>(lambda_type->getArgumentTypes(), lambda_node.getExpression()->getResultType()));
             return true;
         }
         case QueryTreeNodeType::FUNCTION:
@@ -6475,7 +6522,8 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     TableFunctionPtr table_function_ptr = TableFunctionFactory::instance().tryGet(table_function_name, scope_context);
     if (!table_function_ptr)
     {
-        auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(table_function_name, scope_context);
+        auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(
+            table_function_name, table_function_node_typed.isCompoundName(), scope_context);
 
         /// Collect parameterized view arguments
         NameToNameMap view_params;
@@ -6519,7 +6567,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         if (parameterized_view_storage)
         {
             VectorWithMemoryTracking<size_t> skip_analysis_arguments_indexes(table_function_node_typed.getArguments().getNodes().size());
-            std::iota(skip_analysis_arguments_indexes.begin(), skip_analysis_arguments_indexes.end(), 0);
+            iota(skip_analysis_arguments_indexes.data(), skip_analysis_arguments_indexes.size(), size_t{0});
             table_function_node_typed.resolve({}, parameterized_view_storage, scope_context, std::move(skip_analysis_arguments_indexes));
             IdentifierResolver::checkAccessToTableMetadata(
                 table_function_node_typed.getStorage(), table_function_node_typed.getStorageID(),
@@ -8639,15 +8687,12 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
         bool allow_resolve_from_using = scope.allow_resolve_from_using;
         scope.allow_resolve_from_using = false;
-        bool in_prewhere = scope.in_prewhere;
-        scope.in_prewhere = true;
         /// PREWHERE columns keep their pre-join types: the rollback below cannot descend into a
         /// lambda body, so promoting here would leave types the storage cannot supply.
         bool join_use_nulls = scope.join_use_nulls;
         scope.join_use_nulls = false;
         resolveExpressionNode(prewhere_node, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
         scope.join_use_nulls = join_use_nulls;
-        scope.in_prewhere = in_prewhere;
         scope.allow_resolve_from_using = allow_resolve_from_using;
 
         /** Expressions in PREWHERE with JOIN should not change their type.

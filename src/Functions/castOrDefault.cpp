@@ -23,6 +23,8 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/NullableUtils.h>
 
+#include <optional>
+
 namespace DB
 {
 namespace Setting
@@ -160,7 +162,7 @@ public:
             column_to_cast_non_const,
             {
                 DataTypeString().createColumnConst(non_const_column_to_cast->size(), return_type->getName()),
-                std::make_shared<DataTypeString>(),
+                make_intrusive<DataTypeString>(),
                 ""
             }
         };
@@ -169,12 +171,12 @@ public:
         auto cast_result = cast_func->execute(cast_args, probe_type, non_const_column_to_cast->size(), false);
         auto cast_null_map_column = getOuterNullMap(*cast_result);
         auto source_null_map_column = getOuterNullMap(*non_const_column_to_cast);
-        const auto * cast_null_map_data = cast_null_map_column
-            ? &assert_cast<const ColumnUInt8 &>(*cast_null_map_column).getData()
-            : nullptr;
-        const auto * source_null_map_data = source_null_map_column
-            ? &assert_cast<const ColumnUInt8 &>(*source_null_map_column).getData()
-            : nullptr;
+        std::optional<NullMapView> cast_null_map_data;
+        if (cast_null_map_column)
+            cast_null_map_data = assert_cast<const ColumnUInt8 &>(*cast_null_map_column).getData();
+        std::optional<NullMapView> source_null_map_data;
+        if (source_null_map_column)
+            source_null_map_data = assert_cast<const ColumnUInt8 &>(*source_null_map_column).getData();
         if (!cast_null_map_data)
             return cast_result;
 
@@ -331,9 +333,9 @@ private:
         DataTypePtr cast_type;
 
         if (which.isDateTime64())
-            cast_type = std::make_shared<DataTypeDateTime64>(scale, time_zone);
+            cast_type = make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale), time_zone);
         else if (which.isDateTime())
-            cast_type = std::make_shared<DataTypeDateTime>(time_zone);
+            cast_type = make_intrusive<DataTypeDateTime>(time_zone);
         else if (which.isDecimal32())
             cast_type = createDecimalMaxPrecision<Decimal32>(scale);
         else if (which.isDecimal64())
@@ -342,13 +344,15 @@ private:
             cast_type = createDecimalMaxPrecision<Decimal128>(scale);
         else if (which.isDecimal256())
             cast_type = createDecimalMaxPrecision<Decimal256>(scale);
+        else if (which.isDecimal512())
+            cast_type = createDecimalMaxPrecision<Decimal512>(scale);
         else
             cast_type = type;
 
         ColumnWithTypeAndName type_argument =
         {
             DataTypeString().createColumnConst(1, cast_type->getName()),
-            std::make_shared<DataTypeString>(),
+            make_intrusive<DataTypeString>(),
             ""
         };
 
@@ -378,7 +382,7 @@ private:
         ColumnWithTypeAndName second_argument =
         {
             DataTypeString().createColumnConst(arguments.begin()->column->size(), result_type->getName()),
-            std::make_shared<DataTypeString>(),
+            make_intrusive<DataTypeString>(),
             ""
         };
 
@@ -478,7 +482,7 @@ If no `default` value is passed then `0` is returned in case of an error.
     FunctionDocumentation toUInt8OrDefault_documentation = {toUInt8OrDefault_description, toUInt8OrDefault_syntax, toUInt8OrDefault_arguments, {}, toUInt8OrDefault_returned_value, toUInt8OrDefault_examples, toUInt8OrDefault_introduced_in, toUInt8OrDefault_category};
 
     factory.registerFunction("toUInt8OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUInt8OrDefault", std::make_shared<DataTypeUInt8>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUInt8OrDefault", make_intrusive<DataTypeUInt8>()); },
         toUInt8OrDefault_documentation);
     FunctionDocumentation::Description toUInt16OrDefault_description = R"(
 Like [`toUInt16`](#toUInt16), this function converts an input value to a value of type [UInt16](/reference/data-types/int-uint) but returns the default value in case of an error.
@@ -499,7 +503,7 @@ If no `default` value is passed then `0` is returned in case of an error.
     FunctionDocumentation toUInt16OrDefault_documentation = {toUInt16OrDefault_description, toUInt16OrDefault_syntax, toUInt16OrDefault_arguments, {}, toUInt16OrDefault_returned_value, toUInt16OrDefault_examples, toUInt16OrDefault_introduced_in, toUInt16OrDefault_category};
 
     factory.registerFunction("toUInt16OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUInt16OrDefault", std::make_shared<DataTypeUInt16>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUInt16OrDefault", make_intrusive<DataTypeUInt16>()); },
         toUInt16OrDefault_documentation);
     FunctionDocumentation::Description toUInt32OrDefault_description = R"(
 Like [`toUInt32`](#toUInt32), this function converts an input value to a value of type [UInt32](/reference/data-types/int-uint) but returns the default value in case of an error.
@@ -520,7 +524,7 @@ If no `default` value is passed then `0` is returned in case of an error.
     FunctionDocumentation toUInt32OrDefault_documentation = {toUInt32OrDefault_description, toUInt32OrDefault_syntax, toUInt32OrDefault_arguments, {}, toUInt32OrDefault_returned_value, toUInt32OrDefault_examples, toUInt32OrDefault_introduced_in, toUInt32OrDefault_category};
 
     factory.registerFunction("toUInt32OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUInt32OrDefault", std::make_shared<DataTypeUInt32>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUInt32OrDefault", make_intrusive<DataTypeUInt32>()); },
         toUInt32OrDefault_documentation);
     FunctionDocumentation::Description toUInt64OrDefault_description = R"(
 Like [`toUInt64`](#toUInt64), this function converts an input value to a value of type [UInt64](/reference/data-types/int-uint) but returns the default value in case of an error.
@@ -541,7 +545,7 @@ If no `default` value is passed then `0` is returned in case of an error.
     FunctionDocumentation toUInt64OrDefault_documentation = {toUInt64OrDefault_description, toUInt64OrDefault_syntax, toUInt64OrDefault_arguments, {}, toUInt64OrDefault_returned_value, toUInt64OrDefault_examples, toUInt64OrDefault_introduced_in, toUInt64OrDefault_category};
 
     factory.registerFunction("toUInt64OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUInt64OrDefault", std::make_shared<DataTypeUInt64>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUInt64OrDefault", make_intrusive<DataTypeUInt64>()); },
         toUInt64OrDefault_documentation);
     FunctionDocumentation::Description toUInt128OrDefault_description = R"(
 Like [`toUInt128`](#toUInt128), this function converts an input value to a value of type [`UInt128`](/reference/data-types/int-uint) but returns the default value in case of an error.
@@ -562,7 +566,7 @@ If no `default` value is passed then `0` is returned in case of an error.
     FunctionDocumentation toUInt128OrDefault_documentation = {toUInt128OrDefault_description, toUInt128OrDefault_syntax, toUInt128OrDefault_arguments, {}, toUInt128OrDefault_returned_value, toUInt128OrDefault_examples, toUInt128OrDefault_introduced_in, toUInt128OrDefault_category};
 
     factory.registerFunction("toUInt128OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUInt128OrDefault", std::make_shared<DataTypeUInt128>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUInt128OrDefault", make_intrusive<DataTypeUInt128>()); },
         toUInt128OrDefault_documentation);
     FunctionDocumentation::Description toUInt256OrDefault_description = R"(
 Like [`toUInt256`](#toUInt256), this function converts an input value to a value of type [UInt256](/reference/data-types/int-uint) but returns the default value in case of an error.
@@ -583,8 +587,30 @@ If no `default` value is passed then `0` is returned in case of an error.
     FunctionDocumentation toUInt256OrDefault_documentation = {toUInt256OrDefault_description, toUInt256OrDefault_syntax, toUInt256OrDefault_arguments, {}, toUInt256OrDefault_returned_value, toUInt256OrDefault_examples, toUInt256OrDefault_introduced_in, toUInt256OrDefault_category};
 
     factory.registerFunction("toUInt256OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUInt256OrDefault", std::make_shared<DataTypeUInt256>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUInt256OrDefault", make_intrusive<DataTypeUInt256>()); },
         toUInt256OrDefault_documentation);
+
+    FunctionDocumentation::Description toUInt512OrDefault_description = R"(
+Like [`toUInt512`](#toUInt512), this function converts an input value to a value of type [UInt512](/reference/data-types/int-uint) but returns the default value in case of an error.
+If no `default` value is passed then `0` is returned in case of an error.
+    )";
+    FunctionDocumentation::Syntax toUInt512OrDefault_syntax = "toUInt512OrDefault(expr[, default])";
+    FunctionDocumentation::Arguments toUInt512OrDefault_arguments = {
+        {"expr", "Expression returning a number or a string representation of a number.", {"String", "(U)Int*", "Float*"}},
+        {"default", "Optional. The default value to return if parsing is unsuccessful.", {"UInt512"}}
+    };
+    FunctionDocumentation::ReturnedValue toUInt512OrDefault_returned_value = {"Returns a value of type UInt512 if successful, otherwise returns the default value if passed, or 0 if not.", {"UInt512"}};
+    FunctionDocumentation::Examples toUInt512OrDefault_examples = {
+        {"Successful conversion", "SELECT toUInt512OrDefault('512', CAST('0', 'UInt512'))", "512"},
+        {"Failed conversion", "SELECT toUInt512OrDefault('abc', CAST('0', 'UInt512'))", "0"}
+    };
+    FunctionDocumentation::Category toUInt512OrDefault_category = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation::IntroducedIn toUInt512OrDefault_introduced_in = {26, 12};
+    FunctionDocumentation toUInt512OrDefault_documentation = {toUInt512OrDefault_description, toUInt512OrDefault_syntax, toUInt512OrDefault_arguments, {}, toUInt512OrDefault_returned_value, toUInt512OrDefault_examples, toUInt512OrDefault_introduced_in, toUInt512OrDefault_category};
+
+    factory.registerFunction("toUInt512OrDefault", [](ContextPtr context)
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUInt512OrDefault", make_intrusive<DataTypeUInt512>()); },
+        toUInt512OrDefault_documentation);
 
     FunctionDocumentation::Description toInt8OrDefault_description = R"(
 Like [`toInt8`](#toInt8), this function converts an input value to a value of type [Int8](/reference/data-types/int-uint) but returns the default value in case of an error.
@@ -605,7 +631,7 @@ If no `default` value is passed then `0` is returned in case of an error.
     FunctionDocumentation toInt8OrDefault_documentation = {toInt8OrDefault_description, toInt8OrDefault_syntax, toInt8OrDefault_arguments, {}, toInt8OrDefault_returned_value, toInt8OrDefault_examples, toInt8OrDefault_introduced_in, toInt8OrDefault_category};
 
     factory.registerFunction("toInt8OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toInt8OrDefault", std::make_shared<DataTypeInt8>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toInt8OrDefault", make_intrusive<DataTypeInt8>()); },
         toInt8OrDefault_documentation);
     FunctionDocumentation::Description toInt16OrDefault_description = R"(
 Like [`toInt16`](#toInt16), this function converts an input value to a value of type [Int16](/reference/data-types/int-uint) but returns the default value in case of an error.
@@ -626,7 +652,7 @@ If no `default` value is passed then `0` is returned in case of an error.
     FunctionDocumentation toInt16OrDefault_documentation = {toInt16OrDefault_description, toInt16OrDefault_syntax, toInt16OrDefault_arguments, {}, toInt16OrDefault_returned_value, toInt16OrDefault_examples, toInt16OrDefault_introduced_in, toInt16OrDefault_category};
 
     factory.registerFunction("toInt16OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toInt16OrDefault", std::make_shared<DataTypeInt16>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toInt16OrDefault", make_intrusive<DataTypeInt16>()); },
         toInt16OrDefault_documentation);
     FunctionDocumentation::Description toInt32OrDefault_description = R"(
 Like [`toInt32`](#toInt32), this function converts an input value to a value of type [Int32](/reference/data-types/int-uint) but returns the default value in case of an error.
@@ -647,7 +673,7 @@ If no `default` value is passed then `0` is returned in case of an error.
     FunctionDocumentation toInt32OrDefault_documentation = {toInt32OrDefault_description, toInt32OrDefault_syntax, toInt32OrDefault_arguments, {}, toInt32OrDefault_returned_value, toInt32OrDefault_examples, toInt32OrDefault_introduced_in, toInt32OrDefault_category};
 
     factory.registerFunction("toInt32OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toInt32OrDefault", std::make_shared<DataTypeInt32>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toInt32OrDefault", make_intrusive<DataTypeInt32>()); },
         toInt32OrDefault_documentation);
     FunctionDocumentation::Description toInt64OrDefault_description = R"(
 Like [`toInt64`](#toInt64), this function converts an input value to a value of type [Int64](/reference/data-types/int-uint) but returns the default value in case of an error.
@@ -668,7 +694,7 @@ If no `default` value is passed then `0` is returned in case of an error.
     FunctionDocumentation toInt64OrDefault_documentation = {toInt64OrDefault_description, toInt64OrDefault_syntax, toInt64OrDefault_arguments, {}, toInt64OrDefault_returned_value, toInt64OrDefault_examples, toInt64OrDefault_introduced_in, toInt64OrDefault_category};
 
     factory.registerFunction("toInt64OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toInt64OrDefault", std::make_shared<DataTypeInt64>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toInt64OrDefault", make_intrusive<DataTypeInt64>()); },
         toInt64OrDefault_documentation);
     FunctionDocumentation::Description toInt128OrDefault_description = R"(
 Like [`toInt128`](#toInt128), this function converts an input value to a value of type [Int128](/reference/data-types/int-uint) but returns the default value in case of an error.
@@ -689,7 +715,7 @@ If no `default` value is passed then `0` is returned in case of an error.
     FunctionDocumentation toInt128OrDefault_documentation = {toInt128OrDefault_description, toInt128OrDefault_syntax, toInt128OrDefault_arguments, {}, toInt128OrDefault_returned_value, toInt128OrDefault_examples, toInt128OrDefault_introduced_in, toInt128OrDefault_category};
 
     factory.registerFunction("toInt128OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toInt128OrDefault", std::make_shared<DataTypeInt128>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toInt128OrDefault", make_intrusive<DataTypeInt128>()); },
         toInt128OrDefault_documentation);
     FunctionDocumentation::Description toInt256OrDefault_description = R"(
 Like [`toInt256`](#toInt256), this function converts an input value to a value of type [Int256](/reference/data-types/int-uint) but returns the default value in case of an error.
@@ -710,8 +736,30 @@ If no `default` value is passed then `0` is returned in case of an error.
     FunctionDocumentation toInt256OrDefault_documentation = {toInt256OrDefault_description, toInt256OrDefault_syntax, toInt256OrDefault_arguments, {}, toInt256OrDefault_returned_value, toInt256OrDefault_examples, toInt256OrDefault_introduced_in, toInt256OrDefault_category};
 
     factory.registerFunction("toInt256OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toInt256OrDefault", std::make_shared<DataTypeInt256>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toInt256OrDefault", make_intrusive<DataTypeInt256>()); },
         toInt256OrDefault_documentation);
+
+    FunctionDocumentation::Description toInt512OrDefault_description = R"(
+Like [`toInt512`](#toInt512), this function converts an input value to a value of type [Int512](/reference/data-types/int-uint) but returns the default value in case of an error.
+If no `default` value is passed then `0` is returned in case of an error.
+    )";
+    FunctionDocumentation::Syntax toInt512OrDefault_syntax = "toInt512OrDefault(expr[, default])";
+    FunctionDocumentation::Arguments toInt512OrDefault_arguments = {
+        {"expr", "Expression returning a number or a string representation of a number.", {"String", "(U)Int*", "Float*"}},
+        {"default", "Optional. The default value to return if parsing is unsuccessful.", {"Int512"}}
+    };
+    FunctionDocumentation::ReturnedValue toInt512OrDefault_returned_value = {"Returns a value of type Int512 if successful, otherwise returns the default value if passed, or 0 if not.", {"Int512"}};
+    FunctionDocumentation::Examples toInt512OrDefault_examples = {
+        {"Successful conversion", "SELECT toInt512OrDefault('-512', CAST('-1', 'Int512'))", "-512"},
+        {"Failed conversion", "SELECT toInt512OrDefault('abc', CAST('-1', 'Int512'))", "-1"}
+    };
+    FunctionDocumentation::Category toInt512OrDefault_category = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation::IntroducedIn toInt512OrDefault_introduced_in = {26, 12};
+    FunctionDocumentation toInt512OrDefault_documentation = {toInt512OrDefault_description, toInt512OrDefault_syntax, toInt512OrDefault_arguments, {}, toInt512OrDefault_returned_value, toInt512OrDefault_examples, toInt512OrDefault_introduced_in, toInt512OrDefault_category};
+
+    factory.registerFunction("toInt512OrDefault", [](ContextPtr context)
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toInt512OrDefault", make_intrusive<DataTypeInt512>()); },
+        toInt512OrDefault_documentation);
 
     FunctionDocumentation::Description toFloat32OrDefault_description = R"(
 Like [`toFloat32`](#toFloat32), this function converts an input value to a value of type [Float32](/reference/data-types/float) but returns the default value in case of an error.
@@ -732,7 +780,7 @@ If no `default` value is passed then `0` is returned in case of an error.
     FunctionDocumentation toFloat32OrDefault_documentation = {toFloat32OrDefault_description, toFloat32OrDefault_syntax, toFloat32OrDefault_arguments, {}, toFloat32OrDefault_returned_value, toFloat32OrDefault_examples, toFloat32OrDefault_introduced_in, toFloat32OrDefault_category};
 
     factory.registerFunction("toFloat32OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toFloat32OrDefault", std::make_shared<DataTypeFloat32>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toFloat32OrDefault", make_intrusive<DataTypeFloat32>()); },
         toFloat32OrDefault_documentation);
     FunctionDocumentation::Description toFloat64OrDefault_description = R"(
 Like [`toFloat64`](#toFloat64), this function converts an input value to a value of type [Float64](/reference/data-types/float) but returns the default value in case of an error.
@@ -753,7 +801,7 @@ If no `default` value is passed then `0` is returned in case of an error.
     FunctionDocumentation toFloat64OrDefault_documentation = {toFloat64OrDefault_description, toFloat64OrDefault_syntax, toFloat64OrDefault_arguments, {}, toFloat64OrDefault_returned_value, toFloat64OrDefault_examples, toFloat64OrDefault_introduced_in, toFloat64OrDefault_category};
 
     factory.registerFunction("toFloat64OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toFloat64OrDefault", std::make_shared<DataTypeFloat64>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toFloat64OrDefault", make_intrusive<DataTypeFloat64>()); },
         toFloat64OrDefault_documentation);
 
     FunctionDocumentation::Description toDateOrDefault_description = R"(
@@ -774,7 +822,7 @@ Like [toDate](#toDate) but if unsuccessful, returns a default value which is eit
     FunctionDocumentation toDateOrDefault_documentation = {toDateOrDefault_description, toDateOrDefault_syntax, toDateOrDefault_arguments, {}, toDateOrDefault_returned_value, toDateOrDefault_examples, toDateOrDefault_introduced_in, toDateOrDefault_category};
 
     factory.registerFunction("toDateOrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toDateOrDefault", std::make_shared<DataTypeDate>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toDateOrDefault", make_intrusive<DataTypeDate>()); },
         toDateOrDefault_documentation);
     FunctionDocumentation::Description toDate32OrDefault_description = R"(
 Converts the argument to the [Date32](/reference/data-types/date32) data type. If the argument cannot be converted, which includes a numeric value outside of the range of [Date32](/reference/data-types/date32), the function returns a default value which is either the second argument (if specified), or otherwise `1900-01-01`, the historical default value of [Date32](/reference/data-types/date32) (not its lower boundary, which is `0000-01-01`). If the argument has [Date](/reference/data-types/date) type, its borders are taken into account.
@@ -797,7 +845,7 @@ Note that, unlike [toDate32](#toDate32), this function does not saturate an out-
     FunctionDocumentation toDate32OrDefault_documentation = {toDate32OrDefault_description, toDate32OrDefault_syntax, toDate32OrDefault_arguments, {}, toDate32OrDefault_returned_value, toDate32OrDefault_examples, toDate32OrDefault_introduced_in, toDate32OrDefault_category};
 
     factory.registerFunction("toDate32OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toDate32OrDefault", std::make_shared<DataTypeDate32>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toDate32OrDefault", make_intrusive<DataTypeDate32>()); },
         toDate32OrDefault_documentation);
     FunctionDocumentation::Description toDateTimeOrDefault_description = R"(
 Like [toDateTime](#toDateTime) but if unsuccessful, returns a default value which is either the third argument (if specified), or otherwise the lower boundary of [DateTime](/reference/data-types/datetime).
@@ -817,7 +865,7 @@ Like [toDateTime](#toDateTime) but if unsuccessful, returns a default value whic
     FunctionDocumentation::IntroducedIn toDateTimeOrDefault_introduced_in = {21, 11};
     FunctionDocumentation toDateTimeOrDefault_documentation = {toDateTimeOrDefault_description, toDateTimeOrDefault_syntax, toDateTimeOrDefault_arguments, {}, toDateTimeOrDefault_returned_value, toDateTimeOrDefault_examples, toDateTimeOrDefault_introduced_in, toDateTimeOrDefault_category};
     factory.registerFunction("toDateTimeOrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toDateTimeOrDefault", std::make_shared<DataTypeDateTime>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toDateTimeOrDefault", make_intrusive<DataTypeDateTime>()); },
         toDateTimeOrDefault_documentation);
     FunctionDocumentation::Description toDateTime64OrDefault_description = R"(
 Like [toDateTime64](#toDateTime64), this function converts an input value to a value of type [DateTime64](/reference/data-types/datetime64),
@@ -841,7 +889,7 @@ or the provided default if an invalid argument is received.
     FunctionDocumentation toDateTime64OrDefault_documentation = {toDateTime64OrDefault_description, toDateTime64OrDefault_syntax, toDateTime64OrDefault_arguments, {}, toDateTime64OrDefault_returned_value, toDateTime64OrDefault_examples, toDateTime64OrDefault_introduced_in, toDateTime64OrDefault_category};
 
     factory.registerFunction("toDateTime64OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toDateTime64OrDefault", std::make_shared<DataTypeDateTime64>(3)); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toDateTime64OrDefault", make_intrusive<DataTypeDateTime64>(3)); },
         toDateTime64OrDefault_documentation);
 
     FunctionDocumentation::Description toDecimal32OrDefault_description = R"(
@@ -932,6 +980,29 @@ Like [`toDecimal256`](#toDecimal256), this function converts an input value to a
         { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toDecimal256OrDefault", createDecimalMaxPrecision<Decimal256>(0)); },
         toDecimal256OrDefault_documentation);
 
+    FunctionDocumentation::Description toDecimal512OrDefault_description = R"(
+Like [`toDecimal512`](#toDecimal512), this function converts an input value to a value of type [Decimal(153, S)](/reference/data-types/decimal) but returns the default value in case of an error.
+If no `default` value is passed then `0` is returned in case of an error.
+    )";
+    FunctionDocumentation::Syntax toDecimal512OrDefault_syntax = "toDecimal512OrDefault(expr, S[, default])";
+    FunctionDocumentation::Arguments toDecimal512OrDefault_arguments = {
+        {"expr", "A String representation of a number.", {"String"}},
+        {"S", "Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have.", {"UInt8"}},
+        {"default", "Optional. The default value to return if parsing to type Decimal512(S) is unsuccessful.", {"Decimal512(S)"}}
+    };
+    FunctionDocumentation::ReturnedValue toDecimal512OrDefault_returned_value = {"Value of type Decimal(153, S) if successful, otherwise returns the default value if passed or 0 if not.", {"Decimal512(S)"}};
+    FunctionDocumentation::Examples toDecimal512OrDefault_examples = {
+        {"Successful conversion", "SELECT toDecimal512OrDefault(toString(1/42), 153)", "0.023809523809523808"},
+        {"Failed conversion", "SELECT toDecimal512OrDefault('Inf', 0, CAST('-1', 'Decimal512(0)'))", "-1"}
+    };
+    FunctionDocumentation::Category toDecimal512OrDefault_category = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation::IntroducedIn toDecimal512OrDefault_introduced_in = {26, 12};
+    FunctionDocumentation toDecimal512OrDefault_documentation = {toDecimal512OrDefault_description, toDecimal512OrDefault_syntax, toDecimal512OrDefault_arguments, {}, toDecimal512OrDefault_returned_value, toDecimal512OrDefault_examples, toDecimal512OrDefault_introduced_in, toDecimal512OrDefault_category};
+
+    factory.registerFunction("toDecimal512OrDefault", [](ContextPtr context)
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toDecimal512OrDefault", createDecimalMaxPrecision<Decimal512>(0)); },
+        toDecimal512OrDefault_documentation);
+
     FunctionDocumentation::Description toUUIDOrDefault_description = R"(
 Converts a String value to UUID type. If the conversion fails, returns a default UUID value instead of throwing an error.
 
@@ -976,7 +1047,7 @@ SELECT toUUIDOrDefault('-----61f0c404-5cb3-11e7-907b-a6006ad3dba0', toUUID('59f0
     FunctionDocumentation toUUIDOrDefault_documentation = {toUUIDOrDefault_description, toUUIDOrDefault_syntax, toUUIDOrDefault_arguments, {}, toUUIDOrDefault_returned_value, toUUIDOrDefault_examples, toUUIDOrDefault_introduced_in, toUUIDOrDefault_category};
 
     factory.registerFunction("toUUIDOrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUUIDOrDefault", std::make_shared<DataTypeUUID>()); }, toUUIDOrDefault_documentation);
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUUIDOrDefault", make_intrusive<DataTypeUUID>()); }, toUUIDOrDefault_documentation);
 
 
     FunctionDocumentation::Description toIPv4OrDefault_description = R"(
@@ -1014,7 +1085,7 @@ SELECT
     FunctionDocumentation toIPv4OrDefault_documentation = {toIPv4OrDefault_description, toIPv4OrDefault_syntax, toIPv4OrDefault_arguments, {}, toIPv4OrDefault_returned_value, toIPv4OrDefault_examples, toIPv4OrDefault_introduced_in, toIPv4OrDefault_category};
 
     factory.registerFunction("toIPv4OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toIPv4OrDefault", std::make_shared<DataTypeIPv4>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toIPv4OrDefault", make_intrusive<DataTypeIPv4>()); },
         toIPv4OrDefault_documentation);
 
     FunctionDocumentation::Description toIPv6OrDefault_description = R"(
@@ -1052,7 +1123,7 @@ SELECT
     FunctionDocumentation toIPv6OrDefault_documentation = {toIPv6OrDefault_description, toIPv6OrDefault_syntax, toIPv6OrDefault_arguments, {}, toIPv6OrDefault_returned_value, toIPv6OrDefault_examples, toIPv6OrDefault_introduced_in, toIPv6OrDefault_category};
 
     factory.registerFunction("toIPv6OrDefault", [](ContextPtr context)
-        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toIPv6OrDefault", std::make_shared<DataTypeIPv6>()); },
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toIPv6OrDefault", make_intrusive<DataTypeIPv6>()); },
         toIPv6OrDefault_documentation);
 }
 
