@@ -51,6 +51,7 @@
 #include <IO/copyData.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Exception.h>
+#include <Common/unsetEnvironmentVariable.h>
 
 #include "config.h"
 
@@ -1634,8 +1635,8 @@ int mainImpl(int argc, char ** argv)
 
     /// Only this program decides whether the server listens on the wildcard addresses (see `docker_related_config.xml`
     /// and `manageClickHouseUser`), and the temporary server of the initialization never does.
-    unsetenv("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV6"); // NOLINT(concurrency-mt-unsafe)
-    unsetenv("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV4"); // NOLINT(concurrency-mt-unsafe)
+    unsetEnvironmentVariable("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV6");
+    unsetEnvironmentVariable("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV4");
 
     /// The server arguments can select another configuration file, e.g. `-- --config-file=/etc/clickhouse-server/other.xml`:
     /// the server parses its whole command line with `argsToConfig`, where the last `config-file` wins over the one
