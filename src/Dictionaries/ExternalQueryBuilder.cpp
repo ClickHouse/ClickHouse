@@ -700,9 +700,10 @@ void ExternalQueryBuilder::composeKeysCondition(const Columns & key_columns, con
             if (requires_null_policy)
                 writeString("(getSetting('transform_null_in') AND ", out);
 
-            /// The source type is constant during query analysis. Equal floating
-            /// types can use the indexed `nullIn` form for finite nonzero keys;
-            /// different widths and special values keep the bitwise predicate.
+            /// The source type is constant during query analysis. Matching floating
+            /// widths can use the indexed `nullIn` form for finite nonzero keys even
+            /// when source and dictionary nullability differ. Different widths and
+            /// special values keep the bitwise predicate.
             bool has_float_key = false;
             if (allow_indexed_float)
             {
@@ -713,9 +714,12 @@ void ExternalQueryBuilder::composeKeysCondition(const Columns & key_columns, con
                     writeString(has_float_key ? " AND " : "if(", out);
                     writeString("toTypeName(", out);
                     writeQuoted(key.name, out);
-                    writeString(") = '", out);
-                    writeString(key.type->getName(), out);
-                    writeChar('\'', out);
+                    writeString(") IN ('", out);
+                    const auto float_type = removeNullable(removeLowCardinality(key.type));
+                    writeString(float_type->getName(), out);
+                    writeString("', 'Nullable(", out);
+                    writeString(float_type->getName(), out);
+                    writeString(")')", out);
                     has_float_key = true;
                 }
                 if (has_float_key)
