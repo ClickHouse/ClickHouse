@@ -44,10 +44,10 @@ $CLICKHOUSE_CLIENT -q "${QUERY}, use_columns_cache = 1"
 $CLICKHOUSE_CLIENT -q "${ENTRIES}"
 
 # One row group of one chunk, in pages of about 1000 rows with the page index. The strings are dictionary-encoded, so
-# the file is small, but decoded, the column `s` takes about 32 MiB.
+# the file is small, but decoded, the column `s` takes about 20 MiB: the cache of the tests has room for an entry of 25 MiB.
 $CLICKHOUSE_CLIENT -q "
     INSERT INTO FUNCTION file('${FILE}', Parquet)
-    SELECT number AS id, leftPad(toString(number % 16), 512, 'x') AS s FROM numbers(65536)
+    SELECT number AS id, leftPad(toString(number % 16), 320, 'x') AS s FROM numbers(65536)
     SETTINGS output_format_parquet_row_group_size = 1000000, output_format_parquet_data_page_size = 8192,
         output_format_parquet_batch_size = 1024, output_format_parquet_write_page_index = 1, engine_file_truncate_on_insert = 1"
 touch -d "1 minute ago" "${FILE_PATH}"

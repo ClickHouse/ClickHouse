@@ -1,0 +1,21 @@
+--- PREWHERE over a dictionary of a few values: decoded as dictionary indexes, not written to the cache
+25000
+first	0	1
+25000
+second	0	1
+--- PREWHERE over distinct values: decoded in full, written to the cache and served from it
+11
+unique_first	0	0
+11
+unique_second	1	0
+u	1
+--- without PREWHERE the column of a few values is written to the cache and served from it
+200000	1475000
+full_first	0	0
+200000	1475000
+full_second	1	0
+s	1
+u	1
+--- the same result from the cached column
+25000	value 3	value 5
+cached	1	0

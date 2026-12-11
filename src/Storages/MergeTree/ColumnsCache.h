@@ -348,7 +348,7 @@ public:
     /// fit the share of a shard that the policy never reserves for protected entries. The cache may keep a heavier one,
     /// see `keepsEntry`, but two of them whose keys fall into the same shard evict one another on every read, each time
     /// for the price of building the entry, and each of them evicts most of the unprotected entries of the shard.
-    bool hasRoomForEntry(size_t weight) const { return weight <= unreserved_shard_size.load(std::memory_order_relaxed) / 2; }
+    [[nodiscard]] bool hasRoomForEntry(size_t weight) const { return weight <= unreserved_shard_size.load(std::memory_order_relaxed) / 2; }
 
     /// The size as configured by `columns_cache_size`: what `system.server_settings` reports, so
     /// that a configuration surface does not fluctuate with the memory pressure of the moment.
