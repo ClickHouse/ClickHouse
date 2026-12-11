@@ -27,6 +27,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/Utils.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/DataTypeTuple.h>
 
@@ -1335,6 +1336,9 @@ tryGetInequalityJoinKeyCondition(const JoinActionRef & condition)
     const auto & lhs_type = lhs.getType();
     const auto & rhs_type = rhs.getType();
     if (hasInequalityJoinIncompatibleComparison(lhs_type) || hasInequalityJoinIncompatibleComparison(rhs_type))
+        return {};
+    /// enum vs string orders by the enum value, but the common type string would order by the name
+    if (comparesStringWithEnum(lhs_type, rhs_type) || comparesStringWithEnum(rhs_type, lhs_type))
         return {};
     if (!lhs_type->equals(*rhs_type) && !tryGetLeastSupertype(DataTypes{lhs_type, rhs_type}))
         return {};
