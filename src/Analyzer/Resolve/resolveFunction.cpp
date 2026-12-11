@@ -1504,8 +1504,8 @@ static QueryTreeNodePtr buildScalarInComparison(
 {
     if (compare_nulls)
     {
-        if (hasTypeThatCanContainNulls(left_argument->getResultType())
-            || hasTypeThatCanContainNulls(right_argument->getResultType()))
+        if (canContainNull(*left_argument->getResultType())
+            || canContainNull(*right_argument->getResultType()))
         {
             if (isCheapInOperand(left_argument) && isCheapInOperand(right_argument))
             {
@@ -1890,6 +1890,7 @@ static QueryTreeNodePtr buildNumericScalarInComparison(
                 case TypeIndex::Decimal64: reinterpret_name = "reinterpretAsInt64"; integer_cast_name = "toInt64"; break;
                 case TypeIndex::Decimal128: reinterpret_name = "reinterpretAsInt128"; integer_cast_name = "toInt128"; break;
                 case TypeIndex::Decimal256: reinterpret_name = "reinterpretAsInt256"; integer_cast_name = "toInt256"; break;
+                case TypeIndex::Decimal512: reinterpret_name = "reinterpretAsInt512"; integer_cast_name = "toInt512"; break;
                 default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected Decimal type in numeric `IN` comparison");
             }
 
@@ -1919,7 +1920,7 @@ static QueryTreeNodePtr buildNumericScalarInComparison(
                 /// the raw `Decimal` units by 5^scale, then compare them with
                 /// the float multiplied by 2^scale. This avoids multiplying a
                 /// float by 10^scale, which can round an exact decimal value.
-                Int256 five_power = 1;
+                Int512 five_power = 1;
                 for (UInt32 i = 0; i < scale; ++i)
                     five_power *= 5;
                 auto five_power_node = buildResolvedFunction(
