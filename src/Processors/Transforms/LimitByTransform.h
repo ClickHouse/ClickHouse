@@ -53,8 +53,7 @@ protected:
         return ISimpleTransform::prepareOnOutputFinished();
     }
 
-    /// Only a filter that counted its whole input knows the number of groups of the query, so a transform whose
-    /// output was finished first, by a consumer that needs no more rows, records nothing.
+    /// A consumer that finished the output early leaves the input partly counted, so nothing is recorded.
     void onFinish() override
     {
         if (!output_finished_first)

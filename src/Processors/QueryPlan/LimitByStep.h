@@ -98,8 +98,7 @@ public:
     /// the smaller applies.
     void updateLimitHint(UInt64 hint);
 
-    /// A step with a limit hint stops after a number of groups that depends on the order of its input, so it keeps no
-    /// size statistics of its hash table.
+    /// With a limit hint the number of groups depends on the input order, so it keeps no statistics.
     [[nodiscard]] bool canCollectHashTableStats() const
     {
         return settings.collect_hash_table_stats && group_length > 0 && limit_hint == 0;

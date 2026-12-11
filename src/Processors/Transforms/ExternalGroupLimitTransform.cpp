@@ -646,7 +646,6 @@ void ExternalGroupLimitTransform<Traits>::consumeHashing(Hashing & hashing)
         return workspace <= available_memory && growth <= available_memory - workspace;
     };
 
-    /// The presized state is allocated before a spill can release it, so it must fit the budget.
     if (!hashing.preallocation_checked)
     {
         hashing.preallocation_checked = true;

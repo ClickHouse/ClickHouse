@@ -50,10 +50,6 @@ ChunkRowRange shrinkRunToLimitWindow(
 ///
 /// The row loop observes cancellation of `owner_`: a cancelled filter returns the chunk without rows, and its
 /// counts no longer describe the consumed input.
-///
-/// With enabled `stats_collecting_params_`, `preallocate` presizes the hash table and the group counts for the
-/// number of groups that previous runs of the same `LIMIT BY` reached (see `HashTablesStatistics`), and
-/// `updateStatistics` records the number of groups of this run.
 class LimitByGroupFilter
 {
 public:
@@ -175,8 +171,7 @@ private:
     /// The growth of the group counts and fingerprints after `new_groups` more groups.
     [[nodiscard]] size_t estimateGroupStateGrowth(size_t new_groups) const;
 
-    /// The growth of the table, the group counts and the fingerprints after `new_groups` more groups, without the
-    /// key arena.
+    /// The growth of the table, group counts and fingerprints after `new_groups` more groups, without the key arena.
     [[nodiscard]] size_t estimateGroupsGrowthMemory(size_t new_groups) const;
 
     [[nodiscard]] ColumnRawPtrs getKeyColumns(const Columns & columns) const;

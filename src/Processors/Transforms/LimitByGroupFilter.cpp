@@ -559,7 +559,6 @@ size_t LimitByGroupFilter::estimateGroupsGrowthMemory(size_t new_groups) const
 void LimitByGroupFilter::preallocate(const InsertionCheck & can_allocate)
 {
     chassert(group_counts.empty());
-    /// A cancelled query would allocate the table only to release it.
     if (data->type == AggregatedDataVariants::Type::without_key || !stats_collecting_params.isCollectionAndUseEnabled()
         || owner.isCancelled())
         return;

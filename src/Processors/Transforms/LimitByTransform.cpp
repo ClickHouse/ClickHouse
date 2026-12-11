@@ -46,7 +46,6 @@ void LimitByTransform::transform(Chunk & chunk)
         return;
     }
 
-    /// The transform never spills, so the table is presized like the one of `GROUP BY` without external aggregation.
     if (!preallocation_checked)
     {
         preallocation_checked = true;

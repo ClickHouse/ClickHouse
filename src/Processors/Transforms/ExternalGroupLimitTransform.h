@@ -42,8 +42,7 @@ struct GroupLimitParams
     /// stream. Each transform holds about `1 / num_streams` of the state, so it applies that share of the
     /// spill floor.
     size_t num_streams = 1;
-    /// The size statistics of the hash table of `LIMIT BY` (see `LimitByGroupFilter`). A run that spills or
-    /// stops at `limit_hint` does not record its size.
+    /// The hash table size statistics of `LIMIT BY` (see `LimitByGroupFilter`), recorded only by a run that does not spill.
     StatsCollectingParams stats_collecting_params{};
 };
 

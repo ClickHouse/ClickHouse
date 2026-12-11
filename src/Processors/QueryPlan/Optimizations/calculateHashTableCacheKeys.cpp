@@ -886,8 +886,7 @@ void setLimitByHashTableCacheKeys(const QueryPlanOptimizationSettings & optimiza
     if (!optimization_settings.collect_hash_table_stats_during_aggregation || optimization_settings.max_entries_for_hash_table_stats == 0)
         return;
 
-    /// Identical subtrees in one plan (e.g. two `UNION ALL` branches) share the subtree and root hashes, and only one of
-    /// them may be stopped early, so a step is also identified by its path of child indices from the root.
+    /// Identical subtrees (e.g. two `UNION ALL` branches) hash equally, so a step is also keyed by its path from the root.
     VectorWithMemoryTracking<std::pair<QueryPlan::Node *, UInt64>> limit_by_nodes;
     {
         SipHash root_position;
@@ -913,8 +912,7 @@ void setLimitByHashTableCacheKeys(const QueryPlanOptimizationSettings & optimiza
     if (limit_by_nodes.empty())
         return;
 
-    /// Unlike the aggregation, which reads its whole input, `LIMIT BY` returns its rows as they come, and the steps
-    /// above it decide how much of its input it reads, so the key also mixes in the hash of the whole plan.
+    /// The steps above `LIMIT BY` decide how much of its input it reads, so the key also includes the whole plan.
     VectorWithMemoryTracking<std::pair<LimitByStep *, UInt64>> keys_to_set;
     try
     {

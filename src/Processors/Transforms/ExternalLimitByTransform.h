@@ -36,7 +36,6 @@ struct ExternalLimitByTraits
 
     static void preallocate(Filter & filter, const LimitByGroupFilter::InsertionCheck & can_allocate) { filter.preallocate(can_allocate); }
 
-    /// The filter counted the whole input without spilling, so its number of groups is exact.
     static void onInputCounted(const Filter & filter) { filter.updateStatistics(); }
 
     static ProfileEvents::Event mergeEvent() { return ProfileEvents::ExternalLimitByMerge; }
