@@ -12,6 +12,7 @@
 #include <Parsers/ParserCreateHandlerQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandler.h>
+#include <Common/SQLDefinedHandlers/SQLDefinedHandlersBackup.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlersFactory.h>
 
 
@@ -99,6 +100,18 @@ void StorageSystemHandlers::fillData(MutableColumns & res_columns, ContextPtr co
         res_columns[col++]->insert(format({context, *create_query.query}));
         res_columns[col++]->insert(format({context, *ast}));
     }
+}
+
+void StorageSystemHandlers::backupData(
+    BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & /* partitions */)
+{
+    backupSQLDefinedHandlers(backup_entries_collector, data_path_in_backup);
+}
+
+void StorageSystemHandlers::restoreDataFromBackup(
+    RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & /* partitions */)
+{
+    restoreSQLDefinedHandlers(restorer, data_path_in_backup);
 }
 
 }
