@@ -18,6 +18,7 @@ import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 
 lock = threading.Lock()
 requests = 0
@@ -40,7 +41,17 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    # Without the lookup of the name of the host that HTTPServer does here: on macOS in CI it takes
+    # 35 seconds, longer than the test waits for the port.
+    def server_bind(self):
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+server = Server(("127.0.0.1", 0), Handler)
 port_file = os.path.join(sys.argv[1], "port")
 with open(port_file + ".tmp", "w") as f:
     f.write(str(server.server_address[1]))
@@ -63,6 +74,11 @@ for _ in {1..300}; do
     [ -f "$TEST_DIR/port" ] && break
     sleep 0.1
 done
+if [ ! -f "$TEST_DIR/port" ]; then
+    echo "The HTTP server did not start"
+    cat "$TEST_DIR/output"
+    exit 1
+fi
 URL="http://127.0.0.1:$(cat "$TEST_DIR/port")/data"
 
 # Whatever the type of `x` in the header is, a string or an array, the text of the values is the same.
