@@ -28,6 +28,7 @@
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
 #include <AggregateFunctions/AggregateFunctionCount.h>
+#include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
@@ -102,6 +103,7 @@
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/inplaceBlockConversions.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/RenameColumnVisitor.h>
 #include <Functions/FunctionFactory.h>
@@ -109,6 +111,7 @@
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
 #include <Planner/PlannerContext.h>
+#include <Planner/PlannerProjectionAnalysis.h>
 #include <Planner/Utils.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
@@ -1667,6 +1670,9 @@ void MergeTreeData::checkProperties(
     ContextPtr local_context,
     const MergeTreeSettings * alter_effective_settings) const
 {
+    /// The settings the table will have after this operation, used by the checks that also run on load.
+    const MergeTreeSettings & effective_settings = alter_effective_settings ? *alter_effective_settings : *getSettings();
+
     if (!new_metadata.sorting_key.definition_ast && !allow_empty_sorting_key)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "ORDER BY cannot be empty");
 
@@ -1679,6 +1685,8 @@ void MergeTreeData::checkProperties(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Primary key must be a prefix of the sorting key, but its length: "
             "{} is greater than the sorting key length: {}", primary_key_size, sorting_key_size);
 
+    /// These two are not checked on load, so they use the current settings.
+    /// A change that turns them off is then not rejected because of the existing indices.
     bool allow_suspicious_indices = (*getSettings())[MergeTreeSetting::allow_suspicious_indices];
     if (local_context)
         allow_suspicious_indices = local_context->getSettingsRef()[Setting::allow_suspicious_indexes];
@@ -1832,7 +1840,7 @@ void MergeTreeData::checkProperties(
 
                 if (!is_stored_definition && !allow_minmax_index_for_json)
                     checkMinMaxIndexForJSON(index);
-                MergeTreeIndexFactory::instance().validate(index, is_stored_definition, *getSettings());
+                MergeTreeIndexFactory::instance().validate(index, is_stored_definition, effective_settings);
 
                 if (!is_stored_definition)
                 {
@@ -1903,7 +1911,7 @@ void MergeTreeData::checkProperties(
     ///     INSERT INTO tab SELECT number, [toFloat32(number), 0.] FROM numbers(10000);
     ///     WITH [1., 0.] AS reference_vec SELECT id, L2Distance(vec, reference_vec) FROM tab PREWHERE toLowCardinality(10) ORDER BY L2Distance(vec, reference_vec) ASC LIMIT 100;
     /// As a workaround, force enabled adaptive index granularity for now (it is the default anyways).
-    if (new_metadata.secondary_indices.hasType("vector_similarity") && (*getSettings())[MergeTreeSetting::index_granularity_bytes] == 0)
+    if (new_metadata.secondary_indices.hasType("vector_similarity") && effective_settings[MergeTreeSetting::index_granularity_bytes] == 0)
         throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
             "Vector similarity index can only be used with MergeTree setting 'index_granularity_bytes' != 0");
 
@@ -1932,9 +1940,8 @@ void MergeTreeData::checkProperties(
             if (projections_names.contains(projection.name))
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Projection with name {} already exists", backQuote(projection.name));
 
-            const auto settings = getSettings();
-            if (projections_names.size() >= (*settings)[MergeTreeSetting::max_projections])
-                throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Maximum limit of {} projection(s) exceeded", (*settings)[MergeTreeSetting::max_projections].value);
+            if (projections_names.size() >= effective_settings[MergeTreeSetting::max_projections])
+                throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Maximum limit of {} projection(s) exceeded", effective_settings[MergeTreeSetting::max_projections].value);
 
             /// A projection body cannot be altered (`MODIFY PROJECTION` replaces settings only and is
             /// re-validated here as part of the new metadata), so we do not look it up in the old metadata.
@@ -1945,7 +1952,8 @@ void MergeTreeData::checkProperties(
                 is_stored_definition,
                 is_aggregate,
                 true /* allow_nullable_key */,
-                local_context);
+                local_context,
+                alter_effective_settings);
 
             projections_names.insert(projection.name);
         }
@@ -1968,7 +1976,6 @@ void MergeTreeData::checkProperties(
     /// to the default). `getDefaultSettings()` is virtual, so it must NOT be called here: this
     /// runs from `setProperties` during the base `MergeTreeData` constructor, before the derived
     /// vtable exists.
-    const MergeTreeSettings & effective_settings = alter_effective_settings ? *alter_effective_settings : *getSettings();
     /// The settings the table has BEFORE this operation. On CREATE / ATTACH this equals
     /// `effective_settings` (no pending change). On the `checkAlterIsPossible` path it is the OLD
     /// (pre-`ALTER`) value, while `effective_settings` is the post-`ALTER` value; the difference
@@ -7655,8 +7662,13 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 /// so `GROUP BY f(j.a)` is invisible above; analyze the GROUP BY to catch it (defensive,
                 /// unreachable until subcolumn group keys can be ingested).
                 if (!uses_changed && projection.type == ProjectionDescription::Type::Aggregate && projection.query_ast)
-                    if (const auto * select = projection.query_ast->as<ASTSelectQuery>())
-                        uses_changed = ast_uses_changed_subcolumn(select->groupBy());
+                {
+                    /// a key can be an alias of the projection query, so the keys come from the resolved query
+                    auto query_tree = buildProjectionQueryTree(
+                        projection.query_ast, projection.createQuerySource(old_metadata), createContextForStoredDefinition(local_context));
+                    uses_changed = ast_uses_changed_subcolumn(
+                        query_tree->as<QueryNode &>().getGroupByNode()->toAST({.fully_qualified_identifiers = false}));
+                }
 
                 /// A filtered projection's WHERE fixes the stored row set; a change that flips it leaves stale rows.
                 if (!uses_changed)
@@ -7759,6 +7771,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
         auto copy = getDefaultSettings();
         copy->applyChanges(new_changes, local_context, /*is_loading_from_existing_metadata=*/true);
+        if (auto runtime_overrides = getRuntimeSettingsOverrides())
+            copy->applyChanges(*runtime_overrides, local_context, /*is_loading_from_existing_metadata=*/true);
         alter_effective_settings = std::move(copy);
     }
 
@@ -7774,8 +7788,30 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     /// What this ALTER changes for the table, however it was written: `MODIFY SETTING`, `RESET SETTING`, or
     /// an override simply gone from the new list.
     if (!is_replay_on_another_replica)
+    {
         local_context->checkMergeTreeSettingsConstraints(
             *settings_from_storage, alter_effective_settings->changesFrom(*settings_from_storage));
+
+        /// A runtime override hides a definition change of its setting above, but the replicas without it get the change.
+        if (auto runtime_overrides = getRuntimeSettingsOverrides(); runtime_overrides && !runtime_overrides->empty())
+        {
+            const auto definition_settings = [&](const StorageInMemoryMetadata & metadata)
+            {
+                auto result = getDefaultSettings();
+                if (metadata.hasSettingsChanges())
+                    result->applyChangesLeavingDiskUnresolved(metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes);
+                return result;
+            };
+            const auto old_definition = definition_settings(old_metadata);
+            const auto new_definition = definition_settings(new_metadata);
+
+            SettingsChanges hidden_changes;
+            for (const auto & change : *runtime_overrides)
+                if (auto value = new_definition->get(change.name); value != old_definition->get(change.name))
+                    hidden_changes.emplace_back(change.name, std::move(value));
+            local_context->checkMergeTreeSettingsConstraints(*old_definition, hidden_changes);
+        }
+    }
 
     const auto & new_disk = (*alter_effective_settings)[MergeTreeSetting::disk];
     const auto new_storage_policy = new_disk.changed
@@ -7785,6 +7821,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     {
         /// Only a changed policy is checked, so a table that already has it can still be altered otherwise.
         DiskFromAST::ensureStoragePolicyIsAllowed(new_storage_policy->getName(), local_context, /* check_remote_hosts */ true);
+        for (const auto & disk : new_storage_policy->getDisks())
+            DiskFromAST::checkDiskSourceAccess(disk, local_context);
 
         /// The roots of a `table_disk` table are taken when it is created, so its disks are fixed.
         if ((*settings_from_storage)[MergeTreeSetting::table_disk])
@@ -7796,6 +7834,46 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     }
 
     const bool is_secondary_replay = isSecondaryDDLReplay(local_context);
+
+    /// Lightweight updates identify rows by (`_block_number`, `_block_offset`), and the existing parts keep the columns
+    /// they were written with, whatever the settings become later. For example, parts merged with only
+    /// `enable_block_offset_column` enabled store `_block_offset` without `_block_number`, so the pair is not unique
+    /// in them. So the two settings are fixed when the table is created and cannot be changed afterwards.
+    /// The only exception is disabling both of them at once on a table that has both: it cannot be undone,
+    /// and without the settings there are no lightweight updates.
+    if (!is_secondary_replay)
+    {
+        const bool disables_both
+            = (*settings_from_storage)[MergeTreeSetting::enable_block_number_column]
+            && (*settings_from_storage)[MergeTreeSetting::enable_block_offset_column]
+            && !(*alter_effective_settings)[MergeTreeSetting::enable_block_number_column]
+            && !(*alter_effective_settings)[MergeTreeSetting::enable_block_offset_column];
+
+        auto is_block_column_setting = [](std::string_view name)
+        {
+            const auto resolved_name = MergeTreeSettings::resolveName(name);
+            return resolved_name == "enable_block_number_column" || resolved_name == "enable_block_offset_column";
+        };
+
+        for (const auto & command : commands)
+        {
+            if (command.type != AlterCommand::MODIFY_SETTING && command.type != AlterCommand::RESET_SETTING)
+                continue;
+
+            const bool is_changed = std::ranges::any_of(command.settings_changes, [&](const auto & change) { return is_block_column_setting(change.name); })
+                || std::ranges::any_of(command.settings_resets, is_block_column_setting);
+
+            if (is_changed && !disables_both)
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Cannot change `enable_block_number_column` and `enable_block_offset_column` for table {}: "
+                    "these settings can be set only when the table is created, and the only allowed change is to disable both of them at once. "
+                    "Otherwise existing rows may share the same (`_block_number`, `_block_offset`), "
+                    "so lightweight updates and deletes would affect more rows than intended. This leads to data loss. "
+                    "Create a new table with the required settings and copy the data into it",
+                    getStorageID().getNameForLogs());
+        }
+    }
 
     /// A declaration that could not be analyzed is not in the analyzed set the checks below iterate, so an ALTER
     /// that invalidates it (dropping or retyping a column it uses) would be accepted and then persisted next to a
@@ -7876,77 +7954,11 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     }
 
     if (old_metadata.hasSettingsChanges())
-    {
-        auto current_changes = old_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes;
-        auto new_changes = new_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes;
-
-        MergeTreeSettings::resolveDiskSetting(current_changes, local_context, /*is_loading_from_existing_metadata=*/true);
-        MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
-
-        bool found_disk_setting = false;
-        bool found_storage_policy_setting = false;
-
-        for (const auto & changed_setting : new_changes)
-        {
-            const auto & setting_name = changed_setting.name;
-            const auto & new_value = changed_setting.value;
-            MergeTreeSettings::checkCanSet(setting_name, new_value);
-            const Field * current_value = current_changes.tryGet(setting_name);
-
-            if ((!current_value || *current_value != new_value) && isReadonlySetting(setting_name))
-            {
-                throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
-            }
-
-            if (!current_value && MergeTreeSettings::isPartFormatSetting(setting_name))
-            {
-                MergeTreeSettings copy = *getSettings();
-                copy.applyChange(changed_setting, local_context, /*is_loading_from_existing_metadata=*/true);
-                String reason;
-                if (!canUsePolymorphicParts(copy, reason) && !reason.empty())
-                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Can't change settings. Reason: {}", reason);
-            }
-
-            if (setting_name == "storage_policy")
-            {
-                checkStoragePolicy(local_context->getStoragePolicy(new_value.safeGet<String>()));
-                found_storage_policy_setting = true;
-            }
-            else if (setting_name == "disk")
-            {
-                checkStoragePolicy(local_context->getStoragePolicyFromDisk(new_value.safeGet<String>()));
-                found_disk_setting = true;
-            }
-        }
-
-        if (found_storage_policy_setting && found_disk_setting)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "MergeTree settings `storage_policy` and `disk` cannot be specified at the same time");
-
-        /// Check if it is safe to reset the settings
-        for (const auto & current_setting : current_changes)
-        {
-            const auto & setting_name = current_setting.name;
-            const Field * new_value = new_changes.tryGet(setting_name);
-            /// Prevent unsetting readonly setting
-            if (isReadonlySetting(setting_name) && !new_value)
-            {
-                throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
-            }
-
-            if (MergeTreeSettings::isPartFormatSetting(setting_name) && !new_value)
-            {
-                /// Use default settings + new and check if doesn't affect part format settings
-                auto copy = getDefaultSettings();
-                copy->applyChangesLeavingDiskUnresolved(new_changes);
-                String reason;
-                if (!canUsePolymorphicParts(*copy, reason) && !reason.empty())
-                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Can't change settings. Reason: {}", reason);
-            }
-
-        }
-    }
+        checkSettingsChange(
+            old_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes,
+            new_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes,
+            local_context,
+            disk_setting_changed);
 
     if (!dropped_columns.empty())
     {
@@ -8302,16 +8314,92 @@ bool MergeTreeData::containsTableDataOnNewDisk(const DiskPtr & disk) const
     return false;
 }
 
+void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const
+{
+    MergeTreeSettings::resolveDiskSetting(current_changes, local_context, /*is_loading_from_existing_metadata=*/true);
+    MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
+
+    bool found_disk_setting = false;
+    bool found_storage_policy_setting = false;
+
+    for (const auto & changed_setting : new_changes)
+    {
+        const auto & setting_name = changed_setting.name;
+        const auto & new_value = changed_setting.value;
+        MergeTreeSettings::checkCanSet(setting_name, new_value);
+        const Field * current_value = current_changes.tryGet(setting_name);
+
+        if ((!current_value || *current_value != new_value) && isReadonlySetting(setting_name))
+        {
+            throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
+        }
+
+        if (!current_value && MergeTreeSettings::isPartFormatSetting(setting_name))
+        {
+            MergeTreeSettings copy = *getSettings();
+            copy.applyChange(changed_setting, local_context, /*is_loading_from_existing_metadata=*/true);
+            String reason;
+            if (!canUsePolymorphicParts(copy, reason) && !reason.empty())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Can't change settings. Reason: {}", reason);
+        }
+
+        if (setting_name == "storage_policy")
+        {
+            checkStoragePolicy(local_context->getStoragePolicy(new_value.safeGet<String>()));
+            found_storage_policy_setting = true;
+        }
+        else if (setting_name == "disk")
+        {
+            checkStoragePolicy(local_context->getStoragePolicyFromDisk(new_value.safeGet<String>()));
+            found_disk_setting = true;
+        }
+    }
+
+    if (found_storage_policy_setting && found_disk_setting)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "MergeTree settings `storage_policy` and `disk` cannot be specified at the same time");
+
+    /// Check if it is safe to reset the settings
+    for (const auto & current_setting : current_changes)
+    {
+        const auto & setting_name = current_setting.name;
+        const Field * new_value = new_changes.tryGet(setting_name);
+        /// Prevent unsetting readonly setting
+        if (isReadonlySetting(setting_name) && !new_value)
+        {
+            throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
+        }
+
+        if (MergeTreeSettings::isPartFormatSetting(setting_name) && !new_value)
+        {
+            /// Use default settings + new and check if doesn't affect part format settings
+            auto copy = getDefaultSettings();
+            copy->applyChangesLeavingDiskUnresolved(new_changes);
+            String reason;
+            if (!canUsePolymorphicParts(*copy, reason) && !reason.empty())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Can't change settings. Reason: {}", reason);
+        }
+
+    }
+}
+
 void MergeTreeData::changeSettings(
     const ASTPtr & new_settings,
     AlterLockHolder & /* table_lock_holder */,
     bool run_sanity_checks)
 {
-    if (new_settings)
+    auto runtime_overrides = getRuntimeSettingsOverrides();
+    if (new_settings || runtime_overrides)
     {
         bool has_storage_policy_changed = false;
 
-        auto new_changes = new_settings->as<const ASTSetQuery &>().changes;
+        auto new_changes = new_settings ? new_settings->as<const ASTSetQuery &>().changes : SettingsChanges{};
+
+        /// Runtime-only overrides. The metadata below gets `new_settings` without them.
+        /// They go last, because the definition can repeat a setting and the last value wins.
+        if (runtime_overrides)
+            new_changes.insert(new_changes.end(), runtime_overrides->begin(), runtime_overrides->end());
         MergeTreeSettings::resolveDiskSetting(new_changes, getContext(), /*is_loading_from_existing_metadata=*/true);
 
         StoragePolicyPtr new_storage_policy = nullptr;
@@ -15986,14 +16074,30 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsPatchParts() con
     if (!(*data_settings)[MergeTreeSetting::enable_block_number_column])
         return std::unexpected(PreformattedMessage::create(
             "Lightweight updates are supported only for tables with materialized _block_number column. "
-            "Run 'MODIFY SETTING enable_block_number_column = 1' command to enable it"));
+            "Create a new table with both `enable_block_number_column` and `enable_block_offset_column` enabled and copy the data into it"));
 
     if (!(*data_settings)[MergeTreeSetting::enable_block_offset_column])
         return std::unexpected(PreformattedMessage::create(
             "Lightweight updates are supported only for tables with materialized _block_offset column. "
-            "Run 'MODIFY SETTING enable_block_offset_column = 1' command to enable it"));
+            "Create a new table with both `enable_block_number_column` and `enable_block_offset_column` enabled and copy the data into it"));
 
     return {};
+}
+
+bool MergeTreeData::isSettingEnabledInDefinition(const StorageInMemoryMetadata & metadata, std::string_view setting_name)
+{
+    if (!metadata.hasSettingsChanges())
+        return false;
+
+    /// A definition can state the setting more than once, under different names. The last one is in effect.
+    bool enabled = false;
+    for (const auto & change : metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes)
+    {
+        if (MergeTreeSettings::resolveName(change.name) == setting_name)
+            enabled = SettingFieldBool(change.value).value;
+    }
+
+    return enabled;
 }
 
 std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
@@ -16001,8 +16105,21 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdat
     if (auto supports = supportsPatchParts(); !supports)
         return supports;
 
-    /// Patch parts read these virtual columns by name, so a table column with the same name hides them.
+    /// A setting enabled only by the server configuration could have been disabled when the existing parts
+    /// were written, and then (`_block_number`, `_block_offset`) does not identify a row in them.
+    /// `CREATE TABLE` writes these settings to the definition if they are enabled by the server configuration.
     const auto metadata = getInMemoryMetadataPtr(getContext(), false);
+    for (const auto * setting_name : {"enable_block_number_column", "enable_block_offset_column"})
+    {
+        if (!isSettingEnabledInDefinition(*metadata, setting_name))
+            return std::unexpected(PreformattedMessage::create(
+                "Lightweight updates are supported only for tables with the setting `{}` enabled in the table definition, "
+                "but for this table it is enabled only by the server configuration. "
+                "Create a new table with both `enable_block_number_column` and `enable_block_offset_column` enabled and copy the data into it",
+                setting_name));
+    }
+
+    /// Patch parts read these virtual columns by name, so a table column with the same name hides them.
     const auto & columns = metadata->getColumns();
     for (const auto & column : getAllPatchPartSystemColumns())
     {

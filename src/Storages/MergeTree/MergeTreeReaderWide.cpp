@@ -1504,7 +1504,8 @@ void MergeTreeReaderWide::deserializePrefix(
         const auto * resolved_substreams = findResolvedSubstreams(name);
 
         ISerialization::DeserializeBinaryBulkSettings deserialize_settings;
-        deserialize_settings.read_statistics = true;
+        /// Only merges and mutations use the internal statistics.
+        deserialize_settings.read_statistics = settings.is_merge_or_mutation;
         deserialize_settings.prefixes_prefetch_callback = prefixes_prefetch_callback;
         deserialize_settings.data_part_type = MergeTreeDataPartType::Wide;
         deserialize_settings.object_shared_data_max_sub_object_paths_to_read_separately

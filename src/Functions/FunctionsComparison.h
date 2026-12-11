@@ -35,6 +35,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/IsOperation.h>
+#include <Functions/convertArgumentsFor512BitKernels.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
@@ -157,9 +158,73 @@ static bool containsUndecidableNothing(const DataTypePtr & type)
     return false;
 }
 
+/** The kernels for every pair of a 512-bit type with another numeric type would take a lot of code for the types
+  * that are rarely used. So only a few pairs have a kernel of their own: a 512-bit integer with a 512-bit integer
+  * and with `Float64`, and `Decimal512` with every decimal (see `compareDecimalColumns`).
+  * For the other pairs, an argument is converted in advance (see `convertArgumentsFor512BitKernels.h`), and the table
+  * of the loops (`num_comparison_table`) has no loops for them.
+  * The conversions keep the value of every row and the scale of a decimal, and a comparison depends on nothing else,
+  * so the result is identical.
+  * An integer and a decimal, if either of them is a 512-bit one, are compared by `compare512BitIntegerWithDecimalColumns`,
+  * which is exact for every pair of values and has no kernels. So is a 512-bit integer with a `DateTime64` or a `Time64`,
+  * whose values are decimals of the scale of the type: the result does not depend on the order of the arguments.
+  */
+template <typename T>
+constexpr bool is_512_bit_integer = std::is_same_v<T, Int512> || std::is_same_v<T, UInt512>;
+
+template <typename T0, typename T1>
+constexpr bool has_number_comparison_kernel
+    = (!is_512_bit_integer<T0> && !is_512_bit_integer<T1>)
+    || ((is_512_bit_integer<T0> || std::is_same_v<T0, Float64>) && (is_512_bit_integer<T1> || std::is_same_v<T1, Float64>));
+
+/// Compares a column of 512-bit integers with a column of decimals of any width, of `DateTime64` or of `Time64`,
+/// row by row with `compare512BitIntegerWithDecimal`, which is exact for every pair of values.
+template <template <typename, typename> class Operation, typename Integer>
+ColumnPtr compare512BitIntegerWithDecimalColumns(
+    const ColumnWithTypeAndName & integer_argument, const ColumnWithTypeAndName & decimal_argument, bool integer_is_left)
+{
+    const Int512 scale_multiplier = common::exp10_i512(static_cast<int>(getDecimalScale(*decimal_argument.type)));
+    const ColumnWithTypeAndName decimal_512 = decimalValuesTo512(decimal_argument);
+
+    const bool integer_is_const = isColumnConst(*integer_argument.column);
+    const bool decimal_is_const = isColumnConst(*decimal_512.column);
+    const auto & integers = assert_cast<const ColumnVector<Integer> &>(
+        integer_is_const ? assert_cast<const ColumnConst &>(*integer_argument.column).getDataColumn() : *integer_argument.column).getData();
+    const auto & decimals = assert_cast<const ColumnDecimal<Decimal512> &>(
+        decimal_is_const ? assert_cast<const ColumnConst &>(*decimal_512.column).getDataColumn() : *decimal_512.column).getData();
+
+    const auto compare = [&](size_t integer_row, size_t decimal_row) -> UInt8
+    {
+        const Int32 order = compare512BitIntegerWithDecimal(integers[integer_row], decimals[decimal_row].value, scale_multiplier);
+        return integer_is_left ? Operation<Int32, Int32>::apply(order, 0) : Operation<Int32, Int32>::apply(0, order);
+    };
+
+    const size_t size = integer_argument.column->size();
+    if (integer_is_const && decimal_is_const)
+        return DataTypeUInt8().createColumnConst(size, toField(compare(0, 0)));
+
+    auto result = ColumnUInt8::create(size);
+    auto & result_data = result->getData();
+    for (size_t i = 0; i < size; ++i)
+        result_data[i] = compare(integer_is_const ? 0 : i, decimal_is_const ? 0 : i);
+    return result;
+}
+
 template <template <typename, typename> class Operation, typename Name>
 ColumnPtr executeDecimal(const ColumnWithTypeAndName & col_left, const ColumnWithTypeAndName & col_right, bool check_decimal_overflow)
 {
+    /// The other argument of a 512-bit integer here is a decimal, a `DateTime64` or a `Time64`.
+    const WhichDataType which_left(col_left.type);
+    const WhichDataType which_right(col_right.type);
+    if (which_left.isInt512())
+        return compare512BitIntegerWithDecimalColumns<Operation, Int512>(col_left, col_right, true);
+    if (which_left.isUInt512())
+        return compare512BitIntegerWithDecimalColumns<Operation, UInt512>(col_left, col_right, true);
+    if (which_right.isInt512())
+        return compare512BitIntegerWithDecimalColumns<Operation, Int512>(col_right, col_left, false);
+    if (which_right.isUInt512())
+        return compare512BitIntegerWithDecimalColumns<Operation, UInt512>(col_right, col_left, false);
+
     ColumnPtr res = compareDecimalColumns(decimal_comparison_kernels<Operation>, col_left, col_right, check_decimal_overflow);
     if (!res)
         throw Exception(
@@ -308,7 +373,7 @@ inline constexpr NumComparisonKernels num_comparison_kernels
 
 /// The numeric types that are compared with each other by `NumComparisonImpl`.
 using ComparisonNumberTypes
-    = TypeList<UInt8, UInt16, UInt32, UInt64, UInt128, UInt256, Int8, Int16, Int32, Int64, Int128, Int256, BFloat16, Float32, Float64>;
+    = TypeList<UInt8, UInt16, UInt32, UInt64, UInt128, UInt256, UInt512, Int8, Int16, Int32, Int64, Int128, Int256, Int512, BFloat16, Float32, Float64>;
 
 /// The types that are compared by `NumComparisonImpl` only with the same type.
 using ComparisonSameTypes = TypeList<UUID, IPv4, IPv6>;
@@ -317,10 +382,20 @@ using ComparisonSameTypes = TypeList<UUID, IPv4, IPv6>;
 using NumComparisonTable = std::array<std::array<NumComparisonKernels, ComparisonNumberTypes::size>, ComparisonNumberTypes::size>;
 using NumComparisonSameTypeTable = std::array<NumComparisonKernels, ComparisonSameTypes::size>;
 
+/// A pair without the loops (see `has_number_comparison_kernel`) has empty kernels.
+template <template <typename, typename> class Op, typename A, typename B>
+constexpr NumComparisonKernels getNumComparisonKernels()
+{
+    if constexpr (has_number_comparison_kernel<A, B>)
+        return num_comparison_kernels<A, B, Op<A, B>>;
+    else
+        return {};
+}
+
 template <template <typename, typename> class Op, typename A, typename... Bs>
 constexpr std::array<NumComparisonKernels, sizeof...(Bs)> makeNumComparisonTableRow(TypeList<Bs...>)
 {
-    return {{num_comparison_kernels<A, Bs, Op<A, Bs>>...}};
+    return {{getNumComparisonKernels<Op, A, Bs>()...}};
 }
 
 template <template <typename, typename> class Op, typename... As>
@@ -2116,7 +2191,20 @@ public:
         if (left_is_num && right_is_num && !date_and_time_datetime
             && (!left_is_interval || !right_is_interval || types_equal))
         {
-            res = executeNumComparison(num_comparison_table<Op>, *col_left_untyped, *col_right_untyped, Name::name);
+            /// See `has_number_comparison_kernel`.
+            ColumnPtr col_left_number = col_with_type_and_name_left.column;
+            ColumnPtr col_right_number = col_with_type_and_name_right.column;
+            const TypeIndex left_number_type = col_left_number->getDataType();
+            const TypeIndex right_number_type = col_right_number->getDataType();
+            if (left_number_type != right_number_type
+                && (left_number_type == TypeIndex::Int512 || left_number_type == TypeIndex::UInt512
+                    || right_number_type == TypeIndex::Int512 || right_number_type == TypeIndex::UInt512))
+            {
+                col_left_number = widenNumberColumnFor512BitInteger(col_left_number);
+                col_right_number = widenNumberColumnFor512BitInteger(col_right_number);
+            }
+
+            res = executeNumComparison(num_comparison_table<Op>, *col_left_number, *col_right_number, Name::name);
             if (!res)
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of the first argument of function {}",
                     col_left_untyped->getName(), getName());

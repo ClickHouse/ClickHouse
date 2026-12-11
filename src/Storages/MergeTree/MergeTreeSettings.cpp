@@ -1015,10 +1015,11 @@ Can be overridden by explicit `posting_list_codec` index argument.
 )", 0, \
         {"26.11", "none", "pfor", "Use the `pfor` posting list codec for text indexes by default"}, \
         {"26.6", "none", "none", "New setting"}) \
-    DECLARE(Bool, allow_experimental_text_index_phrase_search, false, R"(
-Allow creating text indexes with the experimental `support_phrase_search` argument
+    DECLARE_WITH_ALIAS(Bool, enable_text_index_phrase_search, true, R"(
+Allow creating text indexes with the `support_phrase_search` argument,
 which stores token positions to support exact phrase matching.
-)", EXPERIMENTAL, \
+)", BETA, allow_experimental_text_index_phrase_search, \
+        {"26.12", false, true, "Make phrase search Beta and enable it by default. Added an alias for setting `allow_experimental_text_index_phrase_search`."}, \
         {"26.7", false, false, "New setting"}) \
     DECLARE(MergeTreeTextIndexSerializationVersion, text_index_serialization_version, MergeTreeTextIndexSerializationVersion::V2_WithPositions, R"(
 The preferred on-disk serialization format version for writing text indexes.
@@ -2398,6 +2399,15 @@ finished mutation entries are kept: the entry of a mutation is removed by the
 background cleanup once the mutation is finished. To keep all the entries, set
 a large value instead (in previous versions, zero meant keeping all of them).
 )", 0) \
+    DECLARE(Bool, count_affected_rows_in_mutations, true, R"(
+Count the rows affected by each `ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` command and show them in
+the `affected_rows` column of [system.mutations](/reference/system-tables/mutations). The parts mutated while it is
+disabled add nothing to `affected_rows`.
+
+Counting adds a temporary column with the index of the command to each block of a mutated part, and one more read of
+a part whose rows are all deleted by several `DELETE` commands. Disable it if this cost matters more than the counts.
+)", 0, \
+        {"26.12", true, true, "New setting"}) \
     DECLARE(UInt64, min_merge_bytes_to_use_direct_io, 10ULL * 1024 * 1024 * 1024, R"(
 The minimum data volume for merge operation that is required for using direct
 I/O access to the storage disk. When merging data parts, ClickHouse calculates
@@ -2697,9 +2707,25 @@ Disable FETCH PARTITION query for zero copy replication.
 )", 0) \
     DECLARE_WITH_ALIAS(Bool, enable_block_number_column, false, R"(
 Enable persisting column _block_number for each row.
+
+The setting can be set only when the table is created. It cannot be changed with `ALTER TABLE ... MODIFY SETTING` or `RESET SETTING`.
+The only exception is disabling `enable_block_number_column` and `enable_block_offset_column` at once for a table that has both enabled.
+
+<Note>
+Before disabling them, apply the lightweight updates that are not materialized yet with [`ALTER TABLE ... APPLY PATCHES`](/reference/statements/alter/apply-patches).
+Once the settings are disabled, merges no longer keep `_block_number` and `_block_offset` of the rows, so the remaining patch parts stop matching them and these updates are lost.
+</Note>
 )", 0, allow_experimental_block_number_column) \
     DECLARE(Bool, enable_block_offset_column, false, R"(
 Persists virtual column `_block_offset` on merges.
+
+The setting can be set only when the table is created. It cannot be changed with `ALTER TABLE ... MODIFY SETTING` or `RESET SETTING`.
+The only exception is disabling `enable_block_number_column` and `enable_block_offset_column` at once for a table that has both enabled.
+
+<Note>
+Before disabling them, apply the lightweight updates that are not materialized yet with [`ALTER TABLE ... APPLY PATCHES`](/reference/statements/alter/apply-patches).
+Once the settings are disabled, merges no longer keep `_block_number` and `_block_offset` of the rows, so the remaining patch parts stop matching them and these updates are lost.
+</Note>
 )", 0) \
     DECLARE(MergeTreePartMinMaxIndexColumns, part_minmax_index_columns, MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY, R"(
 Selects which columns the per-part min-max index covers. Each value enables an additional group of columns on top of the previous one.
@@ -2944,13 +2970,14 @@ Enables commit-order projections that store `_block_number` and `_block_offset` 
 Requires `enable_block_number_column` and `enable_block_offset_column` to be enabled.
 )", EXPERIMENTAL, \
         {"26.4", false, false, "New setting"}) \
-    DECLARE(Bool, enable_adaptive_codec_selection, false, R"(
+    DECLARE(Bool, enable_adaptive_codec_selection, true, R"(
 When enabled, merges and mutations choose a codec per block for columns that use the default codec (no `CODEC` clause, or `CODEC(Default)`).
 The candidates are the table's default codec (see the `default_compression_codec` setting), `NONE`, and specialized codecs suited to the column type, each on its own and, when the default codec is a general-purpose compression such as `LZ4` or `ZSTD`, followed by it.
 The smallest output wins and incompressible blocks are stored raw. The choice is made on one block in every `adaptive_codec_selection_period` blocks and reused for the blocks in between.
 A column whose default codec includes encryption (e.g. `AES_128_GCM_SIV`) is never selected adaptively, so encryption is always applied.
 Per-block codecs are reported by the [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/index) table function.
-)", BETA, \
+)", 0, \
+        {"26.12", false, true, "Adaptive codec selection is production-ready and enabled by default."}, \
         {"26.11", false, false, "Adaptive codec selection was moved to Beta."}, \
         {"26.8", false, false, "New setting."}) \
     DECLARE(NonZeroUInt64, adaptive_codec_selection_period, 8, R"(
@@ -2961,7 +2988,8 @@ A priced block is never larger than the default codec would make it, a block reu
 The profile events `AdaptiveCodecBlocksPriced`, `AdaptiveCodecBlocksRepriced` and `AdaptiveCodecBlocksReused` count the blocks of each kind per merge or mutation in `system.part_log`.
 `AdaptiveCodecBytesDefault` and `AdaptiveCodecBytesWritten` sum the default codec's size and the written size of the sample blocks, so their ratio is the saving of adaptive selection, exact with period `1`.
 Streams whose only candidates are the default codec and `NONE` are not counted.
-)", BETA, \
+)", 0, \
+        {"26.12", 8, 8, "Adaptive codec selection is production-ready. The default is unchanged."}, \
         {"26.11", 8, 8, "New setting"}) \
     DECLARE(Bool, notify_newest_block_number, false, R"(
 Notify newest block number to SharedJoin or SharedSet. Only in ClickHouse Cloud.
@@ -3805,7 +3833,7 @@ void MergeTreeSettings::dumpToSystemMergeTreeSettingsColumns(MutableColumnsAndCo
         res_columns[col++]->insert(setting.getDescription());
         Field min;
         Field max;
-        std::vector<Field> disallowed_values;
+        VectorWithMemoryTracking<Field> disallowed_values;
         SettingConstraintWritability writability = SettingConstraintWritability::WRITABLE;
         constraints.get(*this, setting_name, min, max, disallowed_values, writability);
 

@@ -1,0 +1,120 @@
+---
+title: 'レプリカの復旧を抑制する方法'
+sidebarTitle: 'レプリカの復旧を抑制する'
+slug: /resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery
+description: '復旧中のレプリカは、帯域幅の制限なしに他のレプリカからすべてのパーツをダウンロードします。ネットワーク速度と並列取得処理の数を制限する設定について説明します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Deployments and Scaling', 'Server Admin', 'Settings']
+keywords: ['レプリカの復旧', 'レプリケーション', '取得処理', 'max_replicated_fetches_network_bandwidth', 'background_fetches_pool_size', 'ReplicatedMergeTree']
+---
+
+自己管理型 ClickHouse では、`ReplicatedMergeTree` テーブルの新規レプリカや復元済みレプリカは、過去の挿入処理やマージを再実行しません。代わりに、既存のデータパーツを別のレプリカからダウンロード (フェッチ) します。デフォルトでは取得処理の帯域幅に制限はなく、最大 16 件が並列に実行されるため、関係するレプリカのネットワークやディスクが飽和するおそれがあります。復旧を抑制するには、復旧中のレプリカ側のフェッチ速度、ソース側レプリカの送信速度、または並列取得処理の数を制限してください。
+
+## 復旧中のレプリカの動作 {#what-a-recovering-replica-does}
+
+レプリカが空の状態で作成された場合、またはデータ損失後に復元された場合 ([障害後の復旧](/ja/reference/engines/table-engines/mergetree-family/replication#recovery-after-failures)を参照) 、そのレプリカはソースレプリカのパーツごとに 1 つずつ `GET_PART` エントリを自身のレプリケーションキューに追加します。復旧中のサーバーでキューを確認してください：
+
+```sql
+SELECT
+    type,
+    count() AS entries,
+    countIf(is_currently_executing) AS executing
+FROM system.replication_queue
+GROUP BY type
+ORDER BY entries DESC;
+```
+
+復旧中のエントリは、ほぼすべてが `GET_PART` タイプです。`MERGE_PARTS` や `MUTATE_PART` のエントリが少数含まれる場合もあります。
+
+## フェッチを制限する設定 {#settings-that-throttle-the-fetches}
+
+| 設定                                                                                                                                                                       | 設定場所                 | 制限対象                       | デフォルト   |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------- | -------------------------- | ------- |
+| [`max_replicated_fetches_network_bandwidth_for_server`](/ja/reference/settings/server-settings/settings/max-replicated#max_replicated_fetches_network_bandwidth_for_server) | 復旧中のレプリカのサーバー構成      | サーバー全体のフェッチの速度 (バイト/秒)     | 0 (無制限) |
+| [`max_replicated_sends_network_bandwidth_for_server`](/ja/reference/settings/server-settings/settings/max-replicated#max_replicated_sends_network_bandwidth_for_server)     | 送信元レプリカのサーバー構成       | 他のレプリカへのパーツ送信全体の速度 (バイト/秒) | 0 (無制限) |
+| [`background_fetches_pool_size`](/ja/reference/settings/server-settings/settings/background#background_fetches_pool_size)                                                   | 復旧中のレプリカのサーバー構成      | 同時に実行されるフェッチの数             | 16      |
+| [`max_replicated_fetches_network_bandwidth`](/ja/reference/settings/merge-tree-settings/max-replicated#max_replicated_fetches_network_bandwidth)                            | テーブルの `MergeTree` 設定 | 1 テーブルあたりのフェッチ速度 (バイト/秒)     | 0 (無制限) |
+| [`max_replicated_sends_network_bandwidth`](/ja/reference/settings/merge-tree-settings/max-replicated#max_replicated_sends_network_bandwidth)                                | テーブルの `MergeTree` 設定 | 1 テーブルあたりの送信速度 (バイト/秒)     | 0 (無制限) |
+
+サーバー設定は、サーバー構成のトップレベル (たとえば `config.d` 内のファイル) に記述します。次の例では、サーバーのフェッチを毎秒 50 MiB、同時実行数 4 に制限します。
+
+```xml
+<clickhouse>
+    <max_replicated_fetches_network_bandwidth_for_server>52428800</max_replicated_fetches_network_bandwidth_for_server>
+    <background_fetches_pool_size>4</background_fetches_pool_size>
+</clickhouse>
+```
+
+2つの帯域幅設定はサーバーの起動時に読み込まれます。また、`background_fetches_pool_size` はサーバーの実行中に下げることができません。復旧対象のサーバーを起動する前に制限を設定するか、設定後にサーバーを再起動してください。
+
+テーブルレベルの設定は、`CREATE TABLE` の `SETTINGS` 句で指定するか、`ALTER TABLE` で変更できます。また、サーバー構成の [`merge_tree`](/ja/reference/settings/server-settings/settings/merge#merge_tree) セクションで、すべてのテーブルに対して一括で設定することもできます。
+
+```sql
+ALTER TABLE db.events MODIFY SETTING max_replicated_fetches_network_bandwidth = 10485760;
+```
+
+```xml
+<clickhouse>
+    <merge_tree>
+        <max_replicated_fetches_network_bandwidth>10485760</max_replicated_fetches_network_bandwidth>
+    </merge_tree>
+</clickhouse>
+```
+
+テーブルは読み込まれる時点で自身の制限値を読み取るため、値を変更した場合は次回のサーバー再起動後に反映されます。テーブル単位の制限とサーバー単位の制限の両方が設定されている場合、フェッチは両方の制限によって速度が抑えられます。なお、これらの制限は完全な精度で守られるわけではありません。
+
+## 再起動せずに取得処理を一時停止する {#pause-the-fetches-without-a-restart}
+
+ピーク時間帯などに取得処理をしばらく止めておきたい場合は、復旧中のレプリカで [`SYSTEM STOP FETCHES`](/ja/reference/statements/system#stop-fetches) を実行します。対象は 1 つのテーブルでも、すべてのテーブルでも構いません。キュー内のエントリは保持されたままとなり、`SYSTEM START FETCHES` の実行後に処理されます。
+
+```sql
+SYSTEM STOP FETCHES db.events;
+SYSTEM START FETCHES db.events;
+```
+
+## 復旧状況を監視する {#monitor-the-recovery}
+
+現在実行中の取得処理は、[`system.replicated_fetches`](/ja/reference/system-tables/replicated_fetches) で確認できます。
+
+```sql
+SELECT
+    database,
+    `table`,
+    result_part_name,
+    round(progress * 100, 1) AS progress_percent,
+    formatReadableSize(total_size_bytes_compressed) AS part_size,
+    source_replica_hostname,
+    round(elapsed) AS elapsed_seconds
+FROM system.replicated_fetches
+ORDER BY elapsed DESC;
+```
+
+制限によって待機しているエントリは、[`system.replication_queue`](/ja/reference/system-tables/replication_queue) の `postpone_reason` カラムにその理由が表示されます。たとえば次のとおりです:
+
+```text
+Not executing fetch of part all_0_0_0 because 4 fetches already executing, max 4.
+Not executing fetch of part all_0_0_0 because fetches have already throttled by network settings <max_replicated_fetches_network_bandwidth> or <max_replicated_fetches_network_bandwidth_for_server>.
+```
+
+キューが空になった時点で復旧は完了です：
+
+```sql
+SELECT
+    database,
+    `table`,
+    queue_size,
+    inserts_in_queue,
+    absolute_delay
+FROM system.replicas
+ORDER BY queue_size DESC
+LIMIT 10;
+```
+
+フェッチ pool とサーバー全体の制限は、新たに挿入されたデータパーツの通常のレプリケーションにも適用されます。レプリカが追いついたら制限を解除するか、通常の挿入レートに対応できる程度まで十分に高く設定しておいてください。
+
+## 関連ページ {#related-pages}
+
+* [データのレプリケーション](/ja/reference/engines/table-engines/mergetree-family/replication)
+* [ストレージ障害後にレプリカを復元する方法](/ja/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure)
+* [`system.replication_queue`](/ja/reference/system-tables/replication_queue)
