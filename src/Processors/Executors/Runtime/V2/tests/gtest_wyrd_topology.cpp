@@ -7,10 +7,12 @@
 #include <Common/Wyrd/Testing/Test.h>
 
 #include <algorithm>
+#include <chrono>
 
 using namespace DB;
 using namespace DB::Runtime;
 using namespace DB::Runtime::V2;
+using namespace std::chrono_literals;
 
 namespace
 {
@@ -39,7 +41,7 @@ VectorWithMemoryTracking<UInt64> receivedByAll(const VectorWithMemoryTracking<Pr
 
 }
 
-WYRD_TEST(RuntimeV2, ChainOfTransformsKeepsTheOrder, .runs = 300)
+WYRD_TEST(RuntimeV2, ChainOfTransformsKeepsTheOrder, .runs = 300, .adversary = {.watchdog_timeout = 10s})
 {
     const size_t chunks = Wyrd::randomNumberBetween(1, 8);
     const size_t transforms = Wyrd::randomNumberBetween(0, 5);
@@ -56,7 +58,7 @@ WYRD_TEST(RuntimeV2, ChainOfTransformsKeepsTheOrder, .runs = 300)
     EXPECT_EQ(received(*sink), values(1, chunks));
 }
 
-WYRD_TEST(RuntimeV2, FanInGathersEverySource, .runs = 300)
+WYRD_TEST(RuntimeV2, FanInGathersEverySource, .runs = 300, .adversary = {.watchdog_timeout = 10s})
 {
     const size_t sources_count = Wyrd::randomNumberBetween(1, 6);
 
@@ -80,7 +82,7 @@ WYRD_TEST(RuntimeV2, FanInGathersEverySource, .runs = 300)
     EXPECT_EQ(sorted(received(*sink)), expected);
 }
 
-WYRD_TEST(RuntimeV2, FanOutDeliversEachChunkToOneSink, .runs = 300)
+WYRD_TEST(RuntimeV2, FanOutDeliversEachChunkToOneSink, .runs = 300, .adversary = {.watchdog_timeout = 10s})
 {
     const size_t chunks = Wyrd::randomNumberBetween(1, 8);
     const size_t sinks_count = Wyrd::randomNumberBetween(1, 6);
@@ -100,7 +102,7 @@ WYRD_TEST(RuntimeV2, FanOutDeliversEachChunkToOneSink, .runs = 300)
     EXPECT_EQ(sorted(receivedByAll(sinks)), values(1, chunks));
 }
 
-WYRD_TEST(RuntimeV2, FanInThroughATransformIntoFanOut, .runs = 300)
+WYRD_TEST(RuntimeV2, FanInThroughATransformIntoFanOut, .runs = 300, .adversary = {.watchdog_timeout = 10s})
 {
     const size_t sources_count = Wyrd::randomNumberBetween(1, 4);
     const size_t sinks_count = Wyrd::randomNumberBetween(1, 4);

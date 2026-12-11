@@ -130,7 +130,7 @@ ExecutingPipeline::ExecutingPipeline(std::shared_ptr<Processors> processors_)
 
 VectorWithMemoryTracking<ExecutingProcessor *> ExecutingPipeline::sinks()
 {
-    std::lock_guard lock(mutex);
+    const auto lock = lockShared();
 
     VectorWithMemoryTracking<ExecutingProcessor *> result;
     for (const auto & processor : *processors)
@@ -146,8 +146,6 @@ VectorWithMemoryTracking<ExecutingProcessor *> ExecutingPipeline::sinks()
 
 VectorWithMemoryTracking<ExecutingProcessor *> ExecutingPipeline::addProcessors(ExecutingProcessor & requester, const Processors & to_add)
 {
-    std::lock_guard lock(mutex);
-
     VectorWithMemoryTracking<ExecutingProcessor *> added;
     for (const auto & processor : to_add)
         added.push_back(&addRecord(records, processor.get()));
@@ -187,10 +185,11 @@ bool ExecutingPipeline::hasReadyForRemoval() const
 
 Processors ExecutingPipeline::removeReady()
 {
+    const auto lock = lockUnique();
+
     Processors ready = processors_lifecycle.takeReadyForRemoval();
     checkConnectedOnlyInsideGroup(ready);
 
-    std::lock_guard lock(mutex);
     for (const auto & processor : ready)
     {
         auto it = records.find(processor.get());
@@ -220,7 +219,7 @@ void ExecutingPipeline::cancel(IProcessor::CancelReason reason)
         spin_wait.spin();
     }
 
-    std::lock_guard lock(mutex);
+    const auto lock = lockUnique();
     for (const auto & processor : *processors)
         processor->cancel(cancel_reason.load());
 }
@@ -238,26 +237,26 @@ IProcessor::CancelReason ExecutingPipeline::cancelReason() const
 
 void ExecutingPipeline::finish()
 {
-    std::lock_guard lock(mutex);
+    const auto lock = lockShared();
     for (const auto & processor : *processors)
         processor->onPipelineFinished();
 }
 
 bool ExecutingPipeline::allProcessorsFinished() const
 {
-    std::lock_guard lock(mutex);
+    const auto lock = lockShared();
     return processors_lifecycle.finishedCount() == processors->size();
 }
 
 size_t ExecutingPipeline::size() const
 {
-    std::lock_guard lock(mutex);
+    const auto lock = lockShared();
     return processors->size();
 }
 
 String ExecutingPipeline::dump() const
 {
-    std::lock_guard lock(mutex);
+    const auto lock = lockShared();
 
     VectorWithMemoryTracking<std::optional<IProcessor::Status>> statuses;
     statuses.reserve(processors->size());
@@ -270,6 +269,16 @@ String ExecutingPipeline::dump() const
     out.finalize();
 
     return out.str();
+}
+
+std::shared_lock<Wyrd::SharedMutex> ExecutingPipeline::lockShared() const
+{
+    return std::shared_lock(mutex);
+}
+
+std::unique_lock<Wyrd::SharedMutex> ExecutingPipeline::lockUnique()
+{
+    return std::unique_lock(mutex);
 }
 
 }

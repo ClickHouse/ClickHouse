@@ -6,9 +6,11 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/Wyrd/Facade/Atomic.h>
-#include <Common/Wyrd/Facade/Mutex.h>
+#include <Common/Wyrd/Facade/SharedMutex.h>
 
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 
 namespace DB
 {
@@ -39,11 +41,20 @@ public:
     [[nodiscard]] size_t size() const;
     [[nodiscard]] String dump() const;
 
+    [[nodiscard]] std::shared_lock<Wyrd::SharedMutex> lockShared() const;
+    [[nodiscard]] std::unique_lock<Wyrd::SharedMutex> lockUnique();
+
 private:
-    mutable Wyrd::Mutex mutex;
+    mutable Wyrd::SharedMutex mutex;
+
+    /// Alive processors of the query.
     std::shared_ptr<Processors> processors;
     UnorderedMapWithMemoryTracking<const IProcessor *, ExecutingProcessor> records;
+
+    /// Synchronization for removed processors.
     ProcessorsLifecycle processors_lifecycle;
+
+    /// Why the execution was cancelled, if it was.
     Wyrd::Atomic<IProcessor::CancelReason> cancel_reason = IProcessor::CancelReason::NotCancelled;
 };
 

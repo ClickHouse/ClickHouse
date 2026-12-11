@@ -8,12 +8,14 @@
 #include <Common/Wyrd/Facade/Random.h>
 #include <Common/Wyrd/Testing/Test.h>
 
+#include <chrono>
 #include <memory>
 #include <stdexcept>
 
 using namespace DB;
 using namespace DB::Runtime;
 using namespace DB::Runtime::V2;
+using namespace std::chrono_literals;
 
 namespace DB::ErrorCodes
 {
@@ -38,7 +40,7 @@ String failureMessage(Processors processors)
 
 }
 
-WYRD_TEST(RuntimeV2, FirstFailureIsRethrown, .runs = 1000)
+WYRD_TEST(RuntimeV2, FirstFailureIsRethrown, .runs = 1000, .adversary = {.watchdog_timeout = 10s})
 {
     Wyrd::Atomic<bool> has_failed{false};
 
@@ -62,7 +64,7 @@ WYRD_TEST(RuntimeV2, FirstFailureIsRethrown, .runs = 1000)
     EXPECT_THROW(executor.execute(threads, /*concurrency_control=*/ false), std::runtime_error);
 }
 
-WYRD_TEST(RuntimeV2, ExceptionCallbackRunsOnce, .runs = 1000)
+WYRD_TEST(RuntimeV2, ExceptionCallbackRunsOnce, .runs = 1000, .adversary = {.watchdog_timeout = 10s})
 {
     const auto fail = [](size_t) { throw std::runtime_error("failure"); };
 
@@ -80,7 +82,7 @@ WYRD_TEST(RuntimeV2, ExceptionCallbackRunsOnce, .runs = 1000)
     EXPECT_EQ(calls.load(), 1u);
 }
 
-WYRD_TEST(RuntimeV2, WorkErrorNamesTheProcessor, .runs = 300)
+WYRD_TEST(RuntimeV2, WorkErrorNamesTheProcessor, .runs = 300, .adversary = {.watchdog_timeout = 10s})
 {
     auto source = makeSource(1, 1, [](size_t) { throw Exception(ErrorCodes::BAD_ARGUMENTS, "failure"); });
     auto sink = makeSink();
@@ -89,7 +91,7 @@ WYRD_TEST(RuntimeV2, WorkErrorNamesTheProcessor, .runs = 300)
     EXPECT_EQ(failureMessage({source, sink}), "failure: While executing NumbersSource");
 }
 
-WYRD_TEST(RuntimeV2, FailedStepExecutionThrowsOnce, .runs = 1000)
+WYRD_TEST(RuntimeV2, FailedStepExecutionThrowsOnce, .runs = 1000, .adversary = {.watchdog_timeout = 10s})
 {
     auto source = makeSource(1, 2, [](size_t chunk)
     {

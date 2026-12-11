@@ -9,11 +9,13 @@
 #include <Common/Wyrd/Testing/Test.h>
 
 #include <algorithm>
+#include <chrono>
 #include <optional>
 
 using namespace DB;
 using namespace DB::Runtime;
 using namespace DB::Runtime::V2;
+using namespace std::chrono_literals;
 
 namespace
 {
@@ -65,7 +67,7 @@ VectorWithMemoryTracking<UInt64> sorted(VectorWithMemoryTracking<UInt64> values)
 
 }
 
-WYRD_TEST(RuntimeV2, BurstsAndPausesFinishEveryChunk, .runs = 1000, .simulation = {.max_steps = 2'000'000})
+WYRD_TEST(RuntimeV2, BurstsAndPausesFinishEveryChunk, .runs = 1000, .simulation = {.max_steps = 2'000'000}, .adversary = {.watchdog_timeout = 10s})
 {
     const size_t sources_count = Wyrd::randomNumberBetween(1, 6);
     const size_t threads = Wyrd::randomNumberBetween(1, 4);
@@ -93,7 +95,7 @@ WYRD_TEST(RuntimeV2, BurstsAndPausesFinishEveryChunk, .runs = 1000, .simulation 
     EXPECT_EQ(sorted(received(*sink)), expected);
 }
 
-WYRD_TEST(RuntimeV2, WorkReleasedWhileOthersSleepWakesThem, .runs = 1000, .simulation = {.max_steps = 2'000'000})
+WYRD_TEST(RuntimeV2, WorkReleasedWhileOthersSleepWakesThem, .runs = 1000, .simulation = {.max_steps = 2'000'000}, .adversary = {.watchdog_timeout = 10s})
 {
     const size_t threads = Wyrd::randomNumberBetween(2, 4);
     Wyrd::Gate gate;

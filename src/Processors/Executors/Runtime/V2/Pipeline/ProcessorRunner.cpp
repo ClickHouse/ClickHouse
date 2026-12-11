@@ -47,6 +47,8 @@ bool canNameProcessor(const Exception & exception)
 
 void ProcessorRunner::runPrepare(ExecutingProcessor & picked)
 {
+    const auto pipeline_lock = pipeline.lockShared();
+
     pending_inputs.clear();
     pending_outputs.clear();
 
@@ -118,6 +120,8 @@ void ProcessorRunner::runAsyncReady(ExecutingProcessor & picked)
 
 void ProcessorRunner::runUpdatePipeline(ExecutingProcessor & picked)
 {
+    const auto pipeline_lock = pipeline.lockUnique();
+
     IProcessor & processor = *picked.processor;
     processor.updatePipeline(update);
 

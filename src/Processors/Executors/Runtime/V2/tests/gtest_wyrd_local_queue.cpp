@@ -8,11 +8,13 @@
 #include <Common/Wyrd/Testing/Test.h>
 
 #include <array>
+#include <chrono>
 #include <span>
 
 using namespace DB;
 using namespace DB::Runtime;
 using namespace DB::Runtime::V2;
+using namespace std::chrono_literals;
 
 namespace
 {
@@ -25,7 +27,7 @@ bool pushOne(LocalQueue & ring, ExecutingProcessor & record)
 
 }
 
-WYRD_TEST(RuntimeV2, OwnerTakesNewestAndThiefTakesOldest)
+WYRD_TEST(RuntimeV2, OwnerTakesNewestAndThiefTakesOldest, .adversary = {.watchdog_timeout = 10s})
 {
     VectorWithMemoryTracking<ExecutingProcessor> records(3);
     LocalQueue ring("ring");

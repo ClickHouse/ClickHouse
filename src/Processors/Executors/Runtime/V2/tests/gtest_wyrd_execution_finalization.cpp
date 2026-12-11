@@ -10,13 +10,15 @@
 #include <Common/Wyrd/Testing/Test.h>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 
 using namespace DB;
 using namespace DB::Runtime;
 using namespace DB::Runtime::V2;
+using namespace std::chrono_literals;
 
-WYRD_TEST(RuntimeV2, OutputFormatWritesItsEpilogue, .runs = 1000)
+WYRD_TEST(RuntimeV2, OutputFormatWritesItsEpilogue, .runs = 1000, .adversary = {.watchdog_timeout = 10s})
 {
     auto source = makeSource(1, 2);
     auto format = std::make_shared<LazyOutputFormat>(makeHeader());
@@ -29,7 +31,7 @@ WYRD_TEST(RuntimeV2, OutputFormatWritesItsEpilogue, .runs = 1000)
     EXPECT_TRUE(format->isFinished());
 }
 
-WYRD_TEST(RuntimeV2, StepByStepDeliversEveryChunk, .runs = 1000)
+WYRD_TEST(RuntimeV2, StepByStepDeliversEveryChunk, .runs = 1000, .adversary = {.watchdog_timeout = 10s})
 {
     const size_t chunks = Wyrd::randomNumberBetween(1, 8);
     std::atomic_bool has_data{false};
