@@ -176,7 +176,7 @@ public:
         releaseLocked(users);
     }
 
-    bool isUsed(std::string_view queue) const
+    [[nodiscard]] bool isUsed(std::string_view queue) const
     {
         const Key * key = findKey(queue);
         if (!key)
@@ -236,7 +236,7 @@ private:
         return users;
     }
 
-    const Key * findKey(std::string_view queue) const
+    [[nodiscard]] const Key * findKey(std::string_view queue) const
     {
         const auto it = std::ranges::find_if(entries, [&](const Entry & entry) { return std::string_view(std::get<1>(entry.key)) == queue; });
         return it == entries.end() ? nullptr : &it->key;
