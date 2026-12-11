@@ -123,7 +123,8 @@ public:
         filter_is_only_null = arguments[num_arguments - 1]->onlyNull();
     }
 
-    void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
+    template <bool track_input>
+    void addImpl(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 * has_input) const
     {
         if (filter_is_only_null)
             return;
@@ -133,8 +134,22 @@ public:
         if (!column->isNullAt(row_num) && singleFilter(columns, row_num))
         {
             this->setFlag(place);
-            this->nested_function->add(this->nestedPlace(place), &nested_column, row_num, arena);
+            if constexpr (track_input)
+                this->nested_function->addWithInputPresence(this->nestedPlace(place), &nested_column, row_num, arena, *has_input);
+            else
+                this->nested_function->add(this->nestedPlace(place), &nested_column, row_num, arena);
         }
+    }
+
+    void add(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena) const override
+    {
+        addImpl<false>(place, columns, row_num, arena, nullptr);
+    }
+
+    void addWithInputPresence(
+        AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const override
+    {
+        addImpl<true>(place, columns, row_num, arena, &has_input);
     }
 
     void addManyDefaults(AggregateDataPtr __restrict place, const IColumn ** columns, size_t length, Arena * arena) const override
@@ -311,8 +326,12 @@ public:
         return assert_cast<const ColumnUInt8 &>(*columns[num_arguments - 1]).getData()[row_num];
     }
 
-    void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
+    template <bool track_input>
+    void addImpl(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 * has_input) const
     {
+        if (filter_is_only_null)
+            return;
+
         /// This container stores the columns we really pass to the nested function.
         absl::InlinedVector<const IColumn *, 5> nested_columns(number_of_arguments);
 
@@ -336,8 +355,22 @@ public:
         if (singleFilter(nested_columns.data(), row_num, number_of_arguments))
         {
             this->setFlag(place);
-            this->nested_function->add(this->nestedPlace(place), nested_columns.data(), row_num, arena);
+            if constexpr (track_input)
+                this->nested_function->addWithInputPresence(this->nestedPlace(place), nested_columns.data(), row_num, arena, *has_input);
+            else
+                this->nested_function->add(this->nestedPlace(place), nested_columns.data(), row_num, arena);
         }
+    }
+
+    void add(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena) const override
+    {
+        addImpl<false>(place, columns, row_num, arena, nullptr);
+    }
+
+    void addWithInputPresence(
+        AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const override
+    {
+        addImpl<true>(place, columns, row_num, arena, &has_input);
     }
 
     void addBatchSinglePlace(

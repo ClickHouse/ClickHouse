@@ -133,6 +133,25 @@ public:
         nested_function->mergeStateFromDifferentVariant(nestedPlace(place), *rhs_nested, rhs_place + rhs_prefix_size, arena);
     }
 
+    InputPresenceTracking getInputPresenceTracking() const override
+    {
+        return nested_function->getInputPresenceTracking() == InputPresenceTracking::State
+            ? InputPresenceTracking::State : InputPresenceTracking::Rows;
+    }
+
+    void mergeWithInputPresence(
+        AggregateDataPtr place, const IAggregateFunction & rhs_function, ConstAggregateDataPtr rhs, Arena * arena,
+        UInt8 & has_input, UInt8 rhs_has_input) const override
+    {
+        auto rhs_nested = rhs_function.getNestedFunction();
+        chassert(rhs_nested != nullptr);
+        if (getFlag(rhs))
+            setFlag(place);
+        const size_t rhs_prefix_size = result_is_nullable ? rhs_nested->alignOfData() : 0;
+        nested_function->mergeWithInputPresence(
+            nestedPlace(place), *rhs_nested, rhs + rhs_prefix_size, arena, has_input, rhs_has_input);
+    }
+
     static DataTypePtr createResultType(const AggregateFunctionPtr & nested_function_)
     {
         if constexpr (result_is_nullable)
@@ -503,15 +522,30 @@ public:
         return IAggregateFunction::getAggregateFunctionForMergingFinal();
     }
 
-    void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
+    template <bool track_input>
+    void addImpl(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 * has_input) const
     {
         const ColumnNullable * column = assert_cast<const ColumnNullable *>(columns[0]);
         const IColumn * nested_column = &column->getNestedColumn();
         if (!column->isNullAt(row_num))
         {
             this->setFlag(place);
-            this->nested_function->add(this->nestedPlace(place), &nested_column, row_num, arena);
+            if constexpr (track_input)
+                this->nested_function->addWithInputPresence(this->nestedPlace(place), &nested_column, row_num, arena, *has_input);
+            else
+                this->nested_function->add(this->nestedPlace(place), &nested_column, row_num, arena);
         }
+    }
+
+    void add(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena) const override
+    {
+        addImpl<false>(place, columns, row_num, arena, nullptr);
+    }
+
+    void addWithInputPresence(
+        AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const override
+    {
+        addImpl<true>(place, columns, row_num, arena, &has_input);
     }
 
     void addBatchSinglePlace( /// NOLINT
@@ -857,7 +891,8 @@ public:
         return IAggregateFunction::getAggregateFunctionForMergingFinal();
     }
 
-    void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
+    template <bool track_input>
+    void addImpl(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 * has_input) const
     {
         /// This container stores the columns we really pass to the nested function.
         absl::InlinedVector<const IColumn *, 5> nested_columns(number_of_arguments);
@@ -880,7 +915,21 @@ public:
         }
 
         this->setFlag(place);
-        this->nested_function->add(this->nestedPlace(place), nested_columns.data(), row_num, arena);
+        if constexpr (track_input)
+            this->nested_function->addWithInputPresence(this->nestedPlace(place), nested_columns.data(), row_num, arena, *has_input);
+        else
+            this->nested_function->add(this->nestedPlace(place), nested_columns.data(), row_num, arena);
+    }
+
+    void add(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena) const override
+    {
+        addImpl<false>(place, columns, row_num, arena, nullptr);
+    }
+
+    void addWithInputPresence(
+        AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const override
+    {
+        addImpl<true>(place, columns, row_num, arena, &has_input);
     }
 
     void addBatchSinglePlace(

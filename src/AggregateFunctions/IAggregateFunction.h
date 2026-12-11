@@ -70,6 +70,14 @@ inline const char * toString(AggregateFunctionStateVariant variant)
     UNREACHABLE();
 }
 
+/// How `OrDefault` and `OrNull` can track input accepted by nested combinators.
+enum class InputPresenceTracking : UInt8
+{
+    Arguments, /// Input rows are filtered only by the conditions returned by `getIfArgumentPositions`.
+    Rows,      /// A combinator transforms or filters the input; track admission while adding each row.
+    State,     /// A combinator may discard previously admitted input when adding or merging states.
+};
+
 /** Aggregate functions interface.
   * Instances of classes with this interface do not contain the data itself for aggregation,
   *  but contain only metadata (description) of the aggregate function,
@@ -624,6 +632,28 @@ public:
     /// Positions of nested `-If` conditions in this function's input columns. Combinators may forward
     /// these positions only when they pass the columns to the nested function without changing their positions or types.
     virtual VectorWithMemoryTracking<size_t> getIfArgumentPositions() const { return {}; }
+
+    virtual InputPresenceTracking getInputPresenceTracking() const { return InputPresenceTracking::Arguments; }
+
+    /// Update the caller-owned presence byte together with the nested state, without changing its layout or serialization.
+    virtual void addWithInputPresence(
+        AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const
+    {
+        add(place, columns, row_num, arena);
+        has_input = 1;
+    }
+
+    /// `rhs_function` can have a different state layout. Combinators that replace a nested state must replace its presence too.
+    virtual void mergeWithInputPresence(
+        AggregateDataPtr place, const IAggregateFunction & rhs_function, ConstAggregateDataPtr rhs, Arena * arena,
+        UInt8 & has_input, UInt8 rhs_has_input) const
+    {
+        if (&rhs_function == this)
+            merge(place, rhs, arena);
+        else
+            mergeStateFromDifferentVariant(place, rhs_function, rhs, arena);
+        has_input |= rhs_has_input;
+    }
 
     /** Whether the function answers the same for the same input. `groupArraySample` without an explicit
       * seed draws from a thread-local generator for every state it creates, so it does not - and an

@@ -158,7 +158,8 @@ public:
         return nested_func->isState();
     }
 
-    void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
+    template <bool track_input>
+    void addImpl(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 * has_input) const
     {
         /// Avoid `absl::InlinedVector`: its constructor zero-initializes the inline storage with 256-bit AVX stores on x86-64-v3,
         /// which forces the compiler to insert `vzeroupper` before every call in this function, including the virtual call in
@@ -190,7 +191,35 @@ public:
         }
 
         for (size_t i = begin; i < end; ++i)
-            nested_func->add(place, nested, i, arena);
+        {
+            if constexpr (track_input)
+                nested_func->addWithInputPresence(place, nested, i, arena, *has_input);
+            else
+                nested_func->add(place, nested, i, arena);
+        }
+    }
+
+    void add(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena) const override
+    {
+        addImpl<false>(place, columns, row_num, arena, nullptr);
+    }
+
+    void addWithInputPresence(
+        AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const override
+    {
+        addImpl<true>(place, columns, row_num, arena, &has_input);
+    }
+
+    InputPresenceTracking getInputPresenceTracking() const override
+    {
+        return nested_func->getInputPresenceTracking() == InputPresenceTracking::State ? InputPresenceTracking::State : InputPresenceTracking::Rows;
+    }
+
+    void mergeWithInputPresence(
+        AggregateDataPtr place, const IAggregateFunction & rhs_function, ConstAggregateDataPtr rhs, Arena * arena,
+        UInt8 & has_input, UInt8 rhs_has_input) const override
+    {
+        nested_func->mergeWithInputPresence(place, *rhs_function.getNestedFunction(), rhs, arena, has_input, rhs_has_input);
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override

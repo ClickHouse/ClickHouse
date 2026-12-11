@@ -445,6 +445,29 @@ public:
         addToNested(place, argument_columns, arena);
     }
 
+    InputPresenceTracking getInputPresenceTracking() const override { return nested_func->getInputPresenceTracking(); }
+
+    void addWithInputPresence(
+        AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const override
+    {
+        if (this->data(place).add(columns, arguments_num, row_num, arena))
+            nested_func->addWithInputPresence(getNestedPlace(place), columns, row_num, arena, has_input);
+    }
+
+    void mergeWithInputPresence(
+        AggregateDataPtr place, const IAggregateFunction & /*rhs_function*/, ConstAggregateDataPtr rhs, Arena * arena,
+        UInt8 & has_input, UInt8 /*rhs_has_input*/) const override
+    {
+        /// `Distinct` serializes its history only, so rebuild admission from newly merged tuples, not the source's nested state.
+        auto argument_columns = prepareArgumentColumns();
+        this->data(place).merge(this->data(rhs), argument_columns, arena);
+        ColumnRawPtrs arguments_raw(argument_columns.size());
+        for (size_t i = 0; i < argument_columns.size(); ++i)
+            arguments_raw[i] = argument_columns[i].get();
+        for (size_t row = 0; row < argument_columns.front()->size(); ++row)
+            nested_func->addWithInputPresence(getNestedPlace(place), arguments_raw.data(), row, arena, has_input);
+    }
+
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
     {
         this->data(place).serialize(buf);
