@@ -397,7 +397,8 @@ static ColumnPtr getOverflowMask(
     const IColumn & cast, const DataTypePtr & cast_type, const IColumn & initial, const DataTypePtr & initial_type,
     const FunctionOverloadResolverPtr & not_equals_func)
 {
-    if (cast_type->equals(*initial_type))
+    /// Not `equals`: it ignores custom names, and a `UInt8` component cast to `Bool` changes its value.
+    if (cast_type->getName() == initial_type->getName())
         return nullptr;
 
     const auto * cast_nullable = typeid_cast<const ColumnNullable *>(&cast);
@@ -408,7 +409,7 @@ static ColumnPtr getOverflowMask(
         const IColumn & initial_nested = initial_nullable ? initial_nullable->getNestedColumn() : initial;
         const auto cast_nested_type = removeNullable(cast_type);
         const auto initial_nested_type = removeNullable(initial_type);
-        if (cast_nested_type->equals(*initial_nested_type))
+        if (cast_nested_type->getName() == initial_nested_type->getName())
             return nullptr;
 
         /// The cast can replace the value under a NULL with the default one (an array in it becomes empty),
