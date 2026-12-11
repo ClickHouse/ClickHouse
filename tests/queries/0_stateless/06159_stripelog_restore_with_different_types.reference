@@ -1,0 +1,13 @@
+A type that can be converted
+1000000	String	a
+4000000000	String	b
+1000000	1
+4000000000	1
+a
+b
+1000000	7
+4000000000	10
+c	1
+A type that cannot be converted
+a
+b
