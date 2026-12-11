@@ -7,7 +7,6 @@
 #include <Poco/Exception.h>
 #include <Poco/Net/HTTPResponseParser.h>
 #include <Poco/Net/NetException.h>
-#include <Poco/Net/SocketImpl.h>
 #include <Poco/NumberParser.h>
 
 #include <cstring>
@@ -162,40 +161,25 @@ void HTTPRequestBodyWriteBuffer::writeBody(const char * data, size_t size)
     /// One scheduler request covers the whole call, the waits included, as one blocking write did: the limits
     /// of a write resource, such as `max_io_requests` and `max_bytes_inflight`, then hold for the upload. The
     /// reads of an early response inside it never wait for the scheduler, see `HTTPSession::fillBufferNow`.
-    const Poco::Net::HTTPSessionDataHooksPtr hooks = session.getSendDataHooks();
-    size_t sent = 0;
-    try
-    {
-        if (hooks)
-            hooks->atStart(static_cast<int>(size));
-        sent = sendBody(data, size);
-    }
-    catch (...)
-    {
-        if (hooks)
-            hooks->atFail();
-        throw;
-    }
-    if (hooks)
-        hooks->atFinish(static_cast<int>(sent));
+    Poco::Net::HTTPSession::SendNowScope scope(session, static_cast<int>(size));
+    sendBody(scope, data, size);
+    scope.finish();
 }
 
-size_t HTTPRequestBodyWriteBuffer::sendBody(const char * data, size_t size)
+void HTTPRequestBodyWriteBuffer::sendBody(Poco::Net::HTTPSession::SendNowScope & scope, const char * data, size_t size)
 {
-    const size_t total = size;
-    constexpr int select_read = Poco::Net::SocketImpl::SELECT_READ;
-    constexpr int select_write = Poco::Net::SocketImpl::SELECT_WRITE;
-    auto & socket = *session.socket().impl();
+    constexpr int select_read = Poco::Net::Socket::SELECT_READ;
+    constexpr int select_write = Poco::Net::Socket::SELECT_WRITE;
 
     /// The send timeout bounds the time without send progress; zero means no limit. Progress is a byte
     /// given to the kernel: response bytes do not extend the timeout, and the held bytes that a TLS
     /// socket sends in a wait or in a `sendNow` that returns 0 do.
     const Poco::Timespan::TimeDiff send_timeout = session.getSendTimeout().totalMicroseconds();
     Stopwatch time_since_last_progress;
-    Poco::UInt64 bytes_sent = socket.bytesSentNow();
+    Poco::UInt64 bytes_sent = session.bytesSentNow();
     const auto restart_timer_on_progress = [&]
     {
-        const Poco::UInt64 now = socket.bytesSentNow();
+        const Poco::UInt64 now = session.bytesSentNow();
         if (now == bytes_sent)
             return;
         bytes_sent = now;
@@ -217,7 +201,7 @@ size_t HTTPRequestBodyWriteBuffer::sendBody(const char * data, size_t size)
         }
 
         const bool watch_response = !peer_closed && !response_header_complete;
-        const int ready = socket.waitForSendOrReceive(wait_left, select_write | (watch_response ? select_read : 0));
+        const int ready = session.waitForSendOrReceive(wait_left, select_write | (watch_response ? select_read : 0));
         restart_timer_on_progress();
         /// Without progress in the wait, the check above throws.
         if (ready == 0)
@@ -231,7 +215,7 @@ size_t HTTPRequestBodyWriteBuffer::sendBody(const char * data, size_t size)
             if (early == EarlyResponse::Error)
             {
                 stopped = true;
-                return total - size;
+                return;
             }
             /// The rest of a success comes after the body: stop reading it now.
             if (early == EarlyResponse::Success)
@@ -241,7 +225,7 @@ size_t HTTPRequestBodyWriteBuffer::sendBody(const char * data, size_t size)
         if (!(ready & select_write))
             continue;
 
-        const int sent = session.sendNow(data, static_cast<std::streamsize>(size));
+        const int sent = scope.sendNow(data, static_cast<std::streamsize>(size));
         restart_timer_on_progress();
         if (sent < 0)
         {
@@ -250,14 +234,13 @@ size_t HTTPRequestBodyWriteBuffer::sendBody(const char * data, size_t size)
             if (readEarlyResponseAfterSendError() == EarlyResponse::Error)
             {
                 stopped = true;
-                return total - size;
+                return;
             }
             session.throwHeldSendError();
         }
         data += sent;
         size -= static_cast<size_t>(sent);
     }
-    return total;
 }
 
 void HTTPRequestBodyWriteBuffer::nextImpl()

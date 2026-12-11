@@ -56,9 +56,8 @@ protected:
 private:
     /// Sends `data` with one request to the send data hooks, which the workload scheduler implements.
     void writeBody(const char * data, size_t size);
-    /// Sends without blocking while it watches for a response. Returns the bytes sent: fewer than `size`
-    /// when an error response stopped the body.
-    [[nodiscard]] size_t sendBody(const char * data, size_t size);
+    /// Sends without blocking through `scope` while it watches for a response. An error response stops the body.
+    void sendBody(Poco::Net::HTTPSession::SendNowScope & scope, const char * data, size_t size);
     /// What the response bytes that have arrived so far say.
     enum class EarlyResponse
     {

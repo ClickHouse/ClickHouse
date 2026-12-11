@@ -240,6 +240,69 @@ int HTTPSession::sendNow(const char* buffer, std::streamsize length)
 }
 
 
+HTTPSession::SendNowScope::SendNowScope(HTTPSession& session, int bytes):
+	_session(session),
+	_hooks(session._sendDataHooks)
+{
+	if (!_hooks)
+		return;
+	try
+	{
+		_hooks->atStart(bytes);
+	}
+	catch (...)
+	{
+		/// As `write` does: the hooks recover from a failed `atStart` in `atFail`.
+		_hooks->atFail();
+		throw;
+	}
+}
+
+
+HTTPSession::SendNowScope::~SendNowScope()
+{
+	if (_hooks && !_finished)
+		_hooks->atFail();
+}
+
+
+int HTTPSession::SendNowScope::sendNow(const char* buffer, std::streamsize length)
+{
+	const int result = _session.sendNow(buffer, length);
+	if (result > 0)
+		_sent += result;
+	return result;
+}
+
+
+void HTTPSession::SendNowScope::finish()
+{
+	_finished = true;
+	if (_hooks)
+		_hooks->atFinish(_sent);
+}
+
+
+int HTTPSession::waitForSendOrReceive(Poco::Timespan& timeout, int mode)
+{
+	try
+	{
+		return _socket.impl()->waitForSendOrReceive(timeout, mode);
+	}
+	catch (Poco::Exception& exc)
+	{
+		setException(exc);
+		throw;
+	}
+}
+
+
+Poco::UInt64 HTTPSession::bytesSentNow() const
+{
+	return _socket.impl()->bytesSentNow();
+}
+
+
 void HTTPSession::throwHeldSendError()
 {
 	try
