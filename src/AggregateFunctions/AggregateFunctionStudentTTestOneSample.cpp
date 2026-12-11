@@ -53,10 +53,11 @@ struct StudentTTestOneSampleData : public OneSampleTTestMoments<Float64>
 AggregateFunctionPtr createAggregateFunctionStudentTTestOneSample(
     const std::string & name, const DataTypes & argument_types, const Array & parameters, const Settings *)
 {
-    if (argument_types.size() != 1 && argument_types.size() != 2)
-        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Aggregate function {} requires one or two arguments.", name);
+    if (argument_types.size() != 2)
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+            "Aggregate function {} requires two arguments: sample_data and population_mean.", name);
 
-    if (!isNumber(argument_types[0]) || (argument_types.size() == 2 && !isNumber(argument_types[1])))
+    if (!isNumber(argument_types[0]) || !isNumber(argument_types[1]))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Aggregate function {} only supports numerical types", name);
 
     if (parameters.size() > 1)
