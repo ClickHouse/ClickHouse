@@ -55,7 +55,7 @@ struct ObjectStorageContext
     DB::FileCachePtr cache;
     std::shared_ptr<DB::FilesystemCacheLog> cache_log;
 
-    std::unique_ptr<DB::ReadBufferFromFileBase> open(const std::string & key, const DB::ObjectMetadata & metadata) const
+    [[nodiscard]] std::unique_ptr<DB::ReadBufferFromFileBase> open(const std::string & key, const DB::ObjectMetadata & metadata) const
     {
         DB::ReadPipeline pipeline;
         object_storage->prepareRead(object_storage, {DB::StoredObject(key, key, metadata.size_bytes)}, read_settings, {}, pipeline);
@@ -72,7 +72,7 @@ struct ObjectStorageContext
         return pipeline.build();
     }
 
-    std::string toKey(std::string_view path) const
+    [[nodiscard]] std::string toKey(std::string_view path) const
     {
         if (path.starts_with(table_path))
             return table_key + std::string(path.substr(table_path.size()));
@@ -82,7 +82,7 @@ struct ObjectStorageContext
             "The object `{}` read by the Delta Lake kernel is not in the directory `{}` of the table", path, table_path);
     }
 
-    std::string toPath(const std::string & key) const
+    [[nodiscard]] std::string toPath(const std::string & key) const
     {
         if (!key.starts_with(table_key))
             throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED,
@@ -131,15 +131,6 @@ void setFailure(::EngineExecResult<T> * out, ::FFIKernelError etype, const std::
     out->failure._0 = ::EngineExecError{.etype = etype, .message = string.ok._0};
 }
 
-template <typename T>
-void setCurrentExceptionFailure(::EngineExecResult<T> * out)
-{
-    const auto etype = DB::getCurrentExceptionCode() == DB::ErrorCodes::FILE_DOESNT_EXIST
-        ? ::FFIKernelError::FileNotFoundError
-        : ::FFIKernelError::ObjectStoreError;
-    setFailure(out, etype, DB::getCurrentExceptionMessage(/* with_stacktrace */ false));
-}
-
 template <typename Push, typename Item>
 class Sink
 {
@@ -164,7 +155,10 @@ void runCallback(void * context, ::EngineExecResult<T> * out, F && f)
     }
     catch (...)
     {
-        setCurrentExceptionFailure(out);
+        const auto etype = DB::getCurrentExceptionCode() == DB::ErrorCodes::FILE_DOESNT_EXIST
+            ? ::FFIKernelError::FileNotFoundError
+            : ::FFIKernelError::ObjectStoreError;
+        setFailure(out, etype, DB::getCurrentExceptionMessage(/* with_stacktrace */ false));
     }
 }
 
