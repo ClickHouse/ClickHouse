@@ -248,11 +248,10 @@ Connection::Connection(
     unsigned rw_timeout,
     bool enable_local_infile,
     bool opt_reconnect,
-    bool enable_compression,
-    const char * ssl_key_passphrase)
+    bool enable_compression)
     : Connection()
 {
-    connect(db, server, user, password, port, socket, ssl_ca, ssl_cert, ssl_key, timeout, rw_timeout, enable_local_infile, opt_reconnect, enable_compression, ssl_key_passphrase);
+    connect(db, server, user, password, port, socket, ssl_ca, ssl_cert, ssl_key, timeout, rw_timeout, enable_local_infile, opt_reconnect, enable_compression);
 }
 
 Connection::Connection(const std::string & config_name)
@@ -280,8 +279,7 @@ void Connection::connect(const char* db,
     unsigned rw_timeout,
     bool enable_local_infile,
     [[maybe_unused]] bool opt_reconnect,
-    bool enable_compression,
-    const char * ssl_key_passphrase)
+    bool enable_compression)
 {
     if (is_connected)
         disconnect();
@@ -325,17 +323,6 @@ void Connection::connect(const char* db,
     {
         my_bool verify_server_cert = 1;
         if (mysql_options(driver.get(), MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify_server_cert))
-            throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
-    }
-
-    /// mariadb-connector-c hands this to OpenSSL when the private key is encrypted
-    /// (`BEGIN ENCRYPTED PRIVATE KEY`). Without it the client library cannot load such a key.
-    if (ifNotEmpty(ssl_key_passphrase))
-    {
-        if (!ifNotEmpty(ssl_key))
-            throw ConnectionFailed("ssl_key_passphrase is set but no client key was given", 0);
-
-        if (mysql_options(driver.get(), MARIADB_OPT_TLS_PASSPHRASE, ssl_key_passphrase))
             throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
     }
 
