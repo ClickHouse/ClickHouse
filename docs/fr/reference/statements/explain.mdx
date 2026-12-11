@@ -1509,7 +1509,7 @@ Estimation:
   elapsed_us:       1126
 ```
 
-`marks` et `rows` indiquent le nombre de marques et de lignes que la lecture de la projection parcourrait elle-même, et non une fraction de la lecture de la table de base, car un granule de projection contient d’autres lignes qu’un granule de base. `read_ratio` rapporte ce nombre de marques à celui de la table de base : `0.02x` correspond donc à cinquante fois moins de travail, et `15x` à quinze fois plus. `verdict` applique la règle de l’optimiseur de requêtes : moins de marques que pour la table de base, ou autant lorsque la projection répond au `ORDER BY` de la requête. Un candidat peut donc être `applicable` sans être retenu.
+`marks` et `rows` indiquent le nombre de marques et de lignes que la lecture de la projection parcourrait elle-même, et non une fraction de la lecture de la table de base, car un granule de projection contient d’autres lignes qu’un granule de base. `read_ratio` rapporte ce nombre de marques à celui de la table de base avec laquelle l’optimiseur de requêtes compare la projection : `0.02x` correspond donc à cinquante fois moins de travail, et `15x` à quinze fois plus. La valeur de référence peut afficher moins de marques que ce dernier : elle compte les marques après application des index de saut de la table, et avec `use_skip_indexes_on_data_read = 1`, l’optimiseur de requêtes peut comparer la projection avant de les appliquer. `verdict` applique la règle de l’optimiseur de requêtes : moins de marques que pour la table de base, ou autant lorsque la projection répond au `ORDER BY` de la requête. Un candidat peut donc être `applicable` sans être retenu.
 
 ### EXPLAIN CURRENT TRANSACTION {#explain-current-transaction}
 
