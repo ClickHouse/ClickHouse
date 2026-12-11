@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Functions/FunctionsLogical.h>
 #include <Functions/IFunction.h>
 #include <IO/Operators.h>
 #include <Interpreters/ActionsDAG.h>
@@ -395,7 +396,7 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
     while (filter->type == ActionsDAG::ActionType::ALIAS)
         filter = filter->children.at(0);
 
-    if (filter->type != ActionsDAG::ActionType::FUNCTION || filter->function_base->getName() != "and")
+    if (filter->type != ActionsDAG::ActionType::FUNCTION || filter->function_base->getName() != FunctionAnd::name)
         return {};
 
     /// Non-trivial atoms from left to right.
@@ -443,7 +444,7 @@ static bool canCombineRemainingAndFilters(const ActionsDAG & dag)
             return false;
 
         /// The built-in `and` cannot throw for statically typed numeric arguments. Its operands are checked separately.
-        if (function.getName() == "and" && std::ranges::all_of(node.children, [](const ActionsDAG::Node * child)
+        if (function.getName() == FunctionAnd::name && std::ranges::all_of(node.children, [](const ActionsDAG::Node * child)
         {
             return isNativeNumber(removeNullable(child->result_type));
         }))
