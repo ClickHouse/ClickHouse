@@ -163,8 +163,7 @@ def test_stale_insert_after_nested_field_rename(started_cluster_iceberg_no_spark
     assert instance.query(f"SELECT count() FROM {table_name}") == "3\n"
 
 
-# Not Avro: reading an Avro data file written before ADD COLUMN fails with "Field d not found in Avro schema".
-@pytest.mark.parametrize("format", ["Parquet", "ORC"])
+@pytest.mark.parametrize("format", FORMATS)
 def test_stale_insert_after_add_column(started_cluster_iceberg_no_spark, format):
     """A column added after planning is simply not written by the stale INSERT, which is accepted."""
     cluster = started_cluster_iceberg_no_spark
