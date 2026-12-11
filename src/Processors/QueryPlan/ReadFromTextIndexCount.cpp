@@ -26,6 +26,7 @@
 #include <Storages/MergeTree/TextIndexUtils.h>
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 
 namespace DB
@@ -258,11 +259,13 @@ UInt64 countPhraseInPart(
     return count;
 }
 
-/// The text index granule of a part, shared by the slices of the part.
+/// The text index granule of a part, shared by the slices of the part. It can hold the postings folded by the analysis
+/// for the whole part, so the last slice of the part to finish releases it.
 struct SharedGranule
 {
     std::once_flag once;
     std::shared_ptr<const MergeTreeIndexGranuleText> granule;
+    std::atomic<size_t> remaining_slices{0};
 };
 
 /// Counts matching rows of one part in the row range `slice` from the text-index posting metadata, without reading rows.
@@ -538,7 +541,12 @@ protected:
 
         const auto & [part_idx, slice] = state->slices[slice_idx];
         const auto & part = state->parts[part_idx];
-        UInt64 count = computeCountForPart(part, slice, state->granules[part_idx], *resolved, reader_settings, check_cancelled);
+        auto & shared_granule = state->granules[part_idx];
+        UInt64 count = computeCountForPart(part, slice, shared_granule, *resolved, reader_settings, check_cancelled);
+
+        /// The other slices of the part are done with the granule once they have decremented the counter.
+        if (shared_granule.remaining_slices.fetch_sub(1, std::memory_order_acq_rel) == 1)
+            shared_granule.granule.reset();
 
         /// Report the rows of the selected ranges as processed instead of the one-row output chunk,
         /// the same as `ReadFromMergeTree` does, so `read_rows` and the `READ_ROWS` quota match the unoptimized read.
@@ -619,6 +627,7 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
         if (part_rows == 0)
         {
             state->slices.emplace_back(part_idx, RowsRange(0, 0));
+            state->granules[part_idx].remaining_slices.store(1, std::memory_order_relaxed);
             continue;
         }
 
@@ -632,11 +641,17 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
         }
         for (size_t begin = 0; begin < part_rows; begin += slice_rows)
             state->slices.emplace_back(part_idx, RowsRange(begin, std::min(begin + slice_rows, part_rows) - 1));
+        state->granules[part_idx].remaining_slices.store(divide_round_up(part_rows, slice_rows), std::memory_order_relaxed);
     }
 
-    /// The first slices of all parts go first, so the parts are analyzed in parallel.
+    /// In each group of `max_streams` parts, the first slices of the parts go first, so the parts are analyzed in parallel.
+    /// A granule is alive from the first slice of its part to the last one, so at most twice `max_streams` granules are
+    /// alive at a time: of the parts of the group being claimed, and of the slices of earlier groups still being counted.
     std::stable_sort(state->slices.begin(), state->slices.end(),
-        [](const auto & lhs, const auto & rhs) { return lhs.second.begin < rhs.second.begin; });
+        [max_streams](const auto & lhs, const auto & rhs)
+        {
+            return std::pair(lhs.first / max_streams, lhs.second.begin) < std::pair(rhs.first / max_streams, rhs.second.begin);
+        });
 
     size_t streams = std::max<size_t>(1, std::min(num_streams, state->slices.size()));
 
