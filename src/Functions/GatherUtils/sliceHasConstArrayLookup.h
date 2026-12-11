@@ -704,7 +704,7 @@ bool tryExecute(
         return false;
 
     const Elements<T> elements = is_first_const ? getElements(second, is_second_nullable) : getElements(first, is_first_nullable);
-    const ColumnArray::Offsets & offsets = is_first_const ? second.offsets : first.offsets;
+    ColumnArray::OffsetsView offsets = is_first_const ? second.offsets : first.offsets;
 
     auto execute = [&]<bool has_null_map>()
     {

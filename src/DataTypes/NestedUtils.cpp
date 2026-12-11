@@ -141,7 +141,7 @@ ColumnWithTypeAndName unwrapNullableTuple(const ColumnWithTypeAndName & column)
 
     const auto & col_nullable = assert_cast<const ColumnNullable &>(*column.column);
 
-    const auto * null_map_data = col_nullable.tryGetNullMapData();
+    auto null_map_data = col_nullable.tryGetNullMapData();
     bool has_nulls = null_map_data && !memoryIsZero(null_map_data->data(), 0, null_map_data->size());
 
     if (!has_nulls)

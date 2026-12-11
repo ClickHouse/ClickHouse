@@ -637,7 +637,7 @@ namespace
             ColumnPtr column;
             /// Owns `null_map` when the elements were cast to a `Nullable` type.
             ColumnPtr cast_column = nullptr;
-            const NullMap * null_map = nullptr;
+            std::optional<NullMapView> null_map;
         };
         std::vector<Component> components;
 
@@ -656,7 +656,7 @@ namespace
                 column = ColumnTuple::create(std::move(elements));
                 type = std::make_shared<DataTypeTuple>(std::move(types));
             }
-            components.push_back({node, std::move(column), nullptr, nullptr});
+            components.push_back({node, std::move(column), nullptr, std::nullopt});
             types = {std::move(type)};
         }
         else if (key->type == ActionsDAG::ActionType::FUNCTION
@@ -672,7 +672,7 @@ namespace
             {
                 if (const auto * component_node = findMatch(key->children[i], matches))
                 {
-                    components.push_back({component_node, elements[i], nullptr, nullptr});
+                    components.push_back({component_node, elements[i], nullptr, std::nullopt});
                     component_types.push_back(types[i]);
                 }
             }

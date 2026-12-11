@@ -360,7 +360,7 @@ void LazyMaterializingTransform::prepareMainChunk()
     /// defaults go in at these positions once the lazy columns are read.
     if (const auto * nullable_index = typeid_cast<const ColumnNullable *>(index_col.get()))
     {
-        if (const auto * null_map = nullable_index->tryGetNullMapData())
+        if (auto null_map = nullable_index->tryGetNullMapData())
         {
             matched_rows.emplace(null_map->size());
             for (size_t row = 0; row < null_map->size(); ++row)

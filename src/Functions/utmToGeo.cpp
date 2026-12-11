@@ -128,7 +128,7 @@ public:
                 columns[arg] = &nullable->getNestedColumn();
                 if (!result_null_map)
                     result_null_map = ColumnUInt8::create(input_rows_count, UInt8(0));
-                if (const auto * null_map = nullable->tryGetNullMapData())
+                if (auto null_map = nullable->tryGetNullMapData())
                 {
                     auto & result_null_map_data = result_null_map->getData();
                     for (size_t i = 0; i < input_rows_count; ++i)

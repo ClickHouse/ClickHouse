@@ -112,10 +112,10 @@ private:
         {
             bool is_const = false;
             bool is_nullable = false;
-            /// Null if the elements are not `Nullable` or have no NULLs.
-            const NullMap * null_map = nullptr;
-            const NullMap * overflow_mask = nullptr;
-            const ColumnArray::ColumnOffsets::Container * offsets = nullptr;
+            /// Empty if the elements are not `Nullable` or have no NULLs.
+            std::optional<NullMapView> null_map;
+            std::optional<NullMapView> overflow_mask;
+            std::optional<ColumnArray::ColumnOffsets::ContainerView> offsets;
             const IColumn * nested_column = nullptr;
 
         };
@@ -422,7 +422,7 @@ FunctionArrayIntersect::UnpackedArrays FunctionArrayIntersect::prepareArrays(
             if (!arg.is_const)
                 all_const = false;
 
-            arg.offsets = &argument_column_array->getOffsets();
+            arg.offsets = argument_column_array->getOffsets();
             arg.nested_column = &argument_column_array->getData();
 
             initial_column = &typeid_cast<const ColumnArray &>(*initial_column).getData();
@@ -460,7 +460,7 @@ FunctionArrayIntersect::UnpackedArrays FunctionArrayIntersect::prepareArrays(
                             {initial_column->getPtr(), nested_init_type, ""},
                             not_equals_func);
 
-                    arg.overflow_mask = &typeid_cast<const ColumnUInt8 &>(*removeNullable(overflow_mask)).getData();
+                    arg.overflow_mask = typeid_cast<const ColumnUInt8 &>(*removeNullable(overflow_mask)).getData();
                     arrays.column_holders.emplace_back(std::move(overflow_mask));
                 }
             }
@@ -745,8 +745,8 @@ ColumnPtr FunctionArrayIntersect::execute(const UnpackedArrays & arrays, Mutable
             auto process_elements = [&]<bool fill_map>()
             {
                 const ColumnType * column = columns[arg_num];
-                const NullMap * arg_null_map = arg.null_map;
-                const NullMap * arg_overflow_mask = arg.overflow_mask;
+                std::optional<NullMapView> arg_null_map = arg.null_map;
+                std::optional<NullMapView> arg_overflow_mask = arg.overflow_mask;
                 const size_t counter = arg_index;
                 const size_t begin = prev_off[arg_num];
                 const size_t end = off;

@@ -1225,7 +1225,7 @@ static ColumnPtr extractTupleElementConversionFailures(
         {
             if (const auto * converted_nullable = checkAndGetColumn<ColumnNullable>(converted_columns[i].get()))
             {
-                if (const auto * result_nulls = converted_nullable->tryGetNullMapData())
+                if (auto result_nulls = converted_nullable->tryGetNullMapData())
                 {
                     for (size_t row = 0; row < rows; ++row)
                         failures[row] |= (*result_nulls)[row];
@@ -1430,7 +1430,9 @@ ColumnPtr FunctionCast::convertArrayToQBit(
 
     /// Use the null map to skip NULL rows — their nested arrays may have default (empty) values
     /// that don't match the expected dimension, but the result will be masked by NULL anyway.
-    const NullMap * null_map = nullable_source ? nullable_source->tryGetNullMapData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (nullable_source)
+        null_map = nullable_source->tryGetNullMapData();
 
     /// Verify array size matches expected QBit size (skip NULL rows)
     size_t prev_offset = 0;
@@ -1556,7 +1558,7 @@ FunctionCast::WrapperType FunctionCast::createArrayToQBitWrapper(
         const auto * nullable_nested = checkAndGetColumn<ColumnNullable>(converted_nested.get());
         if (nullable_nested && nullable_nested->hasNullMap())
         {
-            const auto & element_null_map = *nullable_nested->tryGetNullMapData();
+            NullMapView element_null_map = *nullable_nested->tryGetNullMapData();
             const auto & offsets = col_array.getOffsets();
             const size_t rows = offsets.size();
             auto row_null_map = ColumnUInt8::create(rows, UInt8(0));
@@ -1625,7 +1627,9 @@ ColumnPtr FunctionCast::convertQBitToArray(ColumnsWithTypeAndName & arguments, c
     /// (CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN) or masks it via wrapInNullable — so untransposing it
     /// would be wasted work. For a wide QBit a block of NULLs would dominate time. This mirrors the
     /// Array -> QBit path, which inserts default values for NULL rows instead of transposing them.
-    const NullMap * null_map = nullable_source ? nullable_source->tryGetNullMapData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (nullable_source)
+        null_map = nullable_source->tryGetNullMapData();
 
     auto data_column = ColumnVector<FloatType>::create();
     auto & result_data = data_column->getData();
@@ -2061,7 +2065,7 @@ std::optional<std::pair<ColumnPtr, DataTypePtr>> removeNullableForCast(
     {
         const auto & col_nullable = assert_cast<const ColumnNullable &>(*src_column);
         auto nested_type = assert_cast<const DataTypeNullable &>(*src_type).getNestedType();
-        const auto * null_map = col_nullable.tryGetNullMapData();
+        auto null_map = col_nullable.tryGetNullMapData();
         if (!null_map || memoryIsZero(null_map->data(), 0, null_map->size()))
             return std::make_pair(col_nullable.getNestedColumnPtr(), nested_type);
         return std::make_pair(col_nullable.getNestedColumnWithDefaultOnNull(), nested_type);
@@ -2303,7 +2307,7 @@ DataTypePtr getPromotedTypeForDynamic(const DataTypePtr & type, const FormatSett
 /// True if the DateTime64 values in rows [begin, end) fit DateTime64(9), the type their promotion casts to.
 /// A later value would saturate there, while the parser keeps its text as a String. Expects no LowCardinality,
 /// see recursiveRemoveLowCardinality.
-bool fitsIntoMaxScaleDateTime64(const IColumn & column, const IDataType & type, size_t begin, size_t end, const NullMap * null_map = nullptr)
+bool fitsIntoMaxScaleDateTime64(const IColumn & column, const IDataType & type, size_t begin, size_t end, std::optional<NullMapView> null_map = std::nullopt)
 {
     if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
     {
@@ -2350,7 +2354,7 @@ bool fitsIntoMaxScaleDateTime64(const IColumn & column, const IDataType & type)
 }
 
 template <typename T>
-bool hasNonFiniteValues(const IColumn & column, size_t begin, size_t end, const NullMap * null_map)
+bool hasNonFiniteValues(const IColumn & column, size_t begin, size_t end, std::optional<NullMapView> null_map)
 {
     const auto & data = assert_cast<const ColumnVector<T> &>(column).getData();
     for (size_t i = begin; i < end; ++i)
@@ -2365,7 +2369,7 @@ bool hasNonFiniteValues(const IColumn & column, size_t begin, size_t end, const 
 
 /// True if a floating-point column holds inf or nan in rows [begin, end). JSON text writes them as strings,
 /// so the parser infers String for them, while a CAST keeps the float type.
-bool hasNonFiniteFloats(const IColumn & column, const IDataType & type, size_t begin, size_t end, const NullMap * null_map = nullptr)
+bool hasNonFiniteFloats(const IColumn & column, const IDataType & type, size_t begin, size_t end, std::optional<NullMapView> null_map = std::nullopt)
 {
     if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
     {
@@ -2403,7 +2407,7 @@ bool hasNonFiniteFloats(const IColumn & column, const IDataType & type)
 
 /// True if the UInt64 values in rows [begin, end) fit Int64, the type their promotion casts to. The parser
 /// infers UInt64 for a larger value. Expects no LowCardinality, see recursiveRemoveLowCardinality.
-bool uint64ValuesFitInt64(const IColumn & column, const IDataType & type, size_t begin, size_t end, const NullMap * null_map = nullptr)
+bool uint64ValuesFitInt64(const IColumn & column, const IDataType & type, size_t begin, size_t end, std::optional<NullMapView> null_map = std::nullopt)
 {
     if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
     {
@@ -2596,7 +2600,7 @@ bool castMatchesParse(const ColumnPtr & column, const DataTypePtr & from, const 
     auto all_values_convert_exactly = [&]
     {
         auto probe = castColumnAccurateOrNull({column, from, ""}, makeNullable(to_inner));
-        const auto * null_map = assert_cast<const ColumnNullable &>(*probe).tryGetNullMapData();
+        auto null_map = assert_cast<const ColumnNullable &>(*probe).tryGetNullMapData();
         return !null_map || memoryIsZero(null_map->data(), 0, null_map->size());
     };
 
@@ -4223,7 +4227,7 @@ FunctionCast::WrapperType FunctionCast::createColumnToVariantWrapper(const DataT
         if (const ColumnNullable * col_nullable = typeid_cast<const ColumnNullable *>(arguments.front().column.get()))
         {
             const auto & column = col_nullable->getNestedColumnPtr();
-            const auto * null_map = col_nullable->tryGetNullMapData();
+            auto null_map = col_nullable->tryGetNullMapData();
             IColumn::Filter filter;
             filter.reserve(column->size());
             auto discriminators = ColumnVariant::ColumnDiscriminators::create();
@@ -4598,32 +4602,32 @@ FunctionCast::WrapperType FunctionCast::createEnumWrapper(
         return createStringToEnumWrapper<ColumnFixedString, EnumType>(requested_result_is_nullable);
     else if (isNativeNumber(from_type))
     {
-        if (!settings.check_conversion_from_numbers_to_enum)
+        if (!settings.check_conversion_from_numbers_to_enum && cast_type == CastType::nonAccurate)
         {
             auto function = Function::createFromSettings(settings);
             return createFunctionAdaptor(function, from_type);
         }
 
         if (checkAndGetDataType<DataTypeInt8>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnInt8, EnumType>();
+            return createNumberToEnumWrapper<ColumnInt8, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeInt16>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnInt16, EnumType>();
+            return createNumberToEnumWrapper<ColumnInt16, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeInt32>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnInt32, EnumType>();
+            return createNumberToEnumWrapper<ColumnInt32, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeInt64>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnInt64, EnumType>();
+            return createNumberToEnumWrapper<ColumnInt64, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeUInt8>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnUInt8, EnumType>();
+            return createNumberToEnumWrapper<ColumnUInt8, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeUInt16>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnUInt16, EnumType>();
+            return createNumberToEnumWrapper<ColumnUInt16, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeUInt32>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnUInt32, EnumType>();
+            return createNumberToEnumWrapper<ColumnUInt32, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeUInt64>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnUInt64, EnumType>();
+            return createNumberToEnumWrapper<ColumnUInt64, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeFloat32>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnFloat32, EnumType>();
+            return createNumberToEnumWrapper<ColumnFloat32, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeFloat64>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnFloat64, EnumType>();
+            return createNumberToEnumWrapper<ColumnFloat64, EnumType>(requested_result_is_nullable);
     }
     else if (isEnum(from_type))
     {
@@ -4729,12 +4733,17 @@ FunctionCast::WrapperType FunctionCast::createStringToEnumWrapper(bool requested
 }
 
 template <typename ColumnNumberType, typename EnumType>
-FunctionCast::WrapperType FunctionCast::createNumberToEnumWrapper() const
+FunctionCast::WrapperType FunctionCast::createNumberToEnumWrapper(bool requested_result_is_nullable) const
 {
     using FieldType = EnumType::FieldType;
+    using ValueType = typename ColumnNumberType::ValueType;
 
-    return [function_name = cast_name] (
-        ColumnsWithTypeAndName & arguments, const DataTypePtr & res_type, const ColumnNullable * nullable_col, size_t /*input_rows_count*/)
+    const bool accurate_or_null = requested_result_is_nullable && cast_type == CastType::accurateOrNull;
+    const bool strict = cast_type != CastType::nonAccurate;
+    const bool check_value = settings.check_conversion_from_numbers_to_enum;
+
+    return [function_name = cast_name, accurate_or_null, strict, check_value] (
+        ColumnsWithTypeAndName & arguments, const DataTypePtr & res_type, const ColumnNullable * nullable_col, size_t /*input_rows_count*/) -> ColumnPtr
     {
         const auto & first_col = arguments.front().column.get();
         const auto & result_type = typeid_cast<const EnumType &>(*res_type);
@@ -4757,7 +4766,13 @@ FunctionCast::WrapperType FunctionCast::createNumberToEnumWrapper() const
 
         const auto default_enum_value = result_type.getValues().front().second;
 
-        const NullMap * null_map = nullable_col ? nullable_col->tryGetNullMapData() : nullptr;
+        std::optional<NullMapView> null_map;
+        if (nullable_col)
+            null_map = nullable_col->tryGetNullMapData();
+
+        ColumnUInt8::MutablePtr col_null_map_to;
+        if (accurate_or_null)
+            col_null_map_to = ColumnUInt8::create(size, false);
 
         for (size_t i = 0; i < size; ++i)
         {
@@ -4765,17 +4780,39 @@ FunctionCast::WrapperType FunctionCast::createNumberToEnumWrapper() const
             {
                 out_data[i] = default_enum_value;
             }
-            else
+            else if (accurate_or_null)
             {
                 FieldType converted_value;
-                if (!accurate::convertNumeric<typename ColumnNumberType::ValueType, FieldType, false>(in_data[i], converted_value))
+                if (isFinite(in_data[i]) && accurate::convertNumeric(in_data[i], converted_value)
+                    && (!check_value || result_type.hasValue(converted_value)))
+                {
+                    out_data[i] = converted_value;
+                }
+                else
+                {
+                    out_data[i] = default_enum_value;
+                    col_null_map_to->getData()[i] = true;
+                }
+            }
+            else
+            {
+                FieldType converted_value{};
+                const bool converted = isFinite(in_data[i])
+                    && (strict
+                        ? accurate::convertNumeric(in_data[i], converted_value)
+                        : accurate::convertNumeric<ValueType, FieldType, false>(in_data[i], converted_value));
+                if (!converted)
                     throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Value {} cannot be converted to enum type", toString(in_data[i]));
 
                 /// Validate that value exists in Enum (throws if not found)
-                (void)result_type.getNameForValue(converted_value);
+                if (check_value)
+                    (void)result_type.getNameForValue(converted_value);
                 out_data[i] = converted_value;
             }
         }
+
+        if (accurate_or_null)
+            return ColumnNullable::create(std::move(res), std::move(col_null_map_to));
 
         return res;
     };
@@ -4808,7 +4845,9 @@ FunctionCast::WrapperType FunctionCast::createEnumToStringWrapper() const
 
             if (auto * res_string = typeid_cast<ColumnString *>(res.get()))
             {
-                const auto * null_map = nullable_col ? nullable_col->tryGetNullMapData() : nullptr;
+                std::optional<NullMapView> null_map;
+                if (nullable_col)
+                    null_map = nullable_col->tryGetNullMapData();
                 auto & chars = res_string->getChars();
                 auto & offsets = res_string->getOffsets();
                 offsets.resize(size);
@@ -4882,7 +4921,9 @@ static FunctionCast::WrapperType createEnumToLowCardinalityStringWrapper(const D
     {
         const auto & data = typeid_cast<const typename EnumType::ColumnType &>(*arguments.front().column).getData();
         /// Set by a surrounding `Nullable(Tuple(...))`, whose NULL rows hold placeholder values.
-        const auto * null_map = nullable_source ? nullable_source->tryGetNullMapData() : nullptr;
+        std::optional<NullMapView> null_map;
+        if (nullable_source)
+            null_map = nullable_source->tryGetNullMapData();
         auto indexes = ColumnUInt32::create(data.size());
         auto & indexes_data = indexes->getData();
         for (size_t i = 0; i < data.size(); ++i)
@@ -5116,7 +5157,7 @@ FunctionCast::WrapperType FunctionCast::prepareRemoveNullable(
             {
                 /// The nested column of a NULL row holds a default, not a value to convert.
                 const auto & nullable_column = *exclude_nullable_column;
-                const auto & null_map = *nullable_column.tryGetNullMapData();
+                NullMapView null_map = *nullable_column.tryGetNullMapData();
                 const size_t rows_with_nulls = countBytesInFilter(null_map.data(), 0, input_rows_count);
 
                 if (rows_with_nulls == input_rows_count && input_rows_count != 0)
@@ -5159,15 +5200,15 @@ FunctionCast::WrapperType FunctionCast::prepareRemoveNullable(
             {
                 const auto & col = arguments[0].column;
                 const auto & nullable_col = assert_cast<const ColumnNullable &>(*col);
-                const auto * null_map = nullable_col.tryGetNullMapData();
+                auto null_map = nullable_col.tryGetNullMapData();
 
                 if (null_map && !memoryIsZero(null_map->data(), 0, null_map->size()))
                     throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type");
             }
 
             const ColumnNullable * nullable_source = typeid_cast<const ColumnNullable *>(arguments.front().column.get());
-            const NullMap * source_null_map
-                = report_failures_as_null && exclude_source_nulls && nullable_source ? nullable_source->tryGetNullMapData() : nullptr;
+            std::optional<NullMapView> source_null_map
+                = report_failures_as_null && exclude_source_nulls && nullable_source ? nullable_source->tryGetNullMapData() : std::nullopt;
             ColumnPtr tmp_res;
             if (source_null_map && !memoryIsZero(source_null_map->data(), 0, input_rows_count))
                 tmp_res = convertNotNullRows(wrapper, tmp_args, *source_null_map, nested_type, input_rows_count);
@@ -5276,7 +5317,9 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
                     if (!WhichDataType(result_type).isIPv4())
                         throw Exception(ErrorCodes::TYPE_MISMATCH, "Wrong result type {}. Expected IPv4", result_type->getName());
 
-                    const auto * null_map = column_nullable ? column_nullable->tryGetNullMapData() : nullptr;
+                    std::optional<NullMapView> null_map;
+                    if (column_nullable)
+                        null_map = column_nullable->tryGetNullMapData();
                     if (requested_result_is_nullable)
                         return convertToIPv4<IPStringToNumExceptionMode::Null>(arguments[0].column, null_map);
                     else if (settings.cast_ipv4_ipv6_default_on_conversion_error || settings.input_format_ipv4_default_on_conversion_error)
@@ -5300,7 +5343,9 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
                         throw Exception(
                             ErrorCodes::TYPE_MISMATCH, "Wrong result type {}. Expected IPv6", result_type->getName());
 
-                    const auto * null_map = column_nullable ? column_nullable->tryGetNullMapData() : nullptr;
+                    std::optional<NullMapView> null_map;
+                    if (column_nullable)
+                        null_map = column_nullable->tryGetNullMapData();
                     if (requested_result_is_nullable)
                         return convertToIPv6<IPStringToNumExceptionMode::Null>(arguments[0].column, null_map);
                     else if (settings.cast_ipv4_ipv6_default_on_conversion_error || settings.input_format_ipv6_default_on_conversion_error)
@@ -5328,7 +5373,9 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
                     throw Exception(
                         ErrorCodes::TYPE_MISMATCH, "Wrong result type {}. Expected IPv4", result_type->getName());
 
-                const auto * null_map = column_nullable ? column_nullable->tryGetNullMapData() : nullptr;
+                std::optional<NullMapView> null_map;
+                if (column_nullable)
+                    null_map = column_nullable->tryGetNullMapData();
                 if (requested_result_is_nullable)
                     return convertIPv6ToIPv4<IPStringToNumExceptionMode::Null>(arguments[0].column, null_map);
                 else if (settings.cast_ipv4_ipv6_default_on_conversion_error)

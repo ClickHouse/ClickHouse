@@ -24,6 +24,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <limits>
+#include <optional>
 #include <string_view>
 #include <unordered_set>
 
@@ -239,7 +240,7 @@ ColumnPtr XGBoostModel::predict(const Block & batch, const PredictParameters & p
     /// A `Nullable` feature is read through its nested column, and a NULL becomes NaN, the missing-value
     /// marker the matrix is created with below.
     VectorWithMemoryTracking<const IColumn *> feature_cols;
-    VectorWithMemoryTracking<const NullMap *> null_maps;
+    VectorWithMemoryTracking<std::optional<NullMapView>> null_maps;
     feature_cols.reserve(n_features);
     null_maps.reserve(n_features);
     for (const auto & name : feature_columns)
@@ -253,7 +254,7 @@ ColumnPtr XGBoostModel::predict(const Block & batch, const PredictParameters & p
         else
         {
             feature_cols.push_back(column);
-            null_maps.push_back(nullptr);
+            null_maps.push_back(std::nullopt);
         }
     }
 

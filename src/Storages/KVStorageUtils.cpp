@@ -252,7 +252,7 @@ bool traverseDAGFilterSingleColumn(
 
             const auto casted_set_ptr = castColumnAccurateOrNull(set_column, cast_target_type);
             const auto & casted_set_nullable = assert_cast<const ColumnNullable &>(*casted_set_ptr);
-            if (const auto * casted_set_null_map = casted_set_nullable.tryGetNullMapData())
+            if (auto casted_set_null_map = casted_set_nullable.tryGetNullMapData())
             {
                 for (char8_t i : *casted_set_null_map)
                 {

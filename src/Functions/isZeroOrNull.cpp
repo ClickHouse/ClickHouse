@@ -60,7 +60,7 @@ public:
         ColumnPtr res;
         if (const ColumnNullable * input_column_nullable = checkAndGetColumn<ColumnNullable>(input_column.get()))
         {
-            const NullMap * null_map = input_column_nullable->tryGetNullMapData();
+            std::optional<NullMapView> null_map = input_column_nullable->tryGetNullMapData();
             const IColumn * nested_column = &input_column_nullable->getNestedColumn();
 
             if (!castTypeToEither<

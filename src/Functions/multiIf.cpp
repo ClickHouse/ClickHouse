@@ -710,8 +710,8 @@ private:
             const ColumnNullable * nullable_col = checkAndGetColumn<ColumnNullable>(non_const_col);
             data_cols[i] = nullable_col ? assert_cast<const ColumnVectorOrDecimal<T> &>(nullable_col->getNestedColumn()).getData().data()
                                         : assert_cast<const ColumnVectorOrDecimal<T> &>(*non_const_col).getData().data();
-            /// nullptr if the source has no NULLs.
-            const auto * source_null_map = nullable_col ? nullable_col->tryGetNullMapData() : nullptr;
+            /// Empty if the source has no NULLs.
+            std::optional<NullMapView> source_null_map = nullable_col ? nullable_col->tryGetNullMapData() : std::nullopt;
             null_map_cols[i] = source_null_map ? source_null_map->data() : nullptr;
         }
 

@@ -251,7 +251,7 @@ protected:
 
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(filter_column.get()))
         {
-            if (const auto * nullmap = nullable->tryGetNullMapData())
+            if (auto nullmap = nullable->tryGetNullMapData())
             {
                 auto materialized = ColumnUInt8::create(rows_in_chunk);
                 auto & out = materialized->getData();
@@ -861,7 +861,7 @@ private:
 
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(filter_column.get()))
             {
-                if (const auto * nullmap = nullable->tryGetNullMapData())
+                if (auto nullmap = nullable->tryGetNullMapData())
                 {
                     auto materialized = ColumnUInt8::create(rows_in_chunk);
                     auto & filter_data = materialized->getData();

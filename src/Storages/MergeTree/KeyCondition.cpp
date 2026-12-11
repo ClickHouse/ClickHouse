@@ -2273,7 +2273,7 @@ static bool applyFunctionChainToColumn(
         /// plain `ColumnNullable`.
         result_column = result_column->convertToFullColumnIfConst();
         const auto & result_column_nullable = assert_cast<const ColumnNullable &>(*result_column);
-        if (const auto * null_map_data = result_column_nullable.tryGetNullMapData())
+        if (auto null_map_data = result_column_nullable.tryGetNullMapData())
         {
             for (char8_t i : *null_map_data)
             {
@@ -2409,7 +2409,7 @@ static bool applyFunctionChainToColumn(
         if (result_column->isNullable())
         {
             const auto & result_column_nullable = assert_cast<const ColumnNullable &>(*result_column);
-            if (const auto * null_map_data = result_column_nullable.tryGetNullMapData())
+            if (auto null_map_data = result_column_nullable.tryGetNullMapData())
             {
                 for (char8_t i : *null_map_data)
                 {
@@ -2957,7 +2957,7 @@ static bool finalizeTransformedColumn(ColumnPtr & column, DataTypePtr & type)
     if (column->isNullable())
     {
         const auto & n = assert_cast<const ColumnNullable &>(*column);
-        if (const auto * null_map = n.tryGetNullMapData())
+        if (auto null_map = n.tryGetNullMapData())
             for (char8_t b : *null_map)
                 if (b)
                     return false;
@@ -3163,7 +3163,7 @@ static bool castColumnWithoutNulls(
     const auto & n = assert_cast<const ColumnNullable &>(*probe_column);
 
     /// If we have any NULLs after cast, that means cast could not be applied accurately for all values
-    if (const auto * null_map = n.tryGetNullMapData())
+    if (auto null_map = n.tryGetNullMapData())
         for (char8_t b : *null_map)
             if (b)
                 return false;
@@ -3815,7 +3815,7 @@ static bool fixedStringElementsMatchOneString(const ColumnPtr & set_column)
 {
     const ColumnPtr full_column = set_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
     const IColumn * column = full_column.get();
-    const NullMap * null_map = nullptr;
+    std::optional<NullMapView> null_map;
     if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(column))
     {
         null_map = nullable_column->tryGetNullMapData();
@@ -3994,7 +3994,7 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         /// Marks the elements that are NULL in the set itself, e.g. the NULL in `notHas([1, NULL], x)`
         /// or a NULL row of a subquery set. Stays nullptr when the set element type is not Nullable.
         /// `Nothing` is another representation of an all-NULL literal array and is handled below.
-        const NullMap * source_null_map = nullptr;
+        std::optional<NullMapView> source_null_map;
         bool source_is_nullable = false;
         const bool source_is_nothing = WhichDataType(*set_element_type).isNothing();
 
@@ -4024,7 +4024,7 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         if (!cast_nullable_column)
             return false;
 
-        const NullMap * cast_failure_null_map = cast_nullable_column->tryGetNullMapData();
+        std::optional<NullMapView> cast_failure_null_map = cast_nullable_column->tryGetNullMapData();
         size_t set_size = cast_nullable_column->size();
 
         /// `Set::execute` casts the key into the set's type, so an element the cast above leaves NULL matches no key
@@ -4065,7 +4065,7 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
             if (cast_failure_null_map)
             {
                 auto cast_failure_null_map_copy = ColumnUInt8::create();
-                cast_failure_null_map_copy->getData().assign(*cast_failure_null_map);
+                cast_failure_null_map_copy->getData().assign(cast_failure_null_map->begin(), cast_failure_null_map->end());
                 null_map = std::move(cast_failure_null_map_copy);
             }
             auto nullable_set_column = ColumnNullable::create(cast_nullable_column->getNestedColumn().cloneResized(set_size), std::move(null_map));
@@ -6537,10 +6537,13 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
             if (float_literal_was_rewritten
                 && (float_rewrite_element.function == RPNElement::ALWAYS_TRUE || float_rewrite_element.function == RPNElement::ALWAYS_FALSE))
             {
-                /// A transformed constant already has the type of its key column, so only an untransformed
-                /// constant, which describes the predicate exactly, can fold here. A relaxed fold to
-                /// `ALWAYS_TRUE` would claim that every row matches.
-                chassert(!is_relaxed);
+                /// Only a constant that describes the predicate exactly can fold here. A transformed constant
+                /// usually has the type of its key column, but not always: with the key
+                /// `if(isNotNull(1), b, toStringCutToZero(1))` for `b UInt64`, the analyzer folds the key to `b`,
+                /// while the same expression applied to `b = 1e20` gives a `Float64`. A relaxed candidate
+                /// only implies the predicate, so a fold of it to a constant is not sound: decline it.
+                if (is_relaxed)
+                    return std::nullopt;
 
                 /// The comparison folded to a constant. Return it directly so `atom_map` does not
                 /// overwrite its `ALWAYS_TRUE` or `ALWAYS_FALSE` function.

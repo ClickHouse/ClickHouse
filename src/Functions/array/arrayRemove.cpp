@@ -167,7 +167,7 @@ ColumnPtr FunctionArrayRemove::executeImpl(
     {
         /// NULL in filter means comparison was indeterminate (e.g., tuple with NULL component).
         /// Treat as "not equal" → keep the element (filter = 1).
-        if (const auto * null_map = nullable_filter->tryGetNullMapData())
+        if (auto null_map = nullable_filter->tryGetNullMapData())
         {
             auto result_col = ColumnUInt8::create(nullable_filter->size());
             auto & result_data = result_col->getData();
@@ -185,7 +185,7 @@ ColumnPtr FunctionArrayRemove::executeImpl(
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Filter column for arrayRemove was not evaluated as ColumnUInt8 but as {}", filter_col->getDataType());
 
-    const IColumn::Filter & filter = filter_col_uint8->getData();
+    IColumn::FilterView filter = filter_col_uint8->getData();
     ColumnPtr filtered = arr_col->getData().filter(filter, -1);
 
     auto column_offsets = ColumnArray::ColumnOffsets::create(arr_offsets.size());

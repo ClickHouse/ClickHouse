@@ -230,10 +230,12 @@ public:
         value_cmp = value_cmp->convertToFullColumnIfConst();
 
         const auto & value_data = assert_cast<const ColumnUInt8 &>(*value_cmp).getData();
-        const ColumnUInt8::Container * left_nulls
-            = left_null_map ? &assert_cast<const ColumnUInt8 &>(*left_null_map).getData() : nullptr;
-        const ColumnUInt8::Container * right_nulls
-            = right_null_map ? &assert_cast<const ColumnUInt8 &>(*right_null_map).getData() : nullptr;
+        std::optional<NullMapView> left_nulls;
+        if (left_null_map)
+            left_nulls = assert_cast<const ColumnUInt8 &>(*left_null_map).getData();
+        std::optional<NullMapView> right_nulls;
+        if (right_null_map)
+            right_nulls = assert_cast<const ColumnUInt8 &>(*right_null_map).getData();
 
         auto res = ColumnUInt8::create(input_rows_count);
         auto & res_data = res->getData();

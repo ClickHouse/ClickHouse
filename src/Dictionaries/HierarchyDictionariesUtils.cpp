@@ -86,7 +86,7 @@ namespace
                 {key_type},
                 key_not_in_storage_default_value_column);
 
-            const PaddedPODArray<UInt8> * in_key_column_nullable_mask = nullptr;
+            std::optional<PaddedSpan<const UInt8>> in_key_column_nullable_mask;
 
             ColumnPtr parent_key_column_non_null = hierarchical_attribute_parent_key_column;
             if (hierarchical_attribute_parent_key_column->isNullable())
@@ -173,7 +173,7 @@ ColumnPtr getKeysHierarchyDefaultImplementation(
     size_t hierarchical_attribute_index = *dictionary_structure.hierarchical_attribute_index;
     const auto & hierarchical_attribute = dictionary_structure.attributes[hierarchical_attribute_index];
 
-    const PaddedPODArray<UInt64> & requested_keys = key_column_typed->getData();
+    PaddedSpan<const UInt64> requested_keys = key_column_typed->getData();
     ChildToParentHierarchicalContext child_to_parent_hierarchical_context
         = getChildToParentHierarchicalContext(dictionary, hierarchical_attribute, requested_keys, key_type);
 
@@ -235,7 +235,7 @@ ColumnUInt8::Ptr getKeysIsInHierarchyDefaultImplementation(
     size_t hierarchical_attribute_index = *dictionary_structure.hierarchical_attribute_index;
     const auto & hierarchical_attribute = dictionary_structure.attributes[hierarchical_attribute_index];
 
-    const PaddedPODArray<UInt64> & requested_keys = key_column_typed->getData();
+    PaddedSpan<const UInt64> requested_keys = key_column_typed->getData();
     ChildToParentHierarchicalContext child_to_parent_hierarchical_context
         = getChildToParentHierarchicalContext(dictionary, hierarchical_attribute, requested_keys, key_type);
 

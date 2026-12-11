@@ -163,7 +163,7 @@ struct PuffinColumnThetaSketch::Impl
         }
     }
 
-    void update(const ColumnPtr & column, const NullMap * null_map)
+    void update(const ColumnPtr & column, std::optional<NullMapView> null_map)
     {
         const auto encoded = encode(column);
         for (size_t i = 0; i < encoded->size(); ++i)
@@ -207,10 +207,10 @@ void PuffinColumnThetaSketch::update(const IColumn & column)
 {
     const ColumnPtr full_column = column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
     ColumnPtr nested = full_column;
-    const NullMap * null_map = nullptr;
+    std::optional<NullMapView> null_map;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(full_column.get()))
     {
-        /// nullptr if the column has no null map, which means it has no NULLs.
+        /// `std::nullopt` if the column has no null map, which means it has no NULLs.
         null_map = nullable->tryGetNullMapData();
         nested = nullable->getNestedColumnPtr();
     }

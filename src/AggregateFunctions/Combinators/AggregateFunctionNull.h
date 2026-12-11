@@ -530,7 +530,7 @@ public:
     {
         const ColumnNullable * column = assert_cast<const ColumnNullable *>(columns[0]);
         const IColumn * nested_column = &column->getNestedColumn();
-        const auto * null_map_data = column->tryGetNullMapData();
+        auto null_map_data = column->tryGetNullMapData();
         if (!null_map_data)
         {
             /// No NULLs.
@@ -564,7 +564,7 @@ public:
     {
         const ColumnNullable * column = assert_cast<const ColumnNullable *>(columns[0]);
         const IColumn * nested_column = &column->getNestedColumn();
-        const auto * null_map_data = column->tryGetNullMapData();
+        auto null_map_data = column->tryGetNullMapData();
         if (!null_map_data)
         {
             /// No NULLs.
@@ -727,7 +727,7 @@ private:
     {
         const ColumnNullable * column = assert_cast<const ColumnNullable *>(columns[0]);
         /// A column without a null map has no NULLs.
-        const auto * null_map_data = column->tryGetNullMapData();
+        auto null_map_data = column->tryGetNullMapData();
         const UInt8 * null_map = null_map_data ? null_map_data->data() : nullptr;
         const bool has_nulls = null_map && !memoryIsZero(null_map, row_begin, row_end);
         if (if_argument_pos >= 0 || (has_nulls && hasManyNulls(null_map, row_begin, row_end)))
@@ -1199,7 +1199,7 @@ public:
                 const ColumnNullable & nullable_col = assert_cast<const ColumnNullable &>(*columns[i]);
                 nested_columns[i] = &nullable_col.getNestedColumn();
                 /// The columns without a null map have no NULLs.
-                if (const auto * null_map = nullable_col.tryGetNullMapData())
+                if (auto null_map = nullable_col.tryGetNullMapData())
                     nullable_filters.push_back(null_map->data());
             }
             else

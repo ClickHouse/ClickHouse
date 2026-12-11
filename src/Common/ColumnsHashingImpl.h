@@ -510,7 +510,7 @@ protected:
         if constexpr (nullable)
         {
             /// A column without a null map has no NULLs.
-            if (const auto * null_map_container = checkAndGetColumn<ColumnNullable>(*column).tryGetNullMapData())
+            if (auto null_map_container = checkAndGetColumn<ColumnNullable>(*column).tryGetNullMapData())
             {
                 null_map_data = null_map_container->data();
                 /// Scan the null map once per block. Any non-zero byte means NULL (some deserializers

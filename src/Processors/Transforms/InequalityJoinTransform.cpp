@@ -461,7 +461,7 @@ InequalityJoinAlgorithm::SideValidity InequalityJoinAlgorithm::materializeSide(s
         const IColumn * key = comparison_keys[key_index].get();
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(key))
         {
-            if (const auto * null_map = nullable->tryGetNullMapData())
+            if (auto null_map = nullable->tryGetNullMapData())
                 exclude_rows([&](size_t row) { return (*null_map)[row] != 0; });
             key = &nullable->getNestedColumn();
         }
@@ -1200,7 +1200,7 @@ IColumn::Filter InequalityJoinAlgorithm::evaluateResidualMask(const ColumnUInt64
     IColumn::Filter mask(num_pairs);
     if (const auto * nullable = checkAndGetColumn<ColumnNullable>(result.get()))
     {
-        const auto * null_map = nullable->tryGetNullMapData();
+        auto null_map = nullable->tryGetNullMapData();
         const auto & values = assert_cast<const ColumnUInt8 &>(nullable->getNestedColumn()).getData();
         if (null_map)
         {

@@ -115,7 +115,7 @@ public:
 
             /// Return the negated null map.
             auto res_column = ColumnUInt8::create(input_rows_count);
-            const auto & src_data = *nullable->tryGetNullMapData();
+            NullMapView src_data = *nullable->tryGetNullMapData();
             auto & res_data = assert_cast<ColumnUInt8 &>(*res_column).getData();
             vector(src_data, res_data);
             return res_column;
@@ -151,7 +151,7 @@ private:
     }
 
     template <typename IndexType>
-    static void vectorIndexNotEquals(const PaddedPODArray<IndexType> & indexes, size_t null_index, PaddedPODArray<UInt8> & res)
+    static void vectorIndexNotEquals(PaddedSpan<const IndexType> indexes, size_t null_index, PaddedPODArray<UInt8> & res)
     {
         const IndexType null_position = static_cast<IndexType>(null_index);
         const IndexType * __restrict src = indexes.data();

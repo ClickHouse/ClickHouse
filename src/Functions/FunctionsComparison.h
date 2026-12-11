@@ -1166,8 +1166,8 @@ private:
         if (!((c0_string || c0_fixed_string || c0_const) && (c1_string || c1_fixed_string || c1_const)))
             return nullptr;
 
-        const ColumnString::Chars * c0_const_chars = nullptr;
-        const ColumnString::Chars * c1_const_chars = nullptr;
+        std::optional<ColumnString::CharsView> c0_const_chars;
+        std::optional<ColumnString::CharsView> c1_const_chars;
         ColumnString::Offset c0_const_size = 0;
         ColumnString::Offset c1_const_size = 0;
         const ColumnString      * c0_const_string       = nullptr;
@@ -1182,12 +1182,12 @@ private:
 
             if (c0_const_string)
             {
-                c0_const_chars = &c0_const_string->getChars();
+                c0_const_chars = c0_const_string->getChars();
                 c0_const_size = c0_const_string->getDataAt(0).size();
             }
             else if (c0_const_fixed_string)
             {
-                c0_const_chars = &c0_const_fixed_string->getChars();
+                c0_const_chars = c0_const_fixed_string->getChars();
                 c0_const_size = c0_const_fixed_string->getN();
             }
             else
@@ -1201,12 +1201,12 @@ private:
 
             if (c1_const_string)
             {
-                c1_const_chars = &c1_const_string->getChars();
+                c1_const_chars = c1_const_string->getChars();
                 c1_const_size = c1_const_string->getDataAt(0).size();
             }
             else if (c1_const_fixed_string)
             {
-                c1_const_chars = &c1_const_fixed_string->getChars();
+                c1_const_chars = c1_const_fixed_string->getChars();
                 c1_const_size = c1_const_fixed_string->getN();
             }
             else
@@ -1616,8 +1616,8 @@ private:
         ColumnPtr full_elements0;
         ColumnPtr full_elements1;
         /// Null maps of the gathered elements (nullptr when the elements are not `Nullable`).
-        const NullMap * null_map0 = nullptr;
-        const NullMap * null_map1 = nullptr;
+        std::optional<NullMapView> null_map0;
+        std::optional<NullMapView> null_map1;
         /// Per row: the aligned prefix length both arrays share.
         PaddedPODArray<UInt64> common_lengths;
         /// Per row: whether array0 is shorter(-1), equals(0), bigger(1) than array1.
@@ -1724,7 +1724,7 @@ private:
         {
             /// A `Nothing` side is masked when all its gathered elements are NULL. With no elements, this holds
             /// even if the `Nullable` column has no null map.
-            auto masked = [&](size_t arg, const NullMap * null_map)
+            auto masked = [&](size_t arg, std::optional<NullMapView> null_map)
             {
                 if (!isNothing(removeLowCardinality(gathered.element_args[arg].type)))
                     return false;
@@ -1763,7 +1763,7 @@ private:
         const auto & element_equals = assert_cast<const ColumnUInt8 &>(*equals_col).getData();
 
         /// Fold the unwrapped null maps into element-level equality using array NULL semantics.
-        auto elem_is_null = [](const NullMap * null_map, size_t j) -> bool { return null_map && (*null_map)[j]; };
+        auto elem_is_null = [](std::optional<NullMapView> null_map, size_t j) -> bool { return null_map && (*null_map)[j]; };
 
         /// Null-safe element equality: a NULL is equal only to another NULL.
         auto elements_equal = [&](size_t j) -> bool
@@ -1818,7 +1818,7 @@ private:
         const auto & element_order = assert_cast<const ColumnUInt8 &>(*order_col).getData();
 
         /// Fold the unwrapped null maps into element-level equality/order using array NULL semantics.
-        auto elem_is_null = [](const NullMap * null_map, size_t j) -> bool { return null_map && (*null_map)[j]; };
+        auto elem_is_null = [](std::optional<NullMapView> null_map, size_t j) -> bool { return null_map && (*null_map)[j]; };
 
         /// Null-safe element equality: a NULL is equal only to another NULL.
         auto elements_equal = [&](size_t j) -> bool

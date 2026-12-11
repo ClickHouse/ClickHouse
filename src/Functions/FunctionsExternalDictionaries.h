@@ -759,7 +759,7 @@ private:
         /// A NULL key takes NULL from the key's null map after the lookup, so it never takes the default.
         if (const auto * nullable_key = checkAndGetColumn<ColumnNullable>(nullable_key_column.get()))
         {
-            if (const auto * null_map = nullable_key->tryGetNullMapData())
+            if (auto null_map = nullable_key->tryGetNullMapData())
             {
                 chassert(null_map->size() == default_mask.size());
                 for (size_t i = 0; i < default_mask.size(); ++i)

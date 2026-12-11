@@ -25,6 +25,7 @@
 #include <base/extended_types.h>
 
 #include <limits>
+#include <optional>
 #include <type_traits>
 
 #if USE_EMBEDDED_COMPILER
@@ -113,7 +114,7 @@ private:
     static void calculateForNumericType(
         auto & result_data,
         const Columns & input_columns,
-        const VectorWithMemoryTracking<const ColumnUInt8::Container *> & input_null_maps,
+        const VectorWithMemoryTracking<std::optional<NullMapView>> & input_null_maps,
         ColumnUInt8::Container & result_null_map_data,
         size_t input_rows_count)
     {
@@ -183,7 +184,7 @@ private:
     static void calculateForDecimalType(
         auto & result_data,
         const Columns & input_columns,
-        const VectorWithMemoryTracking<const ColumnUInt8::Container *> & input_null_maps,
+        const VectorWithMemoryTracking<std::optional<NullMapView>> & input_null_maps,
         ColumnUInt8::Container & result_null_map_data,
         size_t input_rows_count)
     {
@@ -251,7 +252,7 @@ private:
         Columns columns;
         columns.reserve(converted_columns.size());
 
-        VectorWithMemoryTracking<const ColumnUInt8::Container *> input_null_maps;
+        VectorWithMemoryTracking<std::optional<NullMapView>> input_null_maps;
         ColumnUInt8::MutablePtr result_null_map;
         ColumnUInt8::Container * result_null_map_data = nullptr;
 
@@ -267,7 +268,7 @@ private:
             {
                 const auto * col_nullable = assert_cast<const ColumnNullable *>(col.get());
                 columns.emplace_back(col_nullable->getNestedColumnPtr());
-                /// nullptr if the column has no NULLs.
+                /// `std::nullopt` if the column has no NULLs.
                 input_null_maps.emplace_back(col_nullable->tryGetNullMapData());
             }
         }

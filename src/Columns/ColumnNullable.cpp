@@ -171,7 +171,7 @@ const UInt8 * getZeros(size_t /*size*/)
 
 const UInt8 * ColumnNullable::getNullMapRawDataOrZeros() const
 {
-    if (const auto * map = tryGetNullMapData())
+    if (const auto map = tryGetNullMapData())
         return map->data();
     if (size() > zeros_size)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Too many rows in a Nullable column without a null map: {}", size());
@@ -192,7 +192,7 @@ ColumnPtr ColumnNullable::convertToFullIfWrapped() const
 
 bool ColumnNullable::dropNullMapIfNoNulls()
 {
-    const auto * map = tryGetNullMapData();
+    const auto map = tryGetNullMapData();
     if (!map)
         return true;
 
@@ -216,7 +216,7 @@ std::string_view ColumnNullable::getDataAt(size_t n) const
 
 void ColumnNullable::updateHashWithValue(size_t n, SipHash & hash) const
 {
-    const auto * arr = tryGetNullMapData();
+    const auto arr = tryGetNullMapData();
     const UInt8 is_null = arr ? (*arr)[n] : 0;
     hash.update(is_null);
     if (is_null == 0)
@@ -226,7 +226,7 @@ void ColumnNullable::updateHashWithValue(size_t n, SipHash & hash) const
 void ColumnNullable::updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const
 {
     nested_column->updateHashWithValueRange(begin, end, hash);
-    if (const auto * arr = tryGetNullMapData())
+    if (const auto arr = tryGetNullMapData())
         hash.update(reinterpret_cast<const char *>(&(*arr)[begin]), (end - begin) * sizeof((*arr)[0]));
     else
         updateHashWithZeros(hash, end - begin);
@@ -237,7 +237,7 @@ void ColumnNullable::computeHashInto(size_t row_begin, size_t row_end, UInt32 * 
     /// A NULL row must hash to a fixed value, independent of the bytes that happen to sit in the
     /// nested column for that row, so two SQL-equal NULL keys route identically. The nested hash of
     /// null rows is replaced with `WEAK_HASH32_INITIAL_VALUE`. See IColumn::computeHashInto.
-    const auto * map = tryGetNullMapData();
+    const auto map = tryGetNullMapData();
     if (!map)
     {
         nested_column->computeHashInto(row_begin, row_end, hash_out, initial);
@@ -280,7 +280,7 @@ MutableColumnPtr ColumnNullable::cloneResized(size_t new_size) const
 {
     MutableColumnPtr new_nested_col = nested_column->cloneResized(new_size);
 
-    const auto * map = tryGetNullMapData();
+    const auto map = tryGetNullMapData();
     /// No NULLs are added if the column is not extended.
     if (new_size == 0 || (!map && new_size <= size()))
         return ColumnNullable::create(std::move(new_nested_col));
@@ -381,7 +381,7 @@ void ColumnNullable::insertData(const char * pos, size_t length)
 
 std::string_view ColumnNullable::serializeValueIntoArena(size_t n, Arena & arena, char const *& begin, const IColumn::SerializationSettings * settings) const
 {
-    const auto * arr = tryGetNullMapData();
+    const auto arr = tryGetNullMapData();
     const UInt8 is_null = arr ? (*arr)[n] : 0;
 
     /// First serialize the NULL map byte.
@@ -401,7 +401,7 @@ std::string_view ColumnNullable::serializeValueIntoArena(size_t n, Arena & arena
 
 char * ColumnNullable::serializeValueIntoMemory(size_t n, char * memory, const IColumn::SerializationSettings * settings) const
 {
-    const auto * arr = tryGetNullMapData();
+    const auto arr = tryGetNullMapData();
     const UInt8 is_null = arr ? (*arr)[n] : 0;
 
     *memory = is_null;
@@ -507,7 +507,7 @@ void ColumnNullable::doInsertFrom(const IColumn & src, size_t n)
 #endif
 {
     const ColumnNullable & src_concrete = assert_cast<const ColumnNullable &>(src);
-    const auto * src_null_map = src_concrete.tryGetNullMapData();
+    const auto src_null_map = src_concrete.tryGetNullMapData();
     const UInt8 is_null = src_null_map ? (*src_null_map)[n] : 0;
     if (is_null)
         materializeNullMap();
@@ -816,7 +816,7 @@ size_t ColumnNullable::getEqualRangeEndAssumeSorted(size_t begin, size_t end, in
     if (begin >= end)
         return begin;
 
-    const auto * map = tryGetNullMapData();
+    const auto map = tryGetNullMapData();
     if (!map)
         return nested_column->getEqualRangeEndAssumeSorted(begin, end, nan_direction_hint);
 
@@ -1152,7 +1152,7 @@ void ColumnNullable::reserve(size_t n)
 
 size_t ColumnNullable::capacity() const
 {
-    if (const auto * map = tryGetNullMapData())
+    if (const auto * map = tryGetNullMapColumn())
         return map->capacity();
     return nested_column->capacity();
 }
@@ -1283,7 +1283,7 @@ void getExtremesWithNulls(const IColumn & nested_column, NullMapView null_array,
 
 void ColumnNullable::getExtremes(Field & min, Field & max, size_t start, size_t end) const
 {
-    if (const auto * map = tryGetNullMapData())
+    if (const auto map = tryGetNullMapData())
         getExtremesWithNulls(*nested_column, *map, min, max, start, end);
     else
         nested_column->getExtremes(min, max, start, end);
@@ -1292,7 +1292,7 @@ void ColumnNullable::getExtremes(Field & min, Field & max, size_t start, size_t 
 
 void ColumnNullable::getExtremesNullLast(Field & min, Field & max, size_t start, size_t end) const
 {
-    if (const auto * map = tryGetNullMapData())
+    if (const auto map = tryGetNullMapData())
         getExtremesWithNulls(*nested_column, *map, min, max, start, end, true);
     else
         nested_column->getExtremes(min, max, start, end);
@@ -1427,7 +1427,7 @@ void ColumnNullable::updateAt(const IColumn & src, size_t dst_pos, size_t src_po
 
 ColumnPtr ColumnNullable::getNestedColumnWithDefaultOnNull() const
 {
-    const auto * map = tryGetNullMapData();
+    const auto map = tryGetNullMapData();
     if (!map)
         return nested_column;
 
@@ -1554,7 +1554,7 @@ void ColumnNullable::batchSerializeAsComparable(
 
     validateNestedComparable();
 
-    const auto * map = tryGetNullMapData();
+    const auto map = tryGetNullMapData();
     if (!map)
     {
         batchSerializeAsComparableImpl(
@@ -1669,7 +1669,7 @@ ColumnPtr removeNullableOrLowCardinalityNullable(const ColumnPtr & column)
 
 bool ColumnNullable::hasOnlyTypeDefaults() const
 {
-    const auto * data = tryGetNullMapData();
+    const auto data = tryGetNullMapData();
     if (!data)
         return empty();
     if (data->empty())

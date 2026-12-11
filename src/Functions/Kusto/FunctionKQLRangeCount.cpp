@@ -14,6 +14,7 @@
 
 #include <cmath>
 #include <limits>
+#include <optional>
 
 namespace DB
 {
@@ -64,7 +65,7 @@ public:
             ColumnPtr full_column; /// Owns the column `values` and `nulls` point into.
             const IColumn * values = nullptr;
             DataTypePtr type;
-            const NullMap * nulls = nullptr;
+            std::optional<NullMapView> nulls;
         };
 
         std::array<Operand, 3> operands;

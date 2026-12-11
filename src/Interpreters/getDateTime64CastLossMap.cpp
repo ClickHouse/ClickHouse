@@ -102,7 +102,7 @@ ColumnPtr getDateTime64CastLossMap(
     {
         const auto & nullable = assert_cast<const ColumnNullable &>(*column);
         /// An all-NULL source has no timestamp to check and needs no structural conversion.
-        const auto * nulls = nullable.tryGetNullMapData();
+        auto nulls = nullable.tryGetNullMapData();
         if (nulls && countBytesInFilter(*nulls) == nullable.size())
             return {};
 

@@ -84,7 +84,7 @@ namespace impl
     /// `column_description` is for the message of the exception, as well as `dictionary`.
     RangeStorageValues toRangeStorageValues(
         const IColumn & column,
-        const NullMap * null_map,
+        std::optional<NullMapView> null_map,
         bool null_is_greatest,
         const DataTypePtr & range_type,
         const IDictionary & dictionary,
@@ -511,7 +511,7 @@ ColumnUInt8::Ptr RangeHashedDictionary<dictionary_key_type>::hasKeys(const Colum
     size_t keys_found = 0;
 
     const auto range_values = impl::toRangeStorageValues(
-        *range_column_updated, nullptr, false, dict_struct.range_min->type, *this, "range");
+        *range_column_updated, std::nullopt, false, dict_struct.range_min->type, *this, "range");
 
     std::visit([&](const auto & key_attribute_container)
     {
@@ -559,7 +559,7 @@ size_t RangeHashedDictionary<dictionary_key_type>::findValueIndexes(const Column
     const size_t keys_size = keys_extractor.getKeysSize();
     value_indexes.resize(keys_size);
 
-    const auto range_values = impl::toRangeStorageValues(*range_column, nullptr, false, dict_struct.range_min->type, *this, "range");
+    const auto range_values = impl::toRangeStorageValues(*range_column, std::nullopt, false, dict_struct.range_min->type, *this, "range");
 
     std::visit(
         [&](const auto & key_attribute_container)
@@ -887,8 +887,8 @@ void RangeHashedDictionary<dictionary_key_type>::blockToAttributes(const Block &
     const auto * min_range_column = block.getByPosition(block_attributes_skip_offset).column.get();
     const auto * max_range_column = block.getByPosition(block_attributes_skip_offset + 1).column.get();
 
-    const NullMap * min_range_null_map = nullptr;
-    const NullMap * max_range_null_map = nullptr;
+    std::optional<NullMapView> min_range_null_map;
+    std::optional<NullMapView> max_range_null_map;
 
     if (const auto * min_range_column_nullable = checkAndGetColumn<ColumnNullable>(min_range_column))
     {
