@@ -21,11 +21,13 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/PreparedSets.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTQualifiedAsterisk.h>
 #include <Planner/CollectSets.h>
@@ -77,11 +79,15 @@ struct CoreAnalysisResult
 /// `db.table.column` qualifier). The parts are split on dots again, because an identifier built from
 /// a column name (e.g. `my.json.b` for a subcolumn of the column `my.json`) may keep the dots inside a
 /// single part, while the analyzer resolves it part by part. Returns false if the expression contains
-/// a wildcard, a column matcher, or a parameterized identifier - those may reference columns not
-/// named in the AST.
+/// a wildcard, a column matcher, a parameterized identifier, or a call of a SQL UDF - those may reference
+/// columns not named in the AST: the body of a SQL UDF can read a column that is not its argument
+/// (`u -> u + y`), and the analyzer inlines it only later.
 static bool collectReferencedNames(const IAST & ast, NameSet & prefixes, NameSet & full_names)
 {
     checkStackSize();
+
+    if (const auto * function = ast.as<ASTFunction>(); function && UserDefinedSQLFunctionFactory::instance().has(function->name))
+        return false;
 
     if (ast.as<ASTAsterisk>() || ast.as<ASTQualifiedAsterisk>()
         || ast.as<ASTColumnsRegexpMatcher>() || ast.as<ASTColumnsListMatcher>()

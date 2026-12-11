@@ -356,7 +356,8 @@ void appendLambdaColumnName(
     ActionsDAG capture_dag,
     WriteBuffer & out,
     const ContextPtr & context,
-    bool legacy)
+    bool legacy,
+    bool constants_by_value)
 {
     writeString("lambda(tuple(", out);
     bool first = true;
@@ -373,7 +374,9 @@ void appendLambdaColumnName(
     /// The lambda body is a value expression whose reconstructed name must match the original
     /// expression exactly, so truthiness-only rewrites must not apply.
     ActionsDAGWithInversionPushDown inverted_capture_dag(capture_dag.getOutputs().at(0), context, /* boolean_context */ false);
-    appendColumnNameWithoutAlias(*inverted_capture_dag.predicate, out, context, legacy, /*remove_nullable_and_low_cardinality=*/ false);
+    /// The body of a key lambda is named as a key too: its constants must get the names of a key (`for_key`).
+    appendColumnNameWithoutAlias(
+        *inverted_capture_dag.predicate, out, context, legacy, /*remove_nullable_and_low_cardinality=*/ false, constants_by_value);
     writeChar(')', out);
 }
 
@@ -383,7 +386,8 @@ bool tryAppendConstantFunctionColumnName(
     const ActionsDAG::Node & node,
     WriteBuffer & out,
     const ContextPtr & context,
-    bool legacy)
+    bool legacy,
+    bool constants_by_value)
 {
     const auto * column_const = node.column.get();
     if (!column_const)
@@ -425,7 +429,7 @@ bool tryAppendConstantFunctionColumnName(
         capture_dag = ActionsDAG::merge(std::move(captured_columns_dag), std::move(capture_dag));
     }
 
-    appendLambdaColumnName(capture, std::move(capture_dag), out, context, legacy);
+    appendLambdaColumnName(capture, std::move(capture_dag), out, context, legacy, constants_by_value);
     return true;
 }
 
@@ -448,7 +452,7 @@ void appendColumnNameWithoutAlias(
             /// A constant-folded lambda is a `ColumnConst` of a `ColumnFunction`. Recover the
             /// `lambda(tuple(args), body)` AST form so the name aligns with what the index sample
             /// block produced for the same expression (the index goes through the old analyzer).
-            if (tryAppendConstantFunctionColumnName(node, out, context, legacy))
+            if (tryAppendConstantFunctionColumnName(node, out, context, legacy, constants_by_value))
                 break;
 
             /// A set or a lambda has no value to spell: keep its name. A set is found by its column, not by its name.
@@ -491,7 +495,7 @@ void appendColumnNameWithoutAlias(
                     capture_dag = ActionsDAG::merge(std::move(captured_columns_dag), std::move(capture_dag));
                 }
 
-                appendLambdaColumnName(*capture, std::move(capture_dag), out, context, legacy);
+                appendLambdaColumnName(*capture, std::move(capture_dag), out, context, legacy, constants_by_value);
                 break;
             }
             else
