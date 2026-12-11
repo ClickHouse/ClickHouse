@@ -1,0 +1,72 @@
+--- Partitions by date
+./2024.01.02 ./2024.01.02/quote ./2024.01.02/quote/.d ./2024.01.02/quote/bid ./2024.01.02/quote/sym ./2024.01.02/trade ./2024.01.02/trade/.d ./2024.01.02/trade/price ./2024.01.02/trade/size ./2024.01.02/trade/sym ./2024.01.03 ./2024.01.03/quote ./2024.01.03/quote/.d ./2024.01.03/quote/bid ./2024.01.03/quote/sym ./2024.01.03/trade ./2024.01.03/trade/.d ./2024.01.03/trade/price ./2024.01.03/trade/size ./2024.01.03/trade/sym ./2024.01.05 ./2024.01.05/trade ./2024.01.05/trade/.d ./2024.01.05/trade/price ./2024.01.05/trade/size ./2024.01.05/trade/sym ./sym
+2024-01-02	AAPL	185.5	100
+2024-01-02	MSFT	371	300
+2024-01-03	AAPL	184.25	400
+2024-01-03	MSFT	370.25	200
+2024-01-05	GOOG	140	500
+date	Date32
+sym	LowCardinality(String)
+price	Float64
+size	Nullable(Int64)
+2024-01-02	5	20
+2024-01-03	5	25
+5
+--- New rows in the old partitions and in the new ones
+2023-12-29	['TSLA']	700
+2024-01-02	['AAPL','MSFT','TSLA']	1000
+2024-01-03	['AAPL','MSFT']	600
+2024-01-05	['GOOG','TSLA']	1300
+2024-01-02	AAPL	185.5	100
+2024-01-02	MSFT	371	300
+2024-01-02	TSLA	250	600
+--- A table of one partition
+sym	LowCardinality(String)
+price	Float64
+size	Nullable(Int64)
+AAPL	185.5	100
+MSFT	371	300
+TSLA	250	600
+--- The partitions that a query does not need are not read
+4	1057.5
+6	1449.5
+1	251
+3	753
+8	3600
+--- Partitions by month, by year and by int
+month	Date32
+x	Nullable(Int64)
+2023-11-01	[0]
+2023-12-01	[1,2]
+2024-01-01	[3]
+2024-02-01	[4,5]
+year	Int32
+x	Nullable(Int64)
+2020	[0,3]
+2021	[1,4]
+2022	[2,5]
+int	Int64
+x	Nullable(Int64)
+0	[0,3]
+1000	[1,4]
+2000	[2,5]
+12
+./2023.11 ./2023.11/t ./2023.11/t/.d ./2023.11/t/x ./2023.12 ./2023.12/t ./2023.12/t/.d ./2023.12/t/x ./2024.01 ./2024.01/t ./2024.01/t/.d ./2024.01/t/x ./2024.02 ./2024.02/t ./2024.02/t/.d ./2024.02/t/x
+./2020 ./2020/t ./2020/t/.d ./2020/t/x ./2021 ./2021/t ./2021/t/.d ./2021/t/x ./2022 ./2022/t ./2022/t/.d ./2022/t/x
+./0 ./0/t ./0/t/.d ./0/t/x ./1000 ./1000/t ./1000/t/.d ./1000/t/x ./2000 ./2000/t ./2000/t/.d ./2000/t/x
+--- A database of two segments
+0	['s0','s5']
+1	['s1','s6']
+2	['s2','s7']
+3	['s3','s8']
+4	['s4','s9']
+0	2
+1	2
+2	2
+3	3
+4	3
+5	1
+./first ./first/0 ./first/0/t ./first/0/t/.d ./first/0/t/s ./first/2 ./first/2/t ./first/2/t/.d ./first/2/t/s ./first/4 ./first/4/t ./first/4/t/.d ./first/4/t/s ./par.txt ./sym
+./1 ./1/t ./1/t/.d ./1/t/s ./3 ./3/t ./3/t/.d ./3/t/s ./5 ./5/t ./5/t/.d ./5/t/s
+--- What cannot be done
+6

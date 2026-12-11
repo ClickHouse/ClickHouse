@@ -12263,6 +12263,10 @@ When `send_logs_level` forwards stateless-worker task logs to the coordinator, e
 Enable the `MSSQL` table engine and the `mssql` table function for integration with Microsoft SQL Server.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting."}) \
+    DECLARE(Bool, enable_kdb, false, R"(
+Enable the `KDB` table engine and the `kdb` table function for reading and writing the tables of kdb+ databases.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting."}) \
     DECLARE(Bool, enable_oracle, false, R"(
 Enable the `Oracle` table engine and the `oracle` table function for integration with Oracle Database.
 )", EXPERIMENTAL, \

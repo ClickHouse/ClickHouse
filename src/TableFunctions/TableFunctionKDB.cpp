@@ -1,0 +1,188 @@
+#include <Common/Exception.h>
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTSetQuery.h>
+#include <Storages/KDB/KDBSettings.h>
+#include <Storages/KDB/StorageKDB.h>
+#include <TableFunctions/ITableFunction.h>
+#include <TableFunctions/TableFunctionFactory.h>
+#include <TableFunctions/registerTableFunctions.h>
+
+
+namespace DB
+{
+
+namespace Setting
+{
+    extern const SettingsBool enable_kdb;
+}
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+    extern const int SUPPORT_IS_DISABLED;
+}
+
+namespace
+{
+
+class TableFunctionKDB : public ITableFunction
+{
+public:
+    static constexpr auto name = "kdb";
+    std::string getName() const override { return name; }
+
+    /// A table that does not exist yet gets the columns of the query that fills it: `INSERT INTO FUNCTION kdb(...) SELECT ...`.
+    /// Whether the table exists is found out when the function is executed, after the access is checked.
+    bool needStructureHint() const override { return true; }
+    void setStructureHint(const ColumnsDescription & structure_hint_) override { structure_hint = structure_hint_; }
+
+private:
+    StoragePtr executeImpl(
+        const ASTPtr & ast_function, ContextPtr context,
+        const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
+
+    const char * getStorageEngineName() const override { return "KDB"; }
+
+    ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
+    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+
+    std::optional<StorageKDB::Configuration> configuration;
+    ColumnsDescription structure_hint;
+};
+
+StoragePtr TableFunctionKDB::executeImpl(
+    const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const
+{
+    ColumnsDescription columns = isTableDefinition(cached_columns) ? cached_columns : getActualTableStructure(context, is_insert_query);
+
+    auto result = std::make_shared<StorageKDB>(
+        StorageID(getDatabaseName(), table_name),
+        *configuration,
+        columns,
+        ConstraintsDescription{},
+        String{},
+        partition_by,
+        context);
+
+    result->startup();
+    return result;
+}
+
+ColumnsDescription TableFunctionKDB::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
+{
+    /// The columns of a table that exists are the ones that its files have.
+    if (!structure_hint.empty() && !KDB::locateTable(configuration->path, configuration->table_name, configuration->policy).exists)
+        return structure_hint;
+    return StorageKDB::getTableStructureFromData(*configuration, context, structure_hint);
+}
+
+void TableFunctionKDB::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+{
+    /// A table that was created from the table function is loaded back without the setting, like a table of the engine.
+    if (!arguments_from_stored_definition && !context->getSettingsRef()[Setting::enable_kdb])
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "The `kdb` table function is experimental. Set the setting `enable_kdb` to enable it");
+
+    const auto & func_args = ast_function->as<ASTFunction &>();
+    if (!func_args.arguments)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function `kdb` must have arguments");
+
+    /// A copy: the query is left as it is, because it may be formatted and executed again (an asynchronous insert does that).
+    ASTs args = func_args.arguments->children;
+
+    KDBSettings settings;
+    for (auto it = args.begin(); it != args.end(); ++it)
+    {
+        if (const auto * settings_ast = (*it)->as<ASTSetQuery>())
+        {
+            settings.loadFromQuery(*settings_ast);
+            args.erase(it);
+            break;
+        }
+    }
+
+    configuration.emplace(StorageKDB::getConfiguration(args, settings, context));
+}
+
+}
+
+
+void registerTableFunctionKDB(TableFunctionFactory & factory)
+{
+    factory.registerFunction<TableFunctionKDB>({.description = R"DOCS_MD(
+Reads and writes the tables that kdb+ and KDB-X keep on disk: splayed tables, the tables of partitioned and segmented databases, and tables that are serialized into one file.
+
+ClickHouse reads and writes the files itself: neither kdb+ nor its libraries are needed.
+
+<Info>
+This is an experimental feature that may change in backwards-incompatible ways in future releases.
+Enable the `kdb` table function and the `KDB` table engine with the setting [enable_kdb](/reference/settings/session-settings/enable#enable_kdb):
+
+`SET enable_kdb = 1`.
+</Info>
+
+## Syntax {#syntax}
+
+```sql
+kdb(path[, table] [, SETTINGS name=value, ...])
+```
+
+## Arguments {#arguments}
+
+| Argument | Description                                                                                                                                                                                                                                                         |
+|----------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `path`   | The path to a table or to a database (see [Tables on disk](/reference/engines/table-engines/integrations/kdb#tables-on-disk)). On a server it has to be inside of [user_files_path](/reference/settings/server-settings/settings/user#user_files_path), and a path that is not absolute is a path in that directory. `clickhouse-local` uses any path. |
+| `table`  | The name of a table of the database at `path`. Optional.                                                                                                                                                                                                              |
+
+The [settings of the `KDB` table engine](/reference/engines/table-engines/integrations/kdb#settings), which tell how to compress the files that an `INSERT` creates, can be specified in a trailing `SETTINGS` clause.
+
+## Returned value {#returned-value}
+
+A table object with the columns that are found in the files of the kdb+ table. See the [`KDB` table engine](/reference/engines/table-engines/integrations/kdb#data-types) for the types of the columns, for the nulls, and for what can and what cannot be read and written.
+
+## Inserting {#inserting}
+
+`INSERT INTO FUNCTION kdb(...) SELECT ...` appends rows to a table. If the table does not exist, it is created with the columns of the `SELECT` query. To create a table of a partitioned database, write `PARTITION BY` with the name of the column of the partitions (`date`, `month`, `year` or `int`) after the function.
+
+If the table exists, the columns of the query go to the columns of the table by position, and the values are converted to the types of the columns of the table, as in any `INSERT ... SELECT` query.
+
+## Examples {#examples}
+
+Reading a splayed table and a table of a partitioned database:
+
+```sql
+SET enable_kdb = 1;
+
+SELECT * FROM kdb('db/instruments');
+
+SELECT date, sym, max(price) FROM kdb('db', 'trade') WHERE date = '2024-01-02' GROUP BY date, sym;
+```
+
+Looking at the columns of a table:
+
+```sql
+DESCRIBE kdb('db', 'trade');
+```
+
+Writing the result of a query as a table of a partitioned database, with compressed files:
+
+```sql
+INSERT INTO FUNCTION kdb('db', 'trade', SETTINGS compression_method = 'zstd') PARTITION BY date
+SELECT toDate32(time) AS date, time, sym, price, size FROM trades_in_clickhouse;
+```
+
+With `clickhouse-local`, to convert a kdb+ table to a Parquet file:
+
+```bash
+clickhouse-local --enable_kdb 1 --query "SELECT * FROM kdb('/data/db', 'trade') INTO OUTFILE 'trade.parquet'"
+```
+
+## See also {#see-also}
+
+- [The `KDB` table engine](/reference/engines/table-engines/integrations/kdb)
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
+}
+
+}

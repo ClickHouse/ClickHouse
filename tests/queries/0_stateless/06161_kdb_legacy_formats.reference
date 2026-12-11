@@ -1,0 +1,75 @@
+--- A splayed table of kdb+ before 3.6
+id	Nullable(Int64)
+price	Float64
+s	LowCardinality(String)
+tags	Array(Nullable(Int64))
+name	String
+u	Nullable(Int32)
+g	Nullable(Int16)
+1	1.5	a	[10,20]	hello	10	7
+2	2.5	c	[]		20	7
+3	nan		[30,40,50]	abc	30	8
+4	4.5	b	[60]	wxyz	40	8
+4
+--- New rows in it: the files stay in their formats, the indices are removed
+b
+a
+b
+c
+
+1	1.5	a	[10,20]	hello	10	7
+2	2.5	c	[]		20	7
+3	nan		[30,40,50]	abc	30	8
+4	4.5	b	[60]	wxyz	40	8
+5	5.5	new	[70,NULL]	more	50	5
+6	3	s6	[]	6	60	7
+7	3.5	s7	[0]	7	70	8
+8	4	s8	[0,1]	8	80	9
+old/sym: ff 01 0b 00 00 00 00 00, 27 bytes
+old/t/id: fe 20 07 00 00 00 00 00 00 00 00 00 00 00 00 00, 80 bytes
+old/t/price: fe 20 09 00 00 00 00 00 08 00 00 00 00 00 00 00, 80 bytes
+old/t/s: fe 73 79 6d 00 00 00 00 00 00 00 00 00 00 00 00 08 00 00 00 00 00 00 00, 56 bytes
+old/t/tags: fe 20 54 00 00 00 00 00 08 00 00 00 00 00 00 00, 80 bytes
+old/t/tags#: 0a 00 00 00 00 00 00 00, 88 bytes
+old/t/name: fe 20 57 00 00 00 00 00 08 00 00 00 00 00 00 00, 80 bytes
+old/t/name#: 68 65 6c 6c 6f 61 62 63, 19 bytes
+old/t/u: fe 20 06 00 00 00 00 00 08 00 00 00 00 00 00 00, 48 bytes
+old/t/g: fe 20 05 00 00 00 00 00 08 00 00 00 00 00 00 00, 32 bytes
+exact/sym: ff 01 0b 00 02 00 00 00, 14 bytes
+exact/t/s: fe 73 79 6d 00 00 00 00 00 00 00 00 00 00 00 00 05 00 00 00 00 00 00 00, 44 bytes
+--- A table in a file
+id	Nullable(Int64)
+sym	LowCardinality(String)
+str	String
+lists	Array(Nullable(Int32))
+en	LowCardinality(String)
+f	Float64
+d	Nullable(Date32)
+1	x	one	[1,NULL]	b	0.5	2000-01-01
+2	y		[]		nan	\N
+3		three	[3]	a	-1.5	2024-01-01
+1	x	one	[1,0]	b	0.5	2000-01-01
+2	y		[]		nan	1970-01-01
+3		three	[3]	a	-1.5	2024-01-01
+3	6
+	
+a	three
+2
+--- A keyed table
+k	Nullable(Int64)
+k2	LowCardinality(String)
+v	Float64
+1	p	0.5
+2	q	1.5
+1	p
+2	q
+--- A column whose rows are of different types does not prevent from reading the other columns
+1
+2
+2
+--- What is not a table
+--- Files that are not correct
+1
+2
+1
+2

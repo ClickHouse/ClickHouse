@@ -1,0 +1,108 @@
+#pragma once
+
+#include <Core/Block.h>
+#include <Core/Names.h>
+#include <Storages/KDB/KDBColumnReader.h>
+#include <Storages/KDB/KDBTypes.h>
+
+#include <functional>
+
+
+namespace DB::KDB
+{
+
+/// Which paths can be used. In the server, only the ones inside of `user_files_path`.
+struct PathPolicy
+{
+    bool restricted = false;
+    String user_files_path;
+
+    void check(const String & path) const;
+};
+
+/// How a table is kept.
+enum class TableForm : uint8_t
+{
+    /// A file with a serialized table. It can only be read.
+    Flat,
+    /// A directory with a file per column and the file `.d` with the names of the columns.
+    Splayed,
+    /// A splayed table in every partition: a directory of the database that is named by a date, a month, a year or a number.
+    Partitioned,
+};
+
+struct TablePart
+{
+    /// The directory of a splayed table.
+    String path;
+    /// What the name of the partition means. See `tryParsePartitionName`.
+    Int64 partition_value = 0;
+};
+
+struct TableLocation
+{
+    bool exists = false;
+    TableForm form = TableForm::Splayed;
+    /// The directory of the database. The lists of symbols are there.
+    String root;
+    /// The name of the table in a partitioned database.
+    String table_name;
+    PartitionKind partition_kind = PartitionKind::Date;
+    /// The kind of the partitions that the database has, of this table or of the other ones.
+    std::optional<PartitionKind> database_partition_kind;
+    /// One part for a splayed table; the partitions, ordered by value, for a partitioned one.
+    VectorWithMemoryTracking<TablePart> parts;
+    /// The directories that have partitions: the directory of the database or, for a segmented database, what its file `par.txt` lists.
+    Strings segments;
+    /// The file of a flat table; the directory of a splayed table, also if it does not exist yet.
+    String path;
+};
+
+/** Finds a table.
+  * Without `table_name`, `path` is the directory of a splayed table or the file of a flat table.
+  * With `table_name`, `path` is the directory of a database, and the table is, in the order of search,
+  * a flat table, a splayed table or a table in the partitions of the database.
+  */
+TableLocation locateTable(const String & path, const String & table_name, const PathPolicy & policy);
+
+/// The directory for a partition that a partitioned table does not have yet.
+/// In a segmented database, the partitions are spread over the segments by the remainder of their value, like `.Q.par` does.
+String getPathForNewPartition(const TableLocation & location, Int64 partition_value);
+
+/// Reads the names of columns of a splayed table from its file `.d`.
+Names readColumnNames(const String & table_path);
+
+struct TableColumn
+{
+    String name;
+    ColumnKind kind;
+    /// False for a column of lists that are all empty: its files do not tell what the lists are made of.
+    bool kind_is_told = true;
+};
+using TableColumns = VectorWithMemoryTracking<TableColumn>;
+
+/// What the columns of a splayed table hold.
+TableColumns readSplayedTableColumns(const String & table_path, const String & root, SymbolDomainCache & domains);
+
+/// The number of rows of a splayed table: of the first of its columns.
+UInt64 countSplayedTableRows(const String & table_path, const String & root, SymbolDomainCache & domains);
+
+/// A flat table in memory. The columns have the types `getDataType(kind, true)`.
+struct FlatTable
+{
+    TableColumns columns;
+    /// Nothing in place of the columns that are not loaded.
+    Columns data;
+    UInt64 rows = 0;
+};
+
+/// `get_hint` tells if a column is needed and what to read it as, if its content does not tell that.
+/// The columns that are not needed are only listed.
+struct FlatColumnRequest
+{
+    bool needed = false;
+    std::optional<ColumnKind> hint;
+};
+FlatTable readFlatTable(const String & path, const std::function<FlatColumnRequest(const String &)> & get_request);
+
+}

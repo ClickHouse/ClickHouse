@@ -1,0 +1,112 @@
+#pragma once
+
+#include <Common/Arena.h>
+#include <Common/HashTable/HashMap.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Core/Block.h>
+#include <Storages/KDB/KDBFile.h>
+#include <Storages/KDB/KDBFormat.h>
+#include <Storages/KDB/KDBTable.h>
+
+#include <base/StringViewHash.h>
+
+
+namespace DB::KDB
+{
+
+/** A list of symbols in a file, for writing: tells the numbers of symbols and appends the new ones to the file.
+  * It is the file `sym` of a database, which the enumerated columns refer to,
+  * or the file of the symbols of the objects of a column (with `##` appended to the name of the column).
+  */
+class SymbolsFileWriter
+{
+public:
+    explicit SymbolsFileWriter(const String & path_);
+
+    /// Sets `positions` to the numbers of the names in the list. The names that the list does not have
+    /// are appended to the file at once, under a lock on the file, as kdb+ does it.
+    void enumerate(const VectorWithMemoryTracking<std::string_view> & names, PODArray<UInt64> & positions);
+
+private:
+    void indexLoadedNames();
+
+    String path;
+    /// The file is known to exist: an enumeration refers to it also when it has no values.
+    bool file_exists = false;
+    SymbolDomain domain;
+    Arena arena;
+    HashMapWithSavedHash<std::string_view, UInt64, StringViewHash> positions_by_name;
+    size_t indexed_names = 0;
+};
+
+
+/// The files of one column that take part in an `INSERT`.
+struct ColumnFiles
+{
+    /// In the order of writing: the file of the column itself is the last one.
+    VectorWithMemoryTracking<std::unique_ptr<FileWriter>> files;
+
+    void finish();
+    void undo();
+};
+
+
+/// Appends blocks to a splayed or a partitioned table. Creates the table and the partitions that do not exist.
+class TableWriter
+{
+public:
+    /// `partition_kind` is set if the table is partitioned: the block has the column of the partition then.
+    TableWriter(
+        TableLocation location_,
+        std::optional<PartitionKind> partition_kind_,
+        const Block & header_,
+        const CompressionParams & compression_,
+        const PathPolicy & policy_);
+
+    void write(const Block & block);
+
+    /// Called when there is nothing more to write. If nothing was written, and the table does not exist and is not partitioned,
+    /// creates the table without rows, so that an `INSERT` always leaves a table.
+    void finish();
+
+private:
+    void appendToSplayedTable(const String & table_path, const Block & block);
+
+    std::unique_ptr<ColumnFiles> appendColumn(
+        const String & column_path, const ColumnWithTypeAndName & column, UInt64 old_rows, bool is_new_table);
+
+    std::unique_ptr<ColumnFiles> createColumn(
+        const String & column_path, const ColumnKind & kind, const ColumnWithTypeAndName & column, bool replace);
+
+    void appendValuesColumn(ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column);
+    void appendEnumColumn(ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column);
+    void appendNestedColumn(ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column);
+    void appendAnyMapColumn(ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column);
+
+    /// Fills `data` with the indices of the symbols of the rows, of `index_size` bytes each.
+    void serializeEnum(const ColumnWithTypeAndName & column, const String & domain_name, size_t index_size, PODArray<char> & data);
+
+    /// What a column that a new directory gets is written as.
+    ColumnKind getKindForNewColumn(const ColumnWithTypeAndName & column);
+
+    SymbolsFileWriter & getSymbolsFileWriter(const String & path);
+
+    TableLocation location;
+    std::optional<PartitionKind> partition_kind;
+    Block header;
+    CompressionParams compression;
+    PathPolicy policy;
+
+    /// The directories of the partitions by their values.
+    UnorderedMapWithMemoryTracking<Int64, String> partition_paths;
+    /// What the columns of the existing partitions hold: the new partitions get the same.
+    UnorderedMapWithMemoryTracking<String, ColumnKind> existing_kinds;
+    bool existing_kinds_loaded = false;
+
+    UnorderedMapWithMemoryTracking<String, std::unique_ptr<SymbolsFileWriter>> symbols_files;
+    SymbolDomainCache domains;
+
+    bool has_written_rows = false;
+};
+
+}

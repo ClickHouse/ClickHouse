@@ -1,0 +1,243 @@
+--- The types of kdb+ in the files
+id 7,b 1,x 4,h 5,i 6,j 7,e 8,f 9,c 10,s 20,g 2,p 12,d 14,n 16,v 18,t 19,str 77,fs 77,i8 5,u16 6,u32 7,u64 7,d16 14,dt 12,dt3 12,t6 16,en 20
+--- The table as it is declared
+Row 1:
+──────
+id:  1
+b:   true
+x:   255
+h:   -32767
+i:   -2147483647
+j:   -9223372036854775807
+e:   1.5
+f:   0.1
+c:   a
+s:   AAPL
+g:   8c6b8b64-6815-6084-0a3e-178401251b68
+p:   2024-02-29 12:34:56.123456789
+d:   2024-02-29
+n:   12:34:56.123456789
+v:   23:59:59
+t:   01:02:03.456
+str: hello
+fs:  abc
+i8:  -128
+u16: 65535
+u32: 4294967295
+u64: 9223372036854775807
+d16: 2024-02-29
+dt:  2024-02-29 12:34:56
+dt3: 2024-02-29 12:34:56.789
+t6:  12:34:56.123456
+en:  sell
+
+Row 2:
+──────
+id:  2
+b:   false
+x:   0
+h:   32767
+i:   2147483647
+j:   9223372036854775807
+e:   -inf
+f:   inf
+c:   ᴺᵁᴸᴸ
+s:   ᴺᵁᴸᴸ
+g:   00000000-0000-0000-0000-000000000001
+p:   1969-12-31 23:59:59.999999999
+d:   1900-01-01
+n:   -00:00:00.000000001
+v:   -00:00:01
+t:   100:00:00.000
+str: 
+fs:  x␀␀
+i8:  127
+u16: 0
+u32: 0
+u64: 0
+d16: 1970-01-01
+dt:  1970-01-01 00:00:00
+dt3: 1900-01-01 00:00:00.001
+t6:  -00:00:00.000001
+en:  buy
+
+Row 3:
+──────
+id:  3
+b:   false
+x:   0
+h:   ᴺᵁᴸᴸ
+i:   ᴺᵁᴸᴸ
+j:   ᴺᵁᴸᴸ
+e:   ᴺᵁᴸᴸ
+f:   ᴺᵁᴸᴸ
+c:   ᴺᵁᴸᴸ
+s:   ᴺᵁᴸᴸ
+g:   ᴺᵁᴸᴸ
+p:   ᴺᵁᴸᴸ
+d:   ᴺᵁᴸᴸ
+n:   ᴺᵁᴸᴸ
+v:   ᴺᵁᴸᴸ
+t:   ᴺᵁᴸᴸ
+str: 
+fs:  ␀␀␀
+i8:  ᴺᵁᴸᴸ
+u16: ᴺᵁᴸᴸ
+u32: ᴺᵁᴸᴸ
+u64: ᴺᵁᴸᴸ
+d16: ᴺᵁᴸᴸ
+dt:  ᴺᵁᴸᴸ
+dt3: ᴺᵁᴸᴸ
+t6:  ᴺᵁᴸᴸ
+en:  ᴺᵁᴸᴸ
+--- The columns that are found in the files
+id	Nullable(Int64)
+b	Bool
+x	UInt8
+h	Nullable(Int16)
+i	Nullable(Int32)
+j	Nullable(Int64)
+e	Float32
+f	Float64
+c	FixedString(1)
+s	LowCardinality(String)
+g	UUID
+p	Nullable(DateTime64(9, \'UTC\'))
+d	Nullable(Date32)
+n	Nullable(Time64(9))
+v	Nullable(Time)
+t	Nullable(Time64(3))
+str	String
+fs	String
+i8	Nullable(Int16)
+u16	Nullable(Int32)
+u32	Nullable(Int64)
+u64	Nullable(Int64)
+d16	Nullable(Date32)
+dt	Nullable(DateTime64(9, \'UTC\'))
+dt3	Nullable(DateTime64(9, \'UTC\'))
+t6	Nullable(Time64(9))
+en	LowCardinality(String)
+Row 1:
+──────
+id:  1
+b:   true
+x:   255
+h:   -32767
+i:   -2147483647
+j:   -9223372036854775807
+e:   1.5
+f:   0.1
+c:   a
+s:   AAPL
+g:   8c6b8b64-6815-6084-0a3e-178401251b68
+p:   2024-02-29 12:34:56.123456789
+d:   2024-02-29
+n:   12:34:56.123456789
+v:   23:59:59
+t:   01:02:03.456
+str: hello
+fs:  abc
+i8:  -128
+u16: 65535
+u32: 4294967295
+u64: 9223372036854775807
+d16: 2024-02-29
+dt:  2024-02-29 12:34:56.000000000
+dt3: 2024-02-29 12:34:56.789000000
+t6:  12:34:56.123456000
+en:  sell
+
+Row 2:
+──────
+id:  2
+b:   false
+x:   0
+h:   32767
+i:   2147483647
+j:   9223372036854775807
+e:   -inf
+f:   inf
+c:    
+s:   
+g:   00000000-0000-0000-0000-000000000001
+p:   1969-12-31 23:59:59.999999999
+d:   1900-01-01
+n:   -00:00:00.000000001
+v:   -00:00:01
+t:   100:00:00.000
+str: 
+fs:  x
+i8:  127
+u16: 0
+u32: 0
+u64: 0
+d16: 1970-01-01
+dt:  1970-01-01 00:00:00.000000000
+dt3: 1900-01-01 00:00:00.001000000
+t6:  -00:00:00.000001000
+en:  buy
+
+Row 3:
+──────
+id:  3
+b:   false
+x:   0
+h:   ᴺᵁᴸᴸ
+i:   ᴺᵁᴸᴸ
+j:   ᴺᵁᴸᴸ
+e:   nan
+f:   nan
+c:    
+s:   
+g:   00000000-0000-0000-0000-000000000000
+p:   ᴺᵁᴸᴸ
+d:   ᴺᵁᴸᴸ
+n:   ᴺᵁᴸᴸ
+v:   ᴺᵁᴸᴸ
+t:   ᴺᵁᴸᴸ
+str: 
+fs:  
+i8:  ᴺᵁᴸᴸ
+u16: ᴺᵁᴸᴸ
+u32: ᴺᵁᴸᴸ
+u64: ᴺᵁᴸᴸ
+d16: ᴺᵁᴸᴸ
+dt:  ᴺᵁᴸᴸ
+dt3: ᴺᵁᴸᴸ
+t6:  ᴺᵁᴸᴸ
+en:  
+--- Without Nullable
+id	Int64
+b	Bool
+x	UInt8
+h	Int16
+i	Int32
+j	Int64
+e	Float32
+f	Float64
+c	FixedString(1)
+s	LowCardinality(String)
+g	UUID
+p	DateTime64(9, \'UTC\')
+d	Date32
+n	Time64(9)
+v	Time
+t	Time64(3)
+str	String
+fs	String
+i8	Int16
+u16	Int32
+u32	Int64
+u64	Int64
+d16	Date32
+dt	DateTime64(9, \'UTC\')
+dt3	DateTime64(9, \'UTC\')
+t6	Time64(9)
+en	LowCardinality(String)
+1	-32767	-2147483647	-9223372036854775807	2024-02-29 12:34:56.123456789	2024-02-29	12:34:56.123456789	23:59:59	01:02:03.456
+2	32767	2147483647	9223372036854775807	1969-12-31 23:59:59.999999999	1900-01-01	-00:00:00.000000001	-00:00:01	100:00:00.000
+3	0	0	0	1970-01-01 00:00:00.000000000	1970-01-01	00:00:00.000000000	00:00:00	00:00:00.000
+--- An integer that does not fit
+--- The types that kdb+ does not have
+--- A symbol cannot have a zero byte

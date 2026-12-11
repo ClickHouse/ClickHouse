@@ -1,0 +1,147 @@
+#pragma once
+
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/IColumn.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Storages/KDB/KDBFile.h>
+#include <Storages/KDB/KDBFormat.h>
+#include <Storages/KDB/KDBTypes.h>
+
+#include <mutex>
+#include <optional>
+
+
+namespace DB::KDB
+{
+
+/// Loads the lists of symbols once for all columns and threads that read them.
+class SymbolDomainCache
+{
+public:
+    SymbolDomainPtr get(const String & path);
+
+private:
+    std::mutex mutex;
+    UnorderedMapWithMemoryTracking<String, SymbolDomainPtr> domains;
+};
+
+
+/** Builds a column of ClickHouse out of the values of kdb+.
+  * The column has the type `getDataType(kind, true)`: lists are arrays, lists of chars are strings,
+  * and the values with a distinct null are `Nullable`.
+  */
+class ColumnBuilder
+{
+public:
+    explicit ColumnBuilder(const ColumnKind & kind_);
+
+    [[nodiscard]] const ColumnKind & getKind() const { return kind; }
+
+    /// Appends values of a fixed-width type, in the form of the file, to the innermost level.
+    void appendValues(const char * data, size_t count);
+    /// The same for the values of a serialized object: as many as there are in `data`.
+    void appendValues(std::string_view data);
+    /// Appends a string or a symbol to the innermost level.
+    void appendString(std::string_view value);
+    /// Tells that everything that was appended to the level below since the last call is one array of the level.
+    /// The outermost level is 0.
+    void finishArray(size_t level);
+    /// The same, with the size of the level below at the end of the array told by the caller.
+    void finishArray(size_t level, UInt64 size_below);
+
+    /// Returns what is built and starts from scratch.
+    ColumnPtr finish();
+
+private:
+    void reset();
+
+    ColumnKind kind;
+    size_t array_levels = 0;
+    MutableColumnPtr values;
+    ColumnUInt8::MutablePtr null_map;
+    NullMap unused_null_map;
+    VectorWithMemoryTracking<ColumnArray::ColumnOffsets::MutablePtr> offsets;
+};
+
+
+/// The kind of a column that a serialized object makes; nothing, if the object does not tell it, like a list of empty lists does.
+std::optional<ColumnKind> inferKind(const Object & object, const String & path);
+
+/// Makes a column out of a serialized object: a vector or a list with an item per row.
+/// `root` is the directory with the lists of symbols that the enumerations of the object refer to.
+ColumnPtr makeColumn(const Object & object, const ColumnKind & kind, const String & path, const String & root, SymbolDomainCache & domains);
+
+
+/// Reads the rows of a column of a splayed table.
+class ColumnReader
+{
+public:
+    /// `root` is the directory of the database: the lists of symbols are there.
+    /// `hint` is the kind to read the column as, if its content does not tell the kind.
+    ColumnReader(const String & path_, const String & root_, SymbolDomainCache & domains_, std::optional<ColumnKind> hint);
+
+    [[nodiscard]] UInt64 rows() const { return num_rows; }
+    [[nodiscard]] const ColumnKind & getKind() const { return kind; }
+    /// False if the content of the column does not tell the kind: it is a column of lists, and all of them are empty.
+    [[nodiscard]] bool isKindTold() const { return kind_is_told; }
+    /// The type of the columns that `read` returns.
+    [[nodiscard]] DataTypePtr getType() const { return getDataType(kind, true); }
+
+    ColumnPtr read(UInt64 offset, UInt64 count);
+
+private:
+    struct ArenaObject
+    {
+        UInt8 type = 0;
+        bool is_atom = false;
+        /// A list of references to other objects.
+        bool is_list = false;
+        UInt64 count = 0;
+        UInt64 data_offset = 0;
+    };
+
+    ColumnPtr readValues(UInt64 offset, UInt64 count);
+    ColumnPtr readEnum(UInt64 offset, UInt64 count);
+    ColumnPtr readNested(UInt64 offset, UInt64 count);
+    ColumnPtr readAnyMap(UInt64 offset, UInt64 count);
+
+    ArenaObject readArenaObject(UInt64 slot);
+    std::optional<ColumnKind> inferArenaKind(UInt64 slot, size_t depth, bool accept_empty);
+    void appendArenaObject(ColumnBuilder & builder, UInt64 slot, size_t level);
+    std::string_view getArenaSymbol(const char * index_data);
+
+    String path;
+    String root;
+    SymbolDomainCache & domains;
+
+    FileReader file;
+    ColumnFileInfo info;
+    ColumnKind kind;
+    bool kind_is_told = true;
+    UInt64 num_rows = 0;
+
+    /// The file with `#` appended to the name: the values of the lists or the objects of the rows.
+    std::optional<FileReader> companion;
+    /// The symbols of the objects of the rows: the file with `##` appended to the name.
+    std::optional<SymbolDomain> arena_symbols;
+
+    SymbolDomainPtr domain;
+    /// The position of a symbol in the dictionary of the column that is being read, plus one.
+    PaddedPODArray<UInt32> domain_positions;
+
+    /// The whole column of the `Serialized` layout: the content of the file until the column is made out of it.
+    PODArray<char> serialized_content;
+    ColumnPtr serialized_column;
+
+    PODArray<char> buffer;
+};
+
+
+/// Converts a column that is read from a file to the type of the table.
+/// A null becomes the default value if the type of the table is not `Nullable`. If it is `Nullable`, every null of kdb+ is NULL,
+/// including the ones that are ordinary values in ClickHouse: the empty symbol, the space char, the NaN and the zero guid.
+ColumnPtr convertColumn(const ColumnPtr & column, const DataTypePtr & from, const DataTypePtr & to);
+
+}

@@ -1,0 +1,124 @@
+#pragma once
+
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnsNumber.h>
+#include <Columns/IColumn.h>
+#include <Common/PODArray.h>
+#include <Core/Types.h>
+#include <DataTypes/IDataType.h>
+
+#include <optional>
+
+
+namespace DB::KDB
+{
+
+/// Type codes of kdb+ values, as they are written in the files.
+namespace TypeCode
+{
+    constexpr UInt8 List = 0;
+    constexpr UInt8 Boolean = 1;
+    constexpr UInt8 GUID = 2;
+    constexpr UInt8 Byte = 4;
+    constexpr UInt8 Short = 5;
+    constexpr UInt8 Int = 6;
+    constexpr UInt8 Long = 7;
+    constexpr UInt8 Real = 8;
+    constexpr UInt8 Float = 9;
+    constexpr UInt8 Char = 10;
+    constexpr UInt8 Symbol = 11;
+    constexpr UInt8 Timestamp = 12;
+    constexpr UInt8 Month = 13;
+    constexpr UInt8 Date = 14;
+    constexpr UInt8 DateTime = 15;
+    constexpr UInt8 Timespan = 16;
+    constexpr UInt8 Minute = 17;
+    constexpr UInt8 Second = 18;
+    constexpr UInt8 Time = 19;
+    /// 20 .. 76 are enumerations: indices into a list of symbols. Files only have 20.
+    constexpr UInt8 EnumFirst = 20;
+    constexpr UInt8 EnumLast = 76;
+    /// A mapped list of arbitrary objects, kdb+ 3.6 and newer.
+    constexpr UInt8 AnyMap = 77;
+    /// 77 + t is a mapped list of vectors of type t, kdb+ before 3.6.
+    constexpr UInt8 NestedFirst = 78;
+    constexpr UInt8 NestedLast = 96;
+    constexpr UInt8 Table = 98;
+    constexpr UInt8 Dict = 99;
+    constexpr UInt8 SortedDict = 127;
+}
+
+/// The attribute of a vector: `s#` (sorted), `u#` (unique), `p#` (parted), `g#` (grouped).
+/// A file with `u#`, `p#` or `g#` has an index after the values.
+namespace Attribute
+{
+    constexpr UInt8 None = 0;
+    constexpr UInt8 Sorted = 1;
+    constexpr UInt8 Unique = 2;
+    constexpr UInt8 Parted = 3;
+    constexpr UInt8 Grouped = 4;
+}
+
+/// The size of a value of a fixed-width type in bytes, 0 for any other type.
+size_t valueSize(UInt8 type);
+
+/// The name of a type in q, for messages.
+String typeName(UInt8 type);
+
+/// What the rows of a column hold.
+struct ColumnKind
+{
+    /// A fixed-width type or `TypeCode::Symbol`.
+    UInt8 type = 0;
+    /// How many levels of lists a row has: 0 for a column of plain values.
+    /// A string is a list of `TypeCode::Char`, so a column of strings has depth 1.
+    UInt8 depth = 0;
+
+    bool operator==(const ColumnKind & other) const = default;
+};
+
+String kindName(const ColumnKind & kind);
+
+/// True if the type has a null that ClickHouse cannot represent in the value itself.
+/// The null of `real` and `float` is NaN, the null of `symbol` is an empty name and so on: these stay as they are.
+bool hasDistinctNull(UInt8 type);
+
+/// The ClickHouse type that the values of a fixed-width type are read into, without `Nullable`.
+DataTypePtr getValueDataType(UInt8 type);
+
+/// The ClickHouse type that a column is read into.
+/// With `make_nullable`, the values that have a distinct null are `Nullable`.
+DataTypePtr getDataType(const ColumnKind & kind, bool make_nullable);
+
+/// What a column of the ClickHouse type is written as, if the table does not have this column yet.
+/// Nothing, if a kdb+ table cannot have values of the type.
+std::optional<ColumnKind> tryGetKindForDataType(const DataTypePtr & data_type);
+ColumnKind getKindForDataType(const DataTypePtr & data_type);
+
+/// Appends `count` values of a fixed-width type, located at `data`, to `column`, which has the type of `getValueDataType`.
+/// Appends one byte per value to `null_map`: 1 for a null, in whose place the column gets the default value.
+void appendValues(UInt8 type, const char * data, size_t count, IColumn & column, NullMap & null_map);
+
+/// Appends `count` values of `column`, starting from `offset`, to `out`, in the form of the file.
+/// `column` has the type of `getValueDataType`. A row with a non-zero byte in `null_map`, if there is one, is written as a null.
+void serializeValues(UInt8 type, const IColumn & column, const UInt8 * null_map, size_t offset, size_t count, PODArray<char> & out);
+
+/// The partition kinds of a partitioned database: the name of the virtual column tells the kind.
+enum class PartitionKind : uint8_t
+{
+    Date,
+    Month,
+    Year,
+    Int,
+};
+
+const char * partitionColumnName(PartitionKind kind);
+DataTypePtr getPartitionDataType(PartitionKind kind);
+
+/// Parses the name of a partition directory: `2024.01.31`, `2024.01`, `2024` or `17`.
+/// The value is the number of days since 1970-01-01 for `Date` and `Month` (the first day of the month), and the number itself otherwise.
+bool tryParsePartitionName(std::string_view name, PartitionKind & kind, Int64 & value);
+bool tryParsePartitionNameOfKind(std::string_view name, PartitionKind kind, Int64 & value);
+String formatPartitionName(PartitionKind kind, Int64 value);
+
+}

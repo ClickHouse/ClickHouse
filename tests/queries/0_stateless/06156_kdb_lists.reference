@@ -1,0 +1,87 @@
+--- The files
+.d bools bools# bytes bytes# dates dates# deep deep# floats floats# fs fs# guids guids# id ints ints# longs longs# nested nested# stamps stamps# str str# strs strs# syms syms# syms##
+--- The table as it is declared
+Row 1:
+──────
+id:     1
+str:    hello
+ints:   [1,2,3]
+longs:  [1,NULL,3]
+floats: [0.5,-0.5]
+syms:   ['a','b','a']
+strs:   ['x','','yz']
+nested: [[1,2],[],[3]]
+deep:   [[['p','q'],[]],[]]
+dates:  ['2024-02-29',NULL]
+stamps: ['2024-02-29 12:34:56.123456789']
+bools:  [true,false]
+guids:  ['8c6b8b64-6815-6084-0a3e-178401251b68']
+bytes:  [0,255]
+fs:     abcde
+
+Row 2:
+──────
+id:     2
+str:    
+ints:   []
+longs:  []
+floats: []
+syms:   []
+strs:   []
+nested: []
+deep:   []
+dates:  []
+stamps: []
+bools:  []
+guids:  []
+bytes:  []
+fs:     ␀␀␀␀␀
+1	5	3	3	2	3	3	3	2	2	1	2	1	2
+2	0	0	0	0	0	0	0	0	0	0	0	0	0
+3	200	100	50	30	60	20	15	1	40	20	120	10	200
+1
+--- The columns that are found in the files
+id	Nullable(Int64)
+str	String
+ints	Array(Nullable(Int32))
+longs	Array(Nullable(Int64))
+floats	Array(Float64)
+syms	Array(String)
+strs	Array(String)
+nested	Array(Array(Nullable(Int16)))
+deep	Array(Array(Array(String)))
+dates	Array(Nullable(Date32))
+stamps	Array(Nullable(DateTime64(9, \'UTC\')))
+bools	Array(Bool)
+guids	Array(UUID)
+bytes	Array(UInt8)
+fs	String
+Row 1:
+──────
+id:     1
+str:    hello
+ints:   [1,2,3]
+longs:  [1,NULL,3]
+floats: [0.5,-0.5]
+syms:   ['a','b','a']
+strs:   ['x','','yz']
+nested: [[1,2],[],[3]]
+deep:   [[['p','q'],[]],[]]
+dates:  ['2024-02-29',NULL]
+stamps: ['2024-02-29 12:34:56.123456789']
+bools:  [true,false]
+guids:  ['8c6b8b64-6815-6084-0a3e-178401251b68']
+bytes:  [0,255]
+fs:     abcde
+--- Many rows, in many blocks
+20000	1990000	7840000	289900	416485	390000
+10
+20000
+0		[]	[]	[]
+3	aaa	[0,1,2]	['0','1','2']	['s0','s1','s2']
+19999	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48]	['0','1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18']	['s0','s1','s2','s3','s4','s5','s6','s7','s8','s9','s0','s1','s2','s3','s4','s5','s6','s7','s8','s9','s0','s1','s2','s3','s4','s5','s6','s7','s8','s9','s0','s1','s2','s3','s4','s5','s6','s7','s8']
+--- The types of a table and of the files are converted to each other as CAST does
+3	aaa	['0','1','2']	[0,1,2]	['s0','s1','s2']
+20000	x	[1,2]	['3']	['s0','new']
+3	['0','1','2']	['s0','s1','s2']
+20001

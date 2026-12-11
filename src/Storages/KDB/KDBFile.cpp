@@ -1,0 +1,970 @@
+#include <Storages/KDB/KDBFile.h>
+
+#include <Common/ErrnoException.h>
+#include <Common/Exception.h>
+#include <Common/logger_useful.h>
+#include <IO/DeflateOneShot.h>
+
+#include <base/unaligned.h>
+
+#include <lz4.h>
+#include <lz4hc.h>
+#include <zstd.h>
+
+#include "config.h"
+
+#if USE_SNAPPY
+#    include <snappy.h>
+#endif
+
+#include <bit>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_CLOSE_FILE;
+    extern const int CANNOT_COMPRESS;
+    extern const int CANNOT_CREATE_FILE;
+    extern const int CANNOT_DECOMPRESS;
+    extern const int CANNOT_FSTAT;
+    extern const int CANNOT_OPEN_FILE;
+    extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
+    extern const int CANNOT_TRUNCATE_FILE;
+    extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
+    extern const int FILE_DOESNT_EXIST;
+    extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
+    extern const int SUPPORT_IS_DISABLED;
+}
+
+namespace KDB
+{
+
+namespace
+{
+
+constexpr std::string_view compressed_magic = "kxzipped";
+/// The description of a compressed file without the list of blocks:
+/// version, codec, level, the size of the content, the size of the blocks with the magic, the size of a block, the number of blocks.
+constexpr size_t compressed_description_size = 40;
+constexpr UInt32 algorithm_encrypted_flag = 16;
+
+constexpr UInt64 min_block_size = 1ULL << 12;
+constexpr UInt64 max_block_size = 1ULL << 20;
+
+/// A plain file is read by pages of this size.
+constexpr UInt64 plain_page_size = 1ULL << 18;
+
+/// A message of the IPC protocol has a header of this size, and a message that is not longer than the threshold is never compressed.
+constexpr size_t ipc_header_size = 8;
+constexpr size_t ipc_compressed_header_size = 12;
+constexpr size_t ipc_min_size_to_compress = 2000;
+
+void readExact(int fd, const String & path, UInt64 offset, char * to, size_t size)
+{
+    while (size)
+    {
+        ssize_t res = ::pread(fd, to, size, static_cast<off_t>(offset));
+        if (res < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            ErrnoException::throwFromPath(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, path, "Cannot read from file {}", path);
+        }
+        if (res == 0)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} is shorter than expected: it was cut while it was read", path);
+        to += res;
+        offset += res;
+        size -= res;
+    }
+}
+
+void writeExact(int fd, const String & path, UInt64 offset, const char * from, size_t size)
+{
+    while (size)
+    {
+        ssize_t res = ::pwrite(fd, from, size, static_cast<off_t>(offset));
+        if (res < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            ErrnoException::throwFromPath(ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, path, "Cannot write to file {}", path);
+        }
+        from += res;
+        offset += res;
+        size -= res;
+    }
+}
+
+UInt64 getRegularFileSize(int fd, const String & path)
+{
+    struct stat st{};
+    if (0 != ::fstat(fd, &st))
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat file {}", path);
+    if (!S_ISREG(st.st_mode))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "{} is not a regular file", path);
+    return static_cast<UInt64>(st.st_size);
+}
+
+void closeNoThrow(int & fd)
+{
+    if (fd >= 0)
+    {
+        [[maybe_unused]] int res = ::close(fd);
+        fd = -1;
+    }
+}
+
+/// Reads the description of a compressed file. Returns nothing for a file that is not compressed.
+std::optional<CompressedFileInfo> readCompressedFileInfo(int fd, const String & path, UInt64 file_size)
+{
+    if (file_size < compressed_magic.size())
+        return {};
+
+    char magic[8];
+    readExact(fd, path, 0, magic, sizeof(magic));
+    if (std::string_view(magic, sizeof(magic)) != compressed_magic)
+        return {};
+
+    if (file_size < compressed_magic.size() + compressed_description_size)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "The compressed file {} is too short", path);
+
+    char num_blocks_buf[8];
+    readExact(fd, path, file_size - 8, num_blocks_buf, sizeof(num_blocks_buf));
+    UInt64 num_blocks = unalignedLoadLittleEndian<UInt64>(num_blocks_buf);
+    if (num_blocks > (file_size - compressed_magic.size() - compressed_description_size) / 8)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "The compressed file {} has an incorrect number of blocks: {}", path, num_blocks);
+
+    size_t tail_size = compressed_description_size + 8 * num_blocks;
+    UInt64 tail_offset = file_size - tail_size;
+    PODArray<char> tail(tail_size);
+    readExact(fd, path, tail_offset, tail.data(), tail_size);
+
+    CompressedFileInfo info;
+    info.version = unalignedLoadLittleEndian<Int32>(tail.data());
+    UInt8 algorithm = static_cast<UInt8>(tail[4]);
+    info.params.level = static_cast<UInt8>(tail[5]);
+    info.uncompressed_size = unalignedLoadLittleEndian<UInt64>(tail.data() + 8);
+    UInt64 compressed_size = unalignedLoadLittleEndian<UInt64>(tail.data() + 16);
+    info.params.block_size = unalignedLoadLittleEndian<UInt64>(tail.data() + 24);
+
+    if (algorithm & algorithm_encrypted_flag)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The file {} is encrypted, which is not supported", path);
+    if (algorithm > static_cast<UInt8>(CompressionAlgorithm::ZSTD))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "The compressed file {} has an unknown codec: {}", path, static_cast<UInt32>(algorithm));
+    info.params.algorithm = static_cast<CompressionAlgorithm>(algorithm);
+
+    UInt64 block_size = info.params.block_size;
+    if (!std::has_single_bit(block_size) || block_size > (1ULL << 30))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "The compressed file {} has an incorrect size of a block: {}", path, block_size);
+
+    UInt64 expected_blocks = info.uncompressed_size / block_size + (info.uncompressed_size % block_size ? 1 : 0);
+    if (expected_blocks != num_blocks)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The compressed file {} has {} blocks, while its content of {} bytes takes {} blocks of {} bytes",
+            path, num_blocks, info.uncompressed_size, expected_blocks, block_size);
+
+    info.blocks.reserve(num_blocks);
+    UInt64 offset = compressed_magic.size();
+    for (size_t i = 0; i < num_blocks; ++i)
+    {
+        const char * entry = tail.data() + 32 + 8 * i;
+        CompressedBlock block;
+        block.offset = offset;
+        block.size = unalignedLoadLittleEndian<UInt32>(entry);
+        block.algorithm = unalignedLoadLittleEndian<UInt32>(entry + 4);
+        if (block.algorithm & algorithm_encrypted_flag)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The file {} is encrypted, which is not supported", path);
+        offset += block.size;
+        if (offset > tail_offset)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "The blocks of the compressed file {} do not fit in the file", path);
+        info.blocks.push_back(block);
+    }
+
+    if (offset != tail_offset || compressed_size != offset)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "The sizes of blocks of the compressed file {} do not match the size of the file", path);
+
+    return info;
+}
+
+String serializeCompressedFileInfo(const CompressedFileInfo & info, UInt64 blocks_end)
+{
+    String tail(compressed_description_size + 8 * info.blocks.size(), '\0');
+    char * pos = tail.data();
+    /// kdb+ stamps the files of its own codec with 2 and the other ones with 3.
+    Int32 version = info.params.algorithm == CompressionAlgorithm::QIPC ? 2 : 3;
+    unalignedStoreLittleEndian<Int32>(pos, version);
+    pos[4] = static_cast<char>(info.params.algorithm);
+    pos[5] = static_cast<char>(info.params.level);
+    unalignedStoreLittleEndian<UInt64>(pos + 8, info.uncompressed_size);
+    unalignedStoreLittleEndian<UInt64>(pos + 16, blocks_end);
+    unalignedStoreLittleEndian<UInt64>(pos + 24, info.params.block_size);
+    pos += 32;
+    for (const auto & block : info.blocks)
+    {
+        unalignedStoreLittleEndian<UInt32>(pos, block.size);
+        unalignedStoreLittleEndian<UInt32>(pos + 4, block.algorithm);
+        pos += 8;
+    }
+    unalignedStoreLittleEndian<UInt64>(pos, info.blocks.size());
+    return tail;
+}
+
+/// The compression of the kdb+ IPC protocol: a byte of flags for every eight items, where an item is
+/// either a byte or a reference to a place where the same two bytes were seen, with the number of bytes that also repeat after them.
+/// The positions are counted from the start of the message, and the content follows its header of 8 bytes.
+void decompressQIPC(const char * src, size_t src_size, char * out, size_t out_size, const String & path)
+{
+    auto malformed = [&]()
+    {
+        return Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress a block of the file {}: the data is malformed", path);
+    };
+
+    const auto * in = reinterpret_cast<const UInt8 *>(src);
+    auto * dst = reinterpret_cast<UInt8 *>(out);
+    size_t total = out_size + ipc_header_size;
+
+    size_t table[256] = {};
+    size_t d = 0;
+    size_t s = ipc_header_size;
+    size_t p = s;
+    UInt32 flags = 0;
+    UInt32 bit = 0;
+
+    while (s < total)
+    {
+        if (bit == 0)
+        {
+            if (d >= src_size)
+                throw malformed();
+            flags = in[d++];
+            bit = 1;
+        }
+
+        size_t extra = 0;
+        bool is_reference = flags & bit;
+        if (is_reference)
+        {
+            if (d + 2 > src_size)
+                throw malformed();
+            size_t r = table[in[d++]];
+            extra = in[d++];
+            if (r < ipc_header_size || r + 1 >= s || extra + 2 > total - s)
+                throw malformed();
+            dst[s - ipc_header_size] = dst[r - ipc_header_size];
+            dst[s + 1 - ipc_header_size] = dst[r + 1 - ipc_header_size];
+            s += 2;
+            r += 2;
+            for (size_t m = 0; m < extra; ++m)
+                dst[s + m - ipc_header_size] = dst[r + m - ipc_header_size];
+        }
+        else
+        {
+            if (d >= src_size)
+                throw malformed();
+            dst[s - ipc_header_size] = in[d++];
+            ++s;
+        }
+
+        while (p + 1 < s)
+        {
+            table[dst[p - ipc_header_size] ^ dst[p + 1 - ipc_header_size]] = p;
+            ++p;
+        }
+
+        if (is_reference)
+        {
+            s += extra;
+            p = s;
+        }
+
+        bit <<= 1;
+        if (bit == 256)
+            bit = 0;
+    }
+}
+
+/// Returns the size of the compressed message in `out`, or 0 if the message does not get twice as small:
+/// kdb+ leaves such a message as it is.
+size_t compressQIPC(const char * src, size_t src_size, PODArray<char> & out)
+{
+    size_t total = src_size + ipc_header_size;
+    if (total <= ipc_min_size_to_compress)
+        return 0;
+
+    size_t capacity = total / 2;
+    out.resize(capacity);
+    auto * dst = reinterpret_cast<UInt8 *>(out.data());
+    auto at = [&](size_t pos) { return static_cast<UInt8>(src[pos - ipc_header_size]); };
+
+    /// The header: little endian, the flag of compression; the size of the compressed message is filled in the end.
+    dst[0] = 1;
+    dst[1] = 0;
+    dst[2] = 1;
+    dst[3] = 0;
+    unalignedStoreLittleEndian<UInt32>(dst + 8, static_cast<UInt32>(total));
+
+    size_t table[256] = {};
+    size_t flags_pos = ipc_compressed_header_size;
+    size_t d = ipc_compressed_header_size;
+    size_t s = ipc_header_size;
+    size_t p = 0;
+    size_t pending_pos = 0;
+    UInt32 pending_hash = 0;
+    UInt32 hash = 0;
+    UInt32 flags = 0;
+    UInt32 bit = 0;
+
+    for (; s < total; bit = (bit << 1) & 0xFF)
+    {
+        if (bit == 0)
+        {
+            if (d + 17 > capacity)
+                return 0;
+            bit = 1;
+            dst[flags_pos] = static_cast<UInt8>(flags);
+            flags_pos = d++;
+            flags = 0;
+        }
+
+        bool literal = true;
+        if (s + 3 <= total)
+        {
+            hash = at(s) ^ at(s + 1);
+            p = table[hash];
+            literal = p == 0 || at(s) != at(p);
+        }
+
+        /// The place of the previous byte is remembered only now: the other side does not know its pair of bytes earlier.
+        if (pending_pos)
+        {
+            table[pending_hash] = pending_pos;
+            pending_pos = 0;
+        }
+
+        if (literal)
+        {
+            pending_hash = hash;
+            pending_pos = s;
+            dst[d++] = at(s++);
+        }
+        else
+        {
+            table[hash] = s;
+            flags |= bit;
+            p += 2;
+            s += 2;
+            size_t start = s;
+            size_t limit = std::min(s + 255, total);
+            while (at(p) == at(s))
+            {
+                ++s;
+                if (s >= limit)
+                    break;
+                ++p;
+            }
+            dst[d++] = static_cast<UInt8>(hash);
+            dst[d++] = static_cast<UInt8>(s - start);
+        }
+    }
+
+    dst[flags_pos] = static_cast<UInt8>(flags);
+    unalignedStoreLittleEndian<UInt32>(dst + 4, static_cast<UInt32>(d));
+    return d;
+}
+
+}
+
+
+void readFileExact(int fd, const String & path, UInt64 offset, char * to, size_t size)
+{
+    readExact(fd, path, offset, to, size);
+}
+
+void writeFileExact(int fd, const String & path, UInt64 offset, const char * from, size_t size)
+{
+    writeExact(fd, path, offset, from, size);
+}
+
+UInt64 getSizeOfRegularFile(int fd, const String & path)
+{
+    return getRegularFileSize(fd, path);
+}
+
+bool hasCompressedFileMagic(std::string_view content)
+{
+    return content.starts_with(compressed_magic);
+}
+
+CompressionAlgorithm parseCompressionAlgorithm(const String & name)
+{
+    if (name == "none")
+        return CompressionAlgorithm::None;
+    if (name == "q")
+        return CompressionAlgorithm::QIPC;
+    if (name == "gzip")
+        return CompressionAlgorithm::GZip;
+    if (name == "snappy")
+        return CompressionAlgorithm::Snappy;
+    if (name == "lz4")
+        return CompressionAlgorithm::LZ4;
+    if (name == "zstd")
+        return CompressionAlgorithm::ZSTD;
+    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+        "Unknown compression method of kdb+ files: '{}'. The methods are 'none', 'q', 'gzip', 'snappy', 'lz4' and 'zstd'", name);
+}
+
+void validateCompressionParams(CompressionParams & params)
+{
+    if (params.algorithm == CompressionAlgorithm::None)
+        return;
+
+    if (!std::has_single_bit(params.block_size) || params.block_size < min_block_size || params.block_size > max_block_size)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The size of a block of a compressed kdb+ file must be a power of two from {} to {}, got {}",
+            min_block_size, max_block_size, params.block_size);
+
+    UInt8 max_level = 0;
+    UInt8 default_level = 0;
+    switch (params.algorithm)
+    {
+        case CompressionAlgorithm::None:
+        case CompressionAlgorithm::QIPC:
+        case CompressionAlgorithm::Snappy:
+            break;
+        case CompressionAlgorithm::GZip:
+            max_level = 9;
+            default_level = 6;
+            break;
+        case CompressionAlgorithm::LZ4:
+            max_level = 16;
+            default_level = 9;
+            break;
+        case CompressionAlgorithm::ZSTD:
+            max_level = 22;
+            default_level = 3;
+            break;
+    }
+
+    if (params.level > max_level)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The compression level {} is too high for this compression method of kdb+ files: the maximum is {}",
+            static_cast<UInt32>(params.level), static_cast<UInt32>(max_level));
+    if (params.level == 0)
+        params.level = default_level;
+
+#if !USE_SNAPPY
+    if (params.algorithm == CompressionAlgorithm::Snappy)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "ClickHouse was built without Snappy");
+#endif
+}
+
+void decompressBlock(UInt32 algorithm, const char * src, size_t src_size, char * out, size_t uncompressed_size, const String & path)
+{
+    auto malformed = [&]()
+    {
+        return Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress a block of the file {}: the data is malformed", path);
+    };
+
+    switch (algorithm)
+    {
+        case static_cast<UInt32>(CompressionAlgorithm::None):
+        {
+            if (src_size != uncompressed_size)
+                throw malformed();
+            memcpy(out, src, src_size);
+            return;
+        }
+        case static_cast<UInt32>(CompressionAlgorithm::QIPC):
+        {
+            /// The block is a whole compressed message: the header, the size of the message before compression, the data.
+            if (src_size < ipc_compressed_header_size || src[0] != 1 || src[2] != 1
+                || unalignedLoadLittleEndian<UInt32>(src + 4) != src_size
+                || unalignedLoadLittleEndian<UInt32>(src + 8) != uncompressed_size + ipc_header_size)
+                throw malformed();
+            decompressQIPC(src + ipc_compressed_header_size, src_size - ipc_compressed_header_size, out, uncompressed_size, path);
+            return;
+        }
+        case static_cast<UInt32>(CompressionAlgorithm::GZip):
+        {
+            DeflateOneShot::decompress(CompressionMethod::Zlib, src, src_size, out, uncompressed_size);
+            return;
+        }
+        case static_cast<UInt32>(CompressionAlgorithm::Snappy):
+        {
+#if USE_SNAPPY
+            size_t size = 0;
+            if (!snappy::GetUncompressedLength(src, src_size, &size) || size != uncompressed_size
+                || !snappy::RawUncompress(src, src_size, out))
+                throw malformed();
+            return;
+#else
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "The file {} is compressed with Snappy, and ClickHouse was built without it", path);
+#endif
+        }
+        case static_cast<UInt32>(CompressionAlgorithm::LZ4):
+        {
+            if (src_size > static_cast<size_t>(LZ4_MAX_INPUT_SIZE) || uncompressed_size > static_cast<size_t>(LZ4_MAX_INPUT_SIZE))
+                throw malformed();
+            int res = LZ4_decompress_safe(src, out, static_cast<int>(src_size), static_cast<int>(uncompressed_size));
+            if (res < 0 || static_cast<size_t>(res) != uncompressed_size)
+                throw malformed();
+            return;
+        }
+        case static_cast<UInt32>(CompressionAlgorithm::ZSTD):
+        {
+            size_t res = ZSTD_decompress(out, uncompressed_size, src, src_size);
+            if (ZSTD_isError(res) || res != uncompressed_size)
+                throw malformed();
+            return;
+        }
+        default:
+            throw Exception(ErrorCodes::INCORRECT_DATA, "A block of the file {} has an unknown codec: {}", path, algorithm);
+    }
+}
+
+bool compressBlock(const CompressionParams & params, const char * src, size_t src_size, PODArray<char> & out)
+{
+    size_t compressed_size = 0;
+    switch (params.algorithm)
+    {
+        case CompressionAlgorithm::None:
+            return false;
+        case CompressionAlgorithm::QIPC:
+        {
+            compressed_size = compressQIPC(src, src_size, out);
+            if (!compressed_size)
+                return false;
+            break;
+        }
+        case CompressionAlgorithm::GZip:
+        {
+            out.resize(DeflateOneShot::compressBound(CompressionMethod::Zlib, src_size));
+            compressed_size = DeflateOneShot::compress(CompressionMethod::Zlib, params.level, src, src_size, out.data(), out.size());
+            break;
+        }
+        case CompressionAlgorithm::Snappy:
+        {
+#if USE_SNAPPY
+            out.resize(snappy::MaxCompressedLength(src_size));
+            snappy::RawCompress(src, src_size, out.data(), &compressed_size);
+            break;
+#else
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "ClickHouse was built without Snappy");
+#endif
+        }
+        case CompressionAlgorithm::LZ4:
+        {
+            int bound = LZ4_compressBound(static_cast<int>(src_size));
+            out.resize(bound);
+            int res = LZ4_compress_HC(src, out.data(), static_cast<int>(src_size), bound, params.level);
+            if (res <= 0)
+                throw Exception(ErrorCodes::CANNOT_COMPRESS, "Cannot compress a block with LZ4");
+            compressed_size = res;
+            break;
+        }
+        case CompressionAlgorithm::ZSTD:
+        {
+            out.resize(ZSTD_compressBound(src_size));
+            compressed_size = ZSTD_compress(out.data(), out.size(), src, src_size, params.level);
+            if (ZSTD_isError(compressed_size))
+                throw Exception(ErrorCodes::CANNOT_COMPRESS, "Cannot compress a block with ZSTD: {}", ZSTD_getErrorName(compressed_size));
+            break;
+        }
+    }
+
+    if (compressed_size >= src_size)
+        return false;
+    out.resize(compressed_size);
+    return true;
+}
+
+
+FileReader::FileReader(const String & path_) : path(path_)
+{
+    /// Without O_NONBLOCK, opening a FIFO waits for the other side.
+    fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0)
+        ErrnoException::throwFromPath(
+            errno == ENOENT ? ErrorCodes::FILE_DOESNT_EXIST : ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open file {}", path);
+
+    try
+    {
+        file_size = getRegularFileSize(fd, path);
+        compressed = readCompressedFileInfo(fd, path, file_size);
+        content_size = compressed ? compressed->uncompressed_size : file_size;
+    }
+    catch (...)
+    {
+        closeNoThrow(fd);
+        throw;
+    }
+}
+
+FileReader::~FileReader()
+{
+    closeNoThrow(fd);
+}
+
+void FileReader::checkRange(UInt64 offset, size_t size) const
+{
+    if (offset > content_size || size > content_size - offset)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The file {} is too short: it has {} bytes, and {} bytes are expected at the offset {}",
+            path, content_size, size, offset);
+}
+
+void FileReader::readFromFile(UInt64 offset, char * to, size_t size) const
+{
+    readExact(fd, path, offset, to, size);
+}
+
+size_t FileReader::blockContentSize(size_t index) const
+{
+    UInt64 block_size = compressed->params.block_size;
+    return std::min<UInt64>(block_size, content_size - index * block_size);
+}
+
+void FileReader::loadBlock(size_t index, char * to)
+{
+    const auto & block = compressed->blocks[index];
+    compressed_buffer.resize(block.size);
+    readFromFile(block.offset, compressed_buffer.data(), block.size);
+    decompressBlock(block.algorithm, compressed_buffer.data(), block.size, to, blockContentSize(index), path);
+}
+
+UInt64 FileReader::pageSize() const
+{
+    return compressed ? compressed->params.block_size : plain_page_size;
+}
+
+FileReader::Page & FileReader::getPage(UInt64 page_offset)
+{
+    ++use_counter;
+
+    Page * victim = pages.data();
+    for (auto & page : pages)
+    {
+        if (page.size && page.offset == page_offset)
+        {
+            page.last_used = use_counter;
+            return page;
+        }
+        if (page.last_used < victim->last_used)
+            victim = &page;
+    }
+
+    UInt64 page_size = pageSize();
+    size_t page_content_size = std::min(page_size, content_size - page_offset);
+
+    victim->size = 0;
+    victim->data.resize(page_content_size);
+    if (compressed)
+        loadBlock(page_offset / page_size, victim->data.data());
+    else
+        readFromFile(page_offset, victim->data.data(), page_content_size);
+    victim->offset = page_offset;
+    victim->size = page_content_size;
+    victim->last_used = use_counter;
+    return *victim;
+}
+
+void FileReader::read(UInt64 offset, char * to, size_t size)
+{
+    checkRange(offset, size);
+
+    if (!compressed)
+    {
+        readFromFile(offset, to, size);
+        return;
+    }
+
+    UInt64 block_size = compressed->params.block_size;
+    while (size)
+    {
+        size_t index = offset / block_size;
+        size_t offset_in_block = offset % block_size;
+        size_t block_content_size = blockContentSize(index);
+        size_t part = std::min(size, block_content_size - offset_in_block);
+
+        if (offset_in_block == 0 && part == block_content_size)
+        {
+            /// A whole block is decompressed right to the destination.
+            loadBlock(index, to);
+        }
+        else
+        {
+            const Page & page = getPage(index * block_size);
+            memcpy(to, page.data.data() + offset_in_block, part);
+        }
+
+        to += part;
+        offset += part;
+        size -= part;
+    }
+}
+
+const char * FileReader::view(UInt64 offset, size_t size)
+{
+    checkRange(offset, size);
+    if (!size)
+        return "";
+
+    UInt64 page_size = pageSize();
+    UInt64 page_offset = offset - offset % page_size;
+    if (size <= page_size - (offset - page_offset))
+    {
+        const Page & page = getPage(page_offset);
+        return page.data.data() + (offset - page_offset);
+    }
+
+    /// The range lies in more than one page.
+    scratch.resize(size);
+    read(offset, scratch.data(), size);
+    return scratch.data();
+}
+
+std::string_view FileReader::viewUpTo(UInt64 offset, size_t max_size)
+{
+    if (offset >= content_size)
+        return {};
+    size_t size = std::min<UInt64>(max_size, content_size - offset);
+    return {view(offset, size), size};
+}
+
+
+FileWriter::FileWriter(const String & path_) : path(path_)
+{
+    fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0)
+        ErrnoException::throwFromPath(
+            errno == ENOENT ? ErrorCodes::FILE_DOESNT_EXIST : ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open file {}", path);
+
+    try
+    {
+        original_file_size = getRegularFileSize(fd, path);
+        compressed = readCompressedFileInfo(fd, path, original_file_size);
+
+        if (!compressed)
+        {
+            content_size = original_file_size;
+            write_offset = original_file_size;
+            return;
+        }
+
+        content_size = compressed->uncompressed_size;
+        UInt64 block_size = compressed->params.block_size;
+        size_t last_block_content_size = content_size % block_size;
+
+        write_offset = compressed_magic.size();
+        if (!compressed->blocks.empty())
+            write_offset = compressed->blocks.back().offset + compressed->blocks.back().size;
+
+        if (last_block_content_size)
+        {
+            /// The last block is not full: it is going to be written again together with what is appended.
+            const auto block = compressed->blocks.back();
+            PODArray<char> compressed_block(block.size);
+            readExact(fd, path, block.offset, compressed_block.data(), block.size);
+            pending.resize(last_block_content_size);
+            decompressBlock(block.algorithm, compressed_block.data(), block.size, pending.data(), last_block_content_size, path);
+            compressed->blocks.pop_back();
+            write_offset = block.offset;
+        }
+
+        original_tail_offset = write_offset;
+        original_tail.resize(original_file_size - write_offset);
+        readExact(fd, path, write_offset, original_tail.data(), original_tail.size());
+    }
+    catch (...)
+    {
+        closeNoThrow(fd);
+        throw;
+    }
+}
+
+FileWriter::FileWriter(const String & path_, const CompressionParams & params, bool replace)
+    : path(path_), created(!replace), fresh_content(true)
+{
+    if (replace)
+    {
+        fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK);
+        if (fd < 0)
+            ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open file {}", path);
+    }
+    else
+    {
+        fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_CREAT | O_EXCL, 0666);
+        if (fd < 0)
+            ErrnoException::throwFromPath(ErrorCodes::CANNOT_CREATE_FILE, path, "Cannot create file {}", path);
+    }
+
+    try
+    {
+        if (replace)
+        {
+            original_file_size = getRegularFileSize(fd, path);
+            original_tail.resize(original_file_size);
+            readExact(fd, path, 0, original_tail.data(), original_tail.size());
+        }
+
+        if (params.algorithm != CompressionAlgorithm::None)
+        {
+            compressed.emplace();
+            compressed->params = params;
+            write_offset = compressed_magic.size();
+        }
+    }
+    catch (...)
+    {
+        closeNoThrow(fd);
+        throw;
+    }
+}
+
+FileWriter::~FileWriter()
+{
+    closeNoThrow(fd);
+}
+
+void FileWriter::writeToFile(UInt64 offset, const char * data, size_t size) const
+{
+    writeExact(fd, path, offset, data, size);
+}
+
+void FileWriter::truncateFile(UInt64 size) const
+{
+    if (0 != ::ftruncate(fd, static_cast<off_t>(size)))
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_TRUNCATE_FILE, path, "Cannot truncate file {}", path);
+}
+
+void FileWriter::append(const char * data, size_t size)
+{
+    if (finished)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot append to the file {} after it is written", path);
+    pending.insert(data, data + size);
+    content_size += size;
+}
+
+void FileWriter::overwrite(UInt64 offset, const char * data, size_t size)
+{
+    if (compressed)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot append to the compressed file {}: its header has to be modified, and that is not supported for compressed files", path);
+    if (fresh_content || finished || offset + size > original_file_size)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot overwrite {} bytes at the offset {} of the file {}", size, offset, path);
+
+    Overwritten saved;
+    saved.offset = offset;
+    saved.bytes.resize(size);
+    readExact(fd, path, offset, saved.bytes.data(), size);
+    overwritten.push_back(std::move(saved));
+    writeToFile(offset, data, size);
+}
+
+void FileWriter::removeIndex(UInt64 new_size, UInt64 attribute_offset)
+{
+    if (compressed)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot append to the compressed file {}: its index has to be removed, and that is not supported for compressed files", path);
+    if (fresh_content || finished || !pending.empty() || !overwritten.empty() || new_size > original_file_size || attribute_offset >= new_size)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot remove the index of the file {} after {} bytes", path, new_size);
+
+    /// The attribute goes first: a file without an attribute and with an index is read correctly, the opposite is not.
+    char no_attribute = 0;
+    writeToFile(attribute_offset, &no_attribute, 1);
+    truncateFile(new_size);
+    original_file_size = new_size;
+    original_tail_offset = new_size;
+    content_size = new_size;
+    write_offset = new_size;
+}
+
+void FileWriter::finish()
+{
+    if (finished)
+        return;
+    finished = true;
+
+    if (!compressed)
+    {
+        writeToFile(write_offset, pending.data(), pending.size());
+        if (fresh_content)
+            truncateFile(write_offset + pending.size());
+        return;
+    }
+
+    if (fresh_content)
+        writeToFile(0, compressed_magic.data(), compressed_magic.size());
+
+    UInt64 block_size = compressed->params.block_size;
+    UInt64 offset = write_offset;
+    PODArray<char> compressed_block;
+    for (size_t pos = 0; pos < pending.size(); pos += block_size)
+    {
+        size_t size = std::min<UInt64>(block_size, pending.size() - pos);
+        CompressedBlock block;
+        block.offset = offset;
+        if (compressBlock(compressed->params, pending.data() + pos, size, compressed_block))
+        {
+            block.size = static_cast<UInt32>(compressed_block.size());
+            block.algorithm = static_cast<UInt32>(compressed->params.algorithm);
+            writeToFile(offset, compressed_block.data(), compressed_block.size());
+        }
+        else
+        {
+            block.size = static_cast<UInt32>(size);
+            block.algorithm = static_cast<UInt32>(CompressionAlgorithm::None);
+            writeToFile(offset, pending.data() + pos, size);
+        }
+        offset += block.size;
+        compressed->blocks.push_back(block);
+    }
+
+    compressed->uncompressed_size = content_size;
+    String tail = serializeCompressedFileInfo(*compressed, offset);
+    writeToFile(offset, tail.data(), tail.size());
+    truncateFile(offset + tail.size());
+}
+
+void FileWriter::undo()
+{
+    try
+    {
+        if (created)
+        {
+            closeNoThrow(fd);
+            if (0 != ::unlink(path.c_str()) && errno != ENOENT)
+                ErrnoException::throwFromPath(ErrorCodes::CANNOT_CLOSE_FILE, path, "Cannot remove file {}", path);
+            return;
+        }
+
+        for (const auto & saved : overwritten)
+            writeToFile(saved.offset, saved.bytes.data(), saved.bytes.size());
+        overwritten.clear();
+
+        if (finished)
+        {
+            if (!original_tail.empty())
+                writeToFile(original_tail_offset, original_tail.data(), original_tail.size());
+            truncateFile(original_file_size);
+        }
+    }
+    catch (...)
+    {
+        tryLogCurrentException(getLogger("KDB"), "Cannot bring the file " + path + " back after a failed INSERT");
+    }
+}
+
+}
+
+}

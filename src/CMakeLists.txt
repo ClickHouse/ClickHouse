@@ -253,6 +253,7 @@ add_headers_and_sources(dbms Storages/BigQuery)
 add_headers_and_sources(dbms Storages/Elasticsearch)
 add_headers_and_sources(dbms Core/MSSQL)
 add_headers_and_sources(dbms Storages/MSSQL)
+add_headers_and_sources(dbms Storages/KDB)
 
 add_headers_and_sources(dbms Core/Streaming)
 add_headers_and_sources(dbms Storages/Streaming)

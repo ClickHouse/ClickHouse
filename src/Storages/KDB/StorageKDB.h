@@ -1,0 +1,72 @@
+#pragma once
+
+#include <Storages/IStorage.h>
+#include <Storages/KDB/KDBFile.h>
+#include <Storages/KDB/KDBTable.h>
+
+
+namespace DB
+{
+
+struct KDBSettings;
+
+/** Reads and writes the tables of kdb+ databases, in the files as kdb+ keeps them:
+  * splayed tables (a directory with a file per column), tables of partitioned and segmented databases,
+  * and, for reading, flat tables (a file with a serialized table).
+  * The files are read and written by ClickHouse itself: kdb+ is not needed.
+  */
+class StorageKDB final : public IStorage
+{
+public:
+    struct Configuration
+    {
+        /// The directory of a splayed table or the file of a flat table; if `table_name` is set, the directory of a database.
+        String path;
+        String table_name;
+        KDB::PathPolicy policy;
+        /// How to compress the files of columns that an `INSERT` creates.
+        KDB::CompressionParams compression;
+    };
+
+    StorageKDB(
+        const StorageID & table_id_,
+        const Configuration & configuration_,
+        const ColumnsDescription & columns_,
+        const ConstraintsDescription & constraints_,
+        const String & comment,
+        const ASTPtr & partition_by,
+        ContextPtr context);
+
+    [[nodiscard]] std::string getName() const override { return "KDB"; }
+
+    void read(
+        QueryPlan & query_plan,
+        const Names & column_names,
+        const StorageSnapshotPtr & storage_snapshot,
+        SelectQueryInfo & query_info,
+        ContextPtr context,
+        QueryProcessingStage::Enum processed_stage,
+        size_t max_block_size,
+        size_t num_streams) override;
+
+    SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & metadata_snapshot, ContextPtr context, bool async_insert) override;
+
+    [[nodiscard]] bool supportsPartitionBy() const override { return true; }
+
+    std::optional<UInt64> totalRows(ContextPtr query_context) const override;
+
+    /// Makes the configuration out of the arguments of the table engine or of the table function: `path[, table]`.
+    static Configuration getConfiguration(ASTs & args, const KDBSettings & settings, ContextPtr context);
+
+    /// A column of lists that are all empty can hold lists of anything. It is a column of strings then, unless there is `hint`:
+    /// the columns of a query that inserts into the table. They go to the columns of the table by position.
+    static ColumnsDescription getTableStructureFromData(
+        const Configuration & configuration, ContextPtr context, const ColumnsDescription & hint = {});
+
+private:
+    Configuration configuration;
+    /// What the table is partitioned by, if the query that creates it tells that with `PARTITION BY`.
+    std::optional<KDB::PartitionKind> requested_partition_kind;
+};
+
+}

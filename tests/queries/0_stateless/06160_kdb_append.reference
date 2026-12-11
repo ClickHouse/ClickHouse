@@ -1,0 +1,54 @@
+--- The file tells the type
+0	nan	1970-01-01			[0]
+1	1.5	2024-01-01	a	x	[1]
+2	2	2024-01-02	b	y	[2,3]
+3	3.5	2024-01-03	a	z	[]
+\N	\N	\N	\N	\0\0\0	[NULL]
+1	1.5	2024-01-01 00:00:00	a	x\0\0	[1]
+2	2	2024-01-02 00:00:00	b	y\0\0	[2,3]
+3	3.5	2024-01-03 00:00:00	a	z\0\0	[]
+\N	nan	\N			[NULL]
+1	1.5	2024-01-01	a	x	[1]
+2	2	2024-01-02	b	y	[2,3]
+3	3.5	2024-01-03	a	z	[]
+h 5,e 8,d 14,s 20,str 77,arr 77
+--- What cannot be inserted
+The files are the same
+Nothing is left of a table that was not created
+4
+--- The columns of a table are found by their names
+0	nan
+1	1.5
+2	2
+3	3.5
+0
+1
+2
+3
+--- An insert of no rows creates a table
+x	Nullable(Int64)
+s	String
+arr	String
+sym	LowCardinality(String)
+0
+1	a	['b']	c
+x	Nullable(Int64)
+s	String
+arr	Array(String)
+sym	LowCardinality(String)
+--- A table that is declared and is not created yet
+1	a
+1	a
+--- The tables of a directory have one list of symbols
+1	c
+2	new
+1	a
+2	c
+0	
+1	a
+2	b
+3	a
+--- Inserts at the same time
+16001	15992000	401	152005
+0
+0

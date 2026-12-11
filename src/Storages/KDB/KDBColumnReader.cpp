@@ -1,0 +1,810 @@
+#include <Storages/KDB/KDBColumnReader.h>
+
+#include <Columns/ColumnFixedString.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnsNumber.h>
+#include <Common/Exception.h>
+#include <Common/NaNUtils.h>
+#include <Common/assert_cast.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <Interpreters/castColumn.h>
+
+#include <base/unaligned.h>
+
+#include <filesystem>
+#include <limits>
+
+
+namespace fs = std::filesystem;
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
+    extern const int TYPE_MISMATCH;
+}
+
+namespace KDB
+{
+
+namespace
+{
+
+/// How many rows are looked at to tell what the lists of a column are made of.
+constexpr size_t max_rows_to_infer_kind = 1000;
+constexpr size_t max_items_to_infer_kind = 100;
+constexpr size_t max_depth_to_infer_kind = 16;
+
+constexpr UInt64 slot_offset_mask = (1ULL << 56) - 1;
+
+/// The first byte of an object in the file of objects.
+constexpr UInt8 arena_long_header = 0xFB;
+constexpr UInt8 arena_short_header_flag = 0x80;
+constexpr UInt8 arena_atom_base = 0x7F;
+
+/// The position of the null symbol in a serialized enumeration.
+constexpr Int32 null_index_32 = std::numeric_limits<Int32>::min();
+
+[[noreturn]] void throwKindMismatch(const String & path, UInt8 type, bool is_atom, const ColumnKind & kind, size_t level)
+{
+    throw Exception(ErrorCodes::TYPE_MISMATCH,
+        "A row of the column {} has {} {} at the nesting level {}, while the rows of the column are read as: {}. "
+        "A column whose rows have different types cannot be read. "
+        "To read the other columns of the table, create a table with the `KDB` engine and list them",
+        path, is_atom ? "a value of the type" : "a list of the type", typeName(type), level, kindName(kind));
+}
+
+/// An enumeration is read as symbols.
+UInt8 getTypeOfValues(const Object & object)
+{
+    return object.type == TypeCode::EnumFirst ? TypeCode::Symbol : object.type;
+}
+
+bool isEmptyVector(const Object & object)
+{
+    return !object.is_atom && object.type != TypeCode::List && object.count == 0;
+}
+
+/// Where the lists of symbols of the enumerations of a serialized object are.
+struct SymbolSource
+{
+    const String & root;
+    SymbolDomainCache & domains;
+};
+
+void appendSymbols(ColumnBuilder & builder, const Object & object, const SymbolSource & source, const String & path)
+{
+    if (object.type != TypeCode::EnumFirst)
+    {
+        for (const auto & symbol : object.symbols)
+            builder.appendString(symbol);
+        return;
+    }
+
+    /// The name of the file with symbols is taken from a file, so it cannot be trusted.
+    if (!isSafeFileName(object.enum_domain))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} refers to a list of symbols with an incorrect name", path);
+
+    SymbolDomainPtr domain = source.domains.get((fs::path(source.root) / object.enum_domain).string());
+    const ColumnString & names = domain->getNames();
+    for (size_t i = 0; i < object.count; ++i)
+    {
+        Int32 index = unalignedLoadLittleEndian<Int32>(object.data.data() + i * 4);
+        if (index == null_index_32)
+            builder.appendString({});
+        else if (index < 0 || static_cast<size_t>(index) >= names.size())
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "The file {} refers to the symbol {}, which the file {} does not have", path, index, domain->getPath());
+        else
+            builder.appendString(names.getDataAt(index));
+    }
+}
+
+/// With `accept_empty`, an empty vector tells the kind as well. It is the last resort:
+/// in a column of lists of numbers, an empty row can be an empty vector of another type.
+std::optional<ColumnKind> inferRowKind(const Object & object, size_t depth, bool accept_empty, const String & path)
+{
+    if (object.type == TypeCode::Table || object.type == TypeCode::Dict)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The rows of the column {} are tables or dictionaries, which is not supported", path);
+
+    if (object.type != TypeCode::List)
+    {
+        if (!accept_empty && isEmptyVector(object))
+            return {};
+        return ColumnKind{getTypeOfValues(object), 1};
+    }
+
+    if (depth >= max_depth_to_infer_kind)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The rows of the column {} are nested too deep", path);
+
+    size_t limit = std::min<size_t>(object.items.size(), max_items_to_infer_kind);
+    for (size_t i = 0; i < limit; ++i)
+    {
+        if (auto kind = inferRowKind(object.items[i], depth + 1, accept_empty, path))
+        {
+            ++kind->depth;
+            return kind;
+        }
+    }
+    return {};
+}
+
+void appendObject(ColumnBuilder & builder, const Object & object, size_t level, const SymbolSource & source, const String & path)
+{
+    const ColumnKind & kind = builder.getKind();
+    size_t remaining_depth = kind.depth - level;
+
+    if (remaining_depth == 0)
+    {
+        if (!object.is_atom || object.type != kind.type)
+            throwKindMismatch(path, object.type, object.is_atom, kind, level);
+        if (kind.type == TypeCode::Symbol)
+            builder.appendString(object.symbols[0]);
+        else
+            builder.appendValues(object.data);
+        return;
+    }
+
+    if (remaining_depth == 1 && getTypeOfValues(object) == kind.type)
+    {
+        /// A vector of values. A single value is read as a vector of one: kdb+ makes it of a list with one item easily.
+        if (kind.type == TypeCode::Char)
+        {
+            builder.appendString(object.data);
+        }
+        else if (kind.type == TypeCode::Symbol)
+        {
+            appendSymbols(builder, object, source, path);
+            builder.finishArray(level);
+        }
+        else
+        {
+            builder.appendValues(object.data);
+            builder.finishArray(level);
+        }
+        return;
+    }
+
+    /// An empty vector of any type is an empty list.
+    if (object.type == TypeCode::List || isEmptyVector(object))
+    {
+        if (remaining_depth == 1)
+        {
+            /// Only an empty list can be in place of a vector.
+            if (!object.items.empty())
+                throwKindMismatch(path, object.type, false, kind, level);
+            if (kind.type == TypeCode::Char)
+                builder.appendString({});
+            else
+                builder.finishArray(level);
+            return;
+        }
+
+        for (const auto & item : object.items)
+            appendObject(builder, item, level + 1, source, path);
+        builder.finishArray(level);
+        return;
+    }
+
+    throwKindMismatch(path, object.type, object.is_atom, kind, level);
+}
+
+}
+
+
+SymbolDomainPtr SymbolDomainCache::get(const String & path)
+{
+    std::lock_guard lock(mutex);
+    auto it = domains.find(path);
+    if (it != domains.end())
+        return it->second;
+    auto domain = std::make_shared<SymbolDomain>(path);
+    domains.emplace(path, domain);
+    return domain;
+}
+
+
+ColumnBuilder::ColumnBuilder(const ColumnKind & kind_) : kind(kind_)
+{
+    array_levels = (kind.type == TypeCode::Char && kind.depth > 0) ? kind.depth - 1 : kind.depth;
+    reset();
+}
+
+void ColumnBuilder::reset()
+{
+    null_map = nullptr;
+    if (kind.type == TypeCode::Symbol && kind.depth == 0)
+        values = getDataType(kind, true)->createColumn();
+    else if (kind.type == TypeCode::Symbol || (kind.type == TypeCode::Char && kind.depth > 0))
+        values = ColumnString::create();
+    else
+    {
+        values = getValueDataType(kind.type)->createColumn();
+        if (hasDistinctNull(kind.type))
+            null_map = ColumnUInt8::create();
+    }
+
+    offsets.clear();
+    for (size_t i = 0; i < array_levels; ++i)
+        offsets.push_back(ColumnArray::ColumnOffsets::create());
+}
+
+void ColumnBuilder::appendValues(std::string_view data)
+{
+    appendValues(data.data(), data.size() / valueSize(kind.type));
+}
+
+void ColumnBuilder::appendValues(const char * data, size_t count)
+{
+    if (null_map)
+    {
+        KDB::appendValues(kind.type, data, count, *values, null_map->getData());
+    }
+    else
+    {
+        KDB::appendValues(kind.type, data, count, *values, unused_null_map);
+        unused_null_map.clear();
+    }
+}
+
+void ColumnBuilder::appendString(std::string_view value)
+{
+    values->insertData(value.data(), value.size());
+}
+
+void ColumnBuilder::finishArray(size_t level)
+{
+    finishArray(level, level + 1 == array_levels ? values->size() : offsets[level + 1]->size());
+}
+
+void ColumnBuilder::finishArray(size_t level, UInt64 size_below)
+{
+    if (level >= array_levels)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "There is no level {} of arrays in a column of the kind: {}", level, kindName(kind));
+    offsets[level]->getData().push_back(size_below);
+}
+
+ColumnPtr ColumnBuilder::finish()
+{
+    ColumnPtr res = std::move(values);
+    if (null_map)
+        res = ColumnNullable::create(res, std::move(null_map));
+    for (size_t level = array_levels; level-- > 0;)
+        res = ColumnArray::create(res, std::move(offsets[level]));
+    reset();
+    return res;
+}
+
+
+std::optional<ColumnKind> inferKind(const Object & object, const String & path)
+{
+    if (object.is_atom || object.type == TypeCode::Table || object.type == TypeCode::Dict)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "The file {} is not a list, so it cannot be a column of a table: it has {}", path, typeName(object.type));
+
+    if (object.type != TypeCode::List)
+        return ColumnKind{getTypeOfValues(object), 0};
+
+    size_t limit = std::min<size_t>(object.items.size(), max_rows_to_infer_kind);
+    for (bool accept_empty : {false, true})
+        for (size_t i = 0; i < limit; ++i)
+            if (auto kind = inferRowKind(object.items[i], 0, accept_empty, path))
+                return kind;
+    return {};
+}
+
+ColumnPtr makeColumn(const Object & object, const ColumnKind & kind, const String & path, const String & root, SymbolDomainCache & domains)
+{
+    ColumnBuilder builder(kind);
+    SymbolSource source{root, domains};
+
+    if (object.type == TypeCode::List && !object.is_atom)
+    {
+        if (kind.depth == 0)
+            throwKindMismatch(path, object.type, false, kind, 0);
+        for (const auto & item : object.items)
+            appendObject(builder, item, 0, source, path);
+    }
+    else
+    {
+        if (object.is_atom || kind.depth != 0 || getTypeOfValues(object) != kind.type)
+            throwKindMismatch(path, object.type, object.is_atom, kind, 0);
+        if (kind.type == TypeCode::Symbol)
+            appendSymbols(builder, object, source, path);
+        else
+            builder.appendValues(object.data);
+    }
+
+    return builder.finish();
+}
+
+
+ColumnReader::ColumnReader(const String & path_, const String & root_, SymbolDomainCache & domains_, std::optional<ColumnKind> hint)
+    : path(path_), root(root_), domains(domains_), file(path)
+{
+    info = readColumnFileInfo(file);
+    num_rows = info.rows;
+
+    switch (info.layout)
+    {
+        case ColumnLayout::Values:
+        {
+            kind = {info.type, 0};
+            break;
+        }
+        case ColumnLayout::Enum:
+        {
+            /// The name of the file with symbols is taken from a file, so it cannot be trusted.
+            if (!isSafeFileName(info.enum_domain))
+                throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} refers to a list of symbols with an incorrect name", path);
+            kind = {TypeCode::Symbol, 0};
+            break;
+        }
+        case ColumnLayout::Nested:
+        {
+            kind = {info.type, 1};
+            companion.emplace(path + "#");
+            break;
+        }
+        case ColumnLayout::AnyMap:
+        {
+            companion.emplace(path + "#");
+            std::string_view head = companion->viewUpTo(0, 2);
+            if (companion->size() < file_page_size || static_cast<UInt8>(head[0]) != 0xFD || head[1] != 0x20)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} has an incorrect header", companion->getPath());
+
+            if (fs::exists(path + "##"))
+                arena_symbols.emplace(path + "##");
+
+            std::optional<ColumnKind> inferred;
+            size_t limit = std::min<UInt64>(num_rows, max_rows_to_infer_kind);
+            for (bool accept_empty : {false, true})
+            {
+                for (size_t i = 0; i < limit && !inferred; ++i)
+                {
+                    UInt64 slot = unalignedLoadLittleEndian<UInt64>(file.view(info.data_offset + i * 8, 8));
+                    inferred = inferArenaKind(slot, 0, accept_empty);
+                }
+            }
+            /// If all rows are empty lists, they can be anything. Strings are the most frequent.
+            kind = inferred ? *inferred : hint.value_or(ColumnKind{TypeCode::Char, 1});
+            kind_is_told = inferred.has_value();
+            break;
+        }
+        case ColumnLayout::Serialized:
+        {
+            /// The column is made when it is read, so that a column that cannot be read does not prevent from reading the other ones.
+            serialized_content.resize(file.size());
+            file.read(0, serialized_content.data(), serialized_content.size());
+            Object object = parseObjectFile(std::string_view(serialized_content.data(), serialized_content.size()), path);
+            auto inferred = inferKind(object, path);
+            kind = inferred ? *inferred : hint.value_or(ColumnKind{TypeCode::Char, 1});
+            kind_is_told = inferred.has_value();
+            num_rows = object.type == TypeCode::List ? object.items.size() : object.count;
+            break;
+        }
+    }
+}
+
+ColumnPtr ColumnReader::read(UInt64 offset, UInt64 count)
+{
+    if (offset > num_rows || count > num_rows - offset)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The column {} has {} rows, and the rows from {} to {} are needed. The columns of the table have different numbers of rows",
+            path, num_rows, offset, offset + count);
+
+    switch (info.layout)
+    {
+        case ColumnLayout::Values:
+            return readValues(offset, count);
+        case ColumnLayout::Enum:
+            return readEnum(offset, count);
+        case ColumnLayout::Nested:
+            return readNested(offset, count);
+        case ColumnLayout::AnyMap:
+            return readAnyMap(offset, count);
+        case ColumnLayout::Serialized:
+        {
+            if (!serialized_column)
+            {
+                Object object = parseObjectFile(std::string_view(serialized_content.data(), serialized_content.size()), path);
+                serialized_column = makeColumn(object, kind, path, root, domains);
+                serialized_content = {};
+            }
+            return serialized_column->cut(offset, count);
+        }
+    }
+}
+
+ColumnPtr ColumnReader::readValues(UInt64 offset, UInt64 count)
+{
+    buffer.resize(count * info.item_size);
+    file.read(info.data_offset + offset * info.item_size, buffer.data(), buffer.size());
+
+    ColumnBuilder builder(kind);
+    builder.appendValues(buffer.data(), count);
+    return builder.finish();
+}
+
+ColumnPtr ColumnReader::readEnum(UInt64 offset, UInt64 count)
+{
+    if (!domain)
+    {
+        domain = domains.get(fs::path(root) / info.enum_domain);
+        domain_positions.resize_fill(domain->size());
+    }
+
+    buffer.resize(count * info.item_size);
+    file.read(info.data_offset + offset * info.item_size, buffer.data(), buffer.size());
+
+    /// The dictionary of the result has only the symbols that the rows have.
+    const ColumnString & names = domain->getNames();
+    UInt64 domain_size = domain_positions.size();
+    auto keys = ColumnString::create();
+    auto positions = ColumnUInt32::create(count);
+    auto & positions_data = positions->getData();
+    PODArray<UInt64> used_indices;
+    std::optional<UInt32> null_position;
+
+    try
+    {
+        for (size_t i = 0; i < count; ++i)
+        {
+            Int64 index = 0;
+            bool is_null = false;
+            if (info.item_size == 8)
+            {
+                index = unalignedLoadLittleEndian<Int64>(buffer.data() + i * 8);
+                is_null = index == std::numeric_limits<Int64>::min();
+            }
+            else
+            {
+                index = unalignedLoadLittleEndian<Int32>(buffer.data() + i * 4);
+                is_null = index == std::numeric_limits<Int32>::min();
+            }
+
+            if (is_null)
+            {
+                /// The null of a symbol is an empty name.
+                if (!null_position)
+                {
+                    null_position = static_cast<UInt32>(keys->size());
+                    keys->insertDefault();
+                }
+                positions_data[i] = *null_position;
+                continue;
+            }
+
+            if (index < 0 || static_cast<UInt64>(index) >= domain_size)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "The row {} of the column {} refers to the symbol {}, and the file {} has {} symbols",
+                    offset + i, path, index, domain->getPath(), domain_size);
+
+            UInt32 & position = domain_positions[index];
+            if (!position)
+            {
+                keys->insertFrom(names, index);
+                position = static_cast<UInt32>(keys->size());
+                used_indices.push_back(index);
+            }
+            positions_data[i] = position - 1;
+        }
+    }
+    catch (...)
+    {
+        for (UInt64 index : used_indices)
+            domain_positions[index] = 0;
+        throw;
+    }
+
+    for (UInt64 index : used_indices)
+        domain_positions[index] = 0;
+
+    auto res = getDataType(kind, true)->createColumn();
+    assert_cast<ColumnLowCardinality &>(*res).insertRangeFromDictionaryEncodedColumn(*keys, *positions);
+    return res;
+}
+
+ColumnPtr ColumnReader::readNested(UInt64 offset, UInt64 count)
+{
+    /// The file has the end of the list of every row, counted in values from the start of the file of values.
+    size_t has_previous = offset ? 1 : 0;
+    buffer.resize((count + has_previous) * 8);
+    file.read(info.data_offset + (offset - has_previous) * 8, buffer.data(), buffer.size());
+
+    size_t value_size = valueSize(kind.type);
+    UInt64 max_end = companion->size() / value_size;
+
+    PODArray<UInt64> ends(count + 1);
+    ends[0] = has_previous ? unalignedLoadLittleEndian<UInt64>(buffer.data()) : 0;
+    for (size_t i = 0; i < count; ++i)
+    {
+        ends[i + 1] = unalignedLoadLittleEndian<UInt64>(buffer.data() + (i + has_previous) * 8);
+        if (ends[i + 1] < ends[i] || ends[i + 1] > max_end)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "The row {} of the column {} has a list that ends at the value {}, after the list that ends at {}, and the file {} has {} values",
+                offset + i, path, ends[i + 1], ends[i], companion->getPath(), max_end);
+    }
+
+    UInt64 start = ends[0];
+    PODArray<char> values((ends[count] - start) * value_size);
+    companion->read(start * value_size, values.data(), values.size());
+
+    ColumnBuilder builder(kind);
+    if (kind.type == TypeCode::Char)
+    {
+        for (size_t i = 0; i < count; ++i)
+            builder.appendString({values.data() + (ends[i] - start), ends[i + 1] - ends[i]});
+    }
+    else
+    {
+        builder.appendValues(values.data(), ends[count] - start);
+        for (size_t i = 0; i < count; ++i)
+            builder.finishArray(0, ends[i + 1] - start);
+    }
+    return builder.finish();
+}
+
+ColumnReader::ArenaObject ColumnReader::readArenaObject(UInt64 slot)
+{
+    /// The reference is the offset of the object after the page that the file starts with.
+    /// The highest byte tells a list (0) from the other objects (1).
+    if ((slot >> 56) > 1)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The column {} has a reference of an unsupported form: {}", path, slot);
+
+    UInt64 pos = file_page_size + (slot & slot_offset_mask);
+    std::string_view head = companion->viewUpTo(pos, 16);
+    if (head.empty())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "The column {} refers to an object outside of the file {}", path, companion->getPath());
+
+    ArenaObject res;
+    UInt8 lead = static_cast<UInt8>(head[0]);
+    if (lead == arena_long_header)
+    {
+        /// The type, the attribute, and the number of values in 8 bytes.
+        if (head.size() < 16)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} is cut in the middle of an object", companion->getPath());
+        res.type = static_cast<UInt8>(head[2]);
+        res.count = unalignedLoadLittleEndian<UInt64>(head.data() + 8);
+        res.data_offset = pos + 16;
+        res.is_list = res.type == TypeCode::List || res.type == TypeCode::AnyMap;
+        if (head[1] != 0 || res.type == TypeCode::Table || res.type == TypeCode::Dict)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The rows of the column {} have objects that are not supported: tables, dictionaries or something else that is not a list", path);
+    }
+    else if (lead & arena_short_header_flag)
+    {
+        /// A vector of less than 256 values: the type and the number of values in a byte each.
+        if (head.size() < 2)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} is cut in the middle of an object", companion->getPath());
+        res.type = (lead & 0x7F) + 1;
+        res.count = static_cast<UInt8>(head[1]);
+        res.data_offset = pos + 2;
+    }
+    else if (lead <= arena_atom_base)
+    {
+        res.type = arena_atom_base - lead;
+        res.is_atom = true;
+        res.count = 1;
+        res.data_offset = pos + 1;
+    }
+
+    size_t item_size = res.is_list ? 8 : res.type == TypeCode::Symbol ? 4 : valueSize(res.type);
+    if (!item_size)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "The rows of the column {} have values of an unsupported type: {}", path, typeName(res.type));
+
+    if (res.data_offset > companion->size() || res.count > (companion->size() - res.data_offset) / item_size)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} is cut in the middle of an object", companion->getPath());
+
+    return res;
+}
+
+std::optional<ColumnKind> ColumnReader::inferArenaKind(UInt64 slot, size_t depth, bool accept_empty)
+{
+    ArenaObject object = readArenaObject(slot);
+    if (!object.is_list)
+    {
+        if (!accept_empty && !object.is_atom && object.count == 0)
+            return {};
+        return ColumnKind{object.type, 1};
+    }
+
+    if (depth >= max_depth_to_infer_kind)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The rows of the column {} are nested too deep", path);
+
+    size_t limit = std::min<UInt64>(object.count, max_items_to_infer_kind);
+    PODArray<UInt64> slots(limit);
+    companion->read(object.data_offset, reinterpret_cast<char *>(slots.data()), limit * 8);
+    for (size_t i = 0; i < limit; ++i)
+    {
+        if (auto res = inferArenaKind(unalignedLoadLittleEndian<UInt64>(&slots[i]), depth + 1, accept_empty))
+        {
+            ++res->depth;
+            return res;
+        }
+    }
+    return {};
+}
+
+std::string_view ColumnReader::getArenaSymbol(const char * index_data)
+{
+    /// A symbol of an object is the number of a name in the file with `##` appended to the name of the column.
+    Int32 index = unalignedLoadLittleEndian<Int32>(index_data);
+    if (!arena_symbols || index < 0 || static_cast<size_t>(index) >= arena_symbols->size())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "A row of the column {} refers to the symbol {}, which the file {}## does not have", path, index, path);
+    return arena_symbols->getNames().getDataAt(index);
+}
+
+void ColumnReader::appendArenaObject(ColumnBuilder & builder, UInt64 slot, size_t level)
+{
+    ArenaObject object = readArenaObject(slot);
+    size_t remaining_depth = kind.depth - level;
+
+    if (remaining_depth == 0)
+    {
+        if (!object.is_atom || object.type != kind.type)
+            throwKindMismatch(path, object.type, object.is_atom, kind, level);
+        if (kind.type == TypeCode::Symbol)
+            builder.appendString(getArenaSymbol(companion->view(object.data_offset, 4)));
+        else
+            builder.appendValues(companion->view(object.data_offset, valueSize(kind.type)), 1);
+        return;
+    }
+
+    if (remaining_depth == 1 && object.type == kind.type && !object.is_list)
+    {
+        /// A vector of values, or a single value, which is read as a vector of one.
+        if (kind.type == TypeCode::Char)
+        {
+            builder.appendString({companion->view(object.data_offset, object.count), object.count});
+        }
+        else if (kind.type == TypeCode::Symbol)
+        {
+            buffer.resize(object.count * 4);
+            companion->read(object.data_offset, buffer.data(), buffer.size());
+            for (size_t i = 0; i < object.count; ++i)
+                builder.appendString(getArenaSymbol(buffer.data() + i * 4));
+            builder.finishArray(level);
+        }
+        else
+        {
+            builder.appendValues(companion->view(object.data_offset, object.count * valueSize(kind.type)), object.count);
+            builder.finishArray(level);
+        }
+        return;
+    }
+
+    /// An empty vector of any type is an empty list.
+    if (object.is_list || (!object.is_atom && object.count == 0))
+    {
+        if (remaining_depth == 1)
+        {
+            /// Only an empty list can be in place of a vector.
+            if (object.count)
+                throwKindMismatch(path, object.type, false, kind, level);
+            if (kind.type == TypeCode::Char)
+                builder.appendString({});
+            else
+                builder.finishArray(level);
+            return;
+        }
+
+        PODArray<UInt64> slots(object.count);
+        companion->read(object.data_offset, reinterpret_cast<char *>(slots.data()), object.count * 8);
+        for (size_t i = 0; i < object.count; ++i)
+            appendArenaObject(builder, unalignedLoadLittleEndian<UInt64>(&slots[i]), level + 1);
+        builder.finishArray(level);
+        return;
+    }
+
+    throwKindMismatch(path, object.type, object.is_atom, kind, level);
+}
+
+ColumnPtr ColumnReader::readAnyMap(UInt64 offset, UInt64 count)
+{
+    PODArray<UInt64> slots(count);
+    file.read(info.data_offset + offset * 8, reinterpret_cast<char *>(slots.data()), count * 8);
+
+    ColumnBuilder builder(kind);
+    for (size_t i = 0; i < count; ++i)
+        appendArenaObject(builder, unalignedLoadLittleEndian<UInt64>(&slots[i]), 0);
+    return builder.finish();
+}
+
+
+namespace
+{
+
+/// The null of a symbol, of a char, of a float and of a guid is an ordinary value in ClickHouse: an empty string, a space,
+/// a NaN and a zero UUID. Returns where these values are in a column of such type that is read from a file, if it is one.
+ColumnPtr tryGetMapOfOrdinaryNulls(const IColumn & column)
+{
+    size_t rows = column.size();
+    auto res = ColumnUInt8::create(rows);
+    auto & map = res->getData();
+
+    if (const auto * strings = typeid_cast<const ColumnString *>(&column))
+    {
+        for (size_t i = 0; i < rows; ++i)
+            map[i] = strings->isDefaultAt(i);
+    }
+    else if (const auto * chars = typeid_cast<const ColumnFixedString *>(&column); chars && chars->getN() == 1)
+    {
+        const auto & data = chars->getChars();
+        for (size_t i = 0; i < rows; ++i)
+            map[i] = data[i] == ' ';
+    }
+    else if (const auto * reals = typeid_cast<const ColumnFloat32 *>(&column))
+    {
+        const auto & data = reals->getData();
+        for (size_t i = 0; i < rows; ++i)
+            map[i] = isNaN(data[i]);
+    }
+    else if (const auto * floats = typeid_cast<const ColumnFloat64 *>(&column))
+    {
+        const auto & data = floats->getData();
+        for (size_t i = 0; i < rows; ++i)
+            map[i] = isNaN(data[i]);
+    }
+    else if (const auto * guids = typeid_cast<const ColumnUUID *>(&column))
+    {
+        const auto & data = guids->getData();
+        for (size_t i = 0; i < rows; ++i)
+            map[i] = data[i] == UUID{};
+    }
+    else
+        return nullptr;
+
+    return res;
+}
+
+}
+
+ColumnPtr convertColumn(const ColumnPtr & column, const DataTypePtr & from, const DataTypePtr & to)
+{
+    if (from->equals(*to))
+        return column;
+
+    /// The type that is found for a column of symbols is `LowCardinality(String)`. A string that is not a symbol is never a null.
+    bool can_have_ordinary_nulls = from->lowCardinality() || !isString(from);
+    if (can_have_ordinary_nulls && (to->isNullable() || to->isLowCardinalityNullable()))
+    {
+        /// In a column that is declared as `Nullable` every null of kdb+ is NULL.
+        ColumnPtr full_column = column->convertToFullColumnIfLowCardinality();
+        DataTypePtr full_type = removeLowCardinality(from);
+        if (ColumnPtr null_map = tryGetMapOfOrdinaryNulls(*full_column))
+            return castColumn(
+                ColumnWithTypeAndName(ColumnNullable::create(full_column, null_map), make_intrusive<DataTypeNullable>(full_type), String()), to);
+    }
+
+    if (const auto * from_nullable = typeid_cast<const DataTypeNullable *>(from.get()))
+    {
+        /// The values in place of nulls are already the default ones.
+        if (!to->isNullable() && !to->isLowCardinalityNullable())
+            return convertColumn(assert_cast<const ColumnNullable &>(*column).getNestedColumnPtr(), from_nullable->getNestedType(), to);
+    }
+
+    const auto * from_array = typeid_cast<const DataTypeArray *>(from.get());
+    const auto * to_array = typeid_cast<const DataTypeArray *>(to.get());
+    if (from_array && to_array)
+    {
+        const auto & array = assert_cast<const ColumnArray &>(*column);
+        return ColumnArray::create(
+            convertColumn(array.getDataPtr(), from_array->getNestedType(), to_array->getNestedType()), array.getOffsetsPtr());
+    }
+
+    return castColumn(ColumnWithTypeAndName(column, from, String()), to);
+}
+
+}
+
+}
