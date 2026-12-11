@@ -15,6 +15,7 @@
 #include <Common/FailPoint.h>
 #include <Common/SharedMutex.h>
 #include <Common/formatReadable.h>
+#include <Common/iota.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
 
@@ -135,7 +136,7 @@ namespace
     {
         size_t size = to - from;
         std::vector<size_t> indices(size);
-        std::iota(indices.begin(), indices.end(), from);
+        iota(indices.data(), indices.size(), from);
         std::shuffle(indices.begin(), indices.end(), thread_local_rng);
         return indices;
     }

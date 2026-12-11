@@ -106,6 +106,7 @@ function fetchUrl(urlString, credentials = null) {
     const req = protocol.get(urlString, options, (res) => {
       if (res.statusCode === 301 || res.statusCode === 302) {
         // Follow redirect
+        res.resume();
         return fetchUrl(res.headers.location, credentials).then(resolve).catch(reject);
       }
 
@@ -116,13 +117,14 @@ function fetchUrl(urlString, credentials = null) {
         return fetchUrl(urlString + '.zst', credentials).then(resolve).catch(reject);
       }
 
-      if (res.statusCode === 403) {
-        reject(new Error('403 Forbidden - Report does not exist or expired'));
-        return;
-      }
-
       if (res.statusCode !== 200) {
-        reject(new Error(`HTTP ${res.statusCode}: ${res.statusMessage}`));
+        // Drain the body so the keep-alive socket is released instead of holding the process open.
+        res.resume();
+        const err = new Error(res.statusCode === 403
+          ? '403 Forbidden - Report does not exist or expired'
+          : `HTTP ${res.statusCode}: ${res.statusMessage}`);
+        err.statusCode = res.statusCode;
+        reject(err);
         return;
       }
 
@@ -259,7 +261,8 @@ async function resolveLatestInUrls(urls, credentials) {
 /// Workflow names whose report is an index over every job of the workflow rather than one job's
 /// result. `PR` / `MasterCI` / `MergeQueueCI` run off master, `BackportPR` runs on backport pull
 /// requests and `ReleaseBranchCI` on release branches; `REF`/`master` are the legacy tokens.
-const WORKFLOW_INDEX_NAMES = /^(PR|MasterCI|MergeQueueCI|BackportPR|ReleaseBranchCI|REF|master)$/i;
+const WORKFLOW_INDEX_LIST = ['PR', 'MasterCI', 'MergeQueueCI', 'BackportPR', 'ReleaseBranchCI', 'REF', 'master'];
+const WORKFLOW_INDEX_NAMES = new RegExp(`^(${WORKFLOW_INDEX_LIST.join('|')})$`, 'i');
 
 function jsonUrlCandidates(baseUrl, suffix, sha, workflowName, taskName) {
   // Two layouts are live at the same time, because the path is built by the praktika that ships
@@ -278,6 +281,51 @@ function jsonUrlCandidates(baseUrl, suffix, sha, workflowName, taskName) {
     `${base}/${workflowSegment}/result_${normalizedTask}.json`,
     `${base}/result_${normalizedTask}.json`,
   ];
+}
+
+/**
+ * Return { row, workflowStart } for the job report jobJson fetched from jobJsonUrl: its workflow-index row
+ * and the start time of the workflow run, or null when there is none to compare with. The workflow report sits in the same directory: its name is that directory in
+ * the master layout, and in the flat layout it is whichever known workflow report lists the job.
+ */
+async function findWorkflowRow(jobJsonUrl, jobJson, credentials) {
+  // Only the workflow report carries the run header (`commit_sha`, `report_url`, ...).
+  if (jobJson.ext && jobJson.ext.commit_sha) return null;
+  const url = new URL(jobJsonUrl);
+  const m = url.pathname.match(/^(.*\/[0-9a-f]{40})(?:\/([^/]+))?\/result_[^/]+\.json(?:\.zst)?$/i);
+  if (!m) return null;
+  const dir = url.origin + m[1] + (m[2] ? `/${m[2]}` : '');
+  const tokens = m[2] ? [m[2]] : WORKFLOW_INDEX_LIST.map(normalizeTaskName);
+  for (const token of tokens) {
+    let text;
+    try {
+      text = await fetchUrlCached(`${dir}/result_${token}.json`, credentials);
+    } catch (e) {
+      // S3 answers 403 for a missing key; any other failure leaves the job's state unknown.
+      if (e.statusCode === 403 || e.statusCode === 404) continue;
+      throw e;
+    }
+    const workflowJson = JSON.parse(text);
+    const row = (workflowJson.results || []).find(r => r.name === jobJson.name);
+    if (row) return { row, workflowStart: workflowJson.start_time };
+  }
+  console.log(`Note: no workflow report in ${dir} lists '${jobJson.name}', so a rerun in progress cannot be detected.\n`);
+  return null;
+}
+
+/**
+ * Return the workflow row when it describes a newer attempt than the job report, else null. A rerun sets
+ * the row when it starts and the job report only when it publishes one; within one attempt both share
+ * the start time. A row without one has not started in the current workflow run, whose report gets a
+ * fresh start time, so a job report from before that run is older and one from after it is newer.
+ */
+function newerRow(row, workflowStart, jobJson) {
+  if (!row) return null;
+  const rowStart = row.start_time || workflowStart;
+  const newer = rowStart && jobJson.start_time ? rowStart > jobJson.start_time : row.status !== jobJson.status;
+  if (!newer) return null;
+  console.log(`Note: the workflow report has a newer attempt of '${row.name}' (${row.status}) than its job report (${jobJson.status}); showing the workflow row.\n`);
+  return row;
 }
 
 /**
@@ -342,6 +390,23 @@ function extractFailureReason(info, maxLines = 40) {
 function isFailureStatus(status) {
   return status === 'failed' || status === 'FAIL' || status === 'failure' ||
          status === 'error' || status === 'ERROR';
+}
+
+// DROPPED: the job never ran or did not finish (cancelled run, or a dependency failed).
+function isUnfinishedStatus(status) {
+  return status === 'PENDING' || status === 'RUNNING' || status === 'DROPPED' ||
+         status === 'pending' || status === 'running';
+}
+
+/**
+ * Describe a workflow index with no failed jobs: "all-green" only when every job finished and the workflow passed.
+ */
+function describeNoFailures(jsonData) {
+  const jobs = (jsonData && Array.isArray(jsonData.results)) ? jsonData.results : [];
+  const unfinished = jobs.filter(j => isUnfinishedStatus(j.status)).length;
+  const status = jsonData && jsonData.status;
+  if (unfinished === 0 && !isUnfinishedStatus(status) && !isFailureStatus(status)) return 'all-green';
+  return `not green (${status}): ${unfinished} of ${jobs.length} job(s) pending, running or dropped, none failed`;
 }
 
 /**
@@ -788,8 +853,9 @@ async function renderMultiReport(ciUrls, options) {
       totalSkipped += skipped.length;
     }
 
-    const status = failed.length > 0 ? '❌' : '✅';
-    console.log(`[${result.index}] ${status} ${result.jobName}`);
+    const pending = failed.length === 0 && isUnfinishedStatus(result.status);
+    const status = failed.length > 0 ? '❌' : pending ? '⏳' : '✅';
+    console.log(`[${result.index}] ${status} ${result.jobName}${pending ? ` (${result.status})` : ''}`);
     console.log(`    Total: ${testResults.length} | ✅ Passed: ${passed.length} | ❌ Failed: ${failed.length} | ⏭️  Skipped: ${skipped.length}`);
 
     // For reports with failures, show the HTML link (also for the PR report when it's the
@@ -874,7 +940,7 @@ async function fetchReport(inputUrl, options = {}) {
             failedChildCount += childUrls.length;
             console.log(`Top-level report ${topLevelUrl} is an index — descending into ${childUrls.length} failed job report(s).`);
           } else {
-            allGreenTopLevel.push({ topLevelUrl, jsonData: top.jsonData });
+            allGreenTopLevel.push({ topLevelUrl, jsonData: top.jsonData, state: describeNoFailures(top.jsonData) });
           }
         } catch (e) {
           console.log(`Note: could not expand the top-level report ${topLevelUrl} into job reports (${e.message}); showing job-level failures only.`);
@@ -884,13 +950,13 @@ async function fetchReport(inputUrl, options = {}) {
       // and --report N indices are consistent with each other. But when another workflow already
       // contributed failed jobs (e.g. a green `PR` run of a PR rejected by `MergeQueueCI`), its ~150
       // green jobs would only bury the failures, so leave it out.
-      for (const { topLevelUrl, jsonData } of allGreenTopLevel) {
+      for (const { topLevelUrl, jsonData, state } of allGreenTopLevel) {
         if (failedChildCount > 0) {
-          console.log(`Top-level report ${topLevelUrl} is all-green — not expanded, because another workflow has failed jobs.`);
+          console.log(`Top-level report ${topLevelUrl} is ${state} — not expanded, because another workflow has failed jobs.`);
           continue;
         }
         if (options.failedOnly && !options.reportIndex) {
-          console.log(`Top-level report ${topLevelUrl} is all-green — not expanded with --failed.`);
+          console.log(`Top-level report ${topLevelUrl} is ${state} — not expanded with --failed.`);
           continue;
         }
         const allChildren = allChildReportUrls(topLevelUrl, jsonData).filter(isConcreteJobUrl);
@@ -898,7 +964,7 @@ async function fetchReport(inputUrl, options = {}) {
           for (const childUrl of allChildren) {
             if (!ciUrls.includes(childUrl)) ciUrls.push(childUrl);
           }
-          console.log(`Top-level report ${topLevelUrl} is all-green — expanded into ${allChildren.length} concrete job report(s).`);
+          console.log(`Top-level report ${topLevelUrl} is ${state} — expanded into ${allChildren.length} concrete job report(s).`);
         }
       }
 
@@ -957,7 +1023,8 @@ async function fetchReport(inputUrl, options = {}) {
       }
       const jsonText = await fetchUrl(inputUrl, options.credentials);
       jsonData = JSON.parse(jsonText);
-      targetData = jsonData;
+      const found = await findWorkflowRow(inputUrl, jsonData, options.credentials);
+      targetData = (found && newerRow(found.row, found.workflowStart, jsonData)) || jsonData;
     } else {
       // HTML URL with parameters - parse and construct JSON URLs
       const { baseUrl, suffix, sha, nameParams } = await parseReportUrl(inputUrl, options.credentials);
@@ -1010,7 +1077,7 @@ async function fetchReport(inputUrl, options = {}) {
           );
         }
         if (options.failedOnly && failedChildren.length === 0) {
-          console.log(`Top-level '${nameParams[0]}' index is all-green: ${displayList.length} job(s), none failed.`);
+          console.log(`Top-level '${nameParams[0]}' index is ${describeNoFailures(topJson)} (${displayList.length} job(s) listed).`);
           return { testResults: [], artifactLinks: [], jsonData: topJson };
         }
         const listDesc = failedChildren.length > 0 ? `${displayList.length} failed` : `all ${displayList.length}`;
@@ -1030,13 +1097,24 @@ async function fetchReport(inputUrl, options = {}) {
       }
 
       jsonData = JSON.parse(fetchResults[0]);
+      // name_0 may be a job rather than a workflow.
+      const found = await findWorkflowRow(json0.url, jsonData, options.credentials);
+      const name0Row = found && newerRow(found.row, found.workflowStart, jsonData);
+      if (name0Row) {
+        if (nameParams.length > 1 && isUnfinishedStatus(name0Row.status)) {
+          throw new Error(`'${nameParams[0]}' is not finished (${name0Row.status}), so '${nameParams[1]}' has no results yet`);
+        }
+        jsonData = name0Row;
+        fetchResults[1] = null;
+      }
 
       // Resolve target data: use dedicated name_1 JSON if available, fall back to navigating name_0.results
       targetData = jsonData;
       if (nameParams.length > 1) {
-        const json1Text = fetchResults[1];
-        if (json1Text) {
-          targetData = JSON.parse(json1Text);
+        const job1 = fetchResults[1] && JSON.parse(fetchResults[1]);
+        const row = (jsonData.results || []).find(r => r.name === nameParams[1]);
+        if (job1 && !newerRow(row, jsonData.start_time, job1)) {
+          targetData = job1;
         } else if (jsonData.results) {
           // Fallback: navigate name_0.results
           const found = jsonData.results.find(r => r.name === nameParams[1]);
@@ -1056,7 +1134,9 @@ async function fetchReport(inputUrl, options = {}) {
         // Resolve deeper names (name_2+) by walking results
         for (let i = 2; i < nameParams.length; i++) {
           if (!targetData.results) {
-            throw new Error(`Task not found: ${nameParams[i]}`);
+            throw new Error(isUnfinishedStatus(targetData.status)
+              ? `'${nameParams[i - 1]}' is not finished (${targetData.status}), so '${nameParams[i]}' has no results yet`
+              : `Task not found: ${nameParams[i]}`);
           }
           const found = targetData.results.find(r => r.name === nameParams[i]);
           if (!found) {
@@ -1091,7 +1171,7 @@ async function fetchReport(inputUrl, options = {}) {
 
     // If this is a single report being fetched (part of multi-report fetch), just return data
     if (options.isSingleReport) {
-      return { testResults, artifactLinks, jsonData };
+      return { testResults, artifactLinks, jsonData, status: targetData.status };
     }
 
     // When --binary is requested, print only the binary URL to stdout and exit.
@@ -1117,6 +1197,9 @@ async function fetchReport(inputUrl, options = {}) {
 
     // Print results for standalone report
     console.log('=== Test Results ===\n');
+    if (isUnfinishedStatus(targetData.status)) {
+      console.log(`⏳ Job is not finished (${targetData.status}): the results below are incomplete.\n`);
+    }
 
     const failed = filteredResults.filter(t => isFailureStatus(t.status));
     const passed = filteredResults.filter(t => t.status === 'success' || t.status === 'OK');

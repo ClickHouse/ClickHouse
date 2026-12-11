@@ -48,6 +48,8 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
+#include <Common/iota.h>
 
 #include <Core/Settings.h>
 #include <Core/Streaming/StreamColumns.h>
@@ -1045,7 +1047,7 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
     // We support limit in the range [INT64_MIN, UINT64_MAX] for integral limit or (0, 1) for fractional limit
     // Consider the nonnegative limit case first as they are more common
     {
-        auto uint_type = std::make_shared<DataTypeUInt64>();
+        auto uint_type = make_intrusive<DataTypeUInt64>();
         if (ColumnPtr converted = convertColumnToTypeOrNull(value, value_type, uint_type))
         {
             make_result(converted, uint_type);
@@ -1056,7 +1058,7 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
     // If we are here, then the number is either negative or outside the supported range or float
     // Consider the negative limit value case
     {
-        auto int_type = std::make_shared<DataTypeInt64>();
+        auto int_type = make_intrusive<DataTypeInt64>();
         if (ColumnPtr converted = convertColumnToTypeOrNull(value, value_type, int_type))
         {
             make_result(converted, int_type);
@@ -1065,7 +1067,7 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
     }
 
     {
-        auto float_type = std::make_shared<DataTypeFloat64>();
+        auto float_type = make_intrusive<DataTypeFloat64>();
         if (ColumnPtr converted = convertColumnToTypeOrNull(value, value_type, float_type))
         {
             if (auto value_float = converted->getFloat64(0); value_float < 1 && value_float > 0)
@@ -3152,6 +3154,8 @@ static bool lambdaBodyMayUseArgument(const QueryTreeNodePtr & node, const std::s
   */
 static bool resolvedExpressionNameMayContainMatchedColumn(const QueryTreeNodePtr & node, const QueryTreeNodePtr & matched_node)
 {
+    checkStackSize();
+
     if (!node || node->hasAlias())
         return false;
 
@@ -5268,7 +5272,7 @@ bool convertNestedGroupByKeysToNullable(
                 "Lambda node {} result type is not a function type",
                 lambda_node->formatASTForErrorMessage());
 
-        lambda_node->resolve(std::make_shared<DataTypeFunction>(lambda_type->getArgumentTypes(), lambda_node->getExpression()->getResultType()));
+        lambda_node->resolve(make_intrusive<DataTypeFunction>(lambda_type->getArgumentTypes(), lambda_node->getExpression()->getResultType()));
     }
 
     return true;
@@ -5451,7 +5455,7 @@ void updateLambdaArgumentTypes(FunctionNode & function_node, const ContextPtr & 
     for (const auto & argument : arguments)
     {
         if (const auto * lambda_node = argument->as<LambdaNode>())
-            argument_types.push_back(std::make_shared<DataTypeFunction>(DataTypes(lambda_node->getArguments().getNames().size(), nullptr), nullptr));
+            argument_types.push_back(make_intrusive<DataTypeFunction>(DataTypes(lambda_node->getArguments().getNames().size(), nullptr), nullptr));
         else
             argument_types.push_back(argument->getResultType());
     }
@@ -5493,7 +5497,7 @@ void updateLambdaArgumentTypes(FunctionNode & function_node, const ContextPtr & 
             continue;
 
         lambda_node->getArguments().resolve(new_types);
-        lambda_node->resolve(std::make_shared<DataTypeFunction>(new_types, old_lambda_type->getReturnType()));
+        lambda_node->resolve(make_intrusive<DataTypeFunction>(new_types, old_lambda_type->getReturnType()));
         state.retyped_lambda_arguments.insert(&lambda_node->getArguments());
     }
 }
@@ -5599,7 +5603,7 @@ bool restoreNullableGroupByKeysImpl(
                     "Lambda node {} result type is not a function type",
                     lambda_node.formatASTForErrorMessage());
 
-            lambda_node.resolve(std::make_shared<DataTypeFunction>(lambda_type->getArgumentTypes(), lambda_node.getExpression()->getResultType()));
+            lambda_node.resolve(make_intrusive<DataTypeFunction>(lambda_type->getArgumentTypes(), lambda_node.getExpression()->getResultType()));
             return true;
         }
         case QueryTreeNodeType::FUNCTION:
@@ -6534,7 +6538,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         if (parameterized_view_storage)
         {
             VectorWithMemoryTracking<size_t> skip_analysis_arguments_indexes(table_function_node_typed.getArguments().getNodes().size());
-            std::iota(skip_analysis_arguments_indexes.begin(), skip_analysis_arguments_indexes.end(), 0);
+            iota(skip_analysis_arguments_indexes.data(), skip_analysis_arguments_indexes.size(), size_t{0});
             table_function_node_typed.resolve({}, parameterized_view_storage, scope_context, std::move(skip_analysis_arguments_indexes));
             IdentifierResolver::checkAccessToTableMetadata(
                 table_function_node_typed.getStorage(), table_function_node_typed.getStorageID(),

@@ -151,7 +151,7 @@ void SerializationSubObject::enumerateStreams(
     /// If deserialize state is provided, enumerate streams for dynamic paths and shared data.
     if (deserialize_state)
     {
-        DataTypePtr type = std::make_shared<DataTypeDynamic>();
+        DataTypePtr type = make_intrusive<DataTypeDynamic>();
         for (const auto & [path, state] : deserialize_state->dynamic_path_states)
         {
             settings.path.push_back(Substream::ObjectDynamicPath);
