@@ -2128,7 +2128,7 @@ public:
         std::lock_guard lock{mutex};
         should_stop = true;
 
-        /// As `TCPServer::stop` drops its waiting connections: other servers can hold every thread until a later phase of the shutdown.
+        /// Drop the calls that wait for a thread: other servers can hold every thread until a later phase of the shutdown.
         for (auto & [call, pending] : waiting_calls)
         {
             std::lock_guard pending_lock{pending->mutex};
