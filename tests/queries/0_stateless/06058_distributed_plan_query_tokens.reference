@@ -1,5 +1,5 @@
 -- Every worker the query was opened on gets cleanup_query (cleanups = opens), and every entry a worker made is gone in the
--- end, cleaned up or dropped after its expiry (worker_gone = worker_entries). open_reply_lost: the first open's reply is
+-- end, at its cleanup or after its expiry (worker_gone = worker_entries). open_reply_lost: the first open's reply is
 -- lost after the worker made its entry, so the retry makes a second entry (worker_entries = opens + 1) and the query runs
 -- under the second token; the unused entry expires (worker_expired = 1). The results equal local.
 ┌─case────────────┬─opens─┬─cleanups─┬─worker_entries─┬─worker_expired─┬─worker_gone─┬─result_same─┐

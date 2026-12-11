@@ -4,7 +4,6 @@
 #include <IO/Progress.h>
 #include <Common/ThreadPool.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/OpenTelemetryTracingContext.h>
 #include <Interpreters/InternalTextLogsQueue.h>
@@ -18,8 +17,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <unordered_map>
-#include <unordered_set>
 
 namespace DB
 {
@@ -179,11 +176,6 @@ private:
     static TaskSetup setupTask(const String & unique_task_id, const DistributedQueryTaskDescription & task_description,
         const String & unique_temp_file_path, const TaskCollectors & collectors, const OpenTelemetry::TracingContext & trace_context);
 
-    /// Adds a task to `tasks`; false, and nothing added, for a task already started.
-    bool tryRegisterTaskLocked(const String & unique_task_id, const TaskStatePtr & task_state) TSA_REQUIRES(tasks_mutex);
-    /// Removes a task from `tasks`; false for an unknown one.
-    bool eraseTaskLocked(const String & unique_task_id) TSA_REQUIRES(tasks_mutex);
-
     /// Schedules a registered task in `thread_pool`; a task that cannot be scheduled ends as failed. `trace_context_` is the
     /// dispatch request's.
     void scheduleTask(const String & unique_task_id, TaskStatePtr task_state, TaskPromisePtr task_promise,
@@ -197,13 +189,13 @@ private:
     {
         String unique_query_id;
         bool open = true;
-        /// Cleaned up by the coordinator: unknown to requests, and dropped once its tasks have ended.
+        /// Cleaned up by the coordinator or expired: unknown to requests, and dropped once its tasks have ended.
         bool released = false;
         /// Renewed by every request under the token.
         std::chrono::steady_clock::time_point expires_at;
         UInt64 lease_ms = 0;
-        /// Every task started under the token, kept until the cleanup, so a repeated start is ignored also once the task is erased.
-        UnorderedSetWithMemoryTracking<String> task_ids;
+        /// Every task started under the token. An erased task stays as null, so a repeated start is ignored.
+        UnorderedMapWithMemoryTracking<String, TaskStatePtr> tasks;
         QueryWakeupPtr wakeup = std::make_shared<QueryWakeup>();
     };
 
@@ -212,7 +204,7 @@ private:
 
     static void renewLocked(QueryEntry & query);
 
-    /// Closes the query to new starts and cancels its tasks: what `cancelQuery` and an expiry do. Returns the tasks cancelled.
+    /// Closes the query to new starts and cancels its tasks. Returns the tasks cancelled.
     size_t closeQueryLocked(QueryEntry & query) TSA_REQUIRES(tasks_mutex);
 
     /// Whether a status poll of the query replies at once: one of its tasks has ended, or has failed and the failure is not reported.
@@ -226,18 +218,16 @@ private:
     };
 
     /// Drops the ended tasks of the query.
-    DroppedTasks dropEndedTasksLocked(const QueryEntry & query) TSA_REQUIRES(tasks_mutex);
+    DroppedTasks dropEndedTasksLocked(QueryEntry & query) TSA_REQUIRES(tasks_mutex);
 
-    /// Cancels the queries whose lease expired, and drops the expired and the released ones whose tasks have all ended. Returns when
-    /// to look again, at least 500 ms later: at the earliest lease deadline, sooner while a dropped query waits for its tasks;
+    /// Cancels and releases the queries whose lease expired, and drops the released ones whose tasks have all ended. Returns when
+    /// to look again, at least 500 ms later: at the earliest lease deadline, sooner while a released query waits for its tasks;
     /// nothing when no query can expire.
     std::optional<std::chrono::steady_clock::time_point> expireQueries();
 
     /// Moves the next run of `expireQueries` to `at` if that is earlier, and wakes the expiry thread.
     void scheduleExpiryCheck(std::chrono::steady_clock::time_point at);
 
-
-    std::unordered_map<String, TaskStatePtr> tasks TSA_GUARDED_BY(tasks_mutex);
     /// By token.
     UnorderedMapWithMemoryTracking<String, QueryEntry> queries TSA_GUARDED_BY(tasks_mutex);
     std::mutex tasks_mutex;

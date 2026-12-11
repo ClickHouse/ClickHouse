@@ -53,8 +53,9 @@ function print_token_cases()
             WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE AND type != 'QueryStart'
                 AND current_database = currentDatabase() AND startsWith(query_id, '$CASE_RUN')) AS run ON run.query_id = cases.query_id
         LEFT JOIN (SELECT extract(message, 'uery (\\\\S+) under token') AS unique_id,
-                countIf(message LIKE 'Opened query %') AS entries, countIf(message LIKE 'Cleaned up query %') AS cleaned_up,
-                countIf(message LIKE 'Query % under token % expired%') AS expired, countIf(message LIKE 'Dropped expired query %') AS dropped
+                countIf(message LIKE 'Opened query %') AS entries,
+                countIf(message LIKE 'Cleaned up query %, 0 tasks still running') AS cleaned_up,
+                countIf(message LIKE 'Query % under token % expired%') AS expired, countIf(message LIKE 'Dropped query %') AS dropped
             FROM $TEXT_LOG AND message LIKE '%uery % under token %'
             GROUP BY unique_id) AS worker ON worker.unique_id = cases.unique_id
         WHERE cases.name IN (${names%,})
@@ -69,10 +70,10 @@ run_case_with_unique_id "plain" "$AGGREGATION" "$COMMON"
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_open_query_reply_lost"
 run_case_with_unique_id "open_reply_lost" "$AGGREGATION" "$COMMON, distributed_plan_worker_query_lease_ms = 3000"
 UNUSED_ID=$(unique_id_of "${CASE_RUN}_1")
-wait_for "SELECT count() > 0 FROM $TEXT_LOG AND message LIKE 'Dropped expired query $UNUSED_ID under token %'" > /dev/null
+wait_for "SELECT count() > 0 FROM $TEXT_LOG AND message LIKE 'Dropped query $UNUSED_ID under token %'" > /dev/null
 
 echo "-- Every worker the query was opened on gets cleanup_query (cleanups = opens), and every entry a worker made is gone in the"
-echo "-- end, cleaned up or dropped after its expiry (worker_gone = worker_entries). open_reply_lost: the first open's reply is"
+echo "-- end, at its cleanup or after its expiry (worker_gone = worker_entries). open_reply_lost: the first open's reply is"
 echo "-- lost after the worker made its entry, so the retry makes a second entry (worker_entries = opens + 1) and the query runs"
 echo "-- under the second token; the unused entry expires (worker_expired = 1). The results equal local."
 print_token_cases plain open_reply_lost
@@ -103,7 +104,7 @@ wait $CLIENT_PID
 LOST_LINES="SELECT countIf(message LIKE 'Opened query %') AS opened,
         countIf(message LIKE 'Cancelled the % tasks of query %') AS cancelled,
         countIf(message LIKE 'Cleaned up query %' AND message NOT LIKE '%, 0 tasks still running') AS cleaned_up_while_running,
-        countIf(message LIKE 'The last task of query % has ended after its cleanup') AS ended_after_cleanup
+        countIf(message LIKE 'Dropped query %') AS ended_after_cleanup
     FROM $TEXT_LOG AND message LIKE '%uery $(unique_id_of "$LOST_ID") under token %'"
 wait_for "SELECT opened > 0 AND ended_after_cleanup = opened FROM ($LOST_LINES)" > /dev/null
 $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
