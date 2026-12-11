@@ -338,7 +338,7 @@ struct BinaryOperation
 
     /// The only caller is `numericKernel`, which is the out-of-line function, so the loop is inlined into it.
     template <OpCase op_case>
-    static void ALWAYS_INLINE process(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t size, const NullMap * right_nullmap = nullptr)
+    static void ALWAYS_INLINE process(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t size, std::optional<NullMapView> right_nullmap = std::nullopt)
     {
         /// No mainstream ISA has SIMD integer division (see `DivideIntegralImpl`).
         /// The compiler "vectorizes" by extracting each element, doing scalar div,
@@ -684,7 +684,7 @@ struct BinaryOperationImpl : BinaryOperation<A, B, Op, ResultType, can_have_divi
   */
 struct NumericKernels
 {
-    using Loop = void (*)(const void * a, const void * b, void * c, size_t size, const NullMap * right_nullmap);
+    using Loop = void (*)(const void * a, const void * b, void * c, size_t size, std::optional<NullMapView> right_nullmap);
 
     /// For the division functions returning `NULL` instead of throwing: marks the rows where the division is impossible.
     /// The step of an argument is zero if it is a constant and one otherwise.
@@ -703,7 +703,7 @@ struct NumericKernels
 };
 
 template <typename OpImpl, OpCase op_case, typename A, typename B, typename ResultType>
-void numericKernel(const void * __restrict a, const void * __restrict b, void * __restrict c, size_t size, const NullMap * right_nullmap)
+void numericKernel(const void * __restrict a, const void * __restrict b, void * __restrict c, size_t size, std::optional<NullMapView> right_nullmap)
 {
     OpImpl::template process<op_case>(
         static_cast<const A *>(a), static_cast<const B *>(b), static_cast<ResultType *>(c), size, right_nullmap);
@@ -711,12 +711,12 @@ void numericKernel(const void * __restrict a, const void * __restrict b, void * 
 
 /// Returns nullptr if the columns are not the ones the kernels are for.
 ColumnPtr executeNumericKernels(
-    const NumericKernels & kernels, const IColumn & left, const IColumn & right, const NullMap * right_nullmap, NullMap * result_nullmap);
+    const NumericKernels & kernels, const IColumn & left, const IColumn & right, std::optional<NullMapView> right_nullmap, NullMap * result_nullmap);
 
 /// Converts both arguments to the type of the arguments of the kernels (it is the same for both of them),
 /// runs the kernels and converts the result to the `result` type if the kernels return another one.
 ColumnPtr executeNumericKernelsViaCommonType(
-    const NumericKernels & kernels, TypeIndex result, const ColumnsWithTypeAndName & arguments, const NullMap * right_nullmap, NullMap * result_nullmap);
+    const NumericKernels & kernels, TypeIndex result, const ColumnsWithTypeAndName & arguments, std::optional<NullMapView> right_nullmap, NullMap * result_nullmap);
 
 /// The data types of arguments that the numeric operations are dispatched on: there is a table with a function
 /// for every pair of them. The strings are not here, because only a few operations support them.
@@ -789,7 +789,7 @@ ColumnPtr executeDecimalKernels(
     const DecimalKernels & kernels, const DecimalMixedLoops * mixed_loops,
     const IColumn & left_column, TypeIndex left, const IColumn & right_column, TypeIndex right,
     UInt32 result_scale, const void * scale_a, const void * scale_b,
-    bool check_overflow, bool check_right_vector, const NullMap * right_nullmap);
+    bool check_overflow, bool check_right_vector, std::optional<NullMapView> right_nullmap);
 
 /** The part of an operation with a `Decimal` result that depends on the data types of the arguments:
   * the type of the result and the scales of the arguments.
@@ -803,7 +803,7 @@ template <bool is_multiply, bool is_division, typename LeftDataType, typename Ri
 NO_INLINE ColumnPtr executeDecimalPair(
     const DecimalKernels & kernels, const DecimalMixedLoops * mixed_loops,
     const ColumnsWithTypeAndName & arguments, const LeftDataType & left, const RightDataType & right,
-    bool check_overflow, bool check_right_vector, const NullMap * right_nullmap)
+    bool check_overflow, bool check_right_vector, std::optional<NullMapView> right_nullmap)
 {
     using T0 = typename LeftDataType::FieldType;
     using T1 = typename RightDataType::FieldType;
@@ -850,7 +850,7 @@ template <bool is_multiply, bool is_division, typename LeftDataType, typename Ri
 NO_INLINE ColumnPtr executeDecimalPairToInteger(
     const DecimalKernels & kernels, const DecimalMixedLoops * mixed_loops,
     const ColumnsWithTypeAndName & arguments, const LeftDataType & left, const RightDataType & right,
-    bool check_overflow, bool check_right_vector, const NullMap * right_nullmap, const char * name)
+    bool check_overflow, bool check_right_vector, std::optional<NullMapView> right_nullmap, const char * name)
 {
     DataTypePtr type_res;
     if constexpr (IsDataTypeDecimal<LeftDataType> && IsDataTypeDecimal<RightDataType>)
@@ -906,7 +906,7 @@ private:
 public:
     template <OpCase op_case, bool is_decimal_a, bool is_decimal_b>
     static void NO_INLINE process(const auto & a, const auto & b, ResultContainerType & c,
-        NativeResultType scale_a, NativeResultType scale_b, const NullMap * right_nullmap = nullptr)
+        NativeResultType scale_a, NativeResultType scale_b, std::optional<NullMapView> right_nullmap = std::nullopt)
     {
         processImpl<op_case, is_decimal_a, is_decimal_b>(a, b, c, scale_a, scale_b, right_nullmap ? right_nullmap->data() : nullptr);
     }
@@ -1248,6 +1248,8 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     /// tuple-family builders cached by `array_element_function` below. Making the `ITupleFunction`
     /// family context-free is a planned follow-up.
     FunctionOverloadResolverPtr prepared_interval_function;
+    /// Whether `prepared_interval_function` can throw for some rows, as it reports for these argument types.
+    bool interval_function_can_throw = false;
     FunctionOverloadResolverPtr prepared_date_tuple_of_intervals_function;
     FunctionOverloadResolverPtr prepared_merge_intervals_function;
     FunctionOverloadResolverPtr prepared_tuple_function;
@@ -1987,7 +1989,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         auto invoke = [&]<OpCase op_case>(const auto& col0, const auto& col1)
         {
             helperInvokeEither<op_case, /* left_is_decimal */ true, /* right_is_decimal */ true, OpImpl, OpImplCheck>(
-                col0, col1, vec_res, cols[0].scale, cols[1].scale, nullptr);
+                col0, col1, vec_res, cols[0].scale, cols[1].scale, std::nullopt);
         };
         /// Process based on whether the column is constant or not
         if (cols[0].is_const)
@@ -2086,7 +2088,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         auto invoke = [&]<OpCase op_case>(const auto& col0, const auto& col1)
         {
             helperInvokeEither<op_case, /* left_is_decimal */ true, /* right_is_decimal */ true, OpImpl, OpImplCheck>(
-                col0, col1, vec_res, cols[0].scale, cols[1].scale, nullptr);
+                col0, col1, vec_res, cols[0].scale, cols[1].scale, std::nullopt);
         };
         /// Process based on whether the column is constant or not
         if (cols[0].is_const)
@@ -2297,18 +2299,23 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         }
     }
 
+    static ColumnsWithTypeAndName getIntervalFunctionArguments(ColumnsWithTypeAndName arguments)
+    {
+        /// Interval argument must be second.
+        if (isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(arguments[1].type) || isString(arguments[1].type))
+            std::swap(arguments[0], arguments[1]);
+
+        /// Change interval argument type to its representation
+        if (WhichDataType(arguments[1].type).isInterval())
+            arguments[1].type = std::make_shared<DataTypeNumber<DataTypeInterval::FieldType>>();
+
+        return arguments;
+    }
+
     [[nodiscard]] ColumnPtr executeDateTimeIntervalPlusMinus(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type,
                                                size_t input_rows_count, const FunctionOverloadResolverPtr & function_builder) const
     {
-        ColumnsWithTypeAndName new_arguments = arguments;
-
-        /// Interval argument must be second.
-        if (isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(arguments[1].type) || isString(arguments[1].type))
-            std::swap(new_arguments[0], new_arguments[1]);
-
-        /// Change interval argument type to its representation
-        if (WhichDataType(new_arguments[1].type).isInterval())
-            new_arguments[1].type = std::make_shared<DataTypeNumber<DataTypeInterval::FieldType>>();
+        ColumnsWithTypeAndName new_arguments = getIntervalFunctionArguments(arguments);
 
         auto function = function_builder->build(new_arguments);
         return function->execute(new_arguments, result_type, input_rows_count, /* dry_run = */ false);
@@ -2477,7 +2484,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     }
 
     template <OpCase op_case, bool left_decimal, bool right_decimal, typename OpImpl, typename OpImplCheck>
-    void helperInvokeEither(const auto& left, const auto& right, auto& vec_res, auto scale_a, auto scale_b, const NullMap * right_nullmap) const
+    void helperInvokeEither(const auto& left, const auto& right, auto& vec_res, auto scale_a, auto scale_b, std::optional<NullMapView> right_nullmap) const
     {
         if (check_decimal_overflow)
             OpImplCheck::template process<op_case, left_decimal, right_decimal>(left, right, vec_res, scale_a, scale_b, right_nullmap);
@@ -2538,8 +2545,8 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
 
     /// The result is a `Decimal` of `ResultDataType`. If `IntegerResultDataType` is given, it is converted to it.
     template <class LeftDataType, class RightDataType, class ResultDataType, class IntegerResultDataType = void>
-    ColumnPtr executeNumericWithDecimal(
-        const ColumnsWithTypeAndName & arguments, const LeftDataType & left, const RightDataType & right, const NullMap * right_nullmap) const
+    [[nodiscard]] ColumnPtr executeNumericWithDecimal(
+        const ColumnsWithTypeAndName & arguments, const LeftDataType & left, const RightDataType & right, std::optional<NullMapView> right_nullmap) const
     {
         using T0 = typename LeftDataType::FieldType;
         using T1 = typename RightDataType::FieldType;
@@ -2615,6 +2622,14 @@ public:
             const DataTypePtr type0 = normalize(left_type);
             const DataTypePtr type1 = normalize(right_type);
             prepared_interval_function = getFunctionForIntervalArithmetic(type0, type1, context_);
+            if (prepared_interval_function)
+            {
+                auto interval_arguments = getIntervalFunctionArguments({{nullptr, type0, ""}, {nullptr, type1, ""}});
+                /// The date function rejects a non-native delta, which the return type hides by converting it to `Int64`.
+                if (isNativeNumber(interval_arguments[1].type))
+                    interval_function_can_throw = prepared_interval_function->build(interval_arguments)->isSuitableForShortCircuitArgumentsExecution(
+                        {{interval_arguments[0].type, false}, {interval_arguments[1].type, false}});
+            }
             prepared_date_tuple_of_intervals_function = getFunctionForDateTupleOfIntervalsArithmetic(type0, type1, context_);
             prepared_merge_intervals_function = getFunctionForMergeIntervalsArithmetic(type0, type1, context_);
             prepared_tuple_function = getFunctionForTupleArithmetic(type0, type1, context_);
@@ -2656,6 +2671,21 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
+        if (interval_function_can_throw)
+            return true;
+
+        if (array_element_function && arguments.size() == 2)
+        {
+            DataTypesWithConstInfo element_arguments;
+            for (const auto & argument : arguments)
+            {
+                const auto * array_type = typeid_cast<const DataTypeArray *>(argument.type.get());
+                element_arguments.push_back({array_type ? array_type->getNestedType() : argument.type, argument.is_const});
+            }
+            if (array_element_function->isSuitableForShortCircuitArgumentsExecution(element_arguments))
+                return true;
+        }
+
         /// Look through `LowCardinality` the same way `division_by_nullable` does in the resolver, so that
         /// `canThrowIfKnown` (which relies on this method) agrees with the execution path.
         return ((IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::positive_modulo) && !arguments[1].is_const)
@@ -3333,7 +3363,7 @@ template <typename LeftColumnType, typename A, typename B>
         if (!col_left)
             return nullptr;
 
-        const typename LeftColumnType::Chars & in_vec = col_left->getChars();
+        typename LeftColumnType::CharsView in_vec = col_left->getChars();
 
         typename LeftColumnType::MutablePtr col_res;
         if constexpr (std::is_same_v<LeftDataType, DataTypeFixedString>)
@@ -3770,7 +3800,7 @@ template <typename LeftColumnType, typename A, typename B>
     template <typename LeftDataType, typename RightDataType>
     ColumnPtr executeNumeric(
         const ColumnsWithTypeAndName & arguments, const LeftDataType & left, const RightDataType & right,
-        const NullMap * right_nullmap, NullMap * result_nullmap) const
+        std::optional<NullMapView> right_nullmap, NullMap * result_nullmap) const
     {
         static constexpr NumericPairPlan plan = getNumericPairPlan<LeftDataType, RightDataType>();
 
@@ -3833,12 +3863,12 @@ template <typename LeftColumnType, typename A, typename B>
       */
     using PairExecutor = ColumnPtr (*)(
         const FunctionBinaryArithmetic & function, const ColumnsWithTypeAndName & arguments,
-        const IDataType & left, const IDataType & right, const NullMap * right_nullmap, NullMap * result_nullmap);
+        const IDataType & left, const IDataType & right, std::optional<NullMapView> right_nullmap, NullMap * result_nullmap);
 
     template <typename LeftDataType, typename RightDataType>
     static ColumnPtr executePair(
         const FunctionBinaryArithmetic & function, const ColumnsWithTypeAndName & arguments,
-        const IDataType & left, const IDataType & right, const NullMap * right_nullmap, NullMap * result_nullmap)
+        const IDataType & left, const IDataType & right, std::optional<NullMapView> right_nullmap, NullMap * result_nullmap)
     {
         return function.executeNumeric(
             arguments, assert_cast<const LeftDataType &>(left), assert_cast<const RightDataType &>(right), right_nullmap, result_nullmap);
@@ -4067,7 +4097,7 @@ template <typename LeftColumnType, typename A, typename B>
         return executeImpl2(arguments, result_type, input_rows_count);
     }
 
-    ColumnPtr executeImpl2(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, const NullMap * right_nullmap = nullptr, NullMap * result_nullmap = nullptr) const
+    ColumnPtr executeImpl2(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, std::optional<NullMapView> right_nullmap = std::nullopt, NullMap * result_nullmap = nullptr) const
     {
         const auto & left_argument = arguments[0];
         const auto & right_argument = arguments[1];
@@ -4102,7 +4132,7 @@ template <typename LeftColumnType, typename A, typename B>
                                                               : checkAndGetColumn<ColumnNullable>(right_argument.column.get());
 
             const auto & null_bytemap = nullable_column->getNullMapData();
-            auto res = executeImpl2(createBlockWithNestedColumns(arguments), removeNullable(result_type), input_rows_count, &null_bytemap);
+            auto res = executeImpl2(createBlockWithNestedColumns(arguments), removeNullable(result_type), input_rows_count, null_bytemap);
             /// When the framework declared a non-Nullable result type (e.g. `Array` via `makeNullableSafe`),
             /// `wrapInNullable` would produce a `ColumnNullable` that disagrees with `result_type`.
             if (!result_type->isNullable())
@@ -4338,13 +4368,12 @@ template <typename LeftColumnType, typename A, typename B>
 
     [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return valid_on_default_arguments; }
 
-    /// The String operand of a date and interval operation is parsed for every row, and its default value is not a valid date.
+    /// A date and interval operation that throws for some rows can throw for the default values too.
     /// Neither can a tuple operation be executed on default arguments, it is delegated to an `ITupleFunction`.
-    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & /*arguments*/) const override
     {
         return canBeExecutedOnDefaultArguments() && !prepared_tuple_function && !prepared_tuple_and_number_function
-            && !(prepared_interval_function
-                 && std::ranges::any_of(arguments, [](const auto & argument) { return isString(removeLowCardinalityAndNullable(argument.type)); }));
+            && !interval_function_can_throw;
     }
 };
 

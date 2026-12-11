@@ -186,7 +186,8 @@ public:
                     else
                     {
                         auto col_to = numericColumnCreateHelper<ToType>(to_data_type);
-                        col_to->getData().assign(col_from.getData());
+                        const auto & from = col_from.getData();
+                        col_to->getData().assign(from.begin(), from.end());
                         result = std::move(col_to);
                     }
                 }
@@ -293,7 +294,7 @@ public:
 
                     auto column_to = numericColumnCreateHelper<ToType>(static_cast<const ToType&>(*result_type.get()));
 
-                    auto & from = column_from->getData();
+                    const auto & from = column_from->getData();
                     auto & to = column_to->getData();
 
                     to.resize_fill(input_rows_count);

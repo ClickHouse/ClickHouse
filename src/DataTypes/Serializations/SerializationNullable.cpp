@@ -238,7 +238,7 @@ void SerializationNullable::serializeForHashCalculation(const IColumn & column, 
 }
 
 template <typename ReturnType>
-ReturnType safeAppendToNullMap(ColumnNullable & column, bool is_null)
+ALWAYS_INLINE ReturnType safeAppendToNullMap(ColumnNullable & column, bool is_null)
 {
     try
     {

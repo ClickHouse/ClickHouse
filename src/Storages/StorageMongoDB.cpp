@@ -1044,6 +1044,7 @@ void registerStorageMongoDB(StorageFactory & factory)
     mongoDBSecretArguments(),
     {
         .source_access_type = AccessTypeObjects::Source::MONGO,
+        .named_collection_argument = true,
     },
     Documentation{
         .description = R"DOCS_MD(

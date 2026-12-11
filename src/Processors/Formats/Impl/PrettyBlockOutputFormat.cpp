@@ -1420,7 +1420,12 @@ SELECT * FROM t_null
 └───┴──────┘
 ```
 
-Rows are not escaped in any of the `Pretty` formats. Instead, non-printable control characters (C0 controls `0x00`-`0x1F` and `DEL` `0x7F`) in the values and in the column names are displayed as the corresponding Unicode "Control Pictures" (`U+2400`-`U+2421`) by default, so that they stay visible and do not deform the table. For example, a NUL is shown as `␀`:
+Rows are not escaped in any of the `Pretty` formats. Instead, by default, the control characters in the values and in the column names are shown as visible symbols, so that they do not deform the table or take control of the terminal:
+
+- The C0 controls `0x00`-`0x1F` and `DEL` `0x7F` are shown as the corresponding Unicode "Control Pictures" (`U+2400`-`U+2421`).
+- The C1 controls (`U+0080`-`U+009F`) and the bytes that are not valid UTF-8 are shown as `U+FFFD` (`�`).
+
+For example, a NUL is shown as `␀`:
 
 ```sql title="Query"
 SELECT 'String with a NUL \0 character' AS Escaping_test FORMAT PrettyCompact
@@ -1432,7 +1437,13 @@ SELECT 'String with a NUL \0 character' AS Escaping_test FORMAT PrettyCompact
 └───────────────────────────────┘
 ```
 
-`TAB`, the line feed and `ESC` are exceptions: they are always printed as is, because a terminal interprets them rather than swallowing them - a tab advances to the next tab stop, and an ANSI escape sequence is what lets the data carry a visualization. A line feed keeps breaking the line too: inside a table cell when [`output_format_pretty_multiline_fields`](/reference/settings/formats#output_format_pretty_multiline_fields) is enabled, and as is otherwise. A column name is the exception to that exception: the header and the footer are a single line, so a line feed in a name is replaced like any other control character.
+There are three exceptions:
+
+- `TAB` is printed as is. It advances to the next tab stop.
+- A line feed breaks the line: inside a table cell when [`output_format_pretty_multiline_fields`](/reference/settings/formats#output_format_pretty_multiline_fields) is enabled, and as is otherwise. A line feed in a column name is replaced, because the header and the footer are a single line.
+- A complete SGR sequence (`ESC [`, then digits, `;` or `:`, then `m`) is printed as is. It only sets the colors and the style of the text, which is what lets the data carry a visualization. Any other `ESC` is shown as `␛`, and the bytes after it are printed as text.
+
+Since version 26.12, `ESC` (except in an SGR sequence), the C1 controls and the bytes that are not valid UTF-8 are replaced as well. Before, they were printed as is.
 
 To print control characters verbatim instead, disable [`output_format_pretty_display_control_characters`](/reference/settings/formats#output_format_pretty_display_control_characters):
 

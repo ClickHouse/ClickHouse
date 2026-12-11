@@ -95,7 +95,7 @@ public:
         res_offsets.resize(input_rows_count);
         res_chars.resize(input_rows_count * 10); /// heuristic
 
-        const PaddedPODArray<typename DataType::FieldType> & times_data = col_times->getData();
+        PaddedSpan<const typename DataType::FieldType> times_data = col_times->getData();
 
         size_t pos = 0;
 

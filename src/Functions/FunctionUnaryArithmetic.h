@@ -40,18 +40,18 @@ struct UnaryOperationImpl
     using ResultType = typename Op::ResultType;
     using ColVecA = ColumnVectorOrDecimal<A>;
     using ColVecC = ColumnVectorOrDecimal<ResultType>;
-    using ArrayA = typename ColVecA::Container;
+    using ArrayA = typename ColVecA::ContainerView;
     using ArrayC = typename ColVecC::Container;
 
     MULTITARGET_FUNCTION_X86_V4(
-    MULTITARGET_FUNCTION_HEADER(static void NO_INLINE), vectorImpl, MULTITARGET_FUNCTION_BODY((const ArrayA & a, ArrayC & c) /// NOLINT
+    MULTITARGET_FUNCTION_HEADER(static void NO_INLINE), vectorImpl, MULTITARGET_FUNCTION_BODY((ArrayA a, ArrayC & c) /// NOLINT
     {
         size_t size = a.size();
         for (size_t i = 0; i < size; ++i)
             c[i] = Op::apply(a[i]);
     }))
 
-    static void NO_INLINE vector(const ArrayA & a, ArrayC & c)
+    static void NO_INLINE vector(ArrayA a, ArrayC & c)
     {
 #if USE_X86_64_MULTITARGET_CODE
         if (isArchSupported(TargetArch::x86_64_v4))

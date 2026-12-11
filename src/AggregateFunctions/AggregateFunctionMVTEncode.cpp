@@ -263,12 +263,12 @@ private:
         return points;
     }
 
-    /// MVT geometry parameters are zig-zagged deltas packed into a `uint32` field, so each delta must fit in `Int32`
-    /// (the zig-zag of any `Int32` fits in `uint32`). Two individually in-range vertices can still differ by more than
-    /// `Int32` can hold, so validate the delta before encoding it.
+    /// MVT geometry parameters are zig-zagged deltas packed into a `uint32` field, and the specification supports
+    /// magnitudes up to 2^31 - 1 (so not -2^31). Two individually in-range vertices can still differ by more than that,
+    /// so validate the delta before encoding it.
     static UInt64 zigZagDelta(Int64 delta)
     {
-        if (delta < std::numeric_limits<Int32>::min() || delta > std::numeric_limits<Int32>::max())
+        if (delta < -std::numeric_limits<Int32>::max() || delta > std::numeric_limits<Int32>::max())
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Aggregate function MVTEncode produced a geometry delta ({}) outside the range of the MVT command "

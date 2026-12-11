@@ -7,6 +7,8 @@
 #include <Common/typeid_cast.h>
 #include <Core/AccurateComparison.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -254,7 +256,7 @@ Converter getConverter(TypeIndex from, TypeIndex result)
 void runLoopWithConstant(
     NumericKernels::Loop loop, bool constant_is_left,
     const char * constant, size_t constant_size, const char * column, size_t column_size, char * result, size_t result_size,
-    size_t size, const NullMap * right_nullmap)
+    size_t size, std::optional<NullMapView> right_nullmap)
 {
     /// The buffer of a block stays in the L1 cache. The loop takes the null map of the divisor
     /// for all the rows at once, so with a null map there is one block.
@@ -280,7 +282,7 @@ void runLoopWithConstant(
 }
 
 ColumnPtr executeNumericKernels(
-    const NumericKernels & kernels, const IColumn & left, const IColumn & right, const NullMap * right_nullmap, NullMap * result_nullmap)
+    const NumericKernels & kernels, const IColumn & left, const IColumn & right, std::optional<NullMapView> right_nullmap, NullMap * result_nullmap)
 {
     const auto * left_const = typeid_cast<const ColumnConst *>(&left);
     const auto * right_const = typeid_cast<const ColumnConst *>(&right);
@@ -306,7 +308,7 @@ ColumnPtr executeNumericKernels(
         else
         {
             value = createVector(kernels.result, 1, result_data);
-            kernels.vector_vector(left_data, right_data, result_data, 1, nullptr);
+            kernels.vector_vector(left_data, right_data, result_data, 1, std::nullopt);
         }
 
         if (kernels.division_null_map && result_nullmap)
@@ -342,7 +344,7 @@ ColumnPtr executeNumericKernels(
             runLoopWithConstant(
                 kernels.vector_vector, false,
                 right_data, right_const->getDataColumn().sizeOfValueIfFixed(), left_data, left.sizeOfValueIfFixed(),
-                result_data, result->sizeOfValueIfFixed(), size, nullptr);
+                result_data, result->sizeOfValueIfFixed(), size, std::nullopt);
         }
     }
     else
@@ -358,7 +360,7 @@ ColumnPtr executeNumericKernels(
 }
 
 ColumnPtr executeNumericKernelsViaCommonType(
-    const NumericKernels & kernels, TypeIndex result, const ColumnsWithTypeAndName & arguments, const NullMap * right_nullmap, NullMap * result_nullmap)
+    const NumericKernels & kernels, TypeIndex result, const ColumnsWithTypeAndName & arguments, std::optional<NullMapView> right_nullmap, NullMap * result_nullmap)
 {
     const DataTypePtr common_type = createNumberType(kernels.left);
 
@@ -383,7 +385,7 @@ ColumnPtr executeDecimalKernels(
     const DecimalKernels & kernels, const DecimalMixedLoops * mixed_loops,
     const IColumn & left_column, TypeIndex left, const IColumn & right_column, TypeIndex right,
     UInt32 result_scale, const void * scale_a, const void * scale_b,
-    bool check_overflow, bool check_right_vector, const NullMap * right_nullmap)
+    bool check_overflow, bool check_right_vector, std::optional<NullMapView> right_nullmap)
 {
     const auto * left_const = typeid_cast<const ColumnConst *>(&left_column);
     const auto * right_const = typeid_cast<const ColumnConst *>(&right_column);

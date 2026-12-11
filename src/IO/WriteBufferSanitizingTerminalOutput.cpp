@@ -1,6 +1,7 @@
 #include <IO/WriteBufferSanitizingTerminalOutput.h>
 
 #include <IO/WriteBufferFromString.h>
+#include <Common/isValidUTF8.h>
 
 #include <algorithm>
 #include <array>
@@ -44,11 +45,22 @@ bool isContinuation(unsigned char byte)
     return (byte & 0xC0) == 0x80;
 }
 
+bool isReplacedControl(unsigned char byte)
+{
+    return (byte < 0x20 && byte != '\n' && byte != '\t') || byte == 0x7F;
+}
+
 /// Writes `text` to `out` with the controls made visible. A sequence that the text ends in the
 /// middle of is not written: the number of the bytes before it is returned, or the size of the
 /// text if it does not end that way.
-size_t writeSanitized(std::string_view text, WriteBuffer & out)
+size_t writeSanitized(std::string_view text, WriteBuffer & out, bool keep_sgr)
 {
+    if (!needsSanitizingForTerminal(text))
+    {
+        out.write(text.data(), text.size());
+        return text.size();
+    }
+
     const char * const begin = text.data();
     const char * const end = begin + text.size();
     const char * run_begin = begin;
@@ -64,7 +76,23 @@ size_t writeSanitized(std::string_view text, WriteBuffer & out)
         const auto byte = static_cast<unsigned char>(*pos);
         if (byte < 0x80)
         {
-            if ((byte < 0x20 && byte != '\n' && byte != '\t') || byte == 0x7F)
+            if (byte == 0x1B && keep_sgr)
+            {
+                size_t sgr_size = 0;
+                const auto sgr = UTF8::matchSGRSequence(reinterpret_cast<const UInt8 *>(pos), end - pos, sgr_size);
+                if (sgr == UTF8::SGRSequence::Complete)
+                {
+                    pos += sgr_size;
+                    continue;
+                }
+                if (sgr == UTF8::SGRSequence::Incomplete)
+                {
+                    flush_run(pos);
+                    return pos - begin;
+                }
+            }
+
+            if (isReplacedControl(byte))
             {
                 flush_run(pos);
                 const auto picture = controlPicture(byte);
@@ -119,24 +147,70 @@ size_t writeSanitized(std::string_view text, WriteBuffer & out)
     return text.size();
 }
 
+/// Writes a sequence that nothing can complete any more: an incomplete SGR sequence is not one, so
+/// only its `ESC` is replaced, and a part of a UTF-8 sequence becomes U+FFFD.
+void writeIncompleteSequence(std::string_view sequence, WriteBuffer & out)
+{
+    if (sequence.empty())
+        return;
+
+    if (sequence.front() == '\x1b')
+    {
+        const auto picture = controlPicture(0x1B);
+        out.write(picture.data(), picture.size());
+        out.write(sequence.data() + 1, sequence.size() - 1);
+    }
+    else
+    {
+        out.write(replacement_character.data(), replacement_character.size());
+    }
 }
 
-String sanitizeTerminalOutput(std::string_view text)
+}
+
+bool needsSanitizingForTerminal(std::string_view text)
+{
+    bool has_non_ascii = false;
+    for (const char c : text)
+    {
+        const auto byte = static_cast<unsigned char>(c);
+        if (isReplacedControl(byte))
+            return true;
+        has_non_ascii |= byte >= 0x80;
+    }
+
+    if (!has_non_ascii)
+        return false;
+
+    if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(text.data()), text.size()))
+        return true;
+
+    /// In valid UTF-8, `C2` is followed by a continuation byte, and `C2 80`..`C2 9F` are the C1 controls.
+    for (size_t pos = text.find('\xC2'); pos != std::string_view::npos; pos = text.find('\xC2', pos + 1))
+        if (static_cast<unsigned char>(text[pos + 1]) <= 0x9F)
+            return true;
+
+    return false;
+}
+
+String sanitizeTerminalOutput(std::string_view text, bool keep_sgr)
 {
     String result;
     {
         WriteBufferFromString out(result);
-        /// Nothing follows the text, so a sequence that it ends in the middle of is not UTF-8.
-        if (writeSanitized(text, out) != text.size())
-            out.write(replacement_character.data(), replacement_character.size());
+        /// Nothing follows the text, so a sequence that it ends in the middle of stays incomplete.
+        const size_t written = writeSanitized(text, out, keep_sgr);
+        writeIncompleteSequence(text.substr(written), out);
         out.finalize();
     }
     return result;
 }
 
-WriteBufferSanitizingTerminalOutput::WriteBufferSanitizingTerminalOutput(WriteBuffer & out_)
+WriteBufferSanitizingTerminalOutput::WriteBufferSanitizingTerminalOutput(WriteBuffer & out_, bool keep_sgr_, bool flush_out_)
     : BufferWithOwnMemory<WriteBuffer>(buffer_size)
     , out(out_)
+    , keep_sgr(keep_sgr_)
+    , flush_out(flush_out_)
 {
 }
 
@@ -149,10 +223,12 @@ WriteBufferSanitizingTerminalOutput::~WriteBufferSanitizingTerminalOutput()
 void WriteBufferSanitizingTerminalOutput::process(const char * begin, const char * end)
 {
     const std::string_view chunk(begin, end - begin);
-    const size_t written = writeSanitized(chunk, out);
+    const size_t written = writeSanitized(chunk, out, keep_sgr);
     if (written != chunk.size())
     {
-        /// The chunk ends in the middle of a sequence: it is judged once the rest arrives.
+        /// The chunk ends in the middle of a sequence: it is judged once the rest arrives. A UTF-8
+        /// sequence is held back for at most 3 bytes, and an SGR sequence for less than its maximum size.
+        chassert(chunk.size() - written <= sizeof(pending));
         std::copy(begin + written, end, pending);
         pending_size = chunk.size() - written;
     }
@@ -160,58 +236,32 @@ void WriteBufferSanitizingTerminalOutput::process(const char * begin, const char
 
 void WriteBufferSanitizingTerminalOutput::nextImpl()
 {
-    const char * begin = working_buffer.begin();
+    const char * const begin = working_buffer.begin();
     const char * const end = begin + offset();
 
     if (pending_size)
     {
-        /// Complete the held back sequence with the first bytes of this chunk, at most three.
-        char joined[4 + 3]{};
-        std::copy(pending, pending + pending_size, joined);
-        const size_t taken = std::min<size_t>(3, end - begin);
-        std::copy(begin, begin + taken, joined + pending_size);
-        const size_t joined_size = pending_size + taken;
-        const size_t held = pending_size;
+        carry.assign(pending, pending_size);
+        carry.append(begin, end);
         pending_size = 0;
-
-        /// Only as many of the joined bytes as belong to the held back sequence are consumed here.
-        const size_t length = sequenceLength(static_cast<unsigned char>(joined[0]));
-        size_t actual = 1;
-        while (actual < length && actual < joined_size && isContinuation(static_cast<unsigned char>(joined[actual])))
-            ++actual;
-
-        if (actual == length)
-        {
-            process(joined, joined + actual);
-        }
-        else if (actual == joined_size)
-        {
-            /// This chunk did not complete the sequence either.
-            std::copy(joined, joined + actual, pending);
-            pending_size = actual;
-        }
-        else
-        {
-            /// A byte that does not continue the sequence cut it short.
-            out.write(replacement_character.data(), replacement_character.size());
-        }
-        begin += actual - held;
+        process(carry.data(), carry.data() + carry.size());
+    }
+    else
+    {
+        process(begin, end);
     }
 
-    process(begin, end);
-    out.next();
+    if (flush_out)
+        out.next();
 }
 
 void WriteBufferSanitizingTerminalOutput::finalizeImpl()
 {
     next();
-    if (pending_size)
-    {
-        /// The output ended in the middle of a sequence.
-        pending_size = 0;
-        out.write(replacement_character.data(), replacement_character.size());
-    }
-    out.next();
+    writeIncompleteSequence({pending, pending_size}, out);
+    pending_size = 0;
+    if (flush_out)
+        out.next();
 }
 
 }

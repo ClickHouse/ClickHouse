@@ -262,10 +262,11 @@ ReturnType SerializationTuple::deserializeTextImpl(IColumn & column, ReadBuffer 
             }
 
             auto & element_column = extractElementColumn(column, i);
+            /// A SerializationPtr converted from elems[i] would update the reference counter shared by all threads per value.
             if constexpr (throw_exception)
             {
                 if (settings.null_as_default && !isColumnNullableOrLowCardinalityNullable(element_column))
-                    SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(element_column, istr, settings, elems[i], elem_types[i].get());
+                    SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(element_column, istr, settings, elems[i]->getNested(), elem_types[i].get());
                 else
                     elems[i]->deserializeTextQuoted(element_column, istr, settings);
             }
@@ -273,7 +274,7 @@ ReturnType SerializationTuple::deserializeTextImpl(IColumn & column, ReadBuffer 
             {
                 bool ok = false;
                 if (settings.null_as_default && !isColumnNullableOrLowCardinalityNullable(element_column))
-                    ok = SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextQuoted(element_column, istr, settings, elems[i], elem_types[i].get());
+                    ok = SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextQuoted(element_column, istr, settings, elems[i]->getNested(), elem_types[i].get());
                 else
                     ok = elems[i]->tryDeserializeTextQuoted(element_column, istr, settings);
 
@@ -629,7 +630,7 @@ ReturnType SerializationTuple::deserializeTextJSONImpl(IColumn & column, ReadBuf
                 return JSONUtils::deserializeEmpyStringAsDefaultOrNested<ReturnType>(nested_column, istr,
                     [&deserialize_nested, element_pos, this](IColumn & nested_column_, ReadBuffer & buf) -> ReturnType
                     {
-                        return deserialize_nested(nested_column_, buf, elems[element_pos], elem_types[element_pos].get());
+                        return deserialize_nested(nested_column_, buf, elems[element_pos]->getNested(), elem_types[element_pos].get());
                     },
                     elem_types[element_pos].get());
             });
@@ -638,7 +639,7 @@ ReturnType SerializationTuple::deserializeTextJSONImpl(IColumn & column, ReadBuf
         istr,
         settings,
         [&deserialize_nested, &istr, this](IColumn & nested_column, size_t element_pos) -> ReturnType
-        { return deserialize_nested(nested_column, istr, elems[element_pos], elem_types[element_pos].get()); });
+        { return deserialize_nested(nested_column, istr, elems[element_pos]->getNested(), elem_types[element_pos].get()); });
 }
 
 void SerializationTuple::deserializeTextJSON(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
@@ -701,7 +702,7 @@ void SerializationTuple::deserializeTextCSV(IColumn & column, ReadBuffer & istr,
 
                 auto & element_column = extractElementColumn(column, i);
                 if (settings.null_as_default && !isColumnNullableOrLowCardinalityNullable(element_column))
-                    SerializationNullable::deserializeNullAsDefaultOrNestedTextCSV(element_column, istr, settings, elems[i], elem_types[i].get());
+                    SerializationNullable::deserializeNullAsDefaultOrNestedTextCSV(element_column, istr, settings, elems[i]->getNested(), elem_types[i].get());
                 else
                     elems[i]->deserializeTextCSV(element_column, istr, settings);
             }
@@ -737,7 +738,7 @@ bool SerializationTuple::tryDeserializeTextCSV(IColumn & column, ReadBuffer & is
                 auto & element_column = extractElementColumn(column, i);
                 if (settings.null_as_default && !isColumnNullableOrLowCardinalityNullable(element_column))
                 {
-                if (!SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextCSV(element_column, istr, settings, elems[i], elem_types[i].get()))
+                if (!SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextCSV(element_column, istr, settings, elems[i]->getNested(), elem_types[i].get()))
                     return false;
                 }
                 else

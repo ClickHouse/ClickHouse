@@ -143,7 +143,7 @@ public:
         auto & set = this->data(place).value;
         ensureCapacity(set);
 
-        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
 
         if (if_argument_pos >= 0)
         {
@@ -183,7 +183,7 @@ public:
         auto & set = this->data(place).value;
         ensureCapacity(set);
 
-        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
 
         if (if_argument_pos >= 0)
         {
@@ -219,7 +219,7 @@ public:
         auto & set = this->data(place).value;
         ensureCapacity(set);
 
-        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
         if constexpr (is_weighted)
             set.insert(data[0], length * columns[1]->getUInt(0));
         else

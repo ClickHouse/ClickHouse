@@ -845,7 +845,7 @@ SETTINGS schema_inference_mode='union';
 - [Integrating S3 with ClickHouse](/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         s3TableFunctionSecretArguments(false),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 
     /// The `gcs` reference page (docs/reference/functions/table-functions/gcs.mdx) is regenerated from this
@@ -1097,7 +1097,7 @@ As a result, the data is written into three files in different buckets: `my_buck
     factory.registerFunction<TableFunctionGCS>(
         {.description = gcs_description, .category = FunctionDocumentation::Category::TableFunction},
         s3TableFunctionSecretArguments(false),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 
     factory.registerFunction<TableFunctionObjectStorage<COSNDefinition, StorageS3Configuration>>(
@@ -1107,7 +1107,7 @@ As a result, the data is written into three files in different buckets: `my_buck
             .category = FunctionDocumentation::Category::TableFunction
         },
         s3TableFunctionSecretArguments(false),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 
     factory.registerFunction<TableFunctionObjectStorage<OSSDefinition, StorageS3Configuration>>(
@@ -1117,7 +1117,7 @@ As a result, the data is written into three files in different buckets: `my_buck
             .category = FunctionDocumentation::Category::TableFunction
         },
         s3TableFunctionSecretArguments(false),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 #endif
 
@@ -1402,7 +1402,7 @@ FROM azureBlobStorage('https://clickhousedocstest.blob.core.windows.net/?sp=r&st
 - [AzureBlobStorage Table Engine](/reference/engines/table-engines/integrations/azureBlobStorage)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         azureTableFunctionSecretArguments(false),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 #endif
 #if USE_HDFS
@@ -1529,7 +1529,7 @@ SELECT * FROM HDFS('hdfs://hdfs1:9000/data/path/date=*/country=*/code=*/*.parque
 - [Virtual columns](/reference/engines/table-engines/index#table_engines-virtual_columns)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         SecretArgumentsSpec{},
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 #endif
 }
@@ -2348,13 +2348,13 @@ The command returns a table with `metric_name` and `metric_value` columns showin
 * [Iceberg cluster table function](/reference/functions/table-functions/icebergCluster)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-        {.allow_readonly = false});
+        {.allow_readonly = false, .named_collection_argument = 0});
     factory.registerFunction<TableFunctionIcebergS3>(
          {.description = R"(The table function can be used to read from and insert into an existing Iceberg table stored on S3 object storage.)",
             .syntax = "icebergS3(url, access_key_id, secret_access_key)",
             .category = FunctionDocumentation::Category::TableFunction},
         DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-        {.allow_readonly = false});
+        {.allow_readonly = false, .named_collection_argument = 0});
 
 #endif
 #if USE_AZURE_BLOB_STORAGE
@@ -2363,7 +2363,7 @@ The command returns a table with `metric_name` and `metric_value` columns showin
             .syntax = "icebergAzure(url, access_key_id, secret_access_key)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(azureTableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
 #if USE_HDFS
     factory.registerFunction<TableFunctionIcebergHDFS>(
@@ -2371,14 +2371,14 @@ The command returns a table with `metric_name` and `metric_value` columns showin
             .syntax = "icebergHDFS(url)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(SecretArgumentsSpec{}),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
     factory.registerFunction<TableFunctionIcebergLocal>(
          {.description = R"(The table function can be used to read from and insert into an existing Iceberg table stored locally.)",
             .syntax = "icebergLocal(filename)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(SecretArgumentsSpec{}),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 }
 #endif
 
@@ -2523,13 +2523,13 @@ Data types supported in Paimon partition keys:
 * [Paimon cluster table function](/reference/functions/table-functions/paimonCluster)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
     factory.registerFunction<TableFunctionPaimonS3>(
          {.description = R"(The table function can be used to read the Paimon table stored on S3 object store.)",
             .syntax = "paimonS3(url, access_key_id, secret_access_key)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 
 #endif
 #if USE_AZURE_BLOB_STORAGE
@@ -2538,7 +2538,7 @@ Data types supported in Paimon partition keys:
             .syntax = "paimonAzure(url, access_key_id, secret_access_key)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(azureTableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
 #if USE_HDFS
     factory.registerFunction<TableFunctionPaimonHDFS>(
@@ -2546,14 +2546,14 @@ Data types supported in Paimon partition keys:
             .syntax = "paimonHDFS(url)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(SecretArgumentsSpec{}),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
     factory.registerFunction<TableFunctionPaimonLocal>(
          {.description = R"(The table function can be used to read the Paimon table stored locally.)",
             .syntax = "paimonLocal(filename)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(SecretArgumentsSpec{}),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 }
 #endif
 
@@ -2670,14 +2670,14 @@ Query id: 65032944-bed6-4d45-86b3-a71205a2b659
 - [DeltaLake cluster table function](/reference/functions/table-functions/deltalakeCluster)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 
     factory.registerFunction<TableFunctionDeltaLakeS3>(
          {.description = R"(The table function can be used to read and write the DeltaLake table stored on S3.)",
             .syntax = "deltaLakeS3(url, access_key_id, secret_access_key)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
 
 #if USE_AZURE_BLOB_STORAGE
@@ -2687,7 +2687,7 @@ Query id: 65032944-bed6-4d45-86b3-a71205a2b659
                       "deltaLakeAzure(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [,format] [,compression] [,structure])",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(azureTableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
     // Register the new local Delta Lake table function
     factory.registerFunction<TableFunctionDeltaLakeLocal>(
@@ -2695,7 +2695,7 @@ Query id: 65032944-bed6-4d45-86b3-a71205a2b659
             .syntax = "deltaLakeLocal(path)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(SecretArgumentsSpec{}),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 }
 #endif
 
@@ -2746,7 +2746,7 @@ Merge-on-Read is not implemented: the log files of a Merge-on-Read table are not
 - [Hudi cluster table function](/reference/functions/table-functions/hudiCluster)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 }
 #endif
 

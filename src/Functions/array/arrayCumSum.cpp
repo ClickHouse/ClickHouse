@@ -127,7 +127,7 @@ struct ArrayCumSumImpl
                 return false;
 
             const Element x = column_const->template getValue<Element>();
-            const IColumn::Offsets & offsets = array.getOffsets();
+            IColumn::OffsetsView offsets = array.getOffsets();
 
             typename ColVecResult::MutablePtr res_nested;
             if constexpr (is_decimal<Element>)
@@ -145,8 +145,8 @@ struct ArrayCumSumImpl
             return true;
         }
 
-        const typename ColVecType::Container & data = column->getData();
-        const IColumn::Offsets & offsets = array.getOffsets();
+        typename ColVecType::ContainerView data = column->getData();
+        IColumn::OffsetsView offsets = array.getOffsets();
 
         typename ColVecResult::MutablePtr res_nested;
         if constexpr (is_decimal<Element>)

@@ -88,7 +88,7 @@ void SerializationArray::deserializeBinary(Field & field, ReadBuffer & istr, con
 void SerializationArray::serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
     const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
-    const ColumnArray::Offsets & offsets = column_array.getOffsets();
+    ColumnArray::OffsetsView offsets = column_array.getOffsets();
 
     size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
     size_t next_offset = offsets[row_num];
@@ -138,7 +138,7 @@ void SerializationArray::deserializeBinary(IColumn & column, ReadBuffer & istr, 
 void SerializationArray::serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const
 {
     const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
-    const ColumnArray::Offsets & offsets = column_array.getOffsets();
+    ColumnArray::OffsetsView offsets = column_array.getOffsets();
 
     size_t offset = offsets[ssize_t(row_num) - 1];
     size_t next_offset = offsets[row_num];
@@ -155,7 +155,7 @@ namespace
 {
     void serializeArraySizesPositionIndependent(const IColumn & offsets_column, WriteBuffer & ostr, UInt64 offset, UInt64 limit)
     {
-        const ColumnArray::Offsets & offset_values = assert_cast<const ColumnArray::ColumnOffsets &>(offsets_column).getData();
+        ColumnArray::OffsetsView offset_values = assert_cast<const ColumnArray::ColumnOffsets &>(offsets_column).getData();
         size_t size = offset_values.size();
 
         if (!size)
@@ -365,7 +365,7 @@ void SerializationArray::serializeBinaryBulkWithMultipleStreams(
 
     /// Then serialize contents of arrays.
     settings.path.back() = Substream::ArrayElements;
-    const ColumnArray::Offsets & offset_values = column_array.getOffsets();
+    ColumnArray::OffsetsView offset_values = column_array.getOffsets();
 
     if (offset > offset_values.size())
         return;
@@ -457,7 +457,7 @@ size_t SerializationArray::deserializeOffsetsBinaryBulkAndGetNestedLimit(
     if (!deserializeOffsetsBinaryBulk(offsets_column, limit, settings, cache))
         return 0;
 
-    const ColumnArray::Offsets & offset_values = assert_cast<const ColumnArray::ColumnOffsets &>(offsets_column).getData();
+    ColumnArray::OffsetsView offset_values = assert_cast<const ColumnArray::ColumnOffsets &>(offsets_column).getData();
 
     /// Number of values corresponding with `offset_values` must be read.
     size_t last_offset = offset_values.back();
@@ -514,7 +514,7 @@ template <typename Writer>
 static void serializeTextImpl(const IColumn & column, size_t row_num, WriteBuffer & ostr, Writer && write_nested)
 {
     const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
-    const ColumnArray::Offsets & offsets = column_array.getOffsets();
+    ColumnArray::OffsetsView offsets = column_array.getOffsets();
 
     size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
     size_t next_offset = offsets[row_num];
@@ -672,7 +672,7 @@ void SerializationArray::readArraySafe(DB::IColumn & column, absl::FunctionRef<v
 void SerializationArray::serializeTextHive(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
     const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
-    const ColumnArray::Offsets & offsets = column_array.getOffsets();
+    ColumnArray::OffsetsView offsets = column_array.getOffsets();
 
     size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
     size_t next_offset = offsets[row_num];
@@ -745,7 +745,7 @@ bool SerializationArray::tryDeserializeText(IColumn & column, ReadBuffer & istr,
 void SerializationArray::serializeTextJSON(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
     const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
-    const ColumnArray::Offsets & offsets = column_array.getOffsets();
+    ColumnArray::OffsetsView offsets = column_array.getOffsets();
 
     size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
     size_t next_offset = offsets[row_num];
@@ -765,7 +765,7 @@ void SerializationArray::serializeTextJSON(const IColumn & column, size_t row_nu
 void SerializationArray::serializeTextJSONPretty(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings, size_t indent) const
 {
     const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
-    const ColumnArray::Offsets & offsets = column_array.getOffsets();
+    ColumnArray::OffsetsView offsets = column_array.getOffsets();
 
     size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
     size_t next_offset = offsets[row_num];
@@ -858,7 +858,7 @@ bool SerializationArray::tryDeserializeTextJSON(IColumn & column, ReadBuffer & i
 void SerializationArray::serializeTextXML(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
     const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
-    const ColumnArray::Offsets & offsets = column_array.getOffsets();
+    ColumnArray::OffsetsView offsets = column_array.getOffsets();
 
     size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
     size_t next_offset = offsets[row_num];

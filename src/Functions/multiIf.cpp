@@ -619,7 +619,7 @@ private:
                 {
                     const ColumnNullable & condition_nullable = assert_cast<const ColumnNullable &>(*instruction.condition);
                     const ColumnUInt8 & condition_nested = assert_cast<const ColumnUInt8 &>(condition_nullable.getNestedColumn());
-                    const NullMap & condition_null_map = condition_nullable.getNullMapData();
+                    NullMapView condition_null_map = condition_nullable.getNullMapData();
 
                     insert = !condition_null_map[i] && condition_nested.getData()[i];
                 }
@@ -666,7 +666,7 @@ private:
                 const ColumnNullable & condition_nullable = assert_cast<const ColumnNullable &>(*instruction.condition);
                 const ColumnUInt8 & condition_nested = assert_cast<const ColumnUInt8 &>(condition_nullable.getNestedColumn());
                 const auto & condition_nested_data = condition_nested.getData();
-                const NullMap & condition_null_map = condition_nullable.getNullMapData();
+                NullMapView condition_null_map = condition_nullable.getNullMapData();
 
                 for (size_t row_i = 0; row_i < rows; ++row_i)
                 {

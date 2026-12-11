@@ -321,7 +321,7 @@ std::ostream& HTTPClientSession::sendRequest(HTTPRequest& request, uint64_t * co
             && _keepAliveTimeout.totalSeconds() > 0)
             request.setKeepAliveTimeout(_keepAliveTimeout.totalSeconds(), _keepAliveMaxRequests);
 		if (!request.has(HTTPRequest::HOST) && !_host.empty())
-			request.setHost(_host, _port);
+            request.setHost(_host, _port, originScheme());
 		if (!_proxyConfig.host.empty() && !bypassProxy())
 		{
 			request.setURI(proxyRequestPrefix() + request.getURI());
@@ -410,7 +410,7 @@ HTTPClientSession::BodyInfo HTTPClientSession::sendRequestHeaders(HTTPRequest& r
 			&& _keepAliveTimeout.totalSeconds() > 0)
 			request.setKeepAliveTimeout(_keepAliveTimeout.totalSeconds(), _keepAliveMaxRequests);
 		if (!request.has(HTTPRequest::HOST) && !_host.empty())
-			request.setHost(_host, _port);
+            request.setHost(_host, _port, originScheme());
 		if (!_proxyConfig.host.empty() && !bypassProxy())
 		{
 			request.setURI(proxyRequestPrefix() + request.getURI());
@@ -753,18 +753,20 @@ void HTTPClientSession::reconnect(uint64_t * connect_time)
 }
 
 
+std::string HTTPClientSession::originScheme() const
+{
+    /// An HTTP forward proxy can make an HTTPS request on behalf of a plain HTTP session.
+    return secure() ? "https" : _proxyConfig.originalRequestProtocol;
+}
+
+
 std::string HTTPClientSession::proxyRequestPrefix() const
 {
-	std::string result(_proxyConfig.originalRequestProtocol + "://");
-	result.append(_host);
-	/// Do not append default by default, since this may break some servers.
-	/// One example of such server is GCS (Google Cloud Storage).
-	if (_port != HTTPSession::HTTP_PORT)
-	{
-		result.append(":");
-		NumberFormatter::append(result, _port);
-	}
-	return result;
+    URI origin;
+    origin.setScheme(originScheme());
+    origin.setHost(_host);
+    origin.setPort(_port);
+    return origin.toString();
 }
 
 bool HTTPClientSession::isKeepAliveExpired(double reliability) const

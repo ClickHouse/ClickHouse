@@ -34,6 +34,7 @@
 #include <arpa/inet.h>
 #endif
 #include <array>
+#include <optional>
 
 
 namespace DB
@@ -301,13 +302,13 @@ public:
 
         ColumnPtr column = arguments[0].column;
         ColumnPtr null_map_column;
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
         if (column->isNullable())
         {
             const auto * column_nullable = assert_cast<const ColumnNullable *>(column.get());
             column = column_nullable->getNestedColumnPtr();
             null_map_column = column_nullable->getNullMapColumnPtr();
-            null_map = &column_nullable->getNullMapData();
+            null_map = column_nullable->getNullMapData();
         }
 
         if constexpr (exception_mode == IPStringToNumExceptionMode::Throw)
@@ -347,7 +348,7 @@ private:
 
         if (const ColumnType * col = typeid_cast<const ColumnType *>(column.get()))
         {
-            const typename ColumnType::Container & vec_in = col->getData();
+            typename ColumnType::ContainerView vec_in = col->getData();
 
             auto col_res = ColumnString::create();
 
@@ -467,13 +468,13 @@ public:
 
         ColumnPtr column = arguments[0].column;
         ColumnPtr null_map_column;
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
         if (column->isNullable())
         {
             const auto * column_nullable = assert_cast<const ColumnNullable *>(column.get());
             column = column_nullable->getNestedColumnPtr();
             null_map_column = column_nullable->getNullMapColumnPtr();
-            null_map = &column_nullable->getNullMapData();
+            null_map = column_nullable->getNullMapData();
         }
 
         if constexpr (exception_mode == IPStringToNumExceptionMode::Throw)
@@ -626,7 +627,7 @@ public:
 
         if (const ColumnUInt64 * col = typeid_cast<const ColumnUInt64 *>(column.get()))
         {
-            const ColumnUInt64::Container & vec_in = col->getData();
+            ColumnUInt64::ContainerView vec_in = col->getData();
 
             auto col_res = ColumnString::create();
 
@@ -742,8 +743,8 @@ public:
             ColumnUInt64::Container & vec_res = col_res->getData();
             vec_res.resize(input_rows_count);
 
-            const ColumnString::Chars & vec_src = col->getChars();
-            const ColumnString::Offsets & offsets_src = col->getOffsets();
+            ColumnString::CharsView vec_src = col->getChars();
+            ColumnString::OffsetsView offsets_src = col->getOffsets();
             size_t prev_offset = 0;
 
             for (size_t i = 0; i < input_rows_count; ++i)
@@ -1059,8 +1060,8 @@ public:
         ColumnUInt8::Container & vec_res = col_res->getData();
         vec_res.resize(input_rows_count);
 
-        const ColumnString::Chars & vec_src = input_column->getChars();
-        const ColumnString::Offsets & offsets_src = input_column->getOffsets();
+        ColumnString::CharsView vec_src = input_column->getChars();
+        ColumnString::OffsetsView offsets_src = input_column->getOffsets();
         size_t prev_offset = 0;
         ColumnString::Offset result = 0;
 
@@ -1117,8 +1118,8 @@ public:
         ColumnUInt8::Container & vec_res = col_res->getData();
         vec_res.resize(input_rows_count);
 
-        const ColumnString::Chars & vec_src = input_column->getChars();
-        const ColumnString::Offsets & offsets_src = input_column->getOffsets();
+        ColumnString::CharsView vec_src = input_column->getChars();
+        ColumnString::OffsetsView offsets_src = input_column->getOffsets();
         ColumnString::Offset prev_offset = 0;
         char buffer[IPV6_BINARY_LENGTH];
 

@@ -25,6 +25,8 @@
 #include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -1202,12 +1204,12 @@ void collectMapFromBucketsWithOrderImpl(
 
     VectorWithMemoryTracking<ColumnPtr> map_keys_buckets(map_buckets.size());
     VectorWithMemoryTracking<ColumnPtr> map_values_buckets(map_buckets.size());
-    std::vector<const ColumnArray::Offsets *> map_offsets_buckets(map_buckets.size());
+    std::vector<std::optional<ColumnArray::OffsetsView>> map_offsets_buckets(map_buckets.size());
     for (size_t bucket = 0; bucket != map_buckets.size(); ++bucket)
     {
         const auto & nested_column = assert_cast<const ColumnMap &>(*map_buckets[bucket]).getNestedColumn();
         const auto & nested_data = assert_cast<const ColumnTuple &>(nested_column.getData());
-        map_offsets_buckets[bucket] = &nested_column.getOffsets();
+        map_offsets_buckets[bucket] = nested_column.getOffsets();
         map_keys_buckets[bucket] = nested_data.getColumnPtr(0);
         map_values_buckets[bucket] = nested_data.getColumnPtr(1);
     }
@@ -1322,12 +1324,12 @@ void SerializationMap::collectMapFromBuckets(const VectorWithMemoryTracking<Colu
 
     VectorWithMemoryTracking<ColumnPtr> map_keys_buckets(map_buckets.size());
     VectorWithMemoryTracking<ColumnPtr> map_values_buckets(map_buckets.size());
-    std::vector<const ColumnArray::Offsets *> map_offsets_buckets(map_buckets.size());
+    std::vector<std::optional<ColumnArray::OffsetsView>> map_offsets_buckets(map_buckets.size());
     for (size_t bucket = 0; bucket != map_buckets.size(); ++bucket)
     {
         const auto & nested_column = assert_cast<const ColumnMap &>(*map_buckets[bucket]).getNestedColumn();
         const auto & nested_data = assert_cast<const ColumnTuple &>(nested_column.getData());
-        map_offsets_buckets[bucket] = &nested_column.getOffsets();
+        map_offsets_buckets[bucket] = nested_column.getOffsets();
         map_keys_buckets[bucket] = nested_data.getColumnPtr(0);
         map_values_buckets[bucket] = nested_data.getColumnPtr(1);
     }

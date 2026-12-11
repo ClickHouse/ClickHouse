@@ -147,7 +147,7 @@ private:
     }
 
     template <typename IndexType>
-    static void vectorIndexNotEquals(const PaddedPODArray<IndexType> & indexes, size_t null_index, PaddedPODArray<UInt8> & res)
+    static void vectorIndexNotEquals(PaddedSpan<const IndexType> indexes, size_t null_index, PaddedPODArray<UInt8> & res)
     {
         const IndexType null_position = static_cast<IndexType>(null_index);
         const IndexType * __restrict src = indexes.data();

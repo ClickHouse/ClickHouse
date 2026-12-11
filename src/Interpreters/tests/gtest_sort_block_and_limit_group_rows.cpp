@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 
 #include <limits>
-#include <numeric>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
@@ -16,6 +15,7 @@
 #include <Interpreters/sortBlock.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
+#include <Common/iota.h>
 
 using namespace DB;
 
@@ -44,7 +44,7 @@ ColumnWithTypeAndName strings(const String & name, const std::vector<String> & v
 ColumnWithTypeAndName arrivals(size_t rows)
 {
     std::vector<UInt64> values(rows);
-    std::iota(values.begin(), values.end(), 0);
+    iota(values.data(), values.size(), UInt64{0});
     return numbers("arrival", values);
 }
 
@@ -171,7 +171,7 @@ TEST(SortBlockAndLimitGroupRows, SortedRowsWithinTheLimitStayAsTheyAre)
 
         EXPECT_EQ(block.getByName("k").column.get(), column_before);
         std::vector<UInt64> arrival(keys.size());
-        std::iota(arrival.begin(), arrival.end(), 0);
+        iota(arrival.data(), arrival.size(), UInt64{0});
         EXPECT_EQ(values(block, "arrival"), arrival);
     }
 }
@@ -337,7 +337,7 @@ TEST(SortBlockAndLimitGroupRows, GroupLimitPreservesSharedIndexes)
         Block constant = blockWithSharedIndexes(indexes);
         sortBlockAndLimitGroupRows(constant, ascending({"k"}), group_limit, IColumn::PermutationSortStability::Stable);
         std::vector<UInt64> constant_arrival(constant_rows);
-        std::iota(constant_arrival.begin(), constant_arrival.end(), 0);
+        iota(constant_arrival.data(), constant_arrival.size(), UInt64{0});
         expect_rows(constant, constant_arrival);
     }
 }

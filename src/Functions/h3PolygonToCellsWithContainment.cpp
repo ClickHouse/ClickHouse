@@ -24,6 +24,8 @@
 #include <constants.h>
 #include <h3api.h>
 
+#include <optional>
+
 namespace DB
 {
 namespace ErrorCodes
@@ -127,20 +129,20 @@ public:
         /// All flag values are validated before geometry conversion.
         auto col_flags_materialized = arguments[2].column->convertToFullColumnIfConst();
 
-        const ColumnUInt8::Container * flags_data_u8 = nullptr;
-        const ColumnUInt32::Container * flags_data_u32 = nullptr;
-        const ColumnInt64::Container * flags_data_i64 = nullptr;
+        std::optional<ColumnUInt8::ContainerView> flags_data_u8;
+        std::optional<ColumnUInt32::ContainerView> flags_data_u32;
+        std::optional<ColumnInt64::ContainerView> flags_data_i64;
         ColumnPtr flags_column_holder;
 
         if (const auto * col_flags_u8 = checkAndGetColumn<ColumnUInt8>(col_flags_materialized.get()))
         {
-            flags_data_u8 = &col_flags_u8->getData();
+            flags_data_u8 = col_flags_u8->getData();
             for (size_t row = 0; row < input_rows_count; ++row)
                 validateContainmentFlag(static_cast<Int64>((*flags_data_u8)[row]), function_name);
         }
         else if (const auto * col_flags_u32 = checkAndGetColumn<ColumnUInt32>(col_flags_materialized.get()))
         {
-            flags_data_u32 = &col_flags_u32->getData();
+            flags_data_u32 = col_flags_u32->getData();
             for (size_t row = 0; row < input_rows_count; ++row)
                 validateContainmentFlag(static_cast<Int64>((*flags_data_u32)[row]), function_name);
         }
@@ -157,7 +159,7 @@ public:
                     arguments[2].column->getName(),
                     function_name);
 
-            flags_data_i64 = &col_flags_i64->getData();
+            flags_data_i64 = col_flags_i64->getData();
             for (size_t row = 0; row < input_rows_count; ++row)
                 validateContainmentFlag((*flags_data_i64)[row], function_name);
         }

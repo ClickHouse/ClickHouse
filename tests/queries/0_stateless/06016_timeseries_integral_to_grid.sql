@@ -110,6 +110,15 @@ SELECT
     timeSeriesIntegralToGrid(1, 1, 0, 10)([0, 1, 2]::Array(UInt32), [1.5e308, 1.5e308, -1.5e308], 2),
     timeSeriesIntegralToGrid(2, 2, 0, 10)([0, 1, 2]::Array(UInt32), [1.5e308, 1.5e308, -1.5e308], 2);
 
+-- Two finite values of opposite signs, 10 seconds apart. The left and the right area overflow, one to each infinity.
+-- The trapezoidal area is 0, because the two values are averaged before the multiplication by the seconds:
+-- it is not the average of the other two areas, which would be NaN.
+SELECT '-- areas that overflow, average that does not';
+SELECT
+    timeSeriesIntegralToGrid(10, 10, 0, 20)([0, 10]::Array(UInt32), [1e308, -1e308], 0),
+    timeSeriesIntegralToGrid(10, 10, 0, 20)([0, 10]::Array(UInt32), [1e308, -1e308], 1),
+    timeSeriesIntegralToGrid(10, 10, 0, 20)([0, 10]::Array(UInt32), [1e308, -1e308], 2);
+
 -- Timestamps of today in nanoseconds are too large for a floating-point number: the samples are 3 and 6 nanoseconds
 -- apart, and the areas are 1.5 * 3e-9 and 3 * 6e-9.
 SELECT '-- nanosecond timestamps';

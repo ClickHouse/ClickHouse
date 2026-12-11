@@ -2,6 +2,7 @@
 
 #include <base/types.h>
 #include <array>
+#include <optional>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnsNumber.h>
@@ -160,7 +161,9 @@ public:
         const auto & red_data = assert_cast<const ColumnFloat64 &>(*red_column).getData();
         const auto & green_data = assert_cast<const ColumnFloat64 &>(*green_column).getData();
         const auto & blue_data = assert_cast<const ColumnFloat64 &>(*blue_column).getData();
-        const auto * gamma_data = gamma ? &assert_cast<const ColumnFloat64 &>(*gamma).getData() : nullptr;
+        std::optional<ColumnFloat64::ContainerView> gamma_data;
+        if (gamma)
+            gamma_data = assert_cast<const ColumnFloat64 &>(*gamma).getData();
 
         auto col_channel0 = ColumnFloat64::create();
         auto col_channel1 = ColumnFloat64::create();
@@ -228,7 +231,9 @@ public:
         const auto & channel0_data = assert_cast<const ColumnFloat64 &>(*channel0_column).getData();
         const auto & channel1_data = assert_cast<const ColumnFloat64 &>(*channel1_column).getData();
         const auto & channel2_data = assert_cast<const ColumnFloat64 &>(*channel2_column).getData();
-        const auto * gamma_data = gamma ? &assert_cast<const ColumnFloat64 &>(*gamma).getData() : nullptr;
+        std::optional<ColumnFloat64::ContainerView> gamma_data;
+        if (gamma)
+            gamma_data = assert_cast<const ColumnFloat64 &>(*gamma).getData();
 
         auto col_red = ColumnFloat64::create();
         auto col_green = ColumnFloat64::create();

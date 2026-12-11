@@ -79,10 +79,10 @@ bool tryLevenshteinNumber(const ColumnArray & from_array, const ColumnArray & to
     if (!column_from || !column_to)
         return false;
 
-    const ColumnArray::Offsets & from_offsets = from_array.getOffsets();
+    ColumnArray::OffsetsView from_offsets = from_array.getOffsets();
     ColumnArray::Offset prev_from_offset = 0;
 
-    const ColumnArray::Offsets & to_offsets = to_array.getOffsets();
+    ColumnArray::OffsetsView to_offsets = to_array.getOffsets();
     ColumnArray::Offset prev_to_offset = 0;
 
     for (size_t row = 0; row < from_array.size(); row++)

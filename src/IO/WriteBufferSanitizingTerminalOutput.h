@@ -2,6 +2,7 @@
 
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/WriteBuffer.h>
+#include <Common/UTF8Helpers.h>
 
 #include <string_view>
 
@@ -20,14 +21,18 @@ namespace DB
 /// `AIAgentDisplay::sanitizeForTerminal`: a multi-byte sequence split between two chunks is held
 /// back until it is complete.
 ///
-/// It is used for the output of the queries the AI agent of the client runs without asking the
-/// user: their result is chosen by the model, which can be prompt-injected through the data it
-/// reads. The whole output of a format goes through it, unless the format sanitizes the data by
-/// itself (see `FormatSettings::sanitize_data_for_terminal`).
+/// With `keep_sgr`, a complete SGR sequence (see `UTF8::matchSGRSequence`) is written as is, and
+/// any other `ESC` is replaced alone, the bytes after it being text.
+///
+/// Without it, nothing is kept. That is for the output of the queries the AI agent of the client
+/// runs without asking the user: their result is chosen by the model, which can be prompt-injected
+/// through the data it reads. The whole output of a format goes through it, unless the format
+/// sanitizes the data by itself (see `FormatSettings::sanitize_data_for_terminal`).
 class WriteBufferSanitizingTerminalOutput final : public BufferWithOwnMemory<WriteBuffer>
 {
 public:
-    explicit WriteBufferSanitizingTerminalOutput(WriteBuffer & out_);
+    /// Without `flush_out_`, the underlying buffer is not flushed after every chunk: for a buffer per value.
+    explicit WriteBufferSanitizingTerminalOutput(WriteBuffer & out_, bool keep_sgr_ = false, bool flush_out_ = true);
     ~WriteBufferSanitizingTerminalOutput() override;
 
 private:
@@ -37,14 +42,21 @@ private:
     void process(const char * begin, const char * end);
 
     WriteBuffer & out;
+    const bool keep_sgr;
+    const bool flush_out;
 
-    /// The beginning of a multi-byte sequence that the last chunk ended in the middle of.
-    char pending[4]{};
+    /// The beginning of a UTF-8 or SGR sequence that the last chunk ended in the middle of.
+    char pending[UTF8::max_sgr_sequence_size]{};
     size_t pending_size = 0;
+    /// The pending bytes followed by the next chunk.
+    String carry;
 };
 
 /// The same for a text that is complete: what `WriteBufferSanitizingTerminalOutput` writes when
 /// `text` is all that is written to it.
-String sanitizeTerminalOutput(std::string_view text);
+String sanitizeTerminalOutput(std::string_view text, bool keep_sgr = false);
+
+/// False if both modes keep `text` as it is: it is UTF-8 with no control except the tab and the line feed.
+bool needsSanitizingForTerminal(std::string_view text);
 
 }
