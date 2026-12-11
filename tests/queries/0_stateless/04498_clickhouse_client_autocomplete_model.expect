@@ -1,0 +1,126 @@
+#!/usr/bin/expect -f
+
+# The predictive autocomplete model (`--autocomplete_model`) learns the queries that finish in the session and
+# predicts the next token of the query that is being typed:
+# - with nothing typed of the next token, its most probable word is shown as a hint in the line (in gray),
+#   but only when the model is confident in it;
+# - with the beginning of a token typed, the words that the model expects here come first among the hints.
+#
+# `clickhouse-local` has no query history to begin with, so everything the model knows here is learned from
+# this session. Reading the history is covered by 04838_clickhouse_client_autocomplete_model_history_seed.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max 100000
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+set DOWN "\033\[B"
+set RIGHT "\033\[C"
+
+# Runs a query and waits for a line of its result and for the next prompt: the model learns a query when it has finished.
+proc run_query {query result} {
+    send -- "$query\r"
+    expect -re $result
+    expect ":) "
+}
+
+# Types a text at an empty prompt and waits until the line is drawn up to the end of the text: the cursor is put
+# into the column after it, counting from one, after the three characters of the prompt. The hints are found when
+# the line is drawn, so a key that acts on a hint is sent only afterwards.
+proc type_line {text} {
+    send -- $text
+    set column [expr {[string length $text] + 4}]
+    expect -ex "\033\[${column}G"
+}
+
+# The hints need the highlighting and the suggestions, so they are not turned off here.
+exec bash -c "rm -f $history_file"
+spawn bash -c "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --progress-table off --progress no --history_file=$history_file --autocomplete_model 1"
+expect ":) "
+
+run_query "SELECT toTypeName(1) AS learned_alias" {UInt8}
+
+# The model is built in the background, and it predicts nothing before that, so the line is typed again
+# until its hint is shown: `AS` in the color of the hints, right after the cursor.
+# Literals are not learned as they are: the query with `1` is what predicts the token after `2`.
+set attempts 0
+while {1} {
+    send -- "SELECT toTypeName(2) "
+    expect {
+        -timeout 1
+        -re {\e\[0;90mAS} { break }
+        timeout {
+            incr attempts
+            if {$attempts > 120} { exit 1 }
+            send -- "\003"
+            expect ":) "
+        }
+    }
+}
+
+# A single hint is taken with Right. The next one is the alias, and the query runs with both of them in its text:
+# the name of the column in the result (it is in bold) is the alias.
+send -- "$RIGHT "
+expect -re {\e\[0;90mlearned_alias}
+send -- "$RIGHT"
+run_query "" {\e\[1mlearned_alias\e\[0m[^\r\n]*\r\n[^\r\n]*UInt8}
+
+# Every query of a line is predicted by itself: the hint is the same as in a line that begins with the second query.
+send -- "SELECT 3 AS z; SELECT toTypeName(3) AS "
+expect -re {\e\[0;90mlearned_alias}
+send -- "\003"
+expect ":) "
+
+# A query that has failed is not learned. If it were, `throwIf` would be the hint after the comma, Right would
+# take it, and the query below would fail as well.
+send -- "SELECT toTypeName(4) AS learned_alias, throwIf(1)\r"
+expect "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO"
+expect ":) "
+type_line "SELECT toTypeName(5) AS learned_alias, "
+send -- "$RIGHT"
+run_query "6 AS not_learned" {\e\[1mnot_learned\e\[0m[^\r\n]*\r\n[^\r\n]*UInt8}
+
+# No hint is shown when the model is not confident. After the two queries below, three different tokens have
+# followed `SELECT toTypeName(...)`, so none of them is shown, Right takes nothing, and `x` becomes the alias.
+run_query "SELECT toTypeName(7) FORMAT TSV" {UInt8}
+run_query "SELECT toTypeName(8) LIMIT 1" {UInt8}
+type_line "SELECT toTypeName(9) "
+send -- "$RIGHT"
+run_query "x" {\e\[1mx\e\[0m[^\r\n]*\r\n[^\r\n]*UInt8}
+
+# When the beginning of a token is typed, the words that the model expects here are the first hints.
+# Both `toString` and `toTypeName` have been used in this session and begin with `to`, and `toString` is the first
+# of them by the alphabet, but it is `toTypeName` that has followed `SELECT`. Down selects the first hint, Tab takes it.
+run_query "SELECT 10 AS y ORDER BY toString(y)" {\e\[1my\e\[0m}
+type_line "SELECT to"
+send -- "$DOWN\t"
+run_query "(11) AS typed" {\e\[1mtyped\e\[0m[^\r\n]*\r\n[^\r\n]*UInt8}
+
+# A quoted identifier that is being typed is completed as well, also when it has a space inside. Its last word is
+# what the hint continues. The hint is the only one, and is shown in the line, or the first one of a list, if the words
+# that begin with `al` are loaded already: Down and Tab take it in both cases.
+run_query "SELECT 12 AS `quoted alias`" {\e\[1mquoted alias\e\[0m}
+send -- "SELECT 13 AS `quoted al"
+expect -re {\e\[0;90m(al)?ias`}
+send -- "$DOWN\t"
+run_query "" {\e\[1mquoted alias\e\[0m[^\r\n]*\r\n[^\r\n]*13}
+
+send -- "\004"
+expect eof
+
+exec bash -c "rm -f $history_file"

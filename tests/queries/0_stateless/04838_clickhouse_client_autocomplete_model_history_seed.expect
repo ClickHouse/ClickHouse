@@ -1,0 +1,146 @@
+#!/usr/bin/expect -f
+
+# The predictive autocomplete model (`--autocomplete_model`) is built from the queries of the user in
+# `system.user_query_log`, which shows every user their own records of the query log and needs no grants:
+# - a user with no grants at all gets predictions from their own history in a session that has run nothing yet;
+# - the queries that the client sends by itself at the start of every interactive session (for the suggestions,
+#   for the warnings of the server, and for this history) are in that history as well, and are not learned;
+# - a user who is allowed only one session gets the history through the main connection, when the first query is
+#   entered, and a profile with another `dialect` does not break the query of the history.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+set user "user_04838_$env(CLICKHOUSE_DATABASE)"
+set limited_user "limited_04838_$env(CLICKHOUSE_DATABASE)"
+set profile "profile_04838_$env(CLICKHOUSE_DATABASE)"
+
+log_user 0
+set timeout 60
+match_max 100000
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+set RIGHT "\033\[C"
+
+# Runs queries with a client that is not interactive: it sends nothing but these queries.
+proc run_queries {options queries} {
+    global basedir
+    exec bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT $options --query \"$queries\"" > /dev/null
+}
+
+# Starts an interactive client. The hints need the highlighting and the suggestions, so they are not turned off.
+proc start_client {options} {
+    global basedir history_file spawn_id
+    exec bash -c "rm -f $history_file"
+    spawn bash -c "stty rows 24 columns 200 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT $options --progress-table off --progress no --history_file=$history_file --autocomplete_model 1"
+    expect ":) "
+}
+
+proc stop_client {} {
+    send -- "\004"
+    expect eof
+    wait
+}
+
+# The model is built in the background, and it predicts nothing before that, so the line is typed again
+# until its hint is shown: `toTypeName` in the color of the hints, right after the cursor.
+proc expect_hint_of_history {} {
+    set attempts 0
+    while {1} {
+        send -- "SELECT "
+        expect {
+            -timeout 1
+            -re {\e\[0;90mtoTypeName} { break }
+            timeout {
+                incr attempts
+                if {$attempts > 120} { exit 1 }
+                send -- "\003"
+                expect ":) "
+            }
+        }
+    }
+}
+
+run_queries "" "
+    DROP USER IF EXISTS $user, $limited_user;
+    DROP SETTINGS PROFILE IF EXISTS $profile;
+    CREATE USER $user IDENTIFIED WITH no_password;
+    CREATE SETTINGS PROFILE $profile SETTINGS max_sessions_for_user = 1, dialect = 'kusto', enable_kusto_dialect = 1;
+    CREATE USER $limited_user IDENTIFIED WITH no_password SETTINGS PROFILE '$profile';
+"
+
+# The history of both users is one query. It needs no grants.
+set history "SELECT toTypeName(1) AS seeded_alias"
+run_queries "--user $user" $history
+run_queries "--user $limited_user --dialect clickhouse" $history
+run_queries "" "SYSTEM FLUSH LOGS query_log"
+
+# The session has run nothing, so the hint after `SELECT` can only be from the history. The hints go on with what
+# has followed in it, and each of them is taken with Right: the query that runs has the alias of the history.
+start_client "--user $user"
+expect_hint_of_history
+send -- "$RIGHT"
+send -- "(2) "
+expect -re {\e\[0;90mAS}
+send -- "$RIGHT "
+expect -re {\e\[0;90mseeded_alias}
+send -- "$RIGHT\r"
+expect -re {\e\[1mseeded_alias\e\[0m[^\r\n]*\r\n[^\r\n]*UInt8}
+expect ":) "
+stop_client
+
+# An interactive session leaves its own queries in the history of the user: three that begin with `SELECT` and do
+# not go on with `toTypeName`. After two sessions, there are more of them than of the queries that the user has run,
+# and if the model learned any of them, it would not be confident in the token after `SELECT` anymore.
+start_client "--user $user"
+stop_client
+run_queries "" "SYSTEM FLUSH LOGS query_log"
+start_client "--user $user"
+expect_hint_of_history
+send -- "\003"
+expect ":) "
+stop_client
+
+# The only session of this user is the one of the main connection, so the connection that reads the history in the
+# background is refused, and the history is read through the main connection instead, when a query is entered after
+# that. The refusal comes at its own time, so a query is entered again until the hint of the history is shown.
+# The profile of the user makes the server take a query for the Kusto dialect, unless the query says otherwise.
+start_client "--user $limited_user --dialect clickhouse"
+set attempts 0
+while {1} {
+    send -- "SET max_threads = 1\r"
+    expect "Ok."
+    expect ":) "
+    send -- "SELECT "
+    expect {
+        -timeout 1
+        -re {\e\[0;90mtoTypeName} { break }
+        timeout {
+            incr attempts
+            if {$attempts > 120} { exit 1 }
+            send -- "\003"
+            expect ":) "
+        }
+    }
+}
+send -- "\003"
+expect ":) "
+stop_client
+
+run_queries "" "
+    DROP USER IF EXISTS $user, $limited_user;
+    DROP SETTINGS PROFILE IF EXISTS $profile;
+"
+
+exec bash -c "rm -f $history_file"
