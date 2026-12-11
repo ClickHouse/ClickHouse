@@ -8362,7 +8362,6 @@ void Context::resetClientRequestCallbacks()
     progress_callback = {};
     file_progress_callback = {};
     interactive_cancel_callback = {};
-    client_connected_callback = {};
     next_task_callback.reset();
     merge_tree_read_task_callback.reset();
     merge_tree_all_ranges_callback.reset();
