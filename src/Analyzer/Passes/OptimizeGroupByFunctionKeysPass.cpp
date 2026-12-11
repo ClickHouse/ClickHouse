@@ -8,13 +8,17 @@
 #include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
+#include <Analyzer/Utils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <DataTypes/hasNullable.h>
 #include <Functions/IFunction.h>
+#include <Storages/IStorage.h>
 
 namespace DB
 {
@@ -162,6 +166,28 @@ bool hasFill(const QueryNode & query)
 /// Whether two values of the type can be one group although a function tells them apart.
 /// The keys `0.` and `-0.` are one group, and so are the NaN values with different bits, but `reinterpretAsUInt64`
 /// or `1 / x` of them differ. A value of `Dynamic`, `Variant` or `JSON` can be a floating point number.
+/// A query that reads from such a table is processed by other servers in part, see `IStorage::isRemote`.
+bool readsFromRemoteTable(const QueryNode & query)
+{
+    for (const auto & table_expression : extractTableExpressions(query.getJoinTreeNodeTyped(), false /*add_array_join*/, true /*recursive*/))
+    {
+        if (const auto * table = table_expression->as<TableNode>())
+        {
+            if (table->getStorage()->isRemote())
+                return true;
+        }
+        else if (const auto * table_function = table_expression->as<TableFunctionNode>())
+        {
+            /// A table function without a storage is not known to be local.
+            const auto & storage = table_function->getStorage();
+            if (!storage || storage->isRemote())
+                return true;
+        }
+    }
+
+    return false;
+}
+
 bool equalKeysCanDiffer(const DataTypePtr & type)
 {
     return hasTypeThatCanContainFloat(type) || hasRuntimeTypedType(type);
@@ -195,6 +221,11 @@ void replaceKeysCalculatedInSubquery(QueryNode & query)
     /// With its own settings, the subquery can calculate another value from the same arguments than the query does:
     /// the time zone of the session, the format of dates and numbers, the handling of overflows and of NULL.
     if (subquery->hasSettingsChanges())
+        return;
+
+    /// And so can another server: a subquery that reads from a `Distributed` table or from the table function `remote`
+    /// is calculated there, with the time zone and the default settings of that server, and the query is calculated here.
+    if (readsFromRemoteTable(*subquery))
         return;
 
     const auto & projection_columns = subquery->getProjectionColumns();

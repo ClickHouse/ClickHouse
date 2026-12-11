@@ -33,8 +33,11 @@ SELECT '-- a subquery with an aggregation';
 SELECT k, x, sum(c) FROM (SELECT k, k + 1 AS x, count() AS c FROM t_keys_in_subquery GROUP BY k) GROUP BY k, x ORDER BY k LIMIT 3;
 SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN SELECT k, x, sum(c) FROM (SELECT k, k + 1 AS x, count() AS c FROM t_keys_in_subquery GROUP BY k) GROUP BY k, x) WHERE explain LIKE '%Keys:%';
 
-SELECT '-- a distributed table in the subquery';
+SELECT '-- a subquery that reads from a distributed table is calculated by other servers, with their time zones and default settings: the keys stay';
 SELECT k, x, count() FROM (SELECT k, k + 1 AS x FROM remote('127.0.0.{1,2}', currentDatabase(), t_keys_in_subquery)) GROUP BY k, x ORDER BY k LIMIT 3;
+SELECT explain LIKE '%Keys: %, %' AS two_keys FROM (EXPLAIN SELECT k, x, count() FROM (SELECT k, k + 1 AS x FROM remote('127.0.0.{1,2}', currentDatabase(), t_keys_in_subquery)) GROUP BY k, x) WHERE explain LIKE '%Keys:%';
+SELECT explain LIKE '%Keys: %, %' AS two_keys FROM (EXPLAIN SELECT k, x, count() FROM (SELECT k, k + 1 AS x FROM (SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), t_keys_in_subquery))) GROUP BY k, x) WHERE explain LIKE '%Keys:%';
+SELECT explain LIKE '%Keys: %, %' AS two_keys FROM (EXPLAIN SELECT k, x, count() FROM (SELECT k, toString(toDateTime(k)) AS x FROM remote('127.0.0.2', currentDatabase(), t_keys_in_subquery)) WHERE x = '1970-01-01 00:00:01' GROUP BY k, x) WHERE explain LIKE '%Keys:%';
 
 SELECT '-- not a function of the keys: the expression reads a column that is not a key';
 SELECT k, x, count() FROM (SELECT k, k + v % 2 AS x FROM t_keys_in_subquery) GROUP BY k, x ORDER BY k, x LIMIT 3;

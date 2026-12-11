@@ -33,10 +33,13 @@ Keys: k
 2	3	100
 Keys: k
 Keys: k
--- a distributed table in the subquery
+-- a subquery that reads from a distributed table is calculated by other servers, with their time zones and default settings: the keys stay
 0	1	200
 1	2	200
 2	3	200
+1
+1
+1
 -- not a function of the keys: the expression reads a column that is not a key
 0	0	100
 1	2	100
