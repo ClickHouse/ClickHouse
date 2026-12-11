@@ -768,22 +768,22 @@ void deserializeDeletionVectorV1(std::string_view blob, UInt64 expected_cardinal
 NamesAndTypesList getPuffinMetadataSchema()
 {
     return {
-        {"blob_type", std::make_shared<DataTypeString>()},
-        {"snapshot_id", std::make_shared<DataTypeInt64>()},
-        {"sequence_number", std::make_shared<DataTypeInt64>()},
-        {"fields", std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt32>())},
-        {"offset", std::make_shared<DataTypeInt64>()},
-        {"length", std::make_shared<DataTypeInt64>()},
-        {"compression_codec", std::make_shared<DataTypeString>()},
-        {"properties", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>())},
+        {"blob_type", make_intrusive<DataTypeString>()},
+        {"snapshot_id", make_intrusive<DataTypeInt64>()},
+        {"sequence_number", make_intrusive<DataTypeInt64>()},
+        {"fields", make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt32>())},
+        {"offset", make_intrusive<DataTypeInt64>()},
+        {"length", make_intrusive<DataTypeInt64>()},
+        {"compression_codec", make_intrusive<DataTypeString>()},
+        {"properties", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>())},
     };
 }
 
 NamesAndTypesList getPuffinSchema()
 {
     return {
-        {"referenced_data_file", std::make_shared<DataTypeString>()},
-        {"deleted_rows", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())},
+        {"referenced_data_file", make_intrusive<DataTypeString>()},
+        {"deleted_rows", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())},
     };
 }
 
