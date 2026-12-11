@@ -2973,7 +2973,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         ? session->makeDetachedQueryContext(client_info)
         : session->makeQueryContext(client_info);
 
-    limitAccessOfQueryFromThisServer(state->query_context->getClientInfo(), state->query_context);
+    limitAccessOfQueryFromThisServer(state->query_context);
 
     std::weak_ptr<QueryState> state_wptr = state;
 
@@ -3776,38 +3776,25 @@ bool TCPHandler::connectionLimitReached()
 }
 
 
-void TCPHandler::limitAccessOfQueryFromThisServer(const ClientInfo & client_info, const ContextMutablePtr & query_context)
+void TCPHandler::limitAccessOfQueryFromThisServer(const ContextMutablePtr & query_context)
 {
-    /// With a cluster secret the user of the query is the initial one already.
-    if (is_interserver_mode)
-        return;
+    const auto & client_info = query_context->getClientInfo();
 
-    if (client_info.sender_server_uuid == UUIDHelpers::Nil || client_info.sender_server_uuid != ServerUUID::tryGet())
-        return;
-
-    /// The server sends queries to other servers, and so to itself, as secondary ones.
-    /// The initial user is empty if the query is not run for a user (a background task, for example).
-    if (client_info.query_kind != ClientInfo::QueryKind::SECONDARY_QUERY || client_info.initial_user.empty()
+    /// With a cluster secret the query runs as the initial user already.
+    if (is_interserver_mode
+        || client_info.sender_server_uuid == UUIDHelpers::Nil
+        || client_info.sender_server_uuid != ServerUUID::tryGet()
+        || client_info.query_kind != ClientInfo::QueryKind::SECONDARY_QUERY
+        || client_info.initial_user.empty()
         || client_info.initial_user == client_info.current_user)
         return;
 
-    /// This server has sent the query to itself, as the user that the query named (in `remote`, for example),
-    /// on behalf of the initial user. The connection comes from an address of this server, usually the loopback one,
-    /// so the allowed hosts of its user tell nothing about the initial user, who might be unable to connect as that
-    /// user directly. So the query is allowed only what both users are allowed.
-    const auto & access_control = server.context()->getAccessControl();
-    const auto initial_user_id = access_control.getID<User>(client_info.initial_user);
-
     auto initial_user_context = Context::createCopy(server.context());
-    initial_user_context->setUser(initial_user_id);
+    initial_user_context->setUser(server.context()->getAccessControl().getID<User>(client_info.initial_user));
     AccessRights access_rights = *initial_user_context->getAccess()->getAccessRights();
 
-    /// The user of the connection can have a limit of its own, from the `GRANTS` clause of its authentication method.
     if (const auto authentication_grants = query_context->getAuthenticationGrants())
         access_rights.makeIntersection(AccessRights{*authentication_grants});
-
-    LOG_DEBUG(log, "The query is sent by this server to itself as user {} on behalf of user {}, so its access rights are limited to those of both users",
-        client_info.current_user, client_info.initial_user);
 
     query_context->setAuthenticationGrants(std::make_shared<const AccessRightsElements>(access_rights.getElements()));
 }

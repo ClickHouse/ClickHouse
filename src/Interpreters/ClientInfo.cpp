@@ -358,8 +358,6 @@ void ClientInfo::write(WriteBuffer & out, UInt64 server_protocol_revision, bool 
         writeBinary(tls_sni, out);
     }
 
-    /// Not a part of the async `Distributed` insert header: it describes the connection that the query
-    /// is sent over, not the query. `tryGet` because it is nil in a client application, and stays so.
     if (with_trailing_fields && server_protocol_revision >= DBMS_MIN_REVISION_WITH_SENDER_SERVER_UUID_IN_CLIENT_INFO)
         writeBinary(ServerUUID::tryGet(), out);
 }
@@ -526,8 +524,6 @@ void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool wit
 
     if (with_trailing_fields && client_protocol_revision >= DBMS_MIN_REVISION_WITH_SENDER_SERVER_UUID_IN_CLIENT_INFO)
         readBinary(sender_server_uuid, in);
-    else
-        sender_server_uuid = UUIDHelpers::Nil; /// The object that is read into can be a copy of another `ClientInfo`.
 }
 
 

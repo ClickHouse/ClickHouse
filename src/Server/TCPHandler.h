@@ -391,9 +391,8 @@ private:
     /// Thus, if the setting changes to `true` at runtime, an open connection shows on its next query.
     void registerConnectionIfNeeded();
 
-    /// If the query was sent by this server to itself on behalf of another user (`initial_user`), limits the access
-    /// rights of the query to those that this user has as well. See `ClientInfo::sender_server_uuid`.
-    void limitAccessOfQueryFromThisServer(const ClientInfo & client_info, const ContextMutablePtr & query_context);
+    /// A query that this server sent to itself as another user is allowed only what both users are allowed.
+    void limitAccessOfQueryFromThisServer(const ContextMutablePtr & query_context);
 
     Poco::Net::SocketAddress getClientAddress(const ClientInfo & client_info);
     /// `getClientAddress(session->getClientInfo())` that falls back to the peer address instead of throwing on a

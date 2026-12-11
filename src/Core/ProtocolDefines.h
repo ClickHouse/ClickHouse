@@ -455,8 +455,7 @@ static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT = 54498
 /// of the connection that the initial query came through, in `ClientInfo`.
 static constexpr auto DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO = 54499;
 
-/// A server that sends a query puts its `ServerUUID` into `ClientInfo`. A server that receives its own UUID is
-/// connected to by itself, and limits the access rights of the query to those that the initial user has as well.
+/// A server puts its `ServerUUID` into `ClientInfo`, so that the receiver can tell a query that it sent to itself.
 static constexpr auto DBMS_MIN_REVISION_WITH_SENDER_SERVER_UUID_IN_CLIENT_INFO = 54500;
 
 

@@ -186,14 +186,7 @@ public:
     /// Server-internal query (not user-issued), propagated to remote queries.
     /// Independent of `query_kind == SECONDARY_QUERY`: either can hold without the other.
     bool is_internal = false;
-    /// The `ServerUUID` of the server that sent the query over the native protocol. Nil if the sender is
-    /// not a server (a client application), or is too old to send it. It describes the last hop only:
-    /// every server puts its own UUID there instead of forwarding the one it received.
-    ///
-    /// A server that receives its own UUID is connected to by itself, for example with `remote('127.0.0.2', ...)`.
-    /// The user of such a connection is the one that the query named, and the connection comes from an address
-    /// of the server, so the query is allowed only what `initial_user` is allowed as well,
-    /// see `TCPHandler::limitAccessOfQueryFromThisServer`.
+    /// The `ServerUUID` of the server that sent the query, nil for a client application. Not forwarded.
     UUID sender_server_uuid{};
 
     /// Not sent. A replay (`Context::setReplayNamedCollectionRights`) forwards an empty `initial_user`, which runs with full
