@@ -220,7 +220,7 @@ ColumnPtr IPolygonDictionary::getColumn(
             }
             else
             {
-                auto & attribute_data = attribute_values_column_typed->getData();
+                const auto & attribute_data = attribute_values_column_typed->getData();
                 auto & result_data = result_column_typed.getData();
 
                 if (is_short_circuit)
@@ -645,17 +645,20 @@ const IColumn * unrollMultiPolygons(const ColumnPtr & column, Offset & offset)
     const auto * ptr_multi_polygons = typeid_cast<const ColumnArray*>(column.get());
     if (!ptr_multi_polygons)
         throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a column containing arrays of polygons");
-    offset.multi_polygon_offsets.assign(ptr_multi_polygons->getOffsets());
+    const auto multi_polygon_offsets = ptr_multi_polygons->getOffsets();
+    offset.multi_polygon_offsets.assign(multi_polygon_offsets.begin(), multi_polygon_offsets.end());
 
     const auto * ptr_polygons = typeid_cast<const ColumnArray*>(&ptr_multi_polygons->getData());
     if (!ptr_polygons)
         throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a column containing arrays of rings when reading polygons");
-    offset.polygon_offsets.assign(ptr_polygons->getOffsets());
+    const auto polygon_offsets = ptr_polygons->getOffsets();
+    offset.polygon_offsets.assign(polygon_offsets.begin(), polygon_offsets.end());
 
     const auto * ptr_rings = typeid_cast<const ColumnArray*>(&ptr_polygons->getData());
     if (!ptr_rings)
         throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a column containing arrays of points when reading rings");
-    offset.ring_offsets.assign(ptr_rings->getOffsets());
+    const auto ring_offsets = ptr_rings->getOffsets();
+    offset.ring_offsets.assign(ring_offsets.begin(), ring_offsets.end());
 
     return ptr_rings->getDataPtr().get();
 }
@@ -665,7 +668,8 @@ const IColumn * unrollSimplePolygons(const ColumnPtr & column, Offset & offset)
     const auto * ptr_polygons = typeid_cast<const ColumnArray*>(column.get());
     if (!ptr_polygons)
         throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a column containing arrays of points");
-    offset.ring_offsets.assign(ptr_polygons->getOffsets());
+    const auto ring_offsets = ptr_polygons->getOffsets();
+    offset.ring_offsets.assign(ring_offsets.begin(), ring_offsets.end());
     /// Each row is a polygon with a single ring, and a multipolygon with a single polygon.
     offset.polygon_offsets.resize(offset.ring_offsets.size());
     iota<IColumn::Offsets::value_type>(offset.polygon_offsets.data(), offset.polygon_offsets.size(), IColumn::Offsets::value_type(1));

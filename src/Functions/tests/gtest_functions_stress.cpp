@@ -31,6 +31,7 @@
 #include <Common/tests/gtest_global_register.h>
 #include <Common/thread_local_rng.h>
 #include <Common/ThreadStatus.h>
+#include <Common/iota.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -2076,7 +2077,7 @@ struct FunctionsStressTestThread
     static void getPermutationToSortColumn(const DataTypePtr & type, const ColumnPtr & col, IColumnPermutation & perm, EqualRanges & equal_ranges, FunctionStats & stats, const Operation & operation)
     {
         perm.resize(col->size());
-        std::iota(perm.begin(), perm.end(), 0);
+        iota(perm.data(), perm.size(), size_t{0});
         EqualRanges nontrivial_equal_ranges {{0, col->size()}};
         col->updatePermutation(
             IColumn::PermutationSortDirection::Ascending, IColumn::PermutationSortStability::Unstable,

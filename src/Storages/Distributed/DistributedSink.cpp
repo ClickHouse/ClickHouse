@@ -1,4 +1,5 @@
 #include <base/pathToString.h>
+#include <Client/Connection.h>
 #include <Client/ConnectionPoolWithFailover.h>
 #include <Storages/Distributed/DistributedSink.h>
 #include <Storages/Distributed/DistributedAsyncInsertDirectoryQueue.h>
@@ -898,6 +899,10 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
 {
     OpenTelemetry::SpanHolder span(__PRETTY_FUNCTION__);
     span.addAttribute("clickhouse.shard_num", shard_info.shard_num);
+
+    /// The queue does not keep `ClientInfo::is_restricted_replay`, so a replay is refused before it is queued.
+    if (!cluster->getSecret().empty())
+        Connection::checkCanSendOverClusterSecret(context->getClientInfo());
 
     const auto & settings = context->getSettingsRef();
     const auto & distributed_settings = storage.getDistributedSettingsRef();
