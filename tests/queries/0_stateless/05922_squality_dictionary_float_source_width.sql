@@ -4,11 +4,11 @@ DROP TABLE IF EXISTS squality_float_width_source;
 
 CREATE TABLE squality_float_width_source
 (
-    k Float32,
+    k Nullable(Float32),
     part UInt8,
     v String
 ) ENGINE = Memory;
-INSERT INTO squality_float_width_source VALUES (1, 1, 'present');
+INSERT INTO squality_float_width_source VALUES (NULL, 1, 'unrelated'), (1, 1, 'present');
 
 CREATE DICTIONARY squality_float_width_direct
 (

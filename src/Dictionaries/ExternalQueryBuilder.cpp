@@ -532,9 +532,9 @@ void ExternalQueryBuilder::composeKeyTupleDefinition(WriteBuffer & out, size_t b
                 /// that the dictionary applies to values read from the source.
                 writeString("CAST(", out);
                 writeQuoted(key.name, out);
-                writeString(" AS ", out);
-                writeString(key.type->getName(), out);
-                writeChar(')', out);
+                writeString(" AS Nullable(", out);
+                writeString(type->getName(), out);
+                writeString("))", out);
             }
             else
                 writeQuoted(key.name, out);
