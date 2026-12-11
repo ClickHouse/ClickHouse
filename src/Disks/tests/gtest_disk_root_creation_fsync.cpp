@@ -183,7 +183,7 @@ namespace
 
 DiskPtr makeEncryptedDisk(DiskPtr wrapped_disk, const String & prefix)
 {
-    static constexpr auto key = "1234567812345678";
+    const SecretString key{std::string_view("1234567812345678")};
     auto settings = std::make_unique<DiskEncryptedSettings>();
     settings->wrapped_disk = std::move(wrapped_disk);
     settings->disk_path = prefix;
