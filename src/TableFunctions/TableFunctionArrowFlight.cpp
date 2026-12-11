@@ -116,7 +116,7 @@ SELECT * FROM arrowFlight(named_collection_name);
 - [Arrow Flight Interface](/concepts/features/interfaces/arrowflight)
 - [Apache Arrow Flight SQL specification](https://arrow.apache.org/docs/format/FlightSql.html)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
-        arrowFlightSecretArguments(), {});
+        arrowFlightSecretArguments(), {.named_collection_argument = 0});
 
     /// "arrowflight" is an obsolete name.
     factory.registerAlias("arrowflight", "arrowFlight");

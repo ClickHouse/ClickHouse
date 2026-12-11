@@ -166,7 +166,7 @@ A table with the specified structure for reading data in the specified ytsaurus 
 
 - [ytsaurus engine](/reference/engines/table-engines/integrations/ytsaurus)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
-        ytsaurusSecretArguments());
+        ytsaurusSecretArguments(), {.named_collection_argument = 0});
 }
 
 }
