@@ -143,4 +143,16 @@ private:
     [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
 };
 
+/// Select single parts whose expired skip index files can be deleted. Expects unlimited merge constraints.
+class TTLIndexClearMergeSelector : public ITTLMergeSelector
+{
+public:
+    TTLIndexClearMergeSelector(const PartitionsStatistics & partitions_stats_, time_t current_time_);
+
+private:
+    [[nodiscard]] time_t getTTLForPart(const PartProperties & part) const override;
+    [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
+    [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
+};
+
 }
