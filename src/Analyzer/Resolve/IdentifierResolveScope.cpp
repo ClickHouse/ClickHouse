@@ -31,7 +31,6 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
         context = parent_scope->context;
         projection_mask_map = parent_scope->projection_mask_map;
         global_with_aliases = parent_scope->global_with_aliases;
-        in_prewhere = parent_scope->in_prewhere;
         resolving_join_on_expression = parent_scope->resolving_join_on_expression;
         allow_compound_table_identifier_qualification = parent_scope->allow_compound_table_identifier_qualification;
 
@@ -51,7 +50,6 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
             union_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
 
         context = union_node->getContext();
-        in_prewhere = false;
     }
     else if (auto * query_node = scope_node->as<QueryNode>())
     {
@@ -66,7 +64,6 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
         group_by_use_nulls = context->getSettingsRef()[Setting::group_by_use_nulls]
             && (query_node->isGroupByWithGroupingSets() || query_node->isGroupByWithRollup() || query_node->isGroupByWithCube()
                 || (query_node->isGroupByWithTotals() && context->getSettingsRef()[Setting::group_by_use_nulls_with_totals]));
-        in_prewhere = false;
     }
 
     if (context)

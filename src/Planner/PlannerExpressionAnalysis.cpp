@@ -121,8 +121,9 @@ bool canRemoveConstantFromGroupByKey(const ConstantNode & root)
         const auto * function_node = node->as<FunctionNode>();
         if (constant_node)
         {
-            if (!canRemoveConstantFromGroupByKey(*constant_node))
-                return false;
+            /// Not recursive: a chain of folded constants can be deep.
+            if (const auto & constant_source_expression = constant_node->getSourceExpression())
+                nodes.push(constant_source_expression.get());
         }
         else if (function_node)
         {
@@ -319,7 +320,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
       * With set number, which is used as an additional key at the stage of merging aggregating data.
       */
     if (query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets())
-        available_columns_after_aggregation.emplace_back(nullptr, std::make_shared<DataTypeUInt64>(), "__grouping_set");
+        available_columns_after_aggregation.emplace_back(nullptr, make_intrusive<DataTypeUInt64>(), "__grouping_set");
 
     /// Only aggregation keys and aggregates are available for next steps after GROUP BY step
     auto aggregate_step = std::make_unique<ActionsChainStep>(before_aggregation_actions,
