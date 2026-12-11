@@ -181,6 +181,17 @@ private:
 
     /// The metadata snapshot of a child table to read with. It may refresh the metadata of a data lake child, which can be slow.
     [[nodiscard]] StorageMetadataPtr getChildMetadataSnapshot(const StoragePtr & storage, const ContextPtr & query_context) const;
+    /// The metadata that `getChildMetadataSnapshot` returns without refreshing the child, or null if it would refresh it.
+    [[nodiscard]] StorageMetadataPtr tryGetKeptChildMetadataSnapshot(const StoragePtr & storage, const ContextPtr & query_context) const;
+
+    /// Throws `ILLEGAL_PREWHERE` if `prewhere_info` uses a column that PREWHERE cannot use for a read of `table`
+    /// with `table_metadata`.
+    void checkPrewhereColumnsOfChild(
+        const PrewhereInfo & prewhere_info,
+        const StoragePtr & table,
+        const StorageMetadataPtr & table_metadata,
+        const ColumnsDescription & merge_columns,
+        const ContextPtr & query_context) const;
 
     std::optional<NameSet> supportedPrewhereColumnsImpl(const ContextPtr & query_context) const;
 
