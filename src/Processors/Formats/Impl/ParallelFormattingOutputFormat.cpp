@@ -2,6 +2,7 @@
 
 #include <Processors/Port.h>
 #include <Common/CurrentThread.h>
+#include <Common/ThreadStatus.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
 
