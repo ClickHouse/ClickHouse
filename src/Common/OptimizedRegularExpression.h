@@ -150,6 +150,9 @@ public:
         out_required_substring_is_prefix = required_substring_is_prefix;
     }
 
+    /// RE2 compiles no larger program, but it would parse the whole pattern first.
+    static constexpr size_t max_pattern_size = re2::RE2::Options::kDefaultMaxMem;
+
     /// analyze function will extract the longest string literal or multiple alternative string literals from regexp for pre-checking if
     /// a string contains the string literal(s). If not, we can tell this string can never match the regexp.
     static RegexpAnalysisResult analyze(std::string_view regexp_);
