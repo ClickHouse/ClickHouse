@@ -49,69 +49,6 @@ void carryForwardRefreshCursor(
         summary->set(Iceberg::f_refresh_cursor, *cursor);
 }
 
-/// Read a numeric `total-*` field from the parent snapshot's summary, returning std::nullopt when absent or null.
-std::optional<Int64> readParentTotal(Poco::JSON::Object::Ptr parent_snapshot, const char * field_name)
-{
-    if (!parent_snapshot || !parent_snapshot->has(Iceberg::f_summary))
-        return std::nullopt;
-    auto parent_summary = parent_snapshot->getObject(Iceberg::f_summary);
-    if (!parent_summary || !parent_summary->has(field_name) || parent_summary->isNull(field_name))
-        return std::nullopt;
-    return parse<Int64>(parent_summary->getValue<String>(field_name));
-}
-
-/// Write the standard `total-*` counters into `summary` by adding each per-field delta to the corresponding parent value.
-void setSnapshotTotals(
-    Poco::JSON::Object::Ptr summary,
-    Poco::JSON::Object::Ptr parent_snapshot,
-    Int64 added_records,
-    Int64 added_files_size,
-    Int64 added_data_files,
-    Int64 added_delete_files,
-    Int64 added_position_deletes,
-    Int64 added_equality_deletes)
-{
-    /// Data totals (records, files size, data files) describe the whole table state.
-    auto set_data_total = [&](const char * field_name, Int64 added)
-    {
-        /// No parent snapshot: this is the base snapshot, so its total is exactly what it adds.
-        if (!parent_snapshot)
-        {
-            summary->set(field_name, std::to_string(added));
-            return;
-        }
-        auto parent_value = readParentTotal(parent_snapshot, field_name);
-        if (!parent_value.has_value())
-        {
-            /// A zero delta leaves the total exactly as the parent had it, so an absent counter is carried
-            /// forward by staying absent; a non-zero delta genuinely cannot be derived from a missing total.
-            if (added == 0)
-                return;
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Cannot derive Iceberg snapshot total '{}': the parent snapshot's summary omits it",
-                field_name);
-        }
-        summary->set(field_name, std::to_string(*parent_value + added));
-    };
-    /// Delete-family totals: a counter the parent omits is unknown, not "no deletes", so it stays absent.
-    auto set_delete_total = [&](const char * field_name, Int64 added)
-    {
-        std::optional<Int64> parent_value = 0;
-        if (parent_snapshot)
-            parent_value = readParentTotal(parent_snapshot, field_name);
-        if (!parent_value.has_value())
-            return;
-        summary->set(field_name, std::to_string(std::max<Int64>(0, *parent_value + added)));
-    };
-    set_data_total(Iceberg::f_total_records, added_records);
-    set_data_total(Iceberg::f_total_files_size, added_files_size);
-    set_data_total(Iceberg::f_total_data_files, added_data_files);
-    set_delete_total(Iceberg::f_total_delete_files, added_delete_files);
-    set_delete_total(Iceberg::f_total_position_deletes, added_position_deletes);
-    set_delete_total(Iceberg::f_total_equality_deletes, added_equality_deletes);
-}
-
 constexpr UInt32 max_iceberg_decimal_precision = 38;
 
 bool checkValidSchemaEvolution(Poco::Dynamic::Var old_type, Poco::Dynamic::Var new_type)
@@ -225,29 +162,8 @@ Poco::JSON::Object::Ptr MetadataGenerator::getParentSnapshot(Int64 parent_snapsh
     return nullptr;
 }
 
-Int64 MetadataGenerator::generateSnapshotId()
+void MetadataGenerator::seedMissingArrays(Int64 parent_snapshot_id)
 {
-    return static_cast<Int64>(dis(gen));
-}
-
-MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
-    FileNamesGenerator & generator,
-    const Iceberg::IcebergPathFromMetadata & metadata_file_path,
-    Int64 parent_snapshot_id,
-    Int64 added_files,
-    Int64 added_records,
-    Int64 added_files_size,
-    Int64 num_partitions,
-    Int64 added_delete_files,
-    Int64 num_deleted_rows,
-    std::optional<Int64> user_defined_snapshot_id,
-    std::optional<Int64> user_defined_timestamp,
-    SnapshotOperation operation,
-    const std::optional<String> & refresh_cursor,
-    const SnapshotRemovals & removals)
-{
-    int format_version = metadata_object->getValue<Int32>(Iceberg::f_format_version);
-
     /// These arrays are optional per the Iceberg spec, so external metadata may omit them.
     /// Seed an empty one (as Array::Ptr so getArray/extract see the right type tag) before use.
     for (const auto * field : {Iceberg::f_metadata_log, Iceberg::f_snapshot_log})
@@ -266,6 +182,81 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
                 parent_snapshot_id);
         metadata_object->set(Iceberg::f_snapshots, Poco::JSON::Array::Ptr(new Poco::JSON::Array));
     }
+}
+
+std::optional<Iceberg::SnapshotSummaryTotals> MetadataGenerator::getParentTotals(Int64 parent_snapshot_id)
+{
+    auto parent_snapshot = getParentSnapshot(parent_snapshot_id);
+    if (!parent_snapshot)
+        return std::nullopt;
+
+    /// The summary is optional in the format version 1. Without it, all the totals are unknown.
+    auto parent_summary = parent_snapshot->getObject(Iceberg::f_summary);
+    if (!parent_summary)
+        return Iceberg::SnapshotSummaryTotals{};
+
+    auto parsed_summary = Iceberg::SnapshotSummary::fromJSON(*parent_summary);
+    if (!parsed_summary)
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Cannot use summary of parent snapshot {}: {}",
+            parent_snapshot_id,
+            parsed_summary.error());
+
+    return parsed_summary->getTotals();
+}
+
+Int64 MetadataGenerator::generateSnapshotId()
+{
+    return static_cast<Int64>(dis(gen));
+}
+
+MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
+    FileNamesGenerator & generator,
+    const Iceberg::IcebergPathFromMetadata & metadata_file_path,
+    Int64 parent_snapshot_id,
+    Iceberg::SnapshotSummaryUpdate snapshot_summary_update,
+    std::optional<Int64> user_defined_snapshot_id,
+    std::optional<Int64> user_defined_timestamp,
+    const std::optional<String> & refresh_cursor)
+{
+    seedMissingArrays(parent_snapshot_id);
+    return addSnapshot(
+        generator,
+        metadata_file_path,
+        parent_snapshot_id,
+        Iceberg::SnapshotSummary{std::move(snapshot_summary_update), getParentTotals(parent_snapshot_id)},
+        user_defined_snapshot_id,
+        user_defined_timestamp,
+        refresh_cursor);
+}
+
+MetadataGenerator::NextMetadataResult MetadataGenerator::generateTruncateMetadata(
+    FileNamesGenerator & generator,
+    const Iceberg::IcebergPathFromMetadata & metadata_file_path,
+    Int64 parent_snapshot_id)
+{
+    seedMissingArrays(parent_snapshot_id);
+    return addSnapshot(
+        generator,
+        metadata_file_path,
+        parent_snapshot_id,
+        Iceberg::SnapshotSummary::createTruncate(getParentTotals(parent_snapshot_id)),
+        /*user_defined_snapshot_id=*/std::nullopt,
+        /*user_defined_timestamp=*/std::nullopt,
+        /*refresh_cursor=*/std::nullopt);
+}
+
+MetadataGenerator::NextMetadataResult MetadataGenerator::addSnapshot(
+    FileNamesGenerator & generator,
+    const Iceberg::IcebergPathFromMetadata & metadata_file_path,
+    Int64 parent_snapshot_id,
+    const Iceberg::SnapshotSummary & snapshot_summary,
+    std::optional<Int64> user_defined_snapshot_id,
+    std::optional<Int64> user_defined_timestamp,
+    const std::optional<String> & refresh_cursor)
+{
+    int format_version = metadata_object->getValue<Int32>(Iceberg::f_format_version);
 
     Poco::JSON::Object::Ptr new_snapshot = new Poco::JSON::Object;
     if (format_version > 1)
@@ -286,75 +277,8 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
     new_snapshot->set(Iceberg::f_timestamp_ms, timestamp);
     metadata_object->set(Iceberg::f_last_updated_ms, timestamp);
 
-    auto parent_snapshot = getParentSnapshot(parent_snapshot_id);
-    Poco::JSON::Object::Ptr summary = new Poco::JSON::Object;
-    /// A merge-on-read DELETE writes position-delete files (num_deleted_rows != 0): per the Iceberg
-    /// spec that snapshot is an `overwrite`, not an `append`. Compaction passes `Replace` explicitly,
-    /// and TRUNCATE passes `Delete`.
-    const char * operation_name = Iceberg::f_append;
-    if (operation == SnapshotOperation::Replace)
-        operation_name = Iceberg::f_replace;
-    else if (operation == SnapshotOperation::Delete)
-        operation_name = Iceberg::f_delete;
-    else if (num_deleted_rows != 0)
-        operation_name = Iceberg::f_overwrite;
-    summary->set(Iceberg::f_operation, operation_name);
-    carryForwardRefreshCursor(summary, parent_snapshot, refresh_cursor);
-    summary->set(Iceberg::f_added_data_files, std::to_string(added_files));
-    summary->set(Iceberg::f_added_records, std::to_string(added_records));
-    summary->set(Iceberg::f_added_files_size, std::to_string(added_files_size));
-    summary->set(Iceberg::f_changed_partition_count, std::to_string(num_partitions));
-    if (num_deleted_rows != 0)
-    {
-        summary->set(Iceberg::f_added_delete_files, std::to_string(added_delete_files));
-        summary->set(Iceberg::f_added_position_delete_files, std::to_string(added_delete_files));
-        summary->set(Iceberg::f_added_position_deletes, std::to_string(num_deleted_rows));
-    }
-
-    if (removals.data_files != 0)
-    {
-        summary->set(Iceberg::f_deleted_data_files, std::to_string(removals.data_files));
-        summary->set(Iceberg::f_deleted_records, std::to_string(removals.records));
-    }
-    if (removals.files_size != 0)
-        summary->set(Iceberg::f_removed_files_size, std::to_string(removals.files_size));
-    if (removals.position_delete_files != 0)
-    {
-        summary->set(Iceberg::f_removed_delete_files, std::to_string(removals.position_delete_files));
-        summary->set(Iceberg::f_removed_position_delete_files, std::to_string(removals.position_delete_files));
-        summary->set(Iceberg::f_removed_position_deletes, std::to_string(removals.position_deletes));
-    }
-
-    if (operation == SnapshotOperation::Delete)
-    {
-        /// TRUNCATE drops every row the parent held, so report what was removed and reset all
-        /// table-wide totals to 0. `readParentTotal` already yields nullopt when there is no parent
-        /// or the parent omits the counter, and 0 is the correct answer in both cases.
-        const auto deleted_records = readParentTotal(parent_snapshot, Iceberg::f_total_records).value_or(0);
-        const auto deleted_data_files = readParentTotal(parent_snapshot, Iceberg::f_total_data_files).value_or(0);
-        summary->set(Iceberg::f_deleted_records, std::to_string(deleted_records));
-        summary->set(Iceberg::f_deleted_data_files, std::to_string(deleted_data_files));
-        for (const auto * field : {
-                 Iceberg::f_total_records,
-                 Iceberg::f_total_files_size,
-                 Iceberg::f_total_data_files,
-                 Iceberg::f_total_delete_files,
-                 Iceberg::f_total_position_deletes,
-                 Iceberg::f_total_equality_deletes})
-            summary->set(field, std::to_string(0));
-    }
-    else
-    {
-        setSnapshotTotals(
-            summary,
-            parent_snapshot,
-            /*added_records=*/added_records - removals.records,
-            /*added_files_size=*/added_files_size - removals.files_size,
-            /*added_data_files=*/added_files - removals.data_files,
-            /*added_delete_files=*/added_delete_files - removals.position_delete_files,
-            /*added_position_deletes=*/num_deleted_rows - removals.position_deletes,
-            /*added_equality_deletes=*/0);
-    }
+    auto summary = snapshot_summary.toJSON();
+    carryForwardRefreshCursor(summary, getParentSnapshot(parent_snapshot_id), refresh_cursor);
     new_snapshot->set(Iceberg::f_summary, summary);
 
     new_snapshot->set(Iceberg::f_schema_id, metadata_object->getValue<Int32>(Iceberg::f_current_schema_id));
@@ -394,7 +318,8 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
         metadata_object->getArray(Iceberg::f_snapshot_log)->add(new_snapshot_item);
     }
 
-    if (added_delete_files > 0)
+    if (snapshot_summary.getOperation() == Iceberg::SnapshotSummaryOperation::OVERWRITE
+        && snapshot_summary.getUpdate<Iceberg::SnapshotSummaryUpdateOverwrite>().added_delete_files > 0)
     {
         if (!metadata_object->has(Iceberg::f_properties))
         {
@@ -453,26 +378,9 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateManifestOnlySna
     new_snapshot->set(Iceberg::f_timestamp_ms, timestamp);
     metadata_object->set(Iceberg::f_last_updated_ms, timestamp);
 
-    auto parent_snapshot = getParentSnapshot(parent_snapshot_id);
-
-    /// Manifest-only rewrite: all added-* deltas are zero so `total-*` counters are inherited unchanged from the parent.
-    Poco::JSON::Object::Ptr summary = new Poco::JSON::Object;
-    summary->set(Iceberg::f_operation, Iceberg::f_replace);
-    carryForwardRefreshCursor(summary, parent_snapshot, std::nullopt);
-    summary->set(Iceberg::f_added_data_files, "0");
-    summary->set(Iceberg::f_added_records, "0");
-    summary->set(Iceberg::f_added_files_size, "0");
-    summary->set(Iceberg::f_changed_partition_count, "0");
-
-    setSnapshotTotals(
-        summary,
-        parent_snapshot,
-        /*added_records=*/0,
-        /*added_files_size=*/0,
-        /*added_data_files=*/0,
-        /*added_delete_files=*/0,
-        /*added_position_deletes=*/0,
-        /*added_equality_deletes=*/0);
+    /// Manifest-only rewrite: all the deltas are zero so `total-*` counters are inherited unchanged from the parent.
+    auto summary = Iceberg::SnapshotSummary{Iceberg::SnapshotSummaryUpdateReplace{}, getParentTotals(parent_snapshot_id)}.toJSON();
+    carryForwardRefreshCursor(summary, getParentSnapshot(parent_snapshot_id), std::nullopt);
     new_snapshot->set(Iceberg::f_summary, summary);
 
     new_snapshot->set(Iceberg::f_schema_id, metadata_object->getValue<Int32>(Iceberg::f_current_schema_id));

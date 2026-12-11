@@ -953,9 +953,9 @@ static bool writeMetadataFiles(
 
     struct LiveTotals
     {
-        Int64 records = 0;
-        Int64 data_files = 0;
-        Int64 files_size = 0;
+        UInt64 records = 0;
+        UInt64 data_files = 0;
+        UInt64 files_size = 0;
     };
     std::unordered_map<Int64, LiveTotals> snapshot_id_to_live_totals;
 
@@ -985,12 +985,12 @@ static bool writeMetadataFiles(
             plan.generator,
             generated_metadata_info.path,
             history_record.parent_id,
-            live.data_files - parent.data_files,
-            live.records - parent.records,
-            live.files_size - parent.files_size,
-            append->num_partitions,
-            0,
-            0,
+            Iceberg::SnapshotSummaryUpdateAppend{
+                .added_files = live.data_files - parent.data_files,
+                .added_records = live.records - parent.records,
+                .added_files_size = live.files_size - parent.files_size,
+                .num_partitions = append->num_partitions,
+            },
             history_record.snapshot_id,
             history_record.made_current_at.value);
 

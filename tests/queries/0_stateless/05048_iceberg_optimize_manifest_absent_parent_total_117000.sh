@@ -91,9 +91,13 @@ absent_total_case() {
 
     ${CLICKHOUSE_CLIENT} --use_iceberg_metadata_files_cache=0 --query "SELECT 'rows', count(), sum(v) FROM ${table}"
 
-    # A commit that does change the total still cannot derive it from an absent one, so it must refuse.
+    # A commit that changes the totals cannot derive the absent one, so it stays absent.
     ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --use_iceberg_metadata_files_cache=0 \
-        --query "INSERT INTO ${table} VALUES (1, 30)" 2>&1 | grep -oF 'BAD_ARGUMENTS' | head -n1
+        --query "INSERT INTO ${table} VALUES (1, 30)"
+
+    metadata "${path}metadata" report "${stripped}"
+
+    ${CLICKHOUSE_CLIENT} --use_iceberg_metadata_files_cache=0 --query "SELECT 'rows', count(), sum(v) FROM ${table}"
 
     ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${table} SYNC"
 }

@@ -1079,7 +1079,7 @@ static bool writeMetadataFiles(
         touched_partitions.insert(partition_key);
     Int64 num_partitions = static_cast<Int64>(touched_partitions.size());
 
-    SnapshotRemovals removals;
+    Iceberg::SnapshotSummaryUpdateOverwrite overwrite;
     if (deletion_vectors)
     {
         std::set<std::pair<Int32, Row>> partitions_with_deletes;
@@ -1099,26 +1099,40 @@ static bool writeMetadataFiles(
         }
 
         const auto & plan = deletion_vectors->plan;
-        removals.position_delete_files = static_cast<Int64>(plan.replaced_deletion_vectors.size() + plan.replaced_position_delete_files.size());
-        removals.position_deletes = sumRecordCounts(plan.replaced_deletion_vectors) + sumRecordCounts(plan.replaced_position_delete_files);
-        removals.files_size = sumContentSizes(plan.replaced_deletion_vectors) + sumContentSizes(plan.replaced_position_delete_files);
+        overwrite.removed_delete_files = plan.replaced_deletion_vectors.size() + plan.replaced_position_delete_files.size();
+        overwrite.removed_position_delete_files = overwrite.removed_delete_files;
+        overwrite.removed_position_deletes = static_cast<UInt64>(sumRecordCounts(plan.replaced_deletion_vectors) + sumRecordCounts(plan.replaced_position_delete_files));
+        overwrite.removed_files_size = static_cast<UInt64>(sumContentSizes(plan.replaced_deletion_vectors) + sumContentSizes(plan.replaced_position_delete_files));
+    }
+
+    /// A merge-on-read `DELETE` writes position deletes: per the Iceberg spec that snapshot is an `overwrite`, not an `append`.
+    Iceberg::SnapshotSummaryUpdate snapshot_summary_update;
+    if (delete_rows == 0)
+    {
+        snapshot_summary_update = Iceberg::SnapshotSummaryUpdateAppend{
+            .added_files = static_cast<UInt64>(data_files_count),
+            .added_records = static_cast<UInt64>(data_rows),
+            .added_files_size = static_cast<UInt64>(delete_bytes + data_bytes),
+            .num_partitions = static_cast<UInt64>(num_partitions),
+        };
+    }
+    else
+    {
+        overwrite.added_files = static_cast<UInt64>(data_files_count);
+        overwrite.added_records = static_cast<UInt64>(data_rows);
+        overwrite.added_files_size = static_cast<UInt64>(delete_bytes + data_bytes);
+        overwrite.added_delete_files = static_cast<UInt64>(delete_files_count);
+        overwrite.added_position_delete_files = static_cast<UInt64>(delete_files_count);
+        overwrite.added_position_deletes = static_cast<UInt64>(delete_rows);
+        overwrite.num_partitions = static_cast<UInt64>(num_partitions);
+        snapshot_summary_update = overwrite;
     }
 
     auto result = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateNextMetadata(
         filename_generator,
         metadata_info.path,
         parent_snapshot,
-        /* added_files */ data_files_count,
-        /* added_records */ data_rows,
-        /* added_files_size */ delete_bytes + data_bytes,
-        /* num_partitions */ num_partitions,
-        /* added_delete_files */ delete_files_count,
-        /* num_deleted_rows */ delete_rows,
-        /* user_defined_snapshot_id */ std::nullopt,
-        /* user_defined_timestamp */ std::nullopt,
-        MetadataGenerator::SnapshotOperation::Append,
-        /* refresh_cursor */ std::nullopt,
-        removals);
+        std::move(snapshot_summary_update));
     auto new_snapshot = result.snapshot;
     auto storage_manifest_list_name = path_resolver.resolve(result.manifest_list_path);
 
