@@ -1,13 +1,13 @@
 #include <Storages/ObjectStorage/HDFS/HDFSCommon.h>
 #include <Poco/URI.h>
 #include <boost/algorithm/string/replace.hpp>
+#include <filesystem>
 #include <Common/re2.h>
 
 #if USE_HDFS
 #include <Common/ShellCommand.h>
 #include <Common/Exception.h>
 #include <IO/Operators.h>
-#include <IO/parseURI.h>
 #include <Common/logger_useful.h>
 
 #if USE_KRB5
@@ -99,7 +99,7 @@ void HDFSBuilderWrapper::loadFromConfig(
 }
 
 #if USE_KRB5
-void HDFSBuilderWrapper::runKinit(bool force) const
+void HDFSBuilderWrapper::runKinit() const
 {
     if (!need_kinit)
     {
@@ -109,7 +109,7 @@ void HDFSBuilderWrapper::runKinit(bool force) const
     LOG_DEBUG(getLogger("HDFSClient"), "Running KerberosInit");
     try
     {
-        kerberosInit(hadoop_kerberos_keytab, hadoop_kerberos_principal, hadoop_security_kerberos_ticket_cache_path, force);
+        kerberosInit(hadoop_kerberos_keytab,hadoop_kerberos_principal,hadoop_security_kerberos_ticket_cache_path);
     }
     catch (const DB::Exception & e)
     {
@@ -121,7 +121,7 @@ void HDFSBuilderWrapper::runKinit(bool force) const
 
 HDFSBuilderWrapper createHDFSBuilder(const String & uri_str, const Poco::Util::AbstractConfiguration & config)
 {
-    const Poco::URI uri = parseURI(uri_str);
+    const Poco::URI uri(uri_str);
     const auto & host = uri.getHost();
     auto port = uri.getPort();
     if (host.empty())
@@ -136,7 +136,7 @@ HDFSBuilderWrapper createHDFSBuilder(const String & uri_str, const Poco::Util::A
     hdfsBuilderConfSetStr(builder.get(), "input.write.timeout", "60000"); // 1 min
     hdfsBuilderConfSetStr(builder.get(), "input.connect.timeout", "60000"); // 1 min
 
-    std::string_view user_info = uri.getUserInfo();
+    const String & user_info = uri.getUserInfo();
     String user;
     if (!user_info.empty() && user_info.front() != ':')
     {
@@ -201,6 +201,29 @@ void checkHDFSURL(const String & url)
 {
     if (!re2::RE2::FullMatch(url, std::string(HDFS_URL_REGEXP)))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Bad HDFS URL: {}. It should have structure 'hdfs://<host_name>:<port>/<path>'", url);
+}
+
+void removeEmptiedParentDirectories(hdfsFS fs, const String & path, const String & root_directory) noexcept
+{
+    String root = std::filesystem::path(root_directory).lexically_normal().string();
+    /// A root of `/` means the storage does not own a dedicated directory: the `HDFS` table
+    /// engine and the `hdfs` table function construct the object storage with the URL stripped
+    /// down to the NameNode, so their files live in user-managed directories that must not be
+    /// pruned. Only the `hdfs` disk, whose endpoint always carries a nested data directory,
+    /// creates the prefix directories this cleanup is for.
+    if (root == "/")
+        return;
+    if (!root.ends_with('/'))
+        root += '/';
+    std::filesystem::path dir = std::filesystem::path(path).lexically_normal().parent_path();
+    while (dir.string().size() > root.size() && dir.string().starts_with(root))
+    {
+        /// A non-recursive `hdfsDelete` fails on a non-empty directory, so the walk stops at the
+        /// first directory that still holds other blobs (or was concurrently repopulated).
+        if (hdfsDelete(fs, dir.string().c_str(), 0) == -1)
+            break;
+        dir = dir.parent_path();
+    }
 }
 
 }
