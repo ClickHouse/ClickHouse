@@ -66,4 +66,32 @@ INSERT INTO static_if_defaults (a) VALUES (1), (2);
 SELECT a, b, c, toTypeName(c) FROM static_if_defaults ORDER BY a;
 DROP TABLE static_if_defaults;
 
+SELECT '-- The condition must not depend on a subquery, which is not executed when the query is only analyzed';
+SELECT staticIf((SELECT number = 0 FROM numbers(1)), 42, 'text'); -- { serverError BAD_ARGUMENTS }
+SELECT staticIf((SELECT 1) = 1 AND 1, 42, 'text'); -- { serverError BAD_ARGUMENTS }
+SELECT staticIf(EXISTS (SELECT 1), 42, 'text'); -- { serverError BAD_ARGUMENTS }
+SELECT staticIf(1 IN (SELECT 1), 42, 'text'); -- { serverError BAD_ARGUMENTS }
+SELECT staticIf(empty((SELECT [1, 2])), 42, 'text'); -- { serverError BAD_ARGUMENTS }
+WITH (SELECT 1) AS c SELECT staticIf(c, 42, 'text'); -- { serverError BAD_ARGUMENTS }
+WITH (SELECT 1) AS c SELECT c, staticIf(c + 1 > 0, 42, 'text'); -- { serverError BAD_ARGUMENTS }
+SELECT staticIf(0, 1, staticIf((SELECT 1), 42, 'text')); -- { serverError BAD_ARGUMENTS }
+CREATE VIEW static_if_view AS SELECT staticIf((SELECT number = 0 FROM numbers(1)), 42, 'text') AS x; -- { serverError BAD_ARGUMENTS }
+CREATE VIEW static_if_view AS SELECT staticIf((SELECT number = 0 FROM numbers(1)), 42, nonexistent) AS x; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE static_if_from_query ENGINE = Memory AS SELECT staticIf((SELECT 1), 42, 'text') AS x; -- { serverError BAD_ARGUMENTS }
+
+SELECT '-- A subquery in the chosen expression, and a condition on the type of a column of a subquery';
+SELECT staticIf(1, (SELECT 42), 'text') AS x, toTypeName(x);
+SELECT staticIf(toTypeName(x) = 'UInt8', x + 1, concat(x, '!')) AS y, toTypeName(y) FROM (SELECT 1 AS x);
+SELECT staticIf(toTypeName(x) = 'UInt8', x + 1, concat(x, '!')) AS y, toTypeName(y) FROM (SELECT (SELECT 'a') AS x);
+
+SELECT '-- The structure of a view and of a table created from a query is of the chosen expression';
+CREATE VIEW static_if_view AS SELECT staticIf(toTypeName(s) = 'String', 42, 'text') AS x, staticIf(toTypeName(k) = 'String', 42, 'text') AS y FROM static_if;
+SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 'static_if_view' ORDER BY position;
+SELECT x, toTypeName(x), y, toTypeName(y) FROM static_if_view LIMIT 1;
+DROP VIEW static_if_view;
+CREATE TABLE static_if_from_query ENGINE = Memory AS SELECT staticIf(toTypeName(s) = 'String', 42, 'text') AS x, staticIf(toTypeName(k) = 'UInt32', 42, nonexistent) AS y FROM static_if LIMIT 1;
+SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 'static_if_from_query' ORDER BY position;
+SELECT * FROM static_if_from_query;
+DROP TABLE static_if_from_query;
+
 DROP TABLE static_if;

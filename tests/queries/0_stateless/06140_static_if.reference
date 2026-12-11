@@ -36,3 +36,15 @@ Aggregates: sum(k)
 -- In the expressions of a table, both expressions have to be valid
 1	x	2	UInt16
 2	x	3	UInt16
+-- The condition must not depend on a subquery, which is not executed when the query is only analyzed
+-- A subquery in the chosen expression, and a condition on the type of a column of a subquery
+42	Nullable(UInt8)
+2	UInt16
+a!	Nullable(String)
+-- The structure of a view and of a table created from a query is of the chosen expression
+x	UInt8
+y	String
+42	UInt8	text	String
+x	UInt8
+y	UInt8
+42	42

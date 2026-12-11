@@ -515,6 +515,30 @@ bool isComparisonOfEarlyShortCircuitScalar(const FunctionNode & function)
     return other_constant && other_constant->isDeterministic() && !other_constant->hasSourceExpression();
 }
 
+/// Whether the value of a resolved expression is calculated from the result of a subquery.
+/// A subquery is not executed when the query is only analyzed (for the structure of a view or of a
+/// table created from a query), and the constant in its place is then a placeholder, not the value.
+bool isCalculatedFromSubquery(const QueryTreeNodePtr & node)
+{
+    checkStackSize();
+
+    const auto node_type = node->getNodeType();
+    if (node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
+        return true;
+
+    if (const auto * constant = node->as<ConstantNode>())
+        return constant->hasSourceExpression() && isCalculatedFromSubquery(constant->getSourceExpression());
+
+    if (const auto * function = node->as<FunctionNode>(); function && function->getFunctionName() == "__getScalar")
+        return true;
+
+    for (const auto & child : node->getChildren())
+        if (child && isCalculatedFromSubquery(child))
+            return true;
+
+    return false;
+}
+
 bool hasUnsafeEarlyShortCircuitScalarUsage(const QueryTreeNodePtr & node, bool placeholder_is_allowed = false)
 {
     checkStackSize();
@@ -1944,6 +1968,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
           * Unlike `if` with a constant condition, which is replaced only if the other argument is invalid,
           * the chosen argument is always as if it was written alone: it keeps its own type, it is visible
           * to the analysis of indexes, and if both arguments are aggregate functions, only one is calculated.
+          *
+          * The condition must not depend on a subquery. A subquery is executed only when the query is.
+          * When the query is only analyzed, for the structure of a view or of a table created from it,
+          * there is a placeholder in place of its result, and the choice would be made by the placeholder.
           */
         checkFunctionNodeHasEmptyNullsAction(*function_node_ptr);
 
@@ -1955,6 +1983,13 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
         auto static_if_condition = function_node_ptr->getArguments().getNodes()[0];
         resolveExpressionNode(static_if_condition, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, allow_niladic_functions);
+
+        if (isCalculatedFromSubquery(static_if_condition))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The first argument of function 'staticIf' must not depend on a subquery: "
+                "the expression is chosen when the query is analyzed, and a subquery is not always executed then. Actual {}. In scope {}",
+                static_if_condition->formatASTForErrorMessage(),
+                scope.scope_node->formatASTForErrorMessage());
 
         auto constant_condition = tryExtractConstantFromConditionNode(static_if_condition);
         if (!constant_condition.has_value())

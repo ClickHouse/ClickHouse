@@ -248,11 +248,23 @@ ASTPtr LogsQLParser::numericValueExpr(const String & field_name) const
     /// it, skipping the values that are not numbers. The value is a `Float64`, like in
     /// VictoriaLogs, where the stats are computed in `float64`; a numeric column is therefore
     /// summed with `Float64` precision, not exactly.
-    ASTPtr generic = makeASTFunction("accurateCastOrNull", columnExpr(field_name), make_intrusive<ASTLiteral>(Field(String("Float64"))));
+    auto make_parsed = [&]
+    {
+        return makeASTFunction("accurateCastOrNull", columnExpr(field_name), make_intrusive<ASTLiteral>(Field(String("Float64"))));
+    };
+
+    /// For a value that is not a string, `accurateCastOrNull` is NULL also when the value is a number without
+    /// an exact `Float64`: a large integer of a `LowCardinality`, `Dynamic` or `Variant` column, or of a column
+    /// wider than 64 bits. It is a number in LogsQL nevertheless, so its text is parsed then, to the nearest `Float64`.
+    ASTPtr generic = makeASTFunction("ifNull",
+        make_parsed(),
+        makeASTFunction("toFloat64OrNull", makeASTFunction("toString", columnExpr(field_name))));
+
+    /// The text of a `String` column is the column itself, so there is nothing else to parse.
+    generic = chooseByColumnType(columnExpr(field_name), R"(^(LowCardinality\()?(Nullable\()?String\)?\)?$)", make_parsed(), std::move(generic));
 
     /// Every value of an integer or a floating point column is a number, so there is nothing to parse
     /// and nothing to skip: the value is converted like its text would be parsed, to the nearest `Float64`.
-    /// (`accurateCastOrNull` would turn the 64-bit integers that are not exactly representable into NULL.)
     /// The type remains `Nullable`, so that an aggregate function over no values is NULL in both cases.
     ASTPtr typed = makeASTFunction("toNullable", makeASTFunction("toFloat64", columnExpr(field_name)));
 

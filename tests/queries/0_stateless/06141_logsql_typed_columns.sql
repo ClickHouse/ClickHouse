@@ -123,3 +123,41 @@ WHERE current_database = currentDatabase() AND event_date >= yesterday() AND typ
 ORDER BY event_time_microseconds DESC LIMIT 1;
 
 DROP TABLE logs_typed;
+
+-- The columns of the other types. A number is a number in every one of them: a large integer that
+-- has no exact Float64 is not skipped, and the values that are not numbers are.
+SET allow_suspicious_low_cardinality_types = 1;
+DROP TABLE IF EXISTS logs_other_types;
+CREATE TABLE logs_other_types
+(
+    `_time` DateTime,
+    `_msg` String,
+    `lc` LowCardinality(Int64),
+    `lcn` LowCardinality(Nullable(Int64)),
+    `d` Dynamic,
+    `v` Variant(Int64, String),
+    `i128` Int128,
+    `u256` UInt256,
+    `dec` Decimal(38, 0),
+    `lcs` LowCardinality(String),
+    `nlcs` LowCardinality(Nullable(String)),
+    `b` Bool
+) ENGINE = MergeTree ORDER BY _time;
+
+INSERT INTO logs_other_types VALUES
+    ('2024-01-01 00:00:00', 'a', 9007199254740993, 9007199254740993, 9007199254740993, 9007199254740993, 9007199254740993, 9007199254740993, 9007199254740993, '9007199254740993', '9007199254740993', true),
+    ('2024-01-01 00:00:01', 'b', 1, 1, 1.5, 1, 1, 1, 1, '1', '1', true),
+    ('2024-01-01 00:00:02', 'c', 0, NULL, 'text', 'text', 0, 0, 0, 'text', NULL, false);
+
+SET logsql_table = 'logs_other_types';
+SET dialect = 'logsql';
+
+* | stats sum(lc) as s_lc, avg(lc) as a_lc, sum(lcn) as s_lcn, avg(lcn) as a_lcn, count() as c;
+* | stats sum(d) as s_d, avg(d) as a_d, sum(v) as s_v, avg(v) as a_v;
+* | stats sum(i128) as s_i128, avg(i128) as a_i128, sum(u256) as s_u256, avg(u256) as a_u256, sum(dec) as s_dec, avg(dec) as a_dec;
+* | stats sum(lcs) as s_lcs, avg(lcs) as a_lcs, sum(nlcs) as s_nlcs, avg(nlcs) as a_nlcs, sum(b) as s_b;
+* | stats median(lc) as m_lc, median(d) as m_d, quantile(0.5, i128) as q_i128;
+_msg:c | stats sum(lcn) as s_lcn, avg(v) as a_v, sum(lcs) as s_lcs, count() as c;
+
+SET dialect = 'clickhouse';
+DROP TABLE logs_other_types;
