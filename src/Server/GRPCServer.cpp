@@ -2238,7 +2238,10 @@ void GRPCServer::start()
     builder.AddListeningPort(address_to_listen.toString(), makeCredentials(iserver.config()));
     builder.RegisterService(&grpc_service);
     builder.SetMaxSendMessageSize(iserver.config().getInt("grpc.max_send_message_size", -1));
-    builder.SetMaxReceiveMessageSize(iserver.config().getInt("grpc.max_receive_message_size", -1));
+    /// The credentials are inside the first `QueryInfo`, so that message is received in full before authentication.
+    /// A finite limit bounds the memory of a client without credentials: gRPC checks the declared size of a message
+    /// before it buffers the message, and stops the decompression of a compressed message at the limit.
+    builder.SetMaxReceiveMessageSize(iserver.config().getInt("grpc.max_receive_message_size", 16 * 1024 * 1024));
     auto default_transport_compression = TransportCompression::fromConfiguration(iserver.config());
     builder.SetDefaultCompressionAlgorithm(default_transport_compression.algorithm);
     builder.SetDefaultCompressionLevel(default_transport_compression.level);
