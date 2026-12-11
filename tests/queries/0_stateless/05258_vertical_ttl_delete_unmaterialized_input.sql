@@ -32,8 +32,9 @@ INSERT INTO modify_route SELECT number + 10, number, number FROM numbers(10);
 INSERT INTO modify_route_control SELECT *, 0 FROM modify_route WHERE id < 10;
 INSERT INTO modify_route_control SELECT *, 0 FROM modify_route WHERE id >= 10;
 ALTER TABLE modify_route ADD COLUMN d DateTime;
-ALTER TABLE modify_route MODIFY TTL d + INTERVAL 100 YEAR;
-ALTER TABLE modify_route_control MODIFY TTL d + INTERVAL 100 YEAR;
+-- d is 1970-01-01 in every row, so the TTL (2090) has not passed yet.
+ALTER TABLE modify_route MODIFY TTL d + INTERVAL 120 YEAR;
+ALTER TABLE modify_route_control MODIFY TTL d + INTERVAL 120 YEAR;
 OPTIMIZE TABLE modify_route FINAL;
 OPTIMIZE TABLE modify_route_control FINAL;
 SYSTEM FLUSH LOGS part_log;
