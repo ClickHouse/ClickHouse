@@ -116,8 +116,7 @@ Chunk FileLogSource::generate()
     bool read_record_again = false;
     auto on_error = [&](const MutableColumns & result_columns, const ColumnCheckpoints & checkpoints, Exception & e)
     {
-        /// A memory limit is more likely caused by the rows read before this record: the block ends before it,
-        /// and the record is read again as the first one of the next block.
+        /// A memory limit is a state of the server, not of this record: the record is read again by the next block.
         if (handle_error_mode != StreamingHandleErrorMode::DEFAULT && total_rows != 0 && isMemoryAllocationError(e))
         {
             for (size_t i = 0; i < result_columns.size(); ++i)
