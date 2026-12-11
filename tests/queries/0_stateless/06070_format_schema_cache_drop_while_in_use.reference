@@ -1,14 +1,6 @@
-query: cached files after a clear during a query: 0
+string: query with an import succeeded: 1
+string: cached files: 0
+query: cached files while the query runs: 1
+query: cached files after a clear during the query: 0
 query: query that looked up the old schema succeeded: 1
 query: query after the clear uses the new schema: 1
-string: cached files after a clear during a query: 0
-string: query succeeded: 1
-capnp: cached files after a clear during a query: 0
-capnp: query succeeded: 1
-capnp deep: depth guard fired after a clear: 1
-staging: staged files kept while publishing: 1
-staging: query succeeded: 1
-query publish: query that looked up the old schema succeeded: 1
-query publish: cached files after it finished: 0
-query publish: query after the clear uses the new schema: 1
-capnp import: query succeeded: 1

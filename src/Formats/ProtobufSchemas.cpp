@@ -51,8 +51,6 @@ public:
 
     ~ImporterWithSourceTree() override = default;
 
-    const std::optional<String> & schemaContent() const { return schema_content; }
-
     const google::protobuf::Descriptor * import(const String & schema_path, const String & message_name)
     {
         const auto * file_descriptor = importer.Import(schema_path);
@@ -153,11 +151,9 @@ ProtobufSchemas::getMessageTypeForFormatSchema(const FormatSchemaInfo & info, Wi
     std::lock_guard lock(mutex);
     auto key = ImporterKey{info.schemaDirectory(), info.schemaPath(), with_envelope};
     auto it = importers.find(key);
-    /// The pool of an importer keeps the first descriptor parsed for a path, so an importer built from other content
-    /// (a `query` schema that changed after a clear) is replaced. Running queries keep the old one in `DescriptorHolder`.
-    if (it == importers.end() || it->second->schemaContent() != info.schemaContent())
+    if (it == importers.end())
         it = importers
-                 .insert_or_assign(
+                 .emplace(
                      key,
                      std::make_shared<ImporterWithSourceTree>(
                          info.schemaDirectory(), google_protos_path, with_envelope, info.schemaPath(), info.schemaContent()))

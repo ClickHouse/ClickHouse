@@ -1616,7 +1616,7 @@ Clears cache for schemas loaded from [`format_schema_path`](/reference/settings/
 
 Supported targets:
 - Protobuf: Removes imported Protobuf message definitions from memory.
-- Files: Deletes cached schema files stored locally in the [`format_schema_path`](/reference/settings/server-settings/settings/format#format_schema_path), generated when `format_schema_source` is set to `string` or `query`.
+- Files: Deletes cached schema files stored locally in the [`format_schema_path`](/reference/settings/server-settings/settings/format#format_schema_path), generated when `format_schema_source` is set to `query`.
 Note: If no target is specified, both caches are cleared.
 
 ```sql

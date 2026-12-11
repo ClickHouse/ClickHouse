@@ -1,18 +1,13 @@
 #include <base/pathToString.h>
-#include <atomic>
 #include <filesystem>
-#include <mutex>
 #include <Formats/FormatSchemaInfo.h>
-
-#include <fcntl.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
 #include <Core/Block.h>
 #include <Disks/IO/WriteBufferFromTemporaryFile.h>
+#include <Formats/FormatSchemaCache.h>
 #include <Formats/FormatSettings.h>
-#include <IO/ReadBufferFromFile.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -21,30 +16,22 @@
 #include <Parsers/ParserSelectQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
-#include <boost/algorithm/hex.hpp>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Exception.h>
-#include <Common/Logger.h>
-#include <Common/OpenSSLHelpers.h>
-#include <Common/SipHash.h>
 #include <Common/StringUtils.h>
 #include <Common/filesystemHelpers.h>
-#include <Common/getRandomASCIIString.h>
-#include <Common/logger_useful.h>
 namespace DB
 {
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
-    extern const int FILE_DOESNT_EXIST;
 }
 
 namespace FailPoints
 {
-    extern const char format_schema_cache_pause_before_publish[];
     extern const char format_schema_cache_pause_after_lookup[];
 }
 
@@ -59,33 +46,6 @@ namespace
             return "capnp";
         return "";
     }
-
-    std::optional<String> tryReadSchemaFile(const fs::path & file_path)
-    {
-        try
-        {
-            ReadBufferFromFile in(pathToGenericString(file_path));
-            String content;
-            readStringUntilEOF(content, in);
-            return content;
-        }
-        catch (const Exception & e)
-        {
-            if (e.code() == ErrorCodes::FILE_DOESNT_EXIST)
-                return std::nullopt;
-            throw;
-        }
-    }
-
-    /// Bumped by every clear of the cache files; a publish whose lookup started under an older value is dropped.
-    std::mutex cache_publish_mutex;
-    std::atomic<UInt64> cache_generation = 0;
-}
-
-void FormatSchemaInfo::invalidatePendingCachePublishes()
-{
-    std::lock_guard lock(cache_publish_mutex);
-    ++cache_generation;
 }
 
 
@@ -101,7 +61,6 @@ FormatSchemaInfo::FormatSchemaInfo(
     ContextPtr definer_context_)
     : message_name(format_schema_message_name)
     , generated(generated_)
-    , log(getLogger("FormatSchemaInfo"))
 {
     if (format_schema_source.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The format_schema_source setting should be set");
@@ -129,13 +88,13 @@ FormatSchemaInfo::FormatSchemaInfo(
 
     if (format_schema_source == FormatSettings::FORMAT_SCHEMA_SOURCE_STRING)
     {
-        handleSchemaContent(format_schema, format, is_server, default_schema_directory());
+        handleSchemaContent(format_schema, format, default_schema_directory());
         return;
     }
 
     if (format_schema_source == FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
     {
-        handleSchemaSourceQuery(format_schema, format, is_server, default_schema_directory(), definer_context_);
+        handleSchemaSourceQuery(format_schema, format, default_schema_directory(), definer_context_);
         return;
     }
 
@@ -221,30 +180,20 @@ void FormatSchemaInfo::verifySchemaFileName(const String & format_schema, bool r
     }
 }
 
-void FormatSchemaInfo::handleSchemaContent(const String & content, const String & format, bool is_server, const String & format_schema_path)
+void FormatSchemaInfo::handleSchemaContent(String content, const String & format, const String & format_schema_path)
 {
-    const UInt64 generation = cache_generation.load();
-    String default_file_extension = getFormatSchemaDefaultFileExtension(format);
-    auto file_name = generateSchemaFileName(content, default_file_extension);
-    auto cached_file_path = pathFromString(CACHE_DIR_NAME) / pathFromString(file_name);
-    auto file_path = pathFromString(format_schema_path) / cached_file_path;
-    if (fs::exists(file_path))
-    {
-        LOG_DEBUG(log, "Cached file exists '{}', skip storing schema file", file_path.string());
-    }
-    else
-    {
-        storeSchemaOnDisk(/*file_path=*/file_path, /*content=*/content, /*cache_generation=*/generation);
-    }
-    schema_content = content;
-    FailPointInjection::pauseFailPoint(FailPoints::format_schema_cache_pause_after_lookup);
-    processCachedSchemaFile(file_name, is_server, format_schema_path);
+    /// The file is read from memory, never from disk. It is in the cache directory, so that relative CapnProto imports
+    /// resolve from there, and it is named by the content, which keys the Protobuf importer cache.
+    schema_path = pathToGenericString(
+        pathFromString(FormatSchemaCache::DIRECTORY_NAME)
+        / FormatSchemaCache::getFileName(content, getFormatSchemaDefaultFileExtension(format)));
+    schema_directory = format_schema_path;
+    schema_content = std::move(content);
 }
 
 void FormatSchemaInfo::handleSchemaSourceQuery(
     const String & format_schema,
     const String & format,
-    bool is_server,
     const String & format_schema_path,
     const ContextPtr & definer_context)
 {
@@ -270,25 +219,10 @@ void FormatSchemaInfo::handleSchemaSourceQuery(
             "engine consumers, and when INSERT data is parsed on the client side. A `Kafka` table can name "
             "the user for its consumer with `DEFINER = ... SQL SECURITY DEFINER`");
 
-    String default_file_extension = getFormatSchemaDefaultFileExtension(format);
-    /// The query is access-checked only when it is actually executed, so an entry cached for one user
-    /// must not be served to another one.
-    auto file_name = generateSchemaFileName(format_schema, default_file_extension, toString(*user_id));
-    auto cached_file_path = pathFromString(CACHE_DIR_NAME) / pathFromString(file_name);
-    auto file_path = pathFromString(format_schema_path) / cached_file_path;
-    const UInt64 generation = cache_generation.load();
-    schema_content = tryReadSchemaFile(file_path);
-    if (schema_content)
-    {
-        LOG_DEBUG(log, "Cached file exists '{}' for query '{}', skip querying schema", file_path.string(), format_schema);
-    }
-    else
-    {
-        schema_content = querySchema(format_schema, query_context);
-        storeSchemaOnDisk(/*file_path=*/file_path, /*content=*/*schema_content, /*cache_generation=*/generation);
-    }
+    auto content = query_context->getFormatSchemaCache()->getOrSet(
+        format_schema, *user_id, [&] { return querySchema(format_schema, query_context); });
     FailPointInjection::pauseFailPoint(FailPoints::format_schema_cache_pause_after_lookup);
-    processCachedSchemaFile(file_name, is_server, format_schema_path);
+    handleSchemaContent(std::move(content), format, format_schema_path);
 }
 
 String FormatSchemaInfo::querySchema(const String & query, const ContextPtr & current_query_context)
@@ -341,60 +275,6 @@ String FormatSchemaInfo::querySchema(const String & query, const ContextPtr & cu
     return *result;
 }
 
-void FormatSchemaInfo::storeSchemaOnDisk(const fs::path & file_path, const String & content, UInt64 generation)
-{
-    if (!file_path.has_filename() || file_path.filename().empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid file path {}", file_path.string());
-
-    if (fs::exists(file_path))
-    {
-        LOG_DEBUG(log, "Cache file {} existed, skip storing", file_path.string());
-        return;
-    }
-
-    LOG_INFO(log, "Storing schema to {}", file_path.string());
-    auto dir_path = file_path.parent_path();
-    if (!fs::exists(dir_path))
-    {
-        fs::create_directory(dir_path);
-    }
-
-    /// The final file name is a hash of the schema source, so every writer of one schema targets
-    /// the same path; a shared temporary name would let them overwrite and delete each other's files.
-    auto temp_path = file_path;
-    temp_path += "." + getRandomASCIIString(8) + CACHE_STAGING_FILE_EXTENSION;
-
-    try
-    {
-        WriteBufferFromFile out(pathToGenericString(temp_path), content.size(), O_WRONLY | O_CREAT | O_EXCL);
-        writeString(content, out);
-        out.next();
-        out.sync();
-        out.close();
-
-        FailPointInjection::pauseFailPoint(FailPoints::format_schema_cache_pause_before_publish);
-
-        std::lock_guard lock(cache_publish_mutex);
-        if (cache_generation.load() != generation)
-        {
-            /// The cache was cleared after the lookup, so this content may be older than what a new lookup gets.
-            LOG_DEBUG(log, "Format schema cache was cleared while storing {}, not publishing it", file_path.string());
-            fs::remove(temp_path);
-            return;
-        }
-
-        /// `rename` replaces the target atomically, so a concurrent writer of the same schema cannot make it fail.
-        fs::rename(temp_path, file_path);
-    }
-    catch (...)
-    {
-        fs::remove(temp_path);
-        tryLogCurrentException("FormatSchemaInfo", "Unable to store schema file " + file_path.string() + " on disk");
-        if (!fs::exists(file_path))
-            throw;
-    }
-}
-
 void FormatSchemaInfo::processSchemaFile(
     fs::path path, const String & default_file_extension, bool is_server, const String & format_schema_path)
 {
@@ -433,39 +313,6 @@ void FormatSchemaInfo::processSchemaFile(
         schema_path = pathToGenericString(path);
         schema_directory = format_schema_path;
     }
-}
-
-void FormatSchemaInfo::processCachedSchemaFile(const String & file_name, bool is_server, const String & format_schema_path)
-{
-    /// `file_name` is generated and has no directory part, so only the cache directory is checked to stay inside
-    /// `format_schema_path`: resolving the file itself fails if a concurrent clear deletes it.
-    processSchemaFile(pathFromString(CACHE_DIR_NAME) / "", /*default_file_extension=*/"", is_server, format_schema_path);
-    schema_path += file_name;
-}
-
-String FormatSchemaInfo::generateSchemaFileName(const String & hashing_content, const String & file_extention, const String & key_salt)
-{
-    const String salted_content = key_salt + hashing_content;
-#if USE_SSL
-    String content_hash_hex;
-    auto hash = encodeSHA256(salted_content);
-    content_hash_hex.resize(hash.size() * 2);
-    boost::algorithm::hex(hash.begin(), hash.end(), content_hash_hex.data());
-#else
-    String content_hash_hex = getHexUIntLowercase(sipHash64(salted_content));
-#endif
-
-    static constexpr size_t CONTENT_SAMPLE_MAX_LEN = 32;
-    size_t content_sample_len = std::min(CONTENT_SAMPLE_MAX_LEN, hashing_content.size());
-
-    String content_sample;
-    content_sample.resize(content_sample_len * 2);
-    boost::algorithm::hex(hashing_content.begin(), hashing_content.begin() + content_sample_len, content_sample.data());
-
-    if (file_extention.empty())
-        return fmt::format("{}-{}", content_sample, content_hash_hex);
-    else
-        return fmt::format("{}-{}.{}", content_sample, content_hash_hex, file_extention);
 }
 
 template <typename SchemaGenerator>

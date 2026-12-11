@@ -5,7 +5,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
-#include <Formats/FormatSchemaInfo.h>
+#include <Formats/FormatSchemaCache.h>
 #include <Functions/pointInPolygon.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -584,22 +584,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
             ProtobufSchemas::instance().clear();
 #endif
         if (caches_to_drop.contains("Files"))
-        {
-            fs::path format_schema_cached_dir = fs::path(context.system_context->getFormatSchemaPath()) / FormatSchemaInfo::CACHE_DIR_NAME;
-            if (fs::exists(format_schema_cached_dir))
-            {
-                size_t count = 0;
-                for (const auto & entry : fs::directory_iterator(format_schema_cached_dir))
-                {
-                    if (entry.is_regular_file())
-                    {
-                        fs::remove(entry.path());
-                        count++;
-                    }
-                }
-                LOG_INFO(context.log, "Cleared format schema cache files {}", count);
-            }
-        }
+            context.system_context->getFormatSchemaCache()->clear();
     });
 }
 

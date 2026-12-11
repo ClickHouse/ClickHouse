@@ -225,7 +225,6 @@ namespace DB
     PAUSEABLE_ONCE(auto_parallel_replicas_pause_before_building_replicas_plan) \
     PAUSEABLE_ONCE(paimon_incremental_read_pause_before_is_active_remove) \
     PAUSEABLE(smt_create_table_pause_before_replicas_check) \
-    PAUSEABLE_ONCE(format_schema_cache_pause_before_publish) \
     PAUSEABLE_ONCE(format_schema_cache_pause_after_lookup) \
     PAUSEABLE(storage_kafka_pause_heartbeat_of_first_consumer) \
     PAUSEABLE(dummy_pausable_failpoint) \
