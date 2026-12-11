@@ -781,6 +781,21 @@ std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const Act
     return new_inputs;
 }
 
+std::optional<UInt64> getUnsignedModuloDivisor(const ActionsDAG::Node & node)
+{
+    /// A signed dividend can also produce negative remainders.
+    if (node.children.size() != 2 || !node.function_base || node.function_base->getName() != "modulo")
+        return {};
+    const auto & divisor = *node.children[1];
+    if (!isNativeUInt(node.children[0]->result_type) || !isNativeUInt(divisor.result_type) || !divisor.column
+        || !isColumnConst(*divisor.column))
+        return {};
+    const UInt64 modulus = divisor.column->getUInt(0);
+    if (!modulus)
+        return {};
+    return modulus;
+}
+
 std::optional<ActionsDAGLineageHop> describeActionsDAGLineageHop(const ActionsDAG::Node & node)
 {
     if (node.type == ActionsDAG::ActionType::ALIAS && node.children.size() == 1)
@@ -794,6 +809,8 @@ std::optional<ActionsDAGLineageHop> describeActionsDAGLineageHop(const ActionsDA
     if ((function_name == "materialize" || function_name == "toNullable") && node.children.size() == 1)
         kind = ActionsDAGLineageKind::ValuePreserving;
     else if (function_name == "_CAST" || function_name == "CAST")
+        kind = ActionsDAGLineageKind::DistinctValuesBound;
+    else if (function_name == "modulo" && getUnsignedModuloDivisor(node))
         kind = ActionsDAGLineageKind::DistinctValuesBound;
     else if (node.children.size() == 1 && node.function_base->isDeterministic())
         kind = ActionsDAGLineageKind::DistinctValuesBound;

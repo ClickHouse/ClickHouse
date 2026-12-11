@@ -457,7 +457,12 @@ TEST(ColumnStatsProvenance, ExpressionLineageRecordsValueChangingFunctionsAndCle
         EXPECT_EQ(range->null_fraction, 0.25);
     }
 
-    /// Value-changing outputs keep the distinct count of their input as an upper bound, but the measured range does not
+    /// The `roundToExp2` endpoints of [10, 59] are 8 and 32. The resulting bound of 25 also passes through `materialize`.
+    EXPECT_EQ(stats.at("collapsed").num_distinct_values, 25);
+    EXPECT_EQ(stats.at("chained").num_distinct_values, 25);
+    EXPECT_EQ(stats.at("casted").num_distinct_values, 50);
+
+    /// Value-changing outputs keep a distinct count upper bound, but the measured range does not
     /// describe their values, so it is cleared, also for readers that do not consult the provenance. The NULL fraction
     /// stays with the provenance that disqualifies it.
     for (const auto * name : {"casted", "collapsed", "chained"})
@@ -466,13 +471,19 @@ TEST(ColumnStatsProvenance, ExpressionLineageRecordsValueChangingFunctionsAndCle
         EXPECT_TRUE(stats.at(name).ndv_provenance.has(NDVBoundExpression));
         EXPECT_TRUE(stats.at(name).range_provenance.has(NDVBoundExpression));
         EXPECT_EQ(stats.at(name).range_provenance.origin, ColumnStatsOrigin::MeasuredStatistics);
-        EXPECT_EQ(stats.at(name).num_distinct_values, 50);
         EXPECT_FALSE(stats.at(name).min_value.has_value());
         EXPECT_FALSE(stats.at(name).max_value.has_value());
         EXPECT_EQ(stats.at(name).null_fraction, 0.25);
         EXPECT_TRUE(stats.at(name).distinctCount(DistinctCountGuarantee::UpperBound).has_value());
         EXPECT_FALSE(stats.at(name).valueRange(ValueRangeGuarantee::Superset).has_value());
     }
+
+    /// Missing parts may contain values outside [10, 59]. Keep the input estimate in that case.
+    auto partial = inputRelationStats();
+    partial.addTransformation(PartialStatisticsCoverage);
+    const auto partial_result = estimateUnaryStepStats(step, std::move(partial));
+    ASSERT_TRUE(partial_result.has_value());
+    EXPECT_EQ(partial_result->column_stats.at("collapsed").num_distinct_values, 50);
 }
 
 TEST(ColumnStatsProvenance, KeepOnlyEnclosingValueRangeClearsRangesWithoutSupersetGuarantee)

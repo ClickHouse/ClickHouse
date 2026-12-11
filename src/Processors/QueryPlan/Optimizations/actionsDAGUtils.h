@@ -59,6 +59,9 @@ struct ActionsDAGOutputLineage
     std::optional<ActionsDAGInputLineage> input;
 };
 
+/// The constant divisor of an unsigned `modulo`, which bounds the number of distinct remainders.
+std::optional<UInt64> getUnsignedModuloDivisor(const ActionsDAG::Node & node);
+
 /// Classify a single node relative to its first child. This does not recursively
 /// establish that the child itself reaches an input. Absence means the hop is unsupported.
 std::optional<ActionsDAGLineageHop> describeActionsDAGLineageHop(const ActionsDAG::Node & node);
