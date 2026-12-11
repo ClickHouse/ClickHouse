@@ -286,6 +286,21 @@ parser.add_argument(
     help="For how many seconds to profile a query for which the performance has changed.",
 )
 parser.add_argument(
+    "--code-placement-runs",
+    type=int,
+    default=0,
+    help="After the measured runs of an SQL query, run it this many more times on each server with a few "
+    "hardware counters and nothing else, and as many times with the CPU profiler only. The reruns that "
+    "confirm a change ask for it: ci/jobs/scripts/perf/code_placement.py reads these runs to tell "
+    "whether the two servers do the same work with the same machine code.",
+)
+parser.add_argument(
+    "--code-placement-seconds",
+    type=int,
+    default=10,
+    help="No new round of --code-placement-runs of a query starts after this many seconds.",
+)
+parser.add_argument(
     "--profile-all-queries",
     action="store_true",
     help="Profile every query of every test, not only the ones whose performance has "
@@ -393,6 +408,31 @@ args.cap_fast = max(args.cap_fast, args.cap)
 reportStageEnd("start")
 
 test_name = os.path.splitext(os.path.basename(args.file[0].name))[0]
+
+# The runs of --code-placement-runs, as (name in the query id, settings). Each kind is separate: the
+# counters must not count the profiler, and the samples must be of a run that nothing else slows down.
+# The counters are few enough to be counted all the time: with the full list (`metrics_perf_events_enabled`
+# alone) each of them is counted a fraction of the time and scaled, which is too noisy to compare.
+# Keep the names in sync with ci/jobs/scripts/perf/code_placement.py.
+CODE_PLACEMENT_RUN_KINDS = [
+    (
+        "counters",
+        {
+            "metrics_perf_events_enabled": 1,
+            "metrics_perf_events_list": "PerfInstructions,PerfCPUCycles,PerfBranchInstructions,"
+            "PerfBranchMisses,PerfStalledCyclesFrontend,PerfStalledCyclesBackend",
+        },
+    ),
+    ("cpu", {"query_profiler_cpu_time_period_ns": 500000, "query_profiler_real_time_period_ns": 0}),
+]
+# A short query is repeated under the same query id until a run with the CPU profiler took this long on the
+# server that runs it first, to have enough samples of it. The other server repeats it as many times: the
+# numbers of samples of the two servers are compared.
+CODE_PLACEMENT_MIN_PROFILE_SECONDS = 0.2
+CODE_PLACEMENT_MAX_REPETITIONS = 50
+# The reruns of a test use the same query ids, so the ids of these runs get a part that tells one
+# invocation of this script from another.
+code_placement_token = format(time.time_ns() // 1000000, "x")
 xml_dir = os.path.dirname(os.path.abspath(args.file[0].name))
 
 tree = et.parse(args.file[0])
@@ -1942,6 +1982,51 @@ for query_index in queries_to_run:
     print(f"client-time\t{query_index}\t{client_seconds}\t{server_seconds}")
     median = [statistics.median(t) for t in all_server_times]
     print(f"median\t{query_index}\t{median[0]}")
+
+    # The runs for the code placement check, see --code-placement-runs. They come after the measured runs
+    # and are not a part of the client time above. An error here fails the test like one in a profile run:
+    # the rerun then confirms nothing, and the change keeps its verdict.
+    if args.code_placement_runs > 0 and len(this_query_connections) == 2 and q_item["kind"] == "sql":
+        code_placement_start_seconds = time.perf_counter()
+        for code_placement_run in range(args.code_placement_runs):
+            if time.perf_counter() - code_placement_start_seconds > args.code_placement_seconds:
+                break
+            conn_order = list(enumerate(this_query_connections))
+            if code_placement_run % 2 == 1:
+                conn_order = list(reversed(conn_order))
+            for kind, kind_settings in CODE_PLACEMENT_RUN_KINDS:
+                run_id = f"{query_prefix}.{kind}{code_placement_run}.{code_placement_token}"
+                same_repetitions = None  # as many as the first server needed
+                for conn_index, c in conn_order:
+                    repetitions = 0
+                    code_placement_elapsed = 0
+                    while True:
+                        try:
+                            code_placement_elapsed += execute_query_group(
+                                c,
+                                q_item["statements"],
+                                run_id,
+                                {"max_execution_time": args.max_query_seconds, **kind_settings},
+                            )
+                        except clickhouse_driver.errors.Error as e:
+                            e.args = (run_id, *e.args)
+                            e.message = run_id + ": " + e.message
+                            raise
+                        repetitions += 1
+                        if same_repetitions is not None:
+                            if repetitions >= same_repetitions:
+                                break
+                        elif (
+                            kind != "cpu"
+                            or code_placement_elapsed >= CODE_PLACEMENT_MIN_PROFILE_SECONDS
+                            or repetitions >= CODE_PLACEMENT_MAX_REPETITIONS
+                        ):
+                            break
+                    same_repetitions = repetitions
+                    print(
+                        f"code-placement\t{query_index}\t{run_id}\t{no_errors[conn_index]}"
+                        f"\t{repetitions}\t{code_placement_elapsed}"
+                    )
 
     # Run additional profiling queries to collect profile data, by default only if test times appeared to be different.
     # We have to do it after normal runs because otherwise it will affect test statistics too much
