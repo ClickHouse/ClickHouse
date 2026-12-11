@@ -86,6 +86,11 @@ public:
     /// the user (see `DDLTaskBase::makeQueryContext`), and then those checks pass whatever the user is granted.
     static void checkTargetChainAccessIfAlias(const StoragePtr & storage, const ContextPtr & query_context, AccessType access_type);
 
+    /// A host that executes a distributed DDL query without the user does not analyze a query through an `Alias` either, e.g.
+    /// to validate the query of a materialized view: its table of this name may be another one than on the host the query is
+    /// submitted to, which checked the query. Throws for the alias `alias_id` then.
+    static void checkAnalysisWithoutInitiatorUser(const StorageID & alias_id, const ContextPtr & query_context);
+
     /// Same, for the table `table_id` if it exists. For the initiator of `ON CLUSTER`, which may have no such table, or another
     /// one under this name than the hosts have. So the hosts make their own check (see `getTargetTable`): if they execute the
     /// query without the user (`workers_run_without_user`), they refuse an alias, and so does this function, early.
