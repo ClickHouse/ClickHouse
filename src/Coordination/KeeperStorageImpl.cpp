@@ -1141,36 +1141,39 @@ static Coordination::ZooKeeperResponsePtr process(const Coordination::ZooKeeperS
 /// `suffixes`, in order (`prefix` + `suffix` when `prefix` is "/"). Stops and returns false when `callback`
 /// returns false. `node` is never null, `path` is valid only during the call of `callback`.
 /// Throws `LOGICAL_ERROR` if a node does not exist.
-/// In-memory storage looks the nodes up in batches with prefetching, other storages look them up one by one.
+/// In-memory storage looks the nodes up in batches of `read_prefetch_batch_size` with prefetching, unless this
+/// setting is 0 or 1. Other storages, and the in-memory storage with 0 or 1, look the nodes up one by one.
 /// See `KeeperMemNodesStorage::forEachCommittedNode` for the requirements to `suffixes`, `prefix` and `callback`.
 template <typename Storage, typename Suffixes, typename Callback>
 static bool forEachCommittedChild(Storage & storage, std::string_view prefix, const Suffixes & suffixes, bool prefetch_data, Callback && callback)
 {
     if constexpr (std::is_same_v<Storage, KeeperMemoryStorage>)
     {
-        return storage.nodes.forEachCommittedNode(prefix, suffixes, prefetch_data, callback);
+        /// Read once per call, so that a hot reload of the setting cannot change the batch size in the middle of a list.
+        const size_t batch_size = storage.nodes.getReadPrefetchBatchSize();
+        if (batch_size > 1)
+            return storage.nodes.forEachCommittedNode(prefix, suffixes, batch_size, prefetch_data, callback);
     }
-    else
-    {
-        /// (Reuse a string for a little bit of speed.)
-        std::string path{prefix};
-        if (prefix != "/")
-            path += "/";
-        const size_t path_prefix_size = path.size();
-        for (const auto & suffix : suffixes)
-        {
-            path.resize(path_prefix_size);
-            path += suffix;
 
-            const auto node_holder = storage.nodes.getCommittedNode(path);
-            const auto * node = node_holder.get();
-            if (!node)
-                throwNodeDoesNotExist(path);
-            if (!callback(std::string_view{suffix}, std::string_view{path}, node))
-                return false;
-        }
-        return true;
+    /// One lookup per child: other storages, and the in-memory storage when `read_prefetch_batch_size` is 0 or 1.
+    /// (Reuse a string for a little bit of speed.)
+    std::string path{prefix};
+    if (prefix != "/")
+        path += "/";
+    const size_t path_prefix_size = path.size();
+    for (const auto & suffix : suffixes)
+    {
+        path.resize(path_prefix_size);
+        path += suffix;
+
+        const auto node_holder = storage.nodes.getCommittedNode(path);
+        const auto * node = node_holder.get();
+        if (!node)
+            throwNodeDoesNotExist(path);
+        if (!callback(std::string_view{suffix}, std::string_view{path}, node))
+            return false;
     }
+    return true;
 }
 
 /// LIST Request ///

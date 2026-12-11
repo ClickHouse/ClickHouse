@@ -153,9 +153,12 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     /// Stops and returns false when `callback` returns false, otherwise returns true.
     /// Throws `LOGICAL_ERROR` if a node does not exist.
     ///
-    /// Looks the nodes up in batches: first computes and prefetches the hashes of the whole batch,
-    /// then finds the nodes and prefetches them (and their data if `prefetch_data`), and only then calls
-    /// the callbacks. This lets the CPU overlap the cache misses of consecutive nodes.
+    /// Looks the nodes up in batches of `batch_size` (the `read_prefetch_batch_size` setting, see
+    /// `getReadPrefetchBatchSize`; it must be more than 1 and at most `max_read_prefetch_batch_size`): first
+    /// computes and prefetches the hashes of the whole batch, then finds the nodes and prefetches them (and
+    /// their data if `prefetch_data`), and only then calls the callbacks. This lets the CPU overlap the cache
+    /// misses of consecutive nodes. (The pointers to the nodes and the views of the names are kept for the
+    /// whole batch, which is safe because the caller holds `storage_mutex`.)
     ///
     /// `Suffixes` is a forward range of elements convertible to `std::string_view`. Requirements:
     ///  * The elements must be references to strings or views (not temporaries): the helper keeps the
@@ -164,7 +167,8 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     ///  * `prefix` is read again for each batch, so it must not point into a container that the callback
     ///    can reallocate.
     template <typename Suffixes, typename Callback>
-    bool forEachCommittedNode(std::string_view prefix, const Suffixes & suffixes, bool prefetch_data, Callback && callback) const
+    bool forEachCommittedNode(
+        std::string_view prefix, const Suffixes & suffixes, size_t batch_size, bool prefetch_data, Callback && callback) const
     {
         auto it = std::begin(suffixes);
         const auto end = std::end(suffixes);
@@ -173,13 +177,16 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
 
         static_assert(std::is_reference_v<decltype(*it)>, "Suffixes must be references to strings or views, not temporaries");
 
-        static constexpr size_t batch_size = 32;
+        chassert(batch_size > 1 && batch_size <= max_read_prefetch_batch_size);
 
-        std::array<std::string_view, batch_size> batch_suffixes;
-        std::array<size_t, batch_size + 1> offsets; /// Start of each path in `buffer`, and the end of the last one.
-        std::array<std::string_view, batch_size> paths;
-        std::array<size_t, batch_size> hashes;
-        std::array<const Node *, batch_size> nodes;
+        /// A list call can be short, so the arrays of trivial types are not zeroed: only the first `batch_count`
+        /// entries are written, and then read.
+        std::array<std::string_view, max_read_prefetch_batch_size> batch_suffixes;
+        /// `offsets` is the start of each path in `buffer`, and the end of the last one.
+        std::array<size_t, max_read_prefetch_batch_size + 1> offsets; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the first `batch_count` entries are read
+        std::array<std::string_view, max_read_prefetch_batch_size> paths;
+        std::array<size_t, max_read_prefetch_batch_size> hashes; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the first `batch_count` entries are read
+        std::array<const Node *, max_read_prefetch_batch_size> nodes; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the first `batch_count` entries are read
 
         const std::string_view separator = prefix == "/" ? "" : "/";
 

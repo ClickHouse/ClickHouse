@@ -60,6 +60,7 @@ namespace DB::CoordinationSetting
 {
     extern const CoordinationSettingsBool compress_snapshots_with_zstd_format;
     extern const CoordinationSettingsUInt64 snapshot_transfer_chunk_size;
+    extern const CoordinationSettingsUInt64 read_prefetch_batch_size;
     extern const CoordinationSettingsBool snapshot_transfer_remote_disk_streaming;
 }
 
@@ -1062,6 +1063,211 @@ TEST_P(CoordinationTestWithCompression, TestStorageSnapshotSerializeToDisk)
     auto restored = DB::KeeperStorage::create(500, "", this->keeper_context, /*initialize_system_nodes=*/false);
     manager.deserializeSnapshotFromBuffer(debuf, *restored);
     EXPECT_EQ(committedNodeData(*restored, "/hello"), "world");
+}
+
+/// The batched lookups of the children of a list (`List` with stat and data, `FilteredList`, and a recursive
+/// `ListWithOptions`) must return what a `Get` of each child returns, also when the list elements of the nodes are
+/// not the original ones (nodes created again, copies made while a read view is outstanding, nodes of a restored
+/// snapshot). Runs with `read_prefetch_batch_size` 16 (batched lookups) and 1 (one lookup per child).
+TEST_P(CoordinationTestWithCompression, TestListChildrenMatchGet)
+{
+    using namespace DB;
+    using namespace Coordination;
+
+    ChangelogDirTest test("./snapshots_list_children");
+    this->setSnapshotDirectory("./snapshots_list_children");
+    KeeperSnapshotManager manager(3, this->keeper_context, this->enable_compression);
+
+    const auto storage_ptr = KeeperStorage::create(500, "", this->keeper_context);
+    KeeperStorage & storage = *storage_ptr;
+    const int64_t session_id = storage.getSessionID(30000);
+    int64_t zxid = 0;
+    int32_t xid = 0;
+
+    const auto write = [&](const ZooKeeperRequestPtr & request)
+    {
+        storage.preprocessRequest(request, session_id, 0, ++zxid, /*check_acl=*/false, /*log_idx=*/0);
+        const auto responses = storage.processRequest(request, session_id, zxid);
+        ASSERT_EQ(responses.size(), 1u);
+        ASSERT_EQ(responses[0].response->error, Error::ZOK) << request->toString(/*short_format=*/true);
+    };
+    const auto create = [&](const String & path, const String & data, bool ephemeral)
+    {
+        auto request = std::make_shared<ZooKeeperCreateRequest>();
+        request->path = path;
+        request->data = data;
+        request->is_ephemeral = ephemeral;
+        write(request);
+    };
+    const auto remove_node = [&](const String & path)
+    {
+        auto request = std::make_shared<ZooKeeperRemoveRequest>();
+        request->path = path;
+        write(request);
+    };
+    const auto set_data = [&](const String & path, const String & data)
+    {
+        auto request = std::make_shared<ZooKeeperSetRequest>();
+        request->path = path;
+        request->data = data;
+        write(request);
+    };
+
+    /// Data of different sizes, some empty. A third of the children is ephemeral; the persistent children
+    /// `c01`, `c08`, `c22`, `c29` and `c43` have 2 children each.
+    const auto name = [](size_t i) { return fmt::format("c{:02}", i); };
+    const auto data_of = [](size_t i, size_t generation) -> String
+    {
+        return i % 4 == 0 ? String{} : String((i * 7 + generation * 13) % 40 + 1, static_cast<char>('a' + (i + generation) % 26));
+    };
+    const auto is_ephemeral = [](size_t i) { return i % 3 == 0; };
+    const auto has_children = [&](size_t i) { return !is_ephemeral(i) && i % 7 == 1; };
+    std::vector<size_t> leaves;
+
+    create("/p", "", false);
+    for (size_t i = 0; i < 50; ++i)
+    {
+        create("/p/" + name(i), data_of(i, 0), is_ephemeral(i));
+        if (!has_children(i))
+            leaves.push_back(i);
+        for (size_t j = 0; j < 2 && has_children(i); ++j)
+            create(fmt::format("/p/{}/g{}", name(i), j), fmt::format("g{}-{}", j, i), false);
+    }
+
+    const auto read = [&](KeeperStorage & s, const ZooKeeperRequestPtr & request)
+    {
+        request->xid = ++xid;
+        KeeperRequestsForSessions requests{KeeperRequestForSession{.session_id = session_id, .request = request}};
+        auto responses = s.processLocalRequests(requests, /*check_acl=*/false);
+        EXPECT_EQ(responses.size(), 1u);
+        return responses.at(0).response;
+    };
+    const auto get = [&](KeeperStorage & s, const String & path)
+    {
+        auto request = std::make_shared<ZooKeeperGetRequest>();
+        request->path = path;
+        const auto response = read(s, request);
+        const auto & get_response = dynamic_cast<const ZooKeeperGetResponse &>(*response);
+        EXPECT_EQ(get_response.error, Error::ZOK) << path;
+        return std::pair<String, Stat>{get_response.data, get_response.stat};
+    };
+    /// The names of a plain `List`, which does not use the batched lookups.
+    const auto list_names = [&](KeeperStorage & s, const String & path)
+    {
+        auto request = std::make_shared<ZooKeeperListRequest>();
+        request->path = path;
+        const auto response = read(s, request);
+        const auto & list_response = dynamic_cast<const ZooKeeperListResponse &>(*response);
+        EXPECT_EQ(list_response.error, Error::ZOK) << path;
+        return std::set<String>(list_response.names.begin(), list_response.names.end());
+    };
+    /// Compares the names, stats and data of a list response with `expected_names` and with a `Get` of each child.
+    const auto compare_with_get = [&](KeeperStorage & s, const auto & response, const std::set<String> & expected_names, bool ephemeral_only)
+    {
+        ASSERT_EQ(response.error, Error::ZOK);
+        ASSERT_EQ(response.stats.size(), response.names.size());
+        ASSERT_EQ(response.data.size(), response.names.size());
+        EXPECT_EQ(response.names.size(), expected_names.size());
+        EXPECT_EQ(std::set<String>(response.names.begin(), response.names.end()), expected_names);
+        for (size_t i = 0; i < response.names.size(); ++i)
+        {
+            const auto [data, stat] = get(s, "/p/" + response.names[i]);
+            EXPECT_EQ(response.data[i], data) << response.names[i];
+            EXPECT_TRUE(response.stats[i] == stat) << response.names[i];
+            if (ephemeral_only)
+                EXPECT_NE(stat.ephemeralOwner, 0) << response.names[i];
+        }
+    };
+
+    const auto check = [&](KeeperStorage & s, const String & when)
+    {
+        for (const UInt64 batch_size : {16, 1})
+        {
+            SCOPED_TRACE(fmt::format("{}, read_prefetch_batch_size {}", when, batch_size));
+            auto settings = std::make_shared<CoordinationSettings>();
+            (*settings)[CoordinationSetting::read_prefetch_batch_size] = batch_size;
+            this->keeper_context->updateSettings(settings);
+
+            const auto names = list_names(s, "/p");
+            std::set<String> ephemeral_names;
+            for (const auto & child : names)
+            {
+                if (get(s, "/p/" + child).second.ephemeralOwner != 0)
+                    ephemeral_names.insert(child);
+            }
+            EXPECT_FALSE(ephemeral_names.empty());
+            EXPECT_LT(ephemeral_names.size(), names.size());
+
+            /// The union of the plain lists over the subtree, with the paths relative to `/p`.
+            std::set<String> subtree;
+            std::vector<String> parents{""};
+            while (!parents.empty())
+            {
+                const String parent = parents.back();
+                parents.pop_back();
+                for (const auto & child : list_names(s, parent.empty() ? "/p" : "/p/" + parent))
+                {
+                    const String relative = parent.empty() ? child : parent + "/" + child;
+                    subtree.insert(relative);
+                    parents.push_back(relative);
+                }
+            }
+            EXPECT_GT(subtree.size(), names.size());
+
+            for (const auto type : {ListRequestType::ALL, ListRequestType::EPHEMERAL_ONLY})
+            {
+                auto request = std::make_shared<ZooKeeperListRequest>();
+                request->path = "/p";
+                request->list_request_type = type;
+                request->with_stat = true;
+                request->with_data = true;
+                const auto response = read(s, request);
+                compare_with_get(
+                    s, dynamic_cast<const ZooKeeperListResponse &>(*response),
+                    type == ListRequestType::ALL ? names : ephemeral_names, type == ListRequestType::EPHEMERAL_ONLY);
+            }
+
+            auto request = std::make_shared<ZooKeeperListWithOptionsRequest>();
+            request->path = "/p";
+            request->options.recursive = true;
+            request->options.with_stat = true;
+            request->options.with_data = true;
+            const auto response = read(s, request);
+            compare_with_get(s, dynamic_cast<const ZooKeeperListWithOptionsResponse &>(*response), subtree, /*ephemeral_only=*/false);
+        }
+    };
+
+    check(storage, "after the creates");
+
+    /// The keys of the removed nodes are freed, and the nodes that are created again are new allocations.
+    for (size_t k = 0; k < 10; ++k)
+        remove_node("/p/" + name(leaves[k]));
+    for (size_t k = 0; k < 10; ++k)
+        create("/p/" + name(leaves[k]), data_of(leaves[k], 1), is_ephemeral(leaves[k]));
+    check(storage, "after remove and create again");
+
+    /// With a read view outstanding, a change makes a copy of the element of the node.
+    auto read_view = storage.issueReadView();
+    for (size_t k = 10; k < 20; ++k)
+        set_data("/p/" + name(leaves[k]), data_of(leaves[k], 2));
+    for (size_t k = 0; k < 5; ++k)
+        create(fmt::format("/p/new{}", k), data_of(k + 1, 3), k % 2 == 0);
+    for (size_t k = 20; k < 25; ++k)
+        remove_node("/p/" + name(leaves[k]));
+    check(storage, "with a read view");
+    read_view.reset();
+    check(storage, "after the read view");
+
+    /// The ephemeral owner of a node is a part of its stat in the snapshot, so ephemeral nodes are restored.
+    const uint64_t log_idx = static_cast<uint64_t>(storage.getZXID());
+    KeeperStorageSnapshot snapshot(&storage, log_idx, nullptr, this->keeper_context->getWriteSnapshotVersion());
+    const auto buf = manager.serializeSnapshotToBuffer(snapshot);
+    manager.serializeSnapshotBufferToDisk(*buf, log_idx);
+    const auto debuf = manager.deserializeSnapshotBufferFromDisk(log_idx);
+    const auto restored = KeeperStorage::create(500, "", this->keeper_context, /*initialize_system_nodes=*/false);
+    manager.deserializeSnapshotFromBuffer(debuf, *restored);
+    EXPECT_EQ(list_names(*restored, "/p"), list_names(storage, "/p"));
+    check(*restored, "restored from a snapshot");
 }
 
 /// Every snapshot write path must fsync the snapshot directory across the tmp_ marker unlink, at
