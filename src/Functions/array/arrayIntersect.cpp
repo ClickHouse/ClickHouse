@@ -393,13 +393,27 @@ static ColumnPtr callFunctionNotEquals(ColumnWithTypeAndName first, ColumnWithTy
     return eq_func->execute(args, eq_func->getResultType(), args.front().column->size(), /* dry_run = */ false);
 }
 
+static bool isIntegerOrDate(const DataTypePtr & type)
+{
+    return isInteger(type) || isDate(type) || isDateTime(type) || isDateTime64(type);
+}
+
 static ColumnPtr getOverflowMask(
     const IColumn & cast, const DataTypePtr & cast_type, const IColumn & initial, const DataTypePtr & initial_type,
     const FunctionOverloadResolverPtr & not_equals_func)
 {
-    /// Not `equals`: it ignores custom names, and a `UInt8` component cast to `Bool` changes its value.
     if (cast_type->getName() == initial_type->getName())
         return nullptr;
+
+    /// `equals` ignores custom names, but a cast of `UInt8` to `Bool` turns 2 into `true`, also in a `Map` or `JSON`.
+    if (cast_type->equals(*initial_type))
+    {
+        auto mask = ColumnUInt8::create(cast.size());
+        auto & mask_data = mask->getData();
+        for (size_t row = 0; row < cast.size(); ++row)
+            mask_data[row] = cast.compareAt(row, row, initial, /* nan_direction_hint = */ 1) != 0;
+        return mask;
+    }
 
     const auto * cast_nullable = typeid_cast<const ColumnNullable *>(&cast);
     const auto * initial_nullable = typeid_cast<const ColumnNullable *>(&initial);
@@ -487,7 +501,7 @@ static ColumnPtr getOverflowMask(
         return mask;
     }
 
-    if (!isInteger(initial_type) && !isDate(initial_type) && !isDateTime(initial_type) && !isDateTime64(initial_type))
+    if (!isIntegerOrDate(initial_type))
         return nullptr;
 
     return removeNullable(
@@ -544,9 +558,8 @@ FunctionArrayIntersect::UnpackedArrays FunctionArrayIntersect::prepareArrays(
                 const auto init_element_type = typeid_cast<const DataTypeArray &>(*removeNullable(initial_columns[i].type)).getNestedType();
                 const auto cast_element_type = typeid_cast<const DataTypeArray &>(*removeNullable(columns[i].type)).getNestedType();
 
-                /// `arrayUnion` and `arraySymmetricDifference` keep a `Tuple` or `Array` element as it was cast.
-                const auto init_element_nested_type = removeNullable(init_element_type);
-                if (mode != ArraySetMode::Intersect && (isTuple(init_element_nested_type) || isArray(init_element_nested_type)))
+                /// `arrayUnion` and `arraySymmetricDifference` compare only integer and date elements.
+                if (mode != ArraySetMode::Intersect && !isIntegerOrDate(removeNullable(init_element_type)))
                     continue;
 
                 if (auto overflow_mask = getOverflowMask(

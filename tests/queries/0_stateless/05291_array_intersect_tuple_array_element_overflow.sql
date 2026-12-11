@@ -13,9 +13,13 @@ SELECT arrayIntersect([((300, 1), 'a'), ((2, 2), 'b')], [((44, 1), 'a'), ((2, 2)
 SELECT arrayIntersect([[(300, 1)], [(2, 2)]], [[(44, 1)], [(2, 2)]]);
 SELECT arrayIntersect([(toDateTime('2025-01-01 12:00:00', 'UTC'), 1), (toDateTime('2025-01-02 00:00:00', 'UTC'), 2)], [(toDate('2025-01-01'), 1), (toDate('2025-01-02'), 2)]);
 SELECT arrayIntersect([(toDateTime64('2025-01-01 12:00:00.123', 3, 'UTC'), 1), (toDateTime64('2025-01-02 00:00:00', 3, 'UTC'), 2)], [(toDate('2025-01-01'), 1), (toDate('2025-01-02'), 2)]);
--- `Bool` and `UInt8` are equal types, but the cast of the tuple turns 2 into `true`
+-- `Bool` and `UInt8` are equal types, but the cast of the tuple turns 2 into `true`, also in a `Map` or `JSON` component
 WITH [(true, toUInt8(0))] AS a, [(toUInt8(2), toUInt16(0))] AS b SELECT arrayIntersect(a, b), arrayIntersect(b, a), arrayJaccardIndex(a, b);
 SELECT arrayIntersect([(true, toUInt8(0))], [(toNullable(toUInt8(2)), toUInt16(0))]), arrayIntersect([([true], toUInt8(0))], [([toUInt8(2)], toUInt16(0))]);
+WITH [(map('k', true), toUInt8(0))] AS a, [(map('k', toUInt8(2)), toUInt16(0))] AS b SELECT arrayIntersect(a, b), arrayIntersect(b, a), arrayJaccardIndex(a, b);
+SELECT arrayIntersect([(map(true, 1), toUInt8(0)), (map(false, 1), toUInt8(1))], [(map(toUInt8(2), 1), toUInt16(0)), (map(toUInt8(0), 1), toUInt16(1))]), arrayIntersect([([map('k', true)], toUInt8(0))], [([map('k', toUInt8(2))], toUInt16(0))]);
+WITH [('{"a":true}'::JSON(a Bool), toUInt8(0))] AS a, [('{"a":2}'::JSON(a UInt8), toUInt16(0))] AS b SELECT arrayIntersect(a, b), arrayIntersect(b, a), arrayJaccardIndex(a, b);
+SELECT arrayIntersect([CAST('{"a":true,"x":1}' AS Nullable(JSON(a Bool)))], ['{"a":2,"x":1}'::JSON(a UInt8)]), arrayIntersect([CAST('{"a":true,"x":1}' AS Nullable(JSON(a Bool)))], ['{"a":1,"x":1}'::JSON(a UInt8)]);
 
 SELECT arrayIntersect(CAST([(300, 1), (5, 2)] AS Array(Tuple(UInt16, UInt8))), CAST([(44, 1), (5, 2)] AS Array(Tuple(Nullable(UInt8), UInt8))));
 SELECT arrayIntersect(CAST([(300, 1), (2, 2)] AS Array(Nullable(Tuple(UInt16, UInt8)))), CAST([(44, 1), (2, 2)] AS Array(Nullable(Tuple(UInt8, UInt8)))));
@@ -46,3 +50,5 @@ SELECT arraySort(arrayUnion([(1, NULL)], [('a'::Dynamic, 1)])), arraySort(arrayS
 SELECT n, arraySort(arrayUnion(n, [('a'::Dynamic, 1)])) FROM values('n Array(Tuple(Nullable(UInt8), UInt8))', [], [(1, 1), (NULL, 1)], [(NULL, 1)]) ORDER BY n;
 -- unchanged: the widening cast saturates this DateTime64, and union and symmetric difference keep the saturated element
 SELECT arrayUnion([tuple(toDateTime64('2299-01-01 00:00:00', 0, 'UTC'))], CAST([] AS Array(Tuple(DateTime64(9, 'UTC'))))), arraySymmetricDifference([[toDateTime64('2299-01-01 00:00:00', 0, 'UTC')]], CAST([] AS Array(Array(DateTime64(9, 'UTC')))));
+-- unchanged: union and symmetric difference keep a `JSON` element whose cast turns 2 into `true`
+SELECT arraySort(arrayUnion([CAST('{"a":true,"x":1}' AS Nullable(JSON(a Bool)))], ['{"a":2,"x":2}'::JSON(a UInt8)])), arraySort(arraySymmetricDifference([CAST('{"a":true,"x":1}' AS Nullable(JSON(a Bool)))], ['{"a":2,"x":2}'::JSON(a UInt8)]));
