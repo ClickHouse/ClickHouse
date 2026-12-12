@@ -2443,6 +2443,11 @@ class MergeTreeSettingsRandomizer:
         "packed_skip_index_max_bytes": lambda: random.choice(
             [0, 100, 1024, 1024 * 1024, 10 * 1024 * 1024]
         ),
+        # 0 disables the setting. A non-zero value also makes `OPTIMIZE ... FINAL` and
+        # `OPTIMIZE ... PARTITION` on `ReplicatedMergeTree` write the bypass flag into the log entry.
+        "min_unreserved_disk_space_for_merge": threshold_generator(
+            0.5, 0.2, 0, 64 * 1024 * 1024
+        ),
     }
 
     # Settings that depend on previously randomized settings.
