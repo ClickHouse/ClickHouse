@@ -43,6 +43,8 @@
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/Stopwatch.h>
+#include <Common/ThreadStatus.h>
+#include <base/scope_guard.h>
 #include <Common/quoteString.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -93,11 +95,9 @@ extern const int LOGICAL_ERROR;
 extern const int UNSUPPORTED_METHOD;
 extern const int READONLY;
 extern const int NOT_IMPLEMENTED;
-extern const int FILE_ALREADY_EXISTS;
-extern const int STALE_VERSION;
-extern const int S3_ERROR;
 extern const int CANNOT_WRITE_TO_FILE;
 extern const int ICEBERG_COMMIT_REJECTED;
+extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
 
 namespace DB::DataLakeStorageSetting
@@ -340,13 +340,24 @@ void writeMessageToFile(
     ContextPtr context,
     const std::string & write_if_none_match,
     const std::string & write_if_match,
-    CompressionMethod compression_method)
+    CompressionMethod compression_method,
+    std::optional<WriteOutcome> * write_outcome)
 {
     auto write_settings = context->getWriteSettings();
     write_settings.object_storage_write_if_none_match = write_if_none_match;
     write_settings.object_storage_write_if_match = write_if_match;
+    /// Nothing is sent until the storage creates the buffer of the write, e.g. when it refuses the condition.
+    if (write_outcome)
+        *write_outcome = WriteOutcome::NotApplied;
     auto buffer_metadata = object_storage->writeObject(
         StoredObject(filename), WriteMode::Rewrite, std::nullopt, DBMS_DEFAULT_BUFFER_SIZE, write_settings);
+    /// Not owned by the compressing buffer, so that it outlives the report even if that buffer cannot be created.
+    std::unique_ptr<WriteBuffer> compressed_buffer_metadata;
+    WriteBuffer * out = buffer_metadata.get();
+    SCOPE_EXIT({
+        if (write_outcome)
+            *write_outcome = buffer_metadata->getWriteOutcome();
+    });
     if (compression_method != CompressionMethod::None)
     {
         auto settings = context->getSettingsRef();
@@ -359,29 +370,18 @@ void writeMessageToFile(
         /// `.snappy.metadata.json` suffix, so it must be deterministic for the read path (which
         /// always decodes basic, see `getMetadataJSONObject`) to round-trip its own metadata and
         /// stay interoperable with other Iceberg engines.
-        auto compressed_buffer_metadata = wrapWriteBufferWithCompressionMethod(
-            std::move(buffer_metadata),
+        compressed_buffer_metadata = wrapWriteBufferWithCompressionMethod(
+            buffer_metadata.get(),
             compression_method,
             static_cast<int>(settings[Setting::output_format_compression_level]),
             /*zstd_window_log=*/ 0,
             SnappyMode::Basic,
             buf_size, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
             settings[Setting::max_generic_compression_threads]);
-        compressed_buffer_metadata->write(data.data(), data.size());
-        compressed_buffer_metadata->finalize();
+        out = compressed_buffer_metadata.get();
     }
-    else
-    {
-        buffer_metadata->write(data.data(), data.size());
-        buffer_metadata->finalize();
-    }
-}
-
-bool isConditionalWriteConflict(const Exception & e)
-{
-    return e.code() == ErrorCodes::FILE_ALREADY_EXISTS
-        || e.code() == ErrorCodes::STALE_VERSION
-        || (e.code() == ErrorCodes::S3_ERROR && e.message().contains("PreconditionFailed"));
+    out->write(data.data(), data.size());
+    out->finalize();
 }
 
 /// Whether the storage refused the request itself rather than its condition, so that a retry is refused again.
@@ -400,18 +400,62 @@ static bool isRefusedWrite(const Exception & e)
     return false;
 }
 
-/// Whether `path` is known to be absent; a failed check proves nothing.
-static bool isKnownAbsent(const DB::ObjectStoragePtr & object_storage, const std::string & path)
+/// The upload was sent and failed without proof either way, so it may have published the new version.
+[[noreturn]] static void throwCommitOutcomeUnknown(const String & storage_metadata_path, std::string_view reason = "")
 {
-    try
+    /// The diagnostics allocate, and a memory limit must not turn this error into one that lets the caller roll back.
+    LockMemoryExceptionInThread lock(VariableContext::Global);
+    /// The new error tells the caller to keep the files, and the log keeps the original one with its stack trace.
+    tryLogCurrentException(
+        getLogger("IcebergWrites"),
+        fmt::format("The outcome of writing metadata file {} is unknown{}", storage_metadata_path, reason),
+        LogsLevel::warning);
+    throw Exception(
+        ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN,
+        "The outcome of writing metadata file {} is unknown{}, so the files of the new version are kept: {}",
+        storage_metadata_path,
+        reason,
+        getCurrentExceptionMessage(false));
+}
+
+/// Decides a failed write of the metadata file by the outcome that the storage reports. Returns true when the file is
+/// published, false after a lost race, and rethrows the exception being handled when nothing was published. An unknown
+/// outcome sets `outcome_unknown` and returns false if it is given, and throws otherwise.
+static bool decideByWriteOutcome(std::optional<WriteOutcome> outcome, const String & storage_metadata_path, bool * outcome_unknown)
+{
+    /// The diagnostics allocate, and a memory limit must not change the decision.
+    LockMemoryExceptionInThread lock(VariableContext::Global);
+    switch (outcome.value_or(WriteOutcome::Unknown))
     {
-        return !object_storage->exists(StoredObject(path));
+        case WriteOutcome::Applied:
+            tryLogCurrentException(
+                getLogger("IcebergWrites"),
+                fmt::format("Metadata file {} is published, but its write reported an error", storage_metadata_path),
+                LogsLevel::warning);
+            return true;
+        case WriteOutcome::ConditionFailed:
+            LOG_DEBUG(
+                getLogger("IcebergWrites"),
+                "Metadata file {} was written by a concurrent commit: {}",
+                storage_metadata_path,
+                getCurrentExceptionMessage(false));
+            return false;
+        case WriteOutcome::NotApplied:
+            throw;
+        case WriteOutcome::Unknown:
+        {
+            const std::string_view reason = outcome ? "" : ", because the storage reports no outcome of the write";
+            if (!outcome_unknown)
+                throwCommitOutcomeUnknown(storage_metadata_path, reason);
+            tryLogCurrentException(
+                getLogger("IcebergWrites"),
+                fmt::format("The outcome of writing metadata file {} is unknown{}", storage_metadata_path, reason),
+                LogsLevel::warning);
+            *outcome_unknown = true;
+            return false;
+        }
     }
-    catch (...)
-    {
-        tryLogCurrentException(__PRETTY_FUNCTION__);
-        return false;
-    }
+    UNREACHABLE();
 }
 
 bool writeMetadataFile(
@@ -419,16 +463,27 @@ bool writeMetadataFile(
     const GeneratedMetadataFileWithInfo & metadata_file_info,
     const std::string & metadata_file_content,
     DB::ObjectStoragePtr object_storage,
-    DB::ContextPtr context)
+    DB::ContextPtr context,
+    bool * outcome_unknown)
 {
     auto storage_metadata_path = resolver.resolve(metadata_file_info.path);
-    bool write_attempted = false;
     try
     {
         if (object_storage->exists(StoredObject(storage_metadata_path)))
             return false;
+    }
+    catch (...)
+    {
+        /// Nothing is sent yet, so the commit can retry. A refused check is refused again on every retry.
+        if (const auto * e = current_exception_cast<const Exception *>(); e && isRefusedWrite(*e))
+            throw;
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+        return false;
+    }
 
-        write_attempted = true;
+    std::optional<WriteOutcome> write_outcome;
+    try
+    {
         Iceberg::writeMessageToFile(
             metadata_file_content,
             storage_metadata_path,
@@ -436,27 +491,14 @@ bool writeMetadataFile(
             context,
             /* write-if-none-match */ "*",
             "",
-            metadata_file_info.compression_method);
-    }
-    catch (const Exception & e)
-    {
-        /// A refused write is not a lost race, and retrying the commit cannot get past it. Once the write was sent,
-        /// a refusal (e.g. of the check after an upload) proves nothing was written only while the file is absent.
-        if (isRefusedWrite(e) && (!write_attempted || isKnownAbsent(object_storage, storage_metadata_path)))
-            throw;
-        if (isConditionalWriteConflict(e))
-            LOG_DEBUG(
-                getLogger("IcebergWrites"), "Metadata file {} was written by a concurrent commit: {}", storage_metadata_path, e.message());
-        else
-            tryLogCurrentException(__PRETTY_FUNCTION__);
-        return false;
+            metadata_file_info.compression_method,
+            &write_outcome);
     }
     catch (...)
     {
-        tryLogCurrentException(__PRETTY_FUNCTION__);
-        return false;
+        /// Ok: the outcome decides, and `decideByWriteOutcome` rethrows or logs.
+        return decideByWriteOutcome(write_outcome, storage_metadata_path, outcome_unknown);
     }
-
     return true;
 }
 
@@ -542,6 +584,7 @@ bool tryWriteVersionHintFile(
         }
 
         /// lastly, let's update it
+        std::optional<WriteOutcome> write_outcome;
         try
         {
             /// Write just the version number for Spark/spec compatibility.
@@ -551,28 +594,65 @@ bool tryWriteVersionHintFile(
                 object_storage,
                 context,
                 write_if_none_match,
-                /* write-if-match */ etag);
+                /* write-if-match */ etag,
+                CompressionMethod::None,
+                &write_outcome);
 
             if (!assert_version_exactly)
                 return true;
         }
-        catch (const Exception & e)
+        catch (...)
         {
-            if (isConditionalWriteConflict(e))
+            /// The next attempt reads the hint again, so it also tells whether an attempt of unknown outcome landed.
+            if (write_outcome == WriteOutcome::Applied)
+            {
+                if (!assert_version_exactly)
+                    return true;
+            }
+            else if (write_outcome == WriteOutcome::ConditionFailed)
                 LOG_DEBUG(
                     getLogger("IcebergWrites"),
                     "Version hint {} was changed by a concurrent writer: {}",
                     storage_version_hint_path,
-                    e.message());
+                    getCurrentExceptionMessage(false));
             else
                 tryLogCurrentException(__PRETTY_FUNCTION__);
         }
-        catch (...)
-        {
-            tryLogCurrentException(__PRETTY_FUNCTION__);
-        }
     }
     return false;
+}
+
+/// The version hint is not a part of the commit: if writing it fails, the next writer advances it. The commit is published,
+/// so a failure of the hint must not reach the caller, which rolls back on an exception.
+static void advanceVersionHintAfterCommit(
+    const IcebergPathResolver & resolver,
+    const GeneratedMetadataFileWithInfo & metadata_file_info,
+    const IcebergPathFromMetadata & version_hint_path,
+    ObjectStoragePtr object_storage,
+    ContextPtr context,
+    bool create,
+    LoggerPtr log)
+{
+    try
+    {
+        /// Readers with `iceberg_use_version_hint` find the published metadata file through the hint, so a cancellation
+        /// must not leave the hint behind the commit.
+        ThreadStatus::QueryCancellationBlocker cancellation_blocker;
+        if (!tryWriteVersionHintFile(
+                resolver, metadata_file_info, version_hint_path, object_storage, context, create, /* assert_version_exactly */ false))
+            LOG_WARNING(
+                log,
+                "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it do not see this commit "
+                "until the hint is advanced",
+                metadata_file_info.path,
+                metadata_file_info.version);
+    }
+    catch (...)
+    {
+        LockMemoryExceptionInThread lock(VariableContext::Global);
+        tryLogCurrentException(
+            log, fmt::format("The version hint is not advanced to the published metadata file {}", metadata_file_info.path.serialize()));
+    }
 }
 
 bool writeMetadataFileAndVersionHint(
@@ -587,14 +667,8 @@ bool writeMetadataFileAndVersionHint(
     if (!writeMetadataFile(resolver, metadata_file_info, metadata_file_content, object_storage, context))
         return false;
 
-    (void)tryWriteVersionHintFile(
-        resolver,
-        metadata_file_info,
-        version_hint_path,
-        object_storage,
-        context,
-        /* create */ try_write_version_hint,
-        /* assert_version_exactly */ false);
+    advanceVersionHintAfterCommit(
+        resolver, metadata_file_info, version_hint_path, object_storage, context, try_write_version_hint, getLogger("IcebergWrites"));
     return true;
 }
 
@@ -642,7 +716,8 @@ bool commitMetadataFile(
     ///
     /// The main complexity comes from network failures: a failed write of the metadata file or a failed update of the
     /// catalog does not mean that it did not happen. Even a later GET/HEAD of the attempted file does not prove it: the
-    /// write request may be stuck in a slow proxy while the GET/HEAD request goes through a fast one.
+    /// write request may be stuck in a slow proxy while the GET/HEAD request goes through a fast one. The storage proves the
+    /// outcome of the write of the metadata file when it can (see `WriteOutcome`), so only an unknown outcome is uncertain.
     ///
     /// `commit_outcome_unknown` marks this uncertainty: while it is set, the caller does not remove the files of the
     /// attempt, although the commit was not confirmed. Such situations are rare, so we only check for the positive outcome:
@@ -672,14 +747,19 @@ bool commitMetadataFile(
     if (!catalog) /// Without a catalog the write of the metadata file is the commit.
     {
         /// The request was lost, so nothing was written, but the writer cannot know it.
-        const bool request_lost = check_fail_point(fail_points.lose_request);
+        bool write_outcome_unknown = check_fail_point(fail_points.lose_request);
         /// The name of the metadata file is the commit lock. Throws only if nothing was written.
-        committed = !request_lost && writeMetadataFile(resolver, metadata_file_info, json_representation, object_storage, context);
+        committed = !write_outcome_unknown
+            && writeMetadataFile(resolver, metadata_file_info, json_representation, object_storage, context, &write_outcome_unknown);
         /// The write landed, but its response was lost.
         if (check_fail_point(fail_points.lose_response))
+        {
             committed = false;
+            write_outcome_unknown = true;
+        }
 
-        if (!committed)
+        /// Otherwise the storage proved that the write was refused: another writer has the name.
+        if (write_outcome_unknown)
         {
             /// From here on the outcome is unknown, and the files are kept: `exists` and reading the metadata file may throw.
             commit_outcome_unknown = true;
@@ -707,9 +787,11 @@ bool commitMetadataFile(
     else
     {
         /// A catalog that does not write the metadata file itself (Glue) needs it before the update. If its write is not
-        /// confirmed, the catalog is not updated, and nothing references the files of the attempt.
+        /// confirmed, the catalog is not updated, and nothing references the files of the attempt. So an unknown outcome
+        /// is a refused attempt here, and the file that may appear later is not referenced.
+        bool write_outcome_unknown = false;
         const bool metadata_file_written = catalog_writes_metadata_file
-            || writeMetadataFile(resolver, metadata_file_info, json_representation, object_storage, context);
+            || writeMetadataFile(resolver, metadata_file_info, json_representation, object_storage, context, &write_outcome_unknown);
         if (metadata_file_written)
         {
             /// From here on the outcome is unknown, and the files are kept.
@@ -754,26 +836,9 @@ bool commitMetadataFile(
         return false;
     }
 
-    /// The commit succeeded, so its files stay referenced even if advancing the version hint throws.
-    commit_outcome_unknown = true;
-    /// The version hint is not a part of the commit: if writing it fails, the next writer advances it.
-    if (!catalog_writes_metadata_file
-        && !tryWriteVersionHintFile(
-            resolver,
-            metadata_file_info,
-            version_hint_path,
-            object_storage,
-            context,
-            create_version_hint,
-            /* assert_version_exactly */ false))
-    {
-        LOG_WARNING(
-            log,
-            "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it do not see this commit "
-            "until the hint is advanced",
-            metadata_file_info.path,
-            metadata_file_info.version);
-    }
+    if (!catalog_writes_metadata_file)
+        advanceVersionHintAfterCommit(
+            resolver, metadata_file_info, version_hint_path, object_storage, context, create_version_hint, log);
     commit_outcome_unknown = false;
     LOG_DEBUG(log, "Metadata file {} committed", metadata_file_info.path);
     return true;

@@ -108,6 +108,8 @@ namespace DB
     ONCE(azure_inject_poco_timeout_once) \
     REGULAR(azure_inject_poco_network_error) \
     ONCE(azure_inject_poco_network_error_once) \
+    ONCE(azure_inject_lost_response_of_conditional_write_once) \
+    ONCE(s3_client_throw_in_network_error_handler) \
     REGULAR(azure_inject_bad_request) \
     REGULAR(check_data_part_retryable_error) \
     ONCE(distributed_cache_fail_request_in_the_middle_of_request) \
