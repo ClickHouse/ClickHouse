@@ -80,6 +80,7 @@
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
+#include <Common/StringUtils.h>
 #include <Common/re2.h>
 #include <Common/ErrnoException.h>
 #include <Common/saturatedDuration.h>
@@ -282,6 +283,64 @@ void skipUnresolvableOrThrow(const std::error_code & ec, const std::string & pat
         return;
 
     throw fs::filesystem_error("Cannot expand the glob", pathFromString(path), ec);
+}
+
+/// `data.JSON` -> `data.<number>.JSON`: the number goes before the first dot of the file name.
+String getNumberedPath(const String & path, size_t number)
+{
+    auto pos = path.find_first_of('.', path.find_last_of('/'));
+    return path.substr(0, pos) + "." + std::to_string(number) + (pos == std::string::npos ? "" : path.substr(pos));
+}
+
+/// The existing files `getNumberedPath(path, n)` with `n >= 1`, ordered by `n`.
+Strings listNumberedFiles(const String & path)
+{
+    /// The names for 0 and 1 differ only in the number.
+    const String name_for_zero = getNumberedPath(path, 0);
+    const String name_for_one = getNumberedPath(path, 1);
+    const size_t number_pos = std::ranges::mismatch(name_for_zero, name_for_one).in1 - name_for_zero.begin();
+    const size_t name_begin = name_for_zero.find_last_of('/', number_pos) + 1;
+    const std::string_view prefix = std::string_view(name_for_zero).substr(name_begin, number_pos - name_begin);
+    const std::string_view suffix = std::string_view(name_for_zero).substr(number_pos + 1);
+
+    const fs::path directory = pathFromString(path).parent_path();
+    std::error_code ec;
+    fs::directory_iterator it(directory, ec);
+    if (ec == std::errc::no_such_file_or_directory || ec == std::errc::not_a_directory)
+        return {};
+
+    VectorWithMemoryTracking<std::pair<UInt64, String>> numbered;
+    for (; !ec && it != fs::directory_iterator(); it.increment(ec))
+    {
+        const String entry_name = pathToGenericString(it->path().filename());
+        if (entry_name.size() <= prefix.size() + suffix.size() || !entry_name.starts_with(prefix) || !entry_name.ends_with(suffix))
+            continue;
+
+        const std::string_view digits = std::string_view(entry_name).substr(prefix.size(), entry_name.size() - prefix.size() - suffix.size());
+        UInt64 number = 0;
+        if (digits.front() == '0' || !std::ranges::all_of(digits, isNumericASCII) || !tryParse(number, digits))
+            continue;
+
+        String numbered_path = getNumberedPath(path, number);
+        if (pathToGenericString(pathFromString(numbered_path).filename()) != entry_name)
+            continue;
+
+        std::error_code status_ec;
+        const bool is_regular_file = it->is_regular_file(status_ec);
+        if (status_ec)
+            skipUnresolvableOrThrow(status_ec, numbered_path);
+        else if (is_regular_file)
+            numbered.emplace_back(number, std::move(numbered_path));
+    }
+    if (ec)
+        throw fs::filesystem_error("Cannot list the files created with `engine_file_allow_create_multiple_files`", directory, ec);
+
+    std::ranges::sort(numbered);
+    Strings result;
+    result.reserve(numbered.size());
+    for (auto & [_, numbered_path] : numbered)
+        result.push_back(std::move(numbered_path));
+    return result;
 }
 
 /// One entry of the traversal-pruning set: the lexical directory path that last walked this
@@ -1901,6 +1960,7 @@ StorageFile::FileSource StorageFile::FileSource::parse(const String & source, co
     /// writes must not be unlocked by that, because the source still selected files by pattern.
     /// So ask whether a collapse actually happened rather than whether the source looks globbed.
     res.with_globs = res.paths.size() > 1 || collapsed_a_match;
+    res.is_glob_pattern = filename.find_first_of("*?{") != std::string::npos;
 
     if (res.archive_info)
     {
@@ -2113,6 +2173,7 @@ StorageFile::StorageFile(FileSource file_source_, CommonArguments args)
 {
     paths = std::move(file_source_.paths);
     is_path_with_globs = file_source_.with_globs;
+    is_path_glob_pattern = file_source_.is_glob_pattern;
     path_for_partitioned_write = std::move(file_source_.path_for_partitioned_write);
     archive_info = std::move(file_source_.archive_info);
     total_bytes_to_read = file_source_.total_bytes_to_read;
@@ -4584,12 +4645,11 @@ SinkToStoragePtr StorageFile::write(
         {
             if (context->getSettingsRef()[Setting::engine_file_allow_create_multiple_files])
             {
-                auto pos = path.find_first_of('.', path.find_last_of('/'));
                 size_t index = paths.size();
                 String new_path;
                 do
                 {
-                    new_path = path.substr(0, pos) + "." + std::to_string(index) + (pos == std::string::npos ? "" : path.substr(pos));
+                    new_path = getNumberedPath(path, index);
                     ++index;
                 }
                 while (fs::exists(pathFromString(new_path)));
@@ -4664,6 +4724,39 @@ Strings StorageFile::getPathsSnapshot() const
     return paths;
 }
 
+Strings StorageFile::getPathsForQuery(const ContextPtr & context) const
+{
+    Strings snapshot = getPathsSnapshot();
+    /// Only a single plain path gets its numbered files: a glob reads only what it matches, even a single file.
+    if (snapshot.empty() || use_table_fd || archive_info || is_path_with_globs || is_path_glob_pattern || distributed_processing
+        || !context->getSettingsRef()[Setting::engine_file_allow_create_multiple_files])
+        return snapshot;
+
+    const String & path = snapshot.front();
+    const Strings numbered = listNumberedFiles(path);
+
+    const UnorderedSetWithMemoryTracking<std::string_view> remembered(snapshot.begin(), snapshot.end());
+    if (!file_renamer.isEmpty() && std::ranges::any_of(numbered, [&](const String & p) { return !remembered.contains(p); }))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot read the files created with `engine_file_allow_create_multiple_files` next to {} together with "
+            "`rename_files_after_processing`, which renames only the file itself. Disable "
+            "`engine_file_allow_create_multiple_files` for this query, or read the files with a glob",
+            path);
+
+    Strings result;
+    result.reserve(snapshot.size() + numbered.size());
+    result.push_back(path);
+    result.insert(result.end(), numbered.begin(), numbered.end());
+
+    /// A remembered file the listing did not find stays in the list, as without the setting.
+    const UnorderedSetWithMemoryTracking<std::string_view> listed(numbered.begin(), numbered.end());
+    for (size_t i = 1; i < snapshot.size(); ++i)
+        if (!listed.contains(snapshot[i]))
+            result.push_back(snapshot[i]);
+    return result;
+}
+
 Strings StorageFile::getDataPaths() const
 {
     auto snapshot = getPathsSnapshot();
@@ -4695,7 +4788,7 @@ void StorageFile::rename(const String & new_path_to_table_data, const StorageID 
 void StorageFile::truncate(
     const ASTPtr & /*query*/,
     const StorageMetadataPtr & /* metadata_snapshot */,
-    ContextPtr /* context */,
+    ContextPtr context,
     TableExclusiveLockHolder &)
 {
     if (is_path_with_globs)
@@ -4708,7 +4801,48 @@ void StorageFile::truncate(
     }
     else
     {
-        for (const auto & path : paths)
+        Strings to_truncate = getPathsSnapshot();
+        if (context->getSettingsRef()[Setting::engine_file_allow_create_multiple_files])
+        {
+            Strings all = getPathsForQuery(context);
+            /// The directory of a table without a path belongs to the table. Elsewhere a numbered name does not prove
+            /// that the table wrote the file, so it is not truncated, but a read with the setting would still see it.
+            if (is_db_table)
+            {
+                to_truncate = std::move(all);
+            }
+            else
+            {
+                const UnorderedSetWithMemoryTracking<std::string_view> remembered(to_truncate.begin(), to_truncate.end());
+                constexpr size_t max_listed = 3;
+                size_t unremembered = 0;
+                String listed;
+                for (const auto & path : all)
+                {
+                    if (remembered.contains(path))
+                        continue;
+                    std::error_code size_ec;
+                    if (fs::file_size(pathFromString(path), size_ec) == 0 && !size_ec)
+                        continue;
+                    if (unremembered < max_listed)
+                        listed += (listed.empty() ? "" : ", ") + path;
+                    ++unremembered;
+                }
+
+                if (unremembered)
+                {
+                    if (unremembered > max_listed)
+                        listed += fmt::format(" and {} more", unremembered - max_listed);
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Cannot truncate table {}: the files {} next to {} are read with `engine_file_allow_create_multiple_files`, "
+                        "but were not written since the table was loaded. Remove them, or truncate without this setting to keep them",
+                        getStorageID().getNameForLogs(), listed, to_truncate.front());
+                }
+            }
+        }
+
+        for (const auto & path : to_truncate)
         {
             if (!fs::exists(pathFromString(path)))
                 continue;
