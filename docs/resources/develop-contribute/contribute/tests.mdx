@@ -561,6 +561,8 @@ We also manually protect memory regions that are expected to be readonly after a
 
 In every build we also involve a customization of libc that ensures that no "harmful" (obsolete, insecure, not thread-safe) functions are called: a call of such a function terminates the program. The libc that we link statically on Linux (musl) does not have these functions at all.
 
+With the same libc, third-party libraries do not see the environment variables: `getenv` and `secure_getenv` answer that no variable is set, so that a library cannot be steered by a variable that ClickHouse does not know about (a proxy, the location of a configuration file or of a plugin, a debugging switch). The code of ClickHouse reads the environment with `clickhouseGetEnv` from `base/base/clickhouseGetEnv.h`, and the style check forbids `getenv`. The few places of third-party code that have to read the environment are marked with `clickhouse_allow_getenv` in the CMake files under `contrib`.
+
 Debug assertions are used extensively.
 
 In debug build, if exception with "logical error" code (implies a bug) is being thrown, the program is terminated prematurely.
