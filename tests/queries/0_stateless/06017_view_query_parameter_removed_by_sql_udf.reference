@@ -1,0 +1,5 @@
+a	UInt8
+1
+CREATE VIEW default.v_discard (`a` UInt8) COMMENT \'comment\' AS SELECT 1 AS a WHERE \'c\' = \'c\'
+x
+CREATE VIEW default.v_keep COMMENT \'comment\' AS SELECT {p:String} AS a
