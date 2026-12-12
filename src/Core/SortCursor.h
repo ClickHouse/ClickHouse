@@ -1,6 +1,5 @@
 #pragma once
 
-#include <span>
 #include <vector>
 #include <algorithm>
 
@@ -34,15 +33,6 @@ using IColumnPermutation = PaddedPODArray<size_t>;
 struct SortCursorImpl
 {
     ColumnRawPtrs sort_columns;
-
-    /// Per sort column: the nested column and null map of a `ColumnNullable`, otherwise the column itself and nullptr.
-    struct SortValueColumn
-    {
-        const IColumn * column = nullptr;
-        const UInt8 * null_map = nullptr;
-    };
-    VectorWithMemoryTracking<SortValueColumn> sort_value_columns;
-
     ColumnRawPtrs all_columns;
     SortDescription desc;
     size_t sort_columns_size = 0;
@@ -93,7 +83,7 @@ struct SortCursorImpl
         reset(columns, header, num_rows, perm);
     }
 
-    [[nodiscard]] bool empty() const { return rows == 0; }
+    bool empty() const { return rows == 0; }
 
     /// Set the cursor to the beginning of the new block.
     void reset(const Block & block, IColumnPermutation * perm = nullptr);
@@ -101,7 +91,7 @@ struct SortCursorImpl
     /// Set the cursor to the beginning of the new block.
     void reset(const Columns & columns, const Block & block, UInt64 num_rows, IColumnPermutation * perm = nullptr);
 
-    [[nodiscard]] size_t getRow() const
+    size_t getRow() const
     {
         if (permutation)
             return (*permutation)[pos];
@@ -110,18 +100,18 @@ struct SortCursorImpl
 
     /// We need a possibility to change pos (see MergeJoin).
     size_t & getPosRef() { return pos; }
-    [[nodiscard]] size_t getPos() const { return pos; }
+    size_t getPos() const { return pos; }
 
-    [[nodiscard]] bool isFirst() const { return pos == 0; }
-    [[nodiscard]] bool isLast() const { return pos + 1 >= rows; }
-    [[nodiscard]] bool isLast(size_t size) const { return pos + size >= rows; }
-    [[nodiscard]] bool isValid() const { return pos < rows; }
+    bool isFirst() const { return pos == 0; }
+    bool isLast() const { return pos + 1 >= rows; }
+    bool isLast(size_t size) const { return pos + size >= rows; }
+    bool isValid() const { return pos < rows; }
 
     void next() { ++pos; }
     void next(size_t size) { pos += size; }
 
-    [[nodiscard]] size_t getSize() const { return rows; }
-    [[nodiscard]] size_t rowsLeft() const { return rows - pos; }
+    size_t getSize() const { return rows; }
+    size_t rowsLeft() const { return rows - pos; }
 
 /// Prevent using pos instead of getRow()
 private:
@@ -137,18 +127,18 @@ struct SortCursorHelper
 {
     SortCursorImpl * impl;
 
-    [[nodiscard]] const Derived & derived() const { return static_cast<const Derived &>(*this); }
+    const Derived & derived() const { return static_cast<const Derived &>(*this); }
 
     explicit SortCursorHelper(SortCursorImpl * impl_) : impl(impl_) {}
     SortCursorImpl * operator-> () { return impl; }
     const SortCursorImpl * operator-> () const { return impl; }
 
-    [[nodiscard]] bool ALWAYS_INLINE greater(const SortCursorHelper & rhs) const
+    bool ALWAYS_INLINE greater(const SortCursorHelper & rhs) const
     {
         return derived().greaterAt(rhs.derived(), impl->getRow(), rhs.impl->getRow());
     }
 
-    [[nodiscard]] bool ALWAYS_INLINE greaterWithOffset(const SortCursorHelper & rhs, size_t lhs_offset, size_t rhs_offset) const
+    bool ALWAYS_INLINE greaterWithOffset(const SortCursorHelper & rhs, size_t lhs_offset, size_t rhs_offset) const
     {
         return derived().greaterAt(rhs.derived(), impl->getRow() + lhs_offset, rhs.impl->getRow() + rhs_offset);
     }
@@ -160,7 +150,7 @@ struct SortCursorHelper
     }
 
     /// Checks that all rows in the current block of this cursor are less than or equal to all the rows of the current block of another cursor.
-    [[nodiscard]] bool ALWAYS_INLINE totallyLessOrEquals(const SortCursorHelper & rhs) const
+    bool ALWAYS_INLINE totallyLessOrEquals(const SortCursorHelper & rhs) const
     {
         if (impl->rows == 0 || rhs.impl->rows == 0)
             return false;
@@ -169,7 +159,7 @@ struct SortCursorHelper
         return !derived().greaterAt(rhs.derived(), impl->rows - 1, 0);
     }
 
-    [[nodiscard]] bool ALWAYS_INLINE totallyLess(const SortCursorHelper & rhs) const
+    bool ALWAYS_INLINE totallyLess(const SortCursorHelper & rhs) const
     {
         if (impl->rows == 0 || rhs.impl->rows == 0)
             return false;
@@ -186,7 +176,7 @@ struct SortCursor : SortCursorHelper<SortCursor>
 
     /// The specified row of this cursor is greater than the specified row of another cursor.
     template <bool consider_order = true>
-    [[nodiscard]] bool ALWAYS_INLINE greaterAt(const SortCursor & rhs, size_t lhs_pos, size_t rhs_pos) const
+    bool ALWAYS_INLINE greaterAt(const SortCursor & rhs, size_t lhs_pos, size_t rhs_pos) const
     {
 #if USE_EMBEDDED_COMPILER
         if (impl->desc.compiled_sort_description && rhs.impl->desc.compiled_sort_description)
@@ -215,21 +205,10 @@ struct SortCursor : SortCursorHelper<SortCursor>
         for (size_t i = 0; i < impl->sort_columns_size; ++i)
         {
             const auto & desc = impl->desc[i];
-            const auto & lhs_values = impl->sort_value_columns[i];
-            const auto & rhs_values = rhs.impl->sort_value_columns[i];
-            chassert(!lhs_values.null_map == !rhs_values.null_map);
+            int direction = desc.direction;
+            int nulls_direction = desc.nulls_direction;
+            int res = direction * impl->sort_columns[i]->compareAt(lhs_pos, rhs_pos, *(rhs.impl->sort_columns[i]), nulls_direction);
 
-            int res = 0;
-            if (lhs_values.null_map && unlikely(lhs_values.null_map[lhs_pos] || rhs_values.null_map[rhs_pos]))
-            {
-                bool lhs_is_null = lhs_values.null_map[lhs_pos];
-                bool rhs_is_null = rhs_values.null_map[rhs_pos];
-                res = (lhs_is_null && rhs_is_null) ? 0 : (lhs_is_null ? desc.nulls_direction : -desc.nulls_direction);
-            }
-            else
-                res = lhs_values.column->compareAt(lhs_pos, rhs_pos, *rhs_values.column, desc.nulls_direction);
-
-            res *= desc.direction;
             if (res > 0)
                 return true;
             if (res < 0)
@@ -250,7 +229,7 @@ struct SimpleSortCursor : SortCursorHelper<SimpleSortCursor>
     using SortCursorHelper<SimpleSortCursor>::SortCursorHelper;
 
     template <bool consider_order = true>
-    [[nodiscard]] bool ALWAYS_INLINE greaterAt(const SimpleSortCursor & rhs, size_t lhs_pos, size_t rhs_pos) const
+    bool ALWAYS_INLINE greaterAt(const SimpleSortCursor & rhs, size_t lhs_pos, size_t rhs_pos) const
     {
         int res = 0;
 
@@ -284,7 +263,7 @@ struct SpecializedSingleColumnSortCursor : SortCursorHelper<SpecializedSingleCol
     using SortCursorHelper<SpecializedSingleColumnSortCursor>::SortCursorHelper;
 
     template <bool consider_order = true>
-    [[nodiscard]] bool ALWAYS_INLINE greaterAt(const SortCursorHelper<SpecializedSingleColumnSortCursor> & rhs, size_t lhs_pos, size_t rhs_pos) const
+    bool ALWAYS_INLINE greaterAt(const SortCursorHelper<SpecializedSingleColumnSortCursor> & rhs, size_t lhs_pos, size_t rhs_pos) const
     {
         auto & this_impl = this->impl;
 
@@ -314,7 +293,7 @@ struct SpecializedSingleNullableColumnSortCursor : SortCursorHelper<SpecializedS
     using SortCursorHelper<SpecializedSingleNullableColumnSortCursor>::SortCursorHelper;
 
     template <bool consider_order = true>
-    [[nodiscard]] bool ALWAYS_INLINE greaterAt(const SortCursorHelper<SpecializedSingleNullableColumnSortCursor> & rhs, size_t lhs_pos, size_t rhs_pos) const
+    bool ALWAYS_INLINE greaterAt(const SortCursorHelper<SpecializedSingleNullableColumnSortCursor> & rhs, size_t lhs_pos, size_t rhs_pos) const
     {
         auto & this_impl = this->impl;
 
@@ -364,7 +343,7 @@ struct SortCursorWithCollation : SortCursorHelper<SortCursorWithCollation>
     using SortCursorHelper<SortCursorWithCollation>::SortCursorHelper;
 
     template <bool consider_order = true>
-    [[nodiscard]] bool ALWAYS_INLINE greaterAt(const SortCursorWithCollation & rhs, size_t lhs_pos, size_t rhs_pos) const
+    bool ALWAYS_INLINE greaterAt(const SortCursorWithCollation & rhs, size_t lhs_pos, size_t rhs_pos) const
     {
         for (size_t i = 0; i < impl->sort_columns_size; ++i)
         {
@@ -502,7 +481,7 @@ public:
         }
     }
 
-    [[nodiscard]] bool isValid() const { return !queue.empty(); }
+    bool isValid() const { return !queue.empty(); }
 
     Cursor & current() requires (strategy == SortingQueueStrategy::Default)
     {
@@ -630,7 +609,7 @@ private:
     static constexpr size_t max_array_container_size = 256;
     bool array_mode = false;
 
-    [[nodiscard]] bool ALWAYS_INLINE isArrayMode() const
+    bool ALWAYS_INLINE isArrayMode() const
     {
         if constexpr (container == SortingQueueContainer::Heap)
             return false;
@@ -639,7 +618,7 @@ private:
     }
 
     /// The first position in [first, queue.size()) whose cursor is greater than the given one.
-    [[nodiscard]] size_t ALWAYS_INLINE arrayUpperBound(const Cursor & cursor, size_t first) const
+    size_t ALWAYS_INLINE arrayUpperBound(const Cursor & cursor, size_t first) const
     {
         size_t lo = first;
         size_t hi = queue.size();
@@ -894,7 +873,7 @@ public:
         return std::visit(func, batch_queue_variants);
     }
 
-    [[nodiscard]] bool variantSupportJITCompilation() const
+    bool variantSupportJITCompilation() const
     {
         return std::holds_alternative<SortingQueueForCursor<SimpleSortCursor, SortingQueueStrategy::Default>>(default_queue_variants)
             || std::holds_alternative<SortingQueueForCursor<SortCursor, SortingQueueStrategy::Default>>(default_queue_variants)
@@ -911,10 +890,6 @@ private:
 
     static DataTypes extractSortDescriptionTypesFromHeader(const Block & header, const SortDescription & sort_description);
 
-    /// Every queue here is one more instantiation of everything that merges sorted data, and `MergingSortedAlgorithm.cpp`
-    /// is close to the limit on the size of an object file (see `utils/check-large-objects.sh`). So the 512-bit types
-    /// (`Int512`, `UInt512`, `Decimal512`), which are rare, have no queues of their own: a single column of such a type
-    /// is merged with `SimpleSortCursor`, as the columns of all the types that are not here.
     template <SortingQueueStrategy strategy>
     using QueueVariants = std::variant<
         SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<UInt8>>, strategy>,
@@ -1036,7 +1011,7 @@ size_t getEqualRangeEndAssumeSorted(const TColumns & columns, size_t begin, size
   */
 template <typename TColumns>
 size_t getEqualRangeEndAssumeSorted(
-    const TColumns & columns, std::span<const size_t> positions, size_t begin, size_t end, int nan_direction_hint)
+    const TColumns & columns, const std::vector<size_t> & positions, size_t begin, size_t end, int nan_direction_hint)
 {
     return detail::equalRangeEndAcrossColumns(
         positions.size(), begin, end, [&](size_t i) -> decltype(auto) { return columns[positions[i]]; }, [&](size_t) { return nan_direction_hint; });
@@ -1067,7 +1042,7 @@ ALWAYS_INLINE size_t getEqualRangeEndAssumeSorted(SortedKeyRuns & runs, const TC
 
 template <typename TColumns>
 ALWAYS_INLINE size_t getEqualRangeEndAssumeSorted(
-    SortedKeyRuns & runs, const TColumns & columns, std::span<const size_t> positions, size_t begin, size_t end, int nan_direction_hint)
+    SortedKeyRuns & runs, const TColumns & columns, const std::vector<size_t> & positions, size_t begin, size_t end, int nan_direction_hint)
 {
     if (positions.size() < 2)
         return getEqualRangeEndAssumeSorted(columns, positions, begin, end, nan_direction_hint);

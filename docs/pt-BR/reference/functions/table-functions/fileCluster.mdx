@@ -15,24 +15,23 @@ Permite o processamento simultâneo de arquivos que correspondem a um caminho es
   Caso esses arquivos sejam diferentes entre os nós, o valor de retorno não pode ser determinado antecipadamente e depende da ordem em que os nós worker solicitam tarefas ao iniciador.
 </Note>
 
-## Sintaxe {#syntax}
+## Sintaxe
 
 ```sql
-fileCluster(cluster_name, [path_to_archive ::] path[, format, structure, compression_method])
+fileCluster(cluster_name, path[, format, structure, compression_method])
 ```
 
-## Argumentos {#arguments}
+## Argumentos
 
-| Argumento            | Descrição                                                                                                                                                                                                                                                                                                                       |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cluster_name`       | Nome de um cluster usado para criar um conjunto de endereços e parâmetros de conexão para servidores remotos e locais.                                                                                                                                                                                                          |
+| Argumento            | Descrição                                                                                                                                                                                                                                                                                                                 |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cluster_name`       | Nome de um cluster usado para criar um conjunto de endereços e parâmetros de conexão para servidores remotos e locais.                                                                                                                                                                                                    |
 | `path`               | Caminho relativo para o arquivo em [user&#95;files&#95;path](/pt-BR/reference/settings/server-settings/settings/user#user_files_path). O caminho do arquivo também oferece suporte a [globs](#globs-in-path).                                                                                                                   |
-| `path_to_archive`    | Caminho relativo para um arquivo compactado zip/tar/7z. Oferece suporte aos mesmos globs que `path`. Cada arquivo compactado correspondente é lido por um único nó.                                                                                                                                                             |
-| `format`             | [Formato](/pt-BR/reference/formats/index) dos arquivos. Tipo: [String](/pt-BR/reference/data-types/string).                                                                                                                                                                                                                     |
+| `format`             | [Formato](/pt-BR/reference/formats/index) dos arquivos. Tipo: [String](/pt-BR/reference/data-types/string).                                                                                                                                                                                                                           |
 | `structure`          | Estrutura da tabela no formato `'UserID UInt64, Name String'`. Determina os nomes e os tipos das colunas. Tipo: [String](/pt-BR/reference/data-types/string).                                                                                                                                                                   |
 | `compression_method` | Método de compressão. Os valores suportados são `none` (sem compressão), `gzip/gz`, `deflate`, `brotli/br`, `lzma/xz`, `zstd/zst`, `lz4`, `bz2` e `snappy`. Para `snappy`, o formato wire é selecionado pela configuração [snappy&#95;mode](/pt-BR/reference/settings/session-settings/other#snappy_mode) (`basic` por padrão). |
 
-## Valor retornado {#returned-value}
+## Valor retornado
 
 Uma tabela com o formato e a estrutura especificados, com dados de arquivos que correspondem ao caminho especificado.
 
@@ -81,17 +80,11 @@ SELECT * FROM fileCluster('my_cluster', 'file{1,2}.csv', 'CSV', 'i UInt32, s Str
 └────┴────────┘
 ```
 
-Leitura de `table.csv` a partir de `archive1.zip` e `archive2.zip`, com cada arquivo compactado em um nó:
-
-```sql
-SELECT * FROM fileCluster('my_cluster', 'archive{1,2}.zip :: table.csv', 'CSV', 'i UInt32, s String')
-```
-
-## Globs no Caminho {#globs-in-path}
+## Globs no Caminho
 
 Todos os padrões compatíveis com a função de tabela [File](/pt-BR/reference/functions/table-functions/file#globs-in-path) também são suportados pelo FileCluster.
 
-## Relacionados {#related}
+## Relacionados
 
 * [Função de tabela File](/pt-BR/reference/functions/table-functions/file)
 

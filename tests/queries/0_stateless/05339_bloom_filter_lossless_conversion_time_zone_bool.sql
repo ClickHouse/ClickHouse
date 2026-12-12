@@ -1,6 +1,7 @@
 -- A skip index is not analyzed through a cast to another time zone or from `UInt8` to `Bool`. These types are
 -- equal by `IDataType::equals`, but the time zone changes how a literal is parsed, and `Bool` converts 2 to 1.
 
+SET enable_analyzer = 1;
 SET use_skip_indexes = 1;
 SET use_skip_indexes_on_data_read = 0;
 SET use_query_condition_cache = 0;
@@ -19,10 +20,7 @@ CREATE TABLE tab
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS index_granularity = 1,
-    -- The test is about the `bloom_filter` indices. An implicit minmax index on `u` would hit a separate bug:
-    -- the analysis of a `minmax` index keeps 2 as is through a `CAST` from `UInt8` to `Bool`.
-    add_minmax_index_for_numeric_columns = 0;
+SETTINGS index_granularity = 1;
 
 INSERT INTO tab (id, dt, u) VALUES
     (1, toDateTime('2024-01-01 00:00:00', 'UTC'), 0),

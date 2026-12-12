@@ -51,7 +51,6 @@ class SettingsProfilesCache;
 class SettingsProfileElements;
 class ClientInfo;
 class ExternalAuthenticators;
-class OneTimePasswordUsageTracker;
 struct Settings;
 
 
@@ -113,14 +112,6 @@ public:
                                    const String & config_path,
                                    const zkutil::GetZooKeeper & get_zookeeper_function);
 
-    /// Checks that the roles, quotas, and settings profiles with dots in their names from the `users.xml` storages
-    /// do not have the same names as the entities in other storages
-    /// (see `UsersConfigAccessStorage::checkNoDottedNameCollisionsWithOtherStorages`).
-    /// A `users.xml` storage is loaded before it is added, so the storages added after it were not checked
-    /// at loading time. This method has to be called once all the storages are added
-    /// (`addStoragesFromMainConfig` does it).
-    void checkNoDottedNameCollisionsOfUsersConfig() const;
-
     /// Reloads and updates all access entities.
     void reload(ReloadMode reload_mode) override;
 
@@ -134,6 +125,7 @@ public:
 
     /// Subscribes for changes of a specific entry.
     scope_guard subscribeForChanges(const UUID & id, const OnChangedHandler & handler) const;
+    scope_guard subscribeForChanges(const std::vector<UUID> & ids, const OnChangedHandler & handler) const;
 
     AuthResult authenticate(const Credentials & credentials, const Poco::Net::IPAddress & address, const ClientInfo & client_info) const;
 
@@ -235,20 +227,6 @@ public:
     /// Sets whether `SET ROLE` is refused when the session or the query is readonly.
     void setReadonlyRestrictsSetRole(bool enable) { readonly_restricts_set_role = enable; }
     bool doesReadonlyRestrictSetRole() const { return readonly_restricts_set_role; }
-
-    /// Forbid SQL-created quotas/row policies/masking policies/settings profiles from targeting users.xml users.
-    void setForbidSQLAccessEntitiesTargetingUsersConfig(bool enable) { forbid_sql_access_entities_targeting_users_config = enable; }
-    bool doesForbidSQLAccessEntitiesTargetingUsersConfig() const { return forbid_sql_access_entities_targeting_users_config; }
-
-    /// Sets whether a dictionary with the `ClickHouse` source of this server and without credentials runs
-    /// with the privileges set by its SQL SECURITY clause instead of authenticating as the `default` user.
-    void setDictionariesWithoutCredentialsUseSQLSecurity(bool enable) { dictionaries_without_credentials_use_sql_security = enable; }
-    bool doDictionariesWithoutCredentialsUseSQLSecurity() const { return dictionaries_without_credentials_use_sql_security; }
-
-    bool isEntityFromUsersConfig(const UUID & id) const;
-
-    /// True when a SQL-created access entity is about to be applied to a users.xml user and the setting is on.
-    bool shouldSkipSQLAccessEntityForUser(const UUID & policy_id, const UUID & user_id) const;
 
     std::shared_ptr<const ContextAccess> getContextAccess(const ContextAccessParams & params) const;
 
@@ -360,7 +338,6 @@ private:
     std::unique_ptr<QuotaCache> quota_cache;
     std::unique_ptr<SettingsProfilesCache> settings_profiles_cache;
     std::unique_ptr<ExternalAuthenticators> external_authenticators;
-    std::unique_ptr<OneTimePasswordUsageTracker> one_time_password_usage_tracker;
     std::unique_ptr<CustomSettingsPrefixes> custom_settings_prefixes;
     std::unique_ptr<AccessChangesNotifier> changes_notifier;
     std::unique_ptr<PasswordComplexityRules> password_rules;
@@ -376,8 +353,6 @@ private:
     std::atomic_bool settings_constraints_replace_previous = false;
     std::atomic_bool table_engines_require_grant = false;
     std::atomic_bool throw_on_invalid_replicated_access_entities = false;
-    std::atomic_bool forbid_sql_access_entities_targeting_users_config = false;
-    std::atomic_bool dictionaries_without_credentials_use_sql_security = false;
     std::atomic_int bcrypt_workfactor = 12;
     std::atomic<AuthenticationType> default_password_type = AuthenticationType::SHA256_PASSWORD;
     std::atomic_bool allow_experimental_tier_settings = true;

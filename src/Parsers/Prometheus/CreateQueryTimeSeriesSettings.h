@@ -14,7 +14,7 @@ class ASTCreateQuery;
 
 /// Returns the value of `version` from the SETTINGS clause of a CREATE TABLE ... ENGINE=TimeSeries query,
 /// or the latest version if the query doesn't specify it (the normalization pins an explicit version
-/// into every new table; a stored definition without the setting belongs to version 0 and gets the setting on ATTACH).
+/// into every query, so an absent setting means a new table getting the latest version).
 UInt64 getTimeSeriesVersion(const ASTCreateQuery & query);
 
 /// Whether a CREATE TABLE ... ENGINE=TimeSeries query has `version` in its SETTINGS clause.
@@ -24,14 +24,6 @@ bool hasExplicitTimeSeriesVersion(const ASTCreateQuery & query);
 /// creating the SETTINGS clause if the query doesn't have one yet.
 /// The function just pins the version, it doesn't normalize the query to that version.
 void setTimeSeriesVersion(ASTCreateQuery & query, UInt64 version);
-
-/// Returns the version which a CREATE TABLE ... ENGINE=TimeSeries query is formatted for (the spelling of the targets
-/// depends on it): a stored definition (ATTACH) without `version` belongs to version 0, see TimeSeriesVersion.h.
-UInt64 getTimeSeriesVersionForFormatting(const ASTCreateQuery & query);
-
-/// Removes `version` from the SETTINGS clause of a CREATE TABLE ... ENGINE=TimeSeries query if the version is 0:
-/// a definition of version 0 is stored without the setting, as the servers before the setting existed wrote it.
-void removeTimeSeriesVersionIfZero(ASTCreateQuery & query);
 
 
 /// Returns the value of `recent_samples_ttl_seconds` from the SETTINGS clause of a
@@ -61,7 +53,7 @@ bool isTimeSeriesTimeRangesTargetEnabled(const ASTCreateQuery & query, bool for_
 
 /// Whether a CREATE TABLE ... ENGINE=TimeSeries query declares a target in a form written by users: inner columns,
 /// an inner engine, or an external table. An inner UUID doesn't count: it's stamped by UUID generation,
-/// which can happen before normalization.
+/// which can happen before normalization (e.g. for an ON CLUSTER query using an old DDL entry format).
 bool hasTimeSeriesTargetDefinition(const ASTCreateQuery & query, ViewTarget::Kind kind);
 
 /// Returns the number of inner target tables created by a CREATE TABLE ... ENGINE=TimeSeries query: the mandatory targets

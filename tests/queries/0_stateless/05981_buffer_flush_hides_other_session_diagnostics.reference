@@ -1,4 +1,0 @@
-other session refused:      OK
-without the quota usage:    OK
-own session gets the cause: OK
-delivered once:             ['from k1']

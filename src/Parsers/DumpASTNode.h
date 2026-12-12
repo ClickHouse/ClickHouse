@@ -7,7 +7,6 @@
 #include <Parsers/IAST.h>
 
 #include <unordered_map>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -65,7 +64,7 @@ private:
     size_t & visit_depth; /// shared with children
     const char * label;
 
-    [[nodiscard]] String nodeId() const { return ast.getID(' '); }
+    String nodeId() const { return ast.getID(' '); }
 
     void printNode() const
     {
@@ -93,7 +92,7 @@ class DumpASTNodeInDotFormat
 {
 public:
     /// Sequential node ids, so that a node shared by several parents keeps one id.
-    using NodeIds = UnorderedMapWithMemoryTracking<const IAST *, size_t>;
+    using NodeIds = std::unordered_map<const IAST *, size_t>;
 
     DumpASTNodeInDotFormat(const IAST & ast_, WriteBuffer * ostr_, NodeIds & node_ids_, bool root_ = true, const char * label_ = nullptr)
         : ast(ast_), ostr(ostr_), node_ids(node_ids_), root(root_), label(label_)
@@ -126,8 +125,8 @@ private:
     bool root;
     const char * label;
 
-    [[nodiscard]] String getASTId() const { return ast.getID(' '); }
-    [[nodiscard]] String getNodeId(const IAST & a) const { return "n" + std::to_string(node_ids.try_emplace(&a, node_ids.size()).first->second); }
+    String getASTId() const { return ast.getID(' '); }
+    String getNodeId(const IAST & a) const { return "n" + std::to_string(node_ids.try_emplace(&a, node_ids.size()).first->second); }
 
     void printNode() const
     {

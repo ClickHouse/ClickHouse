@@ -28,18 +28,8 @@ enum class AzureConnectionValue
     Unmaskable,
 };
 
-/// Azure reads a value not starting with `http` as a connection string, whose pairs end at ';'. An `abfs[s]` location
-/// without one is a single pair, the location itself, so it carries no secret key and is masked as a URL.
-bool isABFSLocation(std::string_view value)
-{
-    return (value.starts_with("abfs://") || value.starts_with("abfss://")) && !value.contains(';');
-}
-
 AzureConnectionValue classifyAzureConnectionValue(const String & value)
 {
-    if (isABFSLocation(value))
-        return AzureConnectionValue::ConnectionString;
-
     static constexpr std::string_view SEPARATOR = "://";
     const size_t separator = value.find(SEPARATOR);
     const std::string_view scheme = std::string_view(value).substr(0, std::min(separator, value.length()));
@@ -82,9 +72,7 @@ bool maskAzureConnectionString(FunctionSecretArgumentsFinder & finder, ssize_t u
             return false;
     }
 
-    const bool masked = isABFSLocation(url_arg) ? maskURICredentials(url_arg)
-                                                : !url_arg.starts_with("http") && maskAzureConnectionStringSecrets(url_arg);
-    if (masked)
+    if (!url_arg.starts_with("http") && maskAzureConnectionStringSecrets(url_arg))
     {
         chassert(result.count == 0); /// We shouldn't use replacement with masking other arguments
         result.start = url_arg_idx;

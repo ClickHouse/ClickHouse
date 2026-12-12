@@ -23,7 +23,7 @@ namespace
 
 SharedHeader keyHeader(const String & name)
 {
-    Block header{ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), name)};
+    Block header{ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), name)};
     return std::make_shared<const Block>(std::move(header));
 }
 

@@ -80,6 +80,12 @@ def bootstrap():
         )
         n.query(
             """
+        CREATE TABLE dist_secure_backward AS data
+        Engine=Distributed(secure_backward, currentDatabase(), data, key)
+        """
+        )
+        n.query(
+            """
         CREATE TABLE dist_secure_from_buffer AS data_from_buffer
         Engine=Distributed(secure, currentDatabase(), data_from_buffer, key)
         """
@@ -248,10 +254,10 @@ def test_secure_insert_sync():
     n1.query("TRUNCATE TABLE data ON CLUSTER secure")
 
 
-# INSERT via Buffer()
+# INSERT without initial_user
 #
-# Buffer() flush happens in the background, not from the session of a client, under the identity of the user who
-# inserted into the Buffer table, which also becomes the initial user of the INSERT on the remote node.
+# Buffer() flush happens with global context, that does not have user
+# And so Context::user/ClientInfo::current_user/ClientInfo::initial_user will be empty
 #
 # This is the regression test for the subsequent query that it
 # will not use user from the previous query.
@@ -319,11 +325,19 @@ def test_secure_insert_buffer_async():
     n1.query("OPTIMIZE TABLE dist_secure_buffer")
     n1.query("SYSTEM FLUSH DISTRIBUTED ON CLUSTER secure dist_secure_from_buffer")
 
-    # Check the user under which the INSERT is executed on the remote node: the flush runs as the user who inserted
-    # into the Buffer table (`default`), neither as the user of the previous query on the reused connection (`ro`)
-    # nor without a user, which the remote node would execute with full access.
-    user_info = get_query_user_info(n2, "INSERT INTO default.data_from_buffer")
-    assert user_info and all(row == ["default", "default"] for row in user_info)
+    # Check user from which the INSERT on the remote node will be executed
+    #
+    # Incorrect example:
+    #
+    #    {2c55669f-71ad-48fe-98fa-7b475b80718e} <Debug> executeQuery: (from 172.16.1.1:44636, user: ro) INSERT INTO default.data_from_buffer (key) VALUES
+    #
+    # Correct example:
+    #
+    #    {2c55669f-71ad-48fe-98fa-7b475b80718e} <Debug> executeQuery: (from 0.0.0.0:0, user: ) INSERT INTO default.data_from_buffer (key) VALUES
+    #
+    assert n2.contains_in_log(
+        "executeQuery: (from 0.0.0.0:0, user: ) INSERT INTO default.data_from_buffer (key) VALUES"
+    )
 
     assert int(n1.query("SELECT count() FROM dist_secure_from_buffer")) == 2
     n1.query("TRUNCATE TABLE data_from_buffer ON CLUSTER secure")
@@ -368,27 +382,9 @@ def test_user_query_log_insecure_cluster_uses_initial_user(user, password):
         query_id=id_,
     )
 
-    # The forwarded query is a SECONDARY_QUERY on n2. Keep its operator attribution in
-    # system.query_log, but do not expose that child row through the user's top-level query log.
     assert get_query_user_info(n2, id_)[0] == ["default", user]
-    assert get_user_query_log_count_by_id(n2, id_, user, password) == 0
+    assert get_user_query_log_count_by_id(n2, id_, user, password) >= 1
     assert get_user_query_log_count_by_id(n2, id_, "default") == 0
-
-    # Read through the `insecure` cluster, n2 runs the query as `default` with `initial_user` = `user`,
-    # so it must not return the top-level rows of `user`. The seed exists only on n2.
-    seed_id = "query-user_query_log-seed-" + user + "-" + generate_query_id()
-    n2.query("SELECT 1", user=user, password=password, query_id=seed_id)
-    assert get_user_query_log_count_by_id(n2, seed_id, user, password) == 1
-    assert (
-        int(
-            n1.query(
-                f"SELECT count() FROM cluster('insecure', system.user_query_log) WHERE query_id = '{seed_id}' AND type = 'QueryFinish'",
-                user=user,
-                password=password,
-            )
-        )
-        == 0
-    )
 
 
 @users

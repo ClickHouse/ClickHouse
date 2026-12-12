@@ -720,12 +720,12 @@ SELECT intExp2(3);
 
 引入版本：v26.5.0
 
-如果参数是质数，则返回 `1`，否则返回 `0`。负数不是质数。
+如果参数是质数，则返回 `1`，否则返回 `0`。
 
 对于较小的值，使用精确查找 bitmap；对于较大的值，使用确定性的 [Miller-Rabin 测试](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test)。
 对于所有受支持的输入类型，结果都完全准确。
 
-对于更宽的整数类型 (`Int128`、`UInt128`、`Int256`、`UInt256`) ，请改用 [`isProbablePrime`](/zh/reference/functions/regular-functions/math-functions#isProbablePrime)。
+对于更宽的无符号整数类型 (`UInt128`、`UInt256`) ，请改用 [`isProbablePrime`](/zh/reference/functions/regular-functions/math-functions#isProbablePrime)。
 
 **语法**
 
@@ -735,7 +735,7 @@ isPrime(n)
 
 **参数**
 
-* `n` — 用于测试是否为质数的整数。[`Int8`](/zh/reference/data-types/int-uint) 或 [`Int16`](/zh/reference/data-types/int-uint) 或 [`Int32`](/zh/reference/data-types/int-uint) 或 [`Int64`](/zh/reference/data-types/int-uint) 或 [`UInt8`](/zh/reference/data-types/int-uint) 或 [`UInt16`](/zh/reference/data-types/int-uint) 或 [`UInt32`](/zh/reference/data-types/int-uint) 或 [`UInt64`](/zh/reference/data-types/int-uint)
+* `n` — 用于测试是否为质数的无符号整数。[`UInt8`](/zh/reference/data-types/int-uint) 或 [`UInt16`](/zh/reference/data-types/int-uint) 或 [`UInt32`](/zh/reference/data-types/int-uint) 或 [`UInt64`](/zh/reference/data-types/int-uint)
 
 **返回值**
 
@@ -783,36 +783,16 @@ SELECT isPrime(18446744073709551615)
 0
 ```
 
-**负数**
-
-```sql title=Query
-SELECT isPrime(-7)
-```
-
-```response title=Response
-0
-```
-
-**减法运算结果 (`Int64`)**
-
-```sql title=Query
-SELECT isPrime(toUInt64(10) - toUInt64(3))
-```
-
-```response title=Response
-1
-```
-
 ## isProbablePrime {#isProbablePrime}
 
 引入版本：v26.5.0
 
-如果参数很可能是质数，则返回 `1`；如果它确定是合数，则返回 `0`。负数不是质数。
+如果参数很可能是质数，则返回 `1`；如果它确定是合数，则返回 `0`。
 
-对于 8 位到 64 位整数，结果是精确的，并且与
+对于 `UInt8`、`UInt16`、`UInt32` 和 `UInt64`，结果是精确的，并且与
 [`isPrime`](/zh/reference/functions/regular-functions/math-functions#isPrime) 一致。`rounds` 参数会被忽略。
 
-对于 128 位和 256 位整数，返回值为 `1` 时仅表示概率意义上的结果。可选的 `rounds` 参数控制
+对于 `UInt128` 和 `UInt256`，返回值为 `1` 时仅表示概率意义上的结果。可选的 `rounds` 参数控制
 执行多少轮 [Miller-Rabin](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test) 测试：
 轮数越多，误报的概率越低，但运行时间也会增加。在见证值均匀随机的情况下，
 对于固定的合数，误报率的上界为 `4^(-rounds)`；默认值 `25`
@@ -831,8 +811,8 @@ isProbablePrime(n[, rounds])
 
 **参数**
 
-* `n` — 用于测试是否为质数的整数。[`Int8`](/zh/reference/data-types/int-uint) 或 [`Int16`](/zh/reference/data-types/int-uint) 或 [`Int32`](/zh/reference/data-types/int-uint) 或 [`Int64`](/zh/reference/data-types/int-uint) 或 [`Int128`](/zh/reference/data-types/int-uint) 或 [`Int256`](/zh/reference/data-types/int-uint) 或 [`UInt8`](/zh/reference/data-types/int-uint) 或 [`UInt16`](/zh/reference/data-types/int-uint) 或 [`UInt32`](/zh/reference/data-types/int-uint) 或 [`UInt64`](/zh/reference/data-types/int-uint) 或 [`UInt128`](/zh/reference/data-types/int-uint) 或 [`UInt256`](/zh/reference/data-types/int-uint)
-* `rounds` — 可选的正整数常量，取值范围为 `[1, 256]`。表示 128 位和 256 位整数的 Miller-Rabin 测试轮数 (对更小的类型将被忽略) 。默认值为 `25`。[`UInt8`](/zh/reference/data-types/int-uint) 或 [`UInt16`](/zh/reference/data-types/int-uint) 或 [`UInt32`](/zh/reference/data-types/int-uint) 或 [`UInt64`](/zh/reference/data-types/int-uint)
+* `n` — 用于测试是否为质数的无符号整数。[`UInt8`](/zh/reference/data-types/int-uint) 或 [`UInt16`](/zh/reference/data-types/int-uint) 或 [`UInt32`](/zh/reference/data-types/int-uint) 或 [`UInt64`](/zh/reference/data-types/int-uint) 或 [`UInt128`](/zh/reference/data-types/int-uint) 或 [`UInt256`](/zh/reference/data-types/int-uint)
+* `rounds` — 可选的正整数常量，取值范围为 `[1, 256]`。表示 `UInt128`/`UInt256` 的 Miller-Rabin 测试轮数 (对更小的类型将被忽略) 。默认值为 `25`。[`UInt8`](/zh/reference/data-types/int-uint) 或 [`UInt16`](/zh/reference/data-types/int-uint) 或 [`UInt32`](/zh/reference/data-types/int-uint) 或 [`UInt64`](/zh/reference/data-types/int-uint)
 
 **返回值**
 
@@ -898,16 +878,6 @@ SELECT isProbablePrime(toUInt256('5789604461865809771178549250434395392663499233
 
 ```response title=Response
 1
-```
-
-**负数**
-
-```sql title=Query
-SELECT isProbablePrime(-7)
-```
-
-```response title=Response
-0
 ```
 
 ## lgamma {#lgamma}

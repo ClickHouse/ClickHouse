@@ -115,11 +115,7 @@ Tempo em segundos gasto em operações de gravação solicitadas de todos os dis
 
 ### CGroupMaxCPU {#cgroupmaxcpu}
 
-O número máximo de núcleos de CPU segundo os CGroups: o valor mínimo entre a Cota de CPU dividida pelo seu período e o número de CPUs no cpuset efetivo.
-
-### CGroupMemoryInactiveFile {#cgroupmemoryinactivefile}
-
-A quantidade de memória, em bytes, usada pelo cache de páginas inativo associado a arquivos no mesmo cgroup do qual CGroupMemoryUsed é lido. Trata-se de memória recuperável: o kernel pode descartá-la sob pressão de memória. O Kubernetes e o cAdvisor calculam o tamanho do conjunto de trabalho (WSS) subtraindo esse valor do uso de memória bruto do cgroup (memory.current no cgroup v2, memory.usage&#95;in&#95;bytes no cgroup v1). Observe que CGroupMemoryUsed não equivale a esse uso bruto, pois já exclui o cache de páginas associado a arquivos. O valor corresponde ao usado pelo agente de nó do Kubernetes para o contêiner no cgroup v2 e, no cgroup v1, quando o servidor é executado em um contêiner cujo ponto de montagem do controlador de memória é o próprio cgroup do contêiner. No cgroup v1, o valor é lido a partir da raiz do ponto de montagem do controlador de memória; portanto, em um host em que o servidor é executado em um cgroup v1 aninhado, ele abrange toda a hierarquia sob essa raiz, e não apenas o cgroup do próprio servidor. A métrica fica ausente quando o kernel não expõe essa estatística em memory.stat.
+O número máximo de núcleos de CPU segundo os CGroups.
 
 ### CGroupMemoryTotal {#cgroupmemorytotal}
 
@@ -165,37 +161,9 @@ A frequência atual de cada núcleo da CPU, em MHz, indexada pelo número do nú
 
 Número estimado de blobs na fila para remoção do armazenamento de objetos do disco (a fila de blobs inativos do gerenciador de blobs), identificados pelo nome do disco. Discos sem replicação de blobs reportam 0.
 
-### DictionaryFailedCount {#dictionaryfailedcount}
-
-Número de dicionários atualmente em estado de falha (inclui o estado transitório FAILED&#95;AND&#95;RELOADING).
-
-### DictionaryLoadedCount {#dictionaryloadedcount}
-
-Número de dicionários atualmente em estado carregado (inclui o estado transitório LOADED&#95;AND&#95;RELOADING).
-
-### DictionaryLoadingCount {#dictionaryloadingcount}
-
-Número de dicionários que estão sendo carregados pela primeira vez no momento (não inclui recarregamentos de dicionários já carregados ou que falharam).
-
-### DictionaryMaxQueryCount {#dictionarymaxquerycount}
-
-Número máximo de consultas entre os dicionários carregados, contado desde o último carregamento de cada dicionário.
-
 ### DictionaryMaxUpdateDelay {#dictionarymaxupdatedelay}
 
 O atraso máximo, em segundos, na atualização do dicionário
-
-### DictionaryTotalBytesAllocated {#dictionarytotalbytesallocated}
-
-Total de bytes alocados por todos os dicionários carregados no momento (soma de `getBytesAllocated` de cada instância de dicionário).
-
-### DictionaryTotalCount {#dictionarytotalcount}
-
-Número total de dicionários conhecidos pelo servidor (independentemente do status de carregamento).
-
-### DictionaryTotalElementCount {#dictionarytotalelementcount}
-
-Número total de chaves armazenadas em todos os dicionários carregados no momento.
 
 ### DictionaryTotalFailedUpdates {#dictionarytotalfailedupdates}
 
@@ -249,17 +217,9 @@ Soma do tamanho do conjunto residente (VmRSS) de todos os processos em execuçã
 
 Número de processos ativos iniciados para funções definidas pelo usuário executable e executable&#95;pool, incluindo seus processos descendentes.
 
-### FilesystemCacheActiveBytes {#filesystemcacheactivebytes}
-
-Bytes únicos do sistema de arquivos virtual `cache` servidos a partir do cache na última janela de eficiência completa (`efficiency_window_sec`), arredondados para cima em grânulos de 64 KiB. Apenas os bytes servidos a partir do cache são contabilizados; uma leitura que preenche o cache não é. Um acerto contabiliza os bytes que o cache grava no buffer de leitura (um buffer, `prefetch_buffer_size` por padrão, truncado no final da leitura), e não os bytes que a consulta descomprime. Uma leitura é contabilizada quando o leitor libera o segmento de arquivo, portanto uma leitura no final de uma janela pode ser contabilizada na janela seguinte. A janela é congelada, no máximo, uma atualização de métricas assíncronas após o seu término. A soma dos bytes ativos, passivos e idle corresponde ao tamanho do cache, desconsiderando os dados temporários e os downloads em andamento.
-
 ### FilesystemCacheBytes {#filesystemcachebytes}
 
 Total de bytes no sistema de arquivos virtual `cache`. Esse cache é mantido em disco.
-
-### FilesystemCacheBytesBySegmentSize {#filesystemcachebytesbysegmentsize}
-
-Bytes no sistema de arquivos virtual `cache`, agrupados pelo tamanho do intervalo do segmento de arquivo. A chave é o limite superior inclusivo do bucket de tamanho, em bytes, ou `inf`. Dados temporários não são contabilizados. Um download é contabilizado quando o componente de download libera o segmento de arquivo.
 
 ### Capacidade do cache do sistema de arquivos virtual {#filesystemcachecapacity}
 
@@ -268,30 +228,6 @@ Capacidade total no sistema de arquivos virtual `cache`. Esse cache é mantido e
 ### FilesystemCacheFiles {#filesystemcachefiles}
 
 Número total de segmentos de arquivo em cache no sistema de arquivos virtual `cache`. Esse cache é armazenado em disco.
-
-### FilesystemCacheFileSegmentsBySize {#filesystemcachefilesegmentsbysize}
-
-O número de segmentos de arquivo no sistema de arquivos virtual `cache`, agrupados pelo tamanho do seu intervalo. A chave é o limite superior inclusivo do bucket de tamanho, em bytes, ou `inf`. Dados temporários não são contabilizados. Um download é contabilizado quando o componente de download libera o segmento de arquivo.
-
-### FilesystemCacheIdleBytes {#filesystemcacheidlebytes}
-
-Bytes do sistema de arquivos virtual `cache` em segmentos de arquivo sem nenhum acerto de cache na última janela de eficiência completa. Dados temporários não são contabilizados.
-
-### FilesystemCacheLargeSegmentsActiveBytes {#filesystemcachelargesegmentsactivebytes}
-
-A parcela de `FilesystemCacheActiveBytes` correspondente a segmentos de arquivo grandes, ou seja, aqueles com intervalo maior que `boundary_alignment`.
-
-### FilesystemCacheLargeSegmentsIdleBytes {#filesystemcachelargesegmentsidlebytes}
-
-A parcela de `FilesystemCacheIdleBytes` em segmentos de arquivo grandes, ou seja, aqueles com intervalo maior que `boundary_alignment`.
-
-### FilesystemCacheLargeSegmentsPassiveBytes {#filesystemcachelargesegmentspassivebytes}
-
-A parcela de `FilesystemCachePassiveBytes` correspondente a segmentos de arquivo grandes, ou seja, aqueles cujo intervalo é maior que `boundary_alignment`.
-
-### FilesystemCachePassiveBytes {#filesystemcachepassivebytes}
-
-Bytes do sistema de arquivos virtual `cache` não servidos pelo cache na última janela de eficiência completa, em segmentos de arquivo com pelo menos um acerto de cache. A eficiência do cache é ativo / (ativo + passivo).
 
 ### FilesystemLogsPathAvailableBytes {#filesystemlogspathavailablebytes}
 
@@ -483,7 +419,7 @@ Uma métrica interna do alocador de memória de baixo nível (jemalloc). Consult
 
 ### jemalloc.mergetree_arena.active_bytes {#jemallocmergetree_arenaactive_bytes}
 
-Total de bytes ativos no pool de arenas dedicadas do jemalloc para o MergeTree (arenas `jemalloc.mergetree_arena.count`). Ela mantém o estado de longa duração das tabelas, para todos os motores e não apenas para o MergeTree: o objeto de armazenamento e seus metadados, conforme construídos por `StorageFactory::get`, e, no caso do MergeTree, também os metadados por parte (`SerializationInfoByName`, a árvore `MergeTreeDataPartChecksums`, o cache de tamanhos de subcolunas de cada `IMergeTreeDataPart`, os maps `ColumnSize`/`IndexSize` por parte, `MinMaxIndex`, `VersionMetadataOnDisk` e o próprio objeto `MergeTreeDataPart{Compact,Wide}`), metadados compartilhados entre as partes de uma tabela (`NamesAndTypesList`, `column_name_to_position`, o map `serializations` e `ColumnsSubstreams`, consulte `SharedPartColumns.h`), além de metadados por tabela (clones de `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription` configurados por `setProperties`, a agregação `serialization_hints` e o `shared_part_columns_cache`). Tanto as partes ativas quanto as partes desatualizadas pendentes de limpeza contribuem para esse total. Ela é distinta da arena de cache e da arena JIT. As colunas por parte `system.parts.primary_key_bytes_in_memory[_allocated]` e `system.parts.index_granularity_bytes_in_memory[_allocated]` são subconjuntos dessa métrica (quando seus valores são diferentes de zero). O índice primário é alocado aqui mesmo quando pertence a `PrimaryIndexCache` (intencionalmente: realocá-lo no limite do cache poderia falhar depois que uma parte já estivesse confirmada), portanto `PrimaryIndexCacheBytes` se sobrepõe a essa métrica.
+Total de bytes ativos no pool de arenas dedicadas do jemalloc para o MergeTree (arenas `jemalloc.mergetree_arena.count`). Ela mantém o estado de longa duração das tabelas, para todos os motores e não apenas para o MergeTree: o objeto de armazenamento e seus metadados, conforme construídos por `StorageFactory::get`, e, no caso do MergeTree, também os metadados por parte (`SerializationInfoByName`, a árvore `MergeTreeDataPartChecksums`, os delegates `Poco::LRUCache<String, ColumnSize>` dentro de cada `IMergeTreeDataPart`, os maps `ColumnSize`/`IndexSize` por parte, `MinMaxIndex`, `VersionMetadataOnDisk` e o próprio objeto `MergeTreeDataPart{Compact,Wide}`), metadados compartilhados entre as partes de uma tabela (`NamesAndTypesList`, `column_name_to_position`, o map `serializations` e `ColumnsSubstreams`, consulte `SharedPartColumns.h`), além de metadados por tabela (clones de `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription` configurados por `setProperties`, a agregação `serialization_hints` e o `shared_part_columns_cache`). Tanto as partes ativas quanto as partes desatualizadas pendentes de limpeza contribuem para esse total. Ela é distinta da arena de cache e da arena de JIT. As colunas por parte `system.parts.primary_key_bytes_in_memory[_allocated]` e `system.parts.index_granularity_bytes_in_memory[_allocated]` são subconjuntos dessa métrica (quando seus valores são diferentes de zero). O índice primário é alocado aqui mesmo quando pertence a `PrimaryIndexCache` (intencionalmente: realocá-lo no limite do cache poderia falhar depois que uma parte já estivesse confirmada), portanto `PrimaryIndexCacheBytes` se sobrepõe a essa métrica.
 
 ### jemalloc.mergetree_arena.count {#jemallocmergetree_arenacount}
 
@@ -607,7 +543,7 @@ Número de entradas armazenadas no cache em memória dos logs mais recentes
 
 ### KeeperLatestLogsCacheSize {#keeperlatestlogscachesize}
 
-Memória ocupada pelo cache em memória para os logs mais recentes: as próprias entradas de log mais a sobrecarga de alocação por entrada. Este é o valor limitado por `latest_logs_cache_size_threshold`, que é ignorado para logs comprimidos (`compress_logs`)
+Memória ocupada pelo cache em memória para os logs mais recentes: as próprias entradas de log mais a sobrecarga de alocação por entrada. Este é o valor limitado por `latest_logs_cache_size_threshold`
 
 ### KeeperLatestSnapshotSize {#keeperlatestsnapshotsize}
 

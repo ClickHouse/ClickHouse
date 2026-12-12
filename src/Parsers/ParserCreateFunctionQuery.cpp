@@ -11,8 +11,6 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/ParserDataType.h>
 #include <Parsers/ParserCreateQuery.h>
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -120,7 +118,7 @@ bool ParserCreateFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
             ParserToken s_lparen(TokenType::OpeningRoundBracket);
             ParserToken s_rparen(TokenType::ClosingRoundBracket);
 
-            VectorWithMemoryTracking<std::pair<String, ASTPtr>> engine_arguments;
+            std::vector<std::pair<String, ASTPtr>> engine_arguments;
             if (s_lparen.ignore(pos, expected))
             {
                 if (!s_rparen.ignore(pos, expected))
@@ -387,9 +385,9 @@ bool ParserCreateFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
     return false;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserCreateFunctionQuery::getDocumentation() const
+std::map<String, Documentation> ParserCreateFunctionQuery::getDocumentation() const
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
+    std::map<String, Documentation> documentation;
 
     documentation["CREATE FUNCTION"] =
     {

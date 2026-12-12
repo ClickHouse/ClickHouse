@@ -8,6 +8,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 PORT_FILE=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}.XXXXXX.port")
+CONFIG_FILE=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}.XXXXXX.xml")
 
 python3 -c "
 import threading
@@ -65,7 +66,7 @@ server.serve_forever()
 " &
 PROXY_PID=$!
 
-trap 'kill $PROXY_PID 2>/dev/null; wait $PROXY_PID 2>/dev/null; rm -f "$PORT_FILE"' EXIT
+trap 'kill $PROXY_PID 2>/dev/null; wait $PROXY_PID 2>/dev/null; rm -f "$PORT_FILE" "$CONFIG_FILE"' EXIT
 
 for _ in {1..300}; do
     [ -s "$PORT_FILE" ] && break
@@ -74,6 +75,18 @@ done
 PROXY_PORT=$(cat "$PORT_FILE")
 [ -n "$PROXY_PORT" ] || { echo 'the proxy did not start'; exit 1; }
 
-https_proxy="http://127.0.0.1:${PROXY_PORT}" no_proxy="" ${CLICKHOUSE_LOCAL} --query "SELECT * FROM s3('https://s3.amazonaws.com/bucket/data.csv', NOSIGN, 'CSV', 'x UInt8')" \
-    -- --proxy.disable_tunneling_for_https_requests_over_http_proxy=1 --s3.bucket.endpoint=https://s3.amazonaws.com/bucket/ --s3.bucket.region=eu-central-1
+# On 26.10 an `<s3>` section given only on the command line is ignored, so it goes into a config file.
+cat > "$CONFIG_FILE" <<'EOF'
+<clickhouse>
+    <s3>
+        <bucket>
+            <endpoint>https://s3.amazonaws.com/bucket/</endpoint>
+            <region>eu-central-1</region>
+        </bucket>
+    </s3>
+</clickhouse>
+EOF
+
+https_proxy="http://127.0.0.1:${PROXY_PORT}" no_proxy="" ${CLICKHOUSE_LOCAL} --config-file "$CONFIG_FILE" --query "SELECT * FROM s3('https://s3.amazonaws.com/bucket/data.csv', NOSIGN, 'CSV', 'x UInt8')" \
+    -- --proxy.disable_tunneling_for_https_requests_over_http_proxy=1
 ${CLICKHOUSE_CURL} -sS "http://127.0.0.1:${PROXY_PORT}/log"

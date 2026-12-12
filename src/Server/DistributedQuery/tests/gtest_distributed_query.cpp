@@ -32,7 +32,6 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
-#include <IO/ReadHelpers.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/Session.h>
 #include <Processors/Chunk.h>
@@ -73,8 +72,6 @@
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/ConfigHelper.h>
 #include <Core/ServerUUID.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace DB
@@ -90,7 +87,7 @@ public:
     {
     }
 
-    [[nodiscard]] String getName() const override { return "ReadFromFile"; }
+    String getName() const override { return "ReadFromFile"; }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & /*settings*/) override
     {
@@ -158,9 +155,9 @@ public:
         updateInputHeaders({input_header_});
     }
 
-    [[nodiscard]] String getName() const override { return "PrintTSV"; }
+    String getName() const override { return "PrintTSV"; }
 
-    [[nodiscard]] bool hasOutputStream() const { return false; }
+    bool hasOutputStream() const { return false; }
 
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings & /*settings*/) override
     {
@@ -244,6 +241,8 @@ static QueryPlan createHashJoinQueryPlan(const String & data_a, const String & d
 {
     const String file_name_a = "/tmp/file_a";
     const String file_name_b = "/tmp/file_b";
+//    const size_t num_shards_a = 3;
+//    const size_t num_shards_b = 2;
     const size_t replicate_input_count = 2; // Replicate the same data many times just for testing
 
     SharedHeader header_a = prepareSourceFileInNativeFormat(file_name_a, data_a, replicate_input_count);
@@ -305,14 +304,14 @@ static QueryPlan createHashJoinQueryPlan(const String & data_a, const String & d
             std::move(join_info),
             std::move(join_expression_actions),
             std::move(required_output_columns),
-            UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
+            std::unordered_map<String, const ActionsDAG::Node *>{},
             false,
             join_settings,
             SortingStep::Settings(query_context->getSettingsRef()));
 
         join_step->setStepDescription("Join");
 
-        QueryPlanPtrs plans;
+        std::vector<QueryPlanPtr> plans;
         plans.emplace_back(std::make_unique<QueryPlan>(std::move(left_plan)));
         plans.emplace_back(std::make_unique<QueryPlan>(std::move(right_plan)));
 
@@ -590,164 +589,6 @@ TEST_F(DistributedQueryTest, ShuffleHashJoin)
     executeTestWithExchangeKind("Streaming");
 }
 
-namespace DB
-{
-namespace ErrorCodes
-{
-    extern const int NO_ELEMENTS_IN_CONFIG;
-    extern const int SUPPORT_IS_DISABLED;
-    extern const int INVALID_CONFIG_PARAMETER;
-}
-}
-
-/// Planning must size a query's distributed plan from the stateless-worker cluster it selects via
-/// `distributed_plan_worker_cluster`, and reject an unusable selection instead of silently planning
-/// zero workers. Covers default/named selection, the named default (`default_cluster_name`), and the
-/// no-default (symmetric) config where a query must name its cluster.
-TEST_F(DistributedQueryTest, StatelessWorkerClusterPlanSizing)
-{
-    auto apply_config = [&](const std::string & sw_block)
-    {
-        const std::string xml = "<clickhouse>\n"
-            "<remote_servers><two><shard>"
-            "<replica><host>pair-a</host><port>9000</port></replica>"
-            "<replica><host>pair-b</host><port>9000</port></replica>"
-            "</shard></two></remote_servers>\n" + sw_block + "</clickhouse>\n";
-        DB::WriteBufferFromFile f("./sw_cluster_config_for_test.xml");
-        DB::writeText(xml, f);
-        f.finalize();
-        DB::ConfigProcessor processor("./sw_cluster_config_for_test.xml", true, true);
-        auto loaded = processor.loadConfig(false);
-        getContext().context->setConfig(loaded.configuration);
-        getContext().context->setClustersConfig(loaded.configuration);
-        /// Planning resolves providers through the process-global registry; keep its cached providers
-        /// in step with each sub-config.
-        getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRef());
-    };
-
-    auto make_query_context = [&](const String & cluster, UInt64 workers_num)
-    {
-        auto context = Context::createCopy(getContext().context);
-        context->setSetting("distributed_plan_workers_num", workers_num);
-        context->setSetting("distributed_plan_worker_cluster", cluster);
-        context->setQueryContext(context);
-        return context;
-    };
-
-    auto plan_nodes = [&](const String & cluster, UInt64 workers_num) -> size_t
-    {
-        return getCascadesPlanningNodeCount(make_query_context(cluster, workers_num));
-    };
-
-    auto expect_rejected = [&](const String & cluster, int expected_code)
-    {
-        try
-        {
-            getCascadesPlanningNodeCount(make_query_context(cluster, 5));
-            FAIL() << "expected planning to reject cluster '" << cluster << "'";
-        }
-        catch (const DB::Exception & e)
-        {
-            EXPECT_EQ(e.code(), expected_code);
-        }
-    };
-
-    /// A static cluster plans for its configured workers, regardless of the requested count.
-    apply_config(R"(
-    <stateless_worker_client>
-        <enabled>1</enabled>
-        <host>default-host</host>
-        <clusters>
-            <stat><host>stat-host</host></stat>
-            <pair><cluster>two</cluster></pair>
-            <sourceless><enabled>1</enabled></sourceless>
-        </clusters>
-    </stateless_worker_client>
-)");
-    EXPECT_EQ(plan_nodes("", 5), 1u);
-    EXPECT_EQ(plan_nodes("stat", 5), 1u);
-    EXPECT_EQ(plan_nodes("pair", 5), 2u);
-    expect_rejected("nope", DB::ErrorCodes::NO_ELEMENTS_IN_CONFIG);       /// unknown cluster
-    expect_rejected("sourceless", DB::ErrorCodes::NO_ELEMENTS_IN_CONFIG); /// configured but names no worker source
-
-    /// Planning resolves the cluster from the query-level context, not the ambient (subquery) one, so a
-    /// copied context overriding `distributed_plan_worker_cluster` cannot plan a different topology
-    /// than execution allocates from.
-    {
-        auto query_ctx = make_query_context("pair", 5);
-        auto ambient_ctx = Context::createCopy(query_ctx);
-        ambient_ctx->setSetting("distributed_plan_worker_cluster", String("stat"));
-        EXPECT_EQ(getCascadesPlanningNodeCount(ambient_ctx), 2u);
-    }
-
-    /// A named default: the flat block is reachable both by an empty value and by its `default_cluster_name`.
-    apply_config(R"(
-    <stateless_worker_client>
-        <enabled>1</enabled>
-        <default_cluster_name>main</default_cluster_name>
-        <cluster>two</cluster>
-    </stateless_worker_client>
-)");
-    EXPECT_EQ(plan_nodes("", 5), 2u);
-    EXPECT_EQ(plan_nodes("main", 5), 2u);
-
-    /// No default (symmetric config): the flat block names no worker source, only `clusters.<name>`.
-    /// An empty selection is rejected; a named cluster still resolves.
-    apply_config(R"(
-    <stateless_worker_client>
-        <enabled>1</enabled>
-        <clusters>
-            <stat><host>stat-host</host></stat>
-        </clusters>
-    </stateless_worker_client>
-)");
-    expect_rejected("", DB::ErrorCodes::NO_ELEMENTS_IN_CONFIG);
-    EXPECT_EQ(plan_nodes("stat", 5), 1u);
-
-    /// Client disabled: the default (empty) selection plans locally (0 nodes), but an explicitly named
-    /// cluster is rejected rather than silently planning local.
-    apply_config(R"(
-    <stateless_worker_client>
-        <enabled>0</enabled>
-        <clusters>
-            <stat><host>stat-host</host></stat>
-        </clusters>
-    </stateless_worker_client>
-)");
-    EXPECT_EQ(plan_nodes("", 5), 0u);
-    expect_rejected("stat", DB::ErrorCodes::SUPPORT_IS_DISABLED);
-
-    /// A `default_cluster_name` that also names a cluster under `clusters` selects the default
-    /// cluster (one node here), not the named one (two nodes).
-    apply_config(R"(
-    <stateless_worker_client>
-        <enabled>1</enabled>
-        <default_cluster_name>blue</default_cluster_name>
-        <host>default-host</host>
-        <clusters>
-            <blue><cluster>two</cluster></blue>
-        </clusters>
-    </stateless_worker_client>
-)");
-    EXPECT_EQ(plan_nodes("", 5), 1u);
-    EXPECT_EQ(plan_nodes("blue", 5), 1u);
-
-    /// A cluster must name exactly one worker source; multiple sources are an ambiguous config and are
-    /// rejected rather than silently resolved by precedence.
-    apply_config(R"(
-    <stateless_worker_client>
-        <enabled>1</enabled>
-        <cluster>two</cluster>
-        <host>stray-host</host>
-        <clusters>
-            <multi><cluster>two</cluster><host>some-host</host></multi>
-        </clusters>
-    </stateless_worker_client>
-)");
-    expect_rejected("multi", DB::ErrorCodes::INVALID_CONFIG_PARAMETER);
-    expect_rejected("", DB::ErrorCodes::INVALID_CONFIG_PARAMETER);
-}
-
 /// A stream with no columns (case of `SELECT count()`) carries only row counts, so its chunks are
 /// told apart from the end-of-data marker by the row count alone.
 TEST_F(DistributedQueryTest, InMemoryExchangeStreamWithoutColumns)
@@ -820,7 +661,7 @@ RuntimeFilterReceiveDescriptor makeDescriptor(const String & key, const DataType
     return descriptor;
 }
 
-String serializeTaskWithDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> descriptors)
+String serializeTaskWithDescriptors(std::vector<RuntimeFilterReceiveDescriptor> descriptors)
 {
     DistributedQueryTaskDescription description;
     description.serialization_version = DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_RUNTIME_FILTERS;
@@ -837,8 +678,8 @@ String serializeTaskWithDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiv
 /// The restored task serializes to the same bytes, so no field of a descriptor is lost on the way.
 TEST(DistributedTaskSerialization, RuntimeFilterDescriptorsRoundTrip)
 {
-    auto first = makeDescriptor("key_a", make_intrusive<DataTypeUInt64>(), ExchangeStreamId("ex1", "1", "0"));
-    auto second = makeDescriptor("key_b", make_intrusive<DataTypeString>(), ExchangeStreamId("ex2", "0", "1"));
+    auto first = makeDescriptor("key_a", std::make_shared<DataTypeUInt64>(), ExchangeStreamId("ex1", "1", "0"));
+    auto second = makeDescriptor("key_b", std::make_shared<DataTypeString>(), ExchangeStreamId("ex2", "0", "1"));
     second.geometry.pass_ratio_threshold_for_disabling = 0.25;
     second.geometry.max_ratio_of_set_bits_in_bloom_filter = 0.15;
     const String bytes = serializeTaskWithDescriptors({first, second});
@@ -855,11 +696,11 @@ TEST(DistributedTaskSerialization, RuntimeFilterDescriptorsRoundTrip)
 /// `deserializeTask` rejects descriptors that a correct initiator never sends.
 TEST(DistributedTaskSerialization, InvalidRuntimeFilterDescriptorsAreRejected)
 {
-    auto valid = makeDescriptor("key_a", make_intrusive<DataTypeUInt64>(), ExchangeStreamId("ex", "0", "0"));
+    auto valid = makeDescriptor("key_a", std::make_shared<DataTypeUInt64>(), ExchangeStreamId("ex", "0", "0"));
     auto without_key = valid;
     without_key.filter_key.clear();
 
-    const std::vector<std::pair<const char *, VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor>>> cases = {
+    const std::vector<std::pair<const char *, std::vector<RuntimeFilterReceiveDescriptor>>> cases = {
         {"an empty filter key", {without_key}},
         {"a duplicate filter key", {valid, valid}},
     };
