@@ -5,15 +5,15 @@ SET enable_adaptive_set = 1, max_threads = 4, max_threads_min_free_memory_per_th
 SET max_bytes_before_external_set = 0, max_bytes_ratio_before_external_set = 0;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
--- A small set and a set of regions, with probes that mostly miss, so the filter settles them, and probes that all
+-- A small set and a partitioned set, with probes that mostly miss, so the filter settles them, and probes that all
 -- match, so the filter switches off.
 SELECT 'small set', count() FROM numbers(4000) WHERE (number, toString(number)) IN (SELECT number * 3, toString(number * 3) FROM numbers(1000));
-SELECT 'regions, misses', count() FROM numbers(1000000) WHERE (number, toString(number)) IN (SELECT number * 31, toString(number * 31) FROM numbers(100000));
-SELECT 'regions, matches', count() FROM numbers(300000) WHERE (number % 100000, toString(number % 100000)) IN (SELECT number, toString(number) FROM numbers(100000));
+SELECT 'partitioned set, misses', count() FROM numbers(1000000) WHERE (number, toString(number)) IN (SELECT number * 31, toString(number * 31) FROM numbers(100000));
+SELECT 'partitioned set, matches', count() FROM numbers(300000) WHERE (number % 100000, toString(number % 100000)) IN (SELECT number, toString(number) FROM numbers(100000));
 
--- A `FixedString` too long to pack is a row that carries a tag too: a small set and a set of regions.
+-- A `FixedString` too long to pack is a row that carries a tag too: a small set and a partitioned set.
 SELECT 'long fixed string, small set', count() FROM numbers(4000) WHERE toFixedString(hex(sipHash128(number)), 40) IN (SELECT toFixedString(hex(sipHash128(number * 3)), 40) FROM numbers(1000));
-SELECT 'long fixed string, regions', count() FROM numbers(1000000) WHERE toFixedString(hex(sipHash128(number)), 40) IN (SELECT toFixedString(hex(sipHash128(number * 31)), 40) FROM numbers(100000));
+SELECT 'long fixed string, partitioned set', count() FROM numbers(1000000) WHERE toFixedString(hex(sipHash128(number)), 40) IN (SELECT toFixedString(hex(sipHash128(number * 31)), 40) FROM numbers(100000));
 
 -- Every width of a part of the tag: numbers of 1 to 32 bytes, a `FixedString` of another width, strings shorter and
 -- longer than 16 bytes, and a `Nullable` string.
@@ -41,5 +41,5 @@ INSERT INTO sparse_probes SELECT if(number % 16 = 0, number, 0), if(number % 16 
 SELECT 'sparse probe', count() FROM sparse_probes WHERE (a, s) IN (SELECT number * 32, toString(number * 32) FROM numbers(100000));
 DROP TABLE sparse_probes;
 
--- The set on disk keeps the fingerprints without their tags, as the tables do, so its probes compute no tag.
+-- The set on disk holds the fingerprints with their tags, as the tables do, so its probes compute their tags too.
 SELECT 'on disk', count() FROM numbers(1000000) WHERE (number, toString(number)) IN (SELECT number * 3, toString(number * 3) FROM numbers(300000)) SETTINGS max_bytes_before_external_set = 1;

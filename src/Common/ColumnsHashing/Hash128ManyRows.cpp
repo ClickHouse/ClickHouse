@@ -247,11 +247,11 @@ void Hash128ManyRows::buildRange(size_t begin, size_t end, UInt128 * __restrict 
 #endif
 }
 
-void Hash128ManyRows::markRepeatedRows(size_t begin, size_t end, UInt8 * skip) const
+size_t Hash128ManyRows::markRepeatedRows(size_t begin, size_t end, UInt8 * skip) const
 {
     chassert(hashesRowsInBatches());
     if (end - begin < 2)
-        return;
+        return 0;
 
     /// `repeated[i]`: row `begin + i` has the bytes that `hash128` hashes for row `begin + i - 1`. Each part is compared for
     /// all the rows, so that the loops over fixed-size values vectorize.
@@ -317,8 +317,14 @@ void Hash128ManyRows::markRepeatedRows(size_t begin, size_t end, UInt8 * skip) c
 
     /// A row that repeats the previous one has its hash, unless the previous one is skipped by the caller: then the row is
     /// hashed, which costs only the hashing. From the last row down, so that `skip[row - 1]` is the caller's.
+    size_t marked = 0;
     for (size_t row = end - 1; row > begin; --row)
-        skip[row] |= same[row] & !skip[row - 1];
+    {
+        const UInt8 repeats = same[row] & !skip[row - 1] & !skip[row];
+        skip[row] |= repeats;
+        marked += repeats;
+    }
+    return marked;
 }
 
 template <typename RowAt>

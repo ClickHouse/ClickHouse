@@ -1,15 +1,16 @@
--- The tables and the set on disk store the fingerprints of long strings and of tagged rows without their
--- tags, which only the filter of tags holds. So a probe computes tags only for the blocks that test the
--- filter, and probes that all match switch the filter off. Each count matches the ordinary set.
+-- The tables and the set on disk hold the whole fingerprints of long strings and of tagged rows, with their tags, so
+-- a lookup compares the tag as well. A probe computes the tag of each row: the blocks that test the filter of tags
+-- compute it first, and the blocks that skip the filter, as when all probes match, compute it with the hash. Each
+-- count matches the ordinary set.
 
 SET enable_adaptive_set = 1, max_threads = 4, max_threads_min_free_memory_per_thread = 0;
 SET max_bytes_before_external_set = 0, max_bytes_ratio_before_external_set = 0;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
--- Long strings whose probes all match, in a small set and in a set of regions.
+-- Long strings whose probes all match, in a small set and in a partitioned set.
 SELECT 'long strings, small set', count() FROM numbers(100000)
 WHERE concat('https://example.com/', toString(number % 1000)) IN (SELECT concat('https://example.com/', toString(number)) FROM numbers(1000));
-SELECT 'long strings, regions', count() FROM numbers(1000000)
+SELECT 'long strings, partitioned set', count() FROM numbers(1000000)
 WHERE concat('https://example.com/', toString(number % 100000)) IN (SELECT concat('https://example.com/', toString(number)) FROM numbers(100000));
 
 -- A small set of tagged rows goes to disk with the keys of its table when the query first probes it.

@@ -146,7 +146,7 @@ private:
             bool inserted = false;
             for (const Key fingerprint : fingerprints)
             {
-                table->emplace(Hashes::storedKey(fingerprint), it, inserted);
+                table->emplace(fingerprint, it, inserted);
                 if constexpr (Hashes::has_tags)
                 {
                     if (inserted && FilteredKeys<Table, Hashes>::hasTag(fingerprint))

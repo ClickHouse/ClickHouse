@@ -26,9 +26,10 @@ public:
     /// Whether `buildRange` hashes the rows in batches, rather than with `build` for each row.
     [[nodiscard]] bool hashesRowsInBatches() const { return layout != Layout::PerRow; }
 
-    /// Sets `skip[i]` for the rows [begin, end) whose hashed bytes are those of the last row before them that is not
-    /// skipped, so that their `build` is that of this row. Requires `hashesRowsInBatches`.
-    void markRepeatedRows(size_t begin, size_t end, UInt8 * skip) const;
+    /// Marks in `skip` the rows [begin + 1, end) whose hashed bytes are those of the row before them, unless `skip`
+    /// marks one of the two, so that their `build` is that of the row before them. `skip` is indexed by the row.
+    /// Requires `hashesRowsInBatches`. Returns the number of rows that it marked.
+    size_t markRepeatedRows(size_t begin, size_t end, UInt8 * skip) const;
 
     /// Sets `keys[i]` to `build(begin + rows[i])` for `i` in [0, num_rows).
     void buildListedRows(size_t begin, const UInt32 * rows, size_t num_rows, UInt128 * __restrict keys);

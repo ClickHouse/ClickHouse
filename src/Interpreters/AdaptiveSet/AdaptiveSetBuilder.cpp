@@ -263,8 +263,12 @@ private:
         std::mutex mutex;
         std::variant<Held, Routed, Spilled> phase;
 
-        /// The fingerprints that came into the stream, before it dropped repeats.
+        /// The fingerprints that the stream computed, before its `RepeatFilter` dropped repeats.
         size_t input_fingerprints = 0;
+
+        /// Whether the stream skips the hashes of rows that repeat the row before them (see
+        /// `FingerprintEncoding::RepeatSkipping`).
+        FingerprintEncoding::RepeatSkipping repeat_skipping;
     };
 
     /// Returns the bytes of the fingerprints that `stream` buffers: in its buckets, and in the set of its
@@ -340,7 +344,7 @@ private:
                 Chunks & chunks = std::get<Held>(stream.phase).chunks;
                 for (const auto & chunk : chunks)
                 {
-                    const ColumnPtr fingerprints = computeFingerprints(chunk.getColumns());
+                    const ColumnPtr fingerprints = computeFingerprints(chunk.getColumns(), &stream.repeat_skipping);
                     const auto & data = assert_cast<const ColumnVector<Key> &>(*fingerprints).getData();
                     consume_column(std::span<const Key>(data.data(), data.size()));
                 }
@@ -423,7 +427,7 @@ private:
     /// stream, or no stream is active.
     void routeColumns(Stream & stream, const Columns & columns)
     {
-        ColumnPtr fingerprints = computeFingerprints(columns);
+        ColumnPtr fingerprints = computeFingerprints(columns, &stream.repeat_skipping);
         if (fingerprints->empty())
             return;
 
@@ -518,17 +522,7 @@ private:
         const size_t bytes_before = runBytes(stream);
         if (!run_builder)
             run_builder.emplace(spill_run_bytes);
-        /// The set on disk holds stored fingerprints, as the tables do (see `FingerprintEncoding`).
-        std::span<const Key> stored_fingerprints = fingerprints;
-        PODArray<Key> converted;
-        if constexpr (Hashes::has_tags)
-        {
-            converted.resize(fingerprints.size());
-            for (size_t i = 0; i < fingerprints.size(); ++i)
-                converted[i] = Hashes::storedKey(fingerprints[i]);
-            stored_fingerprints = {converted.data(), converted.size()};
-        }
-        auto run = run_builder->add(stored_fingerprints);
+        auto run = run_builder->add(fingerprints);
         accountRunBytes(stream, bytes_before);
         if (run)
             addRunToDisk(std::move(*run));

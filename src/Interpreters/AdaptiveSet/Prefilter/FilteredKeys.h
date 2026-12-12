@@ -13,39 +13,42 @@
 namespace DB
 {
 
-/// The keys of a set in `Table`, a `HashSet` or a `RegionHashSet` of stored fingerprints (see
+/// The keys of a set in `Table`, a `HashSet` or a `PartitionedHashSet` of fingerprints (see
 /// `FingerprintEncoding`), behind the filters of its keys, which settle most probes of absent keys before the
 /// table. Each key is in the filter of its kind (see `hasTag`):
 /// - a key with a tag, in the filter of tags (`TagFilter`), which probes test before they compute their
 ///   fingerprints (see `FingerprintEncoding::containsTagged`); only hash policies with tags have one;
-/// - any other key, in the filter of hashes (`HashFilter`) by its region hash, when the build gives one. A
+/// - any other key, in the filter of hashes (`HashFilter`) by its hash, when the build gives one. A
 ///   probe with a tag passes this filter, which does not hold such keys, because the filter of tags has
 ///   tested it before.
 ///
 /// The table alone answers every probe. A batch goes through the filter of hashes only when the filter
 /// settles most of a sample of the batch (see `pays`), because when most lookups find their key, the filter
 /// only adds its test. The build fills the filters with the table: a small set notes the tags while it
-/// inserts the keys, and fills the filter of hashes in a pass over its table; a set of regions fills both
-/// while its threads fill the regions (see `planForm`).
+/// inserts the keys, and fills the filter of hashes in a pass over its table; a partitioned set fills the
+/// filter of hashes while its threads fill its buckets, and the filter of tags in a stage after them (see
+/// `PartitionedHashSetBuild`).
 template <typename Table, typename Hashes>
 class FilteredKeys
 {
 public:
     using key_type = typename Table::key_type;
 
-    /// The keys of `table` behind `hash_filter` and `tag_filter`, either null when the build gives none. The
-    /// caller guarantees that each filter holds the keys of `table` of its kind: the filter of hashes by
-    /// their region hashes, the filter of tags by their tags, whose fill has finished.
+    /// The keys of `table` behind `hash_filter` and `tag_filter`. The filter of tags exists exactly for keys
+    /// with tags (`Hashes::has_tags`), and the filter of hashes when the build gives one. The caller
+    /// guarantees that each filter holds the keys of `table` of its kind: the filter of hashes by their
+    /// hashes, the filter of tags by their tags, whose fill has finished.
     FilteredKeys(
         std::unique_ptr<Table> table_, std::unique_ptr<HashFilter> hash_filter_, std::unique_ptr<TagFilter> tag_filter_)
         : table(std::move(table_))
         , hash_filter(std::move(hash_filter_))
         , tag_filter(std::move(tag_filter_))
     {
+        chassert((tag_filter != nullptr) == Hashes::has_tags);
     }
 
-    /// Whether `key`, a fingerprint or a stored fingerprint, has a tag, so that it belongs to the filter of
-    /// tags rather than to the filter of hashes. `storedKey` keeps what this reads.
+    /// Whether `key`, a fingerprint, has a tag, so that it belongs to the filter of tags rather than to the
+    /// filter of hashes.
     static bool hasTag(key_type key)
     {
         if constexpr (Hashes::has_tags)

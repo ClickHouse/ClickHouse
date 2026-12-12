@@ -1,8 +1,8 @@
 small set	1000
-regions, misses	32259
-regions, matches	300000
+partitioned set, misses	32259
+partitioned set, matches	300000
 long fixed string, small set	1000
-long fixed string, regions	32259
+long fixed string, partitioned set	32259
 every width	33334
 between the windows	50000
 nulls	137143

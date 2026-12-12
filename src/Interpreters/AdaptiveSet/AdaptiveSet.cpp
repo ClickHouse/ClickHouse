@@ -47,7 +47,7 @@ void AdaptiveSet::containsBatch(const ColumnRawPtrs & key_columns, std::span<UIn
 {
     if (const auto * keys_on_disk = std::get_if<KeysOnDisk>(&keys))
     {
-        const ColumnPtr fingerprints = encoding.computeStoredFingerprints(key_columns, found.size());
+        const ColumnPtr fingerprints = encoding.computeFingerprints(key_columns, found.size(), /*null_map=*/nullptr);
         (*keys_on_disk)->containsBatch(*fingerprints, found);
         return;
     }
@@ -65,14 +65,25 @@ void AdaptiveSet::containsBatch(const ColumnRawPtrs & key_columns, std::span<UIn
             return;
         }
 
-        const ColumnPtr fingerprints = encoding.computeStoredFingerprints(key_columns, found.size());
+        const ColumnPtr fingerprints = encoding.computeFingerprints(key_columns, found.size(), /*null_map=*/nullptr);
         const auto & data = assert_cast<const ColumnVector<typename Form::key_type> &>(*fingerprints).getData();
         form->containsBatch({data.data(), data.size()}, found);
     }, std::get<KeysInMemory>(keys));
 }
 
-template <typename Consume>
-void AdaptiveSet::readFingerprints(size_t max_rows, Consume && consume) const
+void AdaptiveSet::decode(MutableColumns & key_columns) const
+{
+    chassert(isInMemory());
+    std::visit([&]<typename Form>(const std::unique_ptr<Form> & form)
+    {
+        /// The decoded columns hold every key, so the fingerprints are read into one column as well.
+        auto fingerprints = ColumnVector<typename Form::key_type>::create();
+        form->appendKeysTo(fingerprints->getData());
+        encoding.decode(*fingerprints, key_columns);
+    }, std::get<KeysInMemory>(keys));
+}
+
+std::unique_ptr<AdaptiveSet> AdaptiveSet::spill(DiskSetBuilder & builder, size_t max_rows) const
 {
     chassert(isInMemory());
     std::visit([&]<typename Form>(const std::unique_ptr<Form> & form)

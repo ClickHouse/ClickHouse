@@ -19,12 +19,10 @@ using Sizes = std::vector<size_t>;
 
 /// Turns the keys of a set into fingerprints: unsigned integers of a fixed width that stand for the keys.
 /// `forSet` fixes the encoding of a set from the method of its table (see `Kind`). Some fingerprints carry a
-/// tag, a cheap hash of the key that only the filter of tags holds (see `TagFilter`):
-/// - the build computes fingerprints with their tags (`computeFingerprints`) and gives the tags to the
-///   filter;
-/// - an adaptive set holds its keys, in memory or in a `DiskSet`, as fingerprints without tags, the stored
-///   fingerprints (see `storedKey` in `FingerprintHashes.h`), and looks up a probe by its stored fingerprint
-///   (`computeStoredFingerprints`, `containsTagged`).
+/// tag, a cheap hash of the key in place of 32 bits of their hash, which the filter of tags holds as well
+/// (see `TagFilter`). The tables and the set on disk hold whole fingerprints, so a lookup compares the tag
+/// too, and a probe tests its tag first and computes the rest of its fingerprint only when the filter passes
+/// it (`containsTagged`).
 class FingerprintEncoding
 {
 public:
@@ -76,24 +74,50 @@ public:
     /// Whether `decode` can turn the fingerprints back into the keys.
     [[nodiscard]] bool canDecode() const { return kind == Kind::FixedSize; }
 
-    /// Computes the fingerprints of the rows of `key_columns`, keys of the set, with the tags that the build
-    /// gives to the filter of tags, and skips the rows marked in `null_map`. Without a null map, the
-    /// fingerprints keep the positions of their rows.
-    [[nodiscard]] ColumnPtr computeFingerprints(const ColumnRawPtrs & key_columns, size_t rows, ConstNullMapPtr null_map) const;
+    /// Whether the encoding of `set` can turn its fingerprints back into the keys (see `canDecode`), without
+    /// creating the encoding.
+    [[nodiscard]] static bool canDecodeKeysOf(const Set & set);
 
-    /// Computes the stored fingerprints of the rows of `key_columns`, in the positions of their rows. They
-    /// have no tag, so a probe that does not test the filter of tags computes none.
-    [[nodiscard]] ColumnPtr computeStoredFingerprints(const ColumnRawPtrs & key_columns, size_t rows) const;
+    /// Decides, block by block, whether the rows of keys whose fingerprints are hashes are compared with the
+    /// row before them, so that a repeated row gets no hash: the strings of 16 bytes or more of `Strings`, and
+    /// the rows of `TaggedRowHashes` that are hashed in batches. The comparison is on at the start and stays on
+    /// while at least one compared row in 8 repeats. While it is off, the fingerprints or tags that a block
+    /// computes anyway show whether neighboring rows repeat that often again. A stream of the build keeps one
+    /// across its chunks, and a probe keeps one per call.
+    class RepeatSkipping
+    {
+    public:
+        [[nodiscard]] bool isOn() const { return on; }
+
+        /// Records that `repeats` of the `rows` rows of a block repeat the row before them: the rows that
+        /// the comparison marked while it is on, or the neighbors with equal fingerprints or tags while it
+        /// is off.
+        void recordBlock(size_t repeats, size_t rows) { on = pays(repeats, rows); }
+
+    private:
+        /// Skipping the repeats pays for comparing the rows when at least one row in 8 repeats: the comparison
+        /// of a row costs a small part of the hash and the tag that a repeat saves.
+        static bool pays(size_t repeats, size_t rows) { return 8 * repeats >= rows; }
+
+        bool on = true;
+    };
+
+    /// Computes the fingerprints of the keys in the rows of `key_columns`, with their tags, and skips the rows
+    /// marked in `null_map`. The fingerprints are in row order. With `repeat_skipping` on, a row with the key
+    /// of the row before it gives no fingerprint either (see `RepeatSkipping`). Without a null map and
+    /// without `repeat_skipping`, the fingerprints keep the positions of their rows, as the probes need.
+    [[nodiscard]] ColumnPtr computeFingerprints(
+        const ColumnRawPtrs & key_columns, size_t rows, ConstNullMapPtr null_map, RepeatSkipping * repeat_skipping = nullptr) const;
 
     /// Appends the keys that `fingerprints` stand for to `key_columns`. The caller guarantees `canDecode`.
     void decode(const IColumn & fingerprints, MutableColumns & key_columns) const;
 
-    /// Looks up a span of stored fingerprints in the table of a set and sets whether each is a key.
+    /// Looks up a span of fingerprints in the table of a set and sets whether each is a key.
     using LookUp = std::function<void(std::span<const UInt128>, std::span<UInt8>)>;
 
     /// Sets `found[row]` to whether row `row` of `key_columns` is a key of a set whose keys carry tags (the
     /// kinds `Strings` and `TaggedRowHashes`): `tag_filter` holds the tags of its keys, and `look_up` looks
-    /// up stored fingerprints in its table. The filter settles most absent keys with tags before their
+    /// up fingerprints in its table. The filter settles most absent keys with tags before their
     /// SipHash and their lookup. The caller guarantees a set built with this encoding, and probe columns
     /// prepared as `Set::prepareKeyColumns` prepares the keys: cast to the key types and without wrappers.
     void containsTagged(const TagFilter & tag_filter, const ColumnRawPtrs & key_columns, std::span<UInt8> found, const LookUp & look_up) const;
@@ -113,6 +137,7 @@ private:
 
     /// The sizes of the key columns, which fixed-size keys pack into a fingerprint (see `Set::getKeySizes`).
     Sizes key_sizes;
+
     /// The random key of the SipHash of strings, and of the tags of rows.
     SipHashKey hash_key{};
 

@@ -86,13 +86,6 @@ struct PrehashedTaggedFingerprintHashes : PrehashedFingerprintHashes
         hashed.items[1] = (hashed.items[1] & ~tag_mask) | (UInt64(tag) << tag_shift);
         return hashed;
     }
-
-    /// Returns `hashed` with the bits under `tag_mask` cleared.
-    static UInt128 withoutTag(UInt128 hashed)
-    {
-        hashed.items[1] &= ~tag_mask;
-        return hashed;
-    }
 };
 
 /// The hashes of the fingerprints of strings (see `FingerprintEncoding::Kind::Strings`). A string of 16 bytes
@@ -101,11 +94,8 @@ struct PrehashedTaggedFingerprintHashes : PrehashedFingerprintHashes
 struct PrehashedStringFingerprintHashes : PrehashedTaggedFingerprintHashes
 {
     /// Whether `fingerprint` belongs to a string of 16 bytes or more, which has a tag. The flag of such a
-    /// string lies outside the bits of the tag, so a stored fingerprint keeps it.
+    /// string lies outside the bits of the tag, so `withTag` keeps it.
     static bool hasTag(UInt128 fingerprint) { return (fingerprint.items[1] & PackedStringKey::hashed_flag) != 0; }
-
-    /// The stored fingerprint of `fingerprint`: a long string without its tag, a short string as it is.
-    static UInt128 storedKey(UInt128 fingerprint) { return hasTag(fingerprint) ? withoutTag(fingerprint) : fingerprint; }
 };
 
 /// The hashes of the fingerprints of rows hashed as a whole that carry tags (see
@@ -116,9 +106,6 @@ struct PrehashedTaggedRowFingerprintHashes : PrehashedTaggedFingerprintHashes
     static constexpr bool has_untagged_keys = false;
 
     static bool hasTag(UInt128 /*fingerprint*/) { return true; }
-
-    /// The stored fingerprint of `fingerprint`: the row hash without its tag.
-    static UInt128 storedKey(UInt128 fingerprint) { return withoutTag(fingerprint); }
 };
 
 }

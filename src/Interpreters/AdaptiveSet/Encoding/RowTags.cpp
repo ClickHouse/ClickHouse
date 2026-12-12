@@ -34,28 +34,29 @@ ALWAYS_INLINE UInt64 mixBytes(const UInt8 * data, size_t size)
     return first ^ (size > 16 ? last : size);
 }
 
-/// The value of a NULL in a tag takes the place of a value that `hash128` never sees: it hashes only the flag
-/// of a NULL.
+/// The value of a `NULL` in a tag takes the place of a value that `hash128` never sees: it hashes only the
+/// flag of a `NULL`.
 constexpr UInt64 null_tag_value = 0x9E3779B97F4A7C15ULL;
 
-/// Mixes `value_at(row)` for the rows [first_row, first_row + count) into `hashes[row - first_row]`, and
+/// Mixes `value_at(row)` for the rows `row_at(0)`, ..., `row_at(count - 1)` into `hashes[i]`, and
 /// `null_tag_value` for the rows that `null_map` marks. One loop per column keeps the loop short and free of
 /// branches.
-template <typename ValueAt>
-ALWAYS_INLINE void mixIntoTags(const UInt8 * null_map, size_t first_row, size_t count, UInt64 * __restrict hashes, ValueAt && value_at)
+template <typename RowAt, typename ValueAt>
+ALWAYS_INLINE void mixIntoTags(const UInt8 * null_map, RowAt && row_at, size_t count, UInt64 * __restrict hashes, ValueAt && value_at)
 {
     if (null_map)
     {
         for (size_t i = 0; i < count; ++i)
         {
-            const UInt64 value = value_at(first_row + i);
-            hashes[i] = _wymix(hashes[i] ^ (null_map[first_row + i] ? null_tag_value : value), _wyp[1]);
+            const size_t row = row_at(i);
+            const UInt64 value = value_at(row);
+            hashes[i] = _wymix(hashes[i] ^ (null_map[row] ? null_tag_value : value), _wyp[1]);
         }
     }
     else
     {
         for (size_t i = 0; i < count; ++i)
-            hashes[i] = _wymix(hashes[i] ^ value_at(first_row + i), _wyp[1]);
+            hashes[i] = _wymix(hashes[i] ^ value_at(row_at(i)), _wyp[1]);
     }
 }
 
@@ -67,25 +68,11 @@ RowTags::RowTags(const ColumnRawPtrs & key_columns)
         can_tag = ColumnsHashing::Hash128ManyRows::addParts(*key_columns[i], parts);
 }
 
-void RowTags::build(size_t begin, size_t end, UInt32 * __restrict tags, UInt64 seed) const
-{
-    chassert(can_tag);
-    UInt64 hashes[chunk_rows];
-    for (size_t chunk_begin = begin; chunk_begin < end; chunk_begin += chunk_rows)
-    {
-        const size_t count = std::min(chunk_rows, end - chunk_begin);
-        std::fill_n(hashes, count, seed);
-        for (const auto & part : parts)
-            mixPart(part, chunk_begin, count, hashes);
-        for (size_t i = 0; i < count; ++i)
-            tags[chunk_begin - begin + i] = static_cast<UInt32>(hashes[i] ^ (hashes[i] >> 32));
-    }
-}
-
-void RowTags::mixPart(const Part & part, size_t first_row, size_t count, UInt64 * __restrict hashes)
+template <typename RowAt>
+void RowTags::mixPart(const Part & part, RowAt row_at, size_t count, UInt64 * __restrict hashes)
 {
     const UInt8 * data = part.data;
-    const auto mix = [&](auto && value_at) { mixIntoTags(part.null_map, first_row, count, hashes, value_at); };
+    const auto mix = [&](auto && value_at) { mixIntoTags(part.null_map, row_at, count, hashes, value_at); };
     const auto load = [](const UInt8 * address) { return unalignedLoad<UInt64>(address); };
     if (part.offsets)
     {
@@ -97,6 +84,7 @@ void RowTags::mixPart(const Part & part, size_t first_row, size_t count, UInt64 
         });
         return;
     }
+
     /// A value of up to 8 bytes is mixed as it is, a value of 16 or 32 bytes by its words, and a
     /// `FixedString` of another width by `mixBytes`.
     switch (part.size)
@@ -126,6 +114,32 @@ void RowTags::mixPart(const Part & part, size_t first_row, size_t count, UInt64 
             return;
         }
     }
+}
+
+template <typename RowAt>
+void RowTags::buildTags(RowAt row_at, size_t num_rows, UInt32 * __restrict tags, UInt64 seed) const
+{
+    chassert(can_tag);
+    UInt64 hashes[chunk_rows];
+    for (size_t chunk_begin = 0; chunk_begin < num_rows; chunk_begin += chunk_rows)
+    {
+        const size_t count = std::min(chunk_rows, num_rows - chunk_begin);
+        std::fill_n(hashes, count, seed);
+        for (const auto & part : parts)
+            mixPart(part, [&](size_t i) ALWAYS_INLINE { return row_at(chunk_begin + i); }, count, hashes);
+        for (size_t i = 0; i < count; ++i)
+            tags[chunk_begin + i] = static_cast<UInt32>(hashes[i] ^ (hashes[i] >> 32));
+    }
+}
+
+void RowTags::buildRange(size_t begin, size_t end, UInt32 * __restrict tags, UInt64 seed) const
+{
+    buildTags([begin](size_t i) ALWAYS_INLINE { return begin + i; }, end - begin, tags, seed);
+}
+
+void RowTags::buildListedRows(size_t begin, const UInt32 * rows, size_t num_rows, UInt32 * __restrict tags, UInt64 seed) const
+{
+    buildTags([begin, rows](size_t i) ALWAYS_INLINE { return begin + rows[i]; }, num_rows, tags, seed);
 }
 
 }

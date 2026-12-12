@@ -1,6 +1,6 @@
 -- A set of 3M keys takes millions of cells, so a filter of 2 bits per cell would exceed half of the
--- second-level cache. The set gets a split block Bloom filter instead, which the threads fill with the
--- regions. The probes mostly miss, and the count matches the ordinary set.
+-- second-level cache. The set gets a split block Bloom filter instead, which the threads fill along with
+-- the buckets of the table. The probes mostly miss, and the count matches the ordinary set.
 
 SET enable_adaptive_set = 1, max_threads = 4, max_threads_min_free_memory_per_thread = 0;
 SET max_bytes_before_external_set = 0, max_bytes_ratio_before_external_set = 0;
