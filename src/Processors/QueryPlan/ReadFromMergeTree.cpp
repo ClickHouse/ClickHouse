@@ -3585,6 +3585,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToReadApplyi
         allow_query_condition_cache,
         allow_top_k_prewhere_query_condition_cache,
         /*supports_skip_indexes_on_data_read=*/false,
+        /*supports_low_cardinality_dictionaries_on_data_read=*/false,
         /*check_row_limits=*/true,
         /*skip_ranges_analysis=*/false,
         /*report_index_usage=*/false,
