@@ -61,6 +61,16 @@ WITH
         SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 0) WHERE explain LIKE '%⋈%' LIMIT 1) AS over_expression
 SELECT merged != '' AND merged = over_expression;
 
+SELECT '-- a filter above an expression that compares two names of one column passes every row, as when merged';
+WITH
+    (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM (SELECT k, b AS a, b FROM t1) WHERE a = b) AS s INNER JOIN t2 ON s.k = t2.k
+        SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 1) WHERE explain LIKE '%⋈%' LIMIT 1) AS merged,
+    (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM (SELECT k, b AS a, b FROM t1) WHERE a = b) AS s INNER JOIN t2 ON s.k = t2.k
+        SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 0) WHERE explain LIKE '%⋈%' LIMIT 1) AS over_expression
+SELECT merged != '' AND merged = over_expression;
+
 SELECT '-- the filtered input builds the hash table: stacked filters, and a filter above an expression';
 SELECT countIf(explain LIKE '%⋈ s[%') FROM (EXPLAIN PLAN
     SELECT count() FROM (SELECT k FROM (SELECT k, b FROM t1 WHERE rowNumberInAllBlocks() >= 0) WHERE b = 1 AND rowNumberInAllBlocks() >= 0) AS s
