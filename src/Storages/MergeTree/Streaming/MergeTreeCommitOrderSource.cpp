@@ -110,10 +110,11 @@ MergeTreeCommitOrderSource::MergeTreeCommitOrderSource(
 
         /// The shard has several replicas, and the next refresh can read it from another one. The positions in a table
         /// that is not replicated do not apply to the table on another replica (it has its own block numbers).
+        /// Checked with `supportsReplication` rather than `getTableSharedID`: not every replicated engine has a shared ID.
         if (reports_cursor && reading_context.context->getSettingsRef()[Setting::report_streaming_cursor]
             && reading_context.context->getSettingsRef()[Setting::streaming_cursor_requires_replica_independent_table])
         {
-            if (storage_.getTableSharedID().empty())
+            if (!storage_.supportsReplication())
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "An incremental refresh from a `Distributed` table with several replicas of a shard requires the underlying "
                     "table on the shards to be replicated (e.g. `ReplicatedMergeTree`), so that the cursor does not depend on "
