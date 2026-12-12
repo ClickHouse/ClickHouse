@@ -107,6 +107,7 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int ILLEGAL_STATISTICS;
     extern const int NOT_IMPLEMENTED;
+    extern const int FILE_DOESNT_EXIST;
 }
 
 
@@ -1342,15 +1343,42 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             create_query_zk_retries_info);
     }
 
-    return std::make_shared<StorageMergeTree>(
-        args.table_id,
-        args.relative_data_path,
-        metadata,
-        args.mode,
-        context,
-        date_column_name,
-        merging_params,
-        std::move(storage_settings));
+    /// Constructing a readonly table again reloads the metadata of its disks, so the parts and the mutation entries come from
+    /// a newer state of the table that owns the directory, which can remove a listed entry while this table loads it.
+    auto all_disks_are_readonly = [&]
+    {
+        const auto & disk = (*storage_settings)[MergeTreeSetting::disk];
+        auto storage_policy = disk.changed ? context->getStoragePolicyFromDisk(disk)
+                                           : context->getStoragePolicy((*storage_settings)[MergeTreeSetting::storage_policy]);
+        return std::ranges::all_of(storage_policy->getDisks(), [](const DiskPtr & d) { return d->isReadOnly(); });
+    };
+
+    static constexpr size_t max_tries = 5;
+    size_t backoff_ms = 200;
+    for (size_t try_no = 1;; ++try_no)
+    {
+        try
+        {
+            return std::make_shared<StorageMergeTree>(
+                args.table_id,
+                args.relative_data_path,
+                metadata,
+                args.mode,
+                context,
+                date_column_name,
+                merging_params,
+                std::make_unique<MergeTreeSettings>(*storage_settings));
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() != ErrorCodes::FILE_DOESNT_EXIST || try_no == max_tries || !all_disks_are_readonly())
+                throw;
+            LOG_INFO(
+                getLogger("registerStorageMergeTree"), "{} Loading the table again, attempt {} of {}", e.message(), try_no + 1, max_tries);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
+        backoff_ms = std::min<size_t>(backoff_ms * 2, 1000);
+    }
 }
 
 

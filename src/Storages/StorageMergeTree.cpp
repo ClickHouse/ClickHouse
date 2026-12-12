@@ -2032,15 +2032,16 @@ MergeTreeMutationEntry StorageMergeTree::loadMutationEntry(const DiskPtr & disk,
     {
         return MergeTreeMutationEntry(disk, relative_data_path, file_name);
     }
-    catch (const Exception & e)
+    catch (const std::exception & e)
     {
         /// A readonly table over the directory of a live table (`table_disk` on a shared `plain_rewritable` endpoint)
         /// does not own the entries: the owner removes one at any moment (`KILL MUTATION`, `clearOldMutations`), also
         /// between the listing and this read. The table cannot load without the entry - a part below its version
         /// would miss the commands - so the load fails, but with the reason instead of a missing object: the error
-        /// is transient, and the caller can retry once the metadata of the disk, which still lists the entry, is reloaded.
+        /// is transient, and a new construction of the table reloads the metadata of the disk.
         /// Convert the error only when the probe proves that the metadata still lists the entry, but its object is
         /// gone. If the probe itself fails, the original read failure is the more useful one.
+        /// Not only `Exception`: the Azure read path rethrows the SDK's own exception.
         if (!disk->isReadOnly())
             throw;
 
@@ -2065,7 +2066,7 @@ MergeTreeMutationEntry StorageMergeTree::loadMutationEntry(const DiskPtr & disk,
             file_name,
             getStorageID().getNameForLogs(),
             backQuoteIfNeed(disk->getName()),
-            e.message());
+            e.what());
     }
 }
 
