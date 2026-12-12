@@ -2577,20 +2577,36 @@ void Aggregator::executeImplByGroups(
     const ReplicatedRowsGroups & groups,
     ColumnRawPtrs & key_columns,
     AggregateFunctionInstruction * aggregate_instructions,
-    bool no_more_keys,
-    AggregateDataPtr overflow_row,
     AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
 #define M(NAME, IS_TWO_LEVEL) \
     else if (result.type == AggregatedDataVariants::Type::NAME) \
-        executeImplByGroups(*result.NAME, result.aggregates_pool, groups, key_columns, aggregate_instructions, \
-                            no_more_keys, overflow_row, distinct_key_counter);
+        executeImplByGroups(*result.NAME, result.aggregates_pool, groups, key_columns, aggregate_instructions, distinct_key_counter);
 
     if (false) {} // NOLINT
     APPLY_FOR_AGGREGATED_VARIANTS(M)
 #undef M
     else
         throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant.");
+}
+
+void NO_INLINE Aggregator::throwMethodTakesNoKeyGroups()
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "An aggregation method without a kernel for the groups of rows of replicated keys got such groups");
+}
+
+bool Aggregator::looksKeysUpByGroups(AggregatedDataVariants::Type type)
+{
+    switch (type)
+    {
+#define M(NAME, IS_TWO_LEVEL) \
+        case AggregatedDataVariants::Type::NAME: \
+            return AggregationMethodOfKeyGroups<decltype(AggregatedDataVariants::NAME)::element_type>;
+        APPLY_FOR_AGGREGATED_VARIANTS(M)
+#undef M
+        default:
+            return false;
+    }
 }
 
 template <typename Method>
@@ -2600,116 +2616,93 @@ void NO_INLINE Aggregator::executeImplByGroups(
     const ReplicatedRowsGroups & groups,
     ColumnRawPtrs & key_columns,
     AggregateFunctionInstruction * aggregate_instructions,
-    bool no_more_keys,
-    AggregateDataPtr overflow_row,
     AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
-    if constexpr (MergeBlocksOnlyAggregationMethod<Method>)
+    /// The dispatch over the variants compiles this for every method, and only the methods that take the groups get
+    /// the loops (see `looksKeysUpByGroups`).
+    if constexpr (!AggregationMethodOfKeyGroups<Method>)
     {
-        throwMergeBlocksMethodAggregatesRows();
+        throwMethodTakesNoKeyGroups();
     }
     else
     {
         using State = typename Method::StateNoCache;
-        if constexpr (!MapAggregationState<State>)
-        {
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "A method without aggregate states aggregates the groups of rows of replicated keys");
-        }
-        else
-        {
-            const size_t num_groups = groups.num_groups;
-            const size_t num_rows = groups.group_of_row.size();
-            const UInt32 * group_of_row = groups.group_of_row.data();
+        const size_t num_groups = groups.num_groups;
+        const size_t num_rows = groups.group_of_row.size();
+        const UInt32 * group_of_row = groups.group_of_row.data();
 
-            State state(key_columns, key_sizes, aggregation_state_cache, ColumnsHashing::RowRange{0, num_groups});
-            state.resetCache();
-            const DistinctKeyCounterFeed<typename Method::Data, State> distinct_key_feed{
-                distinct_key_counter, method.data, state, *aggregates_pool};
+        State state(key_columns, key_sizes, aggregation_state_cache, ColumnsHashing::RowRange{0, num_groups});
+        state.resetCache();
+        const DistinctKeyCounterFeed<typename Method::Data, State> distinct_key_feed{
+            distinct_key_counter, method.data, state, *aggregates_pool};
 
-            if (is_simple_count)
-            {
-                /// The count of a group is added to its key at once.
-                PaddedPODArray<UInt64> counts(num_groups, 0);
-                for (size_t i = 0; i < num_rows; ++i)
-                    ++counts[group_of_row[i]];
-
-                for (size_t group = 0; group < num_groups; ++group)
-                {
-                    if (!no_more_keys)
-                    {
-                        auto emplace_result = state.emplaceKey(method.data, group, *aggregates_pool);
-                        if (emplace_result.isInserted())
-                        {
-                            getInlineCountState(emplace_result.getMapped()) = counts[group];
-                            if (distinct_key_feed.counter) [[unlikely]]
-                                distinct_key_feed.addRow(group);
-                        }
-                        else
-                            getInlineCountState(emplace_result.getMapped()) += counts[group];
-                    }
-                    else
-                    {
-                        auto find_result = state.findKey(method.data, group, *aggregates_pool);
-                        if (find_result.isFound())
-                            getInlineCountState(find_result.getMapped()) += counts[group];
-                        else if (overflow_row)
-                            getCountState(overflow_row) += counts[group];
-                    }
-                }
-                return;
-            }
-
-            const bool use_compiled_functions = !no_more_keys
+        /// A lone `count` keeps its state in the cell of the key, which gets the rows of the group at once. The
+        /// states of other aggregate functions are found for the groups here, and get the rows of the block below.
+        /// Both go through one loop over the groups, so that the lookup is compiled once for the method.
+        const bool counts_rows = is_simple_count;
+        const bool use_compiled_functions = !counts_rows
 #if USE_EMBEDDED_COMPILER
-                && compiled_aggregate_functions_holder && !hasSparseArguments(aggregate_instructions);
+            && compiled_aggregate_functions_holder && !hasSparseArguments(aggregate_instructions);
 #else
-                && false;
+            && false;
 #endif
 
-            PODArray<AggregateDataPtr> places_of_groups(num_groups);
-            for (size_t group = 0; group < num_groups; ++group)
-            {
-                AggregateDataPtr aggregate_data = nullptr;
-                if (!no_more_keys)
-                {
-                    auto emplace_result = state.emplaceKey(method.data, group, *aggregates_pool);
-                    if (emplace_result.isInserted())
-                    {
-                        /// exception-safety - if you can not allocate memory or create states, then destructors will not be called.
-                        emplace_result.setMapped(nullptr);
-                        aggregate_data = aggregates_pool->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
-                        createAggregateStates(aggregate_data, use_compiled_functions);
-                        emplace_result.setMapped(aggregate_data);
-                        if (distinct_key_feed.counter) [[unlikely]]
-                            distinct_key_feed.addRow(group);
-                    }
-                    else
-                        aggregate_data = emplace_result.getMapped();
-                }
-                else
-                {
-                    auto find_result = state.findKey(method.data, group, *aggregates_pool);
-                    aggregate_data = find_result.isFound() ? find_result.getMapped() : overflow_row;
-                }
-                places_of_groups[group] = aggregate_data;
-            }
-
-            PODArray<AggregateDataPtr> places(num_rows);
+        PaddedPODArray<UInt64> counts;
+        PODArray<AggregateDataPtr> places_of_groups;
+        if (counts_rows)
+        {
+            counts.resize_fill(num_groups, 0);
             for (size_t i = 0; i < num_rows; ++i)
-                places[i] = places_of_groups[group_of_row[i]];
-
-            executeAggregateInstructions(
-                aggregates_pool,
-                0,
-                num_rows,
-                aggregate_instructions,
-                places.data(),
-                0,
-                /*has_only_one_value_since_last_reset=*/ num_groups == 1 && places_of_groups[0] != nullptr,
-                /*all_keys_are_const=*/ false,
-                /*all_places_are_non_null=*/ !no_more_keys,
-                use_compiled_functions);
+                ++counts[group_of_row[i]];
         }
+        else
+            places_of_groups.resize(num_groups);
+
+        for (size_t group = 0; group < num_groups; ++group)
+        {
+            auto emplace_result = state.emplaceKey(method.data, group, *aggregates_pool);
+            const bool inserted = emplace_result.isInserted();
+            if (counts_rows)
+            {
+                if (inserted)
+                    getInlineCountState(emplace_result.getMapped()) = counts[group];
+                else
+                    getInlineCountState(emplace_result.getMapped()) += counts[group];
+            }
+            else
+            {
+                if (inserted)
+                {
+                    /// exception-safety - if you can not allocate memory or create states, then destructors will not be called.
+                    emplace_result.setMapped(nullptr);
+                    AggregateDataPtr aggregate_data = aggregates_pool->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
+                    createAggregateStates(aggregate_data, use_compiled_functions);
+                    emplace_result.setMapped(aggregate_data);
+                }
+                places_of_groups[group] = emplace_result.getMapped();
+            }
+            if (inserted && distinct_key_feed.counter) [[unlikely]]
+                distinct_key_feed.addRow(group);
+        }
+
+        if (counts_rows)
+            return;
+
+        PODArray<AggregateDataPtr> places(num_rows);
+        for (size_t i = 0; i < num_rows; ++i)
+            places[i] = places_of_groups[group_of_row[i]];
+
+        executeAggregateInstructions(
+            aggregates_pool,
+            0,
+            num_rows,
+            aggregate_instructions,
+            places.data(),
+            0,
+            /*has_only_one_value_since_last_reset=*/ num_groups == 1,
+            /*all_keys_are_const=*/ false,
+            /*all_places_are_non_null=*/ true,
+            use_compiled_functions);
     }
 }
 
@@ -3232,13 +3225,15 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// The rows that refer to the same rows of the nested columns of replicated keys have equal keys, and it is
     /// known before the keys are materialized, hashed and compared. Without aggregate functions only the first
     /// of such rows matters, so the others are dropped here, whatever way the aggregation goes then.
-    /// With aggregate functions the key of such rows is looked up once: in the ordinary way of the aggregation,
-    /// or, for a lone `count`, by a frozen adaptive one, whose records count rows. With other aggregate functions
-    /// a frozen adaptive aggregation stages a record with the arguments of every row of a key that its table
-    /// does not hold, and the top-K one ranks every row.
+    /// With aggregate functions the key of such rows is looked up once, by a method that has a kernel for it (see
+    /// `looksKeysUpByGroups`), while the table takes new keys: in the ordinary way of the aggregation, or, for a lone
+    /// `count`, by a frozen adaptive one, whose records count rows. With other aggregate functions a frozen adaptive
+    /// aggregation stages a record with the arguments of every row of a key that its table does not hold, and the
+    /// top-K one ranks every row.
     const bool frozen_stages_rows = adaptive && adaptive->isFrozen() && !is_simple_count;
     if (params.keys_size != 0 && row_begin == 0 && row_end == columns.at(keys_positions[0])->size()
-        && (params.aggregates_size == 0 || (!params.top_k && !frozen_stages_rows)))
+        && (params.aggregates_size == 0
+            || (!params.top_k && !frozen_stages_rows && !no_more_keys && looksKeysUpByGroups(result.type))))
     {
         auto groups = groupRowsOfReplicatedColumns(columns, row_end, keys_positions);
         if (groups && groups->num_groups != row_end)
@@ -3404,9 +3399,7 @@ bool Aggregator::executeOnBlock(Columns columns,
         AdaptiveDistinctKeyCounter * distinct_key_counter = adaptive ? adaptive->distinct_key_counter.get() : nullptr;
         if (key_groups)
         {
-            executeImplByGroups(
-                result, *key_groups, key_columns, aggregate_functions_instructions.data(), no_more_keys, overflow_row_ptr,
-                distinct_key_counter);
+            executeImplByGroups(result, *key_groups, key_columns, aggregate_functions_instructions.data(), distinct_key_counter);
             ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, row_end - key_groups->num_groups);
         }
         else

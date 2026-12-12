@@ -742,6 +742,13 @@ concept LowCardinalityAggregationMethod = false
 #undef M
     ;
 
+/// The method of a variant that looks a key up once for the rows of a block that share it, when the key columns are
+/// replicated (see `Aggregator::executeImplByGroups`): a method whose keys may come replicated (see
+/// `aggregation_method_keys_may_be_replicated`) that keeps aggregate states and aggregates the rows of blocks.
+template <typename Method>
+concept AggregationMethodOfKeyGroups = aggregation_method_keys_may_be_replicated<Method>
+    && MapAggregationState<typename Method::StateNoCache> && !MergeBlocksOnlyAggregationMethod<Method>;
+
 /// The two-level twin of a convertible variant type; other types map to themselves.
 inline AggregatedDataVariants::Type convertToTwoLevelTypeIfPossible(AggregatedDataVariants::Type type)
 {

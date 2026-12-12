@@ -1064,13 +1064,12 @@ private:
     /// Aggregates the rows of a block whose key columns are replicated with common indexes (see `groupRowsOfReplicatedColumns`):
     /// `key_columns` hold the keys of the groups of rows, one row per group, and every key is looked up once for its group.
     /// The aggregate functions get the rows of the block as usual, with the states of their groups.
+    /// Only for a method that `looksKeysUpByGroups`, and while the table takes new keys.
     void executeImplByGroups(
         AggregatedDataVariants & result,
         const ReplicatedRowsGroups & groups,
         ColumnRawPtrs & key_columns,
         AggregateFunctionInstruction * aggregate_instructions,
-        bool no_more_keys,
-        AggregateDataPtr overflow_row,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
     template <typename Method>
@@ -1080,9 +1079,15 @@ private:
         const ReplicatedRowsGroups & groups,
         ColumnRawPtrs & key_columns,
         AggregateFunctionInstruction * aggregate_instructions,
-        bool no_more_keys,
-        AggregateDataPtr overflow_row,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
+
+    /// Whether the method of the variant looks a key up once for the rows of a block that share it (see
+    /// `AggregationMethodOfKeyGroups`).
+    [[nodiscard]] static bool looksKeysUpByGroups(AggregatedDataVariants::Type type);
+
+    /// The kernels of the groups of rows are not compiled for the other methods. If one of them gets the groups, it
+    /// throws, out of line.
+    [[noreturn]] static void throwMethodTakesNoKeyGroups();
 
     /// The learning consume path of the adaptive aggregation, taken for a block that can push
     /// the table past the freeze threshold: aggregates like `executeImpl`, but in slices, and
