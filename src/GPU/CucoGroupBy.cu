@@ -993,46 +993,52 @@ private:
     {
         const size_t old_capacity = table->capacity;
         const uint32_t states_per_slot = statesPerSlot();
+        /// Declared before `waitOnFailure`, which waits for the copies that read and write them also when one of them
+        /// fails: they are pageable memory of the host, and a copy queued before the failure may still be running.
         std::vector<Key> keys(old_capacity);
         std::vector<unsigned long long> states((old_capacity + 1) * states_per_slot);
-        checkCuda(
-            cudaMemcpyAsync(keys.data(), table->slots(), keys.size() * sizeof(Key), cudaMemcpyDeviceToHost, stream.get()),
-            "Cannot copy the keys of the hash table of a `GROUP BY` to the host");
-        checkCuda(
-            cudaMemcpyAsync(states.data(), table->states(), states.size() * sizeof(unsigned long long), cudaMemcpyDeviceToHost, stream.get()),
-            "Cannot copy the states of the hash table of a `GROUP BY` to the host");
-        checkCuda(cudaStreamSynchronize(stream.get()), "Cannot wait for the hash table of a `GROUP BY` to be copied to the host");
-        table.reset();
-
-        auto bigger = std::make_unique<Table>(requested, max_load, device_initial_states, stream);
-        const size_t at_once = std::min(old_capacity, slots_moved_at_once);
-        rmm::device_buffer device_keys(at_once * sizeof(Key), stream);
-        rmm::device_buffer device_states(at_once * states_per_slot * sizeof(unsigned long long), stream);
-        for (size_t first = 0; first < old_capacity; first += at_once)
+        waitOnFailure(stream, [&]
         {
-            const size_t count = std::min(at_once, old_capacity - first);
             checkCuda(
-                cudaMemcpyAsync(device_keys.data(), keys.data() + first, count * sizeof(Key), cudaMemcpyHostToDevice, stream.get()),
-                "Cannot copy the keys of the hash table of a `GROUP BY` back to the device");
+                cudaMemcpyAsync(keys.data(), table->slots(), keys.size() * sizeof(Key), cudaMemcpyDeviceToHost, stream.get()),
+                "Cannot copy the keys of the hash table of a `GROUP BY` to the host");
             checkCuda(
                 cudaMemcpyAsync(
-                    device_states.data(), states.data() + first * states_per_slot, count * states_per_slot * sizeof(unsigned long long),
-                    cudaMemcpyHostToDevice, stream.get()),
-                "Cannot copy the states of the hash table of a `GROUP BY` back to the device");
-            rehashFromHostKernel<<<blocksFor(count), block_size, 0, stream.get()>>>(
-                bigger->ref(), bigger->states(), static_cast<const Key *>(device_keys.data()),
-                static_cast<const unsigned long long *>(device_states.data()), count, states_per_slot);
-            checkLaunch("Cannot launch the kernel that grows the hash table of a `GROUP BY` through the host");
-        }
-        /// The states of the empty key, after those of all the slots.
-        checkCuda(
-            cudaMemcpyAsync(
-                bigger->states() + bigger->capacity * states_per_slot, states.data() + old_capacity * states_per_slot,
-                states_per_slot * sizeof(unsigned long long), cudaMemcpyHostToDevice, stream.get()),
-            "Cannot copy the states of the empty key of a `GROUP BY` back to the device");
-        /// The copies read `keys` and `states`.
-        checkCuda(cudaStreamSynchronize(stream.get()), "Cannot wait for the hash table of a `GROUP BY` to grow through the host");
-        table = std::move(bigger);
+                    states.data(), table->states(), states.size() * sizeof(unsigned long long), cudaMemcpyDeviceToHost, stream.get()),
+                "Cannot copy the states of the hash table of a `GROUP BY` to the host");
+            checkCuda(cudaStreamSynchronize(stream.get()), "Cannot wait for the hash table of a `GROUP BY` to be copied to the host");
+            table.reset();
+
+            auto bigger = std::make_unique<Table>(requested, max_load, device_initial_states, stream);
+            const size_t at_once = std::min(old_capacity, slots_moved_at_once);
+            rmm::device_buffer device_keys(at_once * sizeof(Key), stream);
+            rmm::device_buffer device_states(at_once * states_per_slot * sizeof(unsigned long long), stream);
+            for (size_t first = 0; first < old_capacity; first += at_once)
+            {
+                const size_t count = std::min(at_once, old_capacity - first);
+                checkCuda(
+                    cudaMemcpyAsync(device_keys.data(), keys.data() + first, count * sizeof(Key), cudaMemcpyHostToDevice, stream.get()),
+                    "Cannot copy the keys of the hash table of a `GROUP BY` back to the device");
+                checkCuda(
+                    cudaMemcpyAsync(
+                        device_states.data(), states.data() + first * states_per_slot,
+                        count * states_per_slot * sizeof(unsigned long long), cudaMemcpyHostToDevice, stream.get()),
+                    "Cannot copy the states of the hash table of a `GROUP BY` back to the device");
+                rehashFromHostKernel<<<blocksFor(count), block_size, 0, stream.get()>>>(
+                    bigger->ref(), bigger->states(), static_cast<const Key *>(device_keys.data()),
+                    static_cast<const unsigned long long *>(device_states.data()), count, states_per_slot);
+                checkLaunch("Cannot launch the kernel that grows the hash table of a `GROUP BY` through the host");
+            }
+            /// The states of the empty key, after those of all the slots.
+            checkCuda(
+                cudaMemcpyAsync(
+                    bigger->states() + bigger->capacity * states_per_slot, states.data() + old_capacity * states_per_slot,
+                    states_per_slot * sizeof(unsigned long long), cudaMemcpyHostToDevice, stream.get()),
+                "Cannot copy the states of the empty key of a `GROUP BY` back to the device");
+            /// The copies read `keys` and `states`.
+            checkCuda(cudaStreamSynchronize(stream.get()), "Cannot wait for the hash table of a `GROUP BY` to grow through the host");
+            table = std::move(bigger);
+        });
     }
 
     void gather()
