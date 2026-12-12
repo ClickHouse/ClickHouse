@@ -823,6 +823,10 @@ def test_parallel_replicas_no_order_by(start_cluster, max_parallel_replicas):
         "enable_parallel_replicas": 2,
         "max_parallel_replicas": max_parallel_replicas,
         "cluster_for_parallel_replicas": "one_shard_two_replicas",
+        # Query-based parallel replicas do not apply the optimization to a `GROUP BY ... LIMIT` in a subquery, so
+        # both queries return the same arbitrary groups. Plan-based parallel replicas apply it, and the query with it
+        # returns the smallest groups, which the one without it need not return.
+        "parallel_replicas_plan_based": 0,
     }
     settings_on = dict(settings_off, enable_group_by_top_k_optimization=1)
     off = node1.query(outer, settings=settings_off)
