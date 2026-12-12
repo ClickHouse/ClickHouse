@@ -1,4 +1,7 @@
 #include <base/MemorySanitizer.h>
+#include <Formats/FormatSettings.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteBufferValidUTF8.h>
 #include <base/pathToString.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromFile.h>
@@ -56,6 +59,96 @@ namespace ErrorCodes
     extern const int CANNOT_MREMAP;
     extern const int POTENTIALLY_BROKEN_DATA_PART;
     extern const int CORRUPTED_DATA;
+}
+
+namespace
+{
+
+String formatExceptionJSONImpl(
+    int code,
+    std::string_view name,
+    std::string_view code_name,
+    std::string_view query_id,
+    std::string_view query,
+    std::string_view formatted_message)
+{
+    WriteBufferFromOwnString out;
+    WriteBufferValidUTF8 utf8_out(out);
+    const FormatSettings settings;
+    writeCString("{\"code\":", utf8_out);
+    writeIntText(code, utf8_out);
+    writeCString(",\"name\":", utf8_out);
+    writeJSONString(name, utf8_out, settings);
+    writeCString(",\"code_name\":", utf8_out);
+    writeJSONString(code_name, utf8_out, settings);
+    writeCString(",\"query_id\":", utf8_out);
+    writeJSONString(query_id, utf8_out, settings);
+    writeCString(",\"query\":", utf8_out);
+    writeJSONString(query, utf8_out, settings);
+    writeCString(",\"formatted_message\":", utf8_out);
+    writeJSONString(formatted_message, utf8_out, settings);
+    writeChar('}', utf8_out);
+    utf8_out.finalize();
+    return out.str();
+}
+
+/// The largest length not exceeding `length` that does not split a UTF-8 sequence of `s`.
+size_t alignToUTF8Boundary(std::string_view s, size_t length)
+{
+    while (length > 0 && length < s.size() && (static_cast<UInt8>(s[length]) & 0xC0) == 0x80)
+        --length;
+    return length;
+}
+
+}
+
+String formatExceptionJSON(
+    int code, std::string_view name, const ExceptionQueryInfo & query_info, std::string_view formatted_message, size_t max_size)
+{
+    /// The exception is often reported while the memory tracker of the failed query is still attached and over its limit
+    /// (e.g. for `MEMORY_LIMIT_EXCEEDED`). Formatting must not fail with another memory exception there, otherwise the
+    /// client gets no exception at all.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
+    String result = formatExceptionJSONImpl(code, name, query_info.code_name, query_info.query_id, query_info.query, formatted_message);
+    if (max_size == 0 || result.size() <= max_size)
+        return result;
+
+    /// Shorten the longest of `query` and `formatted_message`, which are the only fields of unbounded length
+    /// in practice, until the result fits. Every step removes at least as many source bytes as the result
+    /// exceeds the limit by (each source byte produces at least one output byte), so the loop terminates.
+    static constexpr std::string_view truncated_suffix = "... (truncated)";
+    const std::string_view query = query_info.query;
+    size_t query_length = query.size();
+    size_t message_length = formatted_message.size();
+
+    auto shorten = [](std::string_view s, size_t length) -> String
+    {
+        if (length == s.size())
+            return String(s);
+        if (length == 0)
+            return String(truncated_suffix);
+        return String(s.substr(0, length)) + String(truncated_suffix);
+    };
+
+    while (result.size() > max_size)
+    {
+        const bool shorten_query = query_length >= message_length;
+        size_t & length = shorten_query ? query_length : message_length;
+        const std::string_view source = shorten_query ? query : formatted_message;
+        if (length == 0)
+            break;
+
+        const size_t excess = result.size() - max_size + truncated_suffix.size();
+        length = length > excess ? alignToUTF8Boundary(source, length - excess) : 0;
+
+        result = formatExceptionJSONImpl(
+            code, name, query_info.code_name, query_info.query_id,
+            shorten(query, query_length), shorten(formatted_message, message_length));
+    }
+
+    /// If the result still does not fit (only the short fields are left), the caller cuts it.
+    return result;
 }
 
 void abortOnFailedAssertion(const String & description, std::string_view format_string, void * const * trace, size_t trace_offset, size_t trace_size)
