@@ -304,24 +304,11 @@ static ASTPtr makeBetweenOperator(bool negative, ASTs arguments, bool symmetric 
 
     if (symmetric)
     {
+        auto positive = makeASTFunction("betweenSymmetric", arguments[0], arguments[1], arguments[2]);
         if (negative)
-        {
-            auto forward = makeASTOperator("or",
-                makeASTOperator("less", arguments[0], arguments[1]),
-                makeASTOperator("greater", arguments[0], arguments[2]));
-            auto reverse = makeASTOperator("or",
-                makeASTOperator("less", arguments[0], arguments[2]),
-                makeASTOperator("greater", arguments[0], arguments[1]));
-            return makeASTOperator("and", forward, reverse);
-        }
+            return makeASTOperator("not", positive);
 
-        auto forward = makeASTOperator("and",
-            makeASTOperator("greaterOrEquals", arguments[0], arguments[1]),
-            makeASTOperator("lessOrEquals", arguments[0], arguments[2]));
-        auto reverse = makeASTOperator("and",
-            makeASTOperator("greaterOrEquals", arguments[0], arguments[2]),
-            makeASTOperator("lessOrEquals", arguments[0], arguments[1]));
-        return makeASTOperator("or", forward, reverse);
+        return positive;
     }
 
     if (negative)
@@ -4306,6 +4293,71 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
     }
 
     auto op = cur_op->second;
+
+    const bool is_qualified_between = cur_op->first == toStringView(Keyword::BETWEEN_SYMMETRIC)
+        || cur_op->first == toStringView(Keyword::BETWEEN_ASYMMETRIC)
+        || cur_op->first == toStringView(Keyword::NOT_BETWEEN_SYMMETRIC)
+        || cur_op->first == toStringView(Keyword::NOT_BETWEEN_ASYMMETRIC);
+
+    if (is_qualified_between)
+    {
+        auto should_treat_as_identifier = [&]()
+        {
+            if (pos->isEnd())
+                return true;
+
+            if (ParserKeyword(Keyword::AND).checkWithoutMoving(pos, stub)
+                || ParserKeyword(Keyword::OR).checkWithoutMoving(pos, stub)
+                || ParserKeyword(Keyword::DIV).checkWithoutMoving(pos, stub)
+                || ParserKeyword(Keyword::MOD).checkWithoutMoving(pos, stub)
+                || ParserKeyword(Keyword::AT_TIME_ZONE).checkWithoutMoving(pos, stub))
+                return true;
+
+            switch (pos->type)
+            {
+                case TokenType::Plus:
+                case TokenType::Minus:
+                case TokenType::Asterisk:
+                case TokenType::Slash:
+                case TokenType::Percent:
+                case TokenType::Dot:
+                case TokenType::OpeningSquareBracket:
+                case TokenType::DoubleColon:
+                case TokenType::Concatenation:
+                case TokenType::PipeMark:
+                case TokenType::Equals:
+                case TokenType::NotEquals:
+                case TokenType::Less:
+                case TokenType::Greater:
+                case TokenType::LessOrEquals:
+                case TokenType::GreaterOrEquals:
+                case TokenType::ClosingRoundBracket:
+                case TokenType::Comma:
+                case TokenType::Semicolon:
+                    return true;
+                default:
+                    return false;
+            }
+        };
+
+        if (should_treat_as_identifier())
+        {
+            const bool is_negative = cur_op->first == toStringView(Keyword::NOT_BETWEEN_SYMMETRIC)
+                || cur_op->first == toStringView(Keyword::NOT_BETWEEN_ASYMMETRIC);
+
+            pos = saved_pos;
+            if (is_negative)
+            {
+                ParserKeyword(Keyword::NOT_BETWEEN).ignore(pos, expected);
+                op = Operator("", 7, 0, OperatorType::StartNotBetween);
+            }
+            else
+            {
+                ParserKeyword(Keyword::BETWEEN).ignore(pos, expected);
+                op = Operator("", 7, 0, OperatorType::StartBetween);
+            }
+        }
+    }
 
     if (op.type == OperatorType::Lambda)
     {

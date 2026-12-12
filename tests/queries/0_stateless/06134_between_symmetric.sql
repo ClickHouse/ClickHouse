@@ -63,3 +63,15 @@ SELECT (5 BETWEEN SYMMETRIC 10 AND 1) BETWEEN SYMMETRIC 1 AND 0;  -- 1
 
 -- 10. Incomplete syntax must fail
 SELECT 5 BETWEEN SYMMETRIC 10; -- { clientError SYNTAX_ERROR }
+
+-- 11. NaN complement semantics (with and without convert_query_to_cnf)
+SELECT nan BETWEEN SYMMETRIC 1.0 AND 10.0;                                    -- 0
+SELECT nan NOT BETWEEN SYMMETRIC 1.0 AND 10.0;                                -- 1
+SELECT nan NOT BETWEEN SYMMETRIC 1.0 AND 10.0 SETTINGS convert_query_to_cnf = 1; -- 1
+SELECT 5 BETWEEN SYMMETRIC (-5) AND 5;                                        -- 1
+
+-- 12. Columns named symmetric / asymmetric remain usable as bounds
+SELECT 5 BETWEEN symmetric AND 10 FROM (SELECT 1 AS symmetric);               -- 1
+SELECT 5 BETWEEN symmetric + 1 AND 10 FROM (SELECT 1 AS symmetric);           -- 1
+SELECT 5 BETWEEN asymmetric AND 10 FROM (SELECT 1 AS asymmetric);             -- 1
+SELECT 5 NOT BETWEEN symmetric AND 10 FROM (SELECT 1 AS symmetric);           -- 0
