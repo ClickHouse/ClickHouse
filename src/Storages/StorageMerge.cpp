@@ -123,6 +123,7 @@ namespace Setting
     extern const SettingsBool distributed_aggregation_memory_efficient;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsFloat max_streams_multiplier_for_merge_tables;
+    extern const SettingsBool merge_table_cast_columns_in_children;
     extern const SettingsUInt64 merge_table_max_tables_to_look_for_schema_inference;
     extern const SettingsBool parallel_replicas_allow_merge_tables;
     extern const SettingsBool parallel_replicas_plan_based;
@@ -749,6 +750,62 @@ void castColumnsToMergeTypes(
             castColumnsToMergeTypes(child, table_expression, types, context, casts);
 }
 
+/// Whether a child can read `column_name` as `_CAST(column, 'declared type')` with the result `convertAndFilterSourceStream`
+/// gives after a `FetchColumns` read. `castColumnsToMergeTypes` casts physical columns and their subcolumns, and a plain
+/// cast refuses an unnamed tuple whose number of elements changes, which that conversion pads or truncates by position.
+bool isCastableInChild(const ColumnsDescription & child_columns, const ColumnsDescription & declared_columns, const String & column_name)
+{
+    auto child_column = child_columns.tryGetColumn(GetColumnsOptions::AllPhysical, column_name);
+    auto declared_column = declared_columns.tryGetColumn(GetColumnsOptions::AllPhysical, column_name);
+    return child_column && declared_column && !nameTupleElementsByPosition(child_column->type, declared_column->type);
+}
+
+/// The columns of a child that convert to the type its `Merge` table declares without preserving the order.
+struct OrderBreakingConversions
+{
+    bool any = false;
+    /// Whether the child can evaluate the query in the `Merge` types, see `isCastableInChild`. Every drifted column is
+    /// cast, so a tuple whose number of elements changes counts even where its conversion would preserve the order.
+    /// `convertAndFilterSourceStream` evaluates the child's `ALIAS` columns over its output, which holds their inputs
+    /// only after a `FetchColumns` read, so a child with an `ALIAS` column does not count either.
+    bool all_castable = true;
+};
+
+OrderBreakingConversions findOrderBreakingConversions(const ColumnsDescription & child_columns, const ColumnsDescription & declared_columns)
+{
+    OrderBreakingConversions result;
+    if (!child_columns.getAliases().empty())
+        result.all_castable = false;
+    const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
+    for (const auto & child_column : child_columns.get(order_relevant_columns))
+    {
+        auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, child_column.name);
+        if (!declared_column)
+            continue;
+        if (nameTupleElementsByPosition(child_column.type, declared_column->type))
+            result.all_castable = false;
+        if (conversionPreservesOrder(*child_column.type, *declared_column->type))
+            continue;
+        result.any = true;
+        if (!isCastableInChild(child_columns, declared_columns, child_column.name))
+            result.all_castable = false;
+    }
+    return result;
+}
+
+/// The context a `Merge` table reads its children in. With `merge_table_cast_columns_in_children`, a `Merge` table under it,
+/// reached directly or through a table such as `Alias` or `Buffer`, would let its own children evaluate the query in its
+/// types, which this table casts to its own types only when one of its conversions breaks the order. So the tables under a
+/// `Merge` table are read without the setting, as by default (see also `ReadFromMerge::createChildrenPlans`).
+ContextPtr getContextForChildren(const ContextPtr & context)
+{
+    if (!context->getSettingsRef()[Setting::merge_table_cast_columns_in_children])
+        return context;
+    auto children_context = Context::createCopy(context);
+    children_context->setSetting("merge_table_cast_columns_in_children", Field(false));
+    return children_context;
+}
+
 /// Whether the tree passes a column of `table_expression` named in `types` to `_CAST` with its `Merge` type as target.
 bool castsColumnToMergeType(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types)
 {
@@ -900,11 +957,12 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
 
     size_t selected_table_size = 0;
     bool any_child_conversion_breaks_order = false;
+    bool all_order_breaking_conversions_castable = true;
     /// These are the types `convertAndFilterSourceStream` casts every child stream to, because the
     /// same snapshot builds the common header (see `read`). Aliases cross that boundary as well, so
     /// they are compared too; `Ephemeral` is not, since it is never read from a source table.
-    const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
     const auto & declared_columns = storage_snapshot->metadata->getColumns();
+    const auto children_context = getContextForChildren(local_context);
 
     for (const auto & iterator : database_table_iterators)
     {
@@ -920,15 +978,12 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
                 const auto table_metadata = table->getInMemoryMetadataPtr(local_context, false);
                 stage_in_source_tables = std::max(
                     stage_in_source_tables,
-                    table->getQueryProcessingStage(local_context, to_stage,
+                    table->getQueryProcessingStage(children_context, to_stage,
                         table->getStorageSnapshot(table_metadata, local_context), query_info));
 
-                for (const auto & child_column : table_metadata->getColumns().get(order_relevant_columns))
-                {
-                    auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, child_column.name);
-                    if (declared_column && !conversionPreservesOrder(*child_column.type, *declared_column->type))
-                        any_child_conversion_breaks_order = true;
-                }
+                const auto conversions = findOrderBreakingConversions(table_metadata->getColumns(), declared_columns);
+                any_child_conversion_breaks_order = any_child_conversion_breaks_order || conversions.any;
+                all_order_breaking_conversions_castable = all_order_breaking_conversions_castable && conversions.all_castable;
             }
 
             iterator->next();
@@ -954,7 +1009,13 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
 
     /// Gated on the effective stage, not on `to_stage`: a single-node `Distributed` child returns
     /// `Complete` even for a `FetchColumns` request, and that is deliberately kept above.
-    if (stage > QueryProcessingStage::FetchColumns && any_child_conversion_breaks_order)
+    /// With `merge_table_cast_columns_in_children` the children evaluate the query with those columns cast
+    /// to the `Merge` types (see `ReadFromMerge::createChildrenPlans`), which needs the analyzer's query tree. The casts do
+    /// not reach into the expression of an `ALIAS` column of the `Merge` table, which the children would evaluate.
+    const bool cast_in_children = local_context->getSettingsRef()[Setting::merge_table_cast_columns_in_children]
+        && query_info.query_tree && query_info.table_expression && all_order_breaking_conversions_castable
+        && declared_columns.getAliases().empty();
+    if (stage > QueryProcessingStage::FetchColumns && any_child_conversion_breaks_order && !cast_in_children)
         return QueryProcessingStage::FetchColumns;
 
     return stage;
@@ -1494,9 +1555,46 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
     QueryStatusPtr query_status = context->getProcessListElementSafe();
 
-    /// Decided per query: if any child would return an unconvertible aggregate state, every child casts all its drifted columns.
+    /// Decided per query: if `merge_table_cast_columns_in_children` kept the stage above `FetchColumns` over a child
+    /// whose conversion breaks the order (see `StorageMerge::getQueryProcessingStage`), or if any child would return
+    /// an unconvertible aggregate state, every child casts all its drifted columns.
     bool cast_drifted_columns = false;
-    if (common_processed_stage == QueryProcessingStage::WithMergeableState && query_info.query_tree && query_info.table_expression)
+    if (common_processed_stage > QueryProcessingStage::FetchColumns && settings[Setting::merge_table_cast_columns_in_children]
+        && query_info.query_tree && query_info.table_expression
+        && merge_storage_snapshot->metadata->getColumns().getAliases().empty())
+    {
+        const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
+        for (const auto & table : selected_tables)
+        {
+            StorageMetadataPtr metadata = std::get<StorageMetadataPtr>(table);
+            if (!metadata)
+            {
+                const auto metadata_handle = std::get<1>(table)->getInMemoryMetadataPtr(context, false);
+                metadata = metadata_handle;
+            }
+            if (findOrderBreakingConversions(metadata->getColumns(), merge_columns).any)
+            {
+                cast_drifted_columns = true;
+                break;
+            }
+        }
+
+        /// `StorageMerge::getQueryProcessingStage` looks at every table the `Merge` table matches, while the children read
+        /// here can exclude the one whose conversion breaks the order, such as a table the user cannot read. They must still
+        /// evaluate the query in the `Merge` types, so look at every table, as it does.
+        if (!cast_drifted_columns)
+        {
+            const auto & merge = assert_cast<const StorageMerge &>(*storage_merge);
+            cast_drifted_columns = StorageMerge::traverseTablesUntilImpl(context, &merge, merge.database_name_or_regexp,
+                [&](const StoragePtr & table)
+                {
+                    const auto table_metadata = table->getInMemoryMetadataPtr(context, false);
+                    return findOrderBreakingConversions(table_metadata->getColumns(), merge_columns).any;
+                }) != nullptr;
+        }
+    }
+    if (!cast_drifted_columns && common_processed_stage == QueryProcessingStage::WithMergeableState && query_info.query_tree
+        && query_info.table_expression)
     {
         const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
         MergeColumnTypes all_drifted;
@@ -1543,6 +1641,9 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             auto modified_context = Context::createCopy(context);
             /// A child is read by its bound identity: names generated for it and its stored definitions are read as written.
             modified_context->setAllowCompoundTableIdentifierQualification(false);
+            /// As in `StorageMerge::getQueryProcessingStage`, see `getContextForChildren`.
+            if (settings[Setting::merge_table_cast_columns_in_children])
+                modified_context->setSetting("merge_table_cast_columns_in_children", Field(false));
             /// See `getChildPlanOptimizationSettings`: a child plan must never use parallel
             /// replicas. The setting is cleared in the context as well, because the
             /// parallel-replicas conversion re-checks `canUseParallelReplicasOnInitiator` against
@@ -1618,14 +1719,21 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             /// already baked into the plan above and cannot be lowered here, and
             /// `convertAndFilterSourceStream` would put the order-breaking cast above the child's
             /// own sort or aggregation, so this fails the query instead of returning wrong rows.
+            /// A column `isCastableInChild` accepts is safe when the children cast their drifted columns to the
+            /// `Merge` types: `getModifiedQueryInfo` derives those casts from this same snapshot. A child with an
+            /// `ALIAS` column is not, as in `StorageMerge::getQueryProcessingStage` (see `OrderBreakingConversions`).
             if (common_processed_stage > QueryProcessingStage::FetchColumns)
             {
                 const auto & declared_columns = merge_storage_snapshot->metadata->getColumns();
+                const auto & child_columns = storage_metadata_snapshot->getColumns();
+                const bool child_has_aliases = !child_columns.getAliases().empty();
                 const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
-                for (const auto & child_column : storage_metadata_snapshot->getColumns().get(order_relevant_columns))
+                for (const auto & child_column : child_columns.get(order_relevant_columns))
                 {
                     auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, child_column.name);
-                    if (declared_column && !conversionPreservesOrder(*child_column.type, *declared_column->type))
+                    const bool cast_in_child = cast_drifted_columns && !child_has_aliases
+                        && isCastableInChild(child_columns, declared_columns, child_column.name);
+                    if (declared_column && !cast_in_child && !conversionPreservesOrder(*child_column.type, *declared_column->type))
                         throw Exception(
                             ErrorCodes::INCOMPATIBLE_COLUMNS,
                             "Column {} of table {} has type {}, which does not preserve the order when converted to "
@@ -2246,16 +2354,19 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
         }
 
         /// A query with an aggregate over a drifted column as is (see `createChildrenPlans`) is computed in the `Merge` types.
+        /// A subcolumn the query reads on its own is cast to its type in the `Merge` table, as `convertAndFilterSourceStream`
+        /// casts it after a `FetchColumns` read.
         if (cast_drifted_columns)
         {
             const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
+            const auto physical_with_subcolumns = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
             MergeColumnTypes types;
             for (const auto & column_name : required_column_names)
             {
                 if (column_name_to_node.contains(column_name))
                     continue;
-                auto child_column = storage_columns.tryGetColumn(GetColumnsOptions::AllPhysical, column_name);
-                auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::AllPhysical, column_name);
+                auto child_column = storage_columns.tryGetColumn(physical_with_subcolumns, column_name);
+                auto merge_column = merge_columns.tryGetColumn(physical_with_subcolumns, column_name);
                 if (child_column && merge_column
                     && !recursiveRemoveLowCardinality(child_column->type)->equals(*recursiveRemoveLowCardinality(merge_column->type)))
                     types.emplace(column_name, std::pair{child_column->type, merge_column->type});

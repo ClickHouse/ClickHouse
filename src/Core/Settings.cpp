@@ -11075,6 +11075,14 @@ When creating a `Merge` table without an explicit schema or when using the `merg
 If there is a larger number of tables, the schema will be inferred from the first specified number of tables.
 )", 0, \
         {"25.1", 1, 1000, "A new setting"}) \
+    DECLARE(Bool, merge_table_cast_columns_in_children, false, R"(
+When a column of a table under a `Merge` table converts to the type the `Merge` table declares without preserving the order of its values, for example `DateTime64(9)` declared as `DateTime64(3)`, the `Merge` table reads only the columns of its underlying tables, and filters, sorts and aggregates the rows itself. With this setting, the underlying tables process the query instead, reading every such column as `_CAST(column, 'declared type')`, so expressions are evaluated in the declared types and the results are the same.
+
+Filters, sorting and aggregation then run where the data is, which matters for underlying `Distributed` tables: their shards use their primary key and skip indexes, and send only the result to the initiator. A filter on a cast column can still use the primary key when the cast is monotonic, but may not be able to use a skip index on that column.
+
+Applies to queries analyzed by the analyzer. A `Merge` table is still read at `FetchColumns` when an underlying table has an `ALIAS` column, when an order-breaking column is not physical in both the underlying table and the `Merge` table, or when an unnamed tuple in a column changes its number of elements, which such a read pads or truncates by position.
+)", 0, \
+        {"26.12", false, false, "New setting."}) \
     DECLARE(Bool, validate_enum_literals_in_operators, false, R"(
 If enabled, validate enum literals in operators like `IN`, `NOT IN`, `==`, `!=` against the enum type and throw an exception if the literal is not a valid enum value.
 )", 0, \

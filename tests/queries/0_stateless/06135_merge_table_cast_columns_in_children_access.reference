@@ -1,0 +1,12 @@
+-- merge_table_cast_columns_in_children = 0, a user who cannot read the order-breaking child
+1
+2026-01-01 00:00:00.000
+2026-01-01 00:00:00.000	1
+-- merge_table_cast_columns_in_children = 0, a user who can read every child
+2
+-- merge_table_cast_columns_in_children = 1, a user who cannot read the order-breaking child
+1
+2026-01-01 00:00:00.000
+2026-01-01 00:00:00.000	1
+-- merge_table_cast_columns_in_children = 1, a user who can read every child
+2
