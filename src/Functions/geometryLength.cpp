@@ -2,17 +2,39 @@
 #include <Functions/geometryConverters.h>
 #include <Functions/geometry.h>
 
-#include <Common/Geometry/Geodesic.h>
+#include <Common/Geometry/GeographyGeodesic.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Measures.h>
+#include <Common/Geometry/TopologyScaling.h>
 
 #include <cmath>
 #include <limits>
+#include <type_traits>
 
 namespace DB
 {
 
 namespace
 {
+
+/// The sum of the lengths of the geodesics between the consecutive points of the lines. The longitudes are in [-180, 180]
+/// and the latitudes in [-90, 90]. It is the solver of the functions on the spheroid (`distanceSpheroid` and the others),
+/// so the length of a line of two points is the distance between them, which `distanceSpheroid` rounds to 1e-8 m.
+Float64 geodesicLengthOf(std::span<const Geo::Part> lines)
+{
+    Float64 length = 0;
+    for (const Geo::Part & line : lines)
+    {
+        Geo::checkInterrupt();
+        for (size_t i = 1; i < line.size; ++i)
+        {
+            /// A segment is a geodesic problem: hundreds of nanoseconds.
+            Geo::checkInterrupt();
+            length += Geo::geodesicInverseDistance(line.data[i - 1].x, line.data[i - 1].y, line.data[i].x, line.data[i].y);
+        }
+    }
+    return length;
+}
 
 /// The length in meters of lines on the WGS84 spheroid (the model of the Earth used by GPS); the points are longitude and
 /// latitude in degrees. Karney's algorithm for geodesics, as in GeographicLib: accurate for any pair of points,
@@ -26,18 +48,19 @@ Float64 lengthOnSpheroid(std::span<const Geo::Part> lines)
     size_t point_count = 0;
     for (const Geo::Part & line : lines)
     {
-        for (const Geo::Point & point : line.points())
+        Geo::checkInterrupt();
+        Geo::forEachWithInterrupt(line.points(), [&](const Geo::Point & point)
         {
             all_valid = all_valid && std::isfinite(point.x) && std::abs(point.y) <= 90;
             needs_wrap = needs_wrap || std::abs(point.x) > 180;
-        }
+        });
         point_count += line.size;
     }
     if (!all_valid)
         return std::numeric_limits<Float64>::quiet_NaN();
 
     if (!needs_wrap)
-        return Geo::geodesicLength(lines);
+        return geodesicLengthOf(lines);
 
     /// The conversion of longitudes to radians and back loses precision for large values,
     /// so bring them to [-180, 180] first: `std::remainder` is exact.
@@ -47,11 +70,14 @@ Float64 lengthOnSpheroid(std::span<const Geo::Part> lines)
     wrapped_lines.reserve(lines.size());
     for (const Geo::Part & line : lines)
     {
+        Geo::checkInterrupt();
         wrapped_lines.push_back(Geo::Part{wrapped_points.data() + wrapped_points.size(), line.size, false});
-        for (const Geo::Point & point : line.points())
+        Geo::forEachWithInterrupt(line.points(), [&](const Geo::Point & point)
+        {
             wrapped_points.emplace_back(std::remainder(point.x, 360.0), point.y);
+        });
     }
-    return Geo::geodesicLength(std::span<const Geo::Part>(wrapped_lines.data(), wrapped_lines.size()));
+    return geodesicLengthOf(std::span<const Geo::Part>(wrapped_lines.data(), wrapped_lines.size()));
 }
 
 /// The length of the lines in a geometry, like `ST_Length`: points and areas have no length.
@@ -66,11 +92,31 @@ struct LengthCalculator
             return 0;
 
         if constexpr (std::is_same_v<CoordinateSystem, Geo::Geographic>)
+        {
             return lengthOnSpheroid(geometry.parts);
-        else if (kind == GeometryKind::Ring)
-            return geometry.parts.empty() ? 0 : Geo::lineLength<CoordinateSystem>(geometry.parts.front().points());
+        }
         else
-            return Geo::length<CoordinateSystem>(geometry);
+        {
+            const bool is_ring = kind == GeometryKind::Ring;
+            Float64 res = lengthOf(geometry, is_ring);
+
+            /// The squares of the differences of coordinates above about 1e154 are not numbers, and below 1e-154
+            /// they are zeros: a length that is not a usual number is calculated in another unit if that is the reason.
+            if constexpr (std::is_same_v<CoordinateSystem, Geo::Cartesian>)
+            {
+                if (!Geo::TopologyDetail::isUsualLength(res)) [[unlikely]]
+                    res = Geo::TopologyDetail::measureAtUsualMagnitude(
+                        geometry, 1, res, [&](const Geo::GeometryView & shifted) { return lengthOf(shifted, is_ring); });
+            }
+            return res;
+        }
+    }
+
+    static Float64 lengthOf(const Geo::GeometryView & geometry, bool is_ring)
+    {
+        if (is_ring)
+            return geometry.parts.empty() ? 0 : Geo::lineLength<CoordinateSystem>(geometry.parts.front().points());
+        return Geo::length<CoordinateSystem>(geometry);
     }
 };
 
@@ -178,7 +224,7 @@ If a coordinate is NaN or infinite, or a latitude is outside [-90, 90], the resu
         factory.registerFunction<FunctionGeometryLength<Geo::Geographic>>(documentation);
     }
 
-    factory.registerAlias("ST_Length", FunctionGeometryLength<Geo::Cartesian>::name);
+    registerPostGISAliases(factory, FunctionGeometryLength<Geo::Cartesian>::name, {"ST_Length", "ST_Length2D"});
 }
 
 }

@@ -894,7 +894,7 @@ SETTINGS allow_suspicious_types_in_group_by = 1;
     FunctionDocumentation documentation = {description, syntax, arguments, parameters, returned_value, examples, introduced_in, category};
 
     factory.registerFunction("MVTEncode", {createAggregateFunctionMVTEncode, documentation, properties});
-    factory.registerAlias("ST_AsMVT", "MVTEncode");
+    factory.registerAlias("ST_AsMVT", "MVTEncode", AggregateFunctionFactory::Case::Insensitive);
 }
 
 }

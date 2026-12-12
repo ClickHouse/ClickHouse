@@ -97,7 +97,9 @@ const char * FunctionPolygonPerimeter<Geo::Spherical>::name = "polygonPerimeterS
 REGISTER_FUNCTION(PolygonPerimeter)
 {
     FunctionDocumentation::Description description_cartesian = R"(
-Calculates the perimeter of a polygon.
+Calculates the perimeter of a polygon: the length of the lines through the points of its rings as they are stored.
+A ring that is stored without its closing point is not closed, so the segment from its last point to its first one is not counted;
+[`perimeterCartesian`](/reference/functions/regular-functions/geo/geometry#perimetercartesian) counts it.
     )";
     FunctionDocumentation::Syntax syntax_cartesian = "polygonPerimeterCartesian(polygon)";
     FunctionDocumentation::Arguments arguments_cartesian = {
@@ -122,7 +124,11 @@ SELECT polygonPerimeterCartesian([[[(0., 0.), (0., 5.), (5., 5.), (5., 0.)]]])
 
     factory.registerFunction<FunctionPolygonPerimeter<Geo::Cartesian>>(function_documentation_cartesian);
 
-    FunctionDocumentation::Description description_spherical = R"(Calculates the perimeter of the polygon.)";
+    FunctionDocumentation::Description description_spherical = R"(
+Calculates the perimeter of the polygon on a sphere: the length of the lines through the points of its rings as they are stored.
+A ring that is stored without its closing point is not closed, so the segment from its last point to its first one is not counted;
+[`perimeterSpherical`](/reference/functions/regular-functions/geo/geometry#perimeterspherical) counts it.
+    )";
     FunctionDocumentation::Syntax syntax_spherical = "polygonPerimeterSpherical(polygon)";
     FunctionDocumentation::Arguments arguments_spherical = {{"polygon", "A value of type [`Polygon`](/reference/data-types/geo#polygon)"}};
     FunctionDocumentation::ReturnedValue returned_value_spherical = {"The perimeter of the polygon on a sphere", {"Float64"}};

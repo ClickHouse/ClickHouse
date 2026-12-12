@@ -1,0 +1,358 @@
+{"type":"Point","coordinates":[1,2]}
+{"type":"Point","coordinates":[-1.5,2.25]}
+{"type":"Point","coordinates":[]}
+{"type":"LineString","coordinates":[[0,0],[1,1],[2,0]]}
+{"type":"LineString","coordinates":[]}
+{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]]]}
+{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[2,2],[2,4],[4,4],[4,2],[2,2]]]}
+{"type":"Polygon","coordinates":[]}
+{"type":"MultiPoint","coordinates":[[1,2],[3,4]]}
+{"type":"MultiPoint","coordinates":[]}
+{"type":"MultiLineString","coordinates":[[[0,0],[1,1]],[[2,2],[3,3],[4,2]]]}
+{"type":"MultiLineString","coordinates":[]}
+{"type":"MultiPolygon","coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[2,2],[2,4],[4,4],[4,2],[2,2]]],[[[20,20],[30,20],[30,30],[20,20]]]]}
+{"type":"MultiPolygon","coordinates":[]}
+{"type":"MultiLineString","coordinates":[[[0,0],[1,1]],[]]}
+{"type":"MultiLineString","coordinates":[]}
+{"type":"MultiPolygon","coordinates":[[],[[[0,0],[1,0],[1,1],[0,0]]]]}
+{"type":"MultiPolygon","coordinates":[]}
+{"type":"Point","coordinates":[1e+20,1e-10]}
+{"type":"Point","coordinates":[1.23456789e+17,0.000001]}
+{"type":"LineString","coordinates":[[0.1,0.2],[-0.3,1e+15]]}
+{"type":"Point","coordinates":[0,0]}
+{"type":"Point","coordinates":[1.23456789,-9.876543211]}
+{"type":"Point","coordinates":[1,-10]}
+{"type":"Point","coordinates":[1.2,-9.9]}
+{"type":"Point","coordinates":[1.23457,-9.87654]}
+{"type":"Point","coordinates":[1.23456789,-9.876543211]}
+{"type":"Point","coordinates":[1.23456789012345,-9.87654321098765]}
+{"type":"Point","coordinates":[1.23456789012345,-9.87654321098765]}
+{"type":"Point","coordinates":[1,-10]}
+{"type":"LineString","coordinates":[[0,2],[2,-4]]}
+{"type":"Point","coordinates":[1e+20,1e-10]}
+{"type":"Point","coordinates":[0.000001,123456.789012]}
+{"type":"MultiPoint","coordinates":[[0.2,0.2],[0.4,-0.4]]}
+{"type":"LineString","coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","bbox":[1.000000000,2.000000000,3.000000000,4.500000000],"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"bbox":[1.000000000,2.000000000,3.000000000,4.500000000],"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::3857"}},"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::3857"}},"bbox":[1.000000000,2.000000000,3.000000000,4.500000000],"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::3857"}},"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"bbox":[1.000000000,2.000000000,3.000000000,4.500000000],"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::3857"}},"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::3857"}},"bbox":[1.000000000,2.000000000,3.000000000,4.500000000],"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","bbox":[1.000000000,2.000000000,3.000000000,4.500000000],"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","crs":{"type":"name","properties":{"name":"EPSG:4326"}},"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::4326"}},"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","bbox":[1.000000000,2.000000000,3.000000000,4.500000000],"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","crs":{"type":"name","properties":{"name":"EPSG:4326"}},"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::4326"}},"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","bbox":[1.000000000,2.000000000,3.000000000,4.500000000],"coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","coordinates":[[1,2],[3,4.5]]}
+{"type":"LineString","bbox":[1.000000000,2.000000000,3.000000000,4.500000000],"coordinates":[[1,2],[3,4.5]]}
+{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"coordinates":[1,2]}
+{"type":"Point","coordinates":[1,2]}
+{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"coordinates":[1.23,2]}
+{"type":"Polygon","crs":{"type":"name","properties":{"name":"EPSG:4326"}},"coordinates":[]}
+{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"coordinates":[1,2]}
+{"type":"LineString","bbox":[1.000000000,2.000000000,3.000000000,4.000000000],"coordinates":[[1,2],[3,4]]}
+{"type":"Point","bbox":[1.00,2.00,1.00,2.00],"coordinates":[1,2]}
+{"type":"Point","bbox":[-1.50,2.25,-1.50,2.25],"coordinates":[-1.5,2.25]}
+{"type":"Point","bbox":[0.00,0.00,0.00,0.00],"coordinates":[]}
+{"type":"LineString","bbox":[0.00,0.00,2.00,1.00],"coordinates":[[0,0],[1,1],[2,0]]}
+{"type":"LineString","bbox":[0.00,0.00,0.00,0.00],"coordinates":[]}
+{"type":"Polygon","bbox":[0.00,0.00,10.00,10.00],"coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]]]}
+{"type":"Polygon","bbox":[0.00,0.00,10.00,10.00],"coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[2,2],[2,4],[4,4],[4,2],[2,2]]]}
+{"type":"Polygon","bbox":[0.00,0.00,0.00,0.00],"coordinates":[]}
+{"type":"MultiPoint","bbox":[1.00,2.00,3.00,4.00],"coordinates":[[1,2],[3,4]]}
+{"type":"MultiPoint","bbox":[0.00,0.00,0.00,0.00],"coordinates":[]}
+{"type":"MultiLineString","bbox":[0.00,0.00,4.00,3.00],"coordinates":[[[0,0],[1,1]],[[2,2],[3,3],[4,2]]]}
+{"type":"MultiLineString","bbox":[0.00,0.00,0.00,0.00],"coordinates":[]}
+{"type":"MultiPolygon","bbox":[0.00,0.00,30.00,30.00],"coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[2,2],[2,4],[4,4],[4,2],[2,2]]],[[[20,20],[30,20],[30,30],[20,20]]]]}
+{"type":"MultiPolygon","bbox":[0.00,0.00,0.00,0.00],"coordinates":[]}
+{"type":"Point","bbox":[1,-10,1,-10],"coordinates":[1,-10]}
+{"type":"Point","bbox":[1.23457,-9.87654,1.23457,-9.87654],"coordinates":[1.23457,-9.87654]}
+{"type":"Point","bbox":[1.234568,-9.876543,1.234568,-9.876543],"coordinates":[1,-10]}
+{"type":"LineString","bbox":[-0.0,-5.0,0.0,5.0],"coordinates":[[0,5],[0,-5]]}
+{"type":"MultiPolygon","bbox":[-5.0,-6.0,1.0,1.0],"coordinates":[[],[[[0,0],[1,0],[1,1],[0,0]]],[[[-5,-6],[-4,-6],[-4,-5],[-5,-6]]]]}
+{"type":"MultiLineString","bbox":[0.0,-5.0,6.0,7.0],"coordinates":[[[0,0],[1,1]],[],[[5,-5],[6,7]]]}
+{"type":"Polygon","bbox":[0,0,10,10],"coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[-2,2],[2,40],[4,4],[-2,2]]]}
+{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"coordinates":[1,2]}
+{"type":"Point","coordinates":[1,2]}
+{"type":"Point","crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::4326"}},"bbox":[1.000000000,2.000000000,1.000000000,2.000000000],"coordinates":[1,2]}
+{"type":"Point","coordinates":[1,2]}
+POINT(1 2)
+POINT(-1.5 2.25)
+POINT EMPTY
+LINESTRING(0 0,1 1,2 0)
+LINESTRING EMPTY
+POLYGON((0 0,10 0,10 10,0 10,0 0))
+POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 4,4 4,4 2,2 2))
+POLYGON EMPTY
+MULTIPOINT((1 2),(3 4))
+MULTIPOINT EMPTY
+MULTILINESTRING((0 0,1 1),(2 2,3 3,4 2))
+MULTILINESTRING EMPTY
+MULTIPOLYGON(((0 0,10 0,10 10,0 10,0 0),(2 2,2 4,4 4,4 2,2 2)),((20 20,30 20,30 30,20 20)))
+MULTIPOLYGON EMPTY
+LINESTRING(1 2,3 4.5)
+MULTIPOLYGON(EMPTY,((0 0,1 0,1 1,0 0)))
+MULTILINESTRING((0 0,1 1),EMPTY)
+POINT(1e+20 1e-10)
+{"type":"Point","coordinates":[-1.5,2.25]}
+{"type":"LineString","coordinates":[]}
+{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[2,2],[2,4],[4,4],[4,2],[2,2]]]}
+{"type":"MultiPoint","coordinates":[[1,2],[3,4]]}
+{"type":"MultiPolygon","coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[2,2],[2,4],[4,4],[4,2],[2,2]]],[[[20,20],[30,20],[30,30],[20,20]]]]}
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+LINESTRING(1 2,3 4)
+MULTIPOINT((1 2),(3 4))
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+LINESTRING(1 2,4 5,6 7)
+POLYGON((0 0,10 0,10 10,0 0))
+POINT(150 -0.25)
+POINT(0 0.3)
+POINT(1.234567890123457e+17 0.0000001)
+POINT(1e+308 Infinity)
+POINT(5e-324 0)
+POINT(1.5 -20)
+POINT(7 8)
+POINT(0 0)
+POINT(Infinity -Infinity)
+POINT(1 0)
+POINT(0 5)
+POINT(0 0)
+LINESTRING(1 2,0 1,300 0)
+POINT EMPTY
+LINESTRING EMPTY
+LINESTRING EMPTY
+LINESTRING(1 2)
+LINESTRING(1 2,3 4)
+POLYGON EMPTY
+POLYGON EMPTY
+POLYGON EMPTY
+POLYGON EMPTY
+POLYGON((0 0,1 0,1 1,0 0))
+POLYGON((0 0,1 0,1 1))
+POLYGON((0 0,1 0),(5 5))
+MULTIPOINT EMPTY
+MULTILINESTRING EMPTY
+MULTILINESTRING EMPTY
+MULTILINESTRING(EMPTY,(1 2,3 4))
+MULTIPOLYGON EMPTY
+MULTIPOLYGON EMPTY
+MULTIPOLYGON(EMPTY,((0 0,1 0,1 1,0 0)))
+MULTIPOLYGON(((0 0,1 0,1 1,0 0)))
+POINT(0 0)
+POINT(1 2)
+POINT(1 2)
+POINT(-1.5 2.25)
+LINESTRING(0 0,1 1,2 0)
+POLYGON((0 0,10 0,10 10,0 10,0 0))
+POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 4,4 4,4 2,2 2))
+MULTIPOINT((1 2),(3 4))
+MULTILINESTRING((0 0,1 1),(2 2,3 3,4 2))
+MULTIPOLYGON(((0 0,10 0,10 10,0 10,0 0),(2 2,2 4,4 4,4 2,2 2)),((20 20,30 20,30 30,20 20)))
+POINT(1 2)
+POINT(-1.5 2.25)
+LINESTRING(0 0,1 1,2 0)
+POLYGON((0 0,10 0,10 10,0 10,0 0))
+POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 4,4 4,4 2,2 2))
+MULTIPOINT((1 2),(3 4))
+MULTILINESTRING((0 0,1 1),(2 2,3 3,4 2))
+MULTIPOLYGON(((0 0,10 0,10 10,0 10,0 0),(2 2,2 4,4 4,4 2,2 2)),((20 20,30 20,30 30,20 20)))
+POINT(-1.5 2.25)
+POINT(-1.5 2.25)
+POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 4,4 4,4 2,2 2))
+POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 4,4 4,4 2,2 2))
+MULTILINESTRING((0 0,1 1),(2 2,3 3,4 2))
+MULTILINESTRING((0 0,1 1),(2 2,3 3,4 2))
+POINT(1.235 -2.5)
+LINESTRING(1 2,3 4)
+POINT(1 2)
+POINT(1.5 -2.5)
+POINT(100 -0.25)
+POINT(1 2)
+POINT(1 2)
+LINESTRING(1 2,3 4)
+LINESTRING(1 2,3 4,5 6)
+LINESTRING(1 2,3 4,5 6)
+LINESTRING(1.5 2,3 4.25)
+LINESTRING(1 2,3 4)
+LINESTRING(1 2,3 4)
+POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 4,4 4,4 2,2 2))
+POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 4,4 4,4 2,2 2))
+POLYGON((0 0,10 0,10 10,0 10,0 0))
+MULTIPOINT((1 2),(3 4))
+MULTILINESTRING((0 0,1 1),(2 2,3 3,4 2))
+MULTIPOLYGON(((0 0,10 0,10 10,0 10,0 0)),((20 20,30 20,30 30,20 20)))
+POINT(1 2)
+POINT(100 -2.5)
+POINT(1 2)
+LINESTRING(1 2,3 4,5 6)
+LINESTRING(1 2,4 5)
+LINESTRING(1 2,3 4)
+LINESTRING(1 2,3 4,5 6)
+POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 4,4 4,4 2,2 2))
+LINESTRING(0 0,1 1,2 0,3 1)
+POLYGON((0 0,10 0,10 10,0 10,0 0))
+MULTIPOINT((1 2),(3 4))
+MULTILINESTRING((0 0,1 1),(2 2,3 3))
+MULTIPOLYGON(((0 0,10 0,10 10,0 10,0 0)))
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT EMPTY
+LINESTRING EMPTY
+POLYGON EMPTY
+MULTIPOINT EMPTY
+MULTILINESTRING EMPTY
+MULTIPOLYGON EMPTY
+MULTILINESTRING EMPTY
+MULTIPOLYGON EMPTY
+POINT(1 2)
+POINT(1 2)
+LINESTRING(1 2,3 4)
+POINT(1 2)
+POINT(-1.5 2.25)
+LINESTRING(0 0,1 1,2 0)
+POLYGON((0 0,10 0,10 10,0 10,0 0))
+POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 4,4 4,4 2,2 2))
+MULTIPOINT((1 2),(3 4))
+MULTILINESTRING((0 0,1 1),(2 2,3 3,4 2))
+MULTIPOLYGON(((0 0,10 0,10 10,0 10,0 0),(2 2,2 4,4 4,4 2,2 2)),((20 20,30 20,30 30,20 20)))
+POINT(-1.5 2.25)
+POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 4,4 4,4 2,2 2))
+MULTILINESTRING((0 0,1 1),(2 2,3 3,4 2))
+POINT(1.5 -2.5)
+POINT(100 -0.25)
+POINT(1 2)
+LINESTRING(1 2,3 4)
+LINESTRING(1 2,3 4,5 6)
+LINESTRING(1 2,3 4)
+POLYGON((0 0,10 0,10 10,0 10,0 0))
+POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 4,4 4,4 2,2 2))
+LINESTRING(1 2,3 4)
+MULTIPOINT((1 2),(3 4))
+MULTIPOINT((1 2),(3 4),(5 6))
+MULTILINESTRING((0 0,1 1),(2 2,3 3,4 2))
+MULTIPOLYGON(((0 0,10 0,10 10,0 10,0 0)),((20 20,30 20,30 30,20 20)))
+POINT(1 2)
+{"type":"Point","coordinates":[1,2]}	{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"coordinates":[1.2,2]}	{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:4326"}},"bbox":[1.000000000,2.000000000,1.000000000,2.000000000],"coordinates":[1,2]}	LINESTRING(1 2,3 4.5)
+Nullable(String)	Nullable(String)	String	String	Nullable(String)
+Geometry	Geometry	Geometry
+{"type":"Point","coordinates":[1,2]}	{"type":"LineString","coordinates":[[0,0],[1,1]]}	{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1]]]}
+{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]]]}	{"type":"MultiPoint","bbox":[1,2,3,4],"coordinates":[[1,2],[3,4]]}
+{"type":"MultiLineString","coordinates":[[[0,0],[1,1]],[[2,2],[3,3],[4,2]]]}	{"type":"MultiPolygon","bbox":[0.0,0.0,30.0,30.0],"coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]]],[[[20,20],[30,20],[30,30],[20,20]]]]}
+{"type":"Point","coordinates":[1.5,2.5]}	{"type":"LineString","bbox":[0.00,0.00,1.00,1.00],"coordinates":[[0,0],[1,1]]}	{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]]]}
+{"type":"LineString","coordinates":[]}	{"type":"Point","coordinates":[]}	{"type":"LineString","bbox":[0.00,0.00,0.00,0.00],"coordinates":[]}
+{"type":"LineString","coordinates":[[Infinity,1],[2,-Infinity],[NaN,3]]}
+{"type":"Point","coordinates":[1,2]}
+{"type":"LineString","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"coordinates":[[0,0],[1,1]]}
+{"type":"Polygon","coordinates":[]}
+{"type":"MultiPoint","coordinates":[[1,2],[3,4]]}
+{"type":"Point","bbox":[1.0,2.0,1.0,2.0],"coordinates":[1,2]}
+{"type":"LineString","crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::3857"}},"bbox":[0.0,0.0,1.0,1.0],"coordinates":[[0,0],[1,1]]}
+{"type":"Polygon","bbox":[0.0,0.0,0.0,0.0],"coordinates":[]}
+{"type":"MultiPoint","crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::4326"}},"bbox":[1.0,2.0,3.0,4.0],"coordinates":[[1,2],[3,4]]}
+{"type":"Point","coordinates":[1,2]}	{"type":"Point","bbox":[1.0,2.0,1.0,2.0],"coordinates":[1,2]}
+\N	\N
+{"type":"Point","coordinates":[]}	{"type":"Point","bbox":[0.0,0.0,0.0,0.0],"coordinates":[]}
+{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"coordinates":[1,-2]}	{"type":"Point","coordinates":[1,-2]}
+{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"coordinates":[1.2,-2.5]}	{"type":"Point","bbox":[1.2,-2.5,1.2,-2.5],"coordinates":[1.2,-2.5]}
+{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"coordinates":[1.23,-2.5]}	{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"coordinates":[1.23,-2.5]}
+{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"coordinates":[1.235,-2.5]}	{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"bbox":[1.235,-2.500,1.235,-2.500],"coordinates":[1.235,-2.5]}
+{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"coordinates":[1.2346,-2.5]}	{"type":"Point","crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::3857"}},"coordinates":[1.2346,-2.5]}
+{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:3857"}},"coordinates":[1.23456,-2.5]}	{"type":"Point","crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::3857"}},"bbox":[1.23456,-2.50000,1.23456,-2.50000],"coordinates":[1.23456,-2.5]}
+{"type":"Point","coordinates":[0,0.5]}	{"type":"LineString","bbox":[0,0,0,0],"coordinates":[[0,0],[0,0]]}
+{"type":"Point","coordinates":[1,1.5]}	{"type":"LineString","bbox":[0,0,1,1],"coordinates":[[1,0],[0,1]]}
+{"type":"Point","coordinates":[2,2.5]}	{"type":"LineString","bbox":[0,0,2,2],"coordinates":[[2,0],[0,2]]}
+{"type":"Point","coordinates":[0,2]}
+{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:4326"}},"coordinates":[1,2]}
+POINT(1 2)
+LINESTRING(1 2,3 4.5)
+MULTIPOLYGON EMPTY
+POLYGON((0 0,10 0,10 10,0 10,0 0))
+POINT(1 2)
+\N
+LINESTRING(1 2,3 4.5)
+POINT(0 0)
+POINT(1 2)
+POINT(2 4)
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+{"type":"Point","coordinates":[1,2]}	{"type":"LineString","bbox":[1.000000000,2.000000000,4.000000000,5.000000000],"coordinates":[[1,2],[4,5]]}
+POINT(1 2)	{"type":"Point","coordinates":[1,2]}	{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:4326"}},"coordinates":[1,2]}
+{"type":"LineString","coordinates":[[1,2]]}	{"type":"Polygon","bbox":[0.000000000,0.000000000,1.000000000,1.000000000],"coordinates":[[[0,0],[1,0],[1,1]]]}
+{"type":"Point","crs":{"type":"name","properties":{"name":"EPSG:999999"}},"coordinates":[1,2]}	{"type":"Point","crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::900913"}},"coordinates":[1,2]}
+MULTIPOINT((1 2),(3 4))	POLYGON((0 0,1 0,1 1,0 0))
+POINT(3.68934881474191e+19 -3.68934881474191e+19)
+LINESTRING(1 2,3 4.5)	POINT(1 2)	LINESTRING(1 2,3 4.5)
+Geometry	Geometry	Geometry	Geometry	Geometry
+POINT(1 2)
+LINESTRING(1 2,3 4.5)
+MULTIPOLYGON EMPTY
+POLYGON((0 0,10 0,10 10,0 10,0 0))
+POINT(1 2)
+LINESTRING(1 2,3 4.5)
+POLYGON((0 0,10 0,10 10,0 10,0 0))
+POINT(1 2)
+\N
+LINESTRING(1 2,3 4.5)
+POINT(1 2)
+\N
+LINESTRING(1 2,3 4.5)
+POINT(0 0)	POINT(0 0.5)
+POINT(1 2)	POINT(1 1.5)
+POINT(2 4)	POINT(2 2.5)
+1	1	1
+1	1	1
+1	1	1
+1	1	1
+1	1	1
+1	1	1
+1	1	1
+1	1	1
+POINT(1.5 -2)	LINESTRING(0 0,1 1)	POLYGON((0 0,10 0,10 10,0 10,0 0))	MULTIPOINT((1 2),(3 4))
+POINT(1 2)	SRID=4326;POINT(1 2)	POINT(1 2)
+POINT(1 2)	POINT(1 2)	POINT(1 2)	POINT(1 2)
+POINT(1 2)	LINESTRING(1 2,3 4,5 6)	LINESTRING(1 2,4 5)
+MULTIPOINT((1 2))	MULTIPOINT((1 2))

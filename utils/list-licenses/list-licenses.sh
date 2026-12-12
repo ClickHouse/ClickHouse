@@ -308,6 +308,19 @@ then
     printf '%s\n' "${c_cpp_output}" | sed '/^$/d' | LC_ALL=C sort
 fi
 
+# The notices of third parties for what is in the source tree of ClickHouse itself and not in `contrib`:
+# the algorithms that the geometry kernel follows, and the EPSG Dataset that its table of coordinate reference systems
+# is derived from (the terms of use of the dataset require that everyone who receives the data receives the notice).
+GEOMETRY_NOTICES="${ROOT_PATH}/src/Common/Geometry/THIRD_PARTY_NOTICES"
+if [ ! -f "${GEOMETRY_NOTICES}" ]
+then
+    echo "Fatal error: ${GEOMETRY_NOTICES} is not found." >&2
+    kill "${rust_pid}" 2>/dev/null
+    wait "${rust_pid}"
+    exit 1
+fi
+echo -e "geometry\tThird-party notices\t$(to_relative_path "${GEOMETRY_NOTICES}")"
+
 wait "${rust_pid}"
 rust_status=$?
 if [ "${rust_status}" -ne 0 ]

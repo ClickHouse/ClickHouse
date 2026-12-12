@@ -1,0 +1,30 @@
+A line that lost the name of its type
+Array(Point)	0	ST_LineString	LINESTRING(0 0,2 0,2 2)	0	1
+Arrays and tuples without a name
+Only one geometry data type can be the type
+ST_Point	POINT(1 2)	Point
+ST_Point	POINT(1 2)
+ST_MultiPolygon	MULTIPOLYGON(((0 0,2 0,2 2)))	MultiPolygon
+Array(LineString)	ST_MultiLineString	MULTILINESTRING((0 0,2 0,2 2),(5 5,6 6))	2	MULTILINESTRING((0 0,2 0,2 2),(5 5,6 6))	MultiLineString
+Array(LineString)	ST_MultiLineString	MULTILINESTRING((5 5,6 6),(0 0,2 0))	Array(LineString)	MULTILINESTRING((0 0,2 0),(5 5,6 6))
+Array(Ring)	ST_Polygon	POLYGON((0 0,8 0,8 8,0 8),(2 2,4 2,4 4))	1	Array(Array(Ring))	ST_MultiPolygon	MULTIPOLYGON(((0 0,8 0,8 8,0 8),(2 2,4 2,4 4)))
+Array(Ring)	ST_Polygon	Array(Polygon)	ST_MultiPolygon	2
+The names inside the type are not the names of a geometry data type
+Arrays of geometries
+LINESTRING(1 2,3 4)	MULTIPOINT((1 2),(3 4))
+MULTILINESTRING((0 0,2 0,2 2),(5 5,6 6))	MULTILINESTRING((0 0,2 0,2 2),(5 5,6 6))	POLYGON((0 0,0 6,6 6,6 0,0 0))
+POLYGON((0 0,2 0,2 2,0 0))	POLYGON((0 0,0 2,2 2,2 0,0 0))
+MULTILINESTRING((2 2,2 0,0 0))
+Columns
+1	4	LINESTRING(2 2,2 0,0 0)
+2	5.656854249492381	LINESTRING(4 4,0 0)
+1	LINESTRING(2 2,2 0,0 0)
+2	LINESTRING(4 4,0 0)
+1	LINESTRING(0 0,2 0,2 2)	MULTIPOINT((0 0),(2 0),(2 2))	POLYGON((0 0,2 0,2 2))	0	3	2
+2	LINESTRING(0 0,4 4,4 0)	MULTIPOINT((0 0),(4 4),(4 0))	POLYGON((0 0,4 4,4 0))	0	3	8
+1	MULTILINESTRING((0 0,2 0,2 2))	POLYGON((0 0,2 0,2 2))	4	2	0
+2	MULTILINESTRING((0 0,4 4,4 0),(1 0.5,3 0.5,3 2))	POLYGON((0 0,4 4,4 0),(1 0.5,3 0.5,3 2))	13.15685424949238	6.5	1
+1	0	0	0
+2	1	0	1
+The functions that took such an array as an area before
+16	16	16	POLYGON((0 0,4 0,4 4,0 4,0 0))

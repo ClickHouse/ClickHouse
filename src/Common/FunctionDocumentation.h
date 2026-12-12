@@ -97,6 +97,7 @@ struct FunctionDocumentation
         EmbeddedDictionary,
         Geo,
         GeoPolygon,
+        GeoPostGIS,
         Encoding,
         Encryption,
         Financial,

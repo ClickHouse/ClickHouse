@@ -1,4 +1,6 @@
 #include <Common/Geometry/ConvexHull.h>
+#include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Predicates.h>
 
 #include <algorithm>
@@ -40,8 +42,12 @@ inline void forEachRange(const GeometryView & geometry, F && f)
 {
     const bool areal = geometry.dimension == Dimension::Areal;
     for (const Part & part : geometry.parts)
+    {
+        /// A geometry can have millions of parts: a part is a step.
+        checkInterrupt();
         if (part.size != 0 && (!areal || part.starts_polygon))
             f(part.points());
+    }
 }
 
 inline bool isNegativeZero(Float64 coordinate)
@@ -70,8 +76,7 @@ bool hasNaN(const GeometryView & geometry)
     bool res = false;
     forEachRange(geometry, [&](PointsView points)
     {
-        for (const Point & p : points)
-            res |= std::isnan(p.x) || std::isnan(p.y);
+        forEachWithInterrupt(points, [&](const Point & p) { res |= std::isnan(p.x) || std::isnan(p.y); });
     });
     return res;
 }
@@ -103,14 +108,14 @@ bool selectCandidates(const GeometryView & geometry, const Point & first, size_t
     bool plain = true;
     forEachRange(geometry, [&](PointsView points)
     {
-        for (const Point & p : points)
+        forEachWithInterrupt(points, [&](const Point & p)
         {
             if (lessPoint(p, left))
                 left = p;
             if (lessPoint(right, p))
                 right = p;
             plain = plain && isPlainCoordinate(p.x) && isPlainCoordinate(p.y);
-        }
+        });
     });
 
     if (!plain && hasNaN(geometry))
@@ -124,19 +129,19 @@ bool selectCandidates(const GeometryView & geometry, const Point & first, size_t
     Point * lower_begin = lower_end;
     forEachRange(geometry, [&](PointsView points)
     {
-        for (const Point & p : points)
+        forEachWithInterrupt(points, [&](const Point & p)
         {
             const int side = sideExact(left, right, p);
             *upper_end = p;
             upper_end += side > 0;
             lower_begin[-1] = p;
             lower_begin -= side < 0;
-        }
+        });
     });
 
     /// The order of the points before sorting matters only for equal points that are different in bits.
     if (!plain)
-        std::reverse(lower_begin, lower_end);
+        reverseWithInterrupt(lower_begin, lower_end);
 
     candidates = Candidates{left, right, upper_begin, upper_end, lower_begin, lower_end, plain, false};
     return true;
@@ -353,6 +358,8 @@ bool selectPlainCandidates(const GeometryView & geometry, const Point & first, s
     {
         for (size_t block_begin = 0; block_begin < points.size(); block_begin += block_size)
         {
+            /// A block is a step.
+            checkInterrupt();
             const size_t block_end = std::min(points.size(), block_begin + block_size);
             const InnerRectangle rectangle = region.rectangle;
             Point * const collected_begin = end;
@@ -384,12 +391,12 @@ bool selectPlainCandidates(const GeometryView & geometry, const Point & first, s
     /// The rectangle has grown since the points were collected.
     Point * const collected_end = end;
     end = begin;
-    for (const Point * it = begin; it != collected_end; ++it)
+    forEachIndexWithInterrupt(0, static_cast<size_t>(collected_end - begin), [&](size_t i)
     {
-        const Point p = *it;
+        const Point p = begin[i];
         *end = p;
         end += !rectangle.contains(p);
-    }
+    });
 
     /// If at least half of the points are thrown away, the rest is divided in place: the lower candidates fit
     /// after them, and the upper candidates are written over the points that are already read. Otherwise all points are divided.
@@ -408,11 +415,12 @@ bool selectPlainCandidates(const GeometryView & geometry, const Point & first, s
 
     forEachRange(source, [&](PointsView points)
     {
-        for (const Point & point : points)
+        /// Tens of millions of points are gone through in blocks, with a look at the query between them.
+        forEachWithInterrupt(points, [&](const Point & point)
         {
             const Point p = point;
             if (rectangle.contains(p))
-                continue;
+                return;
 
             const int side = sideExact(left, right, p);
             bool inside = false;
@@ -438,7 +446,7 @@ bool selectPlainCandidates(const GeometryView & geometry, const Point & first, s
             upper_end += (side > 0) & !inside;
             lower_begin[-1] = p;
             lower_begin -= (side < 0) & !inside;
-        }
+        });
     });
 
     candidates = Candidates{left, right, begin, upper_end, lower_begin, lower_end, true, has_negative_zeros};
@@ -475,8 +483,11 @@ void sortCandidates(Point * begin, Point * end, bool plain)
         size_t ascents = 0;
         Point * descent = nullptr;
         Point * ascent = nullptr;
-        for (Point * it = begin + 1; it != end && (descents < 2 || ascents < 2); ++it)
+        findIndexWithInterrupt(1, static_cast<size_t>(end - begin), [&](size_t i)
         {
+            if (descents >= 2 && ascents >= 2)
+                return true;
+            Point * const it = begin + i;
             if (lessPoint(*it, it[-1]))
             {
                 ++descents;
@@ -487,32 +498,45 @@ void sortCandidates(Point * begin, Point * end, bool plain)
                 ++ascents;
                 ascent = it;
             }
-        }
+            return false;
+        });
 
         if (descents == 0)
             return;
 
         if (ascents == 0)
         {
-            std::reverse(begin, end);
+            reverseWithInterrupt(begin, end);
             return;
         }
 
         if (descents == 1 && !lessPoint(*begin, end[-1]))
         {
-            std::rotate(begin, descent, end);
+            rotateWithInterrupt(begin, descent, end);
             return;
         }
 
         if (ascents == 1 && !lessPoint(end[-1], *begin))
         {
-            std::rotate(begin, ascent, end);
-            std::reverse(begin, end);
+            rotateWithInterrupt(begin, ascent, end);
+            reverseWithInterrupt(begin, end);
             return;
         }
+
+        /// Any order of equal points will do here, so a large range is divided with looks at the query between its passes.
+        interruptibleSort(begin, end, [](const Point & left, const Point & right) { return lessPoint(left, right); });
+        return;
     }
 
-    std::sort(begin, end, [](const Point & left, const Point & right) { return lessPoint(left, right); });
+    /// The order of equal points must be the one of this very `std::sort`, so the range cannot be divided before it
+    /// as `interruptibleSort` does: the comparison counts the steps instead. It costs a part of the time of the sort,
+    /// and only for the coordinates that are not plain, which are rare. If the query is cancelled, the points are left
+    /// in an unspecified state in the memory of the result, which is not returned then.
+    std::sort(begin, end, [](const Point & left, const Point & right)
+    {
+        checkInterrupt();
+        return lessPoint(left, right);
+    });
 }
 
 /// The Graham scan of one side of the hull: `begin` points to the leftmost point, then go the candidates in the order
@@ -523,13 +547,13 @@ template <int factor>
 Point * scanHalfHull(Point * begin, Point * end)
 {
     Point * top = begin;
-    for (const Point * it = begin + 1; it != end; ++it)
+    forEachIndexWithInterrupt(1, static_cast<size_t>(end - begin), [&](size_t i)
     {
-        const Point p = *it;
+        const Point p = begin[i];
         while (top != begin && factor * sideExact(top[-1], p, *top) <= 0)
             --top;
         *++top = p;
-    }
+    });
     return top + 1;
 }
 
@@ -550,9 +574,10 @@ Point * makeRing(const Candidates & candidates, Point * buffer)
 
     /// After the upper side, which ends with the rightmost point, goes the lower side backwards, without the rightmost point.
     /// It is moved towards the beginning of the memory, so it is reversed in place first.
-    std::reverse(lower_hull_begin, lower_hull_end - 1);
-    for (const Point * it = lower_hull_begin; it != lower_hull_end - 1; ++it)
-        *out++ = *it;
+    reverseWithInterrupt(lower_hull_begin, lower_hull_end - 1);
+    const size_t lower_hull_size = static_cast<size_t>(lower_hull_end - 1 - lower_hull_begin);
+    forEachIndexWithInterrupt(0, lower_hull_size, [&](size_t i) { out[i] = lower_hull_begin[i]; });
+    out += lower_hull_size;
 
     /// A ring has at least four points.
     if (out - buffer < 4)
@@ -579,7 +604,7 @@ void convexHull(const GeometryView & geometry, Ring & hull)
     if (count == 0)
         return;
 
-    hull.resize(count + 4);
+    resizeWithInterrupt(hull, count + 4);
     Point * const buffer = hull.data();
     Candidates candidates;
 
@@ -591,7 +616,13 @@ void convexHull(const GeometryView & geometry, Ring & hull)
         /// A vertex with a zero coordinate can be equal to a point with the zero of the other sign,
         /// and which of them is taken depends on the order of the points. Then everything is done again, as Boost.Geometry does.
         auto has_zero = [](const Point & p) { return p.x == 0 || p.y == 0; };
-        if (!(candidates.has_negative_zeros && std::any_of(static_cast<const Point *>(buffer), end, has_zero)))
+        bool vertex_has_zero = false;
+        if (candidates.has_negative_zeros)
+        {
+            vertex_has_zero = std::any_of(static_cast<const Point *>(buffer), end, has_zero);
+            checkInterruptAfterPass(static_cast<size_t>(end - buffer));
+        }
+        if (!vertex_has_zero)
         {
             hull.resize(static_cast<size_t>(end - buffer));
             return;
