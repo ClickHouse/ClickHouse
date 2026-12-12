@@ -29,4 +29,20 @@ INSERT INTO FUNCTION file(currentDatabase() || '_06157_q4.{{ format }}', '{{ for
     SELECT tuple(tuple(toDate32('2200-01-01')))::Tuple(r Tuple(s Date32)) AS q, tuple('whole')::Tuple(s String) AS `q.r`;
 SELECT * FROM file(currentDatabase() || '_06157_q4.{{ format }}', '{{ format }}', '`q.r.s` DateTime(\'UTC\')'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT * FROM file(currentDatabase() || '_06157_q4.{{ format }}', '{{ format }}', '`q.r` Tuple(s String), `q.r.s` DateTime(\'UTC\')'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+
+-- Dictionary-encoded fields: the 0xFFFFFFFF-framed messages are the schema, one dictionary per field, the batch (+ stream end).
+INSERT INTO FUNCTION file(currentDatabase() || '_06157_d1.{{ format }}', '{{ format }}')
+    SELECT tuple(toLowCardinality(toDate('2120-01-01')), 7)::Tuple(x LowCardinality(Date), y Int32) AS a,
+           toLowCardinality(toDate('2000-01-01')) AS `a.x`
+    SETTINGS output_format_arrow_low_cardinality_as_dictionary = 1, allow_suspicious_low_cardinality_types = 1,
+             output_format_arrow_compression_method = 'none';
+SELECT countSubstrings(raw_blob, unhex('FFFFFFFF')) FROM file(currentDatabase() || '_06157_d1.{{ format }}', 'RawBLOB');
+SELECT * FROM file(currentDatabase() || '_06157_d1.{{ format }}', '{{ format }}', '`a.x` DateTime(\'UTC\')');
+SELECT * FROM file(currentDatabase() || '_06157_d1.{{ format }}', '{{ format }}', '`a.x` DateTime(\'UTC\'), `a.y` Int32');
+
+INSERT INTO FUNCTION file(currentDatabase() || '_06157_d2.{{ format }}', '{{ format }}')
+    SELECT tuple(toLowCardinality(toDate('2000-01-01')), 7)::Tuple(x LowCardinality(Date), y Int32) AS a,
+           toLowCardinality(toDate('2120-01-01')) AS `a.x`
+    SETTINGS output_format_arrow_low_cardinality_as_dictionary = 1, allow_suspicious_low_cardinality_types = 1;
+SELECT * FROM file(currentDatabase() || '_06157_d2.{{ format }}', '{{ format }}', '`a.x` DateTime(\'UTC\')'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 {% endfor -%}
