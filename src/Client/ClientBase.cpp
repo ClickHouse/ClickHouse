@@ -3942,8 +3942,12 @@ void ClientBase::processParsedSingleQuery(
     /// The predictive autocomplete model learns the queries of the session one by one as they
     /// finish, the way the next session will find them in `system.user_query_log`: only what ran
     /// as a query (not the commands of the client), every query of a multi-statement input
-    /// separately, and not the queries that the AI agent ran.
-    bool learn_query = autocomplete && !have_error && !cancelled;
+    /// separately, and not the queries that the AI agent ran. Only ClickHouse SQL is learned: the
+    /// model tokenizes the queries with the ClickHouse SQL `Lexer`, which does not recognize the
+    /// literals of other dialects (e.g. it takes a double-quoted string of `kusto` for a quoted
+    /// identifier), so their values would be replayed as predictions.
+    bool learn_query = autocomplete && !have_error && !cancelled
+        && client_context->getSettingsRef()[Setting::dialect] == Dialect::clickhouse;
 #if USE_CLIENT_AI
     learn_query = learn_query && !ai_running_query;
 #endif

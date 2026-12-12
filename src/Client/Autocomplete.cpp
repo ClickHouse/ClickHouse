@@ -82,6 +82,11 @@ constexpr double NEXT_TOKEN_CONFIDENT_PROBABILITY = 0.8;
 ///    distinctive beginnings.
 ///  - The queries of the AI agent, which are marked in two ways (see `AIAgentQueryMarkers.h`).
 ///
+/// Only the queries in ClickHouse SQL are selected (the `dialect` setting is unchanged or
+/// `clickhouse`): the model tokenizes the queries with the ClickHouse SQL `Lexer`, which does not
+/// recognize the literals of other dialects (e.g. it takes a double-quoted string of `kusto` for a
+/// quoted identifier), so the model would replay their values as predictions.
+///
 /// The newest queries are selected, but returned oldest-first: the model weights its statistics
 /// by an internal timestamp that grows with every added query, so the newest query must be added
 /// last to end up with the largest recency weight.
@@ -93,6 +98,7 @@ String getHistoryQuery()
         "AND query NOT LIKE '%-- clickhouse-client autocomplete history seed%' "
         "AND query NOT LIKE 'SELECT DISTINCT arrayJoin(extractAll(%' "
         "AND query NOT LIKE 'SELECT * FROM viewIfPermitted(SELECT message FROM system.warnings%' "
+        "AND Settings['dialect'] IN ('', 'clickhouse') "
         "AND log_comment != '{}' AND NOT startsWith(query_id, '{}') "
         "ORDER BY event_time_microseconds DESC LIMIT {}) AS recent_queries "
         "ORDER BY query_start_time_microseconds ASC",
