@@ -51,7 +51,10 @@ IsStorageTouched isStorageTouchedByMutations(
     const std::vector<MutationCommand> & commands,
     ContextPtr context,
     std::function<void(const Progress & value)> check_operation_is_not_cancelled,
-    std::function<void()> on_exception
+    std::function<void()> on_exception,
+    bool unite_row_mask_sets = false,
+    UInt64 max_row_mask_set_union_source_rows = 0,
+    UInt64 max_row_mask_set_union_source_key_bytes = 0
 );
 
 /// Counts the rows deleted by each command, for a part whose rows are all deleted. A row is counted for the first command
@@ -120,6 +123,11 @@ public:
         /// Whether the actions only apply pending mutations while reading a part. Such an interpreter
         /// writes nothing, so diagnostics about what a mutation leaves on disk do not apply to it.
         bool apply_on_fly_for_read = false;
+        /// Unite compatible in-memory fixed-width `Set`s across contiguous row-mask stage windows.
+        bool unite_row_mask_sets = false;
+        UInt64 row_mask_set_union_source_rows = 0;
+        UInt64 row_mask_set_union_source_key_bytes = 0;
+        UInt64 row_mask_set_union_groups = 0;
         /// Number of threads for resulting pipeline.
         size_t max_threads = 1;
     };

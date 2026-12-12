@@ -749,10 +749,37 @@ still be constrained by other settings).
 Coalesce adjacent singleton `UPDATE _row_exists = 0` commands while mutating a
 Wide part with Full storage. The persisted mutation commands and their
 versions are unchanged.
+Commands with per-command affected-row counting remain separate.
 Set to false to execute each command separately.
 )", 0, \
         {"26.10", true, true, "The change was backported to 26.8 and is recorded there."}, \
         {"26.8", false, true, "Enable row-mask update coalescing by default"}) \
+    DECLARE(Bool, enable_row_mask_typed_set_union, false, R"(
+Unite compatible in-memory fixed-width `Set`s across contiguous windows of
+`UPDATE _row_exists = 0` commands with positive `IN` predicates while mutating
+a Wide part with per-file storage (without transactions or patch parts).
+Supports literal and subquery `Set`s, optional discrete constant equality guards,
+and per-command affected-row counting (skipping unchanged chunks and running
+original per-stage attribution on chunks with matches). Spilled `Set`s and
+copies exceeding finite `Set`, spill, temporary-column, or memory headroom limits
+fall back to original execution.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting"}) \
+    DECLARE(UInt64, max_row_mask_typed_set_union_source_rows, 4096, R"(
+Maximum sum of stored RHS keys across one row-mask `Set` union window.
+Set to 0 to disable typed row-mask `Set` union.
+)", EXPERIMENTAL, \
+        {"26.12", 4096, 4096, "New setting"}) \
+    DECLARE(UInt64, max_row_mask_typed_set_union_source_key_bytes, 128 * 1024, R"(
+Maximum aggregate fixed-width source-key payload across one row-mask `Set` union
+window. Set to 0 to disable typed row-mask `Set` union.
+)", EXPERIMENTAL, \
+        {"26.12", 128 * 1024, 128 * 1024, "New setting"}) \
+    DECLARE(UInt64, max_row_mask_typed_set_union_groups, 4, R"(
+Maximum number of distinct compatible key/guard groups in one row-mask `Set`
+union window. Set to 0 to disable typed row-mask `Set` union.
+)", EXPERIMENTAL, \
+        {"26.12", 4, 4, "New setting"}) \
     DECLARE(UInt64, max_row_mask_update_coalescing_keys, 256, R"(
 Maximum number of keys in one coalesced row-mask update. The effective limit
 also respects `max_rows_in_set` in the background query settings. Values below

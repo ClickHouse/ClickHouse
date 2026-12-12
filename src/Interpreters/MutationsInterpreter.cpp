@@ -1,12 +1,19 @@
 #include <set>
 
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnSet.h>
+#include <Common/FailPoint.h>
+#include <Common/MemoryTrackerUtils.h>
+#include <Core/UUID.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/Set.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -34,6 +41,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/CountAffectedRowsStep.h>
+#include <Processors/QueryPlan/RowMaskActionsBatchStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/Executors/PullingAsyncPipelineExecutor.h>
@@ -86,18 +94,28 @@
 namespace ProfileEvents
 {
     extern const Event MutationAffectedRowsUpperBound;
+    extern const Event RowMaskTypedSetUnionPrechecks;
 }
 
 namespace DB
 {
+namespace FailPoints
+{
+    extern const char mt_mutations_interpreter_pause_after_stage_set_resolution[];
+}
+
 namespace Setting
 {
     extern const SettingsBool allow_nondeterministic_mutations;
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
+    extern const SettingsBool make_distributed_plan;
+    extern const SettingsUInt64 max_bytes_in_set;
+    extern const SettingsUInt64 max_rows_in_set;
     extern const SettingsBool prefer_column_name_to_alias;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsBool use_concurrency_control;
+    extern const SettingsUInt64 use_index_for_in_with_subqueries_max_values;
     extern const SettingsSetOperationMode union_default_mode;
     extern const SettingsSetOperationMode intersect_default_mode;
     extern const SettingsSetOperationMode except_default_mode;
@@ -291,16 +309,318 @@ QueryTreeNodePtr prepareQueryAffectedQueryTree(
     return query_tree;
 }
 
+bool isDAGFunction(const ActionsDAG::Node * node, std::string_view name, size_t arguments)
+{
+    return node->type == ActionsDAG::ActionType::FUNCTION && node->function_base
+        && node->function_base->getName() == name && node->children.size() == arguments;
+}
+
+bool isIdentityInputOutput(const ActionsDAG::Node * output)
+{
+    const auto * value = output->getWithoutAlias();
+    return value->type == ActionsDAG::ActionType::INPUT && Set::sameExactKeyType(output->result_type, value->result_type);
+}
+
+bool isValidPhysicalRowMaskColumn(
+    const MergeTreeData::DataPartPtr & part, const StorageMetadataPtr & metadata_snapshot,
+    const AlterConversionsPtr & alter_conversions, const String & col_name, const DataTypePtr & col_type)
+{
+    if (col_name == RowExistsColumn::name || !Set::isDiscreteFixedWidthKeyType(col_type)
+        || (alter_conversions && alter_conversions->isColumnRenamed(col_name)))
+        return false;
+    const auto physical = part->getColumns().tryGetByName(col_name);
+    const auto meta = metadata_snapshot->getColumns().tryGetPhysical(col_name);
+    return physical && meta && Set::sameExactKeyType(physical->type, col_type) && Set::sameExactKeyType(meta->type, col_type);
+}
+
+bool allNonInputNodesCovered(const ActionsDAG & dag, const ActionsDAG::Node * allowed_nondeterministic, size_t max_edges)
+{
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> covered;
+    VectorWithMemoryTracking<const ActionsDAG::Node *> pending(dag.getOutputs().begin(), dag.getOutputs().end());
+    size_t edges = pending.size();
+    while (!pending.empty())
+    {
+        const auto * node = pending.back();
+        pending.pop_back();
+        if (!covered.insert(node).second)
+            continue;
+        if (node->children.size() > max_edges - edges)
+            return false;
+        edges += node->children.size();
+        pending.insert(pending.end(), node->children.begin(), node->children.end());
+    }
+    for (const auto & node : dag.getNodes())
+        if ((!node.isDeterministic() && &node != allowed_nondeterministic)
+            || (node.type != ActionsDAG::ActionType::INPUT && !covered.contains(&node)))
+            return false;
+    return true;
+}
+
+template <typename Contains>
+String nextUniqueRowMaskName(std::string_view prefix, size_t & index, Contains && contains)
+{
+    String name;
+    do
+    {
+        name = String(prefix) + std::to_string(index++);
+    } while (contains(name));
+    return name;
+}
+
+const ActionsDAG::Node * addPrivateSetInNode(
+    ActionsDAG & dag, const ActionsDAG::NodeRawConstPtrs & key_inputs, const FunctionBasePtr & tuple_function,
+    const FunctionBasePtr & in_function, SetPtr union_set, const std::function<String()> & new_name, String result_name)
+{
+    const ActionsDAG::Node * lhs = tuple_function ? &dag.addFunction(tuple_function, key_inputs, new_name()) : key_inputs.front();
+    const auto uuid = UUIDHelpers::generateV4();
+    auto future = std::make_shared<FutureSetFromStorage>(
+        FutureSet::Hash(UUIDHelpers::getLowBytes(uuid), UUIDHelpers::getHighBytes(uuid)), nullptr, std::move(union_set), std::nullopt, false);
+    const auto & rhs = dag.addColumn(ColumnConst::create(ColumnSet::create(1, std::move(future)), 0), make_intrusive<DataTypeSet>(), new_name());
+    return &dag.addFunction(in_function, {lhs, &rhs}, std::move(result_name));
+}
+
+struct ParsedRowMaskInOperands
+{
+    VectorWithMemoryTracking<NameAndTypePair> keys;
+    size_t key_bytes = 0;
+    FunctionBasePtr tuple_function, in_function;
+    const ActionsDAG::Node * rhs_node = nullptr;
+    FutureSetPtr future_set;
+    const FutureSetFromTuple * literal = nullptr;
+};
+
+std::optional<ParsedRowMaskInOperands> parseRowMaskInOperands(
+    const ActionsDAG::Node * in_node, const std::function<bool(const String &, const DataTypePtr &)> & is_valid_column)
+{
+    using ActionType = ActionsDAG::ActionType;
+    if (!isDAGFunction(in_node, "in", 2) || !Set::sameExactKeyType(in_node->result_type, RowExistsColumn::type))
+        return {};
+    ParsedRowMaskInOperands res;
+    res.in_function = in_node->function_base;
+    const auto * lhs = in_node->children[0]->getWithoutAlias();
+    if (isDAGFunction(lhs, "tuple", lhs->children.size()))
+    {
+        if (lhs->children.size() < 2 || lhs->children.size() > 4)
+            return {};
+        res.tuple_function = lhs->function_base;
+    }
+    const ActionsDAG::NodeRawConstPtrs key_nodes = res.tuple_function ? lhs->children : ActionsDAG::NodeRawConstPtrs{lhs};
+    res.keys.reserve(key_nodes.size());
+    for (const auto * key : key_nodes)
+    {
+        key = key->getWithoutAlias();
+        if (key->type != ActionType::INPUT || !is_valid_column(key->result_name, key->result_type))
+            return {};
+        res.key_bytes += key->result_type->getSizeOfValueInMemory();
+        res.keys.emplace_back(key->result_name, key->result_type);
+    }
+    if (!res.key_bytes || res.key_bytes > 32)
+        return {};
+    res.rhs_node = in_node->children[1]->getWithoutAlias();
+    const auto * set_col = res.rhs_node->column ? typeid_cast<const ColumnSet *>(&res.rhs_node->column->getDataColumn()) : nullptr;
+    res.future_set = (res.rhs_node->type == ActionType::COLUMN && WhichDataType(res.rhs_node->result_type).isSet() && set_col) ? set_col->getData() : nullptr;
+    if (!res.future_set || res.future_set->isMutableDuringQuery())
+        return {};
+    if ((res.literal = dynamic_cast<const FutureSetFromTuple *>(res.future_set.get())))
+    {
+        const auto set = res.literal->get();
+        if (!set || !set->isCreated() || set->isTruncated() || set->getSpillScope()
+            || set->getDataTypes().size() != res.keys.size() || set->getElementsTypes().size() != res.keys.size())
+            return {};
+        for (size_t i = 0; i < res.keys.size(); ++i)
+            if (!Set::sameExactKeyType(res.keys[i].type, set->getDataTypes()[i]) || !Set::sameExactKeyType(res.keys[i].type, set->getElementsTypes()[i]))
+                return {};
+    }
+    return res;
+}
+
+bool tryUniteRowMaskPrecheckSets(
+    QueryPlan & plan, const QueryTreeNodePtr & query_tree, const PlannerContext & planner_context,
+    const MergeTreeData::DataPartPtr & source_part, const StorageMetadataPtr & metadata_snapshot,
+    const ContextPtr & context, size_t max_input_rows, size_t max_input_bytes)
+{
+    const auto & query_settings = context->getSettingsRef();
+    if (max_input_rows < 2 || !max_input_bytes || !source_part || !metadata_snapshot || query_settings[Setting::make_distributed_plan])
+        return false;
+    constexpr size_t max_actions = 8192, max_nodes = 65536, max_header_columns = 65536;
+    using Node = ActionsDAG::Node;
+
+    const auto * query_node = query_tree->as<QueryNode>();
+    const auto * table_data = query_node ? planner_context.getTableExpressionDataOrNull(query_node->getJoinTreeNode()) : nullptr;
+    if (!table_data || !query_node->getWhere())
+        return false;
+
+    const auto filter_name = calculateActionNodeName(query_node->getWhere(), planner_context);
+    FilterStep * filter = nullptr;
+    size_t walked_steps = 0;
+    for (auto * node = plan.getRootNode(); node; node = node->children.empty() ? nullptr : node->children.front())
+    {
+        if (++walked_steps > max_actions || node->children.size() > 1)
+            return false;
+        if (auto * c = typeid_cast<FilterStep *>(node->step.get()); c && c->getStepDescription() == "WHERE" && c->getFilterColumnName() == filter_name)
+        {
+            if (filter)
+                return false;
+            filter = c;
+        }
+    }
+    if (!filter || filter->getInputHeaders().size() != 1)
+        return false;
+
+    const auto & dag = filter->getExpression();
+    const auto & input_header = *filter->getInputHeaders().front();
+    if (dag.getNodes().size() > max_nodes || input_header.columns() > max_header_columns
+        || dag.getOutputs().size() > max_header_columns - input_header.columns()
+        || dag.hasArrayJoin() || dag.hasCorrelatedColumns() || dag.hasNonDeterministic() || dag.hasNonDeterministicOrStatefulFunctions())
+        return false;
+
+    const Node * condition = nullptr;
+    for (const auto * output : dag.getOutputs())
+    {
+        if (output->result_name == filter_name)
+        {
+            if (condition || !Set::sameExactKeyType(output->result_type, RowExistsColumn::type))
+                return false;
+            condition = output->getWithoutAlias();
+        }
+        else if (!isIdentityInputOutput(output))
+            return false;
+    }
+    if (!condition || !isDAGFunction(condition, "or", condition->children.size()) || condition->children.size() < 2
+        || !allNonInputNodesCovered(dag, nullptr, max_nodes))
+        return false;
+
+    const auto is_valid_precheck_key = [&](const String & key_name, const DataTypePtr & key_type)
+    {
+        const auto * physical_name = table_data->getColumnNameOrNull(key_name);
+        return physical_name && !table_data->hasAliasColumn(*physical_name)
+            && isValidPhysicalRowMaskColumn(source_part, metadata_snapshot, nullptr, *physical_name, key_type);
+    };
+
+    size_t input_rows = 0, inspected_edges = 1;
+    std::optional<ParsedRowMaskInOperands> first_in;
+    VectorWithMemoryTracking<const FutureSetFromTuple *> literal_sets;
+    VectorWithMemoryTracking<const Node *> pending{condition};
+    while (!pending.empty())
+    {
+        const auto * node = pending.back()->getWithoutAlias();
+        pending.pop_back();
+        if (isDAGFunction(node, "or", node->children.size()) && node->children.size() >= 2)
+        {
+            if (!Set::sameExactKeyType(node->result_type, RowExistsColumn::type) || node->children.size() > max_nodes - inspected_edges)
+                return false;
+            inspected_edges += node->children.size();
+            pending.insert(pending.end(), node->children.begin(), node->children.end());
+            continue;
+        }
+        auto parsed_in = parseRowMaskInOperands(node, is_valid_precheck_key);
+        if (!parsed_in || !parsed_in->literal)
+            return false;
+        if (first_in)
+        {
+            if (parsed_in->literal->get()->transformNullIn() != first_in->literal->get()->transformNullIn()
+                || first_in->keys.size() != parsed_in->keys.size() || static_cast<bool>(first_in->tuple_function) != static_cast<bool>(parsed_in->tuple_function))
+                return false;
+            for (size_t i = 0; i < first_in->keys.size(); ++i)
+                if (first_in->keys[i].name != parsed_in->keys[i].name || !Set::sameExactKeyType(first_in->keys[i].type, parsed_in->keys[i].type))
+                    return false;
+        }
+        else
+            first_in = std::move(parsed_in);
+
+        const auto * literal = literal_sets.empty() ? first_in->literal : parsed_in->literal;
+        const auto rows = literal->getInputRowCount();
+        if (rows > max_input_rows - input_rows || input_rows + rows > max_input_bytes / first_in->key_bytes)
+            return false;
+        input_rows += rows;
+        literal_sets.push_back(literal);
+    }
+
+    const size_t index_limit = query_settings[Setting::use_index_for_in_with_subqueries_max_values];
+    const size_t cell_bytes = first_in->keys.size() > 1 ? std::max<size_t>(first_in->key_bytes, sizeof(UInt128)) : first_in->key_bytes;
+    const size_t headroom = std::max<size_t>(512 * 1024, (input_rows * cell_bytes + 4096) * 16);
+    if (literal_sets.size() < 2 || (index_limit && input_rows > index_limit))
+        return false;
+    if (auto available = getCurrentQueryAvailableMemoryForAllocation(); available && *available < headroom)
+        return false;
+
+    ActionsDAG united;
+    UnorderedMapWithMemoryTracking<std::string_view, const Node *> inputs;
+    UnorderedSetWithMemoryTracking<std::string_view> names;
+    for (const auto & node : dag.getNodes())
+        names.insert(node.result_name);
+    for (const auto & column : input_header)
+    {
+        if (!inputs.emplace(column.name, &united.addInput(column)).second)
+            return false;
+        names.insert(column.name);
+    }
+    ColumnsWithTypeAndName set_header;
+    ActionsDAG::NodeRawConstPtrs united_keys;
+    for (const auto & key : first_in->keys)
+    {
+        const auto it = inputs.find(key.name);
+        if (it == inputs.end() || !Set::sameExactKeyType(it->second->result_type, key.type))
+            return false;
+        united_keys.push_back(it->second);
+        set_header.emplace_back(key.type->createColumn(), key.type, key.name);
+    }
+    for (const auto * output : dag.getOutputs())
+    {
+        if (output->result_name == filter_name)
+            continue;
+        const auto * value = output->getWithoutAlias();
+        const auto it = inputs.find(value->result_name);
+        if (it == inputs.end() || !Set::sameExactKeyType(it->second->result_type, value->result_type))
+            return false;
+    }
+
+    auto union_set = std::make_shared<Set>(SizeLimits(max_input_rows, 0, OverflowMode::THROW), 0, literal_sets.front()->get()->transformNullIn());
+    union_set->setHeader(set_header);
+    union_set->fillSetElements();
+    for (const auto * literal : literal_sets)
+        if (auto cols = literal->getKeyColumns(); !cols.empty() && !cols.front()->empty())
+            union_set->insertFromColumns(cols);
+    union_set->finishInsert();
+
+    const size_t max_rows_in_set = query_settings[Setting::max_rows_in_set];
+    const size_t max_bytes_in_set = query_settings[Setting::max_bytes_in_set];
+    if ((max_rows_in_set && union_set->getTotalRowCount() > max_rows_in_set)
+        || (max_bytes_in_set && union_set->getTotalByteCount() > max_bytes_in_set))
+        return false;
+
+    size_t name_index = 0;
+    const auto new_name = [&] { return nextUniqueRowMaskName("__row_mask_precheck_union_", name_index, [&](std::string_view n) { return names.contains(n); }); };
+    const auto * united_condition = addPrivateSetInNode(united, united_keys, first_in->tuple_function, first_in->in_function, std::move(union_set), new_name, filter_name);
+    for (const auto * output : dag.getOutputs())
+    {
+        if (output->result_name == filter_name)
+            united.getOutputs().push_back(united_condition);
+        else
+        {
+            const auto * input = inputs.at(output->getWithoutAlias()->result_name);
+            united.getOutputs().push_back(output->result_name == input->result_name ? input : &united.addAlias(*input, output->result_name));
+        }
+    }
+    if (!blocksHaveEqualStructure(united.clone().updateHeader(input_header), dag.clone().updateHeader(input_header)))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "United row-mask precheck changed the filter header");
+    filter->getExpression() = std::move(united);
+    return true;
+}
+
 /// Executes the query for the rows affected by the commands and returns its block of one row, or an empty block if the
 /// query returns no rows.
 Block executeQueryAffected(
     const QueryTreeNodePtr & select_query_tree,
     ContextPtr context,
     const std::function<void(const Progress & value)> & check_operation_is_not_cancelled,
-    const std::function<void()> & on_exception)
+    const std::function<void()> & on_exception,
+    const std::function<void(InterpreterSelectQueryAnalyzer &)> & prepare_interpreter = {})
 {
     InterpreterSelectQueryAnalyzer interpreter(
         select_query_tree, context, SelectQueryOptions().ignoreLimits().allowCompoundTableIdentifierQualification(false));
+    if (prepare_interpreter)
+        prepare_interpreter(interpreter);
     BlockIO io = interpreter.execute();
 
     PullingAsyncPipelineExecutor executor(io.pipeline);
@@ -402,11 +722,14 @@ ColumnDependencies getAllColumnDependencies(
 IsStorageTouched isStorageTouchedByMutations(
     MergeTreeData::DataPartPtr source_part,
     MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
-    const StorageMetadataPtr & /*metadata_snapshot*/,
+    const StorageMetadataPtr & metadata_snapshot,
     const std::vector<MutationCommand> & commands,
     ContextPtr context,
     std::function<void(const Progress & value)> check_operation_is_not_cancelled,
-    std::function<void()> on_exception)
+    std::function<void()> on_exception,
+    bool unite_row_mask_sets,
+    UInt64 max_row_mask_set_union_source_rows,
+    UInt64 max_row_mask_set_union_source_key_bytes)
 {
     static constexpr IsStorageTouched no_rows = {.any_rows_affected = false, .all_rows_affected = false};
     static constexpr IsStorageTouched all_rows = {.any_rows_affected = true, .all_rows_affected = true};
@@ -475,7 +798,18 @@ IsStorageTouched isStorageTouchedByMutations(
         return no_rows;
 
     auto select_query_tree = prepareQueryAffectedQueryTree(commands, storage_from_part, context);
-    const Block block = executeQueryAffected(select_query_tree, context, check_operation_is_not_cancelled, on_exception);
+    bool united_precheck = false;
+    const Block block = executeQueryAffected(
+        select_query_tree, context, check_operation_is_not_cancelled, on_exception,
+        [&](InterpreterSelectQueryAnalyzer & interpreter)
+        {
+            if (unite_row_mask_sets)
+                united_precheck = tryUniteRowMaskPrecheckSets(
+                    interpreter.getQueryPlan(), select_query_tree, *interpreter.getPlanner().getPlannerContext(),
+                    source_part, metadata_snapshot, context, max_row_mask_set_union_source_rows, max_row_mask_set_union_source_key_bytes);
+        });
+    if (united_precheck)
+        ProfileEvents::increment(ProfileEvents::RowMaskTypedSetUnionPrechecks);
     if (!block.rows())
         return no_rows;
 
@@ -2743,6 +3077,10 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                 prepared_stages[i - 1].output_columns.insert(col_name);
         }
 
+        /// The next stage is resolved only after this one, so its subquery can see a newer source snapshot.
+        if (!dry_run && i > 0 && stage.new_prepared_sets && stage.new_prepared_sets->hasSubqueries())
+            FailPointInjection::pauseFailPoint(FailPoints::mt_mutations_interpreter_pause_after_stage_set_resolution);
+
     }
 }
 
@@ -2974,13 +3312,186 @@ void MutationsInterpreter::initQueryPlan(Stage & first_stage, QueryPlan & plan)
     source.read(first_stage, plan, metadata_snapshot, context, settings);
 }
 
+namespace
+{
+
+struct RowMaskGuard
+{
+    String column_name;
+    DataTypePtr column_type, const_type;
+    ColumnConstPtr const_column;
+    Field const_value;
+    FunctionBasePtr equals_function;
+    bool const_on_left = false;
+};
+
+struct ParsedRowMaskStage
+{
+    VectorWithMemoryTracking<RowMaskGuard> guards;
+    VectorWithMemoryTracking<NameAndTypePair> keys;
+    size_t key_bytes = 0, dag_nodes = 0;
+    FunctionBasePtr tuple_function, in_function;
+    FutureSetPtr future_set;
+    std::optional<size_t> known_rows;
+};
+
+struct RowMaskReadySetGroup
+{
+    VectorWithMemoryTracking<RowMaskGuard> guards;
+    ColumnsWithTypeAndName key_header;
+    size_t key_bytes = 0;
+    FunctionBasePtr tuple_function, in_function;
+    VectorWithMemoryTracking<FutureSetPtr> futures;
+};
+
+bool sameRowMaskGroup(const ParsedRowMaskStage & parsed, const RowMaskReadySetGroup & group)
+{
+    if (static_cast<bool>(parsed.tuple_function) != static_cast<bool>(group.tuple_function)
+        || parsed.in_function->getName() != group.in_function->getName()
+        || parsed.keys.size() != group.key_header.size() || parsed.guards.size() != group.guards.size())
+        return false;
+    for (size_t i = 0; i < parsed.keys.size(); ++i)
+        if (parsed.keys[i].name != group.key_header[i].name || !Set::sameExactKeyType(parsed.keys[i].type, group.key_header[i].type))
+            return false;
+    for (size_t i = 0; i < parsed.guards.size(); ++i)
+        if (parsed.guards[i].column_name != group.guards[i].column_name
+            || !Set::sameExactKeyType(parsed.guards[i].column_type, group.guards[i].column_type)
+            || !Set::sameExactKeyType(parsed.guards[i].const_type, group.guards[i].const_type)
+            || parsed.guards[i].equals_function->getName() != group.guards[i].equals_function->getName()
+            || parsed.guards[i].const_value != group.guards[i].const_value)
+            return false;
+    return true;
+}
+
+bool hasExactNonConstColumn(const Block & header, std::string_view name, const DataTypePtr & type)
+{
+    const auto * col = header.findByName(String(name));
+    return col && Set::sameExactKeyType(col->type, type) && (!col->column || !isColumnConst(*col->column));
+}
+
+std::optional<ActionsDAG> buildRowMaskWindowUnionPlan(
+    const Block & input_header, const Block & output_header, const VectorWithMemoryTracking<RowMaskReadySetGroup> & groups,
+    const FunctionOverloadResolverPtr & and_resolver, const FunctionOverloadResolverPtr & if_resolver,
+    size_t max_rows, size_t max_bytes, size_t max_set_rows, size_t max_set_bytes,
+    size_t max_temp_cols, size_t max_temp_non_const_cols)
+{
+    using Node = ActionsDAG::Node;
+    if (!hasExactNonConstColumn(input_header, RowExistsColumn::name, RowExistsColumn::type) || !output_header.has(RowExistsColumn::name))
+        return {};
+    for (const auto & col : output_header)
+    {
+        const auto * in_col = input_header.findByName(col.name);
+        if (!in_col || !Set::sameExactKeyType(in_col->type, col.type))
+            return {};
+    }
+    for (const auto & group : groups)
+    {
+        for (const auto & k : group.key_header)
+            if (!hasExactNonConstColumn(input_header, k.name, k.type))
+                return {};
+        for (const auto & g : group.guards)
+            if (!hasExactNonConstColumn(input_header, g.column_name, g.column_type))
+                return {};
+    }
+
+    struct BucketPlan
+    {
+        size_t group_index = 0;
+        VectorWithMemoryTracking<SetPtr> sets;
+        size_t rows = 0;
+    };
+    VectorWithMemoryTracking<BucketPlan> buckets;
+    size_t remaining_rows = max_rows, remaining_bytes = max_bytes;
+    bool united_any_multiple = false;
+    for (size_t group_idx = 0; group_idx < groups.size(); ++group_idx)
+    {
+        const auto & group = groups[group_idx];
+        std::array<BucketPlan, 2> split{{{group_idx, {}, 0}, {group_idx, {}, 0}}};
+        for (const auto & future : group.futures)
+        {
+            auto set = (future && !future->isMutableDuringQuery()) ? future->get() : nullptr;
+            if (!set || set->getTotalRowCount() > remaining_rows || set->getTotalRowCount() > remaining_bytes / group.key_bytes)
+                return {};
+            const size_t rows = set->getTotalRowCount();
+            remaining_rows -= rows;
+            remaining_bytes -= rows * group.key_bytes;
+            auto & dst = split[group.key_header.size() >= 2 && set->getDataTypes().size() == 1 ? 1 : 0];
+            dst.rows += rows;
+            dst.sets.push_back(std::move(set));
+        }
+        for (auto & b : split)
+        {
+            if (!b.sets.empty())
+            {
+                united_any_multiple |= b.sets.size() >= 2;
+                buckets.push_back(std::move(b));
+            }
+        }
+    }
+    if (!united_any_multiple || buckets.empty())
+        return {};
+
+    VectorWithMemoryTracking<SetPtr> union_sets;
+    union_sets.reserve(buckets.size());
+    remaining_rows = max_rows;
+    for (const auto & bucket : buckets)
+    {
+        const auto & group = groups[bucket.group_index];
+        auto united = Set::tryUniteReadyFixedWidthSets(bucket.sets, group.key_header, std::max<size_t>(remaining_rows, 1), max_set_rows, max_set_bytes);
+        if (!united || (max_set_rows && united->getTotalRowCount() > max_set_rows) || (max_set_bytes && united->getTotalByteCount() > max_set_bytes))
+            return {};
+        union_sets.push_back(std::move(united));
+        remaining_rows -= bucket.rows;
+    }
+
+    ActionsDAG united;
+    UnorderedMapWithMemoryTracking<std::string_view, const Node *> united_inputs;
+    for (const auto & column : input_header)
+        if (!united_inputs.emplace(column.name, &united.addInput(column)).second)
+            return {};
+    size_t name_index = 0;
+    const auto new_name = [&] { return nextUniqueRowMaskName("__row_mask_typed_union_", name_index, [&](std::string_view n) { return united_inputs.contains(n); }); };
+    ColumnConstPtr zero_col = ColumnConst::create(RowExistsColumn::type->createColumnConst(1, UInt64(0))->convertToFullColumnIfConst(), 0);
+    const Node * mask = united_inputs.at(RowExistsColumn::name);
+
+    for (size_t i = 0; i < buckets.size(); ++i)
+    {
+        const auto & group = groups[buckets[i].group_index];
+        ActionsDAG::NodeRawConstPtrs united_keys;
+        for (const auto & key : group.key_header)
+            united_keys.push_back(united_inputs.at(key.name));
+        const Node * condition = addPrivateSetInNode(united, united_keys, group.tuple_function, group.in_function, std::move(union_sets[i]), new_name, new_name());
+        if (!group.guards.empty())
+        {
+            ActionsDAG::NodeRawConstPtrs conjuncts;
+            for (const auto & guard : group.guards)
+            {
+                const auto & const_node = united.addColumn(guard.const_column, guard.const_type, new_name());
+                const auto * col_input = united_inputs.at(guard.column_name);
+                conjuncts.push_back(&united.addFunction(guard.equals_function,
+                    guard.const_on_left ? ActionsDAG::NodeRawConstPtrs{&const_node, col_input} : ActionsDAG::NodeRawConstPtrs{col_input, &const_node}, new_name()));
+            }
+            conjuncts.push_back(condition);
+            condition = &united.addFunction(and_resolver, std::move(conjuncts), new_name());
+        }
+        mask = &united.addFunction(if_resolver, {condition, &united.addColumn(zero_col, RowExistsColumn::type, new_name()), mask}, new_name());
+    }
+    const auto & output_mask = united.addAlias(*mask, RowExistsColumn::name);
+    for (const auto & column : output_header)
+        united.getOutputs().push_back(column.name == RowExistsColumn::name ? &output_mask : united_inputs.at(column.name));
+    if ((max_temp_cols && united.getNodes().size() > max_temp_cols) || (max_temp_non_const_cols && united.getNodes().size() > max_temp_non_const_cols))
+        return {};
+    return united;
+}
+
+}
+
 QueryPipelineBuilder MutationsInterpreter::addStreamsForLaterStages(const std::vector<Stage> & prepared_stages, QueryPlan & plan) const
 {
-    /// The sets of each stage, in the order of the stages.
     std::vector<PreparedSets::Subqueries> subqueries_per_stage;
     std::unordered_set<const FutureSetFromSubquery *> seen_subqueries;
 
-    for (const Stage & stage : prepared_stages)
+    const auto emit_single_stage = [&](const Stage & stage)
     {
         const auto & chain_steps = stage.new_actions_chain->getSteps();
         for (size_t i = 0; i < chain_steps.size(); ++i)
@@ -2996,29 +3507,333 @@ QueryPipelineBuilder MutationsInterpreter::addStreamsForLaterStages(const std::v
             const auto & affected_rows_counting = stage.affected_rows_counting;
             if (i < stage.filter_column_names.size() && affected_rows_counting.needToCountDeletedRows())
             {
-                /// Calculate the filter, count the rows deleted by each filter, and only then remove them.
                 plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(dag)));
                 plan.addStep(std::make_unique<CountAffectedRowsStep>(
                     plan.getCurrentHeader(), affected_rows_counting.deleting_command_index_column_name, affected_rows_counting.counter));
                 plan.addStep(std::make_unique<FilterStep>(
-                    plan.getCurrentHeader(), ActionsDAG(plan.getCurrentHeader()->getColumnsWithTypeAndName()),
-                    stage.filter_column_names[i], false));
+                    plan.getCurrentHeader(), ActionsDAG(plan.getCurrentHeader()->getColumnsWithTypeAndName()), stage.filter_column_names[i], false));
             }
             else if (i < stage.filter_column_names.size())
-                plan.addStep(std::make_unique<FilterStep>(
-                    plan.getCurrentHeader(), std::move(dag),
-                    stage.filter_column_names[i], false));
+                plan.addStep(std::make_unique<FilterStep>(plan.getCurrentHeader(), std::move(dag), stage.filter_column_names[i], false));
             else
-                plan.addStep(std::make_unique<ExpressionStep>(
-                    plan.getCurrentHeader(), std::move(dag)));
+                plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(dag)));
 
-            /// The update step follows the filter step, count the rows updated by it.
             if (i == stage.filter_column_names.size() && affected_rows_counting.needToCountUpdatedRows())
                 plan.addStep(std::make_unique<CountAffectedRowsStep>(
                     plan.getCurrentHeader(), affected_rows_counting.updating_command_index_column_name, affected_rows_counting.counter));
         }
-
         planSubqueriesForSets(stage.new_prepared_sets, context, subqueries_per_stage.emplace_back(), seen_subqueries);
+    };
+
+    const auto & query_settings = context->getSettingsRef();
+    const auto part = source.getMergeTreeDataPart();
+    const auto & alter_conversions = source.getAlterConversions();
+    const bool can_window_row_mask_sets = settings.unite_row_mask_sets
+        && settings.can_execute && !settings.apply_on_fly_for_read
+        && !settings.return_all_columns && !settings.return_mutated_rows && !settings.apply_deleted_mask
+        && settings.max_threads == 1 && settings.row_mask_set_union_source_rows > 1
+        && settings.row_mask_set_union_source_key_bytes > 0 && settings.row_mask_set_union_groups > 0
+        && !query_settings[Setting::make_distributed_plan] && source.isMutatingDataPart() && part
+        && (!alter_conversions || !alter_conversions->hasPatches()) && prepared_stages.size() >= 3;
+
+    const auto try_parse_row_mask_stage = [&](const Stage & stage) -> std::optional<ParsedRowMaskStage>
+    {
+        using Node = ActionsDAG::Node;
+        using ActionType = ActionsDAG::ActionType;
+        constexpr size_t max_stage_nodes = 4096, max_guards = 4;
+
+        if (stage.is_readonly || stage.affects_all_columns || !stage.filters.empty() || !stage.filter_column_names.empty()
+            || stage.affected_rows_counting.needToCountDeletedRows()
+            || stage.column_to_updated.size() != 1 || !stage.column_to_updated.contains(RowExistsColumn::name)
+            || !stage.output_columns.contains(RowExistsColumn::name) || !stage.new_actions_chain || !stage.new_prepared_sets)
+            return {};
+
+        const auto & chain_steps = stage.new_actions_chain->getSteps();
+        if (chain_steps.size() != 2 || !chain_steps[0]->getActions()->project_input || !chain_steps[1]->getActions()->project_input)
+            return {};
+
+        const auto & dag0 = chain_steps[0]->getActions()->dag;
+        const auto & dag1 = chain_steps[1]->getActions()->dag;
+        if (dag0.hasArrayJoin() || dag0.hasCorrelatedColumns() || dag0.hasNonDeterministicOrStatefulFunctions()
+            || dag1.hasArrayJoin() || dag1.hasCorrelatedColumns() || dag1.hasNonDeterministicOrStatefulFunctions()
+            || dag0.getNodes().size() > max_stage_nodes || dag1.getNodes().size() > max_stage_nodes)
+            return {};
+
+        UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> prepared_subqueries;
+        for (const auto & subquery : stage.new_prepared_sets->getSubqueries())
+        {
+            if (!subquery || subquery->hasExternalTable() || subquery->isMutableDuringQuery()
+                || (subquery->getSetAndKey() && subquery->getSetAndKey()->external_table_expected))
+                return {};
+            prepared_subqueries.insert(subquery.get());
+        }
+
+        for (const auto * output : dag1.getOutputs())
+            if (!isIdentityInputOutput(output) || output->result_name != output->getWithoutAlias()->result_name)
+                return {};
+        for (const auto & node : dag1.getNodes())
+            if (node.type != ActionType::INPUT && node.type != ActionType::ALIAS)
+                return {};
+
+        const auto is_mask_input = [](const Node * n) { return n->type == ActionType::INPUT && n->result_name == RowExistsColumn::name && Set::sameExactKeyType(n->result_type, RowExistsColumn::type); };
+        const auto is_valid_col = [&](const String & n, const DataTypePtr & t) { return isValidPhysicalRowMaskColumn(part, metadata_snapshot, alter_conversions, n, t); };
+        const bool count_updated = stage.affected_rows_counting.needToCountUpdatedRows();
+        if (count_updated && (!stage.affected_rows_counting.counter || stage.affected_rows_counting.counter->get().size() < 2
+                || stage.affected_rows_counting.updating_command_index_column_name.empty()))
+            return {};
+
+        const Node * mask_cond = nullptr;
+        const Node * idx_cond = nullptr;
+        for (const auto * output : dag0.getOutputs())
+        {
+            const auto * value = output->getWithoutAlias();
+            if (output->result_name == RowExistsColumn::name)
+            {
+                if (mask_cond || !Set::sameExactKeyType(output->result_type, RowExistsColumn::type))
+                    return {};
+                if (isDAGFunction(value, "_CAST", 2))
+                {
+                    const auto * target = value->children[1]->getWithoutAlias();
+                    if (!Set::sameExactKeyType(value->result_type, RowExistsColumn::type) || !Set::sameExactKeyType(value->children[0]->result_type, RowExistsColumn::type)
+                        || target->type != ActionType::COLUMN || !target->column || !WhichDataType(target->result_type).isString() || target->column->getField() != Field("UInt8"))
+                        return {};
+                    value = value->children[0]->getWithoutAlias();
+                }
+                if (!isDAGFunction(value, "if", 3) || !Set::sameExactKeyType(value->result_type, RowExistsColumn::type))
+                    return {};
+                const auto * zero = value->children[1]->getWithoutAlias();
+                if (zero->type != ActionType::COLUMN || !zero->column || !Set::sameExactKeyType(zero->result_type, RowExistsColumn::type)
+                    || zero->column->getField() != Field(UInt64(0)) || !is_mask_input(value->children[2]->getWithoutAlias()))
+                    return {};
+                mask_cond = value->children[0]->getWithoutAlias();
+            }
+            else if (count_updated && output->result_name == stage.affected_rows_counting.updating_command_index_column_name)
+            {
+                const auto * pos_idx = isDAGFunction(value, "if", 3) ? value->children[1]->getWithoutAlias() : nullptr;
+                const auto * zero_idx = isDAGFunction(value, "if", 3) ? value->children[2]->getWithoutAlias() : nullptr;
+                UInt64 pos_val = 0;
+                if (idx_cond || output->result_type->getTypeId() != TypeIndex::UInt32 || !pos_idx || value->result_type->getTypeId() != TypeIndex::UInt32
+                    || pos_idx->type != ActionType::COLUMN || !pos_idx->column || pos_idx->result_type->getTypeId() != TypeIndex::UInt32
+                    || zero_idx->type != ActionType::COLUMN || !zero_idx->column || zero_idx->result_type->getTypeId() != TypeIndex::UInt32
+                    || zero_idx->column->getField() != Field(UInt64(0)) || !pos_idx->column->getField().tryGet<UInt64>(pos_val)
+                    || pos_val == 0 || pos_val >= stage.affected_rows_counting.counter->get().size())
+                    return {};
+                idx_cond = value->children[0]->getWithoutAlias();
+            }
+            else if (!isIdentityInputOutput(output) || output->result_name != value->result_name)
+                return {};
+        }
+        if (!mask_cond || (count_updated && !idx_cond))
+            return {};
+
+        ParsedRowMaskStage parsed;
+        parsed.dag_nodes = dag0.getNodes().size() + dag1.getNodes().size();
+        const Node * in_node = nullptr;
+        const Node * subquery_rhs = nullptr;
+        UnorderedSetWithMemoryTracking<const Node *> mask_leaf_ptrs;
+        VectorWithMemoryTracking<const Node *> cond_stack{mask_cond};
+        size_t visited_cond_nodes = 0;
+        while (!cond_stack.empty())
+        {
+            const auto * node = cond_stack.back()->getWithoutAlias();
+            cond_stack.pop_back();
+            if (++visited_cond_nodes > 32)
+                return {};
+            if (isDAGFunction(node, "and", node->children.size()) && node->children.size() >= 2)
+            {
+                if (!Set::sameExactKeyType(node->result_type, RowExistsColumn::type))
+                    return {};
+                cond_stack.insert(cond_stack.end(), node->children.begin(), node->children.end());
+                continue;
+            }
+            mask_leaf_ptrs.insert(node);
+            if (isDAGFunction(node, "in", 2) && Set::sameExactKeyType(node->result_type, RowExistsColumn::type))
+            {
+                if (in_node)
+                    return {};
+                in_node = node;
+                continue;
+            }
+            if (isDAGFunction(node, "equals", 2) && Set::sameExactKeyType(node->result_type, RowExistsColumn::type))
+            {
+                if (parsed.guards.size() >= max_guards)
+                    return {};
+                const auto * left = node->children[0]->getWithoutAlias();
+                const auto * right = node->children[1]->getWithoutAlias();
+                const bool const_on_left = left->type == ActionType::COLUMN;
+                const auto * col_node = const_on_left ? right : left;
+                const auto * const_node = const_on_left ? left : right;
+                const auto * const_col = const_node->type == ActionType::COLUMN ? typeid_cast<const ColumnConst *>(const_node->column.get()) : nullptr;
+                Field field = const_col ? const_col->getField() : Field{};
+                if (!const_col || field.isNull() || col_node->type != ActionType::INPUT
+                    || !Set::isDiscreteFixedWidthKeyType(const_node->result_type)
+                    || ((col_node->result_type->getName() == "Bool") != (const_node->result_type->getName() == "Bool"))
+                    || !is_valid_col(col_node->result_name, col_node->result_type))
+                    return {};
+                parsed.guards.push_back({col_node->result_name, col_node->result_type, const_node->result_type, ColumnConst::create(const_col->getDataColumnPtr(), 0), std::move(field), node->function_base, const_on_left});
+                continue;
+            }
+            return {};
+        }
+        if (!in_node)
+            return {};
+
+        std::ranges::sort(parsed.guards, {}, &RowMaskGuard::column_name);
+        for (size_t i = 1; i < parsed.guards.size(); ++i)
+            if (parsed.guards[i - 1].column_name == parsed.guards[i].column_name)
+                return {};
+
+        if (count_updated)
+        {
+            if (!isDAGFunction(idx_cond, "and", idx_cond->children.size()) || idx_cond->children.size() < 2 || !Set::sameExactKeyType(idx_cond->result_type, RowExistsColumn::type))
+                return {};
+            bool saw_mask_input = false;
+            UnorderedSetWithMemoryTracking<const Node *> matched_leaves;
+            VectorWithMemoryTracking<const Node *> idx_stack{idx_cond};
+            size_t visited_idx_nodes = 0;
+            while (!idx_stack.empty())
+            {
+                const auto * node = idx_stack.back()->getWithoutAlias();
+                idx_stack.pop_back();
+                if (++visited_idx_nodes > 32)
+                    return {};
+                if (node == mask_cond)
+                    matched_leaves = mask_leaf_ptrs;
+                else if (isDAGFunction(node, "and", node->children.size()) && node->children.size() >= 2)
+                {
+                    if (!Set::sameExactKeyType(node->result_type, RowExistsColumn::type))
+                        return {};
+                    idx_stack.insert(idx_stack.end(), node->children.begin(), node->children.end());
+                }
+                else if (is_mask_input(node))
+                    saw_mask_input = true;
+                else if (mask_leaf_ptrs.contains(node))
+                    matched_leaves.insert(node);
+                else
+                    return {};
+            }
+            if (!saw_mask_input || matched_leaves.size() != mask_leaf_ptrs.size())
+                return {};
+        }
+
+        auto parsed_in = parseRowMaskInOperands(in_node, is_valid_col);
+        if (!parsed_in)
+            return {};
+        if (parsed_in->literal)
+        {
+            if (!prepared_subqueries.empty())
+                return {};
+            parsed.known_rows = parsed_in->literal->get()->getTotalRowCount();
+        }
+        else if (const auto * subquery = dynamic_cast<const FutureSetFromSubquery *>(parsed_in->future_set.get()))
+        {
+            if (prepared_subqueries.size() != 1 || !prepared_subqueries.contains(subquery))
+                return {};
+            subquery_rhs = parsed_in->rhs_node;
+        }
+        else
+            return {};
+        if (!allNonInputNodesCovered(dag0, subquery_rhs, max_stage_nodes * 4))
+            return {};
+
+        parsed.keys = std::move(parsed_in->keys);
+        parsed.key_bytes = parsed_in->key_bytes;
+        parsed.tuple_function = std::move(parsed_in->tuple_function);
+        parsed.in_function = std::move(parsed_in->in_function);
+        parsed.future_set = std::move(parsed_in->future_set);
+        return parsed;
+    };
+
+    const ExpressionActionsSettings actions_settings(context);
+    const size_t max_rows_in_set = query_settings[Setting::max_rows_in_set], max_bytes_in_set = query_settings[Setting::max_bytes_in_set];
+    const size_t max_window_rows = settings.row_mask_set_union_source_rows, max_window_bytes = settings.row_mask_set_union_source_key_bytes;
+    const size_t max_window_groups = settings.row_mask_set_union_groups;
+    constexpr size_t max_window_actions = 4096, max_window_nodes = 65536, max_header_columns = 4096;
+
+    emit_single_stage(prepared_stages[0]);
+    for (size_t stage_idx = 1; stage_idx < prepared_stages.size();)
+    {
+        const Block window_input_header = *plan.getCurrentHeader();
+        UnorderedSetWithMemoryTracking<std::string_view> unique_inputs;
+        bool duplicate_input = false;
+        for (const auto & col : window_input_header)
+            duplicate_input |= !unique_inputs.insert(col.name).second;
+        if (!can_window_row_mask_sets || duplicate_input
+            || window_input_header.columns() > max_header_columns || !window_input_header.has(RowExistsColumn::name))
+        {
+            emit_single_stage(prepared_stages[stage_idx++]);
+            continue;
+        }
+        const auto references_fit_header = [&](const ParsedRowMaskStage & parsed)
+        {
+            return std::ranges::all_of(parsed.keys, [&](const auto & k) { return hasExactNonConstColumn(window_input_header, k.name, k.type); })
+                && std::ranges::all_of(parsed.guards, [&](const auto & g) { return hasExactNonConstColumn(window_input_header, g.column_name, g.column_type); });
+        };
+
+        VectorWithMemoryTracking<RowMaskReadySetGroup> groups;
+        size_t known_rows = 0, known_bytes = 0, window_actions = 0, window_nodes = 0, end = stage_idx;
+        while (end < prepared_stages.size())
+        {
+            auto parsed = try_parse_row_mask_stage(prepared_stages[end]);
+            if (!parsed || !references_fit_header(*parsed) || window_actions + 2 > max_window_actions || parsed->dag_nodes > max_window_nodes - window_nodes
+                || (parsed->known_rows && (*parsed->known_rows > max_window_rows - known_rows || *parsed->known_rows > (max_window_bytes - known_bytes) / parsed->key_bytes)))
+                break;
+            auto group_it = std::ranges::find_if(groups, [&](const auto & g) { return sameRowMaskGroup(*parsed, g); });
+            if (group_it == groups.end() && groups.size() >= max_window_groups)
+                break;
+            if (group_it == groups.end())
+            {
+                RowMaskReadySetGroup new_group{std::move(parsed->guards), {}, parsed->key_bytes, std::move(parsed->tuple_function), std::move(parsed->in_function), {}};
+                for (const auto & key : parsed->keys)
+                    new_group.key_header.emplace_back(key.type->createColumn(), key.type, key.name);
+                new_group.futures.push_back(std::move(parsed->future_set));
+                groups.push_back(std::move(new_group));
+            }
+            else
+                group_it->futures.push_back(std::move(parsed->future_set));
+            if (parsed->known_rows)
+            {
+                known_rows += *parsed->known_rows;
+                known_bytes += *parsed->known_rows * parsed->key_bytes;
+            }
+            window_actions += 2;
+            window_nodes += parsed->dag_nodes;
+            ++end;
+        }
+        if (end - stage_idx < 2 || !std::ranges::any_of(groups, [](const auto & g) { return g.futures.size() >= 2; }))
+        {
+            emit_single_stage(prepared_stages[stage_idx++]);
+            continue;
+        }
+
+        VectorWithMemoryTracking<RowMaskActionsBatchStep::ActionWithCounter> batch_actions;
+        batch_actions.reserve((end - stage_idx) * 2);
+        Block simulated_header = window_input_header;
+        for (size_t s = stage_idx; s < end; ++s)
+        {
+            const auto & stage = prepared_stages[s];
+            const auto & chain_steps = stage.new_actions_chain->getSteps();
+            for (size_t i = 0; i < chain_steps.size(); ++i)
+            {
+                auto dag = chain_steps[i]->getActions()->dag.clone();
+                if (chain_steps[i]->getActions()->project_input)
+                    dag.appendInputsForUnusedColumns(simulated_header);
+                simulated_header = dag.clone().updateHeader(simulated_header);
+                const bool attach = (i == 0 && stage.affected_rows_counting.needToCountUpdatedRows());
+                batch_actions.push_back({std::move(dag), attach ? stage.affected_rows_counting.updating_command_index_column_name : String{}, attach ? stage.affected_rows_counting.counter : nullptr});
+            }
+            planSubqueriesForSets(stage.new_prepared_sets, context, subqueries_per_stage.emplace_back(), seen_subqueries);
+        }
+
+        auto make_union = [window_groups = std::move(groups), and_fn = FunctionFactory::instance().get("and", context),
+                           if_fn = FunctionFactory::instance().get("if", context), max_window_rows, max_window_bytes,
+                           max_rows_in_set, max_bytes_in_set, max_temp = actions_settings.max_temporary_columns,
+                           max_non_const = actions_settings.max_temporary_non_const_columns](const Block & in_hdr, const Block & out_hdr)
+        {
+            return buildRowMaskWindowUnionPlan(in_hdr, out_hdr, window_groups, and_fn, if_fn, max_window_rows, max_window_bytes, max_rows_in_set, max_bytes_in_set, max_temp, max_non_const);
+        };
+        plan.addStep(std::make_unique<RowMaskActionsBatchStep>(plan.getCurrentHeader(), std::move(batch_actions), actions_settings, std::move(make_union)));
+        stage_idx = end;
     }
 
     /// The stages of the mutation plan must keep their shape, so the plan is not optimized.

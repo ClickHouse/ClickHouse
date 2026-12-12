@@ -356,3 +356,17 @@ def test_rollup_subquery_is_not_coalesced():
         )
         assert replicated_node.query(f"SELECT n FROM {table} ORDER BY n") == ""
         assert int(replicated_node.count_in_log("Coalesced row-mask updates for part")) == coalesced_count
+
+
+def test_typed_set_union_respects_background_set_limit():
+    node.query(
+        "CREATE TABLE t_typed_union_limit (n UInt64) ENGINE = MergeTree ORDER BY n "
+        "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
+        "min_bytes_for_full_part_storage = 0, enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = 1"
+    )
+    node.query("INSERT INTO t_typed_union_limit VALUES (1), (2), (3), (4), (5)")
+    node.query(
+        "ALTER TABLE t_typed_union_limit UPDATE _row_exists = 0 WHERE n IN (1), UPDATE _row_exists = 0 WHERE n IN (2), "
+        "UPDATE _row_exists = 0 WHERE n IN (SELECT toUInt64(3)), UPDATE _row_exists = 0 WHERE n IN (SELECT toUInt64(4)) SETTINGS mutations_sync = 2"
+    )
+    assert node.query("SELECT n FROM t_typed_union_limit ORDER BY n") == "5\n"

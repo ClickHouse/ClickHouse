@@ -723,6 +723,11 @@
     M(MutationCommitMilliseconds, "Total time spent for committing mutation results (part renaming, checksum verification, ZooKeeper updates)", ValueType::Milliseconds) \
     M(MutationAllPartColumns, "Number of times when task to mutate all columns in part was created", ValueType::Number) \
     M(MutationSomePartColumns, "Number of times when task to mutate some columns in part was created", ValueType::Number) \
+    M(RowMaskReadySubquerySetUnionBatches, "Number of background row-mask mutation windows that united ready fixed-width Sets during part rewrite.", ValueType::Number) \
+    M(RowMaskReadySubquerySetUnionSkippedBlocks, "Number of non-empty blocks where a united row-mask stage skipped per-stage execution.", ValueType::Number) \
+    M(RowMaskReadySubquerySetUnionFallbackBlocks, "Number of non-empty blocks where a united row-mask stage changed at least one row mask under affected-row counting and fell back to per-stage execution.", ValueType::Number) \
+    M(RowMaskTypedSetUnionPrechecks, "Number of affected-row precheck pipelines built with a union of ready literal row-mask Sets.", ValueType::Number) \
+    M(MutateTaskPrecheckMicroseconds, "Time spent checking whether a data part is touched by mutations before rewriting it", ValueType::Microseconds) \
     M(MutateTaskProjectionsCalculationMicroseconds, "Time spent calculating projections in mutations", ValueType::Microseconds) \
     \
     M(MergeTreeDataWriterRows, "Number of rows INSERTed to MergeTree tables.", ValueType::Number) \

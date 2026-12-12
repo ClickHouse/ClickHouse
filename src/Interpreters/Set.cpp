@@ -9,6 +9,7 @@
 #include <Columns/replaceNegativeZeros.h>
 
 #include <Common/Logger.h>
+#include <Common/CurrentThread.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
@@ -20,6 +21,8 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <Interpreters/ProcessList.h>
 
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -435,6 +438,170 @@ DataTypes Set::getElementTypes(DataTypes types, bool transform_null_in)
     }
 
     return types;
+}
+
+bool Set::isDiscreteFixedWidthKeyType(const DataTypePtr & type)
+{
+    if (!type || type->isNullable() || type->lowCardinality() || !type->isValueUnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion())
+        return false;
+    const size_t n = type->getSizeOfValueInMemory();
+    if (n == 0 || n > 32)
+        return false;
+    const WhichDataType which(type);
+    if (which.isFloat())
+        return false;
+    return which.isFixedString() || which.isInt() || which.isUInt() || which.isDate() || which.isDate32() || which.isDateTime()
+        || which.isDateTime64() || which.isTime() || which.isTime64() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6() || which.isDecimal();
+}
+
+bool Set::sameExactKeyType(const DataTypePtr & lhs, const DataTypePtr & rhs)
+{
+    return lhs && rhs && lhs->equals(*rhs) && lhs->getName() == rhs->getName();
+}
+
+std::shared_ptr<Set> Set::tryUniteReadyFixedWidthSets(
+    std::span<const std::shared_ptr<Set>> sets, const ColumnsWithTypeAndName & header,
+    size_t max_rows, size_t max_result_rows, size_t max_result_bytes)
+{
+    if (sets.empty() || !sets.front() || !max_rows || header.empty())
+        return {};
+    for (const auto & column : header)
+        if (!isDiscreteFixedWidthKeyType(column.type) || !column.column || column.column->size() != 0)
+            return {};
+
+    const auto & first = *sets.front();
+    const auto matches_header = [](const Set & set, const ColumnsWithTypeAndName & expected)
+    {
+        if (set.data_types.size() != expected.size() || set.set_elements_types.size() != expected.size())
+            return false;
+        for (size_t i = 0; i < expected.size(); ++i)
+            if (!sameExactKeyType(set.data_types[i], expected[i].type) || !sameExactKeyType(set.set_elements_types[i], expected[i].type))
+                return false;
+        return true;
+    };
+    const auto is_ready_in_memory = [](const Set & set)
+    {
+        if (!set.isCreated() || set.isTruncated() || !set.data || set.data->empty() || set.disk_set || set.spill_after_build_started.load())
+            return false;
+        return !(set.spill_settings.tmp_data && (set.isLargeEnoughToSpill()
+            || (set.spill_settings.process_list_element && set.spill_settings.process_list_element->getMemoryReservation())));
+    };
+
+    const auto tighten_limit = [](size_t & current, size_t candidate)
+    {
+        if (candidate && (!current || candidate < current))
+            current = candidate;
+    };
+    tighten_limit(max_result_rows, first.limits.max_rows);
+    tighten_limit(max_result_bytes, first.limits.max_bytes);
+
+    using Type = SetVariants::Type;
+    Type expected_type = Type::EMPTY;
+    Sizes expected_key_sizes;
+    ColumnsWithTypeAndName tuple_header;
+    size_t input_rows = 0;
+
+    for (const auto & set : sets)
+    {
+        if (!set)
+            return {};
+        std::shared_lock lock(set->rwlock);
+        if (!is_ready_in_memory(*set) || set->limits != first.limits || set->transform_null_in != first.transform_null_in)
+            return {};
+        if (set->spill_settings.tmp_data)
+            tighten_limit(max_result_bytes, set->spill_settings.max_bytes_before_external_set);
+        if (expected_type == Type::EMPTY)
+        {
+            expected_type = set->data->type;
+            if (expected_type == Type::hashed)
+            {
+                const auto * tuple = (header.size() >= 2 && set->data_types.size() == 1)
+                    ? typeid_cast<const DataTypeTuple *>(set->data_types.front().get()) : nullptr;
+                if (!tuple || tuple->getElements().size() != header.size())
+                    return {};
+                for (size_t i = 0; i < header.size(); ++i)
+                    if (!sameExactKeyType(tuple->getElements()[i], header[i].type))
+                        return {};
+                tuple_header.emplace_back(set->data_types.front()->createColumn(), set->data_types.front(), "");
+            }
+            else if (expected_type != Type::key8 && expected_type != Type::key16 && expected_type != Type::key32 && expected_type != Type::key64
+                && expected_type != Type::keys32 && expected_type != Type::keys64 && expected_type != Type::keys128 && expected_type != Type::keys256)
+                return {};
+            expected_key_sizes = set->key_sizes;
+        }
+        else if (set->data->type != expected_type || set->key_sizes != expected_key_sizes)
+            return {};
+
+        const size_t rows = set->data->getTotalRowCount();
+        if (!matches_header(*set, tuple_header.empty() ? header : tuple_header) || rows > max_rows - input_rows)
+            return {};
+        input_rows += rows;
+    }
+    if (max_result_rows && input_rows > max_result_rows)
+        return {};
+
+    constexpr size_t largest_initial_table_bytes = (size_t{1} << (sizeof(UInt16) * 8)) * sizeof(FixedHashSet<UInt16>::Cell);
+    static_assert(HashSet<UInt256, UInt256HashCRC32>::initial_buffer_bytes <= largest_initial_table_bytes);
+    if (auto available = getCurrentQueryAvailableMemoryForAllocation(); available && *available < 8 * largest_initial_table_bytes)
+        return {};
+
+    auto united = std::make_shared<Set>(SizeLimits(max_rows, 0, OverflowMode::THROW), 0, first.transform_null_in);
+    united->setHeader(tuple_header.empty() ? header : tuple_header);
+    if (united->data->type != expected_type || united->key_sizes != expected_key_sizes)
+        return {};
+
+    const size_t growth_bytes = united->data->estimateGrowthMemory({}, 0, input_rows);
+    if (auto available = getCurrentQueryAvailableMemoryForAllocation(); available && growth_bytes > *available / 2)
+        return {};
+    if (max_result_bytes)
+    {
+        const size_t initial_bytes = united->data->getTotalByteCount();
+        if (initial_bytes > max_result_bytes || growth_bytes > max_result_bytes - initial_bytes)
+            return {};
+    }
+
+    const auto copy_keys = [&](auto member)
+    {
+        auto & destination = ((*united->data).*member)->data;
+        size_t copied_keys = 0;
+        for (const auto & set : sets)
+        {
+            std::shared_lock lock(set->rwlock);
+            if (!is_ready_in_memory(*set))
+                return false;
+            for (const auto & cell : ((*set->data).*member)->data)
+            {
+                if ((copied_keys++ & 4095) == 0)
+                    CurrentThread::checkIfNotCancelled();
+                typename std::decay_t<decltype(destination)>::LookupResult lookup;
+                bool inserted = false;
+                destination.emplace(cell.getValue(), lookup, inserted);
+            }
+        }
+        return true;
+    };
+
+    bool copied = false;
+    switch (expected_type)
+    {
+        case Type::key8: copied = copy_keys(&SetVariants::key8); break;
+        case Type::key16: copied = copy_keys(&SetVariants::key16); break;
+        case Type::key32: copied = copy_keys(&SetVariants::key32); break;
+        case Type::key64: copied = copy_keys(&SetVariants::key64); break;
+        case Type::keys32: copied = copy_keys(&SetVariants::keys32); break;
+        case Type::keys64: copied = copy_keys(&SetVariants::keys64); break;
+        case Type::keys128: copied = copy_keys(&SetVariants::keys128); break;
+        case Type::keys256: copied = copy_keys(&SetVariants::keys256); break;
+        case Type::hashed: copied = copy_keys(&SetVariants::hashed); break;
+        default: return {};
+    }
+    if (!copied)
+        return {};
+    united->finishInsert();
+    if ((max_result_rows && united->getTotalRowCount() > max_result_rows)
+        || (max_result_bytes && united->getTotalByteCount() > max_result_bytes))
+        return {};
+    return united;
 }
 
 

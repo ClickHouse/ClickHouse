@@ -83,6 +83,7 @@ namespace ProfileEvents
     extern const Event MutationExecuteMilliseconds;
     extern const Event MutationAllPartColumns;
     extern const Event MutationSomePartColumns;
+    extern const Event MutateTaskPrecheckMicroseconds;
     extern const Event MutateTaskProjectionsCalculationMicroseconds;
 }
 
@@ -130,10 +131,14 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version;
     extern const MergeTreeSettingsBool enable_row_mask_update_coalescing;
+    extern const MergeTreeSettingsBool enable_row_mask_typed_set_union;
     extern const MergeTreeSettingsUInt64 max_row_mask_update_coalescing_keys;
     extern const MergeTreeSettingsUInt64 max_row_mask_update_coalescing_key_bytes;
     extern const MergeTreeSettingsUInt64 max_row_mask_update_coalescing_commands;
     extern const MergeTreeSettingsUInt64 max_row_mask_update_coalescing_ast_bytes;
+    extern const MergeTreeSettingsUInt64 max_row_mask_typed_set_union_source_rows;
+    extern const MergeTreeSettingsUInt64 max_row_mask_typed_set_union_source_key_bytes;
+    extern const MergeTreeSettingsUInt64 max_row_mask_typed_set_union_groups;
 }
 
 namespace FailPoints
@@ -5511,18 +5516,53 @@ bool MutateTask::prepare()
         }
     }
 
+    /// Inspect the original command stream before `splitAndModifyMutationCommands` strips metadata-only barriers.
+    const UInt64 max_set_union_source_rows = (*merge_tree_settings)[MergeTreeSetting::max_row_mask_typed_set_union_source_rows];
+    const UInt64 max_set_union_source_key_bytes = (*merge_tree_settings)[MergeTreeSetting::max_row_mask_typed_set_union_source_key_bytes];
+    const UInt64 max_set_union_groups = (*merge_tree_settings)[MergeTreeSetting::max_row_mask_typed_set_union_groups];
+    const bool unite_row_mask_sets_enabled = (*merge_tree_settings)[MergeTreeSetting::enable_row_mask_typed_set_union]
+        && max_set_union_source_rows > 1 && max_set_union_source_key_bytes && max_set_union_groups
+        && max_coalescing_commands > 1 && max_coalescing_ast_bytes && !ctx->txn && (!alter_conversions || !alter_conversions->hasPatches())
+        && isWidePart(ctx->source_part) && isPerFilePartStorage(ctx->source_part->getDataPartStorage())
+        && !MutationHelpers::hasDynamicColumnsWithoutRecordedSubstreams(ctx->source_part)
+        && !MutationHelpers::haveMutationsOfDynamicColumns(ctx->source_part, ctx->commands_for_part);
+    const auto check_row_mask_commands = [&](const MutationCommands & commands, bool allow_readonly)
+    {
+        if (commands.size() < 2 || commands.size() > max_coalescing_commands)
+            return false;
+        UInt64 input_bytes = 0;
+        for (const auto & command : commands)
+        {
+            const bool allowed_readonly = allow_readonly && (command.type == MutationCommand::MATERIALIZE_INDEX
+                || command.type == MutationCommand::MATERIALIZE_PROJECTION || command.type == MutationCommand::MATERIALIZE_STATISTICS);
+            const auto alter = command.ast();
+            if (command.has_partition || command.ast_text.size() > max_coalescing_ast_bytes - input_bytes
+                || (command.type != MutationCommand::UPDATE && !allowed_readonly)
+                || (command.type == MutationCommand::UPDATE && !alter) || (alter && (alter->partition || alter->partitions)))
+                return false;
+            input_bytes += command.ast_text.size();
+        }
+        return true;
+    };
+    const auto check_both_streams = [&](bool allow_readonly)
+    {
+        return unite_row_mask_sets_enabled && check_row_mask_commands(ctx->commands_for_part, allow_readonly)
+            && (commands_for_execution == &ctx->commands_for_part || check_row_mask_commands(*commands_for_execution, allow_readonly));
+    };
+    const bool can_unite_row_mask_precheck = check_both_streams(false);
+    const bool can_unite_row_mask_stages = check_both_streams(true);
+
     const auto check_operation_is_not_cancelled = [&my_ctx = *ctx](const Progress &) { my_ctx.checkOperationIsNotCanceled(); };
     const auto cancel_mutate_entry = [&my_ctx = *ctx] { (*my_ctx.mutate_entry)->is_cancelled.store(true, std::memory_order_relaxed); };
 
-    auto is_storage_touched = isStorageTouchedByMutations(
-        ctx->source_part,
-        mutations_snapshot,
-        ctx->metadata_snapshot,
-        *commands_for_execution,
-        context_for_reading,
-        check_operation_is_not_cancelled,
-        cancel_mutate_entry
-    );
+    IsStorageTouched is_storage_touched;
+    {
+        ProfileEventTimeIncrement<Microseconds> precheck_watch(ProfileEvents::MutateTaskPrecheckMicroseconds);
+        is_storage_touched = isStorageTouchedByMutations(
+            ctx->source_part, mutations_snapshot, ctx->metadata_snapshot, *commands_for_execution,
+            context_for_reading, check_operation_is_not_cancelled, cancel_mutate_entry,
+            can_unite_row_mask_precheck, max_set_union_source_rows, max_set_union_source_key_bytes);
+    }
 
     ctx->changes_storage_type = ctx->source_part->getDataPartStorage().getType() != ctx->future_part->part_format.storage_type;
 
@@ -5701,6 +5741,10 @@ bool MutateTask::prepare()
         /// columns and preserve the columns that are not affected, but after the update all columns must have the same number of row
         MutationsInterpreter::Settings settings(true);
         settings.apply_deleted_mask = false;
+        settings.unite_row_mask_sets = can_unite_row_mask_stages && !ctx->changes_storage_type && !ctx->recalculate_ttl_only;
+        settings.row_mask_set_union_source_rows = max_set_union_source_rows;
+        settings.row_mask_set_union_source_key_bytes = max_set_union_source_key_bytes;
+        settings.row_mask_set_union_groups = max_set_union_groups;
         settings.merge_tree_settings = merge_tree_settings;
         /// A storage-type change forces a full rewrite (no cross-storage hardlinks), so the interpreter
         /// must emit every column, not just the updated ones (else the writer fails with "Not found column").
