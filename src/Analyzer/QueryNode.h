@@ -719,7 +719,7 @@ public:
 
     /// Display names parallel to `getProjectionColumns()` when duplicate names were made internally unique.
     /// Empty otherwise: then each column's `name` is its display name.
-    const Names & getProjectionColumnDisplayNames() const
+    [[nodiscard]] const Names & getProjectionColumnDisplayNames() const
     {
         return projection_column_display_names;
     }
