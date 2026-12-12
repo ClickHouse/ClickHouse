@@ -1,5 +1,6 @@
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorageTransaction.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/Cache/MetadataStorageFromCacheObjectStorage.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Memory/MetadataStorageFromMemory.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
@@ -441,12 +442,12 @@ protected:
         std::unordered_map<Location, LocationInfo> cluster_registry = {{"main", {true, true, ""}}};
         std::unordered_map<Location, ObjectStoragePtr> object_storage_registry = {{"main", object_storage}};
 
-        ClusterConfigurationPtr cluster = std::make_shared<ClusterConfiguration>("local_blobs", std::move(cluster_registry));
-        ObjectStorageRouterPtr object_storages = std::make_shared<ObjectStorageRouter>(std::move(object_storage_registry));
+        cluster = std::make_shared<ClusterConfiguration>("local_blobs", std::move(cluster_registry));
+        object_storages = std::make_shared<ObjectStorageRouter>(std::move(object_storage_registry));
 
         Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration());
         disk = std::make_shared<DiskObjectStorage>(
-            "local_blobs", std::move(cluster), std::move(metadata_storage), std::move(object_storages), nullptr, *config, "");
+            "local_blobs", cluster, std::move(metadata_storage), object_storages, nullptr, *config, "");
     }
 
     [[nodiscard]] size_t countBlobs() const
@@ -463,8 +464,39 @@ protected:
 
     std::unique_ptr<Poco::TemporaryFile> temp_dir;
     std::shared_ptr<LocalObjectStorage> object_storage;
+    ClusterConfigurationPtr cluster;
+    ObjectStorageRouterPtr object_storages;
     std::shared_ptr<DiskObjectStorage> disk;
 };
+
+/// Reports a keeper, as a keeper metadata storage does. The cache wrapper forwards everything else to the memory
+/// metadata storage under it.
+class MetadataStorageWithKeeperName : public MetadataStorageFromCacheObjectStorage
+{
+public:
+    using MetadataStorageFromCacheObjectStorage::MetadataStorageFromCacheObjectStorage;
+    std::string getZooKeeperName() const override { return "test_keeper"; }
+};
+
+/// `copyFile` copies natively only between disks with equal descriptions, so a disk wrapped with memory
+/// metadata (the files of a blob-list part being backed up) describes itself as its base does.
+TEST_F(DiskObjectStorageOverMemoryMetadataTest, WrappedDiskKeepsTheKeeperOfItsBase)
+{
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration());
+    auto keeper_disk = std::make_shared<DiskObjectStorage>(
+        "keeper_blobs",
+        cluster,
+        std::make_shared<MetadataStorageWithKeeperName>(
+            std::make_shared<MetadataStorageFromMemory>("/", object_storage->createKeyGenerator()), object_storage),
+        object_storages,
+        nullptr,
+        *config,
+        "");
+
+    auto wrapped = keeper_disk->wrapWithMemoryMetadata();
+    EXPECT_EQ(wrapped->getDataSourceDescription().zookeeper_name, "test_keeper");
+    EXPECT_EQ(wrapped->getDataSourceDescription(), keeper_disk->getDataSourceDescription());
+}
 
 TEST_F(DiskObjectStorageOverMemoryMetadataTest, WritesApplyEagerly)
 {

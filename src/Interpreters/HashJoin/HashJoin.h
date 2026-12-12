@@ -84,7 +84,8 @@ struct HashJoinBuildLayout
     bool two_level;
     size_t num_build_streams;
     size_t num_slots;
-    bool widen_probe = false;
+    /// See `IJoin::getProbeStreamsCutoff`.
+    size_t probe_streams_cutoff = 0;
 
     /// One-bucket maps behind one slot, whatever the number of build streams.
     static HashJoinBuildLayout oneBucket(size_t num_build_streams) { return {false, std::max<size_t>(1, num_build_streams), 1}; }
@@ -96,10 +97,10 @@ struct HashJoinBuildLayout
         return {true, streams, std::min<size_t>(std::bit_ceil(streams), NUM_HASH_TABLE_BUCKETS)};
     }
 
-    [[nodiscard]] HashJoinBuildLayout withWideProbe() const
+    [[nodiscard]] HashJoinBuildLayout withProbeStreamsCutoff(size_t cutoff) const
     {
         HashJoinBuildLayout layout = *this;
-        layout.widen_probe = true;
+        layout.probe_streams_cutoff = cutoff;
         return layout;
     }
 };
@@ -235,14 +236,21 @@ public:
         return cloneWith(table_join_, right_sample_block_, build_layout);
     }
 
-    /// A shard is built by one stream, so the join of a shard has the serial layout.
+    /// The join of a shard has the layout of this join, for the streams of the shard: built in parallel
+    /// only if this join is and the shard has several streams.
     std::shared_ptr<IJoin> cloneForShard(
         const std::shared_ptr<TableJoin> & table_join_,
         SharedHeader,
         SharedHeader right_sample_block_,
-        size_t /*num_shards*/) const override
+        size_t num_streams,
+        size_t /*total_streams*/) const override
     {
-        return cloneWith(table_join_, right_sample_block_, HashJoinBuildLayout::oneBucket(1));
+        return cloneWith(table_join_, right_sample_block_, layoutForShard(num_streams));
+    }
+
+    [[nodiscard]] HashJoinBuildLayout layoutForShard(size_t num_streams) const
+    {
+        return supportParallelJoin() && num_streams > 1 ? HashJoinBuildLayout::twoLevel(num_streams) : HashJoinBuildLayout::oneBucket(1);
     }
 
     /** Add block of data from right hand of JOIN to the map.
@@ -271,7 +279,7 @@ public:
     /// stream, so its output row order stays reproducible.
     bool supportParallelJoin() const override { return build_layout.num_slots > 1; }
     size_t getMaxBuildThreads() const override { return build_layout.num_build_streams; }
-    bool resizeProbeSideToMaxStreams() const override { return build_layout.widen_probe; }
+    size_t getProbeStreamsCutoff() const override { return build_layout.probe_streams_cutoff; }
 
     bool supportParallelNonJoinedBlocksProcessing() const override;
 
@@ -300,11 +308,10 @@ public:
         size_t bucket_idx, size_t num_buckets) const override;
 
     void onBuildPhaseFinish() override;
-    void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override
-    {
-        hash_table_matches = matched_right_rows;
-        probe_phase_finished = true;
-    }
+    void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override;
+
+    /// Counts a block of the probe side for the statistics of the probe. `joinBlock` counts the blocks it joins.
+    void countProbeBlock(size_t rows);
 
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;
@@ -837,10 +844,9 @@ private:
 
     const HashJoinStatsCollectingParams stats_collecting_params;
     bool build_phase_finished = false;
-    bool probe_phase_finished = false;
 
-    /// Rows emitted from hash-table matches across all probe threads (excludes default/miss rows).
-    std::optional<size_t> hash_table_matches;
+    std::atomic<size_t> probe_rows{0};
+    std::atomic<size_t> probe_blocks{0};
 
     /// Whether the maps store keys alone, see `JoinMapsKind::Set`. Decided once, before they are created.
     bool use_set_maps = false;

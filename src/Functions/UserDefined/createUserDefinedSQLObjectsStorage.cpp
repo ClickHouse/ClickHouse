@@ -1,14 +1,10 @@
+#include <base/pathToString.h>
 #include <Functions/UserDefined/createUserDefinedSQLObjectsStorage.h>
 #include <Functions/UserDefined/UserDefinedSQLObjectType.h>
 #include <Functions/UserDefined/UserDefinedSQLObjectsDiskStorage.h>
 #include <Functions/UserDefined/UserDefinedSQLObjectsZooKeeperStorage.h>
 #include <Interpreters/Context.h>
 #include <Poco/Util/AbstractConfiguration.h>
-#include <filesystem>
-
-namespace fs = std::filesystem;
-
-
 namespace DB
 {
 
@@ -37,7 +33,7 @@ std::unique_ptr<IUserDefinedSQLObjectsStorage> createUserDefinedSQLObjectsStorag
         return std::make_unique<UserDefinedSQLObjectsZooKeeperStorage>(global_context, object_type, config.getString(zookeeper_path_key));
     }
 
-    String default_path = fs::path{global_context->getPath()} / "user_defined" / "";
+    String default_path = pathToGenericString(pathFromString(global_context->getPath()) / "user_defined" / "");
     String path = config.getString(disk_path_key, default_path);
     return std::make_unique<UserDefinedSQLObjectsDiskStorage>(global_context, object_type, path);
 }

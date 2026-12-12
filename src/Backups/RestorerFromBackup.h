@@ -109,6 +109,12 @@ private:
     /// every registration from the restore.
     void registerNamedCollectionsForRestore();
 
+    /// Registers with the restore coordination the directory this host would restore the SQL-defined handlers from,
+    /// so that with a shared (replicated) storage of handlers the one host restoring it can process the directories
+    /// of every host sharing it (see `restoreSQLDefinedHandlers`). Runs in the FINDING_TABLES_IN_BACKUP stage, for
+    /// the same reason as `registerNamedCollectionsForRestore`.
+    void registerSQLDefinedHandlersForRestore();
+
     /// Restores named collections from the backup (if the backup has the "system.named_collections"
     /// table) before any database or table is created, because database and table engines resolve
     /// named collections inside CREATE. Runs at the end of the CHECKING_ACCESS_RIGHTS stage.

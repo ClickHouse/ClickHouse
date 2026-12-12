@@ -12,16 +12,24 @@ namespace DB
 
 struct MergeTreeReaderSettings;
 class IMergeTreeDataPartInfoForReader;
+struct IMergeTreeIndex;
 
 NameSet injectRequiredColumns(
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     const StorageSnapshotPtr & storage_snapshot,
+    const IndexReadTasks & index_read_tasks,
     bool with_subcolumns,
     Names & columns);
 
 /// Whether the virtual columns of a text index can be read from the index in a part (direct read).
-/// Otherwise they are computed by their default expressions.
-bool canReadTextIndexInPart(const AlterConversionsPtr & alter_conversions);
+/// Otherwise they are computed by their default expressions from the column data.
+///
+/// The decision has to be made at two places, and they must agree: `injectRequiredColumns` decides
+/// whether to read the columns that the default expressions depend on, and
+/// `MergeTreeReadTask::createReaders` decides whether to create the index reader for the step.
+/// If the former assumes a direct read and the latter does not, the main reader has to evaluate
+/// the default expressions on a block that does not contain the columns they refer to.
+bool canReadTextIndexInPart(const IMergeTreeIndex & index, const IMergeTreeDataPartInfoForReader & part_info);
 
 /// Whether the part omits the column `name_in_part` (a missing-column marker) whose write-time type has no subcolumn `subcolumn_name`.
 bool isSubcolumnMissingFromMarkerType(
@@ -36,6 +44,9 @@ void addPatchPartsColumns(
     const PatchPartsForReader & patch_parts,
     const Names & all_columns_to_read,
     bool has_lightweight_delete);
+
+/// The options with which `getReadTaskColumns` looks up the columns to read.
+GetColumnsOptions getReadTaskColumnsOptions(bool with_subcolumns);
 
 MergeTreeReadTaskColumns getReadTaskColumns(
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,

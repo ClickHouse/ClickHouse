@@ -69,6 +69,11 @@ public:
     /// `restoreNamedCollections`).
     bool doesInitiatorTakeNamedCollectionsAccessDecisions() const;
 
+    /// Whether the initiating host of a RESTORE ON CLUSTER query requires what restoring SQL-defined handlers needs
+    /// of the initiating user before dispatching the query, which its coordination version shows
+    /// (see `restoreSQLDefinedHandlers`).
+    bool doesInitiatorCheckSQLDefinedHandlersRestoreRights() const;
+
     /// Whether the initiating host of a RESTORE ON CLUSTER requires the rights restoring user-defined types needs of
     /// the initiating user before dispatching the query, which its coordination version shows.
     bool doesInitiatorCheckUserDefinedTypesRestoreRights() const;
@@ -179,7 +184,7 @@ private:
     const size_t max_attempts_after_bad_version;
 
     /// Paths in ZooKeeper.
-    const std::filesystem::path zookeeper_path;
+    const String zookeeper_path;
     const String root_zookeeper_path;
     const String operation_zookeeper_path;
     const String operation_node_name;

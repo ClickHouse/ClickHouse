@@ -1,5 +1,7 @@
+#include <base/pathToString.h>
 #include <Functions/UserDefined/UserDefinedSQLObjectsBackup.h>
 
+#include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupEntryFromMemory.h>
 #include <Backups/IBackup.h>
@@ -53,9 +55,8 @@ void backupUserDefinedSQLObjects(
 
     if (!storage.isReplicated())
     {
-        fs::path data_path_in_backup_fs{data_path_in_backup};
         for (const auto & [file_name, entry] : backup_entries)
-            backup_entries_collector.addBackupEntry(data_path_in_backup_fs / file_name, entry);
+            backup_entries_collector.addBackupEntry(joinBackupPath(data_path_in_backup, file_name), entry);
         return;
     }
 
@@ -78,10 +79,9 @@ void backupUserDefinedSQLObjects(
 
             for (const auto & dir : dirs)
             {
-                fs::path dir_fs{dir};
                 for (const auto & [file_name, entry] : my_backup_entries)
                 {
-                    backup_entries_collector.addBackupEntry(dir_fs / file_name, entry);
+                    backup_entries_collector.addBackupEntry(joinBackupPath(dir, file_name), entry);
                 }
             }
         });
@@ -112,8 +112,6 @@ namespace
 
         for (const auto & data_path_in_backup : data_paths_in_backup)
         {
-            fs::path data_path_in_backup_fs{data_path_in_backup};
-
             Strings filenames = backup->listFiles(data_path_in_backup, /*recursive*/ false);
             ::sort(filenames.begin(), filenames.end());
 
@@ -124,7 +122,7 @@ namespace
                     throw Exception(
                         ErrorCodes::CANNOT_RESTORE_TABLE,
                         "Cannot restore user-defined SQL objects: File name {} doesn't have the extension .sql",
-                        String{data_path_in_backup_fs / filename});
+                        String{joinBackupPath(data_path_in_backup, filename)});
                 }
             }
 
@@ -133,7 +131,7 @@ namespace
                 String escaped_object_name = filename.substr(0, filename.length() - strlen(".sql"));
                 String object_name = unescapeForFileName(escaped_object_name);
 
-                String filepath = data_path_in_backup_fs / filename;
+                String filepath = joinBackupPath(data_path_in_backup, filename);
                 auto in = backup->readFile(filepath);
                 String statement_def;
                 readStringUntilEOF(statement_def, *in);

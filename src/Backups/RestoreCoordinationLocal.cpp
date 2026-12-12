@@ -96,6 +96,28 @@ Strings RestoreCoordinationLocal::getReplicatedNamedCollectionsDirs(const String
     return it->second;
 }
 
+bool RestoreCoordinationLocal::acquireReplicatedSQLDefinedHandlers(const String &)
+{
+    return true;
+}
+
+void RestoreCoordinationLocal::addReplicatedSQLDefinedHandlersDir(const String & replication_id, const String & dir_path)
+{
+    std::lock_guard lock{mutex};
+    auto & dirs = replicated_sql_defined_handlers_dirs[replication_id];
+    if (std::find(dirs.begin(), dirs.end(), dir_path) == dirs.end())
+        dirs.push_back(dir_path);
+}
+
+Strings RestoreCoordinationLocal::getReplicatedSQLDefinedHandlersDirs(const String & replication_id) const
+{
+    std::lock_guard lock{mutex};
+    auto it = replicated_sql_defined_handlers_dirs.find(replication_id);
+    if (it == replicated_sql_defined_handlers_dirs.end())
+        return {};
+    return it->second;
+}
+
 bool RestoreCoordinationLocal::acquireInsertingDataForKeeperMap(const String & root_zk_path, const String & /*table_unique_id*/)
 {
     std::lock_guard lock{mutex};
