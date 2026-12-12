@@ -543,6 +543,10 @@ private:
     /// With `server_side_formatting` the server encodes the result without knowing the terminal of the client. Sets the
     /// settings whose `auto` value depends on the terminal (colors, `Chart`, ...) to the values the client would use.
     void resolveTerminalDependentOutputSettings(Settings & settings, const ASTPtr & parsed_query) const;
+
+    /// Whether the current query uses `server_side_formatting`. The queries of the AI agent do not: their results are
+    /// passed to the model from the blocks.
+    bool useServerSideFormatting() const;
     /// Sets up the buffers the result of the query is written into: stdout or the pager, the file of `INTO OUTFILE`,
     /// the compression. `non_empty_appended_file` is set if the result is appended to a file that is not empty.
     void initOutputBuffers(const ASTPtr & parsed_query, String & non_empty_appended_file);

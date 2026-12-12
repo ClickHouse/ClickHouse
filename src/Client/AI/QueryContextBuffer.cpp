@@ -278,6 +278,12 @@ void QueryContextBuffer::addBlock(const Block & block)
     entry->result_rows += rows;
 }
 
+void QueryContextBuffer::addRowsWithoutSample(size_t rows)
+{
+    if (Entry * entry = openEntry())
+        entry->result_rows += rows;
+}
+
 void QueryContextBuffer::recordError(const String & fallback_query, const String & message, bool from_ai)
 {
     if (Entry * entry = openEntry())

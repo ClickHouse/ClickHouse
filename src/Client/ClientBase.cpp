@@ -1358,6 +1358,12 @@ void ClientBase::onProfileInfo(const ProfileInfo & profile_info)
     {
         processed_rows_from_blocks += profile_info.rows;
         written_first_block |= profile_info.rows > 0;
+
+#if USE_CLIENT_AI
+        /// The context of the AI agent gets the number of rows of such a result, but not a sample of its values.
+        if (is_interactive && ai_query_context)
+            ai_query_context->addRowsWithoutSample(profile_info.rows);
+#endif
     }
 
     if (profile_info.hasAppliedLimit() && output_format)
@@ -1435,6 +1441,17 @@ String ClientBase::getOutputFormatName(const ASTPtr & parsed_query) const
         current_format = "Vertical";
 
     return current_format;
+}
+
+
+bool ClientBase::useServerSideFormatting() const
+{
+#if USE_CLIENT_AI
+    /// The result of a query of the AI agent is passed to the model from its blocks (see `runQueryForAI`).
+    if (ai_running_query)
+        return false;
+#endif
+    return server_side_formatting;
 }
 
 
@@ -2424,7 +2441,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
     auto data_encoding = Protocol::DataEncoding::Native;
     std::optional<Settings> settings_with_output_format;
-    if (server_side_formatting)
+    if (useServerSideFormatting())
     {
         /// The server encodes the result in the same format as the client would, e.g. the one of the file of `INTO OUTFILE`.
         data_encoding = Protocol::DataEncoding::Formatted;
@@ -3937,7 +3954,7 @@ void ClientBase::processParsedSingleQuery(
         if (insert && insert->select)
             insert->tryFindInputFunction(input_function);
 
-        if (server_side_formatting)
+        if (useServerSideFormatting())
         {
             /// The server parses the data of an `INSERT`: the data inlined in the query, followed by the data from stdin, which
             /// is sent when the server asks for it. So the whole text of the query is sent, as with `--inline-insert-data`.
