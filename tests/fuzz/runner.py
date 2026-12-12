@@ -40,9 +40,11 @@ DEFAULT_UBSAN_OPTIONS = "print_stacktrace=1:report_error_type=1:halt_on_error=0"
 # continues after are collected into this file of the results directory of the target: the output of a target
 # that did not fail is truncated (`truncate_output`), so they could not be found in it later.
 UBSAN_REPORTS_FILE = "ubsan_reports.tsv"
+# The same for the corpus minimization, which replays the whole corpus with the same binary.
+UBSAN_REPORTS_MINI_FILE = "ubsan_reports_mini.tsv"
 UBSAN_RUNTIME_ERROR = re.compile(r"^(\S+:\d+:\d+): runtime error: (.*)$")
 UBSAN_SUMMARY = re.compile(r"^SUMMARY: UndefinedBehaviorSanitizer: (\S+)")
-UBSAN_FATAL_TEST_UNIT = re.compile(r"^artifact_prefix=.*; Test unit written to .*/crash-")
+UBSAN_FATAL_TEST_UNIT = re.compile(r"^artifact_prefix=.*; Test unit written to .*/(mini-)?crash-")
 # A report of another sanitizer or of libFuzzer itself (ASan, MSan, LSan, deadly signal, timeout, OOM): the input saved
 # after it is its finding, not one of the UBSan reports printed before it.
 OTHER_ERROR_REPORT = re.compile(r"^==\d+==\s*ERROR: (?!UndefinedBehaviorSanitizer)")
@@ -462,6 +464,10 @@ def run_fuzzer(fuzzer: str, timeout: int):
                     f"ERROR\n{stopwatch.start_time_str}\n{stopwatch.duration_seconds}\n"
                 )
             merge_ok = False
+
+        # Before `truncate_output` below can cut them out of the output.
+        if Path(out_path).exists():
+            collect_ubsan_reports(Path(out_path), Path(results_path) / UBSAN_REPORTS_MINI_FILE)
 
         if merge_ok:
             with open(status_path, "w", encoding="utf-8") as status:

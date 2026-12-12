@@ -525,6 +525,13 @@ def process_results(result_path: Path):
                     for line in err:
                         raw_logs.append("\t".join(s for s in line))
 
+            file_path_ubsan_mini = fuzzer_result_dir / "ubsan_reports_mini.tsv"
+            if file_path_ubsan_mini.exists():
+                with open(file_path_ubsan_mini, "r", encoding="utf-8") as file:
+                    ubsan_locations = sum(1 for _ in file) - 1
+                raw_logs.append(f"UBSan reports in third-party code (did not stop the minimization): {ubsan_locations} locations, see ubsan_reports_mini.tsv")
+                log_files.append(str(file_path_ubsan_mini))
+
             # Collect all crash, timeout and trace files
             for file in list(fuzzer_result_dir.glob("mini-crash-*")):
                 log_files.append(str(file))
