@@ -145,6 +145,9 @@ public:
         , anchored_start(program.anchored_start)
         , required_substring(program_required_substring)
     {
+        block_ops = program.prologue.size() + program.top.size();
+        for (const auto & loop : program.loops)
+            block_ops += loop.body.size();
     }
 
     ~CompiledRegexpBitstreamHolder() override
@@ -165,6 +168,7 @@ public:
     VectorWithMemoryTracking<uint64_t> initial_carries;
     bool matches_empty = false;
     bool anchored_start = false;
+    size_t block_ops = 0;
     std::string required_substring;
 };
 
@@ -1390,6 +1394,7 @@ RegexpBitstreamMatcher getRegexpBitstreamMatcher(
         result.initial_carries = &holder->initial_carries;
         result.matches_empty = holder->matches_empty;
         result.anchored_start = holder->anchored_start;
+        result.block_ops = holder->block_ops;
         result.required_substring = holder->required_substring;
         result.keep_alive = std::move(holder);
         return result;
@@ -1420,6 +1425,67 @@ RegexpBitstreamMatcher getRegexpBitstreamMatcher(
     if (compiled_here)
         ProfileEvents::increment(ProfileEvents::CompileRegexpFunction);
     return make_result(std::static_pointer_cast<CompiledRegexpBitstreamHolder>(entry));
+}
+
+namespace
+{
+
+void runRegexpBitstream(const RegexpBitstreamMatcher & matcher, const UInt8 * chars, size_t chars_size, const UInt64 * last_bytes, UInt64 * matches)
+{
+    PODArray<UInt64> carries;
+    carries.resize(matcher.initial_carries->size());
+    for (size_t i = 0; i < carries.size(); ++i)
+        carries[i] = (*matcher.initial_carries)[i];
+
+    /// The matcher reads whole blocks and 63 bytes before each: the first and last are copied with those.
+    const auto * data = reinterpret_cast<const uint8_t *>(chars);
+    const size_t full_blocks = chars_size / 64;
+    alignas(64) uint8_t buffer[128] = {};
+    if (full_blocks)
+    {
+        memcpy(buffer + 64, data, 64);
+        callJITFunction(matcher.func, buffer + 64, 1, last_bytes, matches, carries.data());
+        if (full_blocks > 1)
+            callJITFunction(matcher.func, data + 64, full_blocks - 1, last_bytes + 1, matches + 1, carries.data());
+    }
+    if (const size_t tail = chars_size % 64)
+    {
+        memset(buffer, 0, sizeof(buffer));
+        if (full_blocks)
+            memcpy(buffer, data + (full_blocks - 1) * 64, 64);
+        memcpy(buffer + 64, data + full_blocks * 64, tail);
+        callJITFunction(matcher.func, buffer + 64, 1, last_bytes + full_blocks, matches + full_blocks, carries.data());
+    }
+}
+
+template <typename OnMatch>
+void forEachFirstMatch(const UInt64 * matches, const UInt64 * offsets, size_t chars_size, OnMatch && on_match)
+{
+    const size_t num_words = (chars_size + 63) / 64;
+    size_t row = 0;
+    size_t pos = 0;
+    while (pos < chars_size)
+    {
+        size_t word = pos / 64;
+        uint64_t bits = matches[word] & (~0ULL << (pos % 64));
+        while (!bits)
+        {
+            ++word;
+            if (word == num_words)
+                return;
+            bits = matches[word];
+        }
+        pos = word * 64 + static_cast<size_t>(std::countr_zero(bits));
+        if (pos >= chars_size)
+            return;
+        while (offsets[row] <= pos)
+            ++row;
+        on_match(row, pos);
+        pos = offsets[row];
+        ++row;
+    }
+}
+
 }
 
 void matchRegexpBitstream(
@@ -1456,54 +1522,36 @@ void matchRegexpBitstream(
 
     PODArray<UInt64> matches;
     matches.resize(num_words);
-    PODArray<UInt64> carries;
-    carries.resize(matcher.initial_carries->size());
-    for (size_t i = 0; i < carries.size(); ++i)
-        carries[i] = (*matcher.initial_carries)[i];
+    runRegexpBitstream(matcher, chars, chars_size, last_bytes.data(), matches.data());
+    forEachFirstMatch(matches.data(), offsets, chars_size, [&](size_t row, size_t) { res[row] = !negate; });
+}
 
-    /// The matcher reads whole blocks and 63 bytes before each: the first and last are copied with those.
-    const auto * data = reinterpret_cast<const uint8_t *>(chars);
-    const size_t full_blocks = chars_size / 64;
-    alignas(64) uint8_t buffer[128] = {};
-    if (full_blocks)
-    {
-        memcpy(buffer + 64, data, 64);
-        callJITFunction(matcher.func, buffer + 64, 1, last_bytes.data(), matches.data(), carries.data());
-        if (full_blocks > 1)
-            callJITFunction(matcher.func, data + 64, full_blocks - 1, last_bytes.data() + 1, matches.data() + 1, carries.data());
-    }
-    if (const size_t tail = chars_size % 64)
-    {
-        memset(buffer, 0, sizeof(buffer));
-        if (full_blocks)
-            memcpy(buffer, data + (full_blocks - 1) * 64, 64);
-        memcpy(buffer + 64, data + full_blocks * 64, tail);
-        callJITFunction(matcher.func, buffer + 64, 1, last_bytes.data() + full_blocks, matches.data() + full_blocks, carries.data());
-    }
+void findFirstRegexpBitstreamMatchEnds(
+    const RegexpBitstreamMatcher & matcher, const UInt8 * chars, const UInt64 * offsets, size_t num_rows, UInt64 * ends)
+{
+    if (num_rows == 0)
+        return;
 
-    /// Mark the row of the first match in it, and continue at the next row.
-    size_t row = 0;
-    size_t pos = 0;
-    while (pos < chars_size)
+    const size_t chars_size = offsets[num_rows - 1];
+    const size_t num_words = (chars_size + 63) / 64;
+    PODArray<UInt64> last_bytes;
+    last_bytes.resize_fill(num_words, 0);
+    uint64_t prev_offset = 0;
+    for (size_t i = 0; i < num_rows; ++i)
     {
-        size_t word = pos / 64;
-        uint64_t bits = matches[word] & (~0ULL << (pos % 64));
-        while (!bits)
-        {
-            ++word;
-            if (word == num_words)
-                return;
-            bits = matches[word];
-        }
-        pos = word * 64 + static_cast<size_t>(std::countr_zero(bits));
-        if (pos >= chars_size)
-            return;
-        while (offsets[row] <= pos)
-            ++row;
-        res[row] = !negate;
-        pos = offsets[row];
-        ++row;
+        const uint64_t offset = offsets[i];
+        if (offset != prev_offset)
+            last_bytes[(offset - 1) / 64] |= 1ULL << ((offset - 1) % 64);
+        ends[i] = 0;
+        prev_offset = offset;
     }
+    if (chars_size == 0)
+        return;
+
+    PODArray<UInt64> matches;
+    matches.resize(num_words);
+    runRegexpBitstream(matcher, chars, chars_size, last_bytes.data(), matches.data());
+    forEachFirstMatch(matches.data(), offsets, chars_size, [&](size_t row, size_t pos) { ends[row] = pos + 1 - (row ? offsets[row - 1] : 0); });
 }
 
 }
@@ -1524,6 +1572,10 @@ RegexpBitstreamMatcher getRegexpBitstreamMatcher(const std::string &, bool, bool
 }
 
 void matchRegexpBitstream(const RegexpBitstreamMatcher &, const UInt8 *, const UInt64 *, size_t, UInt8 *, bool)
+{
+}
+
+void findFirstRegexpBitstreamMatchEnds(const RegexpBitstreamMatcher &, const UInt8 *, const UInt64 *, size_t, UInt64 *)
 {
 }
 

@@ -186,6 +186,8 @@ struct RegexpBitstreamMatcher
     bool matches_empty = false;
     /// Every match starts at `^`, see `BitstreamProgram::anchored_start`.
     bool anchored_start = false;
+    /// The ops run on a block of ASCII bytes, which the time per byte grows with.
+    size_t block_ops = 0;
     /// A substring of every match from `OptimizedRegularExpression::analyze`, or empty. Owned by `keep_alive`.
     std::string_view required_substring;
     std::shared_ptr<void> keep_alive;
@@ -200,6 +202,10 @@ RegexpBitstreamMatcher getRegexpBitstreamMatcher(
 /// Sets `res[i] = negate ^ (row i matches)` for the rows of a string column given by `chars` and `offsets`.
 void matchRegexpBitstream(
     const RegexpBitstreamMatcher & matcher, const UInt8 * chars, const UInt64 * offsets, size_t num_rows, UInt8 * res, bool negate);
+
+/// Sets `ends[i]` to the length of the shortest prefix of row i that matches, or 0 if none does.
+void findFirstRegexpBitstreamMatchEnds(
+    const RegexpBitstreamMatcher & matcher, const UInt8 * chars, const UInt64 * offsets, size_t num_rows, UInt64 * ends);
 
 /// Drop the static `CHJIT` instance used for compiled regular expressions (see `resetExpressionJITInstance`).
 void resetRegexpJITInstance();
