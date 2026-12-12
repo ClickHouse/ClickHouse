@@ -5,7 +5,10 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Databases/enableAllExperimentalSettings.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/BlocksMarshallingStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -129,6 +132,46 @@ static bool outputsAreDeterministic(const ActionsDAG & dag, const NameSet & name
     return true;
 }
 
+static bool hasNonDeterministicOutput(const ActionsDAG & dag)
+{
+    return std::ranges::any_of(
+        dag.getOutputs(), [](const ActionsDAG::Node * output) { return !VirtualColumnUtils::isDeterministic(output); });
+}
+
+/// The defaults the reader evaluates, with its context, for the read columns it fills from them in some part. Throws if one does not resolve.
+static std::optional<ActionsDAG> buildMissingDefaults(const ReadFromMergeTree & read)
+{
+    const auto & columns = read.getStorageMetadata()->getColumns();
+    auto missing_in_some_part = [&](const String & name)
+    {
+        return columns.getDefault(name) && read.fillsColumnFromDefaultInSomePart(name);
+    };
+
+    NameSet read_columns;
+    NamesAndTypesList missing_read_columns;
+    for (const auto & name : read.getAllColumnNames())
+    {
+        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+        if (!column)
+            continue;
+        String name_in_storage = column->getNameInStorage();
+        if (read_columns.insert(name_in_storage).second && missing_in_some_part(name_in_storage))
+            missing_read_columns.push_back(columns.getPhysical(name_in_storage));
+    }
+
+    if (missing_read_columns.empty())
+        return {};
+
+    Block present_in_all_parts;
+    for (const auto & column : columns.getAllPhysical())
+        if (!missing_in_some_part(column.name))
+            present_in_all_parts.insert(ColumnWithTypeAndName(column.type, column.name));
+
+    auto context = Context::createCopy(read.getMergeTreeData().getContext());
+    enableAllExperimentalSettings(context);
+    return evaluateMissingDefaults(present_in_all_parts, missing_read_columns, columns, context);
+}
+
 static UInt64 groupByTopKPlanHash(
     const String & key_name,
     const DataTypePtr & key_type,
@@ -136,6 +179,7 @@ static UInt64 groupByTopKPlanHash(
     size_t limit,
     const AggregatingStep & aggregating_step,
     const VectorWithMemoryTracking<const ActionsDAG *> & path_expressions,
+    const ActionsDAG * missing_defaults,
     const VectorWithMemoryTracking<int> & directions,
     const VectorWithMemoryTracking<int> & nulls_directions)
 {
@@ -159,6 +203,8 @@ static UInt64 groupByTopKPlanHash(
     hash.update(path_expressions.size());
     for (const auto * expression : path_expressions)
         expression->updateHash(hash);
+    if (missing_defaults)
+        missing_defaults->updateHash(hash);
 
     hash.update(directions.size());
     for (size_t i = 0; i < directions.size(); ++i)
@@ -289,9 +335,8 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
     QueryPlan::Node * node = aggregating_node->children.front();
     FilterStep * closest_filter_step = nullptr;
     ReadFromMergeTree * read_step = nullptr;
-    /// A filter that is deterministic only within one query (a join runtime filter `__applyFilter` pushed below
-    /// the aggregation, `now`) changes which rows reach the heap, and so the boundary, but its contents are not
-    /// part of the query condition cache key.
+    /// An expression deterministic only within one query (`__applyFilter`, `now`, `joinGet`, also as a column default or a virtual column
+    /// like `_disk_name`) changes the boundary, as a filter or a grouping key, through data the query condition cache key does not include.
     bool has_non_deterministic_expression = false;
     /// The expressions between the read and the aggregation, for the query condition cache salt below.
     VectorWithMemoryTracking<const ActionsDAG *> path_expressions;
@@ -360,7 +405,7 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
             UInt64 plan_hash = groupByTopKPlanHash(
                 key_name,
                 aggregating_step.getInputHeaders().front()->getByName(aggregating_step.getParams().keys.front()).type,
-                num_key_columns, limit, aggregating_step, path_expressions, directions, nulls_directions);
+                num_key_columns, limit, aggregating_step, path_expressions, /*missing_defaults=*/ nullptr, directions, nulls_directions);
             return tryAttachFormatDynamicFilter(
                 *node->step, key_name, direction, nulls_direction, plan_hash, columns_deciding_threshold,
                 has_non_deterministic_expression, settings, log);
@@ -409,6 +454,36 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
     {
         LOG_TRACE(log, "No dynamic filter: the key {} has type {}", key_name, key_column.type->getName());
         return nullptr;
+    }
+
+    std::optional<ActionsDAG> missing_defaults;
+    try
+    {
+        missing_defaults = buildMissingDefaults(*read_step);
+    }
+    catch (const Exception &)
+    {
+        LOG_TRACE(log, "No dynamic filter: a column default of the read does not resolve");
+        return nullptr;
+    }
+
+    /// The reader evaluates the defaults on the block the filter shrank, like the steps above.
+    if (missing_defaults && dependsOnItsBlock(*missing_defaults))
+    {
+        LOG_TRACE(log, "No dynamic filter: a column default of the read depends on its block");
+        return nullptr;
+    }
+
+    if (missing_defaults && hasNonDeterministicOutput(*missing_defaults))
+        has_non_deterministic_expression = true;
+
+    const auto & virtuals = read_step->getStorageMetadata()->virtuals;
+    for (const auto & name : read_columns)
+    {
+        const auto * virtual_column
+            = virtuals.tryGetDescription(name, VirtualsKind::All, VirtualsMaterializationPlace::All);
+        if (virtual_column && !virtual_column->deterministic)
+            has_non_deterministic_expression = true;
     }
 
     SortColumnDescription key_sort_description(key_name, direction, nulls_direction);
@@ -460,19 +535,20 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
     /// (`GROUP BY a, g` over `SELECT a, b % 100 AS g`), and the name of a computed key does not always identify its
     /// expression (a column of a subquery), so the salt also includes every expression between the read and the aggregation.
     info.condition_hash = groupByTopKPlanHash(
-        info.column_name, info.data_type, info.num_sort_columns, info.limit_n, aggregating_step, path_expressions, directions, nulls_directions);
+        info.column_name, info.data_type, info.num_sort_columns, info.limit_n, aggregating_step, path_expressions,
+        missing_defaults ? &*missing_defaults : nullptr, directions, nulls_directions);
 
     read_step->setTopKColumn(info);
 
     /// This pass runs after `disableTopKQueryConditionCacheUnderNonDeterministicFilters`, so it applies the same
-    /// protection itself: under such a filter the boundary-dependent PREWHERE entries must be neither reused nor written.
+    /// protection itself: under such an expression the boundary-dependent PREWHERE entries must be neither reused nor written.
     if (has_non_deterministic_expression)
         read_step->disableTopKPrewhereQueryConditionCache();
 
     /// `updateQueryConditionCache` tagged the WHERE filter with the hash of the plain predicate. Under the running
     /// filter the granules it sees are only those the boundary let through, so the entry must be salted with the
     /// top-K parameters (the same way `updateQueryConditionCache` salts a read stamped by `tryOptimizeTopK`), or
-    /// dropped when the cache is not to be used for top-K reads at all or a filter above the read is not deterministic.
+    /// dropped when the cache is not to be used for top-K reads at all or an expression above the read is not deterministic.
     if (closest_filter_step && closest_filter_step->hasConditionForQueryConditionCache())
     {
         if (settings.use_query_condition_cache_for_top_k && !has_non_deterministic_expression)

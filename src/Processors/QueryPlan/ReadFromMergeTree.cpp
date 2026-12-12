@@ -5740,6 +5740,11 @@ static bool isFilledFromDefaultInSomePart(
     });
 }
 
+bool ReadFromMergeTree::fillsColumnFromDefaultInSomePart(const String & column_name) const
+{
+    return isFilledFromDefaultInSomePart(column_name, getParts(), storage_snapshot->metadata, mutations_snapshot, context);
+}
+
 /// The columns the assignments and the predicate of an `UPDATE` or a `DELETE` read.
 static Names getColumnsReadByMutationCommand(const MutationCommand & command)
 {
