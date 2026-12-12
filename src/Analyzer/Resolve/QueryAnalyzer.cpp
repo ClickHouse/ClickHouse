@@ -7463,10 +7463,13 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
         /** While resolving JOIN USING identifier, try to resolve identifier from parent subquery projection.
           * Example: SELECT a + 1 AS b FROM (SELECT 1 AS a) t1 JOIN (SELECT 2 AS b) USING b
           * In this case `b` is not in the left table expression, but it is in the parent subquery projection.
+          * Returns nullptr when the aliased expression cannot be a key of the left side; the identifier is then
+          * resolved from the left table expression, as without the alias.
           */
         auto try_resolve_identifier_from_query_projection = [this, &find_aliased_node_in_query](
                                                                    const String & identifier_full_name_,
                                                                    const TableExpressionNodePtr & left_table_expression,
+                                                                   const TableExpressionNodePtr & right_table_expression,
                                                                    const IdentifierResolveScope & scope_) -> QueryTreeNodePtr
         {
             const QueryNode * query_node = scope_.scope_node ? scope_.scope_node->as<QueryNode>() : nullptr;
@@ -7477,62 +7480,93 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             if (!matched_node)
                 return nullptr;
 
+            /// A scope over one side of the JOIN. The side is already resolved (a USING list inside it holds columns, not
+            /// identifiers), so it must not be resolved again; the scope takes over what resolveQuery builds for a join tree:
+            /// the table expression data of the leaves, their aliases (a qualified matcher such as `t1.*` finds its table
+            /// only through them) and the join counters.
+            auto create_scope_over_side = [&](const std::shared_ptr<QueryNode> & subquery,
+                                              const TableExpressionNodePtr & side_join_tree,
+                                              IdentifierResolveScope * parent_scope) -> IdentifierResolveScope &
+            {
+                subquery->getJoinTreeNode() = side_join_tree;
+                IdentifierResolveScope & subquery_scope = createIdentifierResolveScope(subquery, parent_scope);
+
+                for (const auto & table_expression : extractTableExpressions(side_join_tree, true /*add_array_join*/))
+                {
+                    subquery_scope.registered_table_expression_nodes.insert(table_expression);
+                    if (table_expression->hasAlias())
+                        subquery_scope.aliases.alias_name_to_table_expression_node.emplace(table_expression->getAlias(), table_expression);
+                    if (table_expression->getNodeType() != QueryTreeNodeType::ARRAY_JOIN)
+                        subquery_scope.table_expression_node_to_data.emplace(table_expression, scope_.getTableExpressionDataOrThrow(table_expression));
+                }
+
+                for (std::vector<const IQueryTreeNode *> join_tree_nodes{side_join_tree.get()}; !join_tree_nodes.empty();)
+                {
+                    const auto * join_tree_node = join_tree_nodes.back();
+                    join_tree_nodes.pop_back();
+
+                    if (const auto * join = join_tree_node->as<JoinNode>())
+                    {
+                        ++subquery_scope.joins_count;
+                        if (join->isUsingJoinExpression())
+                            ++subquery_scope.using_joins_count;
+                        join_tree_nodes.push_back(join->getLeftTableExpressionNode().get());
+                        join_tree_nodes.push_back(join->getRightTableExpressionNode().get());
+                    }
+                    else if (const auto * cross_join = join_tree_node->as<CrossJoinNode>())
+                    {
+                        subquery_scope.joins_count += cross_join->getTableExpressions().size() - 1;
+                        for (const auto & cross_join_table_expression : cross_join->getTableExpressions())
+                            join_tree_nodes.push_back(cross_join_table_expression.get());
+                    }
+                    else if (const auto * array_join = join_tree_node->as<ArrayJoinNode>())
+                        join_tree_nodes.push_back(array_join->getTableExpressionNode().get());
+                }
+
+                return subquery_scope;
+            };
+
+            /// The right side is the parent scope of the left side. A name that the left side does not have then resolves
+            /// from the right side as an outer column, which makes the left subquery correlated, and is not an exception.
+            auto right_subquery = std::make_shared<QueryNode>(query_node->getMutableContext());
+            IdentifierResolveScope & right_subquery_scope = create_scope_over_side(right_subquery, right_table_expression, nullptr /*parent_scope*/);
+
+            /// The left subquery is never executed, so an outer column in it does not depend on the setting.
+            auto left_subquery_context = Context::createCopy(query_node->getContext());
+            left_subquery_context->setSetting("allow_correlated_subqueries", Field(true));
+
             /// The query node only scopes the resolution: identifier lookups and matchers inside the expression reach the left
             /// side through its join tree, and it names the scope in error messages.
-            auto left_subquery = std::make_shared<QueryNode>(query_node->getMutableContext());
+            auto left_subquery = std::make_shared<QueryNode>(left_subquery_context);
             left_subquery->getProjection().getNodes().push_back(matched_node->clone());
             auto subquery_join_tree = left_table_expression;
             if (subquery_join_tree->getNodeType() == QueryTreeNodeType::ARRAY_JOIN)
                 subquery_join_tree = subquery_join_tree->as<ArrayJoinNode &>().getTableExpressionNodeTyped();
-            left_subquery->getJoinTreeNode() = subquery_join_tree;
-
-            IdentifierResolveScope & left_subquery_scope = createIdentifierResolveScope(left_subquery, nullptr /*parent_scope*/);
+            IdentifierResolveScope & left_subquery_scope = create_scope_over_side(left_subquery, subquery_join_tree, &right_subquery_scope);
             /// We are using alias column mechanism for USING column from projection.
             /// It will be calculated right after reading, so column will be not nullable there, and a column of a USING key
             /// inside the left side keeps the type it is read with rather than the key's supertype, the same way as in PREWHERE.
             left_subquery_scope.join_use_nulls = false;
             left_subquery_scope.allow_resolve_from_using = false;
 
-            /// The left side is already resolved (a USING list inside it holds columns, not identifiers), so it must not be
-            /// resolved again; the scope takes over what resolveQuery builds for a join tree: the table expression data of
-            /// the leaves, their aliases (a qualified matcher such as `t1.*` finds its table only through them) and the
-            /// join counters.
-            for (const auto & table_expression : extractTableExpressions(subquery_join_tree, true /*add_array_join*/))
-            {
-                left_subquery_scope.registered_table_expression_nodes.insert(table_expression);
-                if (table_expression->hasAlias())
-                    left_subquery_scope.aliases.alias_name_to_table_expression_node.emplace(table_expression->getAlias(), table_expression);
-                if (table_expression->getNodeType() != QueryTreeNodeType::ARRAY_JOIN)
-                    left_subquery_scope.table_expression_node_to_data.emplace(table_expression, scope_.getTableExpressionDataOrThrow(table_expression));
-            }
-
-            for (std::vector<const IQueryTreeNode *> join_tree_nodes{subquery_join_tree.get()}; !join_tree_nodes.empty();)
-            {
-                const auto * join_tree_node = join_tree_nodes.back();
-                join_tree_nodes.pop_back();
-
-                if (const auto * join = join_tree_node->as<JoinNode>())
-                {
-                    ++left_subquery_scope.joins_count;
-                    if (join->isUsingJoinExpression())
-                        ++left_subquery_scope.using_joins_count;
-                    join_tree_nodes.push_back(join->getLeftTableExpressionNode().get());
-                    join_tree_nodes.push_back(join->getRightTableExpressionNode().get());
-                }
-                else if (const auto * cross_join = join_tree_node->as<CrossJoinNode>())
-                {
-                    left_subquery_scope.joins_count += cross_join->getTableExpressions().size() - 1;
-                    for (const auto & cross_join_table_expression : cross_join->getTableExpressions())
-                        join_tree_nodes.push_back(cross_join_table_expression.get());
-                }
-                else if (const auto * array_join = join_tree_node->as<ArrayJoinNode>())
-                    join_tree_nodes.push_back(array_join->getTableExpressionNode().get());
-            }
-
             auto & projection_node = left_subquery->getProjection().getNodes().front();
             QueryExpressionsAliasVisitor alias_visitor(left_subquery_scope.aliases, left_subquery_scope.context);
             alias_visitor.visit(projection_node);
+
+            /// The expression can use other aliases and named windows of the query. The nodes are shared with the query
+            /// scope: a use of an alias or a window resolves a clone, and the node in the scope stays unresolved.
+            for (const auto & [alias_name, alias_node] : scope_.aliases.alias_name_to_expression_node)
+                left_subquery_scope.aliases.alias_name_to_expression_node.emplace(alias_name, alias_node);
+            for (const auto & [alias_name, alias_node] : scope_.aliases.alias_name_to_lambda_node)
+                left_subquery_scope.aliases.alias_name_to_lambda_node.emplace(alias_name, alias_node);
+            left_subquery_scope.window_name_to_window_node = scope_.window_name_to_window_node;
+
             resolveExpressionNode(projection_node, left_subquery_scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+
+            /// Not a key of the left side: the expression reads the right side, or it has an aggregate function or a window
+            /// function, which are calculated after the JOIN.
+            if (left_subquery->isCorrelated() || hasAggregateFunctionNodes(projection_node) || hasWindowFunctionNodes(projection_node))
+                return nullptr;
 
             /// A matcher resolves into a list of columns.
             if (projection_node->getNodeType() != QueryTreeNodeType::LIST)
@@ -7612,12 +7646,13 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
 
             QueryTreeNodePtr result_left_table_expression = nullptr;
             /** With `analyzer_compatibility_join_using_top_level_identifier` alias in projection has higher priority than column from left table.
-              * But if aliased expression cannot be resolved from left table, we get UNKNOW_IDENTIFIER error,
-              * despite the fact that column from USING could be resolved from left table.
-              * It's compatible with a default behavior for old analyzer, which also never used an alias for an inner JOIN.
+              * An alias that cannot be a key of the left side (it reads the right side, or it has an aggregate or a window function)
+              * is skipped, so the setting does not break a query that works without it. The old analyzer threw an exception for such an alias.
+              * The old analyzer also never used an alias for an inner JOIN.
               */
             if (settings[Setting::analyzer_compatibility_join_using_top_level_identifier] && is_outermost_join())
-                result_left_table_expression = try_resolve_identifier_from_query_projection(identifier_full_name, join_node_typed.getLeftTableExpressionNodeTyped(), scope);
+                result_left_table_expression = try_resolve_identifier_from_query_projection(
+                    identifier_full_name, join_node_typed.getLeftTableExpressionNodeTyped(), join_node_typed.getRightTableExpressionNodeTyped(), scope);
 
             /// Such a USING key cannot ship to a remote server (a remote server re-resolves the key only from a top-level
             /// projection alias), so disable parallel replicas for such a query.
@@ -7672,13 +7707,20 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             {
                 String extra_message;
                 const QueryNode * query_node = scope.scope_node ? scope.scope_node->as<QueryNode>() : nullptr;
-                if (!settings[Setting::analyzer_compatibility_join_using_top_level_identifier] && query_node && is_outermost_join())
+                if (query_node && is_outermost_join())
                 {
                     if (auto matched_node = find_aliased_node_in_query(query_node, identifier_full_name))
-                        extra_message = fmt::format(
-                            ", but alias '{}' is defined in the query."
-                            " You may try to SET analyzer_compatibility_join_using_top_level_identifier = 1, to allow to use it in USING clause",
-                            matched_node->formatASTForErrorMessage());
+                    {
+                        if (settings[Setting::analyzer_compatibility_join_using_top_level_identifier])
+                            extra_message = fmt::format(
+                                ", and alias '{}' cannot be a key of the left table expression",
+                                matched_node->formatASTForErrorMessage());
+                        else
+                            extra_message = fmt::format(
+                                ", but alias '{}' is defined in the query."
+                                " You may try to SET analyzer_compatibility_join_using_top_level_identifier = 1, to allow to use it in USING clause",
+                                matched_node->formatASTForErrorMessage());
+                    }
                 }
 
                 throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
