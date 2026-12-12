@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/types.h>
+#include <Common/CopyPolicy.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Access/QueryPrivilegesInfo.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
@@ -231,6 +232,8 @@ using StoragePolicyPtr = std::shared_ptr<const IStoragePolicy>;
 using StoragePoliciesMap = std::map<String, StoragePolicyPtr>;
 class StoragePolicySelector;
 using StoragePolicySelectorPtr = std::shared_ptr<const StoragePolicySelector>;
+class IObjectStorage;
+using ObjectStoragePtr = std::shared_ptr<IObjectStorage>;
 class ServerType;
 template <class Queue>
 class MergeTreeBackgroundExecutor;
@@ -414,7 +417,7 @@ protected:
 
     ClientInfo client_info;
     ExternalTablesInitializer external_tables_initializer_callback;
-    QueryPlanDeserializationCallback query_plan_deserialization_callback;
+    ResetOnCopy<QueryPlanDeserializationCallback> query_plan_deserialization_callback;
 
     InputInitializer input_initializer_callback;
     InputBlocksReader input_blocks_reader;
@@ -439,7 +442,7 @@ protected:
     /// `ClientInfo::http_handler_name` / `http_request_url`) so that they are serialized on distributed
     /// fan-out and remain visible to `currentHandler()` / `currentRequestURL()` on remote shards.
     bool can_use_query_result_cache = false;
-    std::unique_ptr<Settings> settings{};  /// Setting for query execution.
+    DeepCopyPtr<std::unique_ptr<Settings>> settings;  /// Setting for query execution.
 
     using ProgressCallback = std::function<void(const Progress & progress)>;
     ProgressCallback progress_callback;  /// Callback for tracking progress of query execution.
@@ -448,10 +451,10 @@ protected:
     FileProgressCallback file_progress_callback; /// Callback for tracking progress of file loading.
 
     using InteractiveCancelCallback = std::function<bool()>;
-    InteractiveCancelCallback interactive_cancel_callback; /// Callback for usage in interactive sessions with CompletedPipelineExecutor
+    ResetOnCopy<InteractiveCancelCallback> interactive_cancel_callback; /// Callback for usage in interactive sessions with CompletedPipelineExecutor
 
     using ClientConnectedCallback = std::function<bool()>;
-    ClientConnectedCallback client_connected_callback; /// Returns false once the client has disconnected. Not inherited by copies.
+    ResetOnCopy<ClientConnectedCallback> client_connected_callback; /// Returns false once the client has disconnected.
 
     std::weak_ptr<QueryStatus> process_list_elem;  /// For tracking total resource usage for query.
     bool has_process_list_elem = false;     /// It's impossible to check if weak_ptr was initialized or not
@@ -479,8 +482,8 @@ protected:
 
     TemporaryTablesMapping external_tables_mapping;
     /// History of query ids for `system.session_query_ids`, lives on the session context.
-    mutable std::shared_ptr<SessionQueryIdsHistory> session_query_ids_history;
-    mutable std::shared_ptr<HypotheticalObjectStore> hypothetical_object_store;
+    mutable ResetOnCopy<std::shared_ptr<SessionQueryIdsHistory>> session_query_ids_history;
+    mutable ResetOnCopy<std::shared_ptr<HypotheticalObjectStore>> hypothetical_object_store;
     /// Query scalars. Each entry carries whether it was supplied by the client over the wire (the
     /// `Scalar` packet, i.e. the `clickhouse-client --external ... --scalar` feature or an initiator
     /// shipping scalars to a shard) rather than computed by the server itself. The origin travels with
@@ -492,7 +495,7 @@ protected:
     Scalars special_scalars;
 
     /// Mapping between identifiers and time series tags collected in the context of the currently executed query.
-    std::shared_ptr<ContextTimeSeriesTagsCollector> time_series_tags_collector;
+    ResetOnCopy<std::shared_ptr<ContextTimeSeriesTagsCollector>> time_series_tags_collector;
 
     /// Used in s3Cluster table function. With this callback, a worker node could ask an initiator
     /// about next file to read from s3.
@@ -504,8 +507,6 @@ protected:
     UUID parallel_replicas_group_uuid{UUIDHelpers::Nil};
 
     BlockMarshallingCallback block_marshalling_callback;
-
-    mutable RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater;
 
     bool is_under_restore = false;
 
@@ -519,7 +520,7 @@ protected:
     /// A pinned point-in-time storage snapshot to read instead of taking a fresh one, keyed by table uuid.
     /// Used by atomic `CREATE MATERIALIZED VIEW ... POPULATE` to populate the view from the exact data
     /// captured at the moment the view was subscribed to new inserts. See InterpreterCreateQuery.
-    std::unordered_map<UUID, StorageSnapshotPtr> pinned_storage_snapshots;
+    ResetOnCopy<std::unordered_map<UUID, StorageSnapshotPtr>> pinned_storage_snapshots;
 
 public:
     struct SQLSecurityOverriddenBody;
@@ -593,7 +594,7 @@ public:
 protected:
     /// In some situations, we want to be able to transfer the access info from children back to parents (e.g. definers context).
     /// Therefore, query_access_info must be a pointer.
-    QueryAccessInfoPtr query_access_info;
+    DeepCopyPtr<QueryAccessInfoPtr> query_access_info;
 
 public:
     /// Record names of created objects of factories (for testing, etc)
@@ -650,8 +651,22 @@ protected:
 
     /// TODO: maybe replace with temporary tables?
     StoragePtr view_source;                 /// Temporary StorageValues used to generate alias columns for materialized views
-    Tables table_function_results;          /// Temporary tables obtained by execution of table functions. Keyed by AST tree id.
-    mutable std::mutex table_function_results_mutex;
+    /// Temporary tables obtained by execution of table functions. Keyed by AST tree id.
+    struct TableFunctionResults
+    {
+        mutable std::mutex mutex;
+        Tables tables TSA_GUARDED_BY(mutex);
+
+        TableFunctionResults() = default;
+        /// Under the lock of the source: `Context::executeTableFunction` may write to it concurrently.
+        TableFunctionResults(const TableFunctionResults & other)
+        {
+            std::lock_guard lock(other.mutex);
+            tables = other.tables;
+        }
+        TableFunctionResults & operator=(const TableFunctionResults &) = delete;
+    };
+    TableFunctionResults table_function_results;
 
     ContextWeakMutablePtr query_context;
     ContextWeakMutablePtr session_context;      /// Session context or nullptr. Could be equal to this.
@@ -673,6 +688,9 @@ protected:
     /// Unlike query_kind == SECONDARY_QUERY (which comes from the client and can be spoofed),
     /// this flag can only be set server-side and is safe to use for security-sensitive checks.
     bool is_ddl_or_on_cluster_internal = false;
+    /// Set for a query replayed without its user (`ON CLUSTER`, a `Replicated` database): its rights to use and to see named
+    /// collections, see `ContextAccessParams::replay_named_collection_rights`.
+    std::shared_ptr<const AccessRightsElements> replay_named_collection_rights;
     /// Set for CREATE queries a Replicated database replays from a definition it already stored.
     /// Such a definition describes existing state, so validation that may reject a new one must not run.
     bool is_recovery_from_stored_metadata = false;
@@ -755,13 +773,13 @@ protected:
         }
     };
 
-    mutable StorageCache storage_cache;
+    mutable ResetOnCopy<StorageCache> storage_cache;
     /// Cache for reverse lookups of serialized dictionary keys used in `dictGetKeys` function.
     /// This is a per query cache and not shared across queries.
-    mutable ReverseLookupCachePtr reverse_lookup_cache;
+    mutable ResetOnCopy<ReverseLookupCachePtr> reverse_lookup_cache;
 
     /// AI-function quota usage for the current query, shared by every AI function call in it.
-    mutable AIQuotaTrackerPtr ai_quota_tracker;
+    mutable ResetOnCopy<AIQuotaTrackerPtr> ai_quota_tracker;
 
     /// this is a mode of parallel replicas where we set parallel_replicas_count and parallel_replicas_offset
     /// and generate specific filters on the replicas (e.g. when using parallel replicas with sample key)
@@ -814,11 +832,11 @@ public:
 
 protected:
     using SampleBlockCache = std::unordered_map<std::string, SharedHeader>;
-    mutable SampleBlockCache sample_block_cache;
-    mutable std::mutex sample_block_cache_mutex;
+    mutable ResetOnCopy<SampleBlockCache> sample_block_cache;
+    mutable ResetOnCopy<std::mutex> sample_block_cache_mutex;
 
-    QueryMetadataCacheWeakPtr query_metadata_cache;
-    QueryPlanLogCapturePtr query_plan_log_capture;
+    ResetOnCopy<QueryMetadataCacheWeakPtr> query_metadata_cache;
+    ResetOnCopy<QueryPlanLogCapturePtr> query_plan_log_capture;
 
     NameToNameMap query_parameters;   /// Dictionary with query parameters for prepared statements.
                                                      /// (key=name, value)
@@ -834,15 +852,15 @@ protected:
                                                     /// to DatabaseOnDisk::commitCreateTable(...) or IStorage::alter(...) without changing
                                                     /// thousands of signatures.
                                                     /// And I hope it will be replaced with more common Transaction sometime.
-    std::optional<UUID> parent_table_uuid; /// See comment on setParentTable().
-    StopToken ddl_query_cancellation; // See comment on setDDLQueryCancellation().
-    Coordination::Requests ddl_additional_checks_on_enqueue; // See comment on setDDLAdditionalChecksOnEnqueue().
+    ResetOnCopy<std::optional<UUID>> parent_table_uuid; /// See comment on setParentTable().
+    ResetOnCopy<StopToken> ddl_query_cancellation; // See comment on setDDLQueryCancellation().
+    ResetOnCopy<Coordination::Requests> ddl_additional_checks_on_enqueue; // See comment on setDDLAdditionalChecksOnEnqueue().
 
     MergeTreeTransactionPtr merge_tree_transaction;     /// Current transaction context. Can be inside session or query context.
                                                         /// It's shared with all children contexts.
     MergeTreeTransactionHolder merge_tree_transaction_holder;   /// It will rollback or commit transaction on Context destruction.
 
-    std::shared_ptr<BackupsInMemoryHolder> backups_in_memory; /// Backups stored in memory (see "BACKUP ... TO Memory()" statement)
+    ResetOnCopy<std::shared_ptr<BackupsInMemoryHolder>> backups_in_memory; /// Backups stored in memory (see "BACKUP ... TO Memory()" statement)
 
     /// Final `STREAM [BOUNDED]` cursor holder (tree + its mutex), shared across `Context::createCopy` so
     /// parallel reading streams serialize their merges into the one tree.
@@ -862,7 +880,7 @@ protected:
 
     mutable ThrottlerPtr backups_query_throttler;           /// A query-wide throttler for BACKUPs
 
-    mutable std::mutex mutex_shared_context;    /// mutex to avoid accessing destroyed shared context pointer
+    mutable ResetOnCopy<std::mutex> mutex_shared_context;    /// mutex to avoid accessing destroyed shared context pointer
                                                 /// some Context methods can be called after the shared context is destroyed
                                                 /// example, Context::handleCrash() method - called from signal handler
 };
@@ -1008,6 +1026,16 @@ public:
     [[noreturn]]
 #endif
     void setTemporaryStorageInDistributedCache(size_t max_size);
+    /// Spilling to disk throws `NOT_IMPLEMENTED` with `reason`, for a process that has no temporary storage.
+    void setTemporaryStorageDisabled(const String & reason);
+
+    /// The object storage for the temporary files of distributed queries, one for all queries. `creator` makes it
+    /// on the first call and on the first call after a reset.
+    /// The context owns the storage, so it is destroyed together with the context and not by the destructor of
+    /// a global variable at exit: the storage can be S3, and its client must not outlive the AWS SDK.
+    ObjectStoragePtr getOrCreateDistributedQueryTemporaryFilesStorage(const std::function<ObjectStoragePtr()> & creator) const;
+    /// Makes the next `getOrCreateDistributedQueryTemporaryFilesStorage` create the storage again, from the current config.
+    void resetDistributedQueryTemporaryFilesStorage() const;
 
     using ConfigurationPtr = Poco::AutoPtr<Poco::Util::AbstractConfiguration>;
 
@@ -1697,10 +1725,10 @@ public:
     FileProgressCallback getFileProgressCallback() const { return file_progress_callback; }
 
     void setInteractiveCancelCallback(InteractiveCancelCallback && callback) { interactive_cancel_callback = callback; }
-    InteractiveCancelCallback getInteractiveCancelCallback() const { return interactive_cancel_callback; }
+    InteractiveCancelCallback getInteractiveCancelCallback() const { return interactive_cancel_callback.get(); }
 
     void setClientConnectedCallback(ClientConnectedCallback && callback) { client_connected_callback = callback; }
-    ClientConnectedCallback getClientConnectedCallback() const { return client_connected_callback; }
+    ClientConnectedCallback getClientConnectedCallback() const { return client_connected_callback.get(); }
 
     /** Set in executeQuery and InterpreterSelectQuery. Then it is used in QueryPipeline,
       *  to update and monitor information about the total number of resources spent for the query.
@@ -2161,6 +2189,14 @@ public:
 
     bool isDDLOrOnClusterInternal() const { return is_ddl_or_on_cluster_internal; }
     void setDDLOrOnClusterInternal(bool value) { is_ddl_or_on_cluster_internal = value; }
+
+    /// A host that replays a query without its user (`ON CLUSTER`, a `Replicated` database) has full access, except for the
+    /// rights to use and to see named collections: it has only `rights`, derived from the query (see `getNamedCollectionRightsOfQuery`).
+    void setReplayNamedCollectionRights(AccessRightsElements rights);
+    /// For a replay, adds the rights of definitions that it takes from elsewhere than its query: a backup (the initiator
+    /// checked the same definitions), or the server's metadata for a short `ATTACH`. Does nothing for another query.
+    void addReplayNamedCollectionRights(const AccessRightsElements & rights);
+    bool isReplayWithNamedCollectionRights() const;
 
     bool isRecoveryFromStoredMetadata() const { return is_recovery_from_stored_metadata; }
 
