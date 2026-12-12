@@ -92,7 +92,7 @@ for s in m['snapshots']:
 read_object "secret/metadata/$manifest_list" | write_object "mine/uuid/metadata/$manifest_list"
 uuid=$(read_object "secret/metadata/$(latest_metadata secret)" | python3 -c "import json, sys; print(json.load(sys.stdin)['table-uuid'])")
 
-$CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user"
+$CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user, ${user}_w"
 $CLICKHOUSE_CLIENT -q "
     CREATE USER $user;
     GRANT CREATE TEMPORARY TABLE ON *.* TO $user;
@@ -142,6 +142,13 @@ edit_metadata mine/wpath mine/wpath v100.metadata.json "
 m.setdefault('properties', {})['write.data.path'] = m['location'].replace('/$DIR/mine/wpath', '/$DIR/outside')"
 as_user --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION $(f wpath) VALUES ('x', 1)"
 run -q "SELECT count() FROM s3(s3_conn, filename = '$DIR/outside/**', format = One)"
+echo '-- the same insert through viewIfPermitted, by a user whose READ grant has no filter'
+$CLICKHOUSE_CLIENT -q "
+    CREATE USER ${user}_w;
+    GRANT CREATE TEMPORARY TABLE ON *.*, READ ON S3 TO ${user}_w;
+    GRANT WRITE ON S3('$URL/mine/.*') TO ${user}_w;"
+run --user "${user}_w" --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION viewIfPermitted(SELECT * FROM system.users ELSE $(f wpath)) VALUES ('x', 1)"
+run -q "SELECT count() FROM s3(s3_conn, filename = '$DIR/outside/**', format = One)"
 
 echo '-- local'
 mkdir -p "$USER_DIR"
@@ -166,6 +173,6 @@ for s in m['snapshots']:
     s['manifest-list'] = s['manifest-list'].replace('/$DIR/mine/def/', '/$DIR/secret/').rsplit('/', 1)[0] + '/$manifest_list'"
 run -q "SELECT s FROM ${CLICKHOUSE_DATABASE}.t_def_copy"
 
-$CLICKHOUSE_CLIENT -q "DROP USER $user"
+$CLICKHOUSE_CLIENT -q "DROP USER $user, ${user}_w"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_secret, t_own, t_wpath, t_def, t_local, t_def_copy"
 rm -rf "$USER_DIR"

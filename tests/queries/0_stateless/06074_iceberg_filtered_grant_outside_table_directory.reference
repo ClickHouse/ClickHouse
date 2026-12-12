@@ -32,6 +32,9 @@ ACCESS_DENIED
 -- an insert into a table whose metadata names a data directory elsewhere
 ACCESS_DENIED
 0
+-- the same insert through viewIfPermitted, by a user whose READ grant has no filter
+ACCESS_DENIED
+0
 -- local
 ACCESS_DENIED
 secret

@@ -241,11 +241,14 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::parseA
 
 template <typename Definition, typename Configuration, bool is_data_lake>
 ColumnsDescription TableFunctionObjectStorage<
-    Definition, Configuration, is_data_lake>::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
+    Definition, Configuration, is_data_lake>::getActualTableStructure(ContextPtr context, bool is_insert_query) const
 {
     if (configuration->structure == "auto")
     {
         confinePathsIfSourceGrantFiltered(context, /*is_insert_query*/ false);
+        /// The metadata is initialized here, so an insert decides on its `WRITE` grant here as well.
+        if (is_insert_query)
+            confinePathsIfSourceGrantFiltered(context, /*is_insert_query*/ true);
         configuration->check(context);
         auto storage = getObjectStorage(context, /*create_readonly=*/ true);
         configuration->lazyInitializeIfNeeded(object_storage, context);
