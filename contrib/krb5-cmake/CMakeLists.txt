@@ -543,6 +543,12 @@ add_custom_target(
 
 add_library(_krb5)
 
+# `k5_secure_getenv`, the function through which Kerberos reads its configuration: `KRB5_CONFIG`, `KRB5_KTNAME`
+# (documented for the Kerberos authentication of users), `KRB5_CLIENT_KTNAME`, `KRB5CCNAME`, `KRB5_TRACE`,
+# and the rest of what it reads this way: `KRB5RCACHEDIR` / `KRB5RCACHENAME` / `KRB5RCACHETYPE` (the replay cache),
+# `GSS_MECH_CONFIG`, `HOME`, `TMPDIR`.
+clickhouse_allow_getenv("${KRB5_SOURCE_DIR}/util/support/secure_getenv.c")
+
 add_dependencies(
     _krb5
     ERRMAP_H

@@ -306,27 +306,27 @@ inf
 
 أُضيف: v22.12.0
 
-يجري قسمة عددين عشريين. تكون القيمة الناتجة من النوع [Decimal256](/ar/reference/data-types/decimal).
-يمكن تحديد مقياس النتيجة صراحةً باستخدام الوسيط `result_scale` (عدد صحيح ثابت ضمن النطاق `[0, 76]`). وإذا لم يُحدَّد، فسيكون مقياس النتيجة هو أكبر مقياس بين الوسيطات المُعطاة.
+يجري قسمة عددين عشريين. تكون القيمة الناتجة من النوع [Decimal256](/ar/reference/data-types/decimal)، أو من النوع [Decimal512](/ar/reference/data-types/decimal) إذا كانت إحدى الوسيطات من النوع `Decimal512`.
+يمكن تحديد عدد المنازل العشرية للنتيجة صراحةً باستخدام الوسيطة `result_scale` (عدد صحيح ثابت ضمن النطاق `[0, 76]`، أو `[0, 153]` إذا كانت النتيجة من النوع `Decimal512`). وإذا لم يُحدَّد، فسيكون عدد المنازل العشرية للنتيجة هو أكبر عدد من المنازل العشرية بين الوسيطات المُعطاة.
 
 <Note>
   تعمل هذه الدالة بسرعة أبطأ بكثير من `divide` الاعتيادية.
   إذا لم تكن بحاجة فعلًا إلى دقة مضبوطة و/أو كنت تحتاج إلى حساب سريع، ففكّر في استخدام [divide](#divide).
 </Note>
 
-**بنية**
+**الصيغة**
 
 ```sql
 divideDecimal(x, y[, result_scale])
 ```
 
-**وسيطات الدالة**
+**وسيطات**
 
-* `x` — القيمة الأولى: [Decimal](/ar/reference/data-types/decimal). - `y` — القيمة الثانية: [Decimal](/ar/reference/data-types/decimal). - `result_scale` — مقياس النتيجة. النوع [Int/UInt](/ar/reference/data-types/int-uint).
+* `x` — القيمة الأولى: [Decimal](/ar/reference/data-types/decimal). - `y` — القيمة الثانية: [Decimal](/ar/reference/data-types/decimal). - `result_scale` — عدد المنازل العشرية للنتيجة. النوع [Int/UInt](/ar/reference/data-types/int-uint).
 
 **القيمة المُعادة**
 
-ناتج القسمة بالمقياس المحدد. [`Decimal256`](/ar/reference/data-types/decimal)
+ناتج القسمة بعدد المنازل العشرية المحدد. [`Decimal256`](/ar/reference/data-types/decimal) أو [`Decimal512`](/ar/reference/data-types/decimal)
 
 **أمثلة**
 
@@ -1492,23 +1492,23 @@ SELECT multiply(5,5)
 
 ## multiplyDecimal {#multiplyDecimal}
 
-أُضيف في: v22.12.0
+أُضيف: v22.12.0
 
-يُجري عملية ضرب على عددين من النوع Decimal. ستكون قيمة النتيجة من النوع [Decimal256](/ar/reference/data-types/decimal).
-يمكن تحديد مقياس النتيجة صراحةً باستخدام الوسيط `result_scale` (عدد صحيح ثابت ضمن النطاق `[0, 76]`). وإذا لم يُحدَّد، فسيكون مقياس النتيجة هو أكبر مقياس بين الوسيطات المُعطاة.
+يُجري عملية ضرب على عددين عشريين. ستكون قيمة النتيجة من النوع [Decimal256](/ar/reference/data-types/decimal)، أو من النوع [Decimal512](/ar/reference/data-types/decimal) إذا كانت إحدى الوسيطات من النوع `Decimal512`.
+يمكن تحديد عدد المنازل العشرية للنتيجة صراحةً باستخدام الوسيطة `result_scale` (عدد صحيح ثابت ضمن النطاق `[0, 76]`، أو `[0, 153]` لنتيجة من النوع `Decimal512`). وإذا لم يُحدَّد، فسيكون عدد المنازل العشرية للنتيجة هو أكبر عدد من المنازل العشرية بين الوسيطات المُعطاة.
 
 <Note>
   تعمل هذه الدوال أبطأ بكثير من `multiply` العادية.
   إذا لم تكن بحاجة فعلًا إلى دقة مضبوطة و/أو كنت تحتاج إلى حسابات سريعة، ففكّر في استخدام [multiply](#multiply)
 </Note>
 
-**البنية**
+**الصيغة**
 
 ```sql
 multiplyDecimal(a, b[, result_scale])
 ```
 
-**وسيطات الدالة**
+**وسيطات**
 
 * `a` — القيمة الأولى. [`Decimal`](/ar/reference/data-types/decimal)
 * `b` — القيمة الثانية. [`Decimal`](/ar/reference/data-types/decimal)
@@ -1516,7 +1516,7 @@ multiplyDecimal(a, b[, result_scale])
 
 **القيمة المعادة**
 
-ناتج الضرب بعدد المنازل العشرية المحدد. النوع: [`Decimal256`](/ar/reference/data-types/decimal)
+ناتج الضرب بعدد المنازل العشرية المحدد. النوع: [`Decimal256`](/ar/reference/data-types/decimal) أو [`Decimal512`](/ar/reference/data-types/decimal)
 
 **أمثلة**
 

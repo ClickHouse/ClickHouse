@@ -44,6 +44,7 @@
 #include <Access/Authentication.h>
 #include <Access/AuthenticationData.h>
 #include <Access/UsersConfigParser.h>
+#include <base/clickhouseGetEnv.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
@@ -100,7 +101,7 @@ void shutdownHandler(int sig)
 /// is the user `default`, and `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=` is `0`.
 std::string getEnv(const char * name, const std::string & default_value = "")
 {
-    const char * val = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * val = clickhouseGetEnv(name);
     return (val && *val) ? std::string(val) : default_value;
 }
 
@@ -1776,7 +1777,7 @@ int mainImpl(int argc, char ** argv)
     signal(SIGINT, SIG_DFL); // NOLINT(cert-err33-c)
 
     /// Set watchdog env — default to disabled so Ctrl+C works in Docker.
-    if (std::getenv("CLICKHOUSE_WATCHDOG_ENABLE") == nullptr) // NOLINT(concurrency-mt-unsafe)
+    if (clickhouseGetEnv("CLICKHOUSE_WATCHDOG_ENABLE") == nullptr)
         setenv("CLICKHOUSE_WATCHDOG_ENABLE", "0", 0); // NOLINT(concurrency-mt-unsafe)
 
     /// The wildcard addresses of `docker_related_config.xml`: the access is protected, see `manageClickHouseUser`.

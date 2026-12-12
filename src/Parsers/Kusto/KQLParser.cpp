@@ -243,6 +243,76 @@ const MapWithMemoryTracking<String, String> & kqlTypeToClickHouseType()
     return types;
 }
 
+/// Comparison and the logical connectives return `UInt8` in ClickHouse, which prints as
+/// 0 and 1. KQL has a real `bool`, so a predicate is presented as one - otherwise
+/// `print a > b` answers `1` where Kusto answers `true`.
+bool producesBoolean(const ASTPtr & node)
+{
+    const auto * function = node->as<ASTFunction>();
+    if (!function)
+        return false;
+
+    static const SetWithMemoryTracking<String> boolean_functions{
+        /// Comparison and the connectives.
+        "equals",
+        "notEquals",
+        "less",
+        "lessOrEquals",
+        "greater",
+        "greaterOrEquals",
+        "and",
+        "or",
+        "not",
+        "in",
+        "notIn",
+        "match",
+        "startsWith",
+        "endsWith",
+        /// The KQL predicates that are documented as returning `bool`.
+        "isNull",
+        "isNotNull",
+        "isNaN",
+        "isInfinite",
+        "isFinite",
+        "has",
+        "empty",
+        "notEmpty",
+        "isIPAddressInRange",
+        "isValidUTF8"};
+    return boolean_functions.contains(function->name);
+}
+
+/// A filter only tests its predicate for truth, so it has no use for the conversion to `Bool`
+/// that presents a predicate as `true` or `false`. The conversion is removed from the filter,
+/// from the top and from under its logical connectives: under it the comparisons are hidden
+/// from the analysis of the primary key and of the other indexes, the filter is not split to
+/// move its cheap conditions to `PREWHERE`, and a `count` is not answered from the metadata.
+void removeBooleanPresentation(ASTPtr & predicate)
+{
+    /// Not a recursion: a chain of connectives is as deep as it is long.
+    VectorWithMemoryTracking<ASTPtr *> nodes{&predicate};
+    while (!nodes.empty())
+    {
+        ASTPtr & node = *nodes.back();
+        nodes.pop_back();
+
+        while (const auto * function = node->as<ASTFunction>())
+        {
+            if (function->name != "toBool" || !function->arguments || function->arguments->children.size() != 1
+                || !producesBoolean(function->arguments->children.front()))
+                break;
+
+            ASTPtr argument = function->arguments->children.front();
+            node = std::move(argument);
+        }
+
+        const auto * function = node->as<ASTFunction>();
+        if (function && function->arguments && (function->name == "and" || function->name == "or" || function->name == "not"))
+            for (auto & argument : function->arguments->children)
+                nodes.push_back(&argument);
+    }
+}
+
 }
 
 KQLParser::DepthGuard::DepthGuard(KQLParser & parser_, const char * what)
@@ -1267,6 +1337,7 @@ KQLOperatorPtr KQLParser::parseWhere()
     auto op = std::make_shared<KQLOperator>();
     op->kind = KQLOperatorKind::Where;
     op->predicate = parseExpression();
+    removeBooleanPresentation(op->predicate);
     return op;
 }
 
@@ -1622,48 +1693,6 @@ KQLNamedExpression KQLParser::parseNamedExpression()
 
     named.expression = parseExpression();
     return named;
-}
-
-/// Comparison and the logical connectives return `UInt8` in ClickHouse, which prints as
-/// 0 and 1. KQL has a real `bool`, so a predicate is presented as one - otherwise
-/// `print a > b` answers `1` where Kusto answers `true`.
-namespace
-{
-bool producesBoolean(const ASTPtr & node)
-{
-    const auto * function = node->as<ASTFunction>();
-    if (!function)
-        return false;
-
-    static const SetWithMemoryTracking<String> boolean_functions{
-        /// Comparison and the connectives.
-        "equals",
-        "notEquals",
-        "less",
-        "lessOrEquals",
-        "greater",
-        "greaterOrEquals",
-        "and",
-        "or",
-        "not",
-        "in",
-        "notIn",
-        "match",
-        "startsWith",
-        "endsWith",
-        /// The KQL predicates that are documented as returning `bool`.
-        "isNull",
-        "isNotNull",
-        "isNaN",
-        "isInfinite",
-        "isFinite",
-        "has",
-        "empty",
-        "notEmpty",
-        "isIPAddressInRange",
-        "isValidUTF8"};
-    return boolean_functions.contains(function->name);
-}
 }
 
 ASTPtr KQLParser::parseExpression()
