@@ -75,6 +75,9 @@
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/ProfileEvents.h>
+#include <Common/SettingsChanges.h>
+#include <Storages/NamedCollectionsHelpers.h>
+#include <Common/NamedCollections/NamedCollectionsFactory.h>
 
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
 #include <Disks/DiskObjectStorage/ObjectStorages/GCS/gcsSettings.h>
@@ -336,9 +339,11 @@ DatabaseDataLake::DatabaseDataLake(
     bool allow_server_credentials_in_user_queries_,
     bool is_loading_from_existing_metadata_,
     bool is_fresh_definition,
-    bool defer_catalog_initialization)
+    bool defer_catalog_initialization,
+    const String & named_collection_name_)
     : IDatabase(database_name_)
     , url(url_)
+    , named_collection_name(named_collection_name_)
     , database_settings(std::make_unique<const DatabaseDataLakeSettings>(settings_))
     , database_engine_definition(database_engine_definition_->formatWithSecretsOneLine<SecretString>())
     , table_engine_definition(table_engine_definition_->formatWithSecretsOneLine<SecretString>())
@@ -2063,8 +2068,18 @@ void DatabaseDataLake::checkMetadataFilenameAvailability(const String & table_na
             "Table name {} must be namespace-qualified (namespace.table)", backQuote(table_name));
 }
 
-void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_changes, ContextPtr /*query_context*/)
+void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_changes, ContextPtr query_context)
 {
+    /// The collection that the database was created from may lock keys, or require `SHOW NAMED COLLECTIONS SECRETS` to
+    /// replace them, and `ALTER` replaces them in the same way as the `SETTINGS` clause of `CREATE` does.
+    if (!named_collection_name.empty())
+    {
+        NamedCollectionFactory::instance().loadIfNot();
+        const auto collection = NamedCollectionFactory::instance().get(named_collection_name);
+        for (const auto & change : settings_changes)
+            checkNamedCollectionOverride(*collection, change.name, query_context);
+    }
+
     const auto current_settings = database_settings.get();
 
     /// The database applies the table settings to its tables itself, so they can change for any catalog type, and the
@@ -2323,8 +2338,55 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
 
         /// `RESTORE DATABASE` replays the definition from a backup as a `CREATE` query. Its settings were accepted when the
         /// database was created, maybe by an older version that accepted more of them, so they are not checked again.
-        const DatabaseDataLakeSettings database_settings
+        DatabaseDataLakeSettings database_settings
             = loadDatabaseDataLakeSettings(*database_engine_define, is_stored_definition || args.is_restore_from_backup);
+
+        const ASTFunction * function_define = database_engine_define->engine;
+
+        ASTs engine_args;
+        if (function_define->arguments)
+            engine_args = function_define->arguments->children;
+
+        std::string url;
+        std::string named_collection_name;
+        bool from_named_collection = false;
+
+        /// The `SETTINGS` clause overrides the keys of the collection, so it is subject to the same checks as the
+        /// arguments: a `NOT OVERRIDABLE` key is rejected and replacing a stored key requires `SHOW NAMED COLLECTIONS SECRETS`.
+        /// A stored definition was checked where it was created.
+        const ASTSetQuery * overriding_settings = is_stored_definition ? nullptr : database_engine_define->settings;
+
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(
+                engine_args,
+                args.context,
+                /* throw_unknown_collection */ false,
+                /* complex_args */ nullptr,
+                /* dependent_table_id */ nullptr,
+                overriding_settings))
+        {
+            from_named_collection = true;
+            named_collection_name = named_collection->getName();
+            url = named_collection->getOrDefault<String>("url", "");
+
+            SettingsChanges collection_changes;
+            for (const auto & key : named_collection->getKeys())
+            {
+                if (key == "url")
+                    continue;
+                /// The keys of the collection and its overrides are settings of the database like the ones of the
+                /// `SETTINGS` clause, so the table settings that the clause refuses are refused here as well.
+                /// Only for a new definition, so that an existing one still loads.
+                if (!is_stored_definition && !args.is_restore_from_backup)
+                    DatabaseDataLakeSettings::checkCanBeSetForDatabase(key);
+                collection_changes.emplace_back(key, named_collection->get<String>(key));
+            }
+            /// Named collection values are applied first, then the `SETTINGS` clause overrides them
+            /// (`loadDatabaseDataLakeSettings` was already called above).
+            /// To achieve the correct precedence we: apply collection, then re-apply `SETTINGS`.
+            auto settings_overrides = database_settings.allChanged();
+            database_settings.applyChanges(collection_changes);
+            database_settings.applyChanges(settings_overrides);
+        }
 
         std::string_view auth_header_str = database_settings[DatabaseDataLakeSetting::auth_header].value;
         /// Validate `auth_header` on a fresh CREATE only (matches the `allow_experimental_database_*`
@@ -2357,20 +2419,8 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         ///  mock glue catalog in tests only.
         bool requires_arguments = catalog_type != DatabaseDataLakeCatalogType::GLUE;
 
-        const ASTFunction * function_define = database_engine_define->engine;
-
-        ASTs engine_args;
-        if (requires_arguments && !function_define->arguments)
-        {
+        if (requires_arguments && (!function_define->arguments || engine_args.empty()))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `{}` must have arguments", database_engine_name);
-        }
-
-        if (function_define->arguments)
-        {
-            engine_args = function_define->arguments->children;
-            if (requires_arguments && engine_args.empty())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `{}` must have arguments", database_engine_name);
-        }
 
         if (database_engine_name == "Iceberg"
             && catalog_type != DatabaseDataLakeCatalogType::ICEBERG_REST
@@ -2382,12 +2432,17 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                 "Engine `Iceberg` must use `rest`, `s3tables`, `biglake`, or `onelake` catalog type only");
         }
 
-        for (auto & engine_arg : engine_args)
-            engine_arg = evaluateConstantExpressionOrIdentifierAsLiteral(engine_arg, args.context);
+        if (!from_named_collection)
+        {
+            for (auto & engine_arg : engine_args)
+                engine_arg = evaluateConstantExpressionOrIdentifierAsLiteral(engine_arg, args.context);
 
-        std::string url;
-        if (!engine_args.empty())
-            url = engine_args[0]->as<ASTLiteral>()->value.safeGet<String>();
+            if (!engine_args.empty())
+                url = engine_args[0]->as<ASTLiteral>()->value.safeGet<String>();
+        }
+
+        if (requires_arguments && url.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `{}` requires URL as argument", database_engine_name);
 
         auto engine_for_tables = database_engine_define->clone();
         /// The clone is retained for the lifetime of the database, its SETTINGS may hold credentials, and no reader needs them.
@@ -2398,6 +2453,12 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         {
             engine_func->arguments = make_intrusive<ASTExpressionList>();
         }
+
+        /// When using a named collection, the cloned engine AST still contains
+        /// the named collection reference in its arguments. Clear them so that
+        /// per-table engine gets only the table endpoint filled by tryGetTableImpl.
+        if (from_named_collection)
+            engine_func->arguments->children.clear();
 
         switch (catalog_type)
         {
@@ -2593,7 +2654,8 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
             /// `PARALLEL WITH` or `EXECUTE AS` runs as an internal query and must still build the catalog eagerly.
             /// A replica replaying a restored definition runs as `SECONDARY_CREATE`, hence the restore flag.
             /*defer_catalog_initialization=*/defersExternalConnections(args.mode) || args.is_restore_from_backup
-                || is_recovery_from_stored_metadata);
+                || is_recovery_from_stored_metadata,
+            named_collection_name);
     };
     /// TODO: DataLakeCatalog is polymorphic — underlying source (S3, Azure, HDFS, etc.) depends
     /// on the catalog type chosen at runtime. Consider adding source_access_type once a mechanism
@@ -2603,6 +2665,8 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
     /// right now we assume it's a S3 url
     auto secret_arguments = s3DatabaseSecretArguments();
     secret_arguments.secret_settings = DataLake::settingsToHide();
+    /// `DataLakeCatalog(named_collection, catalog_credential = '...')`: the overrides of a named collection are masked like the same settings.
+    secret_arguments.settings_as_arguments = true;
     factory.registerDatabase("DataLakeCatalog", create_fn, std::move(secret_arguments), {
         .supports_arguments = true,
         .supports_settings = true,
@@ -2643,6 +2707,14 @@ catalog_type,
 [...]
 ```
 
+or, taking the connection parameters from a [named collection](/operations/named-collections):
+
+```sql
+CREATE DATABASE database_name
+ENGINE = DataLakeCatalog(named_collection[, key = value, ...])
+[SETTINGS ...]
+```
+
 The following settings are supported:
 
 | Setting                 | Description                                                                             |
@@ -2666,6 +2738,32 @@ The following settings are supported:
 | `dlf_access_key_secret` | Access key Secret for DLF access                                                        |
 | `force_add_bucket`      | When constructing object-storage URLs from the catalog-provided table location and `storage_endpoint`, prepend the bucket/container name even if the endpoint already contains it. Default: `false`. Set to `true` for catalogs that hand back paths without the bucket and require it to be added at the URL-construction step (Polaris-style paths). |
 | `snapshot_loading_mode` | For Iceberg REST based catalogs: the `snapshots` query parameter of the load-table request. `all` loads every snapshot of the table, `refs` loads only the snapshots referenced by branches and tags. `auto` (the default) uses the `snapshot-loading-mode` that the catalog advertises in its configuration, or `all` if it advertises none. A `snapshot-loading-mode` in the catalog's `overrides` is used even when the setting is set. ClickHouse reads snapshots from the table's metadata file, so `refs` only makes the catalog response smaller, which matters for tables with a long snapshot history. Requires catalog support: some catalogs reject `refs` for tables with statistics files, or omit `metadata-location` from the response. |
+
+## Using a named collection {#named-collection}
+
+Instead of the endpoint, the first argument can be the name of a [named collection](/operations/named-collections).
+The `url` key of the collection is the catalog endpoint, and every other key is the setting of the same name
+from the table above, for example `catalog_type`, `warehouse` or `catalog_credential`:
+
+```sql
+CREATE NAMED COLLECTION unity_catalog AS
+    url = 'https://<workspace>.cloud.databricks.com/api/2.1/unity-catalog',
+    catalog_type = 'unity',
+    warehouse = 'my_catalog',
+    catalog_credential = '<client_id>:<client_secret>' NOT OVERRIDABLE;
+
+CREATE DATABASE database_name ENGINE = DataLakeCatalog(unity_catalog);
+```
+
+The values are applied in this order, and a later one replaces an earlier one:
+
+1. The keys of the named collection.
+2. The `key = value` arguments after the collection name, for example `DataLakeCatalog(unity_catalog, vended_credentials = false)`.
+3. The `SETTINGS` clause of the query.
+
+Using the collection requires the `NAMED COLLECTION` privilege on it. Replacing a key the collection stores also
+requires the `SHOW NAMED COLLECTIONS SECRETS` privilege, and a key declared `NOT OVERRIDABLE` cannot be replaced at
+all, neither by an argument nor by `SETTINGS`. Adding a key the collection does not store needs no extra privilege.
 
 ## Table settings {#table-settings}
 

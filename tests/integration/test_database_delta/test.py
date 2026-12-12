@@ -475,6 +475,119 @@ def test_check_database_unity(started_cluster, use_v2):
             "SYSTEM DISABLE FAILPOINT check_database_datalake_negative"
         )
 
+
+def test_named_collection(started_cluster):
+    test_uuid = str(uuid.uuid4()).replace("-", "_")
+    node1 = started_cluster.instances["node1"]
+    db_name = f"nc_test_{test_uuid}"
+    collection_name = f"nc_{test_uuid}"
+
+    node1.query(f"drop database if exists {db_name}")
+    node1.query(
+        f"CREATE NAMED COLLECTION {collection_name} AS "
+        f"url = 'http://localhost:8080/api/2.1/unity-catalog', "
+        f"warehouse = 'unity', catalog_type = 'unity', vended_credentials = false"
+    )
+    node1.query(
+        f"CREATE DATABASE {db_name} ENGINE = DataLakeCatalog({collection_name})",
+        settings={"allow_experimental_database_unity_catalog": "1"},
+    )
+    default_tables = list(
+        sorted(
+            node1.query(
+                f"SHOW TABLES FROM {db_name} LIKE 'default%'",
+                settings={"use_hive_partitioning": "0"},
+            )
+            .strip()
+            .split("\n")
+        )
+    )
+    print("Default tables (named collection)", default_tables)
+    assert default_tables == [
+        "default.marksheet",
+        "default.marksheet_uniform",
+        "default.numbers",
+        "default.user_countries",
+    ]
+
+    data = node1.query(
+        f"SELECT * FROM {db_name}.`default.marksheet` ORDER BY 1,2,3"
+    )
+    assert len(data.strip()) > 0
+
+    node1.query(f"DROP DATABASE {db_name}")
+    node1.query(f"DROP NAMED COLLECTION {collection_name}")
+
+
+def test_named_collection_with_overrides(started_cluster):
+    test_uuid = str(uuid.uuid4()).replace("-", "_")
+    node1 = started_cluster.instances["node1"]
+    db_name = f"nc_override_test_{test_uuid}"
+    collection_name = f"nc_override_{test_uuid}"
+
+    node1.query(f"drop database if exists {db_name}")
+    node1.query(
+        f"CREATE NAMED COLLECTION {collection_name} AS "
+        f"url = 'http://localhost:8080/api/2.1/unity-catalog', "
+        f"warehouse = 'unity', catalog_type = 'unity'"
+    )
+    # Add a key the collection does not store via an inline key-value override.
+    # Replacing a stored key would need the `SHOW NAMED COLLECTIONS SECRETS` grant.
+    node1.query(
+        f"CREATE DATABASE {db_name} ENGINE = DataLakeCatalog({collection_name}, vended_credentials = false)",
+        settings={"allow_experimental_database_unity_catalog": "1"},
+    )
+    default_tables = list(
+        sorted(
+            node1.query(
+                f"SHOW TABLES FROM {db_name} LIKE 'default%'",
+                settings={"use_hive_partitioning": "0"},
+            )
+            .strip()
+            .split("\n")
+        )
+    )
+    print("Default tables (named collection with overrides)", default_tables)
+    assert default_tables == [
+        "default.marksheet",
+        "default.marksheet_uniform",
+        "default.numbers",
+        "default.user_countries",
+    ]
+
+    data = node1.query(
+        f"SELECT * FROM {db_name}.`default.marksheet` ORDER BY 1,2,3"
+    )
+    assert len(data.strip()) > 0
+
+    node1.query(f"DROP DATABASE {db_name}")
+    node1.query(f"DROP NAMED COLLECTION {collection_name}")
+
+
+def test_named_collection_settings_cannot_override_locked_key(started_cluster):
+    test_uuid = str(uuid.uuid4()).replace("-", "_")
+    node1 = started_cluster.instances["node1"]
+    db_name = f"nc_locked_test_{test_uuid}"
+    collection_name = f"nc_locked_{test_uuid}"
+
+    node1.query(
+        f"CREATE NAMED COLLECTION {collection_name} AS "
+        f"url = 'http://localhost:8080/api/2.1/unity-catalog', "
+        f"warehouse = 'unity', catalog_type = 'unity', "
+        f"catalog_credential = 'secret' NOT OVERRIDABLE"
+    )
+    # The `SETTINGS` clause overrides the collection keys, so it must obey `NOT OVERRIDABLE` as well.
+    error = node1.query_and_get_error(
+        f"CREATE DATABASE {db_name} ENGINE = DataLakeCatalog({collection_name}) "
+        f"SETTINGS catalog_credential = 'attacker'",
+        settings={"allow_experimental_database_unity_catalog": "1"},
+    )
+    assert "Override not allowed for 'catalog_credential'" in error
+    assert node1.query(f"SELECT count() FROM system.databases WHERE name = '{db_name}'") == "0\n"
+
+    node1.query(f"DROP NAMED COLLECTION {collection_name}")
+
+
 @pytest.mark.parametrize("use_v2", USE_V2_VALUES)
 def test_multiple_schemes_tables(started_cluster, use_v2):
     node1 = started_cluster.instances["node1"]
