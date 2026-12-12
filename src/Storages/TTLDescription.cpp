@@ -1478,6 +1478,28 @@ ExpressionActionsPtr TTLAggregateDescription::buildArgumentsExpression(const Con
     return arguments_expression;
 }
 
+ExpressionActionsPtr TTLAggregateDescription::buildExpression(const ContextPtr & context) const
+{
+    const auto expression_context = getTTLAggregationContext(context);
+    auto ast = expression_ast->clone();
+
+    auto syntax_result = TreeRewriter(expression_context).analyze(ast, expression_source_columns, {}, {}, true);
+    ExpressionAnalyzer analyzer(ast, syntax_result, expression_context);
+    auto dag = analyzer.getActionsDAG(false);
+
+    /// A scalar subquery without an alias gets a new one in every analysis, so the result can be named differently.
+    const auto * result = &dag.findInOutputs(ast->getColumnName());
+    if (result->result_name != expression_result_column_name)
+    {
+        const auto * alias = &dag.addAlias(*result, expression_result_column_name);
+        std::ranges::replace(dag.getOutputs(), result, alias);
+    }
+
+    auto rebuilt_expression = std::make_shared<ExpressionActions>(std::move(dag), ExpressionActionsSettings(expression_context));
+    checkTTLExpressionPreservesRowCount(rebuilt_expression, /*ast=*/ nullptr, /*expression_kind=*/ "GROUP BY SET ");
+    return rebuilt_expression;
+}
+
 /// A stored TTL is screened again here, every time it is turned back into a runnable expression.
 ///
 /// `TTLValidationMode::Attach` cannot reject it while the metadata is being read - a rejection there

@@ -1,0 +1,54 @@
+-- merges run the TTL as the definer
+1
+ACCESS_DENIED
+20
+17
+-- with the row policies of the definer
+[7]
+-- MATERIALIZE TTL runs the TTL as the definer
+UNFINISHED
+20
+UNFINISHED
+20
+UNFINISHED
+20
+UNFINISHED
+20
+17
+-- INSERT runs the TTL as the inserting user
+inserted
+ACCESS_DENIED
+-- GROUP BY ... SET runs as the definer, the same as without one
+ACCESS_DENIED
+4
+ACCESS_DENIED
+4
+[(1,100),(2,200)]	1
+[(1,101),(2,201)]	1
+-- refusals
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+ACCESS_DENIED
+ACCESS_DENIED
+NOT_IMPLEMENTED
+1
+SUPPORT_IS_DISABLED
+-- ALTER sets the definer of an existing table
+1
+1
+1
+ACCESS_DENIED
+20
+17
+-- a definer cannot be dropped while a table uses it
+HAVE_DEPENDENT_OBJECTS
+HAVE_DEPENDENT_OBJECTS
+dropped
+HAVE_DEPENDENT_OBJECTS
+dropped
+-- ReplicatedMergeTree keeps the definer in the local metadata
+1
+1
+17
+-- DROP TABLE releases the definer
+dropped

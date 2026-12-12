@@ -127,6 +127,7 @@
 #include <Interpreters/SelectQueryOptions.h>
 
 
+#include <Access/DefinerDependencies.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupPathUtils.h>
 #include <Backups/IBackup.h>
@@ -1636,6 +1637,10 @@ void StorageReplicatedMergeTree::drop()
             dropZookeeperZeroCopyLockPaths(zookeeper, zero_copy_locks_paths, log.load());
         }
     }
+
+    const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().removeDependencies(getStorageID());
 }
 
 
@@ -7367,7 +7372,8 @@ void StorageReplicatedMergeTree::alter(
         return;
     }
 
-    if (commands.isCommentAlter())
+    /// The SQL security is local metadata, like a comment: it is not stored in Keeper.
+    if (commands.isCommentAlter() || commands.isSQLSecurityAlter())
     {
         auto old_metadata = getInMemoryMetadataPtr(query_context, true);
         {
@@ -7386,6 +7392,7 @@ void StorageReplicatedMergeTree::alter(
             setInMemoryMetadata(*old_metadata);
             throw;
         }
+        updateDefinerDependency(future_metadata);
         return;
     }
 

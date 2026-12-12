@@ -8,6 +8,7 @@
 #include <thread>
 #include <unordered_map>
 
+#include <Access/DefinerDependencies.h>
 #include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Core/BackgroundSchedulePool.h>
@@ -556,6 +557,10 @@ void StorageMergeTree::drop()
 {
     shutdown(true);
     dropAllData();
+
+    const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().removeDependencies(getStorageID());
 }
 
 void StorageMergeTree::removeOwnFilesInDiskRootOnDrop(const DiskPtr & disk)
@@ -774,7 +779,7 @@ void StorageMergeTree::alter(
             throw;
         }
     }
-    else if (commands.isCommentAlter())
+    else if (commands.isCommentAlter() || commands.isSQLSecurityAlter())
     {
         {
             /// Route the long-lived metadata snapshot clone into the dedicated MergeTree arena.
@@ -791,6 +796,7 @@ void StorageMergeTree::alter(
             setInMemoryMetadata(old_metadata);
             throw;
         }
+        updateDefinerDependency(new_metadata);
     }
     else
     {

@@ -16,6 +16,13 @@ bool isSettingsOrCommentAlter(const String & query)
     return ast->as<ASTAlterQuery &>().isSettingsOrCommentAlter();
 }
 
+bool isSQLSecurityAlter(const String & query)
+{
+    ParserAlterQuery parser;
+    ASTPtr ast = parseQuery(parser, query, 0, 0, 0);
+    return ast->as<ASTAlterQuery &>().isSQLSecurityAlter();
+}
+
 }
 
 /// `isSettingsOrCommentAlter` drives the DDL routing of `ON CLUSTER` queries
@@ -39,4 +46,16 @@ TEST(AlterCommentOnly, CommentOnlyModifyColumn)
     EXPECT_FALSE(isSettingsOrCommentAlter("ALTER TABLE t MODIFY COLUMN c DEFAULT 1 COMMENT 'x'"));
     EXPECT_FALSE(isSettingsOrCommentAlter("ALTER TABLE t MODIFY COLUMN c COMMENT 'x' FIRST"));
     EXPECT_FALSE(isSettingsOrCommentAlter("ALTER TABLE t MODIFY COLUMN c COMMENT 'x' AFTER d"));
+}
+
+/// A table stores its SQL security as local metadata, so `ON CLUSTER` runs such an `ALTER` on every replica.
+TEST(AlterCommentOnly, SQLSecurityOnly)
+{
+    EXPECT_TRUE(isSQLSecurityAlter("ALTER TABLE t MODIFY SQL SECURITY DEFINER"));
+    EXPECT_TRUE(isSQLSecurityAlter("ALTER TABLE t MODIFY DEFINER = u"));
+    EXPECT_TRUE(isSQLSecurityAlter("ALTER TABLE t MODIFY SQL SECURITY NONE"));
+
+    EXPECT_FALSE(isSQLSecurityAlter("ALTER TABLE t MODIFY DEFINER = u, MODIFY COMMENT 'x'"));
+    EXPECT_FALSE(isSQLSecurityAlter("ALTER TABLE t MODIFY SQL SECURITY DEFINER, MODIFY TTL d + INTERVAL 1 DAY"));
+    EXPECT_FALSE(isSQLSecurityAlter("ALTER TABLE t MODIFY COMMENT 'x'"));
 }

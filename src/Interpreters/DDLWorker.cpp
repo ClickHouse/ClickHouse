@@ -903,7 +903,7 @@ bool DDLWorker::taskShouldBeExecutedOnLeader(const ASTPtr & ast_ddl, const Stora
 
     if (auto * alter = ast_ddl->as<ASTAlterQuery>())
     {
-        // Setting/comment alters should be executed on all replicas, including
+        // Setting, comment and SQL security alters should be executed on all replicas, including
         // mixed batches (e.g. MODIFY COMMENT ..., MODIFY SETTING ...) that match
         // neither single-type predicate. The storage layer applies such commands
         // as local metadata without a replicated log entry, so leader-only routing
@@ -913,7 +913,8 @@ bool DDLWorker::taskShouldBeExecutedOnLeader(const ASTPtr & ast_ddl, const Stora
             alter->isUnlockSnapshot() ||
             alter->isMovePartitionToDiskOrVolumeAlter() ||
             alter->isCommentAlter() ||
-            alter->isSettingsOrCommentAlter())
+            alter->isSettingsOrCommentAlter() ||
+            alter->isSQLSecurityAlter())
             return false;
     }
 

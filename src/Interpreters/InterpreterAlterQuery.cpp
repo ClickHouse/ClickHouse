@@ -20,6 +20,7 @@
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/replaceLegacyToTime.h>
@@ -679,7 +680,11 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     {
         auto * command_ast = child->as<ASTAlterCommand>();
         if (command_ast->sql_security)
-            InterpreterCreateQuery::processSQLSecurityOption(getContext(), command_ast->sql_security->as<ASTSQLSecurity &>());
+            InterpreterCreateQuery::processSQLSecurityOption(
+                getContext(),
+                command_ast->sql_security->as<ASTSQLSecurity &>(),
+                /*is_materialized_view=*/ false,
+                isSecondaryDDLReplay(getContext()) ? LoadingStrictnessLevel::SECONDARY_CREATE : LoadingStrictnessLevel::CREATE);
         else if (command_ast->type == ASTAlterCommand::MODIFY_QUERY)
             modify_query = command_ast->select->as<ASTSelectWithUnionQuery>();
     }

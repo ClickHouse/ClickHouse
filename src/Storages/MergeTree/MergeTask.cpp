@@ -4125,7 +4125,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
     {
         auto ttl_step = std::make_unique<TTLStep>(
             merge_parts_query_plan.getCurrentHeader(),
-            global_ctx->context,
+            MergeTreeData::getTTLExpressionsContext(*global_ctx->metadata_snapshot, global_ctx->context),
             *global_ctx->data,
             global_ctx->metadata_snapshot,
             global_ctx->new_data_part,

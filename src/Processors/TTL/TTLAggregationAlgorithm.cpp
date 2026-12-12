@@ -74,6 +74,16 @@ std::pair<AggregateDescription, TTLAggregateDescription> prepareAnyAggregate(con
     return {std::move(aggregate), std::move(set_part)};
 }
 
+/// The assignments of a table with `SQL SECURITY DEFINER` are built again with the definer's context:
+/// the prebuilt ones were built with the context that loaded the table.
+TTLDescription buildAssignmentsWithContext(TTLDescription description, const ContextPtr & context)
+{
+    for (auto & set_part : description.set_parts)
+        if (set_part.expression_ast)
+            set_part.expression = set_part.buildExpression(context);
+    return description;
+}
+
 TTLDescription addImplicitlyAggregatedColumns(TTLDescription description, const Block & header, const ContextPtr & context)
 {
     for (const auto & column : header)
@@ -101,8 +111,17 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
     const Block & header_,
     const NamesAndTypesList & part_columns_,
     const MergeTreeData & storage_,
-    const StorageMetadataPtr & metadata_snapshot_)
-    : ITTLAlgorithm(ttl_expressions_, addImplicitlyAggregatedColumns(description_, header_, storage_.getContext()), old_ttl_info_, current_time_, force_)
+    const StorageMetadataPtr & metadata_snapshot_,
+    const ContextPtr & context_)
+    : ITTLAlgorithm(
+          ttl_expressions_,
+          addImplicitlyAggregatedColumns(
+              metadata_snapshot_->sql_security_type == SQLSecurityType::DEFINER ? buildAssignmentsWithContext(description_, context_) : description_,
+              header_,
+              storage_.getContext()),
+          old_ttl_info_,
+          current_time_,
+          force_)
     , header(header_)
 {
     const auto & context = storage_.getContext();
@@ -201,7 +220,7 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
     {
         if (!has_calculated_arguments || !set_part.expression_ast)
             continue;
-        auto arguments_expression = set_part.buildArgumentsExpression(context);
+        auto arguments_expression = set_part.buildArgumentsExpression(context_);
         if (!arguments_expression)
             continue;
 
