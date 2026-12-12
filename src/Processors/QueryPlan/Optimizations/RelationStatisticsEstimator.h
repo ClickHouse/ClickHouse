@@ -21,10 +21,19 @@ struct RelationStatsOptions
     /// finds already has, or from that read's last `selectRangesToReadForEstimation`, and without either it has no
     /// estimate.
     const FindSingleNodeRead * find_single_node_read = nullptr;
+    /// The output columns whose statistics are used, null for all of them. A `MergeTree` read loads the statistics only of
+    /// these and of the columns of its conditions, and the estimated rows are the same. Other reads ignore it.
+    const NameSet * required_columns = nullptr;
+    /// Only `ColumnStats::avg_bytes` of `required_columns` is used, of a relation already estimated in this plan. A `MergeTree`
+    /// read skips its condition columns and, under a throwing read limit, reuses that analysis; the estimated rows are meaningless.
+    bool only_avg_bytes = false;
 };
 
 /// Estimate the number of rows and per-column statistics of the relation produced by the subtree
 /// rooted at `node`, keyed by the subtree's output column names.
 RelationStats estimateReadRowsCount(QueryPlan::Node & node, RelationStatsOptions options = {});
+
+/// The `String` columns of `header`, whose `ColumnStats::avg_bytes` a hash join reads for its right side.
+NameSet getStringColumnNames(const Block & header);
 
 }
