@@ -322,6 +322,11 @@ ThreadGroupPtr ThreadGroup::createForExplainAnalyze(ThreadGroupPtr parent_thread
     return ThreadGroupPtr(new ThreadGroup(parent_thread_group));
 }
 
+ThreadGroupPtr ThreadGroup::createWithQueryContext(ContextPtr query_context_, ThreadGroupPtr parent_thread_group)
+{
+    return ThreadGroupPtr(new ThreadGroup(query_context_, std::move(parent_thread_group)));
+}
+
 ThreadGroupPtr ThreadGroup::createForFlushAsyncInsertQueue(ContextPtr context, ThreadGroupPtr parent_thread_group)
 {
     auto res_group = ThreadGroupPtr(new ThreadGroup(context, parent_thread_group));
