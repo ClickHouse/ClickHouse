@@ -243,7 +243,7 @@ String ObjectStorageQueueTableMetadata::Source::getHash() const
     return getHexUIntLowercase(hash.get128());
 }
 
-void ObjectStorageQueueTableMetadata::adjustFromKeeper(const ObjectStorageQueueTableMetadata & from_zk)
+void ObjectStorageQueueTableMetadata::adjustFromKeeper(const ObjectStorageQueueTableMetadata & from_zk, bool strict)
 {
     auto log = getLogger("ObjectStorageQueueTableMetadata");
     if (processing_threads_num != from_zk.processing_threads_num)
@@ -260,13 +260,34 @@ void ObjectStorageQueueTableMetadata::adjustFromKeeper(const ObjectStorageQueueT
         processing_threads_num = from_zk.processing_threads_num.load();
     }
 
-    /// `ALTER TABLE ... MODIFY SETTING buckets` of any table on the `keeper_path` migrates a queue with at most one
-    /// bucket in Keeper, so the definition of such a queue may lag the `buckets` stored in Keeper.
-    if (modeFromString(mode) == ObjectStorageQueueMode::ORDERED && buckets != from_zk.buckets && getBucketsNum() <= 1)
+    /// An `ALTER` on the `keeper_path` changes these settings in Keeper, not in the stored definitions of other tables.
+    /// A replayed definition takes them, unless it reads another source, where the action would apply to that source.
+    if (strict || (!from_zk.source_hash.empty() && source_hash != from_zk.source_hash))
+        return;
+
+    auto take_from_keeper = [&](auto & local, const auto & in_keeper, std::string_view name)
     {
-        LOG_WARNING(log, "Using `buckets` from keeper: {} (local: {})", from_zk.buckets.load(), buckets.load());
-        buckets = from_zk.buckets.load();
+        if (local.load() == in_keeper.load())
+            return;
+        LOG_WARNING(log, "Using `{}` from keeper: {} (local: {})", name, in_keeper.load(), local.load());
+        local = in_keeper.load();
+    };
+    take_from_keeper(loading_retries, from_zk.loading_retries, "loading_retries");
+    /// `move` and `tag` also need the destination or the tag, which are settings of each table, not of the queue.
+    /// `delete` needs Keeper to confirm the source, and metadata written by an older version has no source hash.
+    const auto action_in_keeper = from_zk.after_processing.load();
+    if (action_in_keeper == ObjectStorageQueueAction::KEEP
+        || (action_in_keeper == ObjectStorageQueueAction::DELETE && !from_zk.source_hash.empty()))
+        take_from_keeper(after_processing, from_zk.after_processing, "after_processing");
+    /// `ALTER` changes the tracked files settings only of an `unordered` queue, and `buckets` only by migrating an
+    /// `ordered` queue with at most one bucket.
+    if (getMode() == ObjectStorageQueueMode::UNORDERED)
+    {
+        take_from_keeper(tracked_files_limit, from_zk.tracked_files_limit, "tracked_files_limit");
+        take_from_keeper(tracked_files_ttl_sec, from_zk.tracked_files_ttl_sec, "tracked_files_ttl_sec");
     }
+    if (getMode() == ObjectStorageQueueMode::ORDERED && getBucketsNum() <= 1)
+        take_from_keeper(buckets, from_zk.buckets, "buckets");
 }
 
 void ObjectStorageQueueTableMetadata::checkEquals(const ObjectStorageQueueTableMetadata & from_zk) const
