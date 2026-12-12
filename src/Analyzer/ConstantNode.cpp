@@ -257,6 +257,18 @@ bool ConstantNode::requiresCastCall(const DataTypePtr & field_type, const DataTy
     return field_type->getTypeId() != data_type->getTypeId();
 }
 
+DataTypePtr ConstantNode::getTypeOfFormattedLiteral(const Field & value)
+{
+    if (value.getType() == Field::Types::Int64)
+    {
+        const Int64 signed_value = value.safeGet<Int64>();
+        if (signed_value >= 0)
+            return applyVisitor(FieldToDataType(), Field(static_cast<UInt64>(signed_value)));
+    }
+
+    return applyVisitor(FieldToDataType(), value);
+}
+
 bool ConstantNode::receivedFromInitiatorServer() const
 {
     if (!hasSourceExpression())
@@ -475,8 +487,7 @@ ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
     {
         try
         {
-            auto field_type = applyVisitor(FieldToDataType(), getValue());
-            return requiresCastCall(field_type, getResultType());
+            return requiresCastCall(getTypeOfFormattedLiteral(getValue()), getResultType());
         }
         catch (...)
         {
