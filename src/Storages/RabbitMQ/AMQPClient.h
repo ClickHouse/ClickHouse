@@ -23,8 +23,7 @@ namespace DB
 /// A connection has exactly one channel. Every method sends a request and, if the protocol has a reply for it,
 /// waits for the reply. There is no event loop and no background thread: deliveries and publisher confirms,
 /// which the broker sends on its own, are read only inside the calls of the connection, and buffered if they
-/// arrive while waiting for a reply. AMQP heartbeats are disabled, as nothing would send them while the connection
-/// is not used, e.g. while a materialized view processes a block; TCP keepalive detects a lost peer instead.
+/// arrive while waiting for a reply. AMQP heartbeats are optional, see `ConnectionSettings::heartbeats`.
 namespace AMQP
 {
 
@@ -104,6 +103,8 @@ struct ConnectionSettings
     Poco::Timespan connect_timeout{5, 0};
     /// Bounds waiting for a reply and every single read or write on the socket.
     Poco::Timespan request_timeout{30, 0};
+    /// Accept the heartbeat timeout of the broker. Then the user calls `sendHeartbeatIfNeeded` while it does not use the connection.
+    bool heartbeats = false;
 };
 
 class Connection
@@ -126,6 +127,8 @@ public:
     /// The broker has closed the channel, but not the connection. Then this is the reason, otherwise empty.
     [[nodiscard]] const String & getChannelCloseReason() const { return channel_close_reason; }
 
+    /// Sends a heartbeat if half of the negotiated interval passed since the last write.
+    void sendHeartbeatIfNeeded();
 
     void declareExchange(const String & name, ExchangeType type, bool durable, bool auto_delete, const FieldTable & arguments = {});
     void deleteExchange(const String & name);
@@ -232,6 +235,10 @@ private:
 
     /// Negotiated in `connection.tune`. Before that, the default of RabbitMQ, so that `connection.start` fits.
     UInt32 frame_max = 131072;
+    UInt16 heartbeat_interval = 0;
+    Clock::duration heartbeat_half_interval{};
+    Clock::time_point last_sent;
+    Clock::time_point last_received;
 
     /// Set when anything fails or the broker closes the connection: the connection can not be used anymore.
     String error;

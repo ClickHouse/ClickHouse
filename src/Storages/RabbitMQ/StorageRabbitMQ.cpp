@@ -308,6 +308,11 @@ StorageRabbitMQ::StorageRabbitMQ(
     publisher_cleanup_task = getContext()->getMessageBrokerSchedulePool()->createTask(
         getStorageID(), "RabbitMQPublisherCleanupTask", [this]{ publisherCleanupFunc(); });
     publisher_cleanup_task->deactivate();
+
+    /// Not on the message broker pool: streaming tasks can hold all of its threads while they read and insert blocks.
+    consumers_keepalive_task = getContext()->getSchedulePool()->createTask(
+        getStorageID(), "RabbitMQConsumersKeepAliveTask", [this]{ consumersKeepAliveFunc(); });
+    consumers_keepalive_task->deactivate();
 }
 
 StorageRabbitMQ::~StorageRabbitMQ() = default;
@@ -797,6 +802,7 @@ void StorageRabbitMQ::startup()
         streaming_task->activate();
         init_task->activateAndSchedule();
     }
+    consumers_keepalive_task->activateAndSchedule();
     StreamingStorageRegistry::instance().registerTable(getStorageID());
 }
 
@@ -812,6 +818,29 @@ void StorageRabbitMQ::publisherCleanupFunc()
     }
 
     publisher_cleanup_task->scheduleAfter(PUBLISHER_CLEANUP_INTERVAL_MS);
+}
+
+void StorageRabbitMQ::consumersKeepAliveFunc()
+{
+    try
+    {
+        std::vector<std::weak_ptr<RabbitMQConsumer>> consumers_snapshot;
+        {
+            std::lock_guard lock(consumers_mutex);
+            consumers_snapshot = consumers_ref;
+        }
+
+        for (const auto & consumer_weak : consumers_snapshot)
+            if (auto consumer = consumer_weak.lock())
+                consumer->keepAlive();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log);
+    }
+
+    if (!shutdown_called)
+        consumers_keepalive_task->scheduleAfter(RESCHEDULE_MS);
 }
 
 void StorageRabbitMQ::scheduleStreamingTasksImpl()
@@ -848,6 +877,7 @@ void StorageRabbitMQ::shutdown(bool is_drop)
 
     LOG_TRACE(log, "Deactivating streaming task");
     deactivateTask(streaming_task, true);
+    consumers_keepalive_task->deactivate();
 
     /// Inserts are possible even if streaming to views is disabled, so close their idle connections in any case.
     publisher_cleanup_task->deactivate();
@@ -873,7 +903,10 @@ void StorageRabbitMQ::shutdown(bool is_drop)
         /// Closing a connection cancels its subscriptions: the broker removes the consumers before it confirms the closing.
         /// Only then the queues can be deleted, because a queue with consumers is not deleted (`if-unused`).
         for (auto & consumer : idle_consumers)
+        {
+            auto consumer_lock = consumer->lockForUse();
             consumer->closeConnections();
+        }
 
         /// checkTableCanBeDropped() latches drop_table before the statement it guards can fail, and
         /// nothing ever clears it, so the flag alone also marks a still-alive table whose TRUNCATE
@@ -1164,6 +1197,7 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
     /// Commit
     for (auto & source : sources)
     {
+        auto consumer_lock = source->lockConsumer();
         if (!source->hasPendingMessages())
             ++queue_empty;
 

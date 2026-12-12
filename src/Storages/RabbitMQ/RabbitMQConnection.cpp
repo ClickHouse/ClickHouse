@@ -43,9 +43,10 @@ String RabbitMQConfiguration::getAddressForLog() const
 }
 
 
-RabbitMQConnection::RabbitMQConnection(const RabbitMQConfiguration & configuration_, LoggerPtr log_)
+RabbitMQConnection::RabbitMQConnection(const RabbitMQConfiguration & configuration_, LoggerPtr log_, bool heartbeats_)
     : configuration(configuration_)
     , log(std::move(log_))
+    , heartbeats(heartbeats_)
 {
 }
 
@@ -62,7 +63,8 @@ bool RabbitMQConnection::isConnected()
 void RabbitMQConnection::connect()
 {
     disconnect();
-    const auto settings = configuration.getConnectionSettings();
+    auto settings = configuration.getConnectionSettings();
+    settings.heartbeats = heartbeats;
     LOG_DEBUG(log, "Connecting to RabbitMQ {} (user: {}, vhost: {})", connectionInfoForLog(), settings.address.user, settings.address.vhost);
     connection = std::make_unique<AMQP::Connection>(settings, log);
 }

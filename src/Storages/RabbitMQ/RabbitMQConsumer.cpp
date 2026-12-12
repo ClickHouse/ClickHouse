@@ -28,7 +28,7 @@ RabbitMQConsumer::RabbitMQConsumer(
         size_t channel_id_base_,
         const String & channel_base_,
         LoggerPtr log_)
-        : connection(configuration_, log_)
+        : connection(configuration_, log_, /* heartbeats */ true)
         , queues(queues_)
         , channel_base(channel_base_)
         , channel_id_base(channel_id_base_)
@@ -165,6 +165,22 @@ bool RabbitMQConsumer::checkConnection()
         setError("checking the connection");
     }
     return state == State::OK;
+}
+
+void RabbitMQConsumer::keepAlive()
+{
+    std::unique_lock lock(use_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || state != State::OK)
+        return;
+
+    try
+    {
+        connection.get().sendHeartbeatIfNeeded();
+    }
+    catch (...) /// Ok: setError logs the exception
+    {
+        setError("sending a heartbeat");
+    }
 }
 
 ReadBufferPtr RabbitMQConsumer::consume()

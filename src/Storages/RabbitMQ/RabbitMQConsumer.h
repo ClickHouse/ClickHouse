@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <functional>
+#include <mutex>
 #include <optional>
 
 
@@ -16,8 +17,8 @@ namespace DB
 static constexpr auto SANITY_TIMEOUT = 1000 * 60 * 10; /// 10min.
 
 /// A consumer of the table's queues with its own connection and channel. Deliveries are read from the socket
-/// only while the consumer is used by a source, which owns the consumer while it reads.
-/// Only `stop` can be called concurrently with the other methods.
+/// only while the consumer is used, and whoever uses it holds `lockForUse`.
+/// Only `stop` and `keepAlive` can be called concurrently with the other methods.
 class RabbitMQConsumer
 {
 public:
@@ -62,6 +63,11 @@ public:
     void stop();
     bool isConsumerStopped() const { return stopped.load(); }
 
+    [[nodiscard]] std::unique_lock<std::mutex> lockForUse() { return std::unique_lock(use_mutex); }
+
+    /// Sends a heartbeat if it is due, unless the consumer is in use right now. Does not throw.
+    void keepAlive();
+
     bool ackMessages(const CommitInfo & commit_info);
     bool nackMessages(const CommitInfo & commit_info, bool requeue = false);
 
@@ -89,6 +95,7 @@ private:
 
     void setError(const String & what);
 
+    std::mutex use_mutex;
     RabbitMQConnection connection;
 
     const std::vector<String> queues;

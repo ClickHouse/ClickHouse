@@ -133,6 +133,8 @@ private:
     BackgroundSchedulePoolTaskHolder init_task;
     /// Closes idle producer connections of `publisher_pool`, which are expired or lost.
     BackgroundSchedulePoolTaskHolder publisher_cleanup_task;
+    /// Sends the heartbeats of the consumers, also of those that sources hold.
+    BackgroundSchedulePoolTaskHolder consumers_keepalive_task;
 
     uint64_t milliseconds_to_wait;
 
@@ -150,6 +152,7 @@ private:
     void threadFunc();
     void connectionFunc();
     void publisherCleanupFunc();
+    void consumersKeepAliveFunc();
 
 
     static Names parseSettings(String settings_list);
