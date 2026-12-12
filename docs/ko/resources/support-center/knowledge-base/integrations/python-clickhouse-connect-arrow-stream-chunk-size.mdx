@@ -1,0 +1,125 @@
+---
+title: 'clickhouse-connect에서 query_arrow_stream의 청크 크기를 늘리는 방법'
+sidebarTitle: 'query_arrow_stream의 청크 크기'
+slug: /resources/support-center/knowledge-base/integrations/python-clickhouse-connect-arrow-stream-chunk-size
+description: 'query_arrow_stream의 각 청크는 서버가 기록한 Arrow 레코드 배치 하나입니다. 테이블과 Parquet 파일에서 배치를 더 크게 만드는 ClickHouse 설정을 확인하십시오.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Language Clients', 'Settings', 'Performance and Optimizations']
+keywords: ['clickhouse-connect', 'Python', 'query_arrow_stream', 'ArrowStream', 'record batch', 'max_block_size', 'output_format_arrow_record_batch_size']
+---
+
+[ClickHouse Connect](/ko/integrations/language-clients/python/advanced-querying#streaming-queries)의 `query_arrow_stream` 메서드는 반복할 때마다 PyArrow `RecordBatch`를 반환합니다.
+이 배치의 크기는 클라이언트가 정하지 않습니다. ClickHouse는 쿼리 결과(query result)의 블록마다 레코드 배치를 하나씩 기록하므로, 블록이 작으면 청크도 작아집니다.
+
+청크를 더 크게 하려면 쿼리의 `settings`에 [`output_format_arrow_record_batch_size`](/ko/reference/settings/formats/output-format#output_format_arrow_record_batch_size)를 전달하십시오. 이 설정을 사용하면 서버가 작은 블록을 합쳐 대략 지정한 행 수만큼의 배치로 만듭니다. 이 설정은 ClickHouse 26.9부터 제공되며, 26.8에서는 26.8.7부터 사용할 수 있습니다. 이전 버전의 서버에서는 아래에 설명된, 블록 크기를 제한하는 설정 값을 높이십시오.
+
+## 예시 {#example}
+
+wide `String` 컬럼이 있는 테이블을 생성합니다:
+
+```sql
+CREATE TABLE page_views
+(
+    id UInt64,
+    user_id UInt32,
+    url String,
+    payload String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO page_views
+SELECT
+    number AS id,
+    number % 1000 AS user_id,
+    concat('https://example.com/page/', toString(number % 500)) AS url,
+    repeat('x', 1000) AS payload
+FROM numbers(200000);
+```
+
+설정을 적용한 경우와 적용하지 않은 경우 각각 모든 배치의 행(rows) 수를 세어 보십시오:
+
+```python
+import clickhouse_connect
+
+client = clickhouse_connect.get_client(host='localhost', username='default', password='password')
+
+
+def batch_sizes(query, settings=None):
+    with client.query_arrow_stream(query, settings=settings) as stream:
+        return [batch.num_rows for batch in stream]
+
+
+query = 'SELECT * FROM page_views'
+print(batch_sizes(query)[:3])
+print(batch_sizes(query, {'output_format_arrow_record_batch_size': 100_000}))
+```
+
+다음은 이 테이블을 대상으로 ClickHouse 26.12의 `ArrowStream` 출력에서 측정한 배치당 행 수입니다(결과의 마지막 배치는 이보다 작을 수 있습니다).
+
+| 쿼리                                                          | 설정                                               | 배치 수 | 배치당 행 수        |
+| ----------------------------------------------------------- | ------------------------------------------------ | ---- | -------------- |
+| `SELECT * FROM page_views`                                  | 기본값                                              | 25   | 8192           |
+| `SELECT * FROM page_views`                                  | `output_format_arrow_record_batch_size = 100000` | 2    | 106496 및 93504 |
+| `SELECT * FROM page_views`                                  | `preferred_block_size_bytes = 0`                 | 4~6  | 최대 65409       |
+| `SELECT id, user_id, url FROM page_views WHERE user_id = 7` | 기본값                                              | 12   | 16~19          |
+| `SELECT id, user_id, url FROM page_views WHERE user_id = 7` | `output_format_arrow_record_batch_size = 65409`  | 1    | 200            |
+
+## Arrow 출력에서 블록 결합하기 {#combine-blocks-in-the-arrow-output}
+
+`output_format_arrow_record_batch_size`는 레코드 배치당 목표 행(rows) 수를, [`output_format_arrow_record_batch_size_bytes`](/ko/reference/settings/formats/output-format#output_format_arrow_record_batch_size_bytes)는 바이트 단위의 목표 크기를 설정합니다. 두 설정 모두 기본값은 `0`이며, 이 경우 블록 하나당 레코드 배치 하나가 생성됩니다. 목표값을 지정하면 다음과 같이 동작합니다.
+
+* 목표값 중 하나에 도달할 때까지 블록(blocks)을 모은 다음, 하나의 배치로 기록합니다.
+* 목표값 때문에 블록이 분할되지는 않습니다. 행 목표값을 지정하면 통합된 배치의 행 수는 목표값의 2배 미만이 됩니다.
+* 배치는 [`output_format_arrow_max_record_batch_size_bytes`](/ko/reference/settings/formats/output-format#output_format_arrow_max_record_batch_size_bytes)에 의해서만 분할됩니다. 이 설정은 한 배치에 포함되는 `String`, 바이너리 및 `Array` 데이터의 크기를 제한합니다. 기본값인 `2147483646`은 Arrow가 주소를 지정할 수 있는 최대 버퍼 크기이므로, 이러한 데이터가 약 2 GiB에 이르는 배치이거나 이 값을 낮춘 경우에만 영향을 줍니다.
+* 서버가 블록을 버퍼링하므로 메모리 사용량이 늘어나고 첫 번째 배치가 늦게 도착합니다. 목표값에 도달하지 못한 결과(result)는 쿼리가 완료될 때 하나의 배치로 도착합니다.
+
+특히 선택도가 높은 `WHERE` 조건 때문에 모든 블록에 행이 몇 개만 남는 경우(위 표의 마지막 두 행처럼)에 이 설정을 사용하십시오. 아래의 블록 크기(Block Size) 설정으로는 이러한 블록이 머지되지 않습니다.
+
+## 블록 크기를 제한하는 설정 {#settings-that-limit-the-size-of-a-block}
+
+`MergeTree` 테이블을 읽는 쿼리에는 다음 설정이 적용됩니다.
+
+* [`max_block_size`](/ko/reference/settings/session-settings/max#max_block_size)(기본값 `65409`)는 블록 하나에 포함되는 최대 행 수입니다.
+* [`preferred_block_size_bytes`](/ko/reference/settings/session-settings/preferred#preferred_block_size_bytes)(기본값 `1000000`)는 행이 넓으면 행 수를 줄이지만, 그래뉼(granule) 하나 미만으로는 줄이지 않습니다. 이 때문에 예시에서는 기본적으로 8192개 행 단위로 배치가 반환됩니다. 이 제한을 해제하려면 `0`으로 설정하십시오.
+* 필터(filter)는 모든 블록에서 행을 제거하며, 그 결과 남은 작은 블록은 출력 전에 머지되지 않습니다.
+
+`s3`, `url` 또는 `file` 테이블 함수로 Parquet 파일을 읽는 쿼리에서는 Parquet 리더가 자체 설정을 사용하며, `max_block_size`는 사용되지 않습니다.
+
+* [`input_format_parquet_max_block_size`](/ko/reference/settings/formats/input-format#input_format_parquet_max_block_size)(기본값 `65409`)는 최대 행 수입니다.
+* [`input_format_parquet_prefer_block_bytes`](/ko/reference/settings/formats/input-format#input_format_parquet_prefer_block_bytes)(기본값 `16744704`)는 선호하는 블록 크기(바이트 단위)입니다. 메모리 제한이 설정된 서버에서는 ClickHouse가 이 값의 상한을 해당 제한의 작은 비율로 다시 제한하므로, 값을 매우 크게 지정해도 그 이상의 효과는 없습니다.
+* 하나의 블록에는 파일의 여러 row group에 걸친 행이 함께 포함되지 않습니다.
+
+다음은 1,000,000개 행이 하나의 row group에 들어 있는 Parquet 파일을 첫 번째 SQL 문으로 생성하고 두 번째 SQL 문으로 읽어 측정한 결과입니다.
+
+```sql
+INSERT INTO FUNCTION file('reviews.parquet')
+SELECT
+    number AS id,
+    concat('product-', toString(number % 1000)) AS product,
+    repeat('r', 200) AS review
+FROM numbers(1000000);
+
+SELECT * FROM file('reviews.parquet');
+```
+
+| 설정                                                                                                     | 배치당 행 수                                                |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
+| 기본값                                                                                                    | 65409                                                  |
+| `max_block_size = 500000`                                                                              | 65409                                                  |
+| `input_format_parquet_max_block_size = 500000`                                                         | 76498 (`input_format_parquet_prefer_block_bytes`로 제한됨) |
+| `input_format_parquet_max_block_size = 500000`, `input_format_parquet_prefer_block_bytes = 1000000000` | 500000                                                 |
+| `output_format_arrow_record_batch_size = 500000`                                                       | 523272, 476728                                         |
+
+## 유의 사항 {#things-to-keep-in-mind}
+
+* 설정은 쿼리 메서드 또는 `get_client`의 `settings` 인수로 전달하십시오. 자세한 내용은 [설정 인수](/ko/integrations/language-clients/python/driver-api#settings-argument-1)를 참조하십시오. 또한 사용자에게 해당 설정을 변경할 권한이 있어야 합니다. 서버가 해당 사용자에 대해 읽기 전용으로 지정한 설정(예: `readonly = 1`)은 `invalid_setting_action` 옵션을 `drop` 또는 `send`로 지정하지 않는 한 ClickHouse Connect에서 `ProgrammingError`가 발생합니다. 자세한 내용은 [추가 옵션](/ko/integrations/language-clients/python/additional-options)을 참조하십시오.
+* `query_df_arrow_stream`은 동일한 Arrow 배치를 데이터프레임으로 변환하므로, 청크 크기도 동일한 설정으로 제어됩니다.
+* 블록 크기는 보장되지 않습니다. 설정값은 상한 및 목표값으로 간주하고, 애플리케이션은 어떤 크기의 배치도 처리할 수 있도록 작성하십시오.
+* 배치가 클수록 배치마다 서버와 클라이언트 양쪽에서 더 많은 메모리가 필요합니다.
+
+## 관련 페이지 {#related-pages}
+
+* [ClickHouse Connect의 스트리밍 쿼리(Streaming Queries)](/ko/integrations/language-clients/python/advanced-querying#streaming-queries)
+* [`ArrowStream` 포맷](/ko/reference/formats/Arrow/ArrowStream)

@@ -1,5 +1,5 @@
 ---
-description: 'BACKUP 및 RESTORE가 SQL로 생성된 이름이 지정된 컬렉션을 처리하는 방식과 이를 제어하는 설정 및 권한을 설명합니다.'
+description: 'BACKUP 및 RESTORE가 DDL로 생성된 이름이 지정된 컬렉션을 처리하는 방식과 이를 제어하는 설정 및 권한을 설명합니다.'
 sidebarTitle: '이름이 지정된 컬렉션'
 slug: /operations/backup/named-collections
 title: '이름이 지정된 컬렉션 백업 및 복원'
@@ -7,7 +7,7 @@ keywords: ['backup', 'restore', 'named collections', 'backup_named_collections',
 doc_type: 'reference'
 ---
 
-SQL로 생성된 [이름이 지정된 컬렉션(named collection)](/ko/concepts/features/configuration/server-config/named-collections)은
+DDL로 생성된 [이름이 지정된 컬렉션(named collection)](/ko/concepts/features/configuration/server-config/named-collections)은
 `system.named_collections` 테이블을 통해 백업(backup)으로 내보내고 백업에서 복원할 수 있습니다.
 내보낸 컬렉션에는 비밀 값을 포함한 모든 값이 담기므로, 컬렉션의 백업과 복원은 전용 권한과 설정으로 제어됩니다.
 이 페이지에서는 이러한 권한과 설정을 설명합니다.

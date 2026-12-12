@@ -114,7 +114,7 @@ import SystemTableCloud from '/snippets/zh/_system_table_cloud.mdx';
 
 ### CGroupMaxCPU {#cgroupmaxcpu}
 
-根据 CGroups 计算的最大 CPU 核心数。
+根据 CGroups 计算的最大 CPU 核心数：取 CPU 配额除以其周期所得的值与有效 cpuset 中 CPU 数量两者中的较小值。
 
 ### CGroupMemoryInactiveFile {#cgroupmemoryinactivefile}
 
@@ -248,9 +248,17 @@ CPU 核心执行用户态代码的时间占比。它还包括由于 CPU 内部�
 
 为 executable 和 executable&#95;pool 用户自定义函数启动的存活进程数量，包括其子进程。
 
+### FilesystemCacheActiveBytes {#filesystemcacheactivebytes}
+
+在上一个完整效率窗口 (`efficiency_window_sec`) 内，`cache` 虚拟文件系统中由缓存提供的唯一字节数，按 64 KiB 粒度向上取整。仅统计由缓存提供的字节；填充缓存的读取不计入。一次命中统计的是缓存填充到读取缓冲区中的字节数 (一个缓冲区，默认大小为 `prefetch_buffer_size`，在读取结束处截断) ，而非查询解压缩的字节数。读取在读取器释放 File 段时才计入，因此发生在某个窗口末尾的读取可能会计入下一个窗口。窗口结束后，最多再经过一次异步指标更新即被冻结。活跃、被动和空闲字节数之和等于缓存大小，其中不含临时数据和正在进行的下载。
+
 ### FilesystemCacheBytes {#filesystemcachebytes}
 
 虚拟文件系统 `cache` 中的总字节数。该缓存存储在磁盘上。
+
+### FilesystemCacheBytesBySegmentSize {#filesystemcachebytesbysegmentsize}
+
+`cache` 虚拟文件系统中的字节数，按 File 段范围的大小分组。键为大小桶的上界 (包含边界，以字节为单位) ，或为 `inf`。临时数据不计入。下载器释放 File 段时，该次下载才计入统计。
 
 ### FilesystemCacheCapacity {#filesystemcachecapacity}
 
@@ -259,6 +267,30 @@ CPU 核心执行用户态代码的时间占比。它还包括由于 CPU 内部�
 ### FilesystemCacheFiles {#filesystemcachefiles}
 
 `cache` 虚拟文件系统中已缓存的 File 段总数。该缓存存储在磁盘上。
+
+### FilesystemCacheFileSegmentsBySize {#filesystemcachefilesegmentsbysize}
+
+`cache` 虚拟文件系统中按范围大小统计的 File 段数量。键为该大小桶的上界 (包含边界) ，单位为字节，也可能为 `inf`。临时数据不计入统计。下载器释放 File 段时，才计为一次下载。
+
+### FilesystemCacheIdleBytes {#filesystemcacheidlebytes}
+
+`cache` 虚拟文件系统中，在最近一个完整效率窗口内未发生缓存命中的 File 段所占用的字节数。临时数据不计入其中。
+
+### FilesystemCacheLargeSegmentsActiveBytes {#filesystemcachelargesegmentsactivebytes}
+
+`FilesystemCacheActiveBytes` 中属于大 File 段的部分，即范围大于 `boundary_alignment` 的 File 段。
+
+### FilesystemCacheLargeSegmentsIdleBytes {#filesystemcachelargesegmentsidlebytes}
+
+`FilesystemCacheIdleBytes` 中属于大型 File 段的部分，即范围大于 `boundary_alignment` 的 File 段。
+
+### FilesystemCacheLargeSegmentsPassiveBytes {#filesystemcachelargesegmentspassivebytes}
+
+`FilesystemCachePassiveBytes` 中属于大型 File 段的部分，即范围大于 `boundary_alignment` 的 File 段。
+
+### FilesystemCachePassiveBytes {#filesystemcachepassivebytes}
+
+在最近一个完整的效率窗口内，`cache` 虚拟文件系统中未由缓存提供的字节数，仅统计至少有过一次缓存命中的 File 段。缓存效率 = 活跃 / (活跃 + 被动)。
 
 ### FilesystemLogsPathAvailableBytes {#filesystemlogspathavailablebytes}
 
@@ -450,7 +482,7 @@ jemalloc (底层内存分配器) 的一个内部度量指标。参见 https://je
 
 ### jemalloc.mergetree_arena.active_bytes {#jemallocmergetree_arenaactive_bytes}
 
-专用 jemalloc MergeTree arena 池 (`jemalloc.mergetree_arena.count` 个 arena) 中汇总的活动字节数。它保存长期存在的表状态，涵盖所有引擎，而不仅限于 MergeTree：包括由 `StorageFactory::get` 构建的存储对象及其元数据；对于 MergeTree，还包括每个 part 的元数据 (`SerializationInfoByName`、`MergeTreeDataPartChecksums` tree、每个 `IMergeTreeDataPart` 内部 `Poco::LRUCache<String, ColumnSize>` 的委托对象、每个 part 的 `ColumnSize`/`IndexSize` map、`MinMaxIndex`、`VersionMetadataOnDisk`，以及 `MergeTreeDataPart{Compact,Wide}` 对象本身)、表中各 part 共享的元数据 (`NamesAndTypesList`、`column_name_to_position`、`serializations` map 和 `ColumnsSubstreams`，请参阅 `SharedPartColumns.h`)，以及每个表的元数据 (通过 `setProperties` 设置的 `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription` 克隆、`serialization_hints` 聚合，以及 `shared_part_columns_cache`) 。活动 parts 和等待清理的过期分区片段都会计入其中。它与 cache arena 和 JIT arena 相互独立。每个 part 的列 `system.parts.primary_key_bytes_in_memory[_allocated]` 和 `system.parts.index_granularity_bytes_in_memory[_allocated]` 是此指标的子集 (当它们的值非零时) 。即使主索引由 `PrimaryIndexCache` 拥有，它也会在此处进行分配 (这是有意为之：在 part 已提交后，于 cache 边界重新安置它可能会失败) ，因此 `PrimaryIndexCacheBytes` 与此指标存在重叠。
+专用 jemalloc MergeTree arena 池 (`jemalloc.mergetree_arena.count` 个 arena) 中汇总的活跃字节数。它保存长期存在的表状态，涵盖所有引擎，而不仅限于 MergeTree：包括由 `StorageFactory::get` 构建的存储对象及其元数据；对于 MergeTree，还包括每个 part 的元数据 (`SerializationInfoByName`、`MergeTreeDataPartChecksums` tree、每个 `IMergeTreeDataPart` 的子列大小缓存、每个 part 的 `ColumnSize`/`IndexSize` map、`MinMaxIndex`、`VersionMetadataOnDisk`，以及 `MergeTreeDataPart{Compact,Wide}` 对象本身)、表中各 part 共享的元数据 (`NamesAndTypesList`、`column_name_to_position`、`serializations` map 和 `ColumnsSubstreams`，请参阅 `SharedPartColumns.h`)，以及每个表的元数据 (通过 `setProperties` 设置的 `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription` 克隆、`serialization_hints` 聚合，以及 `shared_part_columns_cache`) 。活动 parts 和等待清理的过期分区片段都会计入其中。它与 cache arena 和 JIT arena 相互独立。每个 part 的列 `system.parts.primary_key_bytes_in_memory[_allocated]` 和 `system.parts.index_granularity_bytes_in_memory[_allocated]` 是此指标的子集 (当它们的值非零时) 。即使主索引由 `PrimaryIndexCache` 拥有，它也会在此处进行分配 (这是有意为之：在 part 已提交后，于 cache 边界重新安置它可能会失败) ，因此 `PrimaryIndexCacheBytes` 与此指标存在重叠。
 
 ### jemalloc.mergetree_arena.count {#jemallocmergetree_arenacount}
 
@@ -574,7 +606,7 @@ ClickHouse Keeper 中存储的最后一条日志对应的 Raft 任期。
 
 ### KeeperLatestLogsCacheSize {#keeperlatestlogscachesize}
 
-最新日志的内存缓存所占用的内存：包括日志条目本身以及每个条目的分配开销。该值受 `latest_logs_cache_size_threshold` 限制
+最新日志的内存缓存所占用的内存：包括日志条目本身以及每个条目的分配开销。该值受 `latest_logs_cache_size_threshold` 限制，但对于已压缩的日志 (`compress_logs`) ，该阈值会被忽略
 
 ### KeeperLatestSnapshotSize {#keeperlatestsnapshotsize}
 
