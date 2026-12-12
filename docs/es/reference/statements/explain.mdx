@@ -1509,7 +1509,7 @@ Estimation:
   elapsed_us:       1126
 ```
 
-`marks` y `rows` indican las marcas y filas que leería la propia proyección, no una parte de la lectura de la tabla base, ya que un gránulo de la proyección contiene filas distintas de las de un gránulo de la tabla base. `read_ratio` es la relación entre esas marcas y las de la tabla base: `0.02x` equivale a cincuenta veces menos trabajo y `15x`, a quince veces más. `verdict` aplica la regla del propio optimizador —menos marcas que la tabla base, o el mismo número si la proyección satisface el `ORDER BY` de la consulta—, por lo que un candidato puede ser `applicable` y aun así no resultar elegido.
+`marks` y `rows` indican las marcas y filas que leería la propia proyección, no una parte de la lectura de la tabla base, ya que un gránulo de la proyección contiene filas distintas de las de un gránulo de la tabla base. `read_ratio` es la relación entre esas marcas y las marcas de la tabla base con las que el optimizador compara la proyección: `0.02x` equivale a cincuenta veces menos trabajo y `15x`, a quince veces más. El valor de referencia puede mostrar menos marcas que esas, ya que cuenta las marcas después de aplicar los índices de omisión de la tabla, y con `use_skip_indexes_on_data_read = 1` el optimizador puede comparar la proyección antes de aplicarlos. `verdict` aplica la regla del propio optimizador —menos marcas que la tabla base, o el mismo número si la proyección satisface el `ORDER BY` de la consulta—, por lo que un candidato puede ser `applicable` y aun así no resultar elegido.
 
 ### EXPLAIN CURRENT TRANSACTION {#explain-current-transaction}
 
