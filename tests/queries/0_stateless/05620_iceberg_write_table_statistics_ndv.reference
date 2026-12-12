@@ -56,3 +56,5 @@ deleted_statistics_files_count	0
 dry_run	0
 statistics entries: 1
 statistics files: 1
+an insert with the default settings writes statistics
+id:1000/1000 s:10/10

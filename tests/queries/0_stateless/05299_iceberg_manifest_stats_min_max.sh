@@ -27,7 +27,7 @@ PINS="--query_plan_optimize_join_order_randomize=0
     --query_plan_propagate_predicate_across_join=0 --materialize_statistics_on_insert=1
     --explain_query_plan_default=legacy --max_insert_threads=1 --max_threads=1 --max_block_size=1000000
     --allow_insert_into_iceberg=1 --session_timezone=UTC
-    --use_datalake_metadata_statistics=1 --use_statistics=1"
+    --use_datalake_metadata_statistics=1 --use_statistics=1 --iceberg_write_table_statistics_ndv=0"
 # The printed conditions are mirrored when the join order optimizer swaps the sides, so it is off for `inequality`.
 INEQUALITY="--join_algorithm=inequality --join_use_nulls=0 --query_plan_optimize_join_order_limit=0"
 REORDER="--query_plan_optimize_join_order_limit=10"
