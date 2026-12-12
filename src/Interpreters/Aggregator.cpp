@@ -3232,10 +3232,13 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// The rows that refer to the same rows of the nested columns of replicated keys have equal keys, and it is
     /// known before the keys are materialized, hashed and compared. Without aggregate functions only the first
     /// of such rows matters, so the others are dropped here, whatever way the aggregation goes then.
-    /// With aggregate functions the key of such rows is looked up once, in the ordinary way of the aggregation
-    /// (the adaptive one keeps the rows of every key it has not seen, and the top-K one ranks every row).
+    /// With aggregate functions the key of such rows is looked up once: in the ordinary way of the aggregation,
+    /// or, for a lone `count`, by a frozen adaptive one, whose records count rows. With other aggregate functions
+    /// a frozen adaptive aggregation stages a record with the arguments of every row of a key that its table
+    /// does not hold, and the top-K one ranks every row.
+    const bool frozen_stages_rows = adaptive && adaptive->isFrozen() && !is_simple_count;
     if (params.keys_size != 0 && row_begin == 0 && row_end == columns.at(keys_positions[0])->size()
-        && (params.aggregates_size == 0 || (!params.top_k && !(adaptive && adaptive->isFrozen()))))
+        && (params.aggregates_size == 0 || (!params.top_k && !frozen_stages_rows)))
     {
         auto groups = groupRowsOfReplicatedColumns(columns, row_end, keys_positions);
         if (groups && groups->num_groups != row_end)
@@ -3349,9 +3352,16 @@ bool Aggregator::executeOnBlock(Columns columns,
         /// in the producer's partition buffers for the merge.
         std::optional<MemoryTrackerSwitcher> scope;
         aggregator_scope(scope, /*table_may_freeze=*/false);
-        executeFrozen(
-            columns, row_begin, row_end, result, key_columns, aggregate_functions_instructions.data(), *adaptive, all_keys_are_const,
-            aggregator_tracker ? result.memory_tracker.get() : nullptr);
+        if (key_groups)
+        {
+            /// A lone `count` (see above): the key columns hold a row per group of rows.
+            executeFrozenCountOfGroups(columns, *key_groups, result, key_columns, aggregate_functions_instructions.data(), *adaptive);
+            ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, row_end - key_groups->num_groups);
+        }
+        else
+            executeFrozen(
+                columns, row_begin, row_end, result, key_columns, aggregate_functions_instructions.data(), *adaptive, all_keys_are_const,
+                aggregator_tracker ? result.memory_tracker.get() : nullptr);
     }
     else if (adaptive && adaptive->isLearning() && result.isConvertibleToTwoLevel() && !all_keys_are_const
              && !key_groups && result.sizeWithoutOverflowRow() + (row_end - row_begin) > params.adaptive_aggregator_freeze_threshold
