@@ -48,6 +48,8 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTDataType.h>
+#include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Parsers/ASTIdentifier.h>
@@ -95,6 +97,7 @@
 
 #include <Access/Common/AccessRightsElement.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/dataTypeToAST.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -646,7 +649,7 @@ ASTPtr InterpreterCreateQuery::formatProjections(const ProjectionsDescription & 
 }
 
 DataTypePtr InterpreterCreateQuery::getColumnType(
-    const ASTColumnDeclaration & col_decl, const bool make_columns_nullable, const bool pin_current_state_version)
+    const ASTColumnDeclaration & col_decl, const bool make_columns_nullable, const bool pin_current_state_version, const bool stored_definition)
 {
     auto col_type = col_decl.getType();
     if (!col_type)
@@ -655,7 +658,16 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
         return make_intrusive<DataTypeUInt8>();
     }
 
-    DataTypePtr column_type = DataTypeFactory::instance().get(col_type);
+    DataTypePtr column_type = stored_definition ? getStoredDataType(col_type) : DataTypeFactory::instance().get(col_type);
+
+    /// A stored `T NULL` is read like a stored `Nullable(T)`, as `applyNullModifier` does for a replayed `ALTER`:
+    /// for `T` = `SimpleAggregateFunction(f, U)` it is `SimpleAggregateFunction(f, Nullable(U))`.
+    bool null_modifier_applied = false;
+    if (stored_definition && col_decl.null_modifier && *col_decl.null_modifier && !column_type->isNullable())
+    {
+        column_type = getStoredDataType(makeASTDataType("Nullable", col_type));
+        null_modifier_applied = true;
+    }
 
     if (pin_current_state_version)
         /// Spell the state version the column is going to be written with out in the type, so that
@@ -675,10 +687,13 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
 
     if (col_decl.null_modifier)
     {
-        if (column_type->isNullable())
-            throw Exception(ErrorCodes::ILLEGAL_SYNTAX_FOR_DATA_TYPE, "Can't use [NOT] NULL modifier with Nullable type");
-        if (*col_decl.null_modifier)
-            column_type = makeNullable(column_type);
+        if (!null_modifier_applied)
+        {
+            if (column_type->isNullable())
+                throw Exception(ErrorCodes::ILLEGAL_SYNTAX_FOR_DATA_TYPE, "Can't use [NOT] NULL modifier with Nullable type");
+            if (*col_decl.null_modifier)
+                column_type = makeNullable(column_type);
+        }
     }
     else if (make_columns_nullable)
     {
@@ -688,7 +703,8 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
         !hasNullable(column_type) && col_decl.default_specifier == ColumnDefaultSpecifier::Default && default_expr
         && default_expr->as<ASTLiteral>() && default_expr->as<ASTLiteral>()->value.isNull())
     {
-        if (column_type->lowCardinality())
+        /// Rewrapping the dictionary type would drop a custom name of the LowCardinality type.
+        if (column_type->lowCardinality() && !column_type->hasCustomName())
         {
             const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(column_type.get());
             chassert(low_cardinality_type);
@@ -827,7 +843,13 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
         }
 
 
-        column_names_and_types.emplace_back(col_decl.name, getColumnType(col_decl, make_columns_nullable, pin_current_state_version));
+        column_names_and_types.emplace_back(
+            col_decl.name,
+            getColumnType(
+                col_decl,
+                make_columns_nullable,
+                pin_current_state_version,
+                /*stored_definition=*/ mode != LoadingStrictnessLevel::CREATE || context_->isRecoveryFromStoredMetadata()));
 
         /// add column to postprocessing if there is a default_expression specified
         getDefaultExpressionInfoInto(col_decl, column_names_and_types.back().type, default_expr_info);
@@ -1707,6 +1729,12 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     }
     else if (create.is_dictionary)
     {
+        /// The dictionary reads its attribute types with `getStoredDataType`, so reject the legacy spellings here, like `getColumnType`.
+        /// The recovery of a `Replicated` database replays stored definitions as `CREATE` queries, keep them loading.
+        if (mode == LoadingStrictnessLevel::CREATE && !getContext()->isRecoveryFromStoredMetadata() && create.dictionary_attributes_list)
+            for (const auto & attribute : create.dictionary_attributes_list->children)
+                (void)DataTypeFactory::instance().get(attribute->as<ASTDictionaryAttributeDeclaration &>().type);
+
         if (!create.dictionary || !create.dictionary->source)
             return {};
 
