@@ -90,6 +90,79 @@ ASTPtr toDateTime(const ASTPtr & argument)
     return makeASTFunction("parseDateTime64BestEffortOrNull", asString(argument), lit(static_cast<UInt64>(7)), litS("UTC"));
 }
 
+/// The start of the period containing `moment`, or of the one after it. `toStartOfWeek`, `toStartOfMonth`
+/// and `toStartOfYear` return a `Date`, so the period is stepped as a date, and `moment` is moved by whole
+/// days onto it and truncated to the day: this keeps the time zone of the argument, also one carried inside
+/// a `Dynamic` or `Variant` value, and keeps a `Date` a `Date`. A time of day missing on that day in a DST
+/// gap falls back to the day before, so it is moved one more day. A day outside the range of the argument
+/// type wraps around, so then it divides by zero: unlike `throwIf`, that still folds for constant
+/// arguments. The lambda keeps `moment` in the tree once, however deeply calls are nested; its parameter is
+/// named after the function for `defaultAggregateName` and `defaultGroupKeyName`.
+ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & moment, bool next_period)
+{
+    /// A small argument without columns is repeated in the tree instead: a lambda is not a constant for
+    /// `take`, `top` and the other places that need one, and a repeat of a small tree costs nothing.
+    size_t moment_size = 0;
+    bool moment_is_constant = true;
+    std::function<void(const IAST &)> inspect = [&](const IAST & node)
+    {
+        ++moment_size;
+        if (node.as<ASTIdentifier>())
+            moment_is_constant = false;
+        for (const auto & child : node.children)
+            inspect(*child);
+    };
+    inspect(*moment);
+    const bool inline_moment = moment_is_constant && moment_size <= 500 && name != "toStartOfDay";
+
+    if (name == "toStartOfDay")
+    {
+        ASTPtr start = makeASTFunction(name, moment);
+        return next_period ? ASTPtr(makeASTFunction("plus", start, makeASTFunction(interval, litI(1)))) : start;
+    }
+    const auto x = [&]
+    {
+        return inline_moment ? moment->clone() : ASTPtr(make_intrusive<ASTIdentifier>("kql_" + name));
+    };
+    const auto date = [&]
+    {
+        ASTPtr start = name == "toStartOfWeek" ? makeASTFunction(name, x(), lit(static_cast<UInt64>(0))) : makeASTFunction(name, x());
+        start = makeASTFunction("toDate32", start);
+        return next_period ? ASTPtr(makeASTFunction("plus", start, makeASTFunction(interval, litI(1)))) : start;
+    };
+    const auto shifted = [&]
+    {
+        ASTPtr days = makeASTFunction("dateDiff", litS("day"), makeASTFunction("toDate32", x()), date());
+        return ASTPtr(makeASTFunction("plus", x(), makeASTFunction("toIntervalDay", days)));
+    };
+    const auto day = [&]
+    {
+        ASTPtr in_gap = makeASTFunction("less", makeASTFunction("toDate32", shifted()), date());
+        return ASTPtr(makeASTFunction("plus", shifted(), makeASTFunction("toIntervalDay", in_gap)));
+    };
+    ASTPtr out_of_range = makeASTFunction("notEquals", makeASTFunction("toDate32", day()), date());
+    if (next_period)
+        out_of_range = makeASTFunction("or", out_of_range, makeASTFunction("lessOrEquals", date(), makeASTFunction("toDate32", x())));
+    ASTPtr checked = makeASTFunction(
+        "plus",
+        day(),
+        makeASTFunction(
+            "toIntervalDay", makeASTFunction("minus", makeASTFunction("intDiv", litI(1), makeASTFunction("not", out_of_range)), litI(1))));
+    ASTPtr body = makeASTFunction(
+        "if",
+        makeASTFunction("isNull", x()),
+        lit(Field()),
+        makeASTFunction(
+            "toDateTime64", makeASTFunction("toStartOfInterval", checked, makeASTFunction("toIntervalDay", litI(1))), lit(static_cast<UInt64>(7))));
+    if (inline_moment)
+        return body;
+    ASTPtr map = makeASTFunction(
+        "arrayMap",
+        makeASTFunction("lambda", makeASTFunction("tuple", x()), body),
+        makeASTFunction("array", moment));
+    return makeASTFunction("arrayElement", map, litI(1));
+}
+
 /// Builds `match(haystack, <anchored, quoted needle>)`.
 ///
 /// The needle is quoted at *runtime* with `regexpQuoteMeta`, so a needle containing regex
@@ -619,9 +692,7 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                     ASTPtr moment = arguments[0];
                     if (arguments.size() == 2)
                         moment = makeASTFunction("plus", moment, makeASTFunction(interval, arguments[1]));
-                    if (name == "toStartOfWeek")
-                        return makeASTFunction(name, moment, litI(0));
-                    return makeASTFunction(name, moment);
+                    return truncateTo(name, interval, moment, false);
                 }};
         };
         result.emplace("startofday", start_of("toStartOfDay", "toIntervalDay"));
@@ -641,9 +712,7 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                     ASTPtr moment = arguments[0];
                     if (arguments.size() == 2)
                         moment = makeASTFunction("plus", moment, makeASTFunction(interval, arguments[1]));
-                    ASTPtr start = name == "toStartOfWeek" ? ASTPtr(makeASTFunction(name, moment, litI(0)))
-                                                           : ASTPtr(makeASTFunction(name, moment));
-                    ASTPtr next = makeASTFunction("plus", start, makeASTFunction(interval, litI(1)));
+                    ASTPtr next = truncateTo(name, interval, moment, true);
                     return makeASTFunction("minus", next, makeASTFunction("toIntervalNanosecond", litI(100)));
                 }};
         };
