@@ -146,6 +146,9 @@ public:
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;
 
+    /// An order-preserving join can spill to `MergeJoin`, so the build streams keep their filters.
+    void deferRuntimeBloomFiltersToJoin() override;
+
     void setEnableLazyColumnsIndexing(bool value) override;
 
 private:

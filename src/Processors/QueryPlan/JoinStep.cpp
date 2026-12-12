@@ -205,6 +205,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                 left_pipeline_order != LeftPipelineOrder::None,
                 seal_gate,
                 &processors);
+            join->deferRuntimeBloomFiltersToJoin();
         }
     }
     else

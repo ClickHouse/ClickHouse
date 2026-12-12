@@ -1,0 +1,37 @@
+-- join kinds, UInt64 key
+INNER k	2001	9481447120175828064
+INNER ANY k	2001	9481447120175828064
+RIGHT ANTI k	18000	17010584012084474710
+-- key types
+INNER k32	2001	9481447120175828064
+INNER f	2198	11345131936742080850
+INNER fs	2000	16128444389862288873
+INNER fs3	2001	9481447120175828064
+INNER fs40	2000	16128444389862288873
+INNER lcs	2000	16128444389862288873
+INNER nk	1800	1085363032767967755
+-- a hash table split into parts
+parallel INNER k	2001	9481447120175828064
+-- every probe row matches: no filter pays off
+all match	200000	12938795352491819895
+-- dense keys: a direct-addressed table, with and without the filter from the fixed hash table
+dense m fixed 0	2000	16128444389862288873
+dense m fixed 0, keys only	2000	15588767924352775697
+dense m fixed 1	2000	16128444389862288873
+-- statistics that size the filter below the fill limit keep the filter of the build streams
+stats fit	2001	9481447120175828064
+-- a build side whose rows fit the filter of the build streams keeps that filter
+rows fit	2001	9481447120175828064
+-- leave construction to the build streams when the fill limit needs more than 16 bits per key
+max ratio	2001	9481447120175828064
+-- the filter in EXPLAIN ANALYZE
+1
+-- profile events: queries, deferred, built, never built
+lazy_bloom	10	10	10	0
+lazy_bloom_all_match	1	1	0	1
+lazy_bloom_dense_fixed_0	2	2	0	2
+lazy_bloom_dense_fixed_1	1	1	0	0
+lazy_bloom_max_ratio	1	0	0	0
+lazy_bloom_nullable	1	0	0	0
+lazy_bloom_rows_fit	1	0	0	0
+lazy_bloom_stats_fit	1	0	0	0

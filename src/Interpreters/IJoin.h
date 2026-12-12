@@ -317,6 +317,9 @@ public:
     [[nodiscard]] virtual bool hasPostBuildPhase() const { return false; }
     virtual void runPostBuildPhase() { }
 
+    /// Called after the build pipeline is wired and before its streams start collecting keys.
+    virtual void deferRuntimeBloomFiltersToJoin() { }
+
     /// Enables lazy columns indexing optimization on hash join variants
     virtual void setEnableLazyColumnsIndexing(bool /*value*/) { }
 

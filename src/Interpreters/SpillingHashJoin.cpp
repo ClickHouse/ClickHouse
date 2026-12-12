@@ -2,6 +2,7 @@
 
 #include <Interpreters/GraceHashJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
+#include <Interpreters/HashJoin/LazyRuntimeBloomFilter.h>
 #include <Interpreters/MergeJoin.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Interpreters/TableJoin.h>
@@ -422,6 +423,7 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
             max_bytes_before_external_join,
             getMaxBuildThreads());
         grace_join->initialize(*left_sample_block);
+        grace_join->prepareDeferredRuntimeBloomFilter(hash_join->takeDeferredRuntimeBloomFilters());
         return grace_join;
     };
 
@@ -588,6 +590,12 @@ void SpillingHashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_ro
     /// The join that took over counts no matches of the original `hash_join`.
     if (chosen_join != hash_join)
         hash_join->onProbePhaseFinish(std::nullopt);
+}
+
+void SpillingHashJoin::deferRuntimeBloomFiltersToJoin()
+{
+    if (!keep_left_block_order)
+        hash_join->deferRuntimeBloomFiltersToJoin();
 }
 
 bool SpillingHashJoin::hasPostBuildPhase() const

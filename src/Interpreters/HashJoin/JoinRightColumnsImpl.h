@@ -353,10 +353,17 @@ public:
     template <typename WordOfKey>
     ALWAYS_INLINE void addFound(size_t i, size_t key_offset [[maybe_unused]], WordOfKey && word_of_key)
     {
+        if constexpr (counts_all_found_keys_in_pass)
+            ++found_keys_in_batch;
         if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsedOnce)
         {
             if (!JoinStuff::JoinUsedFlags::setUsedOnceAt(offset_flags, key_offset))
+            {
+                /// The output shows this row as a miss, but its key is in the table.
+                if constexpr (output_shows_found_keys)
+                    ++found_keys_in_batch;
                 return addMiss(i);
+            }
         }
         else if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsed)
             JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, key_offset);
@@ -398,6 +405,38 @@ public:
             offsets[i] = offset;
     }
 
+    /// Reports the probe rows `[begin, end)` of the pass, which must start where the previous report ended.
+    void reportProbedRows(size_t begin, size_t end)
+    {
+        auto * bloom_filter = data.left_block_state.bloom_filter_to_sample;
+        if (!bloom_filter)
+            return;
+
+        size_t found_keys = found_keys_in_batch;
+        if constexpr (output_shows_found_keys)
+        {
+            if (needFilter())
+            {
+                found_keys += matched_count - reported_matched_count;
+                reported_matched_count = matched_count;
+            }
+            else if constexpr (Handling::need_replication)
+            {
+                IColumn::Offset previous = begin ? offsets[begin - 1] : 0;
+                for (size_t i = begin; i < end; ++i)
+                {
+                    found_keys += offsets[i] != previous;
+                    previous = offsets[i];
+                }
+            }
+        }
+        else if constexpr (!counts_all_found_keys_in_pass)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A join that adds missing rows does not count its found keys");
+
+        reportRuntimeBloomFilterProbe(*bloom_filter, end - begin, found_keys);
+        found_keys_in_batch = 0;
+    }
+
     ALWAYS_INLINE size_t finish()
     {
         AddedColumns & added_columns = data.added_columns;
@@ -431,6 +470,14 @@ public:
 
 private:
     static constexpr bool maps_all = std::is_same_v<typename Handling::Maps, HashJoin::MapsAll>;
+
+    /// A default row advances the replication offset just like a match.
+    static constexpr bool output_shows_found_keys
+        = (Handling::filters_always && Handling::sets_filter_on_match)
+        || (Handling::need_replication && !Handling::add_missing);
+    /// A `RIGHT ANTI` join emits no probe rows, so it counts hits during lookup.
+    static constexpr bool counts_all_found_keys_in_pass
+        = Handling::filters_always && !Handling::keeps_rows_without_match && !output_shows_found_keys;
 
     [[nodiscard]] ALWAYS_INLINE bool needFilter() const
     {
@@ -481,6 +528,8 @@ private:
     size_t kept = 0;
     size_t row_count = 0;
     size_t matches = 0;
+    size_t found_keys_in_batch = 0;
+    size_t reported_matched_count = 0;
     IColumn::Offset offset = 0;
 };
 
@@ -686,6 +735,16 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
     }
 
     const size_t left_rows = row_replicate_offset.size();
+    if (auto * filter = data.left_block_state.bloom_filter_to_sample)
+    {
+        chassert(num_disjuncts == 1);
+        const MatchWord * words = data.matchWordsOf(0);
+        size_t found_keys = 0;
+        for (size_t i = 0; i < left_rows; ++i)
+            found_keys += words[i] != 0;
+        reportRuntimeBloomFilterProbe(*filter, left_rows, found_keys);
+    }
+
     IColumn::Offset total_added_rows = 0;
     if constexpr (Features::need_replication)
         total_added_rows = batch_position ? added_columns.offsets_to_replicate[batch_position - 1] : 0;
@@ -876,6 +935,7 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
                     key_offset = result.getOffset();
                 adder.addFound(begin + i, key_offset, [&] ALWAYS_INLINE { return matchWordOf<Maps>(result); });
             });
+        adder.reportProbedRows(begin, begin + size);
     }
     return adder.finish();
 }

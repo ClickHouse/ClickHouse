@@ -29,6 +29,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 
+#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/HashJoin/HashJoin.h>
@@ -51,6 +52,7 @@
 #include <Interpreters/HashJoin/HashJoinMethods.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
+#include <Interpreters/HashJoin/LazyRuntimeBloomFilter.h>
 #include <Interpreters/HashJoin/LeftBlockState.h>
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>
 
@@ -64,6 +66,7 @@ namespace ProfileEvents
     extern const Event HashJoinBuiltWithParallelLayout;
     extern const Event HashJoinBuiltWithSerialLayout;
     extern const Event JoinRobinHoodHalvedBuckets;
+    extern const Event RuntimeFilterHashTableBloomFiltersNotBuilt;
 }
 
 namespace CurrentMetrics
@@ -92,6 +95,11 @@ extern const int FAULT_INJECTED;
 namespace FailPoints
 {
 extern const char hash_join_throw_after_data_release[];
+}
+
+namespace Setting
+{
+extern const SettingsMaxThreads max_threads;
 }
 
 size_t getMinBytesForPrefetchInJoin()
@@ -137,6 +145,14 @@ RobinHoodMode robinHoodMode(const TableJoin & table_join)
     if (table_join.enableRobinHoodHashForJoins())
         return RobinHoodMode::Always;
     return table_join.enableRobinHoodHashUnderMemoryPressure() ? RobinHoodMode::OnMemoryPressure : RobinHoodMode::Never;
+}
+
+bool isDirectAddressed(HashJoin::Type type)
+{
+    using enum HashJoin::Type;
+    return type == key8 || type == key16 || type == two_level_key8 || type == two_level_key16 || type == range8_key32
+        || type == range16_key32 || type == range17_key32 || type == range18_key32 || type == range8_key64 || type == range16_key64
+        || type == range17_key64 || type == range18_key64;
 }
 
 Block filterColumnsPresentInSampleBlock(const Block & block, const Block & sample_block)
@@ -1530,6 +1546,9 @@ public:
 private:
     JoinResultPtr probe(ScatteredBlock block)
     {
+        auto * filter = join.lazy_runtime_bloom_filter.get();
+        left_block_state.bloom_filter_to_sample = filter && filter->isDeciding() ? filter : nullptr;
+
         JoinResultPtr res;
         const bool joined = dispatchJoinShape(
             join.kind,
@@ -1544,6 +1563,8 @@ private:
         if (!joined)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong JOIN combination: {} {}", join.strictness, join.kind);
 
+        if (filter)
+            filter->onProbedBlock();
         return res;
     }
 
@@ -2520,7 +2541,9 @@ bool HashJoin::hasPostBuildPhase() const
         && table_join->joinRuntimeFilterFromFixedHashTable()
         && !table_join->getSharedRuntimeFilterDescriptors().empty();
 
-    return rightTableCanBeReranged() || canConvertToFixedHashMap() || needs_shared_filter_publish;
+    const bool needs_lazy_runtime_bloom_filter = data && data->rows_to_join && !deferred_runtime_bloom_filters.empty();
+
+    return rightTableCanBeReranged() || canConvertToFixedHashMap() || needs_shared_filter_publish || needs_lazy_runtime_bloom_filter;
 }
 
 void HashJoin::runPostBuildPhase()
@@ -2528,5 +2551,59 @@ void HashJoin::runPostBuildPhase()
     tryRerangeRightTableData();
     tryConvertToFixedHashMap();
     publishSharedRuntimeFilters();
+    createLazyRuntimeBloomFilter();
+}
+
+void HashJoin::deferRuntimeBloomFiltersToJoin()
+{
+    /// These tables retain only hashes. The filter needs the original key values.
+    const Type key_type = keyType();
+    if (key_type == Type::hashed || key_type == Type::two_level_hashed)
+        return;
+    deferred_runtime_bloom_filters = deferRuntimeBloomFilters(*table_join, right_table_keys, /*decides_from_probed_rows=*/true);
+}
+
+VectorWithMemoryTracking<DeferredRuntimeBloomFilter> HashJoin::takeDeferredRuntimeBloomFilters()
+{
+    return std::exchange(deferred_runtime_bloom_filters, {});
+}
+
+void HashJoin::createLazyRuntimeBloomFilter()
+{
+    if (deferred_runtime_bloom_filters.empty() || !data || !data->rows_to_join)
+        return;
+    const auto deferred_filters = takeDeferredRuntimeBloomFilters();
+
+    auto query_context = CurrentThread::get().tryGetQueryContext();
+    if (!query_context)
+        return;
+    auto lookup = query_context->getRuntimeFilterLookup();
+
+    auto targets = findDeferredFilterTargets(*lookup, deferred_filters);
+    if (targets.empty())
+        return;
+
+    /// A direct-addressed lookup checks the key range and at most one cell without hashing the key.
+    if (isDirectAddressed(keyType()))
+    {
+        ProfileEvents::increment(ProfileEvents::RuntimeFilterHashTableBloomFiltersNotBuilt, targets.size());
+        return;
+    }
+
+    lazy_runtime_bloom_filter = std::make_unique<LazyRuntimeBloomFilter>(
+        std::move(lookup),
+        std::move(targets),
+        *data->tables.front(),
+        deferred_filters.front().descriptor.probe_rows_estimate,
+        query_context->getSettingsRef()[Setting::max_threads],
+        deferred_filters.front().descriptor.build_without_cost_check);
+}
+
+namespace JoinProbe
+{
+void reportRuntimeBloomFilterProbe(LazyRuntimeBloomFilter & filter, size_t rows, size_t found_keys)
+{
+    filter.onProbedRows(rows, found_keys);
+}
 }
 }

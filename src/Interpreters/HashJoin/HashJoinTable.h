@@ -9,6 +9,7 @@
 #include <Columns/IColumn.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/Prefetching.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <absl/functional/function_ref.h>
 
@@ -17,6 +18,7 @@
 #include <optional>
 #include <span>
 #include <unordered_set>
+#include <utility>
 
 namespace DB
 {
@@ -297,6 +299,8 @@ public:
     size_t bufferBytes() const;
     size_t bufferSizeInCells() const;
     size_t cellSize() const;
+    /// Size in bytes of the stored key type. Maps that store a `std::string_view` report the size of the view.
+    size_t mapKeySize() const;
 
     /// Replaces the map of a `key32` or `key64` table with a direct-addressed one if its keys span a small enough range. That
     /// map reads keys relative to the key range. Sets the key type and the key range of the table, and returns whether it did.
@@ -328,6 +332,28 @@ public:
 
     /// Frees the maps. The table stays, so that a concurrent `keys` stays valid.
     void releaseMaps();
+
+    static constexpr bool isPackedStringType(Type type)
+    {
+        return type == Type::key_packed_string || type == Type::two_level_key_packed_string;
+    }
+
+    /// Call after the last insert and keep the table unchanged while walking the ranges.
+    /// Splits concatenated buckets into ranges of about `keys_per_range` keys, assuming even occupancy within each bucket.
+    /// Each bucket reserves its first offset for the zero-key cell, even when the key is absent.
+    VectorWithMemoryTracking<std::pair<size_t, size_t>> getCellRanges(size_t keys_per_range) const;
+
+    struct KeyHashesWritten
+    {
+        size_t count;
+        /// Offset of the first key that did not fit, or `end` when all keys fit.
+        size_t resume_offset;
+    };
+
+    /// Writes runtime Bloom filter hashes of `ON` column `key_position` for occupied cells in `[begin, end)`.
+    /// The range uses the bucket offsets defined by `getCellRanges`.
+    /// Hash-only maps throw `UNSUPPORTED_JOIN_KEYS` because they do not store the original keys.
+    KeyHashesWritten writeKeyHashes(size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const;
 
     /// The map of the key type `TYPE`, which must be `type()`.
     template <Type TYPE, typename Maps>
@@ -459,6 +485,10 @@ private:
         }
         return rows;
     }
+
+    template <Type TYPE, typename Maps>
+    KeyHashesWritten writeKeyHashesTyped(
+        const Maps & typed_maps, size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const;
 
     template <Type TYPE, typename Maps>
     detail::KeyLayout makeKeyLayout(std::span<const std::optional<size_t>> key_outputs) const

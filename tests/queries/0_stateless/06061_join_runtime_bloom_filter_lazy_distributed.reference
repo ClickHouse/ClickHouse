@@ -1,0 +1,10 @@
+-- shuffle join
+shuffle INNER k	2000	16128444389862288873
+-- broadcast join
+broadcast INNER k	2000	16128444389862288873
+-- serialized plan sent to two shards
+shards INNER k	4000	13810144706015026130
+-- profile events: queries, deferred, built, any filter registered
+lazy_dist_broadcast	1	0	0	1
+lazy_dist_shards	1	0	0	1
+lazy_dist_shuffle	1	0	0	1

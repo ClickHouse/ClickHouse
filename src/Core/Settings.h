@@ -135,6 +135,7 @@ class WriteBuffer;
     M(CLASS_NAME, JoinOrderAlgorithm) \
     M(CLASS_NAME, JoinOrderConflictDetector) \
     M(CLASS_NAME, HashJoinLayout) \
+    M(CLASS_NAME, JoinRuntimeBloomFilterLazyBuild) \
     M(CLASS_NAME, DeduplicateInsertSelectMode) \
     M(CLASS_NAME, DeduplicateInsertMode) \
     M(CLASS_NAME, FileLikeEngineDefaultPartitionStrategy) \

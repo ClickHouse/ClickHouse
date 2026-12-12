@@ -1,7 +1,9 @@
 #pragma once
 
 #include <base/types.h>
-#include <Common/VectorWithMemoryTracking.h>
+#include <Common/AllocatorWithMemoryTracking.h>
+
+#include <boost/container/vector.hpp>
 
 namespace DB
 {
@@ -23,17 +25,30 @@ public:
 
     explicit SplitBlockBloomFilter(size_t bytes);
 
+    struct Uninitialized
+    {
+    };
+    /// Allocates uninitialized blocks. Call `clearBlocks` on each range before inserting into or reading it.
+    SplitBlockBloomFilter(size_t bytes, Uninitialized);
+
+    void clearBlocks(size_t begin, size_t end);
+
     void insertHashes(const UInt64 * hashes, size_t count);
     /// Writes 1 for the hashes that may have been inserted and 0 for the others; returns the number of 1s.
     size_t findHashes(const UInt64 * hashes, size_t count, UInt8 * out_mask) const;
 
     void mergeFrom(const SplitBlockBloomFilter & source);
 
+    /// Requires an even block count. Halving maps each pair of adjacent blocks to one block, preserving every inserted key.
+    [[nodiscard]] SplitBlockBloomFilter halved() const;
+
+    [[nodiscard]] size_t countSetBits() const;
+
     [[nodiscard]] size_t getFilterSizeBytes() const { return blocks.size() * sizeof(Block); }
-    [[nodiscard]] const VectorWithMemoryTracking<Block> & getBlocks() const { return blocks; }
+    [[nodiscard]] size_t getBlockCount() const { return blocks.size(); }
 
 private:
-    VectorWithMemoryTracking<Block> blocks;
+    boost::container::vector<Block, AllocatorWithMemoryTracking<Block>> blocks;
 };
 
 }

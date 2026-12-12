@@ -1,0 +1,26 @@
+-- join kinds, UInt64 and UInt64 keys
+INNER k k2	2000	16128444389862288873
+INNER ANY k k2	2000	16128444389862288873
+LEFT SEMI k k2	2000	15588767924352775697
+RIGHT ANTI k k2	18100	8044212416078430411
+LEFT ANTI k k2	198000	1782632416975308653
+ASOF k k2	2000	16128444389862288873
+-- key types and their places in the packed key
+INNER k32 k	2001	9147182210027357516
+INNER fs3 k32	2100	11084009618555597146
+INNER fs16 k	2000	16128444389862288873
+INNER nk k	1800	1085363032767967755
+INNER s k	2000	16128444389862288873
+INNER k k2 k32	2000	16128444389862288873
+-- a hash table split into parts
+parallel INNER k k2	2000	16128444389862288873
+-- statistics that size the filters below the fill limit keep the filters of the build streams
+stats fit	2000	16128444389862288873
+-- profile events: queries, deferred, built one filter, never built
+lazy_bloom2	8	8	8	0
+lazy_bloom2_anti	1	0	0	0
+lazy_bloom2_asof	1	0	0	0
+lazy_bloom2_hashed	1	0	0	0
+lazy_bloom2_nullable	1	1	1	0
+lazy_bloom2_stats_fit	1	0	0	0
+lazy_bloom2_three_keys	1	1	1	0

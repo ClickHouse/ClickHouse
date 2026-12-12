@@ -191,6 +191,14 @@ enum class HashJoinLayout : uint8_t
     PARALLEL,
 };
 
+/// When a join builds the runtime Bloom filter itself, see the `join_runtime_bloom_filter_lazy_build` setting.
+enum class JoinRuntimeBloomFilterLazyBuild : uint8_t
+{
+    AUTO = 0,
+    FORCED,
+    OFF,
+};
+
 enum class JoinAnalyzeMode : uint8_t
 {
     None = 0,

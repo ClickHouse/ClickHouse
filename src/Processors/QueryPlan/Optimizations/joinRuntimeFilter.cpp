@@ -14,13 +14,17 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/JoinUtils.h>
+#include <Interpreters/SplitBlockBloomFilter.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
+#include <Processors/QueryPlan/RuntimeFilterBloomSizing.h>
+#include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
@@ -29,6 +33,7 @@
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -145,6 +150,63 @@ static const ActionsDAG::Node & createRuntimeFilterCondition(
     return actions_dag.addFunction(filter_function, {&filter_label_node, filter_argument}, {});
 }
 
+/// Match the split-block sizing in `AdaptiveSetRuntimeFilter::switchToApproximateFilter`.
+static UInt64 streamBloomFilterBytesIfDeferred(
+    const RuntimeFilterGeometry & geometry,
+    std::optional<UInt64> distinct_keys_hint,
+    std::optional<UInt64> build_rows_estimate,
+    JoinRuntimeBloomFilterLazyBuild lazy_build)
+{
+    const UInt64 bits_set_per_key = SplitBlockBloomFilter::BITS_PER_KEY;
+    const Float64 max_ratio_of_set_bits = maxRatioOfSetBitsAtBitsPerKey(
+        geometry.max_ratio_of_set_bits_in_bloom_filter, geometry.bloom_filter_hash_functions, bits_set_per_key);
+    const UInt64 bytes = distinct_keys_hint
+        ? growRuntimeBloomFilterBytesFromStats(*distinct_keys_hint, bits_set_per_key, geometry.bloom_filter_bytes, max_ratio_of_set_bits)
+        : geometry.bloom_filter_bytes;
+    /// Use the estimated distinct tuple count as an upper estimate for each key column.
+    const auto expected_keys = distinct_keys_hint ? distinct_keys_hint : build_rows_estimate;
+    /// Keep the stream filter when the estimated keys fit, so it can filter the first probe block.
+    if (lazy_build != JoinRuntimeBloomFilterLazyBuild::FORCED && expected_keys
+        && estimateRuntimeBloomFilterSetBitsRatio(static_cast<Float64>(*expected_keys), {bytes, bits_set_per_key}) <= max_ratio_of_set_bits)
+        return 0;
+    /// One key is enough to check the join's bits-per-key limit.
+    return joinBloomFilterBytesForKeys(1, bits_set_per_key, max_ratio_of_set_bits) ? bytes : 0;
+}
+
+/// Assume that the probe values are equally frequent and that the smaller set of distinct values is contained in the larger one.
+static VectorWithMemoryTracking<std::optional<Float64>> estimatePassRatios(
+    QueryPlan::Node & probe_node,
+    QueryPlan::Node & build_node,
+    const ColumnsWithTypeAndName & probe_keys,
+    const ColumnsWithTypeAndName & build_keys,
+    const QueryPlanOptimizationSettings & optimization_settings)
+{
+    const RelationStatsOptions options{.find_single_node_read = &optimization_settings.find_single_node_read};
+    const auto probe_stats = estimateReadRowsCount(probe_node, options).column_stats;
+    const auto build_stats = estimateReadRowsCount(build_node, options).column_stats;
+    /// Use measured or explicitly supplied distinct counts, including counts clamped to estimated rows.
+    auto distinct_values = [](const auto & stats, const String & name) -> std::optional<UInt64>
+    {
+        const auto it = stats.find(name);
+        if (it == stats.end())
+            return {};
+        const auto origin = it->second.ndv_provenance.origin;
+        if (origin != ColumnStatsOrigin::MeasuredStatistics && origin != ColumnStatsOrigin::SyntheticOverride)
+            return {};
+        return it->second.num_distinct_values;
+    };
+
+    VectorWithMemoryTracking<std::optional<Float64>> ratios(build_keys.size());
+    for (size_t i = 0; i < build_keys.size(); ++i)
+    {
+        const auto probe = distinct_values(probe_stats, probe_keys[i].name);
+        const auto build = distinct_values(build_stats, build_keys[i].name);
+        if (probe && build && *probe)
+            ratios[i] = std::min(1.0, static_cast<Float64>(*build) / static_cast<Float64>(*probe));
+    }
+    return ratios;
+}
+
 static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
     ActionsDAG & filter_dag,
     QueryPlan::Node *& build_filter_node,
@@ -158,7 +220,8 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
     const RuntimeFilterGeometry & filter_geometry,
     bool check_left_does_not_contain,
     std::optional<UInt64> distinct_keys_hint,
-    bool distinct_keys_hint_matches_filter_key)
+    bool distinct_keys_hint_matches_filter_key,
+    std::optional<Float64> estimated_pass_ratio)
 {
     LOG_TRACE(
         getLogger("joinRuntimeFilter"),
@@ -172,7 +235,7 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
 
     /// Add building filter to the build subtree of join.
     QueryPlan::Node * new_build_filter_node = &nodes.emplace_back();
-    new_build_filter_node->step = std::make_unique<BuildRuntimeFilterStep>(
+    auto build_step = std::make_unique<BuildRuntimeFilterStep>(
         build_filter_node->step->getOutputHeader(),
         join_key_build_side.name,
         common_type,
@@ -184,21 +247,33 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
             .track_key_range = optimization_settings.enable_join_runtime_filters_index_analysis,
             .distinct_keys_hint = distinct_keys_hint,
             .distinct_keys_hint_matches_filter_key = distinct_keys_hint_matches_filter_key});
-    new_build_filter_node->step->setStepDescription(fmt::format("Build runtime join filter on {}", join_key_build_side.name), 200);
+    build_step->setStepDescription(fmt::format("Build runtime join filter on {}", join_key_build_side.name), 200);
+    const auto & stream_geometry = build_step->getGeometry();
+    new_build_filter_node->step = std::move(build_step);
     new_build_filter_node->children = {build_filter_node};
     build_filter_node = new_build_filter_node;
 
-    /// Record a descriptor so `HashJoin` can replace the `Set`/`BloomFilter` above with a
-    /// `SharedFixedHashTableRuntimeFilter` when its build side ends up as a `FixedHashMap`;
-    /// otherwise the `Set`/`BloomFilter` stays active. Carry the rendezvous key (`id.key`),
-    /// NOT the stable display name: the filter is registered in the lookup under that key, so
-    /// `HashJoin::publishSharedRuntimeFilters` must find/replace it under the same key. Also
-    /// carry `common_type`, because it is the type used both by the probe-side cast before
-    /// `__applyFilter` and by `BuildRuntimeFilterStep`.
-    if (join_step.getJoinSettings().join_runtime_filter_from_fixed_hash_table && !check_left_does_not_contain)
+    /// Use the stream filter's lookup key so the join can replace it.
+    const auto & join_settings = join_step.getJoinSettings();
+    const auto lazy_build = join_settings.join_runtime_bloom_filter_lazy_build;
+    const bool defers = lazy_build != JoinRuntimeBloomFilterLazyBuild::OFF;
+    if ((join_settings.join_runtime_filter_from_fixed_hash_table || defers) && !check_left_does_not_contain)
     {
-        join_step.getJoinOperator().shared_runtime_filter_descriptors.push_back(
-            SharedRuntimeFilterDescriptor{id.key, join_key_build_side.name, common_type});
+        SharedRuntimeFilterDescriptor descriptor;
+        descriptor.filter_key = id.key;
+        descriptor.build_key_name = join_key_build_side.name;
+        descriptor.common_type = common_type;
+        descriptor.filter_type = common_type;
+        if (defers)
+        {
+            descriptor.probe_rows_estimate = join_step.getInputRowsEstimation(JoinTableSide::Left);
+            descriptor.build_rows_estimate = join_step.getInputRowsEstimation(JoinTableSide::Right);
+            descriptor.stream_bloom_filter_bytes_if_deferred
+                = streamBloomFilterBytesIfDeferred(stream_geometry, distinct_keys_hint, descriptor.build_rows_estimate, lazy_build);
+            descriptor.estimated_pass_ratio = estimated_pass_ratio;
+            descriptor.build_without_cost_check = lazy_build == JoinRuntimeBloomFilterLazyBuild::FORCED;
+        }
+        join_step.getJoinOperator().shared_runtime_filter_descriptors.push_back(std::move(descriptor));
     }
 
     return filter_condition;
@@ -638,6 +713,10 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     {
         /// Standard per-column runtime filters (for INNER, SEMI, RIGHT, and single-key ANTI joins)
         ActionsDAG::NodeRawConstPtrs all_filter_conditions;
+        const auto pass_ratios = join_settings.join_runtime_bloom_filter_lazy_build != JoinRuntimeBloomFilterLazyBuild::OFF
+                && join_keys_build_side.size() > 1
+            ? estimatePassRatios(*apply_filter_node, *build_filter_node, join_keys_probe_side, join_keys_build_side, optimization_settings)
+            : VectorWithMemoryTracking<std::optional<Float64>>(join_keys_build_side.size());
         for (size_t i = 0; i < join_keys_build_side.size(); ++i)
         {
             auto id = make_id(i);
@@ -659,7 +738,8 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
                 filter_geometry,
                 check_left_does_not_contain,
                 distinct_keys_hint,
-                /*distinct_keys_hint_matches_filter_key=*/hash_table_keys_count == 1);
+                /*distinct_keys_hint_matches_filter_key=*/hash_table_keys_count == 1,
+                pass_ratios[i]);
             all_filter_conditions.push_back(
                 check_left_does_not_contain ? addNullBypassForAntiJoin(filter_dag, &filter_condition, {join_key_probe_side})
                                             : &filter_condition);
@@ -778,6 +858,50 @@ void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & 
 {
     Stack stack;
     traverseQueryPlan(stack, root, [&](auto &) { collectAppliedJoinRuntimeFiltersImpl(stack, &delivered_filter_ids); });
+}
+
+void markRuntimeFiltersCheckingProbedRows(QueryPlan::Node & node)
+{
+    auto * join_step = typeid_cast<JoinStepLogical *>(node.step.get());
+    if (!join_step)
+        return;
+
+    auto & descriptors = join_step->getJoinOperator().shared_runtime_filter_descriptors;
+    if (std::ranges::none_of(descriptors, [](const auto & descriptor) { return descriptor.stream_bloom_filter_bytes_if_deferred != 0; }))
+        return;
+
+    /// A copy pushed below a join or aggregation can check rows that never reach the probe.
+    UnorderedSetWithMemoryTracking<String> keys_at_join_input;
+    UnorderedSetWithMemoryTracking<String> keys_below;
+    VectorWithMemoryTracking<std::pair<const QueryPlan::Node *, bool>> pending{{node.children.front(), true}};
+    while (!pending.empty())
+    {
+        const auto [current, at_join_input] = pending.back();
+        pending.pop_back();
+
+        const auto * step = current->step.get();
+        const ActionsDAG * dag = nullptr;
+        if (const auto * filter_step = typeid_cast<const FilterStep *>(step))
+            dag = &filter_step->getExpression();
+        else if (const auto * expression_step = typeid_cast<const ExpressionStep *>(step))
+            dag = &expression_step->getExpression();
+        const bool passes_rows_on = dag ? !dag->hasArrayJoin() : typeid_cast<const UnionStep *>(step) != nullptr;
+
+        if (dag)
+        {
+            auto & keys = at_join_input ? keys_at_join_input : keys_below;
+            for (const auto & dag_node : dag->getNodes())
+                if (dag_node.type == ActionsDAG::ActionType::FUNCTION && dag_node.function_base
+                    && dag_node.function_base->getName() == "__applyFilter" && dag_node.children.front()->column)
+                    keys.emplace(dag_node.children.front()->column->getDataAt(0));
+        }
+
+        for (const auto * child : current->children)
+            pending.emplace_back(child, at_join_input && passes_rows_on);
+    }
+
+    for (auto & descriptor : descriptors)
+        descriptor.checks_probed_rows = keys_at_join_input.contains(descriptor.filter_key) && !keys_below.contains(descriptor.filter_key);
 }
 
 }

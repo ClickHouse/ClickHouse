@@ -67,6 +67,8 @@ private:
     /// (the data lake read filters: every transform above them preserves or updates it).
     bool update_row_numbers_info;
     bool always_false = false;
+    /// Counting survivors first avoids reserving space for every input row when a runtime filter drops most rows.
+    bool count_rows_before_filtering = false;
     size_t filter_column_position = 0;
 
     std::shared_ptr<std::atomic<size_t>> rows_filtered;

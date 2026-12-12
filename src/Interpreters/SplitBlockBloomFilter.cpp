@@ -5,6 +5,7 @@
 #include <Common/Exception.h>
 
 #include <algorithm>
+#include <bit>
 
 namespace DB
 {
@@ -12,6 +13,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -27,10 +29,11 @@ constexpr UInt32x8 SALTS = {0x47b6137bU, 0x44974d91U, 0x8824ad5bU, 0xa2b7289dU, 
 
 constexpr size_t PREFETCH_DISTANCE = 32;
 
-/// The high half of the hash scaled to the block count, without a division.
+/// The hash scaled to the block count, without a division: the high half of the 128-bit product. It does not wrap for
+/// any block count.
 ALWAYS_INLINE size_t blockIndex(UInt64 hash, size_t num_blocks)
 {
-    return static_cast<size_t>((static_cast<UInt64>(static_cast<UInt32>(hash >> 32)) * num_blocks) >> 32);
+    return static_cast<size_t>((static_cast<unsigned __int128>(hash) * num_blocks) >> 64);
 }
 
 ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW void insertIntoBlock(Block & block, UInt64 hash)
@@ -61,6 +64,16 @@ size_t SplitBlockBloomFilter::blocksForBytes(size_t bytes)
 SplitBlockBloomFilter::SplitBlockBloomFilter(size_t bytes)
     : blocks(blocksForBytes(bytes))
 {
+}
+
+SplitBlockBloomFilter::SplitBlockBloomFilter(size_t bytes, Uninitialized)
+    : blocks(blocksForBytes(bytes), boost::container::default_init)
+{
+}
+
+void SplitBlockBloomFilter::clearBlocks(size_t begin, size_t end)
+{
+    std::fill(blocks.begin() + begin, blocks.begin() + end, Block{});
 }
 
 void SplitBlockBloomFilter::insertHashes(const UInt64 * hashes, size_t count)
@@ -103,6 +116,27 @@ size_t SplitBlockBloomFilter::findHashes(const UInt64 * hashes, size_t count, UI
         found_count += found;
     }
     return found_count;
+}
+
+SplitBlockBloomFilter SplitBlockBloomFilter::halved() const
+{
+    if (blocks.size() % 2 != 0)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot halve a Bloom filter of {} blocks", blocks.size());
+
+    SplitBlockBloomFilter result(blocks.size() / 2 * sizeof(Block));
+    for (size_t block = 0; block < blocks.size(); ++block)
+        for (size_t word = 0; word < 8; ++word)
+            result.blocks[block / 2].words[word] |= blocks[block].words[word];
+    return result;
+}
+
+size_t SplitBlockBloomFilter::countSetBits() const
+{
+    size_t bits = 0;
+    for (const auto & block : blocks)
+        for (UInt32 word : block.words)
+            bits += std::popcount(word);
+    return bits;
 }
 
 void SplitBlockBloomFilter::mergeFrom(const SplitBlockBloomFilter & source)

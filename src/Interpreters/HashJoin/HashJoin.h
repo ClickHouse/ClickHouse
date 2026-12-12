@@ -41,6 +41,8 @@ using Sizes = std::vector<size_t>;
 
 class MatchedRowsStats;
 class HashJoinTable;
+class LazyRuntimeBloomFilter;
+struct DeferredRuntimeBloomFilter;
 
 namespace JoinStuff
 {
@@ -315,6 +317,9 @@ public:
 
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;
+
+    void deferRuntimeBloomFiltersToJoin() override;
+    VectorWithMemoryTracking<DeferredRuntimeBloomFilter> takeDeferredRuntimeBloomFilters();
 
     /// Number of unique keys in all built JOIN maps.
     size_t getTotalRowCount() const final;
@@ -842,6 +847,9 @@ private:
     /// Track if shared runtime filters were already published to keep publication one-shot.
     bool shared_runtime_filters_publish_attempted = false;
 
+    VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred_runtime_bloom_filters;
+    std::unique_ptr<LazyRuntimeBloomFilter> lazy_runtime_bloom_filter;
+
     const HashJoinStatsCollectingParams stats_collecting_params;
     bool build_phase_finished = false;
 
@@ -934,6 +942,8 @@ private:
     /// installed by BuildRuntimeFilterStep, when the build side is a FixedHashMap.
     void publishSharedRuntimeFilters();
     void tryConvertToFixedHashMap();
+
+    void createLazyRuntimeBloomFilter();
 
     void freezeMapsForProbing();
 

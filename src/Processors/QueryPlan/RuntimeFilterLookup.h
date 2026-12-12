@@ -63,6 +63,8 @@ enum class RuntimeFilterKind : UInt8
     DenseBitset,
     BloomFilter,
     SharedFixedHashMap,
+    /// Covers the whole build side, including spilled buckets.
+    HashTableBloomFilter,
     Disabled,
 };
 
@@ -73,6 +75,8 @@ enum class RuntimeFilterDisabledReason : UInt8
     ExactSetOverflow,
     BloomFilterPredictedSaturated,
     BloomFilterSaturated,
+    /// The exact set overflowed and the build streams left Bloom filter construction to the join.
+    DeferredToJoin,
 };
 
 [[nodiscard]] std::string_view toString(RuntimeFilterKind kind);
@@ -355,6 +359,12 @@ public:
     /// Empty if tracking is off or the range is not known.
     [[nodiscard]] std::optional<Range> getKeyRange() const { return key_range.getRange(); }
 
+    /// On exact-set overflow, leave the Bloom filter to the join. Dense bitsets remain eligible.
+    void deferBloomFilterToJoin() { defer_bloom_filter = true; }
+    [[nodiscard]] bool isDeferredToJoin() const;
+    /// Fill limit adjusted for the number of bits set per key.
+    [[nodiscard]] Float64 maxRatioOfSetBits() const;
+
     /// Writes the raw filter state (exact values or bloom filter bits, and the key range) so that a
     /// partial filter can be sent to another server and merged there. Captures the state: further
     /// inserts and merges throw.
@@ -392,7 +402,6 @@ private:
         RuntimeFilterEvaluationState & evaluation_state, const ApproximateSetRuntimeFilter & approximate_filter) const;
 
     [[nodiscard]] UInt64 bitsSetPerKey() const;
-    [[nodiscard]] Float64 maxRatioOfSetBits() const;
 
     const DataTypePtr filter_column_target_type;
     /// Bloom size used after the exact set overflows. Every task that merges one filter must use the same
@@ -412,6 +421,7 @@ private:
     bool state_serialized = false;
     bool dense_bitset_allowed = true;
     bool split_block_bloom_allowed = true;
+    bool defer_bloom_filter = false;
 };
 
 /// Runtime filter that delegates probe to a function captured at publication time.
@@ -449,6 +459,45 @@ private:
     ColumnPtr recorded_key_values;
 };
 
+/// Probe keys must use the representation inserted by the join, either the key bytes or a `PackedStringJoinKey`.
+class HashTableBloomFilter
+{
+public:
+    static constexpr bool is_prebuilt = true;
+
+    enum class KeyHashing : UInt8
+    {
+        Bytes,
+        PackedString,
+    };
+
+    HashTableBloomFilter(
+        DataTypePtr filter_column_target_type_,
+        KeyHashing key_hashing_,
+        std::shared_ptr<const SplitBlockBloomFilter> bloom_filter_,
+        size_t keys_,
+        std::optional<Range> key_range_);
+
+    void finishInsert(RuntimeFilterEvaluationState &) { }
+    void mergeFrom(const HashTableBloomFilter &) { }
+    ColumnPtr find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const;
+    [[nodiscard]] ColumnPtr getRecordedKeyValues() const { return nullptr; }
+    [[nodiscard]] DataTypePtr getTargetType() const { return filter_column_target_type; }
+
+    /// Appends hashes using the same byte representation as `KeyHashing::Bytes`.
+    static void appendHashesOfKeys(const IColumn & keys, PaddedPODArray<UInt64> & hashes);
+    [[nodiscard]] const std::optional<Range> & getInitialKeyRange() const { return key_range; }
+    [[nodiscard]] RuntimeFilterDescription describe() const;
+
+private:
+    DataTypePtr filter_column_target_type;
+    KeyHashing key_hashing;
+    /// The targets of one key column share the filter.
+    std::shared_ptr<const SplitBlockBloomFilter> bloom_filter;
+    size_t keys;
+    std::optional<Range> key_range;
+};
+
 class RuntimeFilter final
 {
 public:
@@ -456,9 +505,10 @@ public:
     using ExactNotContains = ExactSetRuntimeFilter<true>;
     using Adaptive = AdaptiveSetRuntimeFilter;
     using SharedFixedHashTable = SharedFixedHashTableRuntimeFilter;
+    using HashTableBloom = HashTableBloomFilter;
 
 private:
-    using Filter = std::variant<ExactContains, ExactNotContains, Adaptive, SharedFixedHashTable>;
+    using Filter = std::variant<ExactContains, ExactNotContains, Adaptive, SharedFixedHashTable, HashTableBloom>;
 
     struct Data
     {
@@ -479,10 +529,10 @@ private:
             detail::RuntimeFilterBuildState(FilterType::is_prebuilt ? 0 : filters_to_merge, FilterType::is_prebuilt),
             Filter(std::forward<FilterImpl>(filter)),
             detail::RuntimeFilterIndexAnalysis(target_type, !std::is_same_v<FilterType, ExactNotContains>)};
-        if constexpr (std::is_same_v<FilterType, SharedFixedHashTable>)
+        if constexpr (FilterType::is_prebuilt)
         {
             result.index_analysis.enable();
-            initial_range = std::get<SharedFixedHashTable>(result.filter).getInitialKeyRange();
+            initial_range = std::get<FilterType>(result.filter).getInitialKeyRange();
         }
         /// Kept even before `enableIndexAnalysis`: it is used only after that call.
         if (initial_range)
@@ -517,6 +567,13 @@ public:
     /// Add all keys from one filter to the other so that destination filter contains the union of both filters.
     /// The source must be a distinct filter. Both filters are locked in stable address order.
     void merge(const RuntimeFilter & source);
+
+    /// Requires an adaptive filter. Call before the first insert.
+    void deferBloomFilterToJoin();
+    /// True when the merged filter has deferred Bloom filter construction to the join.
+    bool isDeferredToJoin() const;
+    /// Requires a deferred adaptive filter.
+    Float64 maxRatioOfSetBitsInBloomFilter() const;
 
     /// Opt in to collecting build-side metadata for storage index analysis.
     void enableIndexAnalysis();
@@ -556,14 +613,15 @@ struct IRuntimeFilterLookup : boost::noncopyable
     /// id kept only for logging; the lookup is keyed by `key`.
     virtual void add(const String & key, const String & display_name, UniqueRuntimeFilterPtr runtime_filter) = 0;
 
-    /// Replace the runtime filter with the specified name (if it exists, it is overwritten).
-    /// Used by `HashJoin` to install a runtime filter backed by
-    /// `SharedFixedHashTableRuntimeFilter` that supersedes the `Set`/`BloomFilter`
-    /// built by `BuildRuntimeFilterStep`, see `RuntimeFilter::supersede`.
+    /// Publish a prebuilt filter and preserve statistics from the previous filter under the same key.
     virtual void replace(const String & name, UniqueRuntimeFilterPtr runtime_filter) = 0;
 
     /// Return a registered filter, which may still be building. Check `isReady` before probing.
     [[nodiscard]] virtual RuntimeFilterConstPtr find(const String & name) const = 0;
+
+    /// Mark the key while building the pipeline, before any stream starts inserting.
+    virtual void deferBloomFilterToJoin(const String & key) = 0;
+    [[nodiscard]] virtual bool shouldDeferBloomFilterToJoin(const String & key) const = 0;
 
     /// Log various RuntimeFilter usage statistics such as number of filtered rows
     virtual void logStats() const { }

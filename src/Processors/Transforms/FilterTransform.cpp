@@ -468,6 +468,11 @@ FilterTransform::FilterTransform(
 
         if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "ignore")
             always_false = true;
+
+        count_rows_before_filtering = std::ranges::any_of(
+            expression->getActionsDAG().getNodes(),
+            [](const ActionsDAG::Node & dag_node)
+            { return dag_node.type == ActionsDAG::ActionType::FUNCTION && dag_node.function_base->getName() == "__applyFilter"; });
     }
 
     filter_column_position = transformed_header.getPositionByName(filter_column_name);
@@ -723,21 +728,24 @@ void FilterTransform::doTransform(Chunk & chunk)
       *  or calculate number of set bytes in the filter.
       */
     size_t first_non_constant_column = num_columns;
-    size_t min_size_in_memory = std::numeric_limits<size_t>::max();
-    for (size_t i = 0; i < num_columns; ++i)
+    if (!count_rows_before_filtering)
     {
-        DataTypePtr type_not_null = removeNullableOrLowCardinalityNullable(types[i]);
-        if (i != filter_column_position && !isColumnConst(*columns[i]) && type_not_null->isValueRepresentedByNumber())
+        size_t min_size_in_memory = std::numeric_limits<size_t>::max();
+        for (size_t i = 0; i < num_columns; ++i)
         {
-            size_t size_in_memory = type_not_null->getSizeOfValueInMemory() + (isNullableOrLowCardinalityNullable(types[i]) ? 1 : 0);
-            if (size_in_memory < min_size_in_memory)
+            DataTypePtr type_not_null = removeNullableOrLowCardinalityNullable(types[i]);
+            if (i != filter_column_position && !isColumnConst(*columns[i]) && type_not_null->isValueRepresentedByNumber())
             {
-                min_size_in_memory = size_in_memory;
-                first_non_constant_column = i;
+                size_t size_in_memory = type_not_null->getSizeOfValueInMemory() + (isNullableOrLowCardinalityNullable(types[i]) ? 1 : 0);
+                if (size_in_memory < min_size_in_memory)
+                {
+                    min_size_in_memory = size_in_memory;
+                    first_non_constant_column = i;
+                }
             }
         }
+        (void)min_size_in_memory; /// Suppress error of clang-analyzer-deadcode.DeadStores
     }
-    (void)min_size_in_memory; /// Suppress error of clang-analyzer-deadcode.DeadStores
 
     size_t num_filtered_rows = 0;
     if (first_non_constant_column != num_columns)

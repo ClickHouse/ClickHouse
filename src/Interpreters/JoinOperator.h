@@ -7,6 +7,8 @@
 
 #include <QueryPipeline/SizeLimits.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -17,6 +19,18 @@ struct SharedRuntimeFilterDescriptor
     String filter_key;
     String build_key_name;
     DataTypePtr common_type;
+    /// The filter keeps its original type when the planner casts the join keys and updates `common_type`.
+    DataTypePtr filter_type;
+    /// Zero keeps the stream filter. A deferred `grace_hash` filter uses this as its minimum initial allocation.
+    UInt64 stream_bloom_filter_bytes_if_deferred = 0;
+    std::optional<UInt64> probe_rows_estimate;
+    std::optional<UInt64> build_rows_estimate;
+    /// Estimated share of probe rows whose key value occurs on the build side.
+    std::optional<Float64> estimated_pass_ratio;
+    /// The filter checks the join's probe input, so the join can use its probe counts to decide whether to build it.
+    bool checks_probed_rows = false;
+    /// The join builds the filter without checking its first probe rows.
+    bool build_without_cost_check = false;
 };
 
 struct JoinOperator
@@ -42,8 +56,7 @@ struct JoinOperator
     /// For INNER JOINs, residual filter is the same as expression
     VectorWithMemoryTracking<JoinActionRef> residual_filter = {};
 
-    /// Runtime filters that `HashJoin` should publish as shared `FixedHashMap` runtime filters.
-    /// Set by the `joinRuntimeFilter` optimizer pass.
+    /// Runtime filters the join may replace under their original lookup keys.
     VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> shared_runtime_filter_descriptors = {};
 
     explicit JoinOperator(
@@ -139,6 +152,8 @@ struct JoinSettings
     bool enable_robin_hood_hash_for_joins;
     bool enable_robin_hood_hash_under_memory_pressure;
     bool join_runtime_filter_from_fixed_hash_table;
+    /// Deserialized join steps keep Bloom filter construction in the build streams.
+    JoinRuntimeBloomFilterLazyBuild join_runtime_bloom_filter_lazy_build = JoinRuntimeBloomFilterLazyBuild::OFF;
     /// A deserialized plan without these names compares `String` keys exactly.
     bool enable_packed_string_keys_in_hash_join;
     UInt64 min_rows_for_packed_string_keys_in_hash_join;

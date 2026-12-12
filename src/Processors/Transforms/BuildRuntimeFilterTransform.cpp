@@ -112,6 +112,14 @@ void BuildRuntimeFilterTransform::transform(Chunk & chunk)
             false);
     }
 
+    /// The join marks deferred filters after this transform is constructed and before the first chunk arrives.
+    if (!deferral_checked)
+    {
+        deferral_checked = true;
+        if (query_context && query_context->getRuntimeFilterLookup()->shouldDeferBloomFilterToJoin(filter_key))
+            built_filter->deferBloomFilterToJoin();
+    }
+
     built_filter->insert(filter_column);
 }
 
