@@ -123,4 +123,3 @@ SELECT intersectAggregations(uniqState(number), 1) FROM numbers(10); -- { server
 SELECT intersectAggregations(sumState(number), sumState(number)) FROM numbers(10); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT intersectAggregations(uniqCombinedState(number), uniqCombinedState(number)) FROM numbers(10); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT intersectAggregations(groupUniqArrayState(10)(number), groupUniqArrayState(10)(number)) FROM numbers(10); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
--- Temporary line to make the flaky check run this test.

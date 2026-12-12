@@ -72,4 +72,3 @@ FROM system.query_log
 WHERE event_date >= yesterday() AND type = 'QueryFinish' AND current_database = currentDatabase()
     AND startsWith(log_comment, '06018_external_set_packed_gap_widths/')
 ORDER BY event_time_microseconds;
--- Temporary line to make the flaky check run this test.

@@ -51,4 +51,3 @@ SELECT toUnixTimestamp(bucket) FROM timeSeriesTags(ts) GROUP BY ALL ORDER BY ALL
 SELECT DISTINCT partition FROM system.parts WHERE database = currentDatabase() AND table LIKE '.inner\_id.tags.%' AND active ORDER BY partition;
 
 DROP TABLE ts;
--- Temporary line to make the flaky check run this test.

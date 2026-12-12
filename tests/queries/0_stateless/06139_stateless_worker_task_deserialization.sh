@@ -76,4 +76,3 @@ start_task "filter_descriptor_without_exchange" "${DESCRIPTOR_HEAD}\0000\0000\00
 # reads on into the truncated second descriptor. A worker that stopped refusing an empty exchange id
 # would answer this for both cases, which makes the two answers differ only because of that check.
 start_task "filter_descriptor_with_exchange_truncated" "${DESCRIPTOR_HEAD}\0001\0145\0000\0000"
-# Temporary line to make the flaky check run this test.

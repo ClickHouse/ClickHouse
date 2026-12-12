@@ -69,4 +69,3 @@ DROP TABLE t_skip;
 DROP TABLE t_tuple;
 DROP TABLE t_enum;
 DROP TABLE t_ipv4;
--- Temporary line to make the flaky check run this test.

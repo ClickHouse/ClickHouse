@@ -132,4 +132,3 @@ DROP TABLE t_string;
 DROP TABLE t_function_settings;
 DROP TABLE t_limit;
 DROP TABLE t_many_rows_per_key;
--- Temporary line to make the flaky check run this test.

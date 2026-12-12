@@ -38,4 +38,3 @@ ${CLICKHOUSE_CLIENT} -q "EXISTS TABLE $db.runner"
 
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS $db.runner SYNC"
 ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS $user"
-# Temporary line to make the flaky check run this test.

@@ -27,4 +27,3 @@ ${CLIENT} --query "INSERT INTO ${TABLE} VALUES (NULL), (NULL)"
 for optimize in 1 0; do
     ${CLIENT} --optimize_trivial_min_max_query=${optimize} --query "SELECT count(d), count() FROM ${TABLE}"
 done
-# Temporary line to make the flaky check run this test.

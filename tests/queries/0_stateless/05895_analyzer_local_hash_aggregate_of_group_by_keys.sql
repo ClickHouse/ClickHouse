@@ -22,4 +22,3 @@ EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1
 SELECT max(l.y), max(r.y), max(l.x)
 FROM (SELECT number AS x, number % 2 AS y FROM numbers(4)) AS l JOIN (SELECT number AS x, number % 2 AS y FROM numbers(4)) AS r ON l.x + 1 = r.x
 GROUP BY GROUPING SETS ((l.y, r.y), (l.y, l.x));
--- Temporary line to make the flaky check run this test.

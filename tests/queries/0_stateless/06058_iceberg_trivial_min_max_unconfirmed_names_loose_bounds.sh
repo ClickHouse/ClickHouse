@@ -70,4 +70,3 @@ open(manifests[0], 'wb').write(data.replace(b'\x78\x56\x34\x12', b'\x79\x56\x34\
 for optimize in 1 0; do
     local_query "SELECT min(i), max(i) FROM icebergLocal('$TMP_DIR/loose/') SETTINGS optimize_trivial_min_max_query = $optimize"
 done
-# Temporary line to make the flaky check run this test.

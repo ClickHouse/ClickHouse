@@ -24,4 +24,3 @@ SELECT JSON_VALUE('{"1":2}', '$.1"'); -- { serverError BAD_ARGUMENTS }
 -- A quoted member name must not be empty: `.key` and `."key"` are the only dot forms,
 -- and an identifier in quotes cannot be the empty string.
 SELECT JSON_VALUE('{"a":1}', '$.""'); -- { serverError BAD_ARGUMENTS }
--- Temporary line to make the flaky check run this test.

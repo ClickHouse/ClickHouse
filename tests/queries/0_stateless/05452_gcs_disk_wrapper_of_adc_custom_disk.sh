@@ -50,4 +50,3 @@ $CLICKHOUSE_CLIENT --s3_allow_server_credentials_in_user_queries=0 -m -q "
 "
 
 $CLICKHOUSE_CLIENT -q "DROP DATABASE ${CLICKHOUSE_DATABASE_1}"
-# Temporary line to make the flaky check run this test.

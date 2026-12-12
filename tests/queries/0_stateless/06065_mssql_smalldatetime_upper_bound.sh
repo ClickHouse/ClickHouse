@@ -24,4 +24,3 @@ done
 echo "--- With external_table_strict_query, a constant out of the range is an error"
 $CLIENT --external_table_strict_query 1 -q "SELECT count() FROM $TABLE WHERE c_smalldatetime = '2079-06-06 23:59:00'"
 $CLIENT --external_table_strict_query 1 -q "SELECT count() FROM $TABLE WHERE c_smalldatetime = '2079-06-07 00:00:00'" 2>&1 | grep -q -F 'INCORRECT_QUERY' && echo 'INCORRECT_QUERY'
-# Temporary line to make the flaky check run this test.

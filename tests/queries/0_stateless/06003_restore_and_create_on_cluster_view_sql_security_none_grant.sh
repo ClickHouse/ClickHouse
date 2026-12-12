@@ -45,4 +45,3 @@ ${CLICKHOUSE_CLIENT} --user "$user" --default_materialized_view_sql_security NON
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = '$db' AND name IN ('view', 'created', 'refreshed')"
 
 ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS $user"
-# Temporary line to make the flaky check run this test.

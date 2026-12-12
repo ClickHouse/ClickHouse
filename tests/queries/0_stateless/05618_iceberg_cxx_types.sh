@@ -46,4 +46,3 @@ $CLICKHOUSE_LOCAL --session_timezone UTC -q "
 SELECT 'streams/default_value with initial-default';
 SELECT * EXCEPT binary_col, hex(binary_col) FROM icebergLocal('streams/default_value', SETTINGS iceberg_metadata_file_path = 'metadata/DefaultValues.json') ORDER BY id;
 "
-# Temporary line to make the flaky check run this test.

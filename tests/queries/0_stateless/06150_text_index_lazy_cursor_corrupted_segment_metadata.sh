@@ -112,4 +112,3 @@ for f in "$work"/c*.pst; do
 done
 
 rm -rf "${data:?}" "${work:?}"
-# Temporary line to make the flaky check run this test.

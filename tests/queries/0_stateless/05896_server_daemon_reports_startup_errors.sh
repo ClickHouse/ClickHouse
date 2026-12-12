@@ -64,4 +64,3 @@ echo "closed stdin and stdout"
 timeout 120 "$CLICKHOUSE_BINARY" server --daemon --config-file="$work/empty.xml" 0<&- 1>&- 2>/dev/null
 code=$?
 echo "exit code is non-zero: $(( code != 0 )), timed out: $(( code == 124 ))"
-# Temporary line to make the flaky check run this test.

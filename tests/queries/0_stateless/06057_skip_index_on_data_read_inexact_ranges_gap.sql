@@ -40,4 +40,3 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 ORDER BY log_comment;
 
 DROP TABLE t_skip_index_inexact_ranges_gap;
--- Temporary line to make the flaky check run this test.

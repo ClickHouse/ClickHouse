@@ -27,4 +27,3 @@ SELECT count() FROM check_in_set_multi;
 DROP TABLE check_in_set_multi;
 
 DROP TABLE check_in_set_multi_src;
--- Temporary line to make the flaky check run this test.
