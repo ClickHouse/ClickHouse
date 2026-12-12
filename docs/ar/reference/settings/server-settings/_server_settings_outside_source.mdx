@@ -220,7 +220,7 @@ title: إعدادات الخادم خارج Source
 
 ## التشفير {#encryption}
 
-يحدِّد أمرًا للحصول على مفتاح لاستخدامه مع [مرمِّزات التشفير](/ar/reference/statements/create/table/codec#encryption-codecs). يجب كتابة المفتاح (أو المفاتيح) في متغيرات البيئة أو تعيينه في ملف الإعدادات.
+يحدِّد أمرًا للحصول على مفتاح لاستخدامه مع [مرمِّزات التشفير](/ar/reference/statements/create/table/codec#encryption-codecs). يجب كتابة المفتاح (أو المفاتيح) في متغيرات البيئة أو تعيينه في ملف الإعدادات.
 
 يمكن أن تكون المفاتيح بتنسيق سداسي عشري أو string بطول 16 بايت.
 
@@ -260,7 +260,7 @@ title: إعدادات الخادم خارج Source
 </encryption_codecs>
 ```
 
-هنا يحدِّد `current_key_id` المفتاح الحالي للتشفير، ويمكن استخدام جميع المفاتيح المحددة لفك التشفير.
+هنا يحدِّد `current_key_id` المفتاح الحالي للتشفير، ويمكن استخدام جميع المفاتيح المحددة لفك التشفير.
 
 يمكن تطبيق كلٍّ من هذه الأساليب على عدة مفاتيح:
 
@@ -286,12 +286,12 @@ title: إعدادات الخادم خارج Source
 </encryption_codecs>
 ```
 
-أو يمكن تعيينه بصيغة سداسية عشرية:
+أو يمكن تعيينه بصيغة سداسية عشرية، على هيئة 24 رقمًا سداسيًا عشريًا:
 
 ```xml
 <encryption_codecs>
     <aes_128_gcm_siv>
-        <nonce_hex>abcdefabcdef</nonce_hex>
+        <nonce_hex>abcdefabcdefabcdefabcdef</nonce_hex>
     </aes_128_gcm_siv>
 </encryption_codecs>
 ```

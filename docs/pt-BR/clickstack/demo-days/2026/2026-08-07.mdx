@@ -9,7 +9,7 @@ keywords: ['ClickStack', 'Demo days']
 
 ## Página de detalhes do alerta com histórico de avaliações {#alert-detail-page-with-evaluation-history}
 
-*Demonstração de [@wrn14897](https://github.com/wrn14897)*
+*Demonstração por [@wrn14897](https://github.com/wrn14897)*
 
 <iframe width="768" height="432" src="https://www.youtube.com/embed/ZMdWe3-Oc7c" title="Reprodutor de vídeo do YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
 
@@ -25,7 +25,11 @@ As colunas de tempo mostram se um alerta está conseguindo acompanhar o ritmo. A
 
 Buckets ignorados tornam visível o acúmulo resultante. Um valor de sete significa que sete janelas de avaliação agendadas foram perdidas e processadas posteriormente.
 
-**PRs relacionados:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) modelo de leitura de avaliações de alertas e GET /alerts/:id/evaluations, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) persistir erros de avaliação de alertas e analytics em AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) página de detalhes do alerta com histórico de avaliações
+<Note>
+  O histórico de avaliações está disponível na página de detalhes do alerta. O endpoint `GET /alerts/:id/evaluations` é de uso interno da UI: ele não faz parte da API pública do ClickStack (`/api/v2`) e não é exposto pela API do ClickHouse Cloud. Não é possível usar uma chave de API para obter o histórico de avaliações por meio desse endpoint.
+</Note>
+
+**PRs relacionados:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) modelo de leitura de avaliações de alertas e endpoint interno da UI, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) persistir erros de avaliação de alertas e analytics em AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) página de detalhes do alerta com histórico de avaliações
 
 ## Medindo a adoção de ferramentas de métricas no MCP com evals {#measuring-metric-tool-adoption-in-the-mcp-with-evals}
 

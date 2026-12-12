@@ -43,6 +43,15 @@ public:
 		/// Closes the File stream buffer. Returns true if successful,
 		/// false otherwise.
 
+	void discardBuffer();
+		/// Drops the data which was not written to the file yet.
+
+	void truncate(std::streamoff size);
+		/// Drops the data which was not written to the file yet and truncates the file.
+
+	std::streamoff writePosition() const;
+		/// Returns the position after the buffered data, unlike `seekoff` it does not write the buffer.
+
 	std::streampos seekoff(std::streamoff off, std::ios::seekdir dir, std::ios::openmode mode = std::ios::in | std::ios::out);
 		/// change position by offset, according to way and mode
 
