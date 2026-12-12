@@ -140,8 +140,12 @@ const BIO_METHOD * retryBioMethod()
 class ExhaustTimeoutStreamSocketImpl final : public Poco::Net::StreamSocketImpl
 {
 public:
+    /// Wait out the whole timeout on the connected socket, whose peer never sends anything, and still report
+    /// readiness. `SecureSocketImpl` charges the time that has passed, not what `pollImpl` leaves in its argument.
     bool pollImpl(Poco::Timespan & timeout, int) override
     {
+        Poco::Timespan wait = timeout;
+        Poco::Net::StreamSocketImpl::pollImpl(wait, Poco::Net::Socket::SELECT_READ);
         timeout = 0;
         return true;
     }
@@ -348,7 +352,8 @@ TEST(SSLErrorQueue, BlockingConnectDoesNotAcceptTimedOutHandshake)
 
     /// The custom `BIO` keeps returning `WANT_READ` or `WANT_WRITE`. The first poll reports
     /// readiness but consumes the entire timeout, so a blocking handshake must not be accepted.
-    EXPECT_THROW(client_impl->connect(listener.address()), Poco::TimeoutException);
+    /// A short timeout keeps the test fast: without one, the budget of the handshake is about 35 minutes.
+    EXPECT_THROW(client_impl->connect(listener.address(), Poco::Timespan(0, 200'000)), Poco::TimeoutException);
 }
 
 
