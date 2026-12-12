@@ -109,6 +109,12 @@ public:
 
     }
 
+    /// Whether the regexp matches `data`, without replacing anything.
+    bool matches(std::string_view data) const
+    {
+        return RE2::PartialMatch(data, regexp);
+    }
+
     /// Whether `applyNoThrow` would replace anything in `data`, without replacing it.
     bool matchesNoThrow(std::string_view data) const
     {
@@ -229,6 +235,26 @@ size_t SensitiveDataMasker::wipeSensitiveDataThrow(std::string & data) const
     for (const auto & rule : all_masking_rules)
         matches += rule->applyThrow(data);
     return matches;
+}
+
+std::optional<std::string> SensitiveDataMasker::tryWipeSensitiveDataThrow(std::string_view data) const
+{
+    std::optional<std::string> result;
+    size_t matches = 0;
+    for (const auto & rule : all_masking_rules)
+    {
+        /// Nothing is copied until a rule matches: the rules before it did not change `data`.
+        if (!result)
+        {
+            if (!rule->matches(data))
+                continue;
+            result.emplace(data);
+        }
+        matches += rule->applyThrow(*result);
+    }
+    if (!matches)
+        return std::nullopt;
+    return result;
 }
 
 bool SensitiveDataMasker::hasSensitiveData(std::string_view data) const
