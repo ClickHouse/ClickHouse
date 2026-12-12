@@ -7,6 +7,8 @@ denied: grant SHOW NAMED COLLECTIONS SECRETS ON
 --- with SHOW NAMED COLLECTIONS SECRETS
 allowed
 canary_04_lw
+allowed
+canary_04_lw
 --- an explicit url, with READ ON S3 filtered to the url
 denied: grant READ ON S3
 0

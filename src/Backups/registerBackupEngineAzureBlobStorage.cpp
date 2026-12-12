@@ -278,7 +278,11 @@ void registerBackupEngineAzureBlobStorage(BackupFactory & factory)
             auto snapshot_reader_creator = [&](const String & endpoint, const String & blob_namespace)
             {
                 BackupFactory::checkSourceAccessForMetadataLocation(
-                    params.context, AccessTypeObjects::Source::AZURE, location.collection, {"connection_string", "container", "blob_path"});
+                    params.context,
+                    params.is_internal_backup,
+                    AccessTypeObjects::Source::AZURE,
+                    location.collection,
+                    {"connection_string", "container", "blob_path"});
                 return std::make_shared<BackupReaderAzureBlobStorage>(
                     makeSnapshotSourceConnectionParams(connection_params, endpoint, blob_namespace),
                     "",

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-object-storage, no-shared-merge-tree
+# Tags: no-fasttest, no-object-storage, no-shared-merge-tree, zookeeper
 # Tag no-fasttest: requires S3
 # Tag no-object-storage, no-shared-merge-tree: the object keys of a backup are read only into a table with
 # `fsync_after_insert` on a local disk, so with object storage the part is never read from the named location.
+# Tag zookeeper: the `ON CLUSTER` restore uses the distributed DDL queue.
 
 # RESTORE reads a file that has an `object_key` in the backup's metadata from the endpoint and bucket that the metadata
 # names, with the credentials of the backup. That location must be authorized like an explicit one: as an override
@@ -86,7 +87,7 @@ done
 function restore()
 {
     local output
-    if output=$(${CLICKHOUSE_CLIENT} --user "$1" -q "$2" 2>&1); then
+    if output=$(${CLICKHOUSE_CLIENT} --user "$1" --distributed_ddl_output_mode throw -q "$2" 2>&1); then
         echo "allowed"
     elif echo "${output}" | grep -q 'ACCESS_DENIED'; then
         echo "denied: $(echo "${output}" | grep -o -m1 -E 'grant [A-Z ]+ ON( S3)?' | head -1)"
@@ -105,6 +106,8 @@ echo '--- with SHOW NAMED COLLECTIONS SECRETS'
 ${CLICKHOUSE_CLIENT} -q "GRANT SHOW NAMED COLLECTIONS SECRETS ON ${nc} TO ${user}"
 restore "${user}" "RESTORE TABLE ${db}.secret AS ${db}.d3 FROM S3(${nc}) FORMAT Null"
 ${CLICKHOUSE_CLIENT} --user "${user}" -q "SELECT s FROM ${db}.d3"
+restore "${user}" "RESTORE TABLE ${db}.secret AS ${db}.d3c ON CLUSTER test_shard_localhost FROM S3(${nc}) FORMAT Null"
+${CLICKHOUSE_CLIENT} --user "${user}" -q "SELECT s FROM ${db}.d3c"
 
 echo '--- an explicit url, with READ ON S3 filtered to the url'
 restore "${user2}" "RESTORE TABLE ${db}.secret AS ${db}.d4 FROM S3('${s3}/${uniq}/primary', 'test', 'testtest') FORMAT Null"

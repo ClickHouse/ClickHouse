@@ -107,8 +107,13 @@ public:
 
     /// A location named by a backup's metadata and read with the backup's credentials is authorized on the whole `source`,
     /// and as an override of `location_keys` when the backup is opened through a named collection.
+    /// An internal leg of `ON CLUSTER` skips it: its context has no user, and its initiator checked the location when it opened the backup.
     static void checkSourceAccessForMetadataLocation(
-        const ContextPtr & context, AccessTypeObjects::Source source, const NamedCollectionPtr & collection, const Strings & location_keys);
+        const ContextPtr & context,
+        bool is_internal_backup,
+        AccessTypeObjects::Source source,
+        const NamedCollectionPtr & collection,
+        const Strings & location_keys);
 
     using CreatorFn = std::function<BackupMutablePtr(const CreateParams & params)>;
     using DestinationIdentityFn = std::function<Strings(const BackupInfo & backup_info, ContextPtr context)>;
