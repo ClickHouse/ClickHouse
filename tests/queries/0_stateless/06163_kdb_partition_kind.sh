@@ -41,17 +41,33 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     INSERT INTO FUNCTION kdb('$DIR/db', 'new') PARTITION BY month SELECT toDate32('2024-01-01') AS month, 1 AS x; -- { serverError BAD_ARGUMENTS }
     SELECT * FROM by_number ORDER BY int, x;
 
-    SELECT '--- With another name the partitions are numbers for everything';
+    SELECT '--- With another name the partitions are numbers, unless a query tells that they are years';
     INSERT INTO by_number VALUES (5, 13);
     DESCRIBE kdb('$DIR/db', 't') SETTINGS describe_compact_output = 1 FORMAT TSV;
     SELECT * FROM kdb('$DIR/db', 't') ORDER BY int, x;
-    INSERT INTO FUNCTION kdb('$DIR/db', 't') PARTITION BY year SELECT 2025 AS year, 1 AS x; -- { serverError BAD_ARGUMENTS }
 
+    SELECT '--- A table that is partitioned by year has the partitions with the names of four digits';
+    CREATE TABLE by_year ENGINE = KDB('$DIR/db', 't') PARTITION BY year;
+    SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 'by_year' ORDER BY position;
+    SELECT * FROM by_year ORDER BY year, x;
+    INSERT INTO by_year VALUES (2025, 14);
+    INSERT INTO FUNCTION kdb('$DIR/db', 't') PARTITION BY year SELECT 2026 AS year, 15 AS x;
+    SELECT * FROM by_year WHERE year > 2000 ORDER BY year, x;
+    SELECT count() FROM by_year;
+    SELECT count() FROM by_number;
+    -- They still cannot be dates.
+    INSERT INTO FUNCTION kdb('$DIR/db', 't') PARTITION BY date SELECT toDate32('2024-01-01') AS date, 1 AS x; -- { serverError BAD_ARGUMENTS }
+
+    DROP TABLE by_year;
     DROP TABLE by_number;
     DROP TABLE by_number_found;
 "
 
 ls "$DIR/db" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $/\n/'
+
+# An INSERT writes the file with the names of the columns last, so a directory of a table without this file
+# is not a partition of the table yet.
+mkdir -p "$DIR/fdb/2024.01.04/t"
 
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT '--- The conditions on the other columns do not choose the partitions';
@@ -64,6 +80,13 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT * FROM filtered WHERE _kdb_part_index = 1 AND date > '2024-01-01';
     SELECT * FROM filtered WHERE _kdb_part_index = 1 AND date < '2024-01-03';
     SELECT * FROM filtered WHERE _kdb_part_index = 42 OR date = '2024-01-02' ORDER BY date;
+
+    SELECT '--- A directory without the file of the names of columns is not a partition';
+    SELECT count(), max(date) FROM filtered;
+    SELECT count() FROM filtered WHERE date = '2024-01-04';
+    INSERT INTO filtered VALUES ('2024-01-04', 4, 4, 4);
+    SELECT count(), max(date) FROM filtered;
+    SELECT * FROM filtered WHERE date = '2024-01-04';
     DROP TABLE filtered;
 
     SELECT '--- A partition in two segments';

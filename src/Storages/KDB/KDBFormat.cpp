@@ -139,7 +139,8 @@ Object parseObject(std::string_view & in, size_t depth, const String & path)
 
     if (res.type == TypeCode::List)
     {
-        res.items.reserve(res.count);
+        /// No memory is reserved by the number of items that the file tells: an item in memory is much larger than
+        /// the byte that it takes in a file at least, and the number is not trusted until the items are there.
         for (size_t i = 0; i < res.count; ++i)
             res.items.push_back(parseObject(in, depth + 1, path));
     }

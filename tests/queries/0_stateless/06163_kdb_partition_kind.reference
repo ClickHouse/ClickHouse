@@ -28,7 +28,7 @@ x	Nullable(Int64)
 1001	8
 1002	10
 2024	12
---- With another name the partitions are numbers for everything
+--- With another name the partitions are numbers, unless a query tells that they are years
 int	Int64
 x	Nullable(Int64)
 5	13
@@ -37,7 +37,20 @@ x	Nullable(Int64)
 1001	8
 1002	10
 2024	12
-1000 1001 1002 1003 2024 5
+--- A table that is partitioned by year has the partitions with the names of four digits
+year	Int32
+x	Nullable(Int64)
+1000	7
+1000	9
+1001	8
+1002	10
+2024	12
+2024	12
+2025	14
+2026	15
+7
+8
+1000 1001 1002 1003 2024 2025 2026 5
 --- The conditions on the other columns do not choose the partitions
 2024-01-01	42	1	1
 2024-01-02	0	0	2
@@ -45,6 +58,11 @@ x	Nullable(Int64)
 2024-01-03	1	2	3
 2024-01-01	42	1	1
 2024-01-02	0	0	2
+--- A directory without the file of the names of columns is not a partition
+3	2024-01-03
+0
+4	2024-01-04
+2024-01-04	4	4	4
 --- A partition in two segments
 2024-01-01	1
 2024-01-01	2

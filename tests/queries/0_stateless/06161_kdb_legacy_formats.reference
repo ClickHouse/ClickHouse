@@ -11,6 +11,10 @@ g	Nullable(Int16)
 3	nan		[30,40,50]	abc	30	8
 4	4.5	b	[60]	wxyz	40	8
 4
+--- An INSERT that fails leaves the attributes and their indices
+4
+old/t/price: fe 20 09 01 00 00 00 00 04 00 00 00 00 00 00 00, 48 bytes
+old/t/u: fe 20 06 02 00 00 00 00 04 00 00 00 00 00 00 00, 132 bytes
 --- New rows in it: the files stay in their formats, the indices are removed
 b
 a
@@ -67,6 +71,16 @@ v	Float64
 1
 2
 2
+--- A column with dictionaries in its rows does not prevent that either, if the columns are listed
+7
+8
+7
+8
+7
+8
+2
+7
+8
 --- What is not a table
 --- Files that are not correct
 1

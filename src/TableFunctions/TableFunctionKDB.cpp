@@ -150,7 +150,7 @@ A table object with the columns that are found in the files of the kdb+ table. S
 
 `INSERT INTO FUNCTION kdb(...) SELECT ...` appends rows to a table. If the table does not exist, it is created with the columns of the `SELECT` query. To create a table of a partitioned database, write `PARTITION BY` with the name of the column of the partitions (`date`, `month`, `year` or `int`) after the function.
 
-If the table exists, the columns of the query go to the columns of the table by position, and the values are converted to the types of the columns of the table, as in any `INSERT ... SELECT` query.
+If the table exists, the columns of the query go to the columns of the table by position, and the values are converted to the types of the columns of the table, as in any `INSERT ... SELECT` query. An integer that does not fit into the type of a column wraps around in such a conversion, so insert the values of the types of the table.
 
 ## Examples {#examples}
 

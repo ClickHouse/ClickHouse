@@ -13,12 +13,15 @@
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/assert_cast.h>
+#include <Common/logger_useful.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <IO/PlatformFileIO.h>
 #include <Interpreters/castColumn.h>
 
+#include <base/pathToString.h>
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
 
@@ -147,6 +150,8 @@ public:
     ArenaWriter(const ColumnKind & kind_, UInt64 file_size_, SymbolsFileWriter * symbols_)
         : kind(kind_), base(file_size_), symbols(symbols_)
     {
+        if (kind.depth == 0)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A column of {} is not a column of lists, so its rows are not objects", kindName(kind));
     }
 
     /// Writes the object of a row of the column, which has the type of `getWriteDataType`. Returns the reference to it.
@@ -269,6 +274,15 @@ private:
 
 void lockFile(int fd, const String & path)
 {
+#if defined(OS_WINDOWS)
+    /// There are no locks of POSIX there. This one keeps the other writers of ClickHouse away;
+    /// it is not known to be the lock that kdb+ takes on Windows.
+    while (-1 == platformLockFileExclusive(fd, /* blocking = */ true))
+    {
+        if (errno != EINTR)
+            ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot lock file {}", path);
+    }
+#else
     struct flock lock{};
     lock.l_type = F_WRLCK;
     lock.l_whence = SEEK_SET;
@@ -287,6 +301,7 @@ void lockFile(int fd, const String & path)
         if (errno != EINTR)
             ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot lock file {}", path);
     }
+#endif
 }
 
 }
@@ -328,7 +343,7 @@ void SymbolsFileWriter::enumerate(const VectorWithMemoryTracking<std::string_vie
     if (all_known && file_exists)
         return;
 
-    int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+    int fd = platformOpenFile(path, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
     if (fd < 0)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open file {}", path);
     file_exists = true;
@@ -340,6 +355,7 @@ void SymbolsFileWriter::enumerate(const VectorWithMemoryTracking<std::string_vie
     UInt64 size = getSizeOfRegularFile(fd, path);
     if (!size)
     {
+        created_file = true;
         String header = serializeSymbolsFile({});
         writeFileExact(fd, path, 0, header.data(), header.size());
         size = header.size();
@@ -427,6 +443,28 @@ SymbolsFileWriter & TableWriter::getSymbolsFileWriter(const String & path)
     return *writer;
 }
 
+void TableWriter::removeCreatedSymbolsFiles(const fs::path & directory)
+{
+    try
+    {
+        for (auto it = symbols_files.begin(); it != symbols_files.end();)
+        {
+            if (it->second->hasCreatedFile() && pathFromString(it->first).parent_path() == directory)
+            {
+                std::error_code ec;
+                fs::remove(pathFromString(it->first), ec);
+                it = symbols_files.erase(it);
+            }
+            else
+                ++it;
+        }
+    }
+    catch (...)
+    {
+        tryLogCurrentException(getLogger("KDB"), "Cannot remove the files of symbols in " + pathToString(directory) + " after a failed INSERT");
+    }
+}
+
 ColumnKind TableWriter::getKindForNewColumn(const ColumnWithTypeAndName & column)
 {
     if (partition_kind && !existing_kinds_loaded)
@@ -434,7 +472,12 @@ ColumnKind TableWriter::getKindForNewColumn(const ColumnWithTypeAndName & column
         existing_kinds_loaded = true;
         if (!location.parts.empty())
             for (const auto & existing : readSplayedTableColumns(location.parts.back().path, location.root, domains))
-                existing_kinds.emplace(existing.name, existing.kind);
+            {
+                /// A column of lists that are all empty does not tell what its lists are made of.
+                /// The type of the column to insert tells that for the new partition.
+                if (existing.kind_is_told)
+                    existing_kinds.emplace(existing.name, existing.kind);
+            }
     }
 
     auto it = existing_kinds.find(column.name);
@@ -449,7 +492,7 @@ void TableWriter::finish()
         return;
 
     std::lock_guard lock(write_mutex);
-    if (!fs::exists(fs::path(location.path) / columns_file_name))
+    if (!fs::exists(pathFromString(location.path) / columns_file_name))
         appendToSplayedTable(location.path, materializeBlock(header.cloneEmpty()));
 }
 
@@ -548,47 +591,53 @@ void TableWriter::write(const Block & block_)
 
 void TableWriter::appendToSplayedTable(const String & table_path, const Block & block)
 {
-    fs::path directory(table_path);
-    String columns_file_path = (directory / columns_file_name).string();
-    bool is_new_table = !fs::exists(columns_file_path);
+    fs::path directory = pathFromString(table_path);
+    String columns_file_path = pathToString(directory / columns_file_name);
+    bool is_new_table = !fs::exists(directory / columns_file_name);
 
     Names names;
     UInt64 old_rows = 0;
-    bool created_directory = false;
-    if (is_new_table)
-    {
-        names = block.getNames();
-        for (const auto & name : names)
-            if (!isSafeFileName(name))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "'{}' cannot be the name of a column of a kdb+ table: every column is a file with the name of the column", name);
-        created_directory = fs::create_directories(directory);
-    }
-    else
-    {
-        names = readColumnNames(table_path);
-        bool same_columns = names.size() == block.columns();
-        for (const auto & name : names)
-            same_columns = same_columns && block.has(name);
-        if (!same_columns)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Cannot insert into the kdb+ table {}: it has the columns ({}), and the columns to insert are ({}). "
-                "All columns of the table and nothing else have to be inserted",
-                table_path, fmt::join(names, ", "), fmt::join(block.getNames(), ", "));
-        old_rows = countSplayedTableRows(table_path, location.root, domains);
-    }
-
+    /// The directories that are created for a new table, from the directory of the table up.
+    VectorWithMemoryTracking<fs::path> created_directories;
     VectorWithMemoryTracking<std::unique_ptr<ColumnFiles>> columns;
     std::unique_ptr<FileWriter> columns_file;
     try
     {
+        if (is_new_table)
+        {
+            names = block.getNames();
+            for (const auto & name : names)
+                if (!isSafeFileName(name))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "'{}' cannot be the name of a column of a kdb+ table: every column is a file with the name of the column", name);
+
+            for (fs::path missing = directory; !missing.empty() && !fs::exists(missing); missing = missing.parent_path())
+                created_directories.push_back(missing);
+            fs::create_directories(directory);
+        }
+        else
+        {
+            names = readColumnNames(table_path);
+            bool same_columns = names.size() == block.columns();
+            for (const auto & name : names)
+                same_columns = same_columns && block.has(name);
+            if (!same_columns)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Cannot insert into the kdb+ table {}: it has the columns ({}), and the columns to insert are ({}). "
+                    "All columns of the table and nothing else have to be inserted",
+                    table_path, fmt::join(names, ", "), fmt::join(block.getNames(), ", "));
+            old_rows = countSplayedTableRows(table_path);
+        }
+
+        /// The files that a column got are undone if what follows fails, also before the column gets into the list:
+        /// a file that was neither finished nor undone undoes itself.
         for (const auto & name : names)
-            columns.push_back(appendColumn((directory / name).string(), block.getByName(name), old_rows, is_new_table));
+            columns.push_back(appendColumn(pathToString(directory / name), block.getByName(name), old_rows, is_new_table));
 
         /// A reader takes the number of rows of the table from its first column, so that column is the last one to get the rows:
         /// the rows that are not in all columns yet are not seen.
-        for (size_t i = columns.size(); i-- > 0;)
-            columns[i]->finish();
+        for (size_t i = columns.size(); i > 0; --i)
+            columns[i - 1]->finish();
 
         if (is_new_table)
         {
@@ -605,11 +654,14 @@ void TableWriter::appendToSplayedTable(const String & table_path, const Block & 
             columns_file->undo();
         for (auto & column : columns)
             column->undo();
-        if (created_directory)
+        if (is_new_table)
+            removeCreatedSymbolsFiles(directory);
+        /// The directories that were created, while nothing is left in them.
+        for (const auto & created : created_directories)
         {
-            /// Only if nothing is left in it.
             std::error_code ec;
-            fs::remove(directory, ec);
+            if (!fs::remove(created, ec) || ec)
+                break;
         }
         throw;
     }
@@ -764,7 +816,7 @@ void TableWriter::serializeEnum(const ColumnWithTypeAndName & column, const Stri
     }
 
     PODArray<UInt64> positions;
-    getSymbolsFileWriter((fs::path(location.root) / domain_name).string()).enumerate(names, positions);
+    getSymbolsFileWriter(pathToString(pathFromString(location.root) / domain_name)).enumerate(names, positions);
 
     data.resize(rows * index_size);
     for (size_t i = 0; i < rows; ++i)
@@ -815,10 +867,11 @@ void TableWriter::appendNestedColumn(
     }
 
     auto values_file = std::make_unique<FileWriter>(column_path + "#");
-    if (values_file->size() != last_end * value_size)
+    /// Without a multiplication: the end of the last list is a number from a file, so it can be any number.
+    if (values_file->size() % value_size || values_file->size() / value_size != last_end)
         throw Exception(ErrorCodes::INCORRECT_DATA,
-            "Cannot append to the column {}: the file with the values of its lists has {} bytes, and the lists take {} bytes",
-            column_path, values_file->size(), last_end * value_size);
+            "Cannot append to the column {}: the file with the values of its lists has {} bytes, and the lists end at the value {} of {} bytes",
+            column_path, values_file->size(), last_end, value_size);
 
     PODArray<char> values;
     PODArray<char> ends(rows * 8);

@@ -22,6 +22,8 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 
+#include <base/pathToString.h>
+
 #include <filesystem>
 #include <mutex>
 
@@ -100,7 +102,7 @@ struct ReadState
             if (next_part >= location.parts.size())
                 return {};
             current_part = next_part++;
-            current_rows = countSplayedTableRows(location.parts[current_part].path, location.root, domains);
+            current_rows = countSplayedTableRows(location.parts[current_part].path);
             current_offset = 0;
         }
 
@@ -176,9 +178,9 @@ protected:
             auto & reader = readers[column.name];
             if (!reader)
                 reader = std::make_unique<ColumnReader>(
-                    (fs::path(part.path) / column.name).string(), state->location.root, state->domains, tryGetKindForDataType(column.type));
+                    pathToString(pathFromString(part.path) / column.name), state->location.root, state->domains, tryGetKindForDataType(column.type));
 
-            columns.push_back(convertColumn(reader->read(task->offset, task->rows), reader->getType(), column.type));
+            columns.push_back(convertColumn(reader->read(task->offset, task->rows), reader->getKind(), column.type));
         }
 
         return Chunk(std::move(columns), task->rows);
@@ -229,7 +231,7 @@ protected:
                 if (pos == table.columns.size())
                     throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
                         "The kdb+ table in the file {} does not have the column {}", path, column.name);
-                columns.push_back(convertColumn(table.data[pos], getDataType(table.columns[pos].kind, true), column.type));
+                columns.push_back(convertColumn(table.data[pos], table.columns[pos].kind, column.type));
             }
         }
 
@@ -455,16 +457,16 @@ StorageKDB::Configuration StorageKDB::getConfiguration(ASTs & args, const KDBSet
     Configuration res;
 
     /// Like the other table engines that work with files: in the server, only the files inside of `user_files_path` can be used.
-    String user_files_path = fs::weakly_canonical(context->getUserFilesPath()).string();
+    String user_files_path = pathToString(fs::weakly_canonical(pathFromString(context->getUserFilesPath())));
     res.policy.restricted = context->getApplicationType() == Context::ApplicationType::SERVER;
     res.policy.user_files_path = user_files_path;
 
     if (path.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The path to a kdb+ table is empty");
-    fs::path full_path(path);
+    fs::path full_path = pathFromString(path);
     if (full_path.is_relative())
-        full_path = fs::path(user_files_path) / full_path;
-    res.path = full_path.string();
+        full_path = pathFromString(user_files_path) / full_path;
+    res.path = pathToString(full_path);
     res.table_name = table_name;
 
     res.compression.algorithm = parseCompressionAlgorithm(settings[KDBSetting::compression_method]);
@@ -498,7 +500,12 @@ ColumnsDescription StorageKDB::getTableStructureFromData(
     {
         case TableForm::Flat:
         {
-            FlatTable table = readFlatTable(location.path, [](const String &) { return FlatColumnRequest{}; });
+            FlatTable table = readFlatTable(location.path, [](const String &)
+            {
+                FlatColumnRequest request;
+                request.kind_needed = true;
+                return request;
+            });
             for (const auto & column : table.columns)
                 columns.emplace_back(column.name, getDataType(column.kind, make_nullable));
             break;
@@ -540,8 +547,13 @@ ColumnsDescription StorageKDB::getTableStructureFromData(
         auto hinted = hint.begin();
         for (auto & column : columns)
         {
+            /// Only a type of lists can be the type of a column of lists.
             if (columns_of_any_lists.contains(column.name))
-                column.type = hinted->type;
+            {
+                auto kind = tryGetKindForDataType(hinted->type);
+                if (kind && kind->depth > 0)
+                    column.type = hinted->type;
+            }
             ++hinted;
         }
     }
@@ -619,10 +631,9 @@ std::optional<UInt64> StorageKDB::totalRows(ContextPtr) const
     if (!location.exists || location.form == TableForm::Flat)
         return {};
 
-    SymbolDomainCache domains;
     UInt64 rows = 0;
     for (const auto & part : location.parts)
-        rows += countSplayedTableRows(part.path, location.root, domains);
+        rows += countSplayedTableRows(part.path);
     return rows;
 }
 
@@ -748,7 +759,9 @@ ENGINE = KDB('/db', 'trade') PARTITION BY date;
 
 An `INSERT` creates the directories of the new partitions and appends rows to the tables in the partitions that exist. The partitions by year are from 0 to 9999, and the partitions by number are from 0 to 2147483647.
 
-If all partitions of a database have names of four digits, the names do not tell if the partitions are years or numbers. kdb+ takes them for years, and so does ClickHouse, unless `PARTITION BY int` tells that they are numbers: in the `CREATE TABLE` query of a `KDB` table, or in an `INSERT` into the `kdb` table function. A query that reads such table with the `kdb` table function gets the column `year`.
+A name of four digits is a year, and it is a number as well, so the names do not always tell if the partitions are years or numbers. If all names are numbers, `PARTITION BY year` or `PARTITION BY int` decides for the table: in the `CREATE TABLE` query of a `KDB` table, or in an `INSERT` into the `kdb` table function. A table that is partitioned by year has the partitions with the names of four digits only, and a table that is partitioned by number has all of them. Without `PARTITION BY`, the names decide, as they do for kdb+: a query that reads a table with the `kdb` table function gets the column `year` if all names have four digits, and the column `int` otherwise.
+
+A partition has a table if the directory of the table has the file `.d` there. An `INSERT` writes this file last, so a table in a partition that is being written for the first time is not seen yet.
 
 ### Segmented databases {#segmented-databases}
 
@@ -783,16 +796,16 @@ A new partition is created in the segment with the number that is the remainder 
 | A list of values of another type      | `Array(T)`; a symbol in a list is a `String` |
 | A list of lists                       | `Array(Array(T))`, `Array(String)`          |
 
-A column whose rows are lists has to have lists of one type in all rows. A column with rows of different types, with dictionaries or with tables in its rows cannot be read, but it does not prevent from reading the other columns of the table: list them in a `CREATE TABLE` query, or do not select that column.
+A column whose rows are lists has to have lists of one type in all rows. A column with rows of different types, with dictionaries or with tables in its rows cannot be read, but it does not prevent from reading the other columns of the table. Create a `KDB` table with the columns listed in the `CREATE TABLE` query: without that column, or with it, and do not select it then. The columns of a table with dictionaries or tables in the rows of a column are not found automatically, so the `kdb` table function does not read such table.
 
-If all lists of a column are empty, or the table has no rows, nothing tells what the lists are made of. Such a column is a column of strings, unless the columns of the table are listed in a `CREATE TABLE` query.
+If all lists of a column are empty, or the table has no rows, nothing tells what the lists are made of. Such a column is a column of strings, unless the column is told to be an array: in the list of the columns of a `CREATE TABLE` query, or by the type of the column that an `INSERT` into the `kdb` table function inserts.
 
 ### Nulls and infinities {#nulls-and-infinities}
 
 The nulls of kdb+ are values of the type: the smallest number of `short`, `int`, `long` and of the temporal types, a NaN of `real` and `float`, the empty symbol, the space of `char`, the zero `guid`. `boolean` and `byte` have no null.
 
 - The types whose null is not a value of the type in ClickHouse are read as [Nullable](/reference/data-types/nullable): `short`, `int`, `long`, and the temporal types. This is controlled by the setting [schema_inference_make_columns_nullable](/reference/settings/formats/schema-inference#schema_inference_make_columns_nullable): if it is `0`, they are not `Nullable`, and a null is the default value of the type.
-- `real`, `float`, `symbol`, `char` and `guid` are not read as `Nullable`: their null is a NaN, an empty string, a space and a zero UUID in ClickHouse as well. If a column of such type is declared as `Nullable` in a `CREATE TABLE` query, these values are read as `NULL`.
+- `real`, `float`, `symbol`, `char` and `guid` are not read as `Nullable`: their null is a NaN, an empty string, a space and a zero UUID in ClickHouse as well. If a column of such type is declared as `Nullable` in a `CREATE TABLE` query, these values are read as `NULL`. The same holds for the values inside of the lists: an empty symbol of a list is a `NULL` in a column that is declared as `Array(Nullable(String))`. A string that is not a symbol is never a null.
 - A `NULL` is written as the null of kdb+. A `NULL` of `Bool` and of `UInt8` is written as `false` and `0`, and a `NULL` of a `String` is written as an empty string.
 - An integer or a value of a temporal type that is not a `NULL` is never written as the null of kdb+: the smallest value of `Int16`, `Int32` and `Int64` is written as the next one.
 - The infinities of the temporal types of kdb+, and the other values out of the range of the type of ClickHouse, are read as the closest value of the type.
@@ -822,22 +835,25 @@ When an `INSERT` creates a table or a partition, the types of ClickHouse tell th
 | `Time64` with a larger scale                       | `timespan`                        |
 | `Array(T)`                                         | A list of the values of `T`       |
 
-`Nullable(T)` is written as `T`, and so is `LowCardinality(T)` of the types that are not strings. A table with a column of another type, such as `Decimal`, `Map` or `Tuple`, cannot be written.
+`Nullable(T)` is written as `T`, and so is `LowCardinality(T)` of the types that are not strings. A table with a column of another type, such as `Decimal`, `Map` or `Tuple`, cannot be written. `Array(FixedString(1))` cannot be written either: a list of `char` is a string in kdb+, so it would not be read back as an array. Arrays can be nested up to 17 levels (16 levels for arrays of strings).
 
-A value of `UInt64` that is larger than the largest `long` is not inserted: the query fails. A symbol cannot have a zero byte.
+A value of `UInt64` that is larger than the largest `long` is not inserted: the query fails. A symbol cannot have a zero byte. A value of `Time64` that the `time` of kdb+ cannot hold (it is 32 bits of milliseconds, about 596 hours) is written as the closest value that it can hold.
 
 When rows are appended to a table that exists, the files tell the types: the values are converted to the type of the file of the column. So a `datetime` or a `minute` column that kdb+ wrote stays what it is, although a new table gets `timestamp` and `second` for the same types of ClickHouse.
 
 ## Inserting {#inserting}
 
-An `INSERT` appends rows to the files of the columns, and creates the table, the partitions and the file of symbols that do not exist yet. An `INSERT` of no rows creates an empty table.
+An `INSERT` appends rows to the files of the columns, and creates the table, the partitions and the file of symbols that do not exist yet. An `INSERT` of no rows creates an empty splayed table. It does not create a partitioned table: there is no partition for it to be in.
 
 - The columns to insert have to be all columns of the kdb+ table, and nothing else.
+- An `INSERT` into the `kdb` table function of a table that exists gives the columns of the query to the columns of the table by position, and converts the values as every `INSERT ... SELECT` does: an integer that does not fit into the type of the column wraps around. Insert the values of the types of the table, or insert into a `KDB` table whose columns are declared with the types of the query: then such a value is not inserted, and the query fails.
 - The files of a column keep their format: a table that was written by an old version of kdb+ stays readable by it. New tables are written in the format of kdb+ 3.6 and newer versions.
 - The attributes of the columns that have rows appended (`s#`, `u#`, `p#`, `g#`) are removed, with their indices, because the new rows can break them. Set them again in kdb+ if needed.
-- Rows cannot be appended to a compressed column that has an index of an attribute (`u#`, `p#`, `g#`), to a compressed column in the format of kdb+ before 3.6, to a column that is stored as a serialized list, and to a table in one file.
-- The columns of a block of rows are converted and checked before the files are changed, so the usual reasons of a failure, such as a value that cannot be converted, leave the table as it was. But an `INSERT` is not atomic. The blocks and the partitions that were written before a failure stay. If writing itself fails in the middle, ClickHouse cuts the files back, and this can fail as well.
+- Rows cannot be appended to a compressed column that has an attribute (`s#`, `u#`, `p#`, `g#`), to a compressed column in the format of kdb+ before 3.6, to a column that is stored as a serialized list, and to a table in one file.
+- The columns of a block of rows are converted and checked before the files are changed, so the usual reasons of a failure, such as a value that cannot be converted or the limit of memory, leave the table as it was: the files, the attributes and the directories that the `INSERT` created are removed. Only the new symbols stay in the list of symbols, where no row refers to them. But an `INSERT` is not atomic. The blocks and the partitions that were written before a failure stay. If writing itself fails in the middle, ClickHouse cuts the files back, and this can fail as well; the attributes of the columns that were already written are not brought back.
+- If the server is stopped in the middle of an `INSERT` that creates a table or a partition, the directory of the table can stay with files of columns and without the file `.d`. It is not a table: the queries that read the other partitions do not see it, and an `INSERT` there fails until the directory is removed.
 - The inserts of one server into kdb+ tables are done one after another. Nothing coordinates them with the other programs: do not insert into a table while kdb+ or another server writes to it. A kdb+ process that has a table mapped sees the new rows after it loads the database again.
+- A query that reads a table is not isolated from an `INSERT` into it. While rows are appended, a query can see the columns with different numbers of rows, or a compressed file whose end is being written again: it fails then, and it succeeds when it is run again after the `INSERT`.
 
 ## Reading {#reading}
 

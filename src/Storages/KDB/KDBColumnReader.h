@@ -69,6 +69,10 @@ private:
 /// The kind of a column that a serialized object makes; nothing, if the object does not tell it, like a list of empty lists does.
 std::optional<ColumnKind> inferKind(const Object & object, const String & path);
 
+/// The number of rows in the file of a column. What the rows are is not looked at,
+/// so the rows of a column that cannot be read are counted as well.
+UInt64 countColumnRows(const String & path);
+
 /// Makes a column out of a serialized object: a vector or a list with an item per row.
 /// `root` is the directory with the lists of symbols that the enumerations of the object refer to.
 ColumnPtr makeColumn(const Object & object, const ColumnKind & kind, const String & path, const String & root, SymbolDomainCache & domains);
@@ -126,6 +130,9 @@ private:
     std::optional<FileReader> companion;
     /// The symbols of the objects of the rows: the file with `##` appended to the name.
     std::optional<SymbolDomain> arena_symbols;
+    /// How many bytes of the objects can still be looked at while the kind is being found or while a range of rows is being read.
+    /// See `readArenaObject`.
+    UInt64 arena_budget = 0;
 
     SymbolDomainPtr domain;
     /// The position of a symbol in the dictionary of the column that is being read, plus one.
@@ -139,9 +146,12 @@ private:
 };
 
 
-/// Converts a column that is read from a file to the type of the table.
+/// Converts a column that is read from a file, of the type `getDataType(kind, true)`, to the type of the table.
 /// A null becomes the default value if the type of the table is not `Nullable`. If it is `Nullable`, every null of kdb+ is NULL,
 /// including the ones that are ordinary values in ClickHouse: the empty symbol, the space char, the NaN and the zero guid.
+/// It is so inside of the lists as well. An empty string is not a null: only a symbol is.
+ColumnPtr convertColumn(const ColumnPtr & column, const ColumnKind & kind, const DataTypePtr & to);
+/// The same for a column that is not read from a file and has no symbols, like the column of the partitions.
 ColumnPtr convertColumn(const ColumnPtr & column, const DataTypePtr & from, const DataTypePtr & to);
 
 }

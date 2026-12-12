@@ -106,6 +106,13 @@ write('old/dict', serialized(b'\x63' + symbols(['a']) + vector(7, 'q', [1])))
 write('old/list', serialized(vector(7, 'q', [1, 2, 3])))
 write('old/cut', serialized(table(['id'], [vector(7, 'q', [1, 2, 3])]))[:-4])
 
+# A column with dictionaries in its rows: in a table in one file, and as the first column of a splayed table.
+dictionary = b'\x63' + symbols(['k']) + vector(7, 'q', [1])
+write('old/dicts', serialized(table(['id', 'd'], [vector(7, 'q', [7, 8]), general([dictionary, dictionary])])))
+write('dicts/t/.d', serialized(symbols(['d', 'id'])))
+write('dicts/t/d', serialized(general([dictionary, dictionary])))
+write('dicts/t/id', column(7, 'q', [7, 8]))
+
 # Files that are not correct.
 write('bad/sym', serialized(symbols(['a', 'b'])))
 write('bad/t/.d', serialized(symbols(['ok', 'position', 'ends', 'count', 'short', 'two', 'unknown', 'garbage', 'fewer'])))
@@ -135,6 +142,18 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT * FROM kdb('$DIR/old/t') ORDER BY id;
     SELECT count() FROM kdb('$DIR/old/t');
 
+    SELECT '--- An INSERT that fails leaves the attributes and their indices';
+    -- The value of the last column does not fit, and that is found after the columns before it are prepared.
+    CREATE TABLE old_wide (id Int64, price Float64, s String, tags Array(Int64), name String, u Int32, g Int64) ENGINE = KDB('$DIR/old/t');
+    INSERT INTO old_wide VALUES (5, 5.5, 'new', [70], 'more', 50, 100000); -- { serverError CANNOT_CONVERT_TYPE }
+    DROP TABLE old_wide;
+    SELECT count() FROM kdb('$DIR/old/t');
+"
+
+head_of old/t/price 16
+head_of old/t/u 16
+
+$CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT '--- New rows in it: the files stay in their formats, the indices are removed';
     INSERT INTO FUNCTION kdb('$DIR/old/t') VALUES (5, 5.5, 'new', [70, NULL], 'more', 50, 5);
     INSERT INTO FUNCTION kdb('$DIR/old/t')
@@ -177,6 +196,26 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT id FROM kdb('$DIR/old/mixed') ORDER BY id;
     SELECT count() FROM kdb('$DIR/old/mixed');
     SELECT mix FROM kdb('$DIR/old/mixed'); -- { serverError TYPE_MISMATCH }
+
+    SELECT '--- A column with dictionaries in its rows does not prevent that either, if the columns are listed';
+    DESCRIBE kdb('$DIR/old/dicts'); -- { serverError NOT_IMPLEMENTED }
+    CREATE TABLE flat_dicts (id Int64) ENGINE = KDB('$DIR/old/dicts');
+    SELECT id FROM flat_dicts ORDER BY id;
+    CREATE TABLE flat_dicts_all (id Int64, d String) ENGINE = KDB('$DIR/old/dicts');
+    SELECT id FROM flat_dicts_all ORDER BY id;
+    SELECT d FROM flat_dicts_all; -- { serverError NOT_IMPLEMENTED }
+    -- It is the first column of a splayed table, the one that tells the number of rows.
+    DESCRIBE kdb('$DIR/dicts/t'); -- { serverError NOT_IMPLEMENTED }
+    CREATE TABLE splayed_dicts (id Int64) ENGINE = KDB('$DIR/dicts/t');
+    SELECT id FROM splayed_dicts ORDER BY id;
+    SELECT count() FROM splayed_dicts;
+    CREATE TABLE splayed_dicts_all (d String, id Int64) ENGINE = KDB('$DIR/dicts/t');
+    SELECT id FROM splayed_dicts_all ORDER BY id;
+    SELECT d FROM splayed_dicts_all; -- { serverError NOT_IMPLEMENTED }
+    DROP TABLE flat_dicts;
+    DROP TABLE flat_dicts_all;
+    DROP TABLE splayed_dicts;
+    DROP TABLE splayed_dicts_all;
 
     SELECT '--- What is not a table';
     SELECT * FROM kdb('$DIR/old/dict'); -- { serverError INCORRECT_DATA }

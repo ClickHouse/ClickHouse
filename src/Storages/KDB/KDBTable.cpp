@@ -9,6 +9,7 @@
 #include <IO/ReadHelpers.h>
 
 #include <base/find_symbols.h>
+#include <base/pathToString.h>
 
 #include <filesystem>
 
@@ -40,11 +41,11 @@ Strings readSegments(const fs::path & root, const PathPolicy & policy)
     fs::path segments_file = root / segments_file_name;
     std::error_code ec;
     if (!fs::is_regular_file(segments_file, ec))
-        return {root.string()};
+        return {pathToString(root)};
 
     String content;
     {
-        ReadBufferFromFile in(segments_file.string());
+        ReadBufferFromFile in(pathToString(segments_file));
         readStringUntilEOF(content, in);
     }
 
@@ -62,20 +63,20 @@ Strings readSegments(const fs::path & root, const PathPolicy & policy)
         if (line.empty())
             continue;
 
-        fs::path segment(line);
+        fs::path segment = pathFromString(line);
         if (segment.is_relative())
             segment = root / segment;
 
         /// The file can be written by anyone who can write to the directory, so its lines are not trusted.
-        policy.check(segment.string());
+        policy.check(pathToString(segment));
         if (!fs::is_directory(segment, ec))
             throw Exception(ErrorCodes::INCORRECT_DATA,
-                "The file {} lists the segment {}, which is not a directory", segments_file.string(), segment.string());
-        res.push_back(segment.string());
+                "The file {} lists the segment {}, which is not a directory", pathToString(segments_file), pathToString(segment));
+        res.push_back(pathToString(segment));
     }
 
     if (res.empty())
-        throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} does not list any segment", segments_file.string());
+        throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} does not list any segment", pathToString(segments_file));
     return res;
 }
 
@@ -140,7 +141,7 @@ TableLocation locateTable(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The path to a kdb+ table is empty");
 
     policy.check(path_string);
-    fs::path path(path_string);
+    fs::path path = pathFromString(path_string);
     std::error_code ec;
 
     TableLocation res;
@@ -148,7 +149,7 @@ TableLocation locateTable(
 
     if (table_name.empty())
     {
-        String file_name = path.filename().string();
+        String file_name = pathToString(path.filename());
         if (file_name.empty() || file_name == "." || file_name == "..")
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The path {} does not end with the name of a kdb+ table", path_string);
 
@@ -157,9 +158,9 @@ TableLocation locateTable(
         /// A table in a partition of a database: the lists of symbols are in the directory of the database.
         PartitionKind parent_kind = PartitionKind::Int;
         Int64 parent_value = 0;
-        if (tryParsePartitionName(parent.filename().string(), parent_kind, parent_value))
+        if (tryParsePartitionName(pathToString(parent.filename()), parent_kind, parent_value))
             parent = parent.parent_path();
-        res.root = parent.string();
+        res.root = pathToString(parent);
         policy.check(res.root);
 
         auto status = fs::status(path, ec);
@@ -195,7 +196,7 @@ TableLocation locateTable(
 
     res.root = path_string;
     fs::path direct_path = path / table_name;
-    res.path = direct_path.string();
+    res.path = pathToString(direct_path);
 
     auto status = fs::status(direct_path, ec);
     if (fs::is_regular_file(status))
@@ -231,9 +232,9 @@ TableLocation locateTable(
 
     for (const auto & segment : res.segments)
     {
-        for (const auto & entry : fs::directory_iterator(segment))
+        for (const auto & entry : fs::directory_iterator(pathFromString(segment)))
         {
-            String name = entry.path().filename().string();
+            String name = pathToString(entry.path().filename());
             PartitionKind kind = PartitionKind::Int;
             Int64 value = 0;
             if (!tryParsePartitionName(name, kind, value) || !entry.is_directory(ec))
@@ -257,10 +258,13 @@ TableLocation locateTable(
         : has_months ? PartitionKind::Month
         : (has_numbers && all_numbers_are_years) ? PartitionKind::Year
         : PartitionKind::Int;
-    /// Names of four digits are years, unless the table is told to be partitioned by number:
-    /// otherwise a table with the partitions `1000` and `1001` could not be used after it is created.
-    if (res.database_partition_kind == PartitionKind::Year && requested_partition_kind == PartitionKind::Int)
-        res.database_partition_kind = PartitionKind::Int;
+    /// A name of digits is a number, and a name of four digits is a year as well, so the names do not tell one from the other
+    /// for sure. What the query tells decides: otherwise a table with the partitions `1000` and `1001` could not be used
+    /// after it is created by number, and a partition `5` of another table would turn the years of a table into numbers.
+    /// A table that is partitioned by year has only the directories with the names of four digits.
+    bool names_are_numbers = !has_dates && !has_months;
+    if (names_are_numbers && (requested_partition_kind == PartitionKind::Year || requested_partition_kind == PartitionKind::Int))
+        res.database_partition_kind = requested_partition_kind;
     res.partition_kind = *res.database_partition_kind;
 
     for (const auto & candidate : candidates)
@@ -268,9 +272,11 @@ TableLocation locateTable(
         Int64 value = 0;
         if (!tryParsePartitionNameOfKind(candidate.name, res.partition_kind, value))
             continue;
+        /// The file with the names of the columns is written last: a directory without it is a table that is being written
+        /// for the first time, or what is left of one.
         fs::path table_path = candidate.path / table_name;
-        if (fs::is_directory(table_path, ec))
-            res.parts.push_back({table_path.string(), value});
+        if (fs::is_regular_file(table_path / columns_file_name, ec))
+            res.parts.push_back({pathToString(table_path), value});
     }
 
     if (res.parts.empty())
@@ -291,19 +297,19 @@ String getPathForNewPartition(const TableLocation & location, Int64 partition_va
     const Strings & segments = location.segments;
     String partition_name = formatPartitionName(location.partition_kind, partition_value);
 
-    fs::path segment = location.root;
+    fs::path segment = pathFromString(location.root);
     if (!segments.empty())
     {
         Int64 value = getPartitionValueOfKDB(location.partition_kind, partition_value);
         Int64 count = static_cast<Int64>(segments.size());
-        segment = segments[((value % count) + count) % count];
+        segment = pathFromString(segments[((value % count) + count) % count]);
     }
-    return (segment / partition_name / location.table_name).string();
+    return pathToString(segment / partition_name / location.table_name);
 }
 
 Names readColumnNames(const String & table_path)
 {
-    String path = (fs::path(table_path) / columns_file_name).string();
+    String path = pathToString(pathFromString(table_path) / columns_file_name);
     Strings names = readSymbolsFile(path);
 
     SetWithMemoryTracking<String> unique_names;
@@ -323,19 +329,18 @@ TableColumns readSplayedTableColumns(const String & table_path, const String & r
     TableColumns res;
     for (const auto & name : readColumnNames(table_path))
     {
-        ColumnReader reader((fs::path(table_path) / name).string(), root, domains, {});
+        ColumnReader reader(pathToString(pathFromString(table_path) / name), root, domains, {});
         res.push_back({name, reader.getKind(), reader.isKindTold()});
     }
     return res;
 }
 
-UInt64 countSplayedTableRows(const String & table_path, const String & root, SymbolDomainCache & domains)
+UInt64 countSplayedTableRows(const String & table_path)
 {
     Names names = readColumnNames(table_path);
     if (names.empty())
         return 0;
-    ColumnReader reader((fs::path(table_path) / names.front()).string(), root, domains, {});
-    return reader.rows();
+    return countColumnRows(pathToString(pathFromString(table_path) / names.front()));
 }
 
 FlatTable readFlatTable(const String & path, const std::function<FlatColumnRequest(const String &)> & get_request)
@@ -356,7 +361,7 @@ FlatTable readFlatTable(const String & path, const std::function<FlatColumnReque
         tables.push_back(getTableOfObject(object, path));
 
     /// The enumerations of a flat table refer to the lists of symbols in the directory of its file.
-    String root = fs::path(path).parent_path().string();
+    String root = pathToString(pathFromString(path).parent_path());
     SymbolDomainCache domains;
 
     FlatTable res;
@@ -371,11 +376,15 @@ FlatTable readFlatTable(const String & path, const std::function<FlatColumnReque
 
             const Object & column_object = table.columns->items[i];
             FlatColumnRequest request = get_request(name);
-            auto kind = inferKind(column_object, path);
-            if (!kind)
-                kind = request.hint;
-            if (!kind)
-                kind = ColumnKind{TypeCode::Char, 1};
+            /// The column is named in the messages about what is wrong with it.
+            String description = fmt::format("{} of the table {}", name, path);
+
+            ColumnKind kind;
+            if (request.needed || request.kind_needed)
+            {
+                auto inferred = inferKind(column_object, description);
+                kind = inferred ? *inferred : getKindOfEmptyLists(request.hint);
+            }
 
             UInt64 column_rows = column_object.type == TypeCode::List ? column_object.items.size() : column_object.count;
             if (res.data.empty())
@@ -385,12 +394,11 @@ FlatTable readFlatTable(const String & path, const std::function<FlatColumnReque
                     "The column {} of the table in the file {} has {} rows, and the other columns have {} rows",
                     name, path, column_rows, res.rows);
 
-            /// The column is named in the messages about what is wrong with it.
             ColumnPtr column;
             if (request.needed)
-                column = makeColumn(column_object, *kind, fmt::format("{} of the table {}", name, path), root, domains);
+                column = makeColumn(column_object, kind, description, root, domains);
 
-            res.columns.push_back({std::move(name), *kind});
+            res.columns.push_back({std::move(name), kind});
             res.data.push_back(std::move(column));
         }
     }

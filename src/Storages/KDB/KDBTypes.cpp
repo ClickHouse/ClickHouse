@@ -308,12 +308,19 @@ DataTypePtr getDataType(const ColumnKind & kind, bool make_nullable)
     return res;
 }
 
+ColumnKind getKindOfEmptyLists(const std::optional<ColumnKind> & hint)
+{
+    if (hint && hint->depth > 0)
+        return *hint;
+    return {TypeCode::Char, 1};
+}
+
 std::optional<ColumnKind> tryGetKindForDataType(const DataTypePtr & data_type)
 {
     if (const auto * array = typeid_cast<const DataTypeArray *>(data_type.get()))
     {
         auto kind = tryGetKindForDataType(array->getNestedType());
-        if (!kind || kind->depth == std::numeric_limits<UInt8>::max())
+        if (!kind || kind->depth >= max_kind_depth || *kind == ColumnKind{TypeCode::Char, 0})
             return {};
         ++kind->depth;
         return kind;

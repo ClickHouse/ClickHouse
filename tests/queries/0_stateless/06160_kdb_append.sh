@@ -74,6 +74,33 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
 [ -e "$DIR/names" ] && echo "The directory of a table that was not created is left" || echo "Nothing is left of a table that was not created"
 
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
+    SELECT '--- A table that was not created leaves nothing';
+    -- The last column fails after the files of the first one are created, with the file of the symbols of its lists.
+    INSERT INTO FUNCTION kdb('$DIR/failed') SELECT [toLowCardinality('a')] AS syms, toLowCardinality('a\0b') AS s; -- { serverError BAD_ARGUMENTS }
+    INSERT INTO FUNCTION kdb('$DIR/failed_db', 't') PARTITION BY date
+        SELECT toDate32('2024-01-01') AS date, [toLowCardinality('a')] AS syms, toLowCardinality('a\0b') AS s; -- { serverError BAD_ARGUMENTS }
+"
+if [ -e "$DIR/failed" ] || [ -e "$DIR/failed_db" ]; then echo "Something is left"; else echo "Nothing is left"; fi
+
+$CLICKHOUSE_CLIENT --enable_kdb 1 -q "
+    -- So the next INSERT creates the table, and the database is not partitioned by date.
+    INSERT INTO FUNCTION kdb('$DIR/failed') SELECT [toLowCardinality('a')] AS syms, toLowCardinality('b') AS s;
+    SELECT * FROM kdb('$DIR/failed');
+    INSERT INTO FUNCTION kdb('$DIR/failed_db', 't') PARTITION BY int SELECT 1 AS int, [toLowCardinality('a')] AS syms;
+    SELECT * FROM kdb('$DIR/failed_db', 't');
+
+    SELECT '--- A file that cannot be created';
+    INSERT INTO FUNCTION kdb('$DIR/gap_db', 't') PARTITION BY date SELECT toDate32('2024-01-02') AS date, [1] AS arr;
+"
+# A directory in place of the file of a column, in a partition that the table does not have yet.
+# The file of the lists of the column is created before that is found out, and it is removed then.
+mkdir -p "$DIR/gap_db/2024.01.01/t/arr"
+$CLICKHOUSE_CLIENT --enable_kdb 1 -q "
+    INSERT INTO FUNCTION kdb('$DIR/gap_db', 't') PARTITION BY date SELECT toDate32('2024-01-01') AS date, [2] AS arr; -- { serverError CANNOT_CREATE_FILE }
+"
+ls -A "$DIR/gap_db/2024.01.01/t" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $/\n/'
+
+$CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT count() FROM t;
 
     SELECT '--- The columns of a table are found by their names';

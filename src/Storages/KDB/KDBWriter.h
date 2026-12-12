@@ -10,6 +10,8 @@
 
 #include <base/StringViewHash.h>
 
+#include <filesystem>
+
 
 namespace DB::KDB
 {
@@ -27,12 +29,16 @@ public:
     /// are appended to the file at once, under a lock on the file, as kdb+ does it.
     void enumerate(const VectorWithMemoryTracking<std::string_view> & names, PODArray<UInt64> & positions);
 
+    /// The file had nothing before this writer: it was created here.
+    [[nodiscard]] bool hasCreatedFile() const { return created_file; }
+
 private:
     void indexLoadedNames();
 
     String path;
     /// The file is known to exist: an enumeration refers to it also when it has no values.
     bool file_exists = false;
+    bool created_file = false;
     SymbolDomain domain;
     Arena arena;
     HashMapWithSavedHash<std::string_view, UInt64, StringViewHash> positions_by_name;
@@ -90,6 +96,10 @@ private:
     ColumnKind getKindForNewColumn(const ColumnWithTypeAndName & column);
 
     SymbolsFileWriter & getSymbolsFileWriter(const String & path);
+
+    /// After a failed attempt to create a table in `directory`: removes the files of the symbols of lists that were created
+    /// for it, so that the directory is left as it was.
+    void removeCreatedSymbolsFiles(const std::filesystem::path & directory);
 
     TableLocation location;
     std::optional<PartitionKind> partition_kind;

@@ -15,6 +15,12 @@ h 5,e 8,d 14,s 20,str 77,arr 77
 --- What cannot be inserted
 The files are the same
 Nothing is left of a table that was not created
+--- A table that was not created leaves nothing
+Nothing is left
+['a']	b
+1	['a']
+--- A file that cannot be created
+arr
 4
 --- The columns of a table are found by their names
 0	nan

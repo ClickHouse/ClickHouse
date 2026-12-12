@@ -4,6 +4,7 @@
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <IO/DeflateOneShot.h>
+#include <IO/PlatformFileIO.h>
 
 #include <base/unaligned.h>
 
@@ -68,11 +69,31 @@ constexpr size_t ipc_header_size = 8;
 constexpr size_t ipc_compressed_header_size = 12;
 constexpr size_t ipc_min_size_to_compress = 2000;
 
+/// Opening a FIFO waits for the other side unless `O_NONBLOCK` is told. Windows has neither of them in a file system.
+#if defined(OS_WINDOWS)
+constexpr int open_without_waiting = 0;
+#else
+constexpr int open_without_waiting = O_NONBLOCK;
+#endif
+
+/// `pwrite`. Windows has no such call, so the position of the descriptor is moved there. It is fine:
+/// a file is written by one thread, and the reads do not depend on the position (see `platformPRead`).
+Int64 writeAtOffset(int fd, const char * from, size_t size, UInt64 offset)
+{
+#if defined(OS_WINDOWS)
+    if (-1 == ::lseek(fd, static_cast<off_t>(offset), SEEK_SET))
+        return -1;
+    return platformWrite(fd, from, size);
+#else
+    return ::pwrite(fd, from, size, static_cast<off_t>(offset));
+#endif
+}
+
 void readExact(int fd, const String & path, UInt64 offset, char * to, size_t size)
 {
     while (size)
     {
-        ssize_t res = ::pread(fd, to, size, static_cast<off_t>(offset));
+        Int64 res = platformPRead(fd, to, size, offset);
         if (res < 0)
         {
             if (errno == EINTR)
@@ -91,7 +112,7 @@ void writeExact(int fd, const String & path, UInt64 offset, const char * from, s
 {
     while (size)
     {
-        ssize_t res = ::pwrite(fd, from, size, static_cast<off_t>(offset));
+        Int64 res = writeAtOffset(fd, from, size, offset);
         if (res < 0)
         {
             if (errno == EINTR)
@@ -575,7 +596,8 @@ bool compressBlock(const CompressionParams & params, const char * src, size_t sr
         case CompressionAlgorithm::ZSTD:
         {
             out.resize(ZSTD_compressBound(src_size));
-            compressed_size = ZSTD_compress(out.data(), out.size(), src, src_size, params.level);
+            /// kdb+ also writes with the negative levels of ZSTD, and the level is one byte in a file.
+            compressed_size = ZSTD_compress(out.data(), out.size(), src, src_size, static_cast<Int8>(params.level));
             if (ZSTD_isError(compressed_size))
                 throw Exception(ErrorCodes::CANNOT_COMPRESS, "Cannot compress a block with ZSTD: {}", ZSTD_getErrorName(compressed_size));
             break;
@@ -591,8 +613,7 @@ bool compressBlock(const CompressionParams & params, const char * src, size_t sr
 
 FileReader::FileReader(const String & path_) : path(path_)
 {
-    /// Without O_NONBLOCK, opening a FIFO waits for the other side.
-    fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    fd = platformOpenFile(path, O_RDONLY | O_CLOEXEC | open_without_waiting);
     if (fd < 0)
         ErrnoException::throwFromPath(
             errno == ENOENT ? ErrorCodes::FILE_DOESNT_EXIST : ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open file {}", path);
@@ -744,7 +765,7 @@ std::string_view FileReader::viewUpTo(UInt64 offset, size_t max_size)
 
 FileWriter::FileWriter(const String & path_) : path(path_)
 {
-    fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK);
+    fd = platformOpenFile(path, O_RDWR | O_CLOEXEC | open_without_waiting);
     if (fd < 0)
         ErrnoException::throwFromPath(
             errno == ENOENT ? ErrorCodes::FILE_DOESNT_EXIST : ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open file {}", path);
@@ -797,13 +818,13 @@ FileWriter::FileWriter(const String & path_, const CompressionParams & params, b
 {
     if (replace)
     {
-        fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK);
+        fd = platformOpenFile(path, O_RDWR | O_CLOEXEC | open_without_waiting);
         if (fd < 0)
             ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open file {}", path);
     }
     else
     {
-        fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_CREAT | O_EXCL, 0666);
+        fd = platformOpenFile(path, O_RDWR | O_CLOEXEC | O_CREAT | O_EXCL, 0666);
         if (fd < 0)
             ErrnoException::throwFromPath(ErrorCodes::CANNOT_CREATE_FILE, path, "Cannot create file {}", path);
     }
@@ -833,6 +854,8 @@ FileWriter::FileWriter(const String & path_, const CompressionParams & params, b
 
 FileWriter::~FileWriter()
 {
+    if (!finished && !undone)
+        undo();
     closeNoThrow(fd);
 }
 
@@ -876,15 +899,11 @@ void FileWriter::removeIndex(UInt64 new_size, UInt64 attribute_offset)
     if (compressed)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "Cannot append to the compressed file {}: its index has to be removed, and that is not supported for compressed files", path);
-    if (fresh_content || finished || !pending.empty() || !overwritten.empty() || new_size > original_file_size || attribute_offset >= new_size)
+    if (fresh_content || finished || index_removal || !pending.empty() || !overwritten.empty()
+        || new_size > original_file_size || attribute_offset >= new_size)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot remove the index of the file {} after {} bytes", path, new_size);
 
-    /// The attribute goes first: a file without an attribute and with an index is read correctly, the opposite is not.
-    char no_attribute = 0;
-    writeToFile(attribute_offset, &no_attribute, 1);
-    truncateFile(new_size);
-    original_file_size = new_size;
-    original_tail_offset = new_size;
+    index_removal = IndexRemoval{new_size, attribute_offset};
     content_size = new_size;
     write_offset = new_size;
 }
@@ -894,6 +913,17 @@ void FileWriter::finish()
     if (finished)
         return;
     finished = true;
+
+    if (index_removal)
+    {
+        /// The attribute goes first: a file without an attribute and with an index is read correctly, the opposite is not.
+        char no_attribute = 0;
+        writeToFile(index_removal->attribute_offset, &no_attribute, 1);
+        truncateFile(index_removal->new_size);
+        /// The index is not kept, so this is what `undo` brings the file back to.
+        original_file_size = index_removal->new_size;
+        original_tail_offset = index_removal->new_size;
+    }
 
     if (!compressed)
     {
@@ -938,18 +968,20 @@ void FileWriter::finish()
 
 void FileWriter::undo()
 {
+    undone = true;
     try
     {
         if (created)
         {
             closeNoThrow(fd);
-            if (0 != ::unlink(path.c_str()) && errno != ENOENT)
+            if (0 != platformUnlink(path) && errno != ENOENT)
                 ErrnoException::throwFromPath(ErrorCodes::CANNOT_CLOSE_FILE, path, "Cannot remove file {}", path);
             return;
         }
 
-        for (const auto & saved : overwritten)
-            writeToFile(saved.offset, saved.bytes.data(), saved.bytes.size());
+        /// In the reverse order: if some bytes were replaced twice, the first of the saved values is the original one.
+        for (size_t i = overwritten.size(); i > 0; --i)
+            writeToFile(overwritten[i - 1].offset, overwritten[i - 1].bytes.data(), overwritten[i - 1].bytes.size());
         overwritten.clear();
 
         if (finished)

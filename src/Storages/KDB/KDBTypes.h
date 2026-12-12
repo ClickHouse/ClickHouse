@@ -77,7 +77,15 @@ struct ColumnKind
     bool operator==(const ColumnKind & other) const = default;
 };
 
+/// The deepest lists that the rows of a column can have.
+constexpr UInt8 max_kind_depth = 17;
+
 String kindName(const ColumnKind & kind);
+
+/// The kind of a column of lists whose files do not tell what the lists are made of: all of them are empty, or there are no rows.
+/// `hint` is what the query wants the column to be. It is taken if it is a kind of lists; otherwise the column is a column of strings,
+/// which are the most frequent lists.
+ColumnKind getKindOfEmptyLists(const std::optional<ColumnKind> & hint);
 
 /// True if the type has a null that ClickHouse cannot represent in the value itself.
 /// The null of `real` and `float` is NaN, the null of `symbol` is an empty name and so on: these stay as they are.
@@ -91,7 +99,8 @@ DataTypePtr getValueDataType(UInt8 type);
 DataTypePtr getDataType(const ColumnKind & kind, bool make_nullable);
 
 /// What a column of the ClickHouse type is written as, if the table does not have this column yet.
-/// Nothing, if a kdb+ table cannot have values of the type.
+/// Nothing, if a kdb+ table cannot have values of the type. An array of chars is such a type: it is a string in kdb+,
+/// so it would not be read back as an array. Arrays that are nested deeper than `max_kind_depth` are not stored either.
 std::optional<ColumnKind> tryGetKindForDataType(const DataTypePtr & data_type);
 ColumnKind getKindForDataType(const DataTypePtr & data_type);
 

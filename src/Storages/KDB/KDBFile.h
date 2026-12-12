@@ -143,6 +143,8 @@ public:
     /// Creates a file. It must not exist.
     /// With `replace`, the file exists, and its content is replaced as a whole.
     FileWriter(const String & path_, const CompressionParams & params, bool replace = false);
+    /// What was neither finished nor undone is undone: whatever owns the writer when an `INSERT` fails,
+    /// a file that was created is removed and the bytes that were replaced are brought back.
     ~FileWriter();
 
     FileWriter(const FileWriter &) = delete;
@@ -160,7 +162,8 @@ public:
     void overwrite(UInt64 offset, const char * data, size_t size);
 
     /// Removes the index that follows the items of a vector with an attribute, and the attribute itself, which is one byte of the header.
-    /// Only for a plain file; done at once and not reverted by `undo`: a file with an attribute and without the index would be broken.
+    /// Only for a plain file. What is appended goes in place of the index. The file is changed by `finish`, so nothing has to be
+    /// reverted if the `INSERT` fails before that; after that it is not reverted by `undo`: the index is not kept.
     void removeIndex(UInt64 new_size, UInt64 attribute_offset);
 
     void finish();
@@ -177,6 +180,15 @@ private:
     /// The content is written from scratch: the file did not exist or its content is replaced.
     bool fresh_content = false;
     bool finished = false;
+    bool undone = false;
+
+    struct IndexRemoval
+    {
+        UInt64 new_size = 0;
+        UInt64 attribute_offset = 0;
+    };
+    /// What `removeIndex` asked for and `finish` does.
+    std::optional<IndexRemoval> index_removal;
 
     UInt64 original_file_size = 0;
     UInt64 content_size = 0;

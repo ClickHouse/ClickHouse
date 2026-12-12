@@ -64,6 +64,7 @@ struct TableLocation
   * a flat table, a splayed table or a table in the partitions of the database.
   * `requested_partition_kind` is what the query tells with `PARTITION BY`, if it does. It decides where the names
   * of the partitions do not: a name of four digits is a year for kdb+, and it is a number as well.
+  * A partition has the table if the directory of the table has the file with the names of its columns.
   */
 TableLocation locateTable(
     const String & path, const String & table_name, const PathPolicy & policy, std::optional<PartitionKind> requested_partition_kind);
@@ -87,8 +88,8 @@ using TableColumns = VectorWithMemoryTracking<TableColumn>;
 /// What the columns of a splayed table hold.
 TableColumns readSplayedTableColumns(const String & table_path, const String & root, SymbolDomainCache & domains);
 
-/// The number of rows of a splayed table: of the first of its columns.
-UInt64 countSplayedTableRows(const String & table_path, const String & root, SymbolDomainCache & domains);
+/// The number of rows of a splayed table: of the first of its columns. What the column holds does not matter.
+UInt64 countSplayedTableRows(const String & table_path);
 
 /// A flat table in memory. The columns have the types `getDataType(kind, true)`.
 struct FlatTable
@@ -99,10 +100,13 @@ struct FlatTable
     UInt64 rows = 0;
 };
 
-/// `get_hint` tells if a column is needed and what to read it as, if its content does not tell that.
-/// The columns that are not needed are only listed.
+/// `get_request` tells what is needed of a column and what to read it as, if its content does not tell that.
+/// A column that nothing is needed of is only listed: its kind is not set, and it does not matter if it can be read.
 struct FlatColumnRequest
 {
+    /// What the column holds.
+    bool kind_needed = false;
+    /// The column itself, and what it holds.
     bool needed = false;
     std::optional<ColumnKind> hint;
 };
