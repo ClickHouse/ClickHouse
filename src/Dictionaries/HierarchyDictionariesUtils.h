@@ -100,7 +100,7 @@ namespace detail
       */
     template <typename IsKeyValidFunc, typename GetParentKeyFunc>
     ElementsAndOffsets getHierarchy(
-        const PaddedPODArray<UInt64> & keys,
+        PaddedSpan<const UInt64> keys,
         IsKeyValidFunc && is_key_valid_func,
         GetParentKeyFunc && get_parent_key_func)
     {
@@ -191,8 +191,8 @@ namespace detail
       */
     template <typename IsKeyValidFunc, typename GetParentKeyFunc>
     PaddedPODArray<UInt8> getIsInHierarchy(
-        const PaddedPODArray<UInt64> & keys,
-        const PaddedPODArray<UInt64> & in_keys,
+        PaddedSpan<const UInt64> keys,
+        PaddedSpan<const UInt64> in_keys,
         IsKeyValidFunc && is_key_valid_func,
         GetParentKeyFunc && get_parent_func)
     {
@@ -259,7 +259,7 @@ namespace detail
       */
     template <typename Strategy>
     ElementsAndOffsets getDescendants(
-        const PaddedPODArray<UInt64> & keys,
+        PaddedSpan<const UInt64> keys,
         const DictionaryHierarchicalParentToChildIndex & parent_to_child_index,
         Strategy strategy,
         size_t & valid_keys)
@@ -437,7 +437,7 @@ namespace detail
 /// Returns hierarchy array column for keys
 template <typename KeyType, typename IsKeyValidFunc, typename GetParentKeyFunc>
 ColumnPtr getKeysHierarchyArray(
-    const PaddedPODArray<KeyType> & keys,
+    PaddedSpan<const KeyType> keys,
     IsKeyValidFunc && is_key_valid_func,
     GetParentKeyFunc && get_parent_func)
 {
@@ -452,8 +452,8 @@ ColumnPtr getKeysHierarchyArray(
 /// Returns is in hierarchy column for keys
 template <typename KeyType, typename IsKeyValidFunc, typename GetParentKeyFunc>
 ColumnUInt8::Ptr getKeysIsInHierarchyColumn(
-    const PaddedPODArray<KeyType> & hierarchy_keys,
-    const PaddedPODArray<KeyType> & hierarchy_in_keys,
+    PaddedSpan<const KeyType> hierarchy_keys,
+    PaddedSpan<const KeyType> hierarchy_in_keys,
     IsKeyValidFunc && is_key_valid_func,
     GetParentKeyFunc && get_parent_func)
 {
@@ -473,7 +473,7 @@ ColumnUInt8::Ptr getKeysIsInHierarchyColumn(
 ///
 /// @param valid_keys - number of keys that are valid in parent_to_child map
 ColumnPtr getKeysDescendantsArray(
-    const PaddedPODArray<UInt64> & requested_keys,
+    PaddedSpan<const UInt64> requested_keys,
     const DictionaryHierarchicalParentToChildIndex & parent_to_child_index,
     size_t level,
     size_t & valid_keys);

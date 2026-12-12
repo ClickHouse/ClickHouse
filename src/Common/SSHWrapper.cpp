@@ -2,9 +2,9 @@
 
 # if USE_SSH
 #    include <Common/Crypto/OpenSSLInitializer.h>
+#    include <Common/Hex.h>
+#    include <Common/OpenSSLHelpers.h>
 #    include <Common/SSHAgent.h>
-#    include <Poco/DigestEngine.h>
-#    include <Poco/SHA1Engine.h>
 #    include <base/scope_guard.h>
 
 #    include <algorithm>
@@ -125,13 +125,14 @@ struct ExpansionTokens
 /// `%C` is a hash of the connection, computed exactly the way `ssh` computes it.
 String getConnectionHash(const ExpansionTokens & tokens)
 {
-    Poco::SHA1Engine engine;
+    MessageDigest engine(EVP_sha1());
     engine.update(tokens.local_host);
     engine.update(tokens.host);
     engine.update(tokens.port);
     engine.update(tokens.remote_user);
     /// `ssh` also hashes the jump host here, but we never have one, and an empty string contributes nothing.
-    return Poco::DigestEngine::digestToHex(engine.digest());
+    const std::string digest = engine.finalize();
+    return hexString(digest.data(), digest.size());
 }
 
 /// Substitutes the home directory and the `%`-tokens in the value of `IdentityFile` or `IdentityAgent`.

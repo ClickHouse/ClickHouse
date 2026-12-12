@@ -70,13 +70,13 @@ private:
 
         /// Integers are converted to Float64.
         if (Impl::always_returns_float64 || !isNativeFloat(argument))
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         return argument;
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return Impl::always_returns_float64 ? std::make_shared<DataTypeFloat64>() : nullptr;
+        return Impl::always_returns_float64 ? make_intrusive<DataTypeFloat64>() : nullptr;
     }
 
     template <typename T, typename ReturnType>
@@ -123,7 +123,7 @@ private:
 
                 Impl::execute(src_remaining, dst_remaining);
 
-                if constexpr (is_big_int_v<T> || std::is_same_v<T, Decimal256>)
+                if constexpr (is_big_int_v<T> || std::is_same_v<T, Decimal256> || std::is_same_v<T, Decimal512>)
                     for (size_t i = 0; i < rows_remaining; ++i)
                         dst_data[rows_size + i] = dst_remaining[i];
                 else
@@ -187,12 +187,54 @@ private:
         return dst;
     }
 
+    template <typename T>
+    static constexpr bool is_512_bit = std::is_same_v<T, UInt512> || std::is_same_v<T, Int512> || std::is_same_v<T, Decimal512>;
+
+    /// The arguments of the 512-bit types are converted to `Float64` (the type of the result for them anyway) and
+    /// processed apart from the dispatch over the other argument types in `executeImpl`. This keeps the loops of the
+    /// other types in `executeImpl` as they are without the 512-bit types: when it held three more loops, the loops
+    /// of the other types moved, and `exp10(number)` became 1.4 times slower on x86 with the same instructions.
+    [[gnu::noinline]] static ColumnPtr executeOn512BitArgument(const IColumn & column, size_t input_rows_count)
+    {
+        auto dst = ColumnVector<Float64>::create(input_rows_count);
+        auto & dst_data = dst->getData();
+
+        if (const auto * col_uint = checkAndGetColumn<ColumnVector<UInt512>>(&column))
+        {
+            const auto & src_data = col_uint->getData();
+            for (size_t i = 0; i < input_rows_count; ++i)
+                dst_data[i] = static_cast<Float64>(src_data[i]);
+        }
+        else if (const auto * col_int = checkAndGetColumn<ColumnVector<Int512>>(&column))
+        {
+            const auto & src_data = col_int->getData();
+            for (size_t i = 0; i < input_rows_count; ++i)
+                dst_data[i] = static_cast<Float64>(src_data[i]);
+        }
+        else if (const auto * col_decimal = checkAndGetColumn<ColumnDecimal<Decimal512>>(&column))
+        {
+            const auto & src_data = col_decimal->getData();
+            UInt32 scale = col_decimal->getScale();
+            for (size_t i = 0; i < input_rows_count; ++i)
+                dst_data[i] = DecimalUtils::convertTo<Float64>(src_data[i], scale);
+        }
+        else
+            return nullptr;
+
+        executeInIterations(dst_data.data(), dst_data.data(), input_rows_count);
+        return dst;
+    }
+
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnWithTypeAndName & col = arguments[0];
         ColumnPtr res;
+
+        WhichDataType which(col.type);
+        if (which.isUInt512() || which.isInt512() || which.isDecimal512())
+            res = executeOn512BitArgument(*col.column, input_rows_count);
 
         auto call = [&](const auto & types) -> bool
         {
@@ -201,13 +243,18 @@ private:
             using ReturnType = std::conditional_t<Impl::always_returns_float64 || !is_floating_point<Type>, Float64, Type>;
             using ColVecType = ColumnVectorOrDecimal<Type>;
 
-            const auto col_vec = checkAndGetColumn<ColVecType>(col.column.get());
-            if (col_vec == nullptr)
+            if constexpr (is_512_bit<Type>)
                 return false;
-            return (res = execute<Type, ReturnType>(col_vec, input_rows_count)) != nullptr;
+            else
+            {
+                const auto col_vec = checkAndGetColumn<ColVecType>(col.column.get());
+                if (col_vec == nullptr)
+                    return false;
+                return (res = execute<Type, ReturnType>(col_vec, input_rows_count)) != nullptr;
+            }
         };
 
-        if (!callOnBasicType<void, true, true, true, false>(col.type->getTypeId(), call))
+        if (!res && !callOnBasicType<void, true, true, true, false>(col.type->getTypeId(), call))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN,
                 "Illegal column {} of argument of function {}",
                 col.column->getName(),

@@ -55,36 +55,36 @@ struct ValidUTF8Impl
 #endif
     }
 
-    static void vector(const ColumnString::Chars & data, const ColumnString::Offsets & offsets, PaddedPODArray<UInt8> & res, size_t input_rows_count)
+    static void vector(ColumnString::CharsView data, ColumnString::OffsetsView offsets, PaddedPODArray<UInt8> & res, size_t input_rows_count)
     {
         validateRows(data.data(), input_rows_count, [&](size_t i) { return offsets[static_cast<ssize_t>(i) - 1]; }, res);
     }
 
-    static void vectorFixedToConstant(const ColumnString::Chars &, size_t, UInt8 &, size_t)
+    static void vectorFixedToConstant(ColumnString::CharsView, size_t, UInt8 &, size_t)
     {
     }
 
-    static void vectorFixedToVector(const ColumnString::Chars & data, size_t n, PaddedPODArray<UInt8> & res, size_t input_rows_count)
+    static void vectorFixedToVector(ColumnString::CharsView data, size_t n, PaddedPODArray<UInt8> & res, size_t input_rows_count)
     {
         validateRows(data.data(), input_rows_count, [n](size_t i) { return i * n; }, res);
     }
 
-    [[noreturn]] static void array(const ColumnString::Offsets &, PaddedPODArray<UInt8> &, size_t)
+    [[noreturn]] static void array(ColumnString::OffsetsView, PaddedPODArray<UInt8> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function isValidUTF8 to Array argument");
     }
 
-    [[noreturn]] static void uuid(const ColumnUUID::Container &, size_t &, PaddedPODArray<UInt8> &, size_t)
+    [[noreturn]] static void uuid(ColumnUUID::ContainerView, size_t &, PaddedPODArray<UInt8> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function isValidUTF8 to UUID argument");
     }
 
-    [[noreturn]] static void ipv6(const ColumnIPv6::Container &, size_t &, PaddedPODArray<UInt8> &, size_t)
+    [[noreturn]] static void ipv6(ColumnIPv6::ContainerView, size_t &, PaddedPODArray<UInt8> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function isValidUTF8 to IPv6 argument");
     }
 
-    [[noreturn]] static void ipv4(const ColumnIPv4::Container &, size_t &, PaddedPODArray<UInt8> &, size_t)
+    [[noreturn]] static void ipv4(ColumnIPv4::ContainerView, size_t &, PaddedPODArray<UInt8> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function isValidUTF8 to IPv4 argument");
     }

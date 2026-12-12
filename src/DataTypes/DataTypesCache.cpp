@@ -17,6 +17,19 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+namespace
+{
+
+/// Serializations are shared between threads (see `SerializationObjectPool`), so copies of the same pointer made by different
+/// threads would contend on one reference counter. The thread-local caches hold a pointer with a control block of their own.
+SerializationPtr withOwnReferenceCounter(SerializationPtr serialization)
+{
+    const ISerialization * object = serialization.get();
+    return SerializationPtr(object, [holder = std::move(serialization)](const ISerialization *) {});
+}
+
+}
+
 SimpleDataTypesCache::SimpleDataTypesCache()
 {
     addSimpleType(BinaryTypeIndex::Nothing, "Nothing");
@@ -26,12 +39,14 @@ SimpleDataTypesCache::SimpleDataTypesCache()
     addSimpleType(BinaryTypeIndex::UInt64, "UInt64");
     addSimpleType(BinaryTypeIndex::UInt128, "UInt128");
     addSimpleType(BinaryTypeIndex::UInt256, "UInt256");
+    addSimpleType(BinaryTypeIndex::UInt512, "UInt512");
     addSimpleType(BinaryTypeIndex::Int8, "Int8");
     addSimpleType(BinaryTypeIndex::Int16, "Int16");
     addSimpleType(BinaryTypeIndex::Int32, "Int32");
     addSimpleType(BinaryTypeIndex::Int64, "Int64");
     addSimpleType(BinaryTypeIndex::Int128, "Int128");
     addSimpleType(BinaryTypeIndex::Int256, "Int256");
+    addSimpleType(BinaryTypeIndex::Int512, "Int512");
     addSimpleType(BinaryTypeIndex::BFloat16, "BFloat16");
     addSimpleType(BinaryTypeIndex::Float32, "Float32");
     addSimpleType(BinaryTypeIndex::Float64, "Float64");
@@ -47,7 +62,7 @@ SimpleDataTypesCache::SimpleDataTypesCache()
 void SimpleDataTypesCache::addSimpleType(BinaryTypeIndex index, const String & type_name)
 {
     auto type = DataTypeFactory::instance().get(type_name);
-    Element element{type_name, type, type->getDefaultSerialization()};
+    Element element{type_name, type, withOwnReferenceCounter(type->getDefaultSerialization())};
     by_index[static_cast<uint8_t>(index)] = element;
     by_name.emplace(type_name, std::move(element));
 }
@@ -183,7 +198,7 @@ const DataTypesCache::Element & DataTypesCache::getCacheElement(const String & t
         cache.clear();
 
     auto type = known_type ? *known_type : DataTypeFactory::instance().get(type_name);
-    it = cache.emplace(type_name, Element{type, type->getDefaultSerialization()}).first;
+    it = cache.emplace(type_name, Element{type, withOwnReferenceCounter(type->getDefaultSerialization())}).first;
     return it->second;
 }
 
