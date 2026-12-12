@@ -36,7 +36,7 @@ CREATE MATERIALIZED VIEW mv_one TO dst_one AS SELECT src_one.a AS a FROM src_one
 
 INSERT INTO src_one SELECT number FROM numbers(3)
 SETTINGS max_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 1,
-         log_comment = '05054_view_rebuilds_a_one_join', join_algorithm = 'hash';
+         async_insert = 0, log_comment = '05054_view_rebuilds_a_one_join', join_algorithm = 'hash';
 
 SELECT count() FROM dst_one;
 
@@ -61,7 +61,7 @@ CREATE MATERIALIZED VIEW mv_parallel TO dst_parallel AS
 INSERT INTO src_parallel SELECT number FROM numbers(3)
 SETTINGS max_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 1,
          max_insert_threads = 4, parallel_view_processing = 1,
-         log_comment = '05054_view_rebuilds_b_parallel_view_processing', join_algorithm = 'hash';
+         async_insert = 0, log_comment = '05054_view_rebuilds_b_parallel_view_processing', join_algorithm = 'hash';
 
 SELECT count() FROM dst_parallel;
 
@@ -73,7 +73,7 @@ CREATE MATERIALIZED VIEW mv_two TO dst_two AS
 
 INSERT INTO src_two SELECT number FROM numbers(3)
 SETTINGS max_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 1,
-         log_comment = '05054_view_rebuilds_c_two_joins', join_algorithm = 'hash';
+         async_insert = 0, log_comment = '05054_view_rebuilds_c_two_joins', join_algorithm = 'hash';
 
 SELECT count() FROM dst_two;
 
@@ -88,7 +88,7 @@ CREATE MATERIALIZED VIEW mv_chain_second TO dst_chain_second AS
 
 INSERT INTO src_chain SELECT number FROM numbers(3)
 SETTINGS max_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 1,
-         log_comment = '05054_view_rebuilds_d_chain', join_algorithm = 'hash';
+         async_insert = 0, log_comment = '05054_view_rebuilds_d_chain', join_algorithm = 'hash';
 
 SELECT count() FROM dst_chain_second;
 
@@ -102,7 +102,7 @@ CREATE MATERIALIZED VIEW mv_insert_join TO dst_insert_join AS
 
 INSERT INTO src_insert_join SELECT dim2.a FROM dim2 JOIN dim1 ON dim2.a = dim1.a
 SETTINGS max_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 1,
-         log_comment = '05054_view_rebuilds_e_insert_with_a_join', join_algorithm = 'hash';
+         async_insert = 0, log_comment = '05054_view_rebuilds_e_insert_with_a_join', join_algorithm = 'hash';
 
 SELECT count() FROM dst_insert_join;
 

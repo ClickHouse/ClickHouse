@@ -1,0 +1,5 @@
+18
+name	written(client)	inserted(client)	sleeps(client)	view_rows(client)	queued	written(flush)	inserted(flush)	sleeps(flush)	view_rows(flush)
+values_async	3	0	0	0	1	9	9	3	1
+select_async	3	0	0	0	1	9	9	3	1
+select_sync	9	9	3	1	0	0	0	0	0

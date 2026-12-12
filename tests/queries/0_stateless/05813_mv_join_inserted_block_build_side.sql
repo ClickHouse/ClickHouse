@@ -28,17 +28,17 @@ CREATE MATERIALIZED VIEW mv TO dst AS
 SELECT e.id AS id, d.name AS name FROM src AS e LEFT JOIN dim AS d ON e.id = d.id;
 
 -- The block is larger than `dim`: the sides are kept.
-INSERT INTO src SELECT number FROM numbers(5000) SETTINGS log_comment = 'block_larger_than_dim';
+INSERT INTO src SELECT number FROM numbers(5000) SETTINGS async_insert = 0, log_comment = 'block_larger_than_dim';
 -- The block is smaller than `dim`: half of its keys have no match, the other half is in the last of 10 granules.
-INSERT INTO src SELECT 990 + number FROM numbers(20) SETTINGS log_comment = 'block_smaller_than_dim';
+INSERT INTO src SELECT 990 + number FROM numbers(20) SETTINGS async_insert = 0, log_comment = 'block_smaller_than_dim';
 
 SELECT count(), countIf(name = '') FROM dst;
 
 -- A larger block after a smaller one: the hash table size of the smaller block is not reused.
-INSERT INTO src SELECT number FROM numbers(5000) SETTINGS log_comment = 'block_larger_than_dim_again';
+INSERT INTO src SELECT number FROM numbers(5000) SETTINGS async_insert = 0, log_comment = 'block_larger_than_dim_again';
 -- Without the index analysis the runtime filter skips no granules.
 INSERT INTO src SELECT 990 + number FROM numbers(20)
-SETTINGS log_comment = 'block_smaller_than_dim_no_index_analysis', enable_join_runtime_filters_index_analysis = 0;
+SETTINGS async_insert = 0, log_comment = 'block_smaller_than_dim_no_index_analysis', enable_join_runtime_filters_index_analysis = 0;
 
 SYSTEM FLUSH LOGS query_log;
 

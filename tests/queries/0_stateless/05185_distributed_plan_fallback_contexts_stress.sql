@@ -105,7 +105,7 @@ SELECT count() FROM t_dpc WHERE x IN t_dpc2 SETTINGS log_comment = '05185_dpc_25
 -- Other statement kinds: INSERT SELECT, an INSERT that pushes through a materialized view, EXPLAIN, a mutation.
 -- EXPLAIN never executes the plan, so no counter can fire: those rows only check that the decision path does not throw.
 INSERT INTO sink_dpc SELECT x FROM t_dpc WHERE x IN (SELECT x FROM t_dpc2 WHERE x < 60000) GROUP BY x SETTINGS log_comment = '05185_dpc_26_insert_select';
-INSERT INTO src_dpc SELECT x FROM numbers_dpc SETTINGS log_comment = '05185_dpc_27_insert_through_mv';
+INSERT INTO src_dpc SELECT x FROM numbers_dpc SETTINGS async_insert = 0, log_comment = '05185_dpc_27_insert_through_mv';
 SELECT count() FROM sink_dpc;
 SELECT count() > 0 FROM (EXPLAIN PLAN indexes = 1 SELECT count() FROM t_dpc WHERE x IN (SELECT x FROM t_dpc2 WHERE x < 60000)) SETTINGS log_comment = '05185_dpc_28_explain_plan';
 SELECT count() > 0 FROM (EXPLAIN PIPELINE SELECT count() FROM t_dpc WHERE x IN (SELECT x FROM t_dpc2 WHERE x < 60000)) SETTINGS log_comment = '05185_dpc_29_explain_pipeline';

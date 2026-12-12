@@ -1,0 +1,2 @@
+INSERT ... SELECT is eligible for the asynchronous insert queue route
+42
