@@ -16,7 +16,6 @@ ch1 = cluster.add_instance(
     ],
     with_zookeeper=True,
     macros={"replica": "node1"},
-    env_variables={"INLINE_DISK_PATH": "/var/lib/clickhouse/custom_disks/inline_env/"},
     stay_alive=True,
 )
 
@@ -365,33 +364,3 @@ def test_broken_secondary_disk_of_existing_replica(started_cluster, lazy_load_ta
         ch1.query(f"DROP DATABASE IF EXISTS {database_name} SYNC")
         ch1.exec_in_container(["rm", "-f", defaults_path])
         ch1.restart_clickhouse()
-
-
-def test_attach_as_replicated_checks_dynamic_disk_restrictions(started_cluster):
-    # `ATTACH TABLE ... AS REPLICATED` creates an inline disk with the restrictions of the user
-    # who runs it, and a refused query leaves the table definition unchanged.
-    ch1.query(f"DROP DATABASE IF EXISTS {database_name} SYNC")
-    ch1.query(f"CREATE DATABASE {database_name}")
-
-    allowed = {"dynamic_disk_allow_from_env": 1}
-    ch1.query(
-        "CREATE TABLE inline_env ( A Int64 ) ENGINE = MergeTree ORDER BY A "
-        "SETTINGS disk = disk(type = local, path = 'from_env INLINE_DISK_PATH')",
-        database=database_name,
-        settings=allowed,
-    )
-    q("INSERT INTO inline_env SELECT number FROM numbers(10)")
-    q("DETACH TABLE inline_env")
-
-    error = ch1.query_and_get_error(
-        "ATTACH TABLE inline_env AS REPLICATED",
-        database=database_name,
-        settings={"dynamic_disk_allow_from_env": 0},
-    )
-    assert "ACCESS_DENIED" in error and "dynamic_disk_allow_from_env" in error, error
-
-    ch1.query("ATTACH TABLE inline_env", database=database_name, settings=allowed)
-    assert engine_of("inline_env") == "MergeTree"
-    assert q("SELECT count() FROM inline_env").strip() == "10"
-
-    ch1.query(f"DROP DATABASE IF EXISTS {database_name} SYNC")

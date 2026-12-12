@@ -278,7 +278,7 @@ StoragePolicyPtr DatabaseOrdinary::getStoragePolicyFromCreateQuery(
 
                 /// The disk is cached by its definition and reused when the table is loaded, so it has to be
                 /// created exactly as `registerStorageMergeTree` creates it, with the exemption of `system` tables.
-                /// A user query passes its `query_context`, so the user's `dynamic_disk_allow_*` restrictions apply
+                /// A user query passes its `query_context`, so the user's dynamic disk restrictions apply
                 /// as for a short `ATTACH`, before any side effect of the conversion.
                 MergeTreeSettings::resolveDiskSetting(
                     resolved,
