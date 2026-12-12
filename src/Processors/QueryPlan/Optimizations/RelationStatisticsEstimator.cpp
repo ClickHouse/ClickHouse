@@ -851,12 +851,20 @@ bool rebindToInputs(
     ActionsDAG::NodeMapping copies;
     auto copied = ActionsDAG::cloneSubDAG(to_copy, copies, /*remove_aliases=*/ true);
     ActionsDAG::NodeRawConstPtrs leaves = copied.getInputs();
+    /// A kept leaf reading the column of an earlier leaf becomes its alias, so stacked filters do not grow the leaves.
+    UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *> leaf_by_name;
+    for (const auto * leaf : leaves)
+        leaf_by_name.emplace(leaf->result_name, leaf);
     for (size_t i = 0; i < filter.leaves.size(); ++i)
     {
+        const auto * leaf = filter.leaves[i];
         if (sources[i])
-            filter.dag.replaceWithAlias(filter.leaves[i], *copies.at(sources[i]));
+            filter.dag.replaceWithAlias(leaf, *copies.at(sources[i]));
+        else if (auto [it, inserted] = leaf_by_name.emplace(leaf->result_name, leaf);
+                 !inserted && it->second->result_type->equals(*leaf->result_type))
+            filter.dag.replaceWithAlias(leaf, *it->second);
         else
-            leaves.push_back(filter.leaves[i]);
+            leaves.push_back(leaf);
     }
     filter.dag.unite(std::move(copied));
     filter.leaves = std::move(leaves);
