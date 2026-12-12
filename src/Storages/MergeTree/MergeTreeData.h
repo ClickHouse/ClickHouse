@@ -1312,7 +1312,13 @@ public:
     virtual std::optional<SettingsChanges> getRuntimeSettingsOverrides() const { return {}; }
 
     /// Checks that the settings can change from `current_changes` to `new_changes`, both full lists of the changed settings.
-    void checkSettingsChange(SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const;
+    /// `new_settings` are the effective settings after the change.
+    void checkSettingsChange(
+        SettingsChanges current_changes,
+        SettingsChanges new_changes,
+        const MergeTreeSettings & new_settings,
+        ContextPtr local_context,
+        bool disk_setting_changed) const;
 
     std::pair<String, bool> getNewImplicitStatisticsTypes(const StorageInMemoryMetadata & new_metadata, const MergeTreeSettings & old_settings) const;
     static void verifySortingKey(const KeyDescription & sorting_key);
@@ -2688,6 +2694,12 @@ private:
     void checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error) const;
 
     bool isReadonlySetting(const std::string & setting_name) const;
+
+    /// Whether the normally-readonly `index_granularity` / `index_granularity_bytes` (see
+    /// `MergeTreeSettings::isReadonlySetting`) may still be altered on this table: true only on
+    /// non-replicated, fully adaptive tables, where the change affects only newly written parts.
+    /// `new_settings` are the settings the table has after the ALTER.
+    bool canAlterGranularitySettingForNewParts(const String & setting_name, const MergeTreeSettings & new_settings, ContextPtr local_context) const;
 
     /// Is the disk should be searched for orphaned parts (ones that belong to a table based on file names, but located
     ///   on disks that are not a part of storage policy of the table).
