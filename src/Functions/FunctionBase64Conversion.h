@@ -26,21 +26,21 @@ enum class Base64Variant : uint8_t
 /// On x86 `simdutf` dispatches at runtime: call the active implementation directly.
 inline size_t simdutfBinaryToBase64(const char * input, size_t length, char * output, simdutf::base64_options options)
 {
-#    if defined(__x86_64__)
+#if defined(__x86_64__)
     return simdutf::get_active_implementation()->binary_to_base64(input, length, output, options);
-#    else
+#else
     return simdutf::binary_to_base64(input, length, output, options);
-#    endif
+#endif
 }
 
 inline simdutf::result simdutfBase64ToBinary(
     const char * input, size_t length, char * output, simdutf::base64_options options, simdutf::last_chunk_handling_options last_chunk)
 {
-#    if defined(__x86_64__)
+#if defined(__x86_64__)
     return simdutf::get_active_implementation()->base64_to_binary(input, length, output, options, last_chunk);
-#    else
+#else
     return simdutf::base64_to_binary(input, length, output, options, last_chunk);
-#    endif
+#endif
 }
 
 template<Base64Variant variant>
