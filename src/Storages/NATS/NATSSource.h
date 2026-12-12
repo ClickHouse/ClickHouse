@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/StreamingHandleErrorMode.h>
+#include <Formats/FormatSettings.h>
 #include <Processors/ISource.h>
 #include <Storages/NATS/INATSConsumer.h>
 #include <Storages/NATS/StorageNATS.h>
@@ -48,6 +49,11 @@ public:
     /// A source of a streaming cycle into the materialized views rather than of a direct `SELECT`.
     void setBackgroundStreaming(bool value) { background_streaming = value; }
 
+    /// The format settings for parsing the data consumed in the background, pinned to the engine context so the definer's
+    /// profile cannot change how the data is parsed (see `StreamingSQLSecurity::makeParsingFormatSettings`). A background
+    /// streaming source must set this; a direct `SELECT` leaves it empty, so the format uses `context`'s settings.
+    void setParsingFormatSettings(std::optional<FormatSettings> value) { parsing_format_settings = std::move(value); }
+
     bool wasConsumptionAborted() const { return consumption_aborted; }
 
 private:
@@ -83,6 +89,9 @@ private:
     bool commit_on_select = false;
     bool background_streaming = false;
     Stopwatch total_stopwatch {CLOCK_MONOTONIC_COARSE};
+    /// Pinned to the engine context when parsing as the definer, so the definer's profile cannot change how the data is
+    /// parsed. Empty for a direct `SELECT` and for parsing without a definer: then the format uses `context`'s settings.
+    std::optional<FormatSettings> parsing_format_settings;
 
     NATSSource(
         StorageNATS & storage_,

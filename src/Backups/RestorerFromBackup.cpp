@@ -38,6 +38,7 @@
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
 #include <Common/NamedCollections/NamedCollectionsBackup.h>
@@ -482,6 +483,15 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
         }
     };
 
+    /// Under `CHECK_ACCESS_ONLY` the initiator checks access on behalf of every host of `RESTORE ... ON CLUSTER`,
+    /// so it must predict whether each host will replace external engines with `Null` and thus need only the weaker
+    /// `TABLE_ENGINE Null` grant. A session value of the setting is forwarded to the hosts in the DDL entry, but each
+    /// host clamps that to its own constraints and may drop it, so a session value is not a reliable signal here.
+    /// Only a value written in the query's `SETTINGS` clause is sure to take effect on every host, so treat the
+    /// engines as replaced only then.
+    const bool engines_replaced_to_null
+        = replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING);
+
     {
         std::lock_guard lock{mutex};
         /// A host of `RESTORE ... ON CLUSTER` checks and creates the objects with the rights on the named collections of their
@@ -520,9 +530,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 const bool database_exists_so_nothing_is_created
                     = (mode != Mode::CHECK_ACCESS_ONLY) && DatabaseCatalog::instance().isDatabaseExist(database_name);
 
-                const bool engines_replaced_to_null
-                    = replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING);
-
                 if (!engines_replaced_to_null && !database_exists_so_nothing_is_created && database_info.create_database_query)
                 {
                     const auto & create = database_info.create_database_query->as<const ASTCreateQuery &>();
@@ -532,12 +539,15 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 }
 
                 /// The database is created by an internal query that checks nothing, so its engine is authorized here,
-                /// as for `CREATE`. Only a value in the query reaches the hosts of `ON CLUSTER`: a host may drop a session value.
+                /// as for `CREATE`. Under `CHECK_ACCESS_ONLY` a session value of the setting is forwarded to the hosts
+                /// in the DDL entry, but each host clamps that to its own constraints and may drop it, so a session
+                /// value is not a reliable signal here; only a value in the query's `SETTINGS` clause is sure to take
+                /// effect on every host, so treat the engine as replaced only then.
                 if (database_info.create_database_query)
                 {
                     const auto & create = database_info.create_database_query->as<const ASTCreateQuery &>();
                     const bool skipped = !getSkippedDatabaseEngine(database_info.create_database_query, context).empty()
-                        && replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING);
+                        && engines_replaced_to_null;
                     if (!skipped && create.storage && create.storage->engine)
                         required_access.emplace_back(AccessType::TABLE_ENGINE, create.storage->engine->name);
                 }
@@ -626,12 +636,13 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 
             const ASTCreateQuery & create = table_info.create_table_query->as<const ASTCreateQuery &>();
             const bool is_temporary = (table_name.database == DatabaseCatalog::TEMPORARY_DATABASE);
+            /// Temporary tables keep their engine.
+            const bool engine_replaced_to_null = !is_temporary && engines_replaced_to_null;
 
             /// The definition comes from the backup, and the table is created by an internal query that checks
             /// nothing, so settings that send the data elsewhere are authorized here, as for `CREATE`.
-            /// An external engine replaced by `Null` sends nothing, but temporary tables keep their engine.
-            if (restore_settings.create_table != RestoreTableCreationMode::kMustExist
-                && (is_temporary || !context->getSettingsRef()[Setting::restore_replace_external_engines_to_null]))
+            /// An external engine replaced by `Null` sends nothing.
+            if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && !engine_replaced_to_null)
                 required_access.append_range(StorageFactory::instance().getExportAccess(create));
 
             /// Engines with creation grants are never replaced by `Null`.
@@ -642,14 +653,17 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 const bool hosts_run_without_user = mode == Mode::CHECK_ACCESS_ONLY
                     && !(context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles]
                          && context->getSettingsRef()[Setting::distributed_ddl_entry_format_version] >= DDLLogEntry::INITIATOR_USER_VERSION);
-                required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context, hosts_run_without_user));
+                /// A table of a streaming engine parses the data it consumes with the rights of its definer, see
+                /// `StreamingSQLSecurity`. `Null` does not support `SQL SECURITY`, so such an engine replaced by it drops the clause.
+                if (!(engine_replaced_to_null && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(create)))
+                    required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context, hosts_run_without_user));
             }
 
             /// A skipped database creates none of its tables, so their targets are never written to. Only a value in the
             /// query skips it on every host.
             const auto database_it = database_infos.find(table_name.database);
             const bool database_skipped = (database_it != database_infos.end())
-                && replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING)
+                && engines_replaced_to_null
                 && !getSkippedDatabaseEngine(database_it->second.create_database_query, context).empty();
 
             /// The restored `CREATE` runs as internal, so `getRequiredAccess` imposes nothing; targets are authorized here.
@@ -690,16 +704,14 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     flags |= AccessType::CREATE_TABLE;
 
                 /// The hosts of `RESTORE ... ON CLUSTER` create the tables without the user, so the engines they will
-                /// create are checked here. Only a value in the query reaches every host: a host may drop a session value.
+                /// create are checked here.
                 if (mode == Mode::CHECK_ACCESS_ONLY)
                 {
-                    const bool hosts_replace_external_engines_to_null
-                        = replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING);
                     auto add_engine = [&](const ASTStorage & storage)
                     {
                         if (!storage.engine)
                             return;
-                        if (hosts_replace_external_engines_to_null
+                        if (engines_replaced_to_null
                             && StorageFactory::instance().getStorageFeatures(storage.engine->name).source_access_type)
                             required_access.emplace_back(AccessType::TABLE_ENGINE, "Null");
                         else

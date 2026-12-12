@@ -35,6 +35,7 @@
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <Poco/Util/AbstractConfiguration.h>
@@ -1071,6 +1072,11 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
 
     auto block_size = getMaxBlockSize();
 
+    /// Parse the messages with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `new_context`.
+    auto parsing_context = makeParsingContext(new_context, *metadata_snapshot);
+    /// Pin the format settings to the engine context, so the definer's profile cannot change how the data is parsed.
+    const auto parsing_format_settings = makeParsingFormatSettings(new_context, *metadata_snapshot);
+
     // Create a stream for each consumer and join them in a union stream
     std::vector<std::shared_ptr<NATSSource>> sources;
     Pipes pipes;
@@ -1082,11 +1088,12 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
         auto source = std::make_shared<NATSSource>(
             *this,
             storage_snapshot,
-            new_context,
+            parsing_context,
             column_names,
             block_size,
             (*nats_settings)[NATSSetting::nats_handle_error_mode],
             cycle_epoch);
+        source->setParsingFormatSettings(parsing_format_settings);
         sources.emplace_back(source);
         pipes.emplace_back(source);
 
@@ -1509,7 +1516,31 @@ void registerStorageNATS(StorageFactory & factory)
                 std::numeric_limits<int>::max(),
                 reconnect_wait);
 
-        return std::make_shared<StorageNATS>(
+        String definer_key_from_named_collection;
+        if (named_collection)
+        {
+            /// The credentials select the NATS account, and subjects are separate per account.
+            /// `nats_credential_file` is accepted only from a named collection in the server configuration, which SQL cannot alter.
+            definer_key_from_named_collection = StreamingSQLSecurity::findKeyFromNamedCollection(
+                *named_collection,
+                *args.storage_def,
+                {"nats_url",
+                 "nats_server_list",
+                 "nats_subjects",
+                 "nats_stream",
+                 "nats_format",
+                 "nats_username",
+                 "nats_password",
+                 "nats_token",
+                 "nats_credentials"});
+            if (definer_key_from_named_collection.empty())
+                definer_key_from_named_collection = StreamingSQLSecurity::findSchemaKeyFromNamedCollection(
+                    *named_collection, *args.storage_def, "nats_schema");
+            StreamingSQLSecurity::checkDefinerNotFromNamedCollection(
+                args.query, args.mode, named_collection->getName(), definer_key_from_named_collection);
+        }
+
+        auto storage = std::make_shared<StorageNATS>(
             args.table_id,
             args.getContext(),
             args.columns,
@@ -1518,6 +1549,9 @@ void registerStorageNATS(StorageFactory & factory)
             args.mode,
             authentication_determined_by_table,
             isFreshDefinition(args.mode));
+        if (named_collection)
+            storage->setDefinerKeyFromNamedCollection(named_collection->getName(), definer_key_from_named_collection);
+        return storage;
     };
 
     factory.registerStorage(
@@ -1531,6 +1565,7 @@ void registerStorageNATS(StorageFactory & factory)
         },
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::NATS,
             .named_collection_argument = true,
             .has_builtin_setting_fn = NATSSettings::hasBuiltin,
@@ -1843,7 +1878,7 @@ CREATE TABLE nats_jet_stream (
 
 JetStream tables give at-least-once delivery: a message is acknowledged only after it has been inserted into the dependent materialized views, so a message whose insert fails or is interrupted stays unacknowledged and is redelivered. Core NATS (without JetStream) has no acknowledgement or replay, so it is at-most-once and an interrupted message is lost.
 
-## Data durability {#data-durability}
+)DOCS_MD" + StreamingSQLSecurity::documentation("NATS(...)") + R"DOCS_MD(## Data durability {#data-durability}
 
 This section applies to JetStream only. Core NATS has no acknowledgements and is at-most-once, as described above, so it has no window in which an acknowledged message can be lost.
 

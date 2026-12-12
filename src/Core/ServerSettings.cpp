@@ -620,6 +620,19 @@ Refreshable materialized views always receive the defaults, regardless of this s
 Changing this setting affects only views created afterwards; the stored definitions of existing views stay unchanged.
 </Note>
 )", 0)  \
+    DECLARE(Bool, apply_default_sql_security_to_streaming_tables, false, R"(
+If true, a `CREATE TABLE` query of a table of a streaming engine (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`, `S3Queue`, `AzureQueue`) that specifies neither `DEFINER` nor `SQL SECURITY` gets the default from the [`default_streaming_table_sql_security`](/reference/settings/session-settings/default#default_streaming_table_sql_security) setting. With its default value, the table records the creating user as its definer and parses the data it consumes in the background with that user's permissions.
+
+If false, such a query is stored as written. The table parses the data it consumes without a user, as with `SQL SECURITY INVOKER`, so only literals are accepted where the format would evaluate an expression. To parse with the permissions of the creating user, specify `SQL SECURITY DEFINER`.
+
+A table can't have a definer if it takes the source of the data or the format from a [named collection](/reference/statements/create/named-collection). With this setting on, the injected default `DEFINER` makes `CREATE TABLE` of such a table fail, even though no clause was written. Either set the source and the format in the table definition instead of the named collection, or create the table with `SQL SECURITY INVOKER`. For `CREATE TABLE ... AS`, which can't carry the clause, set [`default_streaming_table_sql_security`](/reference/settings/session-settings/default#default_streaming_table_sql_security) to `INVOKER` for the query.
+
+A server of version 26.11 or older can't load a table with the `SQL SECURITY` clause. Enable this setting only when no server of a cluster, or of a `Replicated` database, runs such a version and no downgrade to it is planned.
+
+<Note>
+Changing this setting affects only tables created afterwards; the stored definitions of existing tables stay unchanged.
+</Note>
+)", 0)  \
     DECLARE(UInt64, max_build_vector_similarity_index_thread_pool_size, 16, R"(
 The maximum number of threads to use for building vector indexes.
 
