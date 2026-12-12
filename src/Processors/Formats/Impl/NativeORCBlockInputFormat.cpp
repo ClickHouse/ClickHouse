@@ -760,6 +760,24 @@ static bool isSameTypeAsInORCFile(const DataTypePtr & column_type, const ORC::Ty
     return nested_type->equals(*expect_nested_type);
 }
 
+/// Whether `subpath` is a subcolumn of the column that `orc_type` is read as without a hint (its inferred type).
+static bool isORCSubcolumn(const ORC::Type & orc_type, const String & subpath, const FormatSettings & format_settings)
+{
+    bool skipped = false;
+    auto type = parseORCType(&orc_type, true, false, nullptr, skipped, format_settings.max_parser_depth);
+    if (!type || skipped)
+        return false;
+    type = makeNullableRecursively(type, format_settings);
+    if (!type)
+        return false;
+    if (type->tryGetSubcolumnType(subpath))
+        return true;
+    if (!format_settings.orc.case_insensitive_column_matching)
+        return false;
+    const auto names = type->getSubcolumnNames();
+    return std::ranges::any_of(names, [&](const String & name) { return boost::iequals(name, subpath); });
+}
+
 static void buildORCSearchArgumentImpl(
     const KeyCondition & key_condition,
     const Block & header,
@@ -1919,6 +1937,15 @@ void NativeORCBlockInputFormat::prepareFileReader()
         }
         if (orc_type)
             updateIncludeTypeIds(adjusted_type, orc_type, ignore_case, include_typeids, requested_structs);
+        /// A subcolumn of a map (its keys, values or sizes) is read from the whole map.
+        else if (!column_mapper)
+        {
+            const String root_name = Nested::extractTableName(column.name);
+            const auto field = root_name == column.name ? std::nullopt : find_top_level_field(root_name);
+            const auto * root = field ? file_schema.getSubtype(*field) : nullptr;
+            if (root && root->getKind() == ORC::MAP && isORCSubcolumn(*root, column.name.substr(root_name.size() + 1), format_settings))
+                include_typeids.insert(root->getColumnId());
+        }
     }
 
     /// A requested struct none of whose requested fields is in the file is still read, through its narrowest field,
@@ -3891,6 +3918,27 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     return make_intrusive<DataTypeTuple>(types, names);
 }
 
+/// The hint of a map read for its flattened subcolumns `requests` (named below `root`): its key and value types, by
+/// position, when its keys and its values are both requested whole, else none.
+static DataTypePtr makeORCMapHintFromSubcolumns(const NamesAndTypesList & requests, const String & root, bool ignore_case)
+{
+    std::array<DataTypePtr, 2> sides;
+    for (const auto & request : requests)
+    {
+        const auto * array_type = typeid_cast<const DataTypeArray *>(request.type.get());
+        const String name = request.name.substr(root.size() + 1);
+        for (size_t side = 0; side < 2 && array_type; ++side)
+        {
+            const char * side_name = side == 0 ? "keys" : "values";
+            if (!sides[side] && (ignore_case ? boost::iequals(name, side_name) : name == side_name))
+                sides[side] = array_type->getNestedType();
+        }
+    }
+    if (!sides[0] || !sides[1])
+        return nullptr;
+    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{sides[0], sides[1]}, Strings{"keys", "values"}));
+}
+
 void ORCColumnToCHColumn::orcColumnsToCHChunk(
     Chunk & res,
     NameToColumnPtr & name_to_column_ptr,
@@ -3968,6 +4016,9 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                             case_insensitive_matching,
                             field_ids_cache);
                     }
+                    /// A map's hint is read by position, so it is built from its whole `keys` and `values` requests only.
+                    else if (!column_mapper && orc_kind == ORC::MAP)
+                        nested_table_type = makeORCMapHintFromSubcolumns(nested_columns, nested_table_name, case_insensitive_matching);
                     ColumnsWithTypeAndName cols = {readColumnFromORCColumn(
                         orc_column_with_type.first,
                         orc_column_with_type.second,
