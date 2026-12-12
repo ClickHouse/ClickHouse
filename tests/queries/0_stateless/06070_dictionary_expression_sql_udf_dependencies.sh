@@ -38,6 +38,7 @@ $CLICKHOUSE_CLIENT -q "SELECT dictGet('d_const', 'v', toUInt64(1))"
 # A call below the root of EXPRESSION is replaced by the body, so d_nested depends on d_cycle and d_cycle cannot depend on d_nested.
 $CLICKHOUSE_CLIENT -q "CREATE FUNCTION $g AS k -> dictGetString('${CLICKHOUSE_DATABASE}.d_cycle', 'v', k)"
 $CLICKHOUSE_CLIENT -q "CREATE DICTIONARY d_nested (k UInt64, v String EXPRESSION concat($g(k), '!')) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'src')) LAYOUT(FLAT()) LIFETIME(0)"
+$CLICKHOUSE_CLIENT -q "SHOW CREATE DICTIONARY d_nested"
 $CLICKHOUSE_CLIENT -q "SELECT arraySort(loading_dependencies_table) FROM system.tables WHERE database = currentDatabase() AND name = 'd_nested'"
 $CLICKHOUSE_CLIENT -q "
     CREATE DICTIONARY d_cycle (k UInt64, v String)
@@ -46,6 +47,10 @@ $CLICKHOUSE_CLIENT -q "
 " 2>&1 | grep -o -m1 'INFINITE_LOOP'
 # A string literal below the root is not SQL text.
 $CLICKHOUSE_CLIENT -q "CREATE DICTIONARY d_const_nested (k UInt64, v String EXPRESSION concat($c(v), '!')) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'src')) LAYOUT(FLAT()) LIFETIME(0)"
+$CLICKHOUSE_CLIENT -q "SELECT dictGet('d_const_nested', 'v', toUInt64(1))"
+# The stored body does not follow a new definition of the function.
+$CLICKHOUSE_CLIENT -q "CREATE OR REPLACE FUNCTION $c AS x -> 'w'"
+$CLICKHOUSE_CLIENT -q "SYSTEM RELOAD DICTIONARY d_const_nested"
 $CLICKHOUSE_CLIENT -q "SELECT dictGet('d_const_nested', 'v', toUInt64(1))"
 $CLICKHOUSE_CLIENT -q "
     DROP DICTIONARY d_const_nested;
