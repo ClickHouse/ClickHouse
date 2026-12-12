@@ -133,13 +133,31 @@ bool castToCompilableComparisonType(const IDataType * type, TypeList<Ts...>, aut
     return castTypeToEither<DataTypeNumber<Ts>...>(type, std::forward<decltype(f)>(f));
 }
 
+/// `Date`, `Date32` and `DateTime`, which are the numbers of days or seconds they hold.
+bool isDateLike(const IDataType & type)
+{
+    const WhichDataType which(type);
+    return which.isDateOrDate32() || which.isDateTime();
+}
+
+/// The type a value is compared as. `FunctionComparison` compares a float with a `Decimal` as two `Float64`, and a
+/// `Decimal32` or `Decimal64` converts to `Float64` the same way here and in `DecimalUtils::convertTo`: its integer
+/// divided by the multiplier of its scale. A wider `Decimal` is not compiled: its integer converts through `long double`,
+/// rounded twice.
+const IDataType * comparedAs(const IDataType * type, const IDataType * other)
+{
+    static const DataTypeFloat64 float64;
+    const WhichDataType which(*type);
+    return (which.isDecimal32() || which.isDecimal64()) && WhichDataType(*other).isNativeFloat() ? &float64 : type;
+}
+
 /// Returns false if the comparison of the types is not compiled: one of them is not a native number,
 /// or they do not have a common native type (it is wider than 64 bits).
 bool findCompiledComparisonType(const IDataType * left_type, const IDataType * right_type, CompiledComparisonType & res)
 {
-    return castToCompilableComparisonType(left_type, CompilableComparisonTypes{}, [&](const auto & left)
+    return castToCompilableComparisonType(comparedAs(left_type, right_type), CompilableComparisonTypes{}, [&](const auto & left)
     {
-        return castToCompilableComparisonType(right_type, CompilableComparisonTypes{}, [&](const auto & right)
+        return castToCompilableComparisonType(comparedAs(right_type, left_type), CompilableComparisonTypes{}, [&](const auto & right)
         {
             using LeftType = typename std::decay_t<decltype(left)>::FieldType;
             using RightType = typename std::decay_t<decltype(right)>::FieldType;
@@ -166,12 +184,10 @@ bool isCompilableComparison(const DataTypes & arguments, const DataTypePtr & res
     if (!canBeNativeType(*arguments[0]) || !canBeNativeType(*arguments[1]) || !canBeNativeType(*result_type))
         return false;
 
-    WhichDataType data_type_lhs(arguments[0]);
-    WhichDataType data_type_rhs(arguments[1]);
-    /// TODO support date/date32
-    if ((data_type_lhs.isDateOrDate32() || data_type_lhs.isDateTime()) ||
-        (data_type_rhs.isDateOrDate32() || data_type_rhs.isDateTime()))
-        return false;
+    /// A date is compared with a date of the same type, as the numbers that hold them. One of another type, of a
+    /// `DateTime` with a `Date` or of a date with a number, is converted first.
+    if (isDateLike(*arguments[0]) || isDateLike(*arguments[1]))
+        return arguments[0]->equals(*arguments[1]);
 
     CompiledComparisonType promoted;
     return findCompiledComparisonType(arguments[0].get(), arguments[1].get(), promoted);
@@ -182,14 +198,20 @@ llvm::Value * compileComparison(
 {
     chassert(2 == arguments.size());
 
+    auto & b = static_cast<llvm::IRBuilder<> &>(builder);
+    if (isDateLike(*arguments[0].type))
+    {
+        const bool is_signed = WhichDataType(arguments[0].type).isDate32();
+        return b.CreateSelect(compile_operation(b, arguments[0].value, arguments[1].value, is_signed), b.getInt8(1), b.getInt8(0));
+    }
+
     CompiledComparisonType promoted;
     if (!findCompiledComparisonType(arguments[0].type.get(), arguments[1].type.get(), promoted))
         return nullptr;
 
     auto promoted_type = promoted.create();
-    auto & b = static_cast<llvm::IRBuilder<> &>(builder);
-    auto * left_value = nativeCast(b, arguments[0], promoted_type);
-    auto * right_value = nativeCast(b, arguments[1], promoted_type);
+    auto * left_value = nativeCastWithDecimalScale(b, arguments[0], promoted_type);
+    auto * right_value = nativeCastWithDecimalScale(b, arguments[1], promoted_type);
     return b.CreateSelect(compile_operation(b, left_value, right_value, promoted.is_signed), b.getInt8(1), b.getInt8(0));
 }
 
