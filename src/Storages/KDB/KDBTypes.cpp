@@ -617,6 +617,18 @@ DataTypePtr getPartitionDataType(PartitionKind kind)
     }
 }
 
+void checkTypeOfPartitionColumnToInsert(PartitionKind kind, const DataTypePtr & type)
+{
+    DataTypePtr inner = removeNullable(removeLowCardinality(type));
+    bool has_dates = kind == PartitionKind::Date || kind == PartitionKind::Month;
+    bool suitable = has_dates ? (isDate(inner) || isDate32(inner)) : isInteger(inner);
+    if (!suitable)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The column `{}` tells the partitions of a kdb+ table, so the values to insert have to be {}, and they are of the type {}. "
+            "Convert them in the query",
+            partitionColumnName(kind), has_dates ? "of the type `Date` or `Date32`" : "integers", type->getName());
+}
+
 namespace
 {
 

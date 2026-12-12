@@ -1,0 +1,28 @@
+--- A new partition gets the columns of the table
+2024-01-01	1	2
+2024-01-02	10	20
+date	Date32
+x	Nullable(Int64)
+y	Nullable(Int64)
+--- The partitions and the columns of the new one
+2024.01.01 2024.01.02
+x y
+--- The last partition tells the columns of the table
+2023-12-31	7
+2023-12-31	8
+2024-01-01	1
+2024-01-02	10
+--- A year or a number that is out of the range
+2023	1
+9999	2
+0	2
+2147483647	1
+--- The types of the values of the partitions
+Nothing is created
+2024-03-04	1
+2024-03-05	2
+99	a
+--- The partitions of the tables
+2023 9999
+0 2147483647
+0099 sym

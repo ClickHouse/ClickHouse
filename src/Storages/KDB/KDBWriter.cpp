@@ -18,6 +18,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <IO/PlatformFileIO.h>
 #include <Interpreters/castColumn.h>
 
@@ -468,20 +469,45 @@ void TableWriter::removeCreatedSymbolsFiles(const fs::path & directory)
     }
 }
 
+void TableWriter::loadColumnsOfExistingPartitions()
+{
+    if (existing_columns_loaded)
+        return;
+    existing_columns_loaded = true;
+
+    if (!partition_kind || location.parts.empty())
+        return;
+
+    /// The last partition tells the columns of the table, as it does for kdb+ and for the queries that read.
+    for (const auto & existing : readSplayedTableColumns(location.parts.back().path, location.root, domains))
+    {
+        existing_names.push_back(existing.name);
+        /// A column of lists that are all empty does not tell what its lists are made of.
+        /// The type of the column to insert tells that for the new partition.
+        if (existing.kind_is_told)
+            existing_kinds.emplace(existing.name, existing.kind);
+    }
+}
+
+void TableWriter::checkColumnsForNewPartition(const Block & block)
+{
+    loadColumnsOfExistingPartitions();
+    if (existing_names.empty())
+        return;
+
+    bool same_columns = existing_names.size() == block.columns();
+    for (const auto & name : existing_names)
+        same_columns = same_columns && block.has(name);
+    if (!same_columns)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Cannot insert into a new partition of the kdb+ table {} of {}: the table has the columns ({}), and the columns to insert are ({}). "
+            "All columns of the table and nothing else have to be inserted",
+            location.table_name, location.root, fmt::join(existing_names, ", "), fmt::join(block.getNames(), ", "));
+}
+
 ColumnKind TableWriter::getKindForNewColumn(const ColumnWithTypeAndName & column)
 {
-    if (partition_kind && !existing_kinds_loaded)
-    {
-        existing_kinds_loaded = true;
-        if (!location.parts.empty())
-            for (const auto & existing : readSplayedTableColumns(location.parts.back().path, location.root, domains))
-            {
-                /// A column of lists that are all empty does not tell what its lists are made of.
-                /// The type of the column to insert tells that for the new partition.
-                if (existing.kind_is_told)
-                    existing_kinds.emplace(existing.name, existing.kind);
-            }
-    }
+    loadColumnsOfExistingPartitions();
 
     auto it = existing_kinds.find(column.name);
     if (it != existing_kinds.end())
@@ -515,9 +541,13 @@ void TableWriter::write(const Block & block_)
     }
 
     /// The column of the partition is not stored: its value is the name of the directory.
+    /// A number is converted without a loss, so that a value out of the range is refused and does not become another partition.
     String partition_column_name = partitionColumnName(*partition_kind);
-    ColumnPtr partition_column
-        = castColumn(block.getByName(partition_column_name), getPartitionDataType(*partition_kind))->convertToFullColumnIfConst();
+    bool partition_is_number = *partition_kind == PartitionKind::Year || *partition_kind == PartitionKind::Int;
+    ColumnPtr partition_column = partition_is_number
+        ? castColumnAccurate(block.getByName(partition_column_name), make_intrusive<DataTypeInt64>())
+        : castColumn(block.getByName(partition_column_name), getPartitionDataType(*partition_kind));
+    partition_column = partition_column->convertToFullColumnIfConst();
     block.erase(partition_column_name);
 
     size_t rows = block.rows();
@@ -540,12 +570,6 @@ void TableWriter::write(const Block & block_)
             break;
         }
         case PartitionKind::Year:
-        {
-            const auto & data = assert_cast<const ColumnInt32 &>(*partition_column).getData();
-            for (size_t i = 0; i < rows; ++i)
-                values[i] = data[i];
-            break;
-        }
         case PartitionKind::Int:
         {
             const auto & data = assert_cast<const ColumnInt64 &>(*partition_column).getData();
@@ -566,12 +590,21 @@ void TableWriter::write(const Block & block_)
         selector[i] = it->second;
     }
 
+    /// Checked before the rows of the block go anywhere: the values that cannot be partitions, and the columns of the new partitions.
+    bool has_new_partitions = false;
+    for (Int64 value : distinct_values)
+    {
+        if (partition_paths.contains(value))
+            continue;
+        partition_paths.emplace(value, getPathForNewPartition(location, value));
+        has_new_partitions = true;
+    }
+    if (has_new_partitions)
+        checkColumnsForNewPartition(block);
+
     auto append_to_partition = [&](Int64 value, const Block & rows_of_partition)
     {
-        auto it = partition_paths.find(value);
-        if (it == partition_paths.end())
-            it = partition_paths.emplace(value, getPathForNewPartition(location, value)).first;
-        appendToSplayedTable(it->second, rows_of_partition);
+        appendToSplayedTable(partition_paths.at(value), rows_of_partition);
     };
 
     if (distinct_values.size() == 1)
@@ -609,7 +642,9 @@ void TableWriter::appendToSplayedTable(const String & table_path, const Block & 
     {
         if (is_new_table)
         {
-            names = block.getNames();
+            /// A new partition has the columns of the table in the order of the table.
+            checkColumnsForNewPartition(block);
+            names = existing_names.empty() ? block.getNames() : existing_names;
             for (const auto & name : names)
                 if (!isSafeFileName(name))
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,

@@ -95,6 +95,13 @@ private:
     /// What a column that a new directory gets is written as.
     ColumnKind getKindForNewColumn(const ColumnWithTypeAndName & column);
 
+    /// Loads the columns of the last of the partitions where the table is, if it is in some.
+    void loadColumnsOfExistingPartitions();
+
+    /// A new partition of a table that is in other partitions gets the columns of the table and nothing else:
+    /// throws if the columns of the block are other ones.
+    void checkColumnsForNewPartition(const Block & block);
+
     SymbolsFileWriter & getSymbolsFileWriter(const String & path);
 
     /// After a failed attempt to create a table in `directory`: removes the files of the symbols of lists that were created
@@ -109,9 +116,10 @@ private:
 
     /// The directories of the partitions by their values.
     UnorderedMapWithMemoryTracking<Int64, String> partition_paths;
-    /// What the columns of the existing partitions hold: the new partitions get the same.
+    /// The columns of the existing partitions and what they hold: the new partitions get the same.
+    Names existing_names;
     UnorderedMapWithMemoryTracking<String, ColumnKind> existing_kinds;
-    bool existing_kinds_loaded = false;
+    bool existing_columns_loaded = false;
 
     UnorderedMapWithMemoryTracking<String, std::unique_ptr<SymbolsFileWriter>> symbols_files;
     SymbolDomainCache domains;

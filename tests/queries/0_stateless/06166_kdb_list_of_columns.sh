@@ -41,7 +41,8 @@ function check_incomplete()
         INSERT INTO FUNCTION kdb('$DIR/t') SELECT 5 AS a, 6 AS b; -- { serverError INCORRECT_DATA }
         -- The other partitions are fine, but the rows of the table are not all there.
         SELECT count() FROM kdb('$DIR/db', 't'); -- { serverError INCORRECT_DATA }
-        SELECT * FROM kdb('$DIR/db', 't'); -- { serverError INCORRECT_DATA }
+        -- Not the rows themselves: the rows of the other partitions can be there before the error.
+        SELECT sum(a) FROM kdb('$DIR/db', 't'); -- { serverError INCORRECT_DATA }
         INSERT INTO FUNCTION kdb('$DIR/db', 't') PARTITION BY int SELECT 1 AS int, 11 AS a; -- { serverError INCORRECT_DATA }
     "
 }

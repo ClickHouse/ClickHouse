@@ -617,6 +617,7 @@ SinkToStoragePtr StorageKDB::write(const ASTPtr &, const StorageMetadataPtr & me
                 partition_column_name, partition_column_name);
         if (header.columns() < 2)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "A partitioned kdb+ table has to have columns besides the column of its partitions");
+        checkTypeOfPartitionColumnToInsert(*partition_kind, header.getByName(partition_column_name).type);
     }
 
     return std::make_shared<KDBSink>(
@@ -759,6 +760,8 @@ ENGINE = KDB('/db', 'trade') PARTITION BY date;
 
 An `INSERT` creates the directories of the new partitions and appends rows to the tables in the partitions that exist. The partitions by year are from 0 to 9999, and the partitions by number are from 0 to 2147483647.
 
+The values of the column of the partitions that an `INSERT` gets have to be of the type `Date` or `Date32` for `date` and `month`, and integers for `year` and `int`: convert the values of other types in the query. A value that cannot be a partition, such as the year 10000 or a negative number, is not inserted, and neither are the other rows of its block: the query fails.
+
 A name of four digits is a year, and it is a number as well, so the names do not always tell if the partitions are years or numbers. If all names are numbers, `PARTITION BY year` or `PARTITION BY int` decides for the table: in the `CREATE TABLE` query of a `KDB` table, or in an `INSERT` into the `kdb` table function. A table that is partitioned by year has the partitions with the names of four digits only, and a table that is partitioned by number has all of them. Without `PARTITION BY`, the names decide, as they do for kdb+: a query that reads a table with the `kdb` table function gets the column `year` if all names have four digits, and the column `int` otherwise.
 
 A partition has a table if the directory of the table has the file `.d` there. An `INSERT` writes this file last, under another name (`.d.tmp`), and gives it its name when it is complete, so a table in a partition that is being written for the first time is not seen until all of it is there. A file `.d` that is empty, lists no columns or ends in the middle of a name is an error, not a table without columns.
@@ -845,7 +848,7 @@ When rows are appended to a table that exists, the files tell the types: the val
 
 An `INSERT` appends rows to the files of the columns, and creates the table, the partitions and the file of symbols that do not exist yet. An `INSERT` of no rows creates an empty splayed table. It does not create a partitioned table: there is no partition for it to be in.
 
-- The columns to insert have to be all columns of the kdb+ table, and nothing else.
+- The columns to insert have to be all columns of the kdb+ table, and nothing else. A new partition of a table that is in other partitions gets the columns of the table (of its latest partition), in their order.
 - An `INSERT` into the `kdb` table function of a table that exists gives the columns of the query to the columns of the table by position, and converts the values as every `INSERT ... SELECT` does: an integer that does not fit into the type of the column wraps around. Insert the values of the types of the table, or insert into a `KDB` table whose columns are declared with the types of the query: then such a value is not inserted, and the query fails.
 - The files of a column keep their format: a table that was written by an old version of kdb+ stays readable by it. New tables are written in the format of kdb+ 3.6 and newer versions.
 - The attributes of the columns that have rows appended (`s#`, `u#`, `p#`, `g#`) are removed, with their indices, because the new rows can break them. Set them again in kdb+ if needed.

@@ -124,6 +124,11 @@ enum class PartitionKind : uint8_t
 const char * partitionColumnName(PartitionKind kind);
 DataTypePtr getPartitionDataType(PartitionKind kind);
 
+/// The values of the column of the partitions choose the directories for the rows, so the column to insert has to be
+/// of a type whose values are the partitions without a conversion that can change them: a date for `date` and `month`,
+/// an integer for `year` and `int`. Throws if `type` is another one.
+void checkTypeOfPartitionColumnToInsert(PartitionKind kind, const DataTypePtr & type);
+
 /// Parses the name of a partition directory: `2024.01.31`, `2024.01`, `2024` or `17`.
 /// The value is the number of days since 1970-01-01 for `Date` and `Month` (the first day of the month), and the number itself otherwise.
 bool tryParsePartitionName(std::string_view name, PartitionKind & kind, Int64 & value);
