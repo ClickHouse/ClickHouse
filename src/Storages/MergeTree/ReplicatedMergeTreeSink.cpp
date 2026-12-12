@@ -1,3 +1,5 @@
+#include <Common/timespanFromSeconds.h>
+#include <base/pathToString.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeQuorumEntry.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeSink.h>
@@ -50,6 +52,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool async_insert_use_deduplication_cache;
     extern const SettingsFloat insert_keeper_fault_injection_probability;
     extern const SettingsUInt64 insert_keeper_fault_injection_seed;
     extern const SettingsUInt64 insert_keeper_max_retries;
@@ -233,15 +236,15 @@ size_t ReplicatedMergeTreeSink::checkQuorumPrecondition(const ZooKeeperWithFault
             if (storage.is_readonly && storage.shutdown_prepared_called)
                 throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode due to shutdown: replica_path={}", storage.replica_path);
 
-            quorum_info.status_path = fs::path(storage.zookeeper_path) / "quorum" / "status";
+            quorum_info.status_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "status");
 
-            Strings replicas = zookeeper->getChildren(fs::path(storage.zookeeper_path) / "replicas");
+            Strings replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(storage.zookeeper_path, "replicas"));
 
             Strings exists_paths;
             exists_paths.reserve(replicas.size());
             for (const auto & replica : replicas)
                 if (replica != storage.replica_name)
-                    exists_paths.emplace_back(fs::path(storage.zookeeper_path) / "replicas" / replica / "is_active");
+                    exists_paths.emplace_back(zkutil::joinZooKeeperPath(storage.zookeeper_path, "replicas", replica, "is_active"));
 
             auto exists_result = zookeeper->exists(exists_paths);
             auto get_results = zookeeper->get(Strings{storage.replica_path + "/is_active", storage.replica_path + "/host"});
@@ -684,7 +687,7 @@ bool ReplicatedMergeTreeSink::writeExistingPart(MergeTreeData::MutableDataPartPt
             {
                 /// Part came from ATTACH PART - rename back to detached/ (remove attaching_ prefix)
                 fs::path new_relative_path = fs::path("detached") / part->getNewName(part->info);
-                part->renameTo(new_relative_path, false);
+                part->renameTo(pathToGenericString(new_relative_path), false);
             }
             else if (part_dir.starts_with("tmp_restore_" + part->name))
             {
@@ -817,9 +820,9 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
                 *  which indicates that the quorum has been reached.
                 */
 
-            quorum_info.status_path = fs::path(storage.zookeeper_path) / "quorum" / "status";
+            quorum_info.status_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "status");
             if (quorum_parallel)
-                quorum_info.status_path = fs::path(storage.zookeeper_path) / "quorum" / "parallel" / retry_context.actual_part_name;
+                quorum_info.status_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "parallel", retry_context.actual_part_name);
 
             ops.emplace_back(
                     zkutil::makeCreateRequest(
@@ -867,9 +870,10 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         log_entry.quorum = getQuorumSize(total_replicas_count);
         log_entry.new_part_format = part->getFormat();
 
-        if (!is_async_insert && !deduplication_hashes.empty() && deduplicate)
+        /// An async part has one id per squashed insert; only a failed quorum reads them.
+        if (!deduplication_hashes.empty() && deduplicate && (!is_async_insert || log_entry.quorum))
         {
-            chassert(deduplication_hashes.size() == 1);
+            chassert(is_async_insert || deduplication_hashes.size() == 1);
             log_entry.deduplication_block_ids = deduplication_block_ids;
         }
 
@@ -882,13 +886,13 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
     auto sleep_before_commit_for_tests = [&] ()
     {
-        auto sleep_before_commit_local_part_in_replicated_table_ms = (*storage.getSettings())[MergeTreeSetting::sleep_before_commit_local_part_in_replicated_table_ms];
-        if (sleep_before_commit_local_part_in_replicated_table_ms.totalMilliseconds())
-        {
-            LOG_INFO(log, "committing part {}, triggered sleep_before_commit_local_part_in_replicated_table_ms {}",
-                     part->name, sleep_before_commit_local_part_in_replicated_table_ms.totalMilliseconds());
-            sleepForMilliseconds(sleep_before_commit_local_part_in_replicated_table_ms.totalMilliseconds());
-        }
+        const UInt64 sleep_ms = (*storage.getSettings())[MergeTreeSetting::sleep_before_commit_local_part_in_replicated_table_ms].totalMilliseconds();
+        if (!sleep_ms)
+            return;
+        LOG_INFO(log, "committing part {}, triggered sleep_before_commit_local_part_in_replicated_table_ms {}", part->name, sleep_ms);
+        /// Ends at server shutdown, which waits for asynchronous inserts before it shuts down the tables.
+        for (UInt64 slept_ms = 0; slept_ms < sleep_ms && !context->isShutdownCalled(); slept_ms += 100)
+            sleepForMilliseconds(std::min<UInt64>(100, sleep_ms - slept_ms));
     };
 
     auto commit_new_part_stage = [&]() -> CommitRetryContext::Stages
@@ -921,7 +925,7 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         }
 
         UInt64 checked_cache_version = 0;
-        if (is_async_insert)
+        if (is_async_insert && settings[Setting::async_insert_use_deduplication_cache])
         {
             /// prefilter by cache
             auto cache_conflicts = storage.deduplication_hashes_cache.detectConflicts(deduplication_hashes, deduplication_cache_min_version);
@@ -1107,10 +1111,10 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
                     fiu_do_on(FailPoints::replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault, { zookeeper->forceFailureBeforeOperation(); });
                     FailPointInjection::pauseFailPoint(FailPoints::replicated_merge_tree_insert_retry_pause);
                     zookeeper->setKeeper(storage.getZooKeeper());
-                    node_exists = zookeeper->exists(fs::path(storage.replica_path) / "parts" / part->name);
+                    node_exists = zookeeper->exists(zkutil::joinZooKeeperPath(storage.replica_path, "parts", part->name));
                     quorum_fail_exists
                         = isQuorumEnabled()
-                        && zookeeper->exists(fs::path(storage.zookeeper_path) / "quorum" / "failed_parts" / part->name);
+                        && zookeeper->exists(zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "failed_parts", part->name));
                 });
             }
             catch (...)
@@ -1378,7 +1382,7 @@ void ReplicatedMergeTreeSink::waitForQuorum(
             if (elapsed_ms >= quorum_timeout_ms)
                 break;
 
-            if (event->tryWait(std::min<UInt64>(quorum_wait_step_ms, quorum_timeout_ms - elapsed_ms)))
+            if (event->tryWait(toPocoMilliseconds(std::min<UInt64>(quorum_wait_step_ms, quorum_timeout_ms - elapsed_ms))))
             {
                 quorum_updated = true;
                 break;
@@ -1454,9 +1458,9 @@ void ReplicatedMergeTreeSink::resolveQuorum(const ZooKeeperWithFaultInjectionPtr
     ProfileEvents::increment(ProfileEvents::QuorumParts);
     ProfileEventTimeIncrement<Microseconds> duplication_elapsed(ProfileEvents::QuorumWaitMicroseconds);
 
-    quorum_info.status_path = fs::path(storage.zookeeper_path) / "quorum" / "status";
+    quorum_info.status_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "status");
     if (quorum_parallel)
-        quorum_info.status_path = fs::path(storage.zookeeper_path) / "quorum" / "parallel" / actual_part_name;
+        quorum_info.status_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "parallel", actual_part_name);
 
     const auto & settings = context->getSettingsRef();
     ZooKeeperRetriesControl quorum_retries_ctl(

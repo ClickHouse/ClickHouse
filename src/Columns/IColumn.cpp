@@ -107,7 +107,7 @@ void IColumn::updateHashWithValueRange(size_t begin, size_t end, SipHash & hash)
         updateHashWithValue(i, hash);
 }
 
-ColumnPtr IColumn::createWithOffsets(const Offsets & offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
+ColumnPtr IColumn::createWithOffsets(OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
 {
     if (offsets.size() + shift != size())
         throw Exception(
@@ -139,7 +139,7 @@ ColumnPtr IColumn::createWithOffsets(const Offsets & offsets, const ColumnConst 
     return res;
 }
 
-size_t IColumn::estimateCardinalityInPermutedRange(const IColumn::Permutation & /*permutation*/, const EqualRange & equal_range) const
+size_t IColumn::estimateCardinalityInPermutedRange(IColumn::PermutationView /*permutation*/, const EqualRange & equal_range) const
 {
     return equal_range.size();
 }
@@ -351,7 +351,7 @@ bool isColumnConst(const IColumn & column)
 }
 
 template <typename Derived, typename Parent>
-VectorWithMemoryTracking<MutableColumnPtr> IColumnHelper<Derived, Parent>::scatter(size_t num_columns, const IColumn::Selector & selector) const
+VectorWithMemoryTracking<MutableColumnPtr> IColumnHelper<Derived, Parent>::scatter(size_t num_columns, IColumn::SelectorView selector) const
 {
     const auto & self = static_cast<const Derived &>(*this);
     size_t num_rows = self.size();
@@ -383,7 +383,7 @@ void IColumnHelper<Derived, Parent>::gather(ColumnGathererStream & gatherer)
 }
 
 void IColumn::insertFromEither(
-    const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, const Filter & condition)
+    const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, FilterView condition)
 {
     for (size_t row = 0; row < condition.size(); ++row)
     {
@@ -395,7 +395,7 @@ void IColumn::insertFromEither(
 }
 
 template <bool src_true_is_const, bool src_false_is_const, typename Derived>
-static void insertFromEitherImpl(Derived & dst, const IColumn & src_true, const IColumn & src_false, const IColumn::Filter & condition)
+static void insertFromEitherImpl(Derived & dst, const IColumn & src_true, const IColumn & src_false, IColumn::FilterView condition)
 {
     static constexpr size_t chunk_size = 64;
 
@@ -447,7 +447,7 @@ static void insertFromEitherImpl(Derived & dst, const IColumn & src_true, const 
 
 template <typename Derived, typename Parent>
 void IColumnHelper<Derived, Parent>::insertFromEither(
-    const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, const IColumn::Filter & condition)
+    const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, IColumn::FilterView condition)
 {
     auto & dst = static_cast<Derived &>(*this);
     if (src_true_is_const && src_false_is_const)
@@ -463,7 +463,7 @@ void IColumnHelper<Derived, Parent>::insertFromEither(
 template <typename Derived, bool reversed>
 void compareColumnImpl(
     const Derived & lhs,
-    const Derived & rhs,
+    const IColumn & rhs,
     size_t rhs_row_num,
     PaddedPODArray<UInt64> * row_indexes [[maybe_unused]],
     PaddedPODArray<Int8> & compare_results,
@@ -481,9 +481,9 @@ void compareColumnImpl(
 
     for (size_t row = 0; row < num_rows; ++row)
     {
+        /// `compareAt` promises only the sign: the generic `memcmpSmallAllowOverflow15` returns the byte difference.
         int res = lhs.compareAt(row, rhs_row_num, rhs, nan_direction_hint);
-        chassert(res == 1 || res == -1 || res == 0);
-        compare_results[row] = static_cast<Int8>(res);
+        compare_results[row] = static_cast<Int8>((res > 0) - (res < 0));
 
         if constexpr (reversed)
             compare_results[row] = -compare_results[row];
@@ -493,7 +493,7 @@ void compareColumnImpl(
 template <typename Derived, bool reversed>
 void compareWithIndexImpl(
     const Derived & lhs,
-    const Derived & rhs,
+    const IColumn & rhs,
     size_t rhs_row_num,
     PaddedPODArray<UInt64> * row_indexes [[maybe_unused]],
     PaddedPODArray<Int8> & compare_results,
@@ -512,9 +512,9 @@ void compareWithIndexImpl(
     UInt64 * next_index = row_indexes->data();
     for (auto row : *row_indexes)
     {
+        /// `compareAt` promises only the sign: the generic `memcmpSmallAllowOverflow15` returns the byte difference.
         int res = lhs.compareAt(row, rhs_row_num, rhs, nan_direction_hint);
-        chassert(res == 1 || res == -1 || res == 0);
-        compare_results[row] = static_cast<Int8>(res);
+        compare_results[row] = static_cast<Int8>((res > 0) - (res < 0));
 
         if constexpr (reversed)
             compare_results[row] = -compare_results[row];
@@ -540,21 +540,20 @@ void IColumnHelper<Derived, Parent>::compareColumn(
     int nan_direction_hint) const
 {
     const auto & lhs = static_cast<const Derived &>(*this);
-    const auto & rhs = static_cast<const Derived &>(rhs_base);
     if (direction < 0)
     {
         if (row_indexes)
-            compareWithIndexImpl<Derived, true>(lhs, rhs, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+            compareWithIndexImpl<Derived, true>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
         else
-            compareColumnImpl<Derived, true>(lhs, rhs, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+            compareColumnImpl<Derived, true>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
     }
     else if (row_indexes)
     {
-        compareWithIndexImpl<Derived, false>(lhs, rhs, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+        compareWithIndexImpl<Derived, false>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
     }
     else
     {
-        compareColumnImpl<Derived, false>(lhs, rhs, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+        compareColumnImpl<Derived, false>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
     }
 }
 
@@ -1079,12 +1078,14 @@ template class IColumnHelper<ColumnVector<UInt32>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<UInt64>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<UInt128>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<UInt256>, ColumnFixedSizeHelper>;
+template class IColumnHelper<ColumnVector<UInt512>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<Int8>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<Int16>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<Int32>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<Int64>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<Int128>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<Int256>, ColumnFixedSizeHelper>;
+template class IColumnHelper<ColumnVector<Int512>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<BFloat16>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<Float32>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<Float64>, ColumnFixedSizeHelper>;
@@ -1096,6 +1097,7 @@ template class IColumnHelper<ColumnDecimal<Decimal32>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnDecimal<Decimal64>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnDecimal<Decimal128>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnDecimal<Decimal256>, ColumnFixedSizeHelper>;
+template class IColumnHelper<ColumnDecimal<Decimal512>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnDecimal<DateTime64>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnDecimal<Time64>, ColumnFixedSizeHelper>;
 

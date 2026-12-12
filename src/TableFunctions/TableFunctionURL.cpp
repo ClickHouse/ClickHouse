@@ -24,6 +24,7 @@
 
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromVector.h>
+#include <IO/parseURI.h>
 #include <Storages/HivePartitioningUtils.h>
 
 
@@ -481,7 +482,7 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
         {
             columns = StorageURL::getTableStructureAndFormatFromData(
                 filename,
-                chooseCompressionMethod(Poco::URI(filename).getPath(), compression_method),
+                chooseCompressionMethod(parseURI(filename).getPath(), compression_method),
                 configuration.headers,
                 std::nullopt,
                 context,
@@ -492,7 +493,7 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
         {
             columns = StorageURL::getTableStructureFromData(format,
                 filename,
-                chooseCompressionMethod(Poco::URI(filename).getPath(), compression_method),
+                chooseCompressionMethod(parseURI(filename).getPath(), compression_method),
                 configuration.headers,
                 std::nullopt,
                 context,
@@ -713,6 +714,6 @@ SELECT * FROM url('tests/queries/0_stateless/data_csv/data.csv', CSV) LIMIT 3;
 ## Related {#related}
 
 - [Virtual columns](/reference/engines/table-engines/index#table_engines-virtual_columns)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, urlSecretArguments(0));
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, urlSecretArguments(0), {.named_collection_argument = 0});
 }
 }

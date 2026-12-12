@@ -2,7 +2,6 @@
 
 #include <Storages/System/IStorageSystemOneBlock.h>
 
-
 namespace zkutil
 {
 struct ZooKeeperArgs;

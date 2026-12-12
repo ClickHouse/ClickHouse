@@ -365,9 +365,7 @@ bool namesNonDeterministicRegularFunction(const String & name, const ContextPtr 
     return false;
 }
 
-/// Calls `f` on each sub-AST of `ast` until a call returns true, and returns whether one did.
-/// Besides `children`, these are the `lambda` and `parameters` of `ASTColumnsApplyTransformer`:
-/// its `clone` copies them by hand rather than through `cloneChildren`, so neither is a child.
+/// Calls `f` on each child of `ast` until a call returns true, and returns whether one did.
 template <typename F>
 bool anyChild(const ASTPtr & ast, F && f)
 {
@@ -375,14 +373,6 @@ bool anyChild(const ASTPtr & ast, F && f)
     {
         if (f(child))
             return true;
-    }
-    if (const auto * apply = ast->as<ASTColumnsApplyTransformer>())
-    {
-        for (const auto & member : {apply->lambda, apply->parameters})
-        {
-            if (member && f(member))
-                return true;
-        }
     }
     return false;
 }
@@ -1113,7 +1103,7 @@ bool referencesDistributedTableAnywhere(const ASTPtr & ast, const ContextPtr & c
             database = context->getCurrentDatabase();
         try
         {
-            auto storage = DatabaseCatalog::instance().tryGetTable({database, table_id->shortName()}, context);
+            auto storage = DatabaseCatalog::instance().tryGetTable({database, table_id->getTableName()}, context);
             if (storage && storage->getName() == "Distributed")
                 return true;
         }
@@ -1150,7 +1140,7 @@ bool referencesUnscreenedDefinitionAnywhere(const ASTPtr & ast, const ContextPtr
             /// Resolve the name as a read resolves it: a temporary view lives in the session
             /// namespace, not a database, and a `{name:Identifier}` placeholder has no name
             /// until substitution. A name that does not resolve cannot be proven safe.
-            const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->shortName()});
+            const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->getTableName()});
             if (!resolved)
                 return true;
 
@@ -1306,7 +1296,7 @@ void collectReadParts(const ASTPtr & ast, const ContextPtr & context, Strings & 
     if (const auto * table_id = ast->as<ASTTableIdentifier>();
         table_id && (table_id->compound() || !from_aliases.contains(table_id->shortName())))
     {
-        const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->shortName()});
+        const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->getTableName()});
         if (auto storage = resolved ? DatabaseCatalog::instance().tryGetTable(resolved, context) : nullptr)
         {
             if (const auto merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load))
@@ -1396,8 +1386,8 @@ void scanAggregatesSafe(const ASTPtr & ast, SafeAggregateScan & out)
 
     /// `SELECT * APPLY any` (or `APPLY x -> any(x)`) aggregates every expanded
     /// column, but the aggregate is not an `ASTFunction` in the AST: the
-    /// transformer keeps a bare function name (or a lambda that is not among its
-    /// children). Missing it routes an aggregating query into the non-aggregate
+    /// transformer keeps a bare function name (or a lambda, which is not a call
+    /// of an aggregate function). Missing it routes an aggregating query into the non-aggregate
     /// oracles, where a partition over an empty WHERE still yields the one row
     /// every aggregate returns on no input — a false mismatch. Record the
     /// transformer itself as an aggregate: `hasAggregates` then reports it, and

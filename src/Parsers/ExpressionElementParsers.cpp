@@ -57,6 +57,10 @@
 #include <boost/range/algorithm_ext.hpp>
 #include <Core/UUID.h>
 #include <base/sanitizer_defs.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -220,7 +224,7 @@ static ASTPtr buildSelectFromTableFunction(const boost::intrusive_ptr<ASTFunctio
 struct FailedSubqueryReadings
 {
     /// The value of `starts_with_valid_select_or_explain` of each failed reading.
-    std::unordered_map<const char *, bool> starts_with_valid_select_or_explain;
+    UnorderedMapWithMemoryTracking<const char *, bool> starts_with_valid_select_or_explain;
 };
 
 bool ParserSubquery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
@@ -516,7 +520,7 @@ protected:
     bool parseImpl(Pos & pos, ASTPtr & /*node*/, Expected & expected) override
     {
         last_array_level = 0;
-        ParserTokenSequence brackets_parser(std::vector<TokenType>{TokenType::OpeningSquareBracket, TokenType::ClosingSquareBracket});
+        ParserTokenSequence brackets_parser(VectorWithMemoryTracking<TokenType>{TokenType::OpeningSquareBracket, TokenType::ClosingSquareBracket});
         if (!brackets_parser.check(pos, expected))
             return false;
         ++last_array_level;
@@ -533,15 +537,19 @@ private:
 
 bool ParserCompoundIdentifier::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    auto element_parser = std::make_unique<ParserIdentifier>(allow_query_parameter, highlight_type);
-    std::vector<std::pair<ParserPtr, SpecialDelimiter>> delimiter_parsers;
-    delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(std::vector<TokenType>{TokenType::Dot, TokenType::Colon}), SpecialDelimiter::JSON_PATH_DYNAMIC_TYPE);
-    delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(std::vector<TokenType>{TokenType::Dot, TokenType::Caret}), SpecialDelimiter::JSON_PATH_PREFIX);
-    delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(std::vector<TokenType>{TokenType::Dot, TokenType::At}), SpecialDelimiter::JSON_PATH_COMBINED);
+    auto element_parser = std::make_unique<ParserIdentifier>(options.allow_query_parameter, options.highlight);
+    VectorWithMemoryTracking<std::pair<ParserPtr, SpecialDelimiter>> delimiter_parsers;
+    /// `allow_json_subcolumns` enables the `.:Type`, `.^path` and `.@path` delimiters; otherwise they stay unconsumed
+    if (options.allow_json_subcolumns)
+    {
+        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(VectorWithMemoryTracking<TokenType>{TokenType::Dot, TokenType::Colon}), SpecialDelimiter::JSON_PATH_DYNAMIC_TYPE);
+        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(VectorWithMemoryTracking<TokenType>{TokenType::Dot, TokenType::Caret}), SpecialDelimiter::JSON_PATH_PREFIX);
+        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(VectorWithMemoryTracking<TokenType>{TokenType::Dot, TokenType::At}), SpecialDelimiter::JSON_PATH_COMBINED);
+    }
     delimiter_parsers.emplace_back(std::make_unique<ParserToken>(TokenType::Dot), SpecialDelimiter::NONE);
     ParserArrayOfJSONIdentifierAddition array_of_json_identifier_addition;
 
-    std::vector<String> parts;
+    Strings parts;
     SpecialDelimiter last_special_delimiter = SpecialDelimiter::NONE;
     ASTs params;
 
@@ -550,7 +558,8 @@ bool ParserCompoundIdentifier::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
     while (true)
     {
         ASTPtr element;
-        if (!element_parser->parse(pos, element, expected))
+        if (!element_parser->parse(pos, element, expected)
+            || (last_special_delimiter != SpecialDelimiter::NONE && element->as<ASTIdentifier>()->isParam()))
         {
             if (is_first)
                 return false;
@@ -565,14 +574,14 @@ bool ParserCompoundIdentifier::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
         else
         {
             parts.push_back(getIdentifierName(element));
+            if (parts.back().empty())
+                params.push_back(element->as<ASTIdentifier>()->getParam());
+
             /// Check if we have Array of JSON subcolumn additioon after identifier
             /// and replace it with corresponding type subcolumn.
-            if (!is_first && array_of_json_identifier_addition.check(pos, expected))
+            if (!is_first && options.allow_json_subcolumns && array_of_json_identifier_addition.check(pos, expected))
                 parts.push_back(array_of_json_identifier_addition.getLastArrayOfJSONSubcolumnIdentifier());
         }
-
-        if (parts.back().empty())
-            params.push_back(element->as<ASTIdentifier>()->getParam());
 
         is_first = false;
         begin = pos;
@@ -598,23 +607,30 @@ bool ParserCompoundIdentifier::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
     UUID uuid = UUIDHelpers::Nil;
     bool has_uuid_clause = false;
 
-    if (table_name_with_optional_uuid)
+    if (options.allow_uuid_clause && s_uuid.ignore(pos, expected))
+    {
+        ParserStringLiteral uuid_p;
+        ASTPtr ast_uuid;
+        if (!uuid_p.parse(pos, ast_uuid, expected))
+            return false;
+        uuid = parseFromString<UUID>(ast_uuid->as<ASTLiteral>()->value.safeGet<String>());
+        has_uuid_clause = true;
+    }
+
+    if (options.table_name)
     {
         if (parts.size() > 2)
-            return false;
-
-        if (s_uuid.ignore(pos, expected))
         {
-            ParserStringLiteral uuid_p;
-            ASTPtr ast_uuid;
-            if (!uuid_p.parse(pos, ast_uuid, expected))
-                return false;
-            uuid = parseFromString<UUID>(ast_uuid->as<ASTLiteral>()->value.safeGet<String>());
-            has_uuid_clause = true;
+            /// the parts are kept, `ASTTableIdentifier` folds them; a parameter is allowed only as the first part
+            for (size_t i = 1; i < parts.size(); ++i)
+                if (parts[i].empty())
+                    return false;
+            node = make_intrusive<ASTTableIdentifier>(std::move(parts), std::move(params));
         }
-
-        if (parts.size() == 1) node = make_intrusive<ASTTableIdentifier>(parts[0], std::move(params));
-        else node = make_intrusive<ASTTableIdentifier>(parts[0], parts[1], std::move(params));
+        else if (parts.size() == 1)
+            node = make_intrusive<ASTTableIdentifier>(parts[0], std::move(params));
+        else
+            node = make_intrusive<ASTTableIdentifier>(parts[0], parts[1], std::move(params));
         node->as<ASTTableIdentifier>()->uuid = uuid;
         node->as<ASTTableIdentifier>()->has_uuid = has_uuid_clause;
     }
@@ -1186,10 +1202,10 @@ struct FailedLiteralReadings
 {
     /// Opening brackets from which `parseLiteralAsText` reads nothing, mapped to nothing, and those from which it reads a
     /// literal not followed by `::`, mapped to the token after the literal.
-    std::unordered_map<const char *, std::optional<TokenIterator>> cast_operands;
+    UnorderedMapWithMemoryTracking<const char *, std::optional<TokenIterator>> cast_operands;
 
     /// Opening brackets where `ParserCollectionOfLiterals` failed.
-    std::unordered_set<const char *> collections;
+    UnorderedSetWithMemoryTracking<const char *> collections;
 };
 
 /// A reading that ended this close to its bracket costs less to repeat than to remember.
@@ -1237,7 +1253,7 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
 
     TokenType last_token = OpeningSquareBracket;
     [[maybe_unused]] const char * last_token_end = pos->begin;
-    std::vector<Bracket> stack;
+    VectorWithMemoryTracking<Bracket> stack;
 
     /// What a scan from the bracket at `begin` finds, when it stops at the current token.
     auto remember = [&](const char * begin, std::optional<TokenIterator> after_literal)
@@ -1503,18 +1519,18 @@ static NumeralReader numeralReaderOf(const IAST & type, bool & nullable)
         return numeralReaderOf(*arguments->children[0], nullable);
     }
 
-    static const std::unordered_set<std::string_view> decimal_names
+    static const UnorderedSetWithMemoryTracking<std::string_view> decimal_names
     {
-        "DECIMAL", "DECIMAL32", "DECIMAL64", "DECIMAL128", "DECIMAL256",
+        "DECIMAL", "DECIMAL32", "DECIMAL64", "DECIMAL128", "DECIMAL256", "DECIMAL512",
         /// Aliases registered by `DataTypesDecimal`.
         "DEC", "NUMERIC", "FIXED",
     };
 
     if (decimal_names.contains(name))
         return NumeralReader::Decimal;
-    if (name == "INT128" || name == "INT256")
+    if (name == "INT128" || name == "INT256" || name == "INT512")
         return NumeralReader::SignedInteger;
-    if (name == "UINT128" || name == "UINT256")
+    if (name == "UINT128" || name == "UINT256" || name == "UINT512")
         return NumeralReader::UnsignedInteger;
 
     return NumeralReader::None;
@@ -2014,7 +2030,7 @@ bool ParserCollectionOfLiterals<Collection>::parseImpl(Pos & pos, ASTPtr & node,
     if (expected.failed_literal_readings && expected.failed_literal_readings->collections.contains(pos->begin))
         return false;
 
-    std::vector<CollectionOfLiteralsLayer<Collection>> layers;
+    VectorWithMemoryTracking<CollectionOfLiteralsLayer<Collection>> layers;
     layers.emplace_back(pos);
     pos.increaseDepth();
 
@@ -2102,7 +2118,7 @@ namespace
 {
 
 class ICollection;
-using Collections = std::vector<std::unique_ptr<ICollection>>;
+using Collections = VectorWithMemoryTracking<std::unique_ptr<ICollection>>;
 
 class ICollection
 {
@@ -2431,7 +2447,6 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         }
 
         ASTPtr lambda;
-        String lambda_arg;
         ASTPtr func_name;
         ASTPtr expr_list_args;
         auto opos = pos;
@@ -2467,9 +2482,7 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
                 if (lambda_arg_asts.size() != 1)
                     throw Exception(ErrorCodes::SYNTAX_ERROR, "APPLY column transformer can only accept lambda with one argument");
 
-                if (auto opt_arg_name = tryGetIdentifierName(lambda_arg_asts[0]); opt_arg_name)
-                    lambda_arg = *opt_arg_name;
-                else
+                if (!tryGetIdentifierName(lambda_arg_asts[0]))
                     throw Exception(ErrorCodes::SYNTAX_ERROR, "lambda argument declarations must be identifiers");
 
                 func->setIsLambdaFunction(true);
@@ -2521,13 +2534,12 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         auto res = make_intrusive<ASTColumnsApplyTransformer>();
         if (lambda)
         {
-            res->lambda = lambda;
-            res->lambda_arg = lambda_arg;
+            res->set(res->lambda, lambda);
         }
         else
         {
             res->func_name = getIdentifierName(func_name);
-            res->parameters = expr_list_args;
+            res->set(res->parameters, expr_list_args);
         }
         res->column_name_prefix = column_name_prefix;
         node = std::move(res);
@@ -3303,14 +3315,10 @@ bool ParserTTLElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         ttl_element->setWhere(std::move(where_expr));
 
     if (mode == TTLMode::GROUP_BY)
-    {
-        ttl_element->group_by_key = std::move(group_by_key->children);
-        if (group_by_assignments)
-            ttl_element->group_by_assignments = std::move(group_by_assignments->children);
-    }
+        ttl_element->setGroupBy(std::move(group_by_key->children), group_by_assignments ? std::move(group_by_assignments->children) : ASTs{});
 
     if (mode == TTLMode::RECOMPRESS)
-        ttl_element->recompression_codec = recompression_codec;
+        ttl_element->setRecompressionCodec(recompression_codec);
 
     node = ttl_element;
     return true;
@@ -3368,9 +3376,9 @@ bool ParserAssignment::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserColumnsTransformers::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserColumnsTransformers::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["APPLY modifier"] =
     {
