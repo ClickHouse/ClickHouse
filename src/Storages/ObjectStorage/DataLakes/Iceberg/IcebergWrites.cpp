@@ -348,6 +348,7 @@ void IcebergWriteSession::readLatestMetadata()
     if (is_retry)
         LOG_DEBUG(log, "Rereading metadata file {} with version {}", metadata_path, last_version);
 
+    path_resolver->checkAccess(metadata_path);
     metadata = deepCopy(getMetadataJSONObject(
         metadata_path,
         object_storage,
@@ -1324,6 +1325,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     persistent_table_components.table_uuid,
                     persistent_table_components.metadata_compression_method,
                     /* ignore_metadata_pointer_overrides */ true);
+                path_resolver->checkAccess(latest.path);
                 return getMetadataJSONObject(latest.path, object_storage, nullptr, context, log, latest.compression_method, std::nullopt);
             };
 

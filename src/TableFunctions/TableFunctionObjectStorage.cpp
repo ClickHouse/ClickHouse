@@ -52,6 +52,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
@@ -175,16 +176,50 @@ StorageObjectStorageConfigurationPtr TableFunctionObjectStorage<Definition, Conf
 }
 
 template <typename Definition, typename Configuration, bool is_data_lake>
-void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::confinePathsIfSourceGrantFiltered(
+void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::checkPathsIfSourceGrantFiltered(
     const ContextPtr & context, bool is_insert_query) const
 {
     if constexpr (is_data_lake)
     {
         /// An HDFS grant filters the authority only, which no path of the metadata can leave.
         const auto source = getSourceAccessObject();
-        if (configuration->isIcebergConfiguration() && source && *source != AccessTypeObjects::Source::HDFS
-            && !context->getAccess()->isGranted(is_insert_query ? AccessType::WRITE : AccessType::READ, toStringSource(*source)))
-            configuration->setSourceAccessFiltered();
+        if (!source || *source == AccessTypeObjects::Source::HDFS
+            || !(configuration->isIcebergConfiguration() || configuration->isDeltaLakeConfiguration()))
+            return;
+
+        /// An insert reads the files of the current snapshot and writes new ones.
+        const auto access = context->getAccess();
+        const bool check_read = !access->isGranted(AccessType::READ, toStringSource(*source));
+        const bool check_write = is_insert_query && !access->isGranted(AccessType::WRITE, toStringSource(*source));
+        if (!check_read && !check_write)
+            return;
+
+        /// The context can hold the storage of this function, which holds the configuration.
+        configuration->setSourceAccessCheck(
+            [weak_context = ContextWeakPtr(context),
+             weak_configuration = StorageObjectStorageConfigurationWeakPtr(configuration),
+             checked_source = *source,
+             check_read,
+             check_write](const String & path, bool is_uri)
+            {
+                const auto checked_context = weak_context.lock();
+                const auto checked_configuration = weak_configuration.lock();
+                if (!checked_context || !checked_configuration)
+                    throw Exception(ErrorCodes::ACCESS_DENIED, "Cannot check the source grant for '{}' after the query finished", path);
+                const String uri = is_uri ? path : checked_configuration->getURIForAccessCheck(path);
+                try
+                {
+                    if (check_read)
+                        checkSourceAccessForURI(checked_context, AccessType::READ, checked_source, uri);
+                    if (check_write)
+                        checkSourceAccessForURI(checked_context, AccessType::WRITE, checked_source, uri);
+                }
+                catch (Exception & e)
+                {
+                    e.addMessage("while checking the source grant for the file '{}' of the table", path);
+                    throw;
+                }
+            });
     }
 }
 
@@ -241,14 +276,13 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::parseA
 
 template <typename Definition, typename Configuration, bool is_data_lake>
 ColumnsDescription TableFunctionObjectStorage<
-    Definition, Configuration, is_data_lake>::getActualTableStructure(ContextPtr context, bool is_insert_query) const
+    Definition, Configuration, is_data_lake>::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
 {
     if (configuration->structure == "auto")
     {
-        confinePathsIfSourceGrantFiltered(context, /*is_insert_query*/ false);
-        /// The metadata is initialized here, so an insert decides on its `WRITE` grant here as well.
-        if (is_insert_query)
-            confinePathsIfSourceGrantFiltered(context, /*is_insert_query*/ true);
+        /// The metadata is initialized here, so the check is set before. Resolving the structure only reads, and `executeImpl`
+        /// sets the check of an insert.
+        checkPathsIfSourceGrantFiltered(context, /*is_insert_query*/ false);
         configuration->check(context);
         auto storage = getObjectStorage(context, /*create_readonly=*/ true);
         configuration->lazyInitializeIfNeeded(object_storage, context);
@@ -287,7 +321,7 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
 {
     chassert(configuration);
     if (!isTableDefinition(cached_columns))
-        confinePathsIfSourceGrantFiltered(context, is_insert_query);
+        checkPathsIfSourceGrantFiltered(context, is_insert_query);
     ColumnsDescription columns;
 
     if (configuration->structure != "auto")
@@ -319,7 +353,7 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
     /// replay must resolve to the same storage.
     if (can_use_parallel_replicas && !is_secondary_query && !is_insert_query && cached_columns.empty()
         && !context->isSQLSecurityOverriddenBody()
-        && StorageObjectStorageCluster::confinementHoldsOnNodes(*configuration, context, parallel_replicas_cluster_name))
+        && StorageObjectStorageCluster::canSendToNodes(*configuration, context, parallel_replicas_cluster_name))
     {
         storage = std::make_shared<StorageObjectStorageCluster>(
             parallel_replicas_cluster_name,

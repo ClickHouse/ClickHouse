@@ -95,7 +95,7 @@ protected:
     ObjectStoragePtr getObjectStorage(const ContextPtr & context, bool create_readonly) const;
     StorageObjectStorageConfigurationPtr getConfiguration(ContextPtr context) const;
 
-    void confinePathsIfSourceGrantFiltered(const ContextPtr & context, bool is_insert_query) const;
+    void checkPathsIfSourceGrantFiltered(const ContextPtr & context, bool is_insert_query) const;
 
     static std::shared_ptr<Settings> createEmptySettings();
 

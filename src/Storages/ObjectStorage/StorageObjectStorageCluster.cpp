@@ -464,7 +464,7 @@ std::optional<UInt64> StorageObjectStorageCluster::totalBytes(ContextPtr query_c
     return configuration->totalBytes(query_context);
 }
 
-bool StorageObjectStorageCluster::confinementHoldsOnNodes(
+bool StorageObjectStorageCluster::canSendToNodes(
     const StorageObjectStorageConfiguration & configuration, const ContextPtr & context, const String & cluster_name)
 {
     if (!configuration.isSourceAccessFiltered())
@@ -480,11 +480,11 @@ void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
     const String & target_cluster_name,
     bool add_structure_and_format)
 {
-    if (!confinementHoldsOnNodes(*configuration, context, target_cluster_name))
+    if (!canSendToNodes(*configuration, context, target_cluster_name))
         throw Exception(
             ErrorCodes::ACCESS_DENIED,
             "Not enough privileges. To execute this query, it's necessary to have the grant on the source without a filter: "
-            "the nodes of the cluster without an interserver secret read the Iceberg table as the cluster user");
+            "the nodes of the cluster without an interserver secret read the table as the cluster user");
 
     auto * table_function = extractTableFunctionFromSelectQuery(query);
     if (!table_function)

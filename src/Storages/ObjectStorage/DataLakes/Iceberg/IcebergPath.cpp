@@ -13,7 +13,6 @@
 
 namespace DB::ErrorCodes
 {
-extern const int ACCESS_DENIED;
 extern const int BAD_ARGUMENTS;
 extern const int NOT_IMPLEMENTED;
 }
@@ -167,7 +166,11 @@ BlobStorageDescription BlobStorageDescription::fromConfiguration(const DB::Stora
         .allow_foreign_namespaces = configuration.supportsFullyQualifiedPaths(),
         /// The native GCS object storage reads every key from the bucket it was created for.
         .reject_foreign_namespaces = configuration.getType() == DB::ObjectStorageType::GCS,
-        .reject_paths_outside_table_root = configuration.isSourceAccessFiltered(),
+        .check_access = [holder = configuration.getSourceAccessCheck()](const String & path, bool is_uri)
+        {
+            if (const auto check = holder->get())
+                check(path, is_uri);
+        },
     };
 }
 
@@ -355,36 +358,20 @@ void IcebergPathResolver::throwUnresolvable(const IcebergPathFromMetadata & meta
         table_root);
 }
 
-bool IcebergPathResolver::isInsideTableRoot(std::string_view storage_path) const
-{
-    if (hasIcebergURIScheme(storage_path) || storage_path.starts_with('/') != table_root_is_absolute)
-        return false;
-    const auto components = splitComponents(storage_path, table_root_is_absolute ? 1 : 0, /* is_filesystem */ false);
-    if (components.size() <= table_root_components.size())
-        return false;
-    /// Dot and empty components may be resolved on access.
-    for (const auto & component : components)
-        if (auto name = componentOf(storage_path, component); name.empty() || name == "." || name == "..")
-            return false;
-    for (size_t i = 0; i < table_root_components.size(); ++i)
-        if (componentOf(storage_path, components[i]) != componentOf(table_root, table_root_components[i]))
-            return false;
-    return true;
-}
-
 String IcebergPathResolver::resolve(const IcebergPathFromMetadata & metadata_path) const
 {
     auto resolved = resolveImpl(metadata_path.serialize());
     if (!resolved)
         throwUnresolvable(metadata_path);
-    if (blob_storage.reject_paths_outside_table_root && !isInsideTableRoot(*resolved))
-        throw Exception(
-            ErrorCodes::ACCESS_DENIED,
-            "The Iceberg file '{}' is outside the table directory '{}'. The grant on the source of this query has a filter, "
-            "which allows only the table directory; a file elsewhere needs the grant without a filter",
-            metadata_path.serialize(),
-            table_root);
+    checkAccess(*resolved);
     return std::move(*resolved);
+}
+
+void IcebergPathResolver::checkAccess(const String & storage_path) const
+{
+    /// Only a path in another namespace keeps its scheme.
+    if (blob_storage.check_access)
+        blob_storage.check_access(storage_path, hasIcebergURIScheme(storage_path));
 }
 
 std::optional<String> IcebergPathResolver::tryStorageIdentity(const IcebergPathFromMetadata & metadata_path) const

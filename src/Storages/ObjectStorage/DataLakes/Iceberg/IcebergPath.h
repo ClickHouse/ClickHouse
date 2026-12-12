@@ -3,6 +3,7 @@
 #include <base/types.h>
 #include <fmt/format.h>
 
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -84,8 +85,8 @@ struct BlobStorageDescription
     /// only address its own namespace, and stripping the namespace from the path would read an
     /// object with the same key in the wrong bucket.
     bool reject_foreign_namespaces = false;
-    /// A filtered source grant was matched against the table's URI only, so a path outside the table root is refused.
-    bool reject_paths_outside_table_root = false;
+    /// Checks the source grant for each resolved path, see `StorageObjectStorageConfiguration::setSourceAccessCheck`.
+    std::function<void(const String & path, bool is_uri)> check_access = {};
 
     static BlobStorageDescription fromConfiguration(const DB::StorageObjectStorageConfiguration & configuration);
 
@@ -141,6 +142,9 @@ public:
     /// Convert a metadata path to an actual storage path for I/O operations.
     /// Throws `BAD_ARGUMENTS` for a path that names no file of the configured storage.
     [[nodiscard]] String resolve(const IcebergPathFromMetadata & metadata_path) const;
+
+    /// Throws `ACCESS_DENIED` if the source grant of the query does not allow the file at the storage path.
+    void checkAccess(const String & storage_path) const;
 
     /// A key for the storage object that `resolve(metadata_path)` addresses, the same for paths the storage treats alike.
     [[nodiscard]] String storageIdentity(const IcebergPathFromMetadata & metadata_path) const;
@@ -205,7 +209,6 @@ private:
     [[nodiscard]] bool isInForeignNamespace(const String & raw_path) const;
     [[nodiscard]] ParsedPath parse(std::string_view path) const;
     [[nodiscard]] std::optional<String> resolveImpl(const String & raw_path) const;
-    [[nodiscard]] bool isInsideTableRoot(std::string_view storage_path) const;
     [[noreturn]] void throwUnresolvable(const IcebergPathFromMetadata & metadata_path) const;
 
     String table_location;

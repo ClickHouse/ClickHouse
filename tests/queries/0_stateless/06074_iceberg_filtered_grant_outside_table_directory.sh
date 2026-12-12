@@ -3,9 +3,8 @@
 # Tag no-fasttest: needs S3 (MinIO) and Avro.
 # Tag no-replicated-database: without enable_read_write_grants, replicated access storage drops grant filters
 
-# An Iceberg table function allowed only by a source grant with a filter, such as READ ON S3('<dir>/.*'), must not
-# read or write the files that the table's metadata names outside the table directory: in another bucket, or in
-# another directory of the same bucket.
+# An Iceberg table function allowed only by a source grant with a filter, such as READ ON S3('<dir>/.*'), checks the
+# grant for each file that it reads or writes, including the files that the metadata names in another directory or bucket.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -61,6 +60,7 @@ create_table secret secret
 create_table own mine/own
 create_table wpath mine/wpath
 create_table def mine/def
+$CLICKHOUSE_CLIENT -q "CREATE TABLE t_empty (s String, n Int64) ENGINE = IcebergS3(s3_conn, filename = '$DIR/mine/empty/')"
 # Copies of `secret` inside the user's directory, which keep the files of `secret`.
 edit_metadata secret mine/escape v1.metadata.json "m['location'] = m['location'].replace('/$DIR/secret', '/$DIR/mine/escape')"
 edit_metadata secret mine/foreign v1.metadata.json "
@@ -92,12 +92,20 @@ for s in m['snapshots']:
 read_object "secret/metadata/$manifest_list" | write_object "mine/uuid/metadata/$manifest_list"
 uuid=$(read_object "secret/metadata/$(latest_metadata secret)" | python3 -c "import json, sys; print(json.load(sys.stdin)['table-uuid'])")
 
-$CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user, ${user}_w"
+$CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r"
 $CLICKHOUSE_CLIENT -q "
     CREATE USER $user;
     GRANT CREATE TEMPORARY TABLE ON *.* TO $user;
     GRANT READ, WRITE ON S3('$URL/mine/.*') TO $user;
-    GRANT READ ON FILE('$USER_DIR/mine/.*') TO $user;"
+    GRANT READ ON FILE('$USER_DIR/mine/.*') TO $user;
+    CREATE USER ${user}_s;
+    GRANT CREATE TEMPORARY TABLE ON *.* TO ${user}_s;
+    GRANT READ ON S3('$URL/mine/.*') TO ${user}_s;
+    GRANT READ ON S3('$URL/secret/.*') TO ${user}_s;
+    CREATE USER ${user}_top;
+    GRANT CREATE TEMPORARY TABLE ON *.* TO ${user}_top;
+    GRANT READ ON S3('$URL/mine/own/[^/]*') TO ${user}_top;
+    GRANT READ ON S3('$URL/mine/empty/[^/]*') TO ${user}_top;"
 as_user() { run --user "$user" "$@"; }
 f() { echo "icebergS3('$URL/mine/$1/', 'test', 'testtest')"; }
 
@@ -108,6 +116,17 @@ as_user -q "SELECT s FROM $(f own)"
 echo '-- the manifest list is in another directory'
 as_user -q "SELECT s FROM $(f escape)"
 run -q "SELECT s FROM icebergS3(s3_conn, filename = '$DIR/mine/escape/')"
+echo '-- the manifest list is in another directory, which the grant also covers'
+run --user "${user}_s" -q "SELECT s FROM $(f escape)"
+echo '-- a grant without WRITE describes the table'
+run --user "${user}_s" -q "DESCRIBE $(f own)"
+echo '-- the grant covers only the files directly in the table directory'
+run --user "${user}_top" -q "SELECT s FROM $(f own)"
+run --user "${user}_top" --query_id "06074_top_${CLICKHOUSE_DATABASE}" -q "DESCRIBE $(f own)"
+$CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log; SELECT ProfileEvents['S3ListObjects'] FROM system.query_log
+    WHERE query_id = '06074_top_${CLICKHOUSE_DATABASE}' AND type != 'QueryStart'"
+# A table without a snapshot has only the metadata file.
+run --user "${user}_top" -q "DESCRIBE $(f empty)"
 echo '-- the manifest list is in another bucket'
 as_user -q "SELECT s FROM $(f foreign)"
 echo '-- the structure, with the manifest list in the cache'
@@ -149,6 +168,14 @@ $CLICKHOUSE_CLIENT -q "
     GRANT WRITE ON S3('$URL/mine/.*') TO ${user}_w;"
 run --user "${user}_w" --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION viewIfPermitted(SELECT * FROM system.users ELSE $(f wpath)) VALUES ('x', 1)"
 run -q "SELECT count() FROM s3(s3_conn, filename = '$DIR/outside/**', format = One)"
+echo '-- an insert with a structure, by a user whose WRITE grant has no filter, into a table whose manifest list is elsewhere'
+$CLICKHOUSE_CLIENT -q "
+    CREATE USER ${user}_r;
+    GRANT CREATE TEMPORARY TABLE ON *.*, WRITE ON S3 TO ${user}_r;
+    GRANT READ ON S3('$URL/mine/.*') TO ${user}_r;"
+run --user "${user}_r" --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION
+    icebergS3('$URL/mine/escape/', 'test', 'testtest', 'Parquet', 's String, n Int64') VALUES ('x', 1)"
+run -q "SELECT count() FROM icebergS3(s3_conn, filename = '$DIR/mine/escape/')"
 
 echo '-- local'
 mkdir -p "$USER_DIR"
@@ -165,7 +192,7 @@ json.dump(m, open('$USER_DIR/mine/escape/metadata/v1.metadata.json', 'w'))"
 as_user -q "SELECT s FROM icebergLocal('$USER_DIR/mine/escape/')"
 run -q "SELECT s FROM icebergLocal('$USER_DIR/mine/escape/')"
 
-echo '-- a table created from the function is not confined'
+echo '-- a table created from the function does not check the grant for its files'
 $CLICKHOUSE_CLIENT -q "GRANT CREATE TABLE ON ${CLICKHOUSE_DATABASE}.*, TABLE ENGINE ON IcebergS3, SELECT ON ${CLICKHOUSE_DATABASE}.* TO $user"
 as_user -q "CREATE TABLE ${CLICKHOUSE_DATABASE}.t_def_copy AS $(f def)"
 edit_metadata mine/def mine/def v100.metadata.json "
@@ -173,6 +200,6 @@ for s in m['snapshots']:
     s['manifest-list'] = s['manifest-list'].replace('/$DIR/mine/def/', '/$DIR/secret/').rsplit('/', 1)[0] + '/$manifest_list'"
 run -q "SELECT s FROM ${CLICKHOUSE_DATABASE}.t_def_copy"
 
-$CLICKHOUSE_CLIENT -q "DROP USER $user, ${user}_w"
-$CLICKHOUSE_CLIENT -q "DROP TABLE t_secret, t_own, t_wpath, t_def, t_local, t_def_copy"
+$CLICKHOUSE_CLIENT -q "DROP USER $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r"
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_secret, t_own, t_wpath, t_def, t_empty, t_local, t_def_copy"
 rm -rf "$USER_DIR"

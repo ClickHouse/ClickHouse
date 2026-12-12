@@ -5,6 +5,16 @@ own
 -- the manifest list is in another directory
 ACCESS_DENIED
 secret
+-- the manifest list is in another directory, which the grant also covers
+secret
+-- a grant without WRITE describes the table
+s	String					
+n	Int64					
+-- the grant covers only the files directly in the table directory
+ACCESS_DENIED
+ACCESS_DENIED
+0
+ACCESS_DENIED
 -- the manifest list is in another bucket
 ACCESS_DENIED
 -- the structure, with the manifest list in the cache
@@ -35,8 +45,11 @@ ACCESS_DENIED
 -- the same insert through viewIfPermitted, by a user whose READ grant has no filter
 ACCESS_DENIED
 0
+-- an insert with a structure, by a user whose WRITE grant has no filter, into a table whose manifest list is elsewhere
+ACCESS_DENIED
+1
 -- local
 ACCESS_DENIED
 secret
--- a table created from the function is not confined
+-- a table created from the function does not check the grant for its files
 secret

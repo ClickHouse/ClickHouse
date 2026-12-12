@@ -40,7 +40,7 @@ StoragePtr TableFunctionObjectStorageCluster<Definition, Configuration, is_data_
 {
     auto configuration = Base::getConfiguration(context);
     if (!Base::isTableDefinition(cached_columns))
-        Base::confinePathsIfSourceGrantFiltered(context, is_insert_query);
+        Base::checkPathsIfSourceGrantFiltered(context, is_insert_query);
 
     ColumnsDescription columns;
     if (configuration->structure != "auto")
