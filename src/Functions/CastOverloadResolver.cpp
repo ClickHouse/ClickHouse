@@ -10,10 +10,10 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Columns/ColumnString.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/Context.h>
+#include <Common/DateLUTImpl.h>
 
 
 namespace DB
@@ -68,49 +68,30 @@ bool canBeAccurateCastOrNullTarget(const DataTypePtr & type)
 }
 
 std::optional<VectorWithMemoryTracking<std::optional<size_t>>> tryGetTupleCastElementPositions(
-    const DataTypeTuple & from, const DataTypeTuple & to)
+    const DataTypeTuple & from, const DataTypeTuple & to, TupleElementsMatching matching)
 {
-    VectorWithMemoryTracking<std::optional<size_t>> positions;
-    positions.reserve(to.getElements().size());
-
     if (from.hasExplicitNames() && to.hasExplicitNames())
     {
-        const auto & from_names = from.getElementNames();
-        const auto & to_names = to.getElementNames();
-        UnorderedMapWithMemoryTracking<String, size_t> from_positions;
-        from_positions.reserve(from_names.size());
-        for (size_t i = 0; i < from_names.size(); ++i)
-            from_positions.emplace(from_names[i], i);
-
-        bool has_common_name = false;
-        for (const auto & name : to_names)
-        {
-            auto it = from_positions.find(name);
-            if (it == from_positions.end())
-                positions.emplace_back();
-            else
-            {
-                positions.emplace_back(it->second);
-                has_common_name = true;
-            }
-        }
-
-        if (has_common_name)
+        auto positions = from.matchElementsByName(to, matching == TupleElementsMatching::ByNameCaseInsensitive);
+        if (matching != TupleElementsMatching::Default
+            || std::ranges::any_of(positions, [](const auto & position) { return position.has_value(); }))
             return positions;
-        positions.clear();
     }
 
     if (from.getElements().size() != to.getElements().size())
         return std::nullopt;
 
+    VectorWithMemoryTracking<std::optional<size_t>> positions;
+    positions.reserve(to.getElements().size());
     for (size_t i = 0; i < to.getElements().size(); ++i)
         positions.emplace_back(i);
     return positions;
 }
 
-VectorWithMemoryTracking<std::optional<size_t>> getTupleCastElementPositions(const DataTypeTuple & from, const DataTypeTuple & to)
+VectorWithMemoryTracking<std::optional<size_t>> getTupleCastElementPositions(
+    const DataTypeTuple & from, const DataTypeTuple & to, TupleElementsMatching matching)
 {
-    auto positions = tryGetTupleCastElementPositions(from, to);
+    auto positions = tryGetTupleCastElementPositions(from, to, matching);
     if (!positions)
         throw Exception(ErrorCodes::TYPE_MISMATCH, "CAST AS Tuple can only be performed between tuple types "
                         "with the same number of elements or from String.\nLeft type: {}, right type: {}",
@@ -132,7 +113,8 @@ using FunctionConvertSettingsPtr = std::shared_ptr<const FunctionConvertSettings
 
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
-    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior);
+    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
+    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default);
 
 FunctionBasePtr createFunctionBaseCast(
     const FunctionConvertSettingsPtr & settings,
@@ -140,7 +122,8 @@ FunctionBasePtr createFunctionBaseCast(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & return_type,
     std::optional<CastDiagnostic> diagnostic,
-    CastType cast_type);
+    CastType cast_type,
+    bool nulls_from_source_only);
 
 /// If `target` is a `DateTime` or `DateTime64` (possibly wrapped in `Nullable` and/or `LowCardinality`)
 /// without an explicit time zone, return a copy of it with the given time zone substituted.
@@ -155,7 +138,7 @@ static DataTypePtr substituteTimeZoneInDateTimeType(const DataTypePtr & target, 
         auto nested = substituteTimeZoneInDateTimeType(nullable_type->getNestedType(), timezone);
         if (nested.get() == nullable_type->getNestedType().get())
             return target;
-        return std::make_shared<DataTypeNullable>(nested);
+        return make_intrusive<DataTypeNullable>(nested);
     }
 
     if (const auto * lc_type = typeid_cast<const DataTypeLowCardinality *>(target.get()))
@@ -163,21 +146,21 @@ static DataTypePtr substituteTimeZoneInDateTimeType(const DataTypePtr & target, 
         auto nested = substituteTimeZoneInDateTimeType(lc_type->getDictionaryType(), timezone);
         if (nested.get() == lc_type->getDictionaryType().get())
             return target;
-        return std::make_shared<DataTypeLowCardinality>(nested);
+        return make_intrusive<DataTypeLowCardinality>(nested);
     }
 
     if (const auto * dt_type = typeid_cast<const DataTypeDateTime *>(target.get()))
     {
         if (dt_type->hasExplicitTimeZone())
             return target;
-        return std::make_shared<DataTypeDateTime>(timezone);
+        return make_intrusive<DataTypeDateTime>(timezone);
     }
 
     if (const auto * dt64_type = typeid_cast<const DataTypeDateTime64 *>(target.get()))
     {
         if (dt64_type->hasExplicitTimeZone())
             return target;
-        return std::make_shared<DataTypeDateTime64>(dt64_type->getScale(), timezone);
+        return make_intrusive<DataTypeDateTime64>(dt64_type->getScale(), timezone);
     }
 
     return target;
@@ -277,7 +260,9 @@ public:
         DataTypePtr to,
         CastType cast_type,
         std::optional<CastDiagnostic> diagnostic,
-        ContextPtr context_)
+        ContextPtr context_,
+        TupleElementsMatching tuple_elements_matching,
+        bool nulls_from_source_only)
     {
         if (cast_type == CastType::accurateOrNull && !canContainNull(*to))
         {
@@ -287,11 +272,11 @@ public:
 
         ColumnsWithTypeAndName arguments;
         arguments.emplace_back(std::move(from));
-        arguments.emplace_back().type = std::make_unique<DataTypeString>();
+        arguments.emplace_back().type = make_intrusive<DataTypeString>();
 
         return createFunctionBaseCast(
-            createFunctionConvertSettings(context_, FormatSettings::DateTimeOverflowBehavior::Saturate),
-            getNameImpl(cast_type, true), arguments, to, diagnostic, cast_type);
+            createFunctionConvertSettings(context_, FormatSettings::DateTimeOverflowBehavior::Saturate, tuple_elements_matching),
+            getNameImpl(cast_type, true), arguments, to, diagnostic, cast_type, nulls_from_source_only);
     }
 
 protected:
@@ -303,7 +288,8 @@ protected:
             arguments,
             return_type,
             diagnostic,
-            cast_type);
+            cast_type,
+            /*nulls_from_source_only=*/ false);
     }
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
@@ -373,9 +359,17 @@ private:
 };
 
 
-FunctionBasePtr createInternalCast(ColumnWithTypeAndName from, DataTypePtr to, CastType cast_type, std::optional<CastDiagnostic> diagnostic, ContextPtr context)
+FunctionBasePtr createInternalCast(
+    ColumnWithTypeAndName from,
+    DataTypePtr to,
+    CastType cast_type,
+    std::optional<CastDiagnostic> diagnostic,
+    ContextPtr context,
+    TupleElementsMatching tuple_elements_matching,
+    bool nulls_from_source_only)
 {
-    return CastOverloadResolverImpl::createInternalCast(std::move(from), std::move(to), cast_type, std::move(diagnostic), context);
+    return CastOverloadResolverImpl::createInternalCast(
+        std::move(from), std::move(to), cast_type, std::move(diagnostic), context, tuple_elements_matching, nulls_from_source_only);
 }
 
 REGISTER_FUNCTION(CastOverloadResolvers)
@@ -549,6 +543,11 @@ Converts a value to a specified data type.
 Like [`accurateCast`](#accurateCast), but returns `NULL` instead of throwing an exception if the conversion cannot be performed accurately.
 
 This function combines the safety of [`accurateCast`](#accurateCast) with graceful error handling.
+
+Values inside an `Array` or `Map`, such as in a `Nullable(Tuple(Array(UInt8)))` target, are converted as with [`accurateCast`](#accurateCast).
+If such a value cannot be converted, an exception is thrown.
+If the element type can contain `NULL`, such as `Nullable(UInt8)`, `LowCardinality(Nullable(FixedString(2)))` or `Variant(UInt8)`, the value is converted as with `accurateCastOrNull(value, element_type)` instead.
+A `DateTime` or `DateTime64` element without a time zone does not take the time zone of the source value, unlike a top-level target.
 
 The syntax `TRY_CAST(x AS T)`, as in the SQL dialects of Trino, Spark, Snowflake, and SQL Server, is the same as `accurateCastOrNull(x, 'T')`.
     )";

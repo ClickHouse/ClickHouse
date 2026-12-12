@@ -884,8 +884,6 @@ void KeeperServer::shutdownRaftServer()
         raft_instance->create_snapshot(options);
     }
 
-    raft_instance.reset();
-
     for (const auto & asio_listener : asio_listeners)
     {
         if (asio_listener)
@@ -908,6 +906,9 @@ void KeeperServer::shutdownRaftServer()
 
     if (asio_service->get_active_workers() != 0)
         LOG_WARNING(log, "Failed to shutdown RAFT server in {} seconds", timeout);
+
+    /// Raft callbacks run on the asio workers and use the server, so it is released only after the workers are stopped.
+    raft_instance.reset();
 }
 
 
@@ -1146,8 +1147,9 @@ nuraft::cb_func::ReturnCode KeeperServer::callbackFunc(nuraft::cb_func::Type typ
             "already at quick={}, state machine={} (its own last log index is {}, log store start index is {}). "
             "This most likely means that server {} is not a legitimate leader for this term: it may have "
             "(re)started with an empty or stale data directory, or the cluster configuration has a duplicated or "
-            "mismatched server id that let it win an election without a genuine majority of votes. This node will "
-            "keep its data and continue rejecting the conflicting requests.",
+            "mismatched server id that let it win an election without a genuine majority of votes. The refusal is "
+            "kept only in memory, so server {} can still install its snapshot over this node's data, for example "
+            "after this node restarts.",
             args.reqSrc,
             args.reqTerm,
             args.logIdx,
@@ -1155,6 +1157,7 @@ nuraft::cb_func::ReturnCode KeeperServer::callbackFunc(nuraft::cb_func::Type typ
             args.smCommitIndex,
             args.myLastLogIdx,
             args.logStoreStartIndex,
+            args.reqSrc,
             args.reqSrc);
 
         return nuraft::cb_func::ReturnCode::Ok;
@@ -1353,7 +1356,7 @@ nuraft::cb_func::ReturnCode KeeperServer::callbackFunc(nuraft::cb_func::Type typ
 
         try
         {
-            state_machine->parseRequestBatch(entry->get_buf(), /*final=*/false);
+            state_machine->parseRequestBatch(entry->get_buf(), /*final=*/false, nullptr, nullptr, entry.get());
         }
         catch (...)
         {
@@ -1381,7 +1384,8 @@ nuraft::cb_func::ReturnCode KeeperServer::callbackFunc(nuraft::cb_func::Type typ
 
                 KeeperStateMachine::ZooKeeperLogSerializationVersion serialization_version = {};
                 size_t patched_fields_offset = 0;
-                auto batch = state_machine->parseRequestBatch(*entry_buf, /*final=*/false, &serialization_version, &patched_fields_offset);
+                auto batch = state_machine->parseRequestBatch(
+                    *entry_buf, /*final=*/false, &serialization_version, &patched_fields_offset, entry.get());
 
                 /// Take a run of consecutive zxids for the batch; request i gets zxid first_zxid + i.
                 batch->first_zxid = state_machine->getNextZxid();
@@ -1426,7 +1430,7 @@ nuraft::cb_func::ReturnCode KeeperServer::callbackFunc(nuraft::cb_func::Type typ
                 chassert(entry->get_val_type() == nuraft::app_log);
 
                 auto & entry_buf = entry->get_buf();
-                auto batch = state_machine->parseRequestBatch(entry_buf, true);
+                auto batch = state_machine->parseRequestBatch(entry_buf, true, nullptr, nullptr, entry.get());
                 state_machine->rollbackRequestBatch(*batch, true);
                 return nuraft::cb_func::ReturnCode::Ok;
             }
@@ -1583,8 +1587,12 @@ KeeperServer::ConfigUpdateState KeeperServer::applyConfigUpdate(
     {
         auto ptr = raft_instance->get_srv_config(update->id);
 
+        /// Removed after this update was validated
         if (ptr == nullptr)
-            throw Exception(ErrorCodes::RAFT_ERROR, "Attempt to apply {} but server is not present in Raft", action);
+        {
+            LOG_INFO(log, "Skipping {}: the server is not in the Raft configuration anymore", action);
+            return Accepted;
+        }
         if (ptr->get_priority() == update->priority)
             return Accepted;
 

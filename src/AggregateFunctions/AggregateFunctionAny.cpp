@@ -17,14 +17,14 @@ namespace
 {
 
 template <typename Data>
-class AggregateFunctionAny final : public IAggregateFunctionDataHelper<Data, AggregateFunctionAny<Data>>
+class AggregateFunctionAny final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionAny<Data>>
 {
 private:
     SerializationPtr serialization;
 
 public:
     explicit AggregateFunctionAny(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionAny<Data>>(argument_types_, {}, argument_types_[0])
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionAny<Data>>(argument_types_, {}, argument_types_[0])
     {
         if constexpr (!std::is_same_v<Data, SingleValueReference>)
             serialization = this->result_type->getDefaultSerialization();
@@ -48,6 +48,11 @@ public:
     }
 
     [[nodiscard]] String getName() const override { return "any"; }
+
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::AnyRow};
+    }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
@@ -219,14 +224,14 @@ createAggregateFunctionAny(const std::string & name, const DataTypes & argument_
 
 
 template <typename Data>
-class AggregateFunctionAnyLast final : public IAggregateFunctionDataHelper<Data, AggregateFunctionAnyLast<Data>>
+class AggregateFunctionAnyLast final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionAnyLast<Data>>
 {
 private:
     SerializationPtr serialization;
 
 public:
     explicit AggregateFunctionAnyLast(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionAnyLast<Data>>(argument_types_, {}, argument_types_[0])
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionAnyLast<Data>>(argument_types_, {}, argument_types_[0])
     {
         if constexpr (!std::is_same_v<Data, SingleValueReference>)
             serialization = this->result_type->getDefaultSerialization();
@@ -480,7 +485,7 @@ SELECT any(city), anyRespectNulls(city) FROM tab;
     FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    AggregateFunctionProperties default_properties = {.returns_default_when_only_null = false, .is_order_dependent = true};
+    AggregateFunctionProperties default_properties = {.returns_default_when_only_null = false, .is_order_dependent = true, .ignores_identical_values = true};
 
     factory.registerFunction("any", {createAggregateFunctionAny, documentation, default_properties});
     factory.registerAlias("any_value", "any", AggregateFunctionFactory::Case::Insensitive);
@@ -523,7 +528,7 @@ SELECT anyLast(city), anyLastRespectNulls(city) FROM tab;
     FunctionDocumentation::Category anyLast_category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation anyLast_documentation = {anyLast_description, anyLast_syntax, anyLast_arguments, {}, anyLast_returned_value, anyLast_examples, anyLast_introduced_in, anyLast_category};
 
-    factory.registerFunction("anyLast", {createAggregateFunctionAnyLast, anyLast_documentation, default_properties}, AggregateFunctionFactory::Case::Sensitive);
+    factory.registerFunction("anyLast", {createAggregateFunctionAnyLast, anyLast_documentation, {.returns_default_when_only_null = false, .is_order_dependent = true}}, AggregateFunctionFactory::Case::Sensitive);
     factory.registerAlias("last_value", "anyLast", AggregateFunctionFactory::Case::Insensitive);
 }
 }

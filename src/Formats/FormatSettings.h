@@ -1,15 +1,19 @@
 #pragma once
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
 #include <Core/Names.h>
 #include <Core/ResultColumnOrigin.h>
 #include <Formats/FormatSettingsEnums.h>
+#include <Interpreters/Context_fwd.h>
 #include <base/types.h>
 #include <base/unit.h>
 
 #include <limits>
 #include <string_view>
+
+class DateLUTImpl;
 
 namespace DB
 {
@@ -113,6 +117,7 @@ struct JSONFormatSettings
   */
 struct FormatSettings : FormatSettingsEnums
 {
+    bool skip_duplicated_fields = false;
     bool skip_unknown_fields = false;
     bool with_names_use_header = false;
     bool with_types_use_header = false;
@@ -130,6 +135,10 @@ struct FormatSettings : FormatSettingsEnums
     bool defaults_for_omitted_fields = true;
     bool is_writing_to_terminal = false;
     bool try_infer_variant = false;
+
+    /// The zone to read a date/time that declares none in, filled by `getFormatSettings`. Null in
+    /// settings built by hand, which then keep the zone of the parsed type.
+    const DateLUTImpl * session_time_zone = nullptr;
 
     bool seekable_read = true;
     UInt64 max_rows_to_read_for_schema_inference = 25000;
@@ -247,12 +256,19 @@ struct FormatSettings : FormatSettingsEnums
         bool output_fixed_string_as_fixed_byte_array = true;
         ArrowCompression output_compression_method = ArrowCompression::NONE;
         bool output_date_as_uint16 = false;
+        bool output_variant_as_json_string = false;
         bool output_uuid_as_fixed_byte_array = false;
         ArrowUnsupportedTypes output_unsupported_types = ArrowUnsupportedTypes::BINARY;
         UInt64 output_record_batch_rows = 0;
         UInt64 output_record_batch_bytes = 0;
         /// Upper bound on one record batch, as opposed to the targets above, which combine small blocks.
         UInt64 output_max_record_batch_bytes = MAX_ARROW_BUFFER_SIZE;
+        /// Not settings, but choices of the formats that hand their data over as Arrow arrays (`Vortex`):
+        /// a `FixedString` is written as `Utf8` when `output_string_as_string` is set, unless this is unset;
+        /// a `DateTime` as a timestamp in seconds instead of `UInt32`; `Nothing` as the Arrow `Null` type.
+        bool output_fixed_string_as_string = true;
+        bool output_datetime_as_timestamp = false;
+        bool output_nothing_as_null = false;
     } arrow{};
 
     struct AvroSchemaRegistryTimeouts
@@ -284,6 +300,14 @@ struct FormatSettings : FormatSettingsEnums
         UInt64 output_rows_in_file = 1;
         String output_confluent_subject;
     } avro{};
+
+    struct
+    {
+        String output_blob_type = "deletion-vector-v1";
+        String output_field_ids;
+        Int64 output_snapshot_id = -1;
+        Int64 output_sequence_number = -1;
+    } puffin{};
 
     String bool_true_representation = "true";
     String bool_false_representation = "false";
@@ -335,6 +359,7 @@ struct FormatSettings : FormatSettingsEnums
         bool skip_columns_with_unsupported_types_in_schema_inference = false;
         bool case_insensitive_column_matching = false;
         bool filter_push_down = true;
+        bool skip_prewhere_for_matching_row_groups = true;
         bool bloom_filter_push_down = true;
         size_t dictionary_filter_push_down = 1024 * 1024;
         size_t footer_read_size = 0;
@@ -352,6 +377,8 @@ struct FormatSettings : FormatSettingsEnums
         UInt64 max_block_size = DEFAULT_BLOCK_SIZE;
         size_t prefer_block_bytes = DEFAULT_BLOCK_SIZE * 256;
         size_t local_read_min_bytes_for_seek = 8192;
+        size_t filesystem_cache_min_bytes_for_seek = 8192;
+        size_t filesystem_cache_min_column_chunk_bytes_for_page_read = 4ul << 20;
         size_t memory_low_watermark = 2ul << 20;
         size_t memory_high_watermark = 4ul << 30;
 
@@ -370,9 +397,11 @@ struct FormatSettings : FormatSettingsEnums
         bool write_bloom_filter = false;
         bool write_checksums = true;
         bool use_alp_encoding = false;
+        bool use_data_page_v2 = false;
         ParquetCompression output_compression_method = ParquetCompression::SNAPPY;
         uint64_t output_compression_level;
         size_t data_page_size = 1024 * 1024;
+        size_t data_page_row_limit = 20000;
         size_t write_batch_size = 1024;
         double bloom_filter_bits_per_value = 10.5;
         size_t bloom_filter_flush_threshold_bytes = 1024 * 1024 * 128;
@@ -384,6 +413,12 @@ struct FormatSettings : FormatSettingsEnums
         bool write_file_logical_type = false;
         size_t max_dictionary_size = 1024 * 1024;
     } parquet{};
+
+    struct PCAP
+    {
+        UInt64 max_block_size = DEFAULT_BLOCK_SIZE;
+        size_t prefer_block_bytes = DEFAULT_BLOCK_SIZE * 256;
+    } pcap{};
 
     struct Pretty
     {
@@ -479,6 +514,8 @@ struct FormatSettings : FormatSettingsEnums
         std::string format_schema_path;
         bool is_server = false;
         std::string output_format_schema;
+        /// Runs the schema query of `format_schema_source = 'query'` when the thread has no user.
+        ContextPtr definer_context;
     } schema{};
 
     struct
@@ -535,7 +572,13 @@ struct FormatSettings : FormatSettingsEnums
     {
         bool filter_push_down = true;
         bool preserve_order = false;
+        size_t max_block_size = DEFAULT_BLOCK_SIZE;
         bool output_string_as_string = true;
+        VortexCompression output_compression = VortexCompression::DEFAULT;
+        bool parallel_encoding = true;
+        /// The presets of single columns, which replace `output_compression` for them. The output format
+        /// parses their names, because `getFormatSettings` runs for every query and must not throw on them.
+        VectorWithMemoryTracking<std::pair<String, String>> output_compression_by_column;
     } vortex{};
 
     struct CapnProto
@@ -570,6 +613,25 @@ struct FormatSettings : FormatSettingsEnums
 
     struct
     {
+        ChartType type = ChartType::Auto;
+        ChartOutput output = ChartOutput::Auto;
+        String x;
+        String y;
+        String series;
+        String value;
+        String title;
+        /// In characters and lines, for the text.
+        UInt64 text_width = 0;
+        UInt64 text_height = 0;
+        /// In pixels, for the image.
+        UInt64 image_width = 0;
+        UInt64 image_height = 0;
+        UInt64 grid_size = 0;
+        UInt64 max_rows = 1000000;
+    } chart{};
+
+    struct
+    {
         UInt64 max_batch_size = DEFAULT_BLOCK_SIZE;
         String table_name = "table";
         bool include_column_names = true;
@@ -582,6 +644,17 @@ struct FormatSettings : FormatSettingsEnums
         String input_table_name;
         String output_table_name = "table";
     } sqlite{};
+
+    struct
+    {
+        String sheet;
+        String range;
+        /// Not set means automatic detection.
+        std::optional<bool> header;
+        bool skip_empty_rows = true;
+        String output_sheet_name = "Sheet1";
+        bool output_write_header = true;
+    } excel{};
 
     struct
     {
@@ -615,5 +688,12 @@ struct FormatSettings : FormatSettingsEnums
     } geojson{};
 
 };
+
+/// Constructing `FormatSettings` is not cheap, so callers without settings share this default-constructed instance.
+[[nodiscard]] inline const FormatSettings & getDefaultFormatSettings()
+{
+    static const FormatSettings settings;
+    return settings;
+}
 
 }

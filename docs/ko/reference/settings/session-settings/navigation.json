@@ -1,6 +1,7 @@
 {
+  "group": "Session Settings",
+  "root": "ko/reference/settings/session-settings",
   "directory": "none",
-  "group": "세션 설정",
   "pages": [
     "ko/reference/settings/session-settings/additional",
     "ko/reference/settings/session-settings/aggregate",
@@ -28,6 +29,7 @@
     "ko/reference/settings/session-settings/azure-sdk",
     "ko/reference/settings/session-settings/azure-upload",
     "ko/reference/settings/session-settings/backup-restore",
+    "ko/reference/settings/session-settings/bigquery",
     "ko/reference/settings/session-settings/cast",
     "ko/reference/settings/session-settings/cast-string",
     "ko/reference/settings/session-settings/check",
@@ -167,6 +169,7 @@
     "ko/reference/settings/session-settings/mysql-map",
     "ko/reference/settings/session-settings/network",
     "ko/reference/settings/session-settings/number-of",
+    "ko/reference/settings/session-settings/obfuscate-markov",
     "ko/reference/settings/session-settings/odbc-bridge",
     "ko/reference/settings/session-settings/opentelemetry-start",
     "ko/reference/settings/session-settings/opentelemetry-trace",
@@ -262,6 +265,5 @@
     "ko/reference/settings/session-settings/weight-lowering",
     "ko/reference/settings/session-settings/write-through-distributed-cache",
     "ko/reference/settings/session-settings/other"
-  ],
-  "root": "ko/reference/settings/session-settings"
+  ]
 }

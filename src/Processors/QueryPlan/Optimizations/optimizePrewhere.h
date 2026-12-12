@@ -9,6 +9,9 @@ namespace DB
 
 struct PrewhereInfo;
 using PrewhereInfoPtr = std::shared_ptr<PrewhereInfo>;
+class ReadFromMergeTree;
+class SourceStepWithFilterBase;
+struct RangesInDataParts;
 
 namespace QueryPlanOptimizations
 {
@@ -31,6 +34,15 @@ ActionsDAG splitAndFillPrewhereInfo(
     const String & filter_column_name,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & prewhere_nodes,
     const ListWithMemoryTracking<const ActionsDAG::Node *> & prewhere_nodes_list);
+
+/// Whether the DAG has a stateful function, so it gives other values if a filter below it is moved to PREWHERE.
+bool hasRowDependentFunctions(const ActionsDAG & dag);
+
+/// Whether the reader fills a stateful default after PREWHERE for one of the columns, because it is missing in some part.
+bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns);
+
+/// Whether the row-level filter or PREWHERE of the read calculates a stateful function, so no index may skip rows of the read.
+bool hasRowDependentFilters(const SourceStepWithFilterBase & read);
 
 }
 

@@ -1,0 +1,118 @@
+---
+slug: /clickstack/observability/features/search
+title: '使用 ClickHouse Observability 进行搜索'
+sidebarTitle: '搜索'
+description: '使用 ClickHouse Observability 进行搜索'
+doc_type: 'guide'
+keywords: ['clickstack', 'search', 'logs', 'observability', 'full-text search']
+---
+
+import Tagging from '/snippets/zh/_observability_tagging.mdx';
+
+ClickHouse Observability 支持对事件 (日志和链路追踪) 进行全文搜索。只需输入与事件匹配的关键字，即可开始搜索。例如，如果日志中包含 &quot;Error&quot;，只需在搜索栏中输入 &quot;Error&quot; 即可找到。
+
+在仪表盘和图表中过滤事件时，同样使用这套搜索语法。
+
+## 搜索功能 {#search-features}
+
+### Lucene 搜索语法 {#natural-language-syntax}
+
+* 搜索不区分大小写
+* 搜索默认按完整单词匹配 (例如，`Error` 会匹配 `Error here`，但不会匹配 `Errors here`) 。可以在单词两侧加上通配符来匹配部分单词 (例如，`*Error*` 会匹配 `AnyError` 和 `AnyErrors`)
+* 搜索词不分先后顺序 (例如，`Hello World` 会匹配包含 `Hello World` 和 `World Hello` 的日志)
+* 可以使用 `NOT` 或 `-` 排除关键字 (例如，`Error NOT Exception` 或 `Error -Exception`)
+* 可以使用 `AND` 和 `OR` 组合多个关键字 (例如，`Error OR Exception`)
+* 可以使用双引号进行精确匹配 (例如，`"Error tests not found"`)
+
+<div className="ch-image-md">
+  <Frame>
+    ![全托管搜索页面，显示查询 failed to watch 的日志结果](/images/clickstack/observability-search.png)
+  </Frame>
+</div>
+
+#### 列/属性搜索 {#column-search}
+
+* 可以使用 `column:value` 搜索列以及 JSON/Map 属性 (例如 `SeverityText:error`、
+  `ServiceName:app`)
+* 可以使用比较运算符 (`>`、`<`、
+  `>=`、`<=`) 按范围搜索值 (例如 `Duration:>1000`)
+* 可以使用 `property:*` 搜索存在某个属性的记录 (例如
+  `Duration:*`)
+
+### 时间输入 {#time-input}
+
+* 时间输入支持自然语言 (例如 `1 hour ago`、`yesterday`、
+  `last week`)
+* 如果只指定单个时间点，将搜索从该时间点到当前时间的
+  数据。
+* 执行搜索时，时间范围始终会被转换为已解析的时间范围，便于
+  调试与时间相关的查询。
+* 您还可以在直方图中框选条形，以放大查看特定的时间范围。
+* 搜索页面和仪表盘中的时间均按 **User preferences → 时区** 中设置的时区显示和输入。
+* 如需仅在当前页面使用其他时区，请在时间选择器的 **时区** 中选择。
+* 在时间选择器中开启 **Live tail ranges** 后，实时追踪可从任意预设开始，最长可达 **Last 6 hours**。
+
+### 直方图 {#histogram}
+
+结果上方的直方图展示了事件量随时间的变化。
+
+如需按维度拆分事件量，请使用直方图上方的 **Group by** 控件：
+
+* **字段**：选择一个或多个字符串字段，包括 `Map` 类型列 (例如 `LogAttributes`) 中的键。
+* **SQL**：输入 SQL 表达式，适用于未列出的字段或计算得出的值。
+
+点击 **Apply** 即可更新直方图。如需移除分组，请先点击 **Clear**，再点击 **Apply**。点击 **Reset to default** 可恢复该 source 的默认分组。
+
+### 筛选侧边栏 {#filter-sidebar}
+
+筛选侧边栏会列出各个字段及其值。选择某个值即可按该值进行筛选。
+
+* 默认情况下，侧边栏给出的建议值不受当前搜索或筛选条件的影响，因此您选择的值可能不会返回任何结果。如需让建议值基于当前搜索和筛选条件，请打开 **Filter Settings** (齿轮图标) 并取消勾选 **Show All Values**。
+* `Map` 列 (例如 `LogAttributes` 和 `ResourceAttributes`) 会按列名分组显示。较大的分组带有独立的 **Search keys...** 搜索框。
+* 每个 `Map` 列会单独拉取各自的键，因此某个较大的列不会挤占其他列的显示空间。如需在每列中查看更多键，请在[查询设置](/zh/clickstack/observability/managing/config#query-settings)中调高 **Filter Keys Fetch Limit**。
+
+### SQL 搜索语法 {#sql-syntax}
+
+您可以按需将搜索输入框切换为 SQL 模式。在该模式下，可使用任何有效的
+`WHERE` 子句进行搜索。对于无法用 Lucene 语法表达的复杂查询，
+这一功能尤为实用。
+
+### SELECT 语句 {#select-statement}
+
+如需指定搜索结果中显示的列，可以使用 `SELECT`
+输入框。该输入框接受一个 SQL `SELECT` 表达式，用于指定搜索页面中要查询的列。
+目前暂不支持别名 (例如，不能使用 `column as "alias"`) 。
+
+### 复制和导出行 {#copy-export-rows}
+
+将鼠标悬停在结果表中的某一行上时会出现复选框，勾选复选框即可选中该行；按住 `Shift` 单击复选框可选中一个范围。然后打开表上方的选择菜单 (例如 **3 selected**) ，选择 **Download CSV**、**Copy as CSV**、**Copy as JSON** 或 **Clear selection**。
+
+导出内容仅包含选中的行和当前显示的列。选中行后，实时追踪会自动关闭。重新运行搜索、更改时间范围或排序顺序都可能清除当前选择，因此请在执行这些操作之前完成导出。
+
+## 保存的搜索 {#saved-searches}
+
+您可以保存搜索，以便日后快速访问。保存后，搜索会显示在 `Saved Searches` 页面中，方便您随时调出常用的搜索查询，无需重新构建。
+
+<div className="ch-image-lg">
+  <Frame>
+    ![全托管 ClickHouse Observability 中的“保存的搜索”页面，其中显示 My Saved Search](/images/clickstack/observability-saved-search-listing.png)
+  </Frame>
+</div>
+
+要保存搜索，请先配置查询，然后选择 **Save**，并为该搜索起一个描述性名称。编辑现有的保存的搜索时，对话框中显示的是 **Update**，如下例所示。
+
+<div className="ch-image-md">
+  <Frame>
+    ![“保存搜索”对话框，显示现有保存的搜索的查询、名称、标签以及 Update 按钮](/images/clickstack/observability-save-search.png)
+  </Frame>
+</div>
+
+### 为保存的搜索添加告警 {#alerts-on-saved-searches}
+
+您可以为保存的搜索设置告警进行监控，以便在满足特定条件时收到通知。告警可配置为在与保存的搜索匹配的事件数量高于或低于指定阈值时触发。
+
+有关设置和配置告警的更多信息，请参阅[告警文档](/zh/clickstack/observability/features/alerts)。
+
+### 添加标签 {#tagging}
+
+<Tagging />

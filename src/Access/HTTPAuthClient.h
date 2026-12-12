@@ -62,6 +62,11 @@ public:
             }
             catch (const Poco::Exception &) // TODO: make retries smarter
             {
+                /// The failed exchange may have left a part of the response on the connection, for
+                /// example when reading the body timed out, and the next attempt would read it as its
+                /// own response. The next attempt connects again.
+                session->reset();
+
                 if (last_attempt)
                     throw;
 

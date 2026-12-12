@@ -22,8 +22,8 @@ SET group_by_two_level_threshold_bytes = 1;
 -- randomization sets both external-group-by settings to 0 otherwise.
 SET max_bytes_before_external_group_by = 10737418240;
 SET max_bytes_ratio_before_external_group_by = 0;
--- The adaptive aggregator stands down for a single-stream scan anyway; pin it off so the shape
--- does not change if that rejection is ever lifted.
+-- The adaptive aggregator takes a single-stream scan too and would aggregate on its own path, so it
+-- is pinned off to keep the shapes on the ordinary path.
 SET enable_adaptive_aggregator = 0;
 SET enable_parallel_replicas = 0;
 SET automatic_parallel_replicas_mode = 0;
@@ -72,7 +72,8 @@ SELECT k, uniqExact(nullIf(u, 0)) AS c FROM threshold_top_k_events GROUP BY k OR
 SELECT k, count(u) AS c FROM threshold_top_k_events GROUP BY k ORDER BY c DESC LIMIT 10
     SETTINGS log_comment = '05043_ttkm_n_count_argument' FORMAT Null;
 
--- Shapes the threshold merge must not serve.
+-- Shapes the threshold merge must not serve. The bucket selection by result serves those that rank by one aggregate that
+-- is not a count (the last column).
 -- The estimating uniq: its estimate is not exactly subadditive.
 SELECT k, uniq(u) AS c FROM threshold_top_k_events GROUP BY k ORDER BY c DESC LIMIT 10
     SETTINGS log_comment = '05043_ttkm_h_uniq_estimate' FORMAT Null;

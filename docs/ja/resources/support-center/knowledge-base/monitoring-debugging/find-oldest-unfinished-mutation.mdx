@@ -1,0 +1,178 @@
+---
+title: '最も古い未完了のミューテーションを特定し、停滞したミューテーションを強制終了する方法'
+sidebarTitle: '停滞したミューテーションの特定と強制終了'
+slug: /resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation
+description: 'system.mutations で最も古い未完了のミューテーションの経過時間を取得し、latest_fail_reason で完了できない理由を確認したうえで、KILL MUTATION で削除します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['System Tables', 'Troubleshooting', 'Managing Data']
+keywords: ['mutations', 'system.mutations', 'KILL MUTATION', 'stuck mutation', 'latest_fail_reason', 'ALTER TABLE UPDATE']
+---
+
+`ALTER TABLE ... UPDATE` や `ALTER TABLE ... DELETE` などのミューテーションには、それぞれ [`system.mutations`](/ja/reference/system-tables/mutations) に対応する行があり、すべてのパーツが書き換えられるまで `is_done = 0` のまま残ります。こうした行のうち最も古いものの経過時間を見れば、ミューテーションの処理が追いついているかどうかを判断できます。また、`latest_fail_reason` からはミューテーションが完了できない理由がわかり、[`KILL MUTATION`](/ja/reference/statements/kill#kill-mutation) を使えばそのミューテーションを削除できます。
+
+## 最も古い未完了のミューテーションの経過時間 {#age-of-the-oldest-unfinished-mutation}
+
+```sql
+SELECT
+    database,
+    table,
+    count() AS unfinished_mutations,
+    min(create_time) AS oldest_create_time,
+    formatReadableTimeDelta(dateDiff('second', min(create_time), now())) AS oldest_age
+FROM system.mutations
+WHERE NOT is_done
+GROUP BY
+    database,
+    table
+ORDER BY oldest_create_time;
+```
+
+ミューテーションにかかる時間は書き換えるデータ量によって異なるため、経過時間について一律に適用できるしきい値はありません。`parts_to_do` が減らないミューテーションや、`latest_fail_reason` が空でないミューテーションは、詳しく調査する必要があります。未完了のミューテーションの件数だけを確認したい場合は、[有効なミューテーションやキューに登録されたミューテーションの数を確認するには？](/ja/resources/support-center/knowledge-base/monitoring-debugging/view-number-of-active-mutations)を参照してください。
+
+## 例: 永遠に完了しないミューテーション {#example-a-mutation-that-can-never-finish}
+
+ミューテーションで処理できない値を 1 つ含むテーブルを作成します。
+
+```sql
+CREATE TABLE orders
+(
+    id UInt64,
+    status String,
+    amount String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO orders VALUES (1, 'new', '10'), (2, 'new', '20'), (3, 'paid', 'n/a');
+
+ALTER TABLE orders
+    UPDATE status = 'large' WHERE toUInt32(amount) > 15
+SETTINGS mutations_sync = 1;
+```
+
+`mutations_sync = 1` を指定すると、ステートメントはミューテーションの完了を待機するため、失敗が報告されます (ここではメッセージを省略しています。全文にはスタックトレースも含まれます) ：
+
+```text
+Code: 341. DB::Exception: Exception happened during execution of mutation 'mutation_2.txt' with part 'all_1_1_0' reason: 'Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. ... (CANNOT_PARSE_TEXT) ...'. This error maybe retryable or not. In case of unretryable error, mutation can be killed with KILL MUTATION query ... (UNFINISHED)
+```
+
+例外が発生しても、ミューテーションはキャンセルされません。ミューテーションはキューに残ったままとなり、サーバーは再試行を続けます。デフォルトの `mutations_sync = 0` では `ALTER` が即座に返るため、エラーは一切表示されず、いつまでも完了しないミューテーションが残るだけです。
+
+未完了のミューテーションを、最後に失敗した理由とあわせて一覧表示します。
+
+```sql
+SELECT
+    database,
+    table,
+    mutation_id,
+    command,
+    parts_to_do,
+    latest_failed_part,
+    latest_fail_reason
+FROM system.mutations
+WHERE NOT is_done
+ORDER BY create_time
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+database:           default
+table:              orders
+mutation_id:        mutation_2.txt
+command:            (UPDATE status = 'large' WHERE toUInt32(amount) > 15)
+parts_to_do:        1
+latest_failed_part: all_1_1_0
+latest_fail_reason: Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. Note: there are toUInt32OrZero and toUInt32OrNull functions, which returns zero/NULL instead of throwing exception: while executing 'FUNCTION toUInt32(amount :: 0) -> toUInt32(__table1.amount) UInt32 : 2'. (CANNOT_PARSE_TEXT) (version 26.12.1.1315 (official build))
+```
+
+`latest_fail_reason` が空の場合、そのミューテーションは失敗しておらず、待機中またはまだ実行中です。古いミューテーションだけを一覧表示するには、`AND create_time < now() - INTERVAL 1 DAY` のような条件を追加します。
+
+## 停滞したミューテーションは後続のミューテーションをブロックする {#a-stuck-mutation-blocks-the-ones-behind-it}
+
+テーブルのミューテーションは作成順に各パーツへ適用されるため、後から投入された有効なミューテーションも完了できなくなります。
+
+```sql
+ALTER TABLE orders
+    UPDATE status = 'archived' WHERE id = 1;
+
+SELECT
+    mutation_id,
+    command,
+    is_done
+FROM system.mutations
+WHERE database = 'default' AND table = 'orders'
+ORDER BY mutation_id;
+```
+
+```text
+   ┌─mutation_id────┬─command───────────────────────────────────────────────┬─is_done─┐
+1. │ mutation_2.txt │ (UPDATE status = 'large' WHERE toUInt32(amount) > 15) │       0 │
+2. │ mutation_3.txt │ (UPDATE status = 'archived' WHERE id = 1)             │       0 │
+   └────────────────┴───────────────────────────────────────────────────────┴─────────┘
+```
+
+## 停滞したミューテーションを強制終了する {#kill-the-stuck-mutation}
+
+`KILL MUTATION` には、`system.mutations` のカラムを対象とする `WHERE` 句を指定します。削除したいミューテーションのみを正確に選択してください。
+
+```sql
+KILL MUTATION
+WHERE database = 'default' AND table = 'orders' AND mutation_id = 'mutation_2.txt';
+```
+
+```text
+   ┌─kill_status─┬─database─┬─table──┬─mutation_id────┬─command───────────────────────────────────────────────┐
+1. │ waiting     │ default  │ orders │ mutation_2.txt │ (UPDATE status = 'large' WHERE toUInt32(amount) > 15) │
+   └─────────────┴──────────┴────────┴────────────────┴───────────────────────────────────────────────────────┘
+```
+
+数秒後に `system.mutations` に対して同じクエリを実行すると、強制停止されたミューテーションが消え、その後ろで待機していたミューテーションが完了していることがわかります。
+
+```text
+   ┌─mutation_id────┬─command───────────────────────────────────┬─is_done─┐
+1. │ mutation_3.txt │ (UPDATE status = 'archived' WHERE id = 1) │       1 │
+   └────────────────┴───────────────────────────────────────────┴─────────┘
+```
+
+```sql
+SELECT * FROM orders ORDER BY id;
+```
+
+```text
+   ┌─id─┬─status───┬─amount─┐
+1. │  1 │ archived │ 10     │
+2. │  2 │ new      │ 20     │
+3. │  3 │ paid     │ n/a    │
+   └────┴──────────┴────────┘
+```
+
+以下の点に留意してください。
+
+* `KILL MUTATION` は、ミューテーションによってすでに書き換えられたパーツをロールバックしません。ミューテーションが一部のパーツに適用済みの場合、それらのパーツには新しいデータが残ります。
+* `WHERE` 句の後に `TEST` を付けると、実際には強制終了せずに、そのステートメントで強制終了されるミューテーションを一覧表示できます。
+* ミューテーションを再投入する前に、原因を解消してください。この例では、`toUInt32(amount)` の代わりに `toUInt32OrZero(amount)` を使用すると、同じ更新が成功します。
+
+## クラスターと ClickHouse Cloud {#clusters-and-clickhouse-cloud}
+
+セルフマネージドのクラスターでは、`system.mutations` に表示されるのは、クエリを実行したサーバーが認識しているミューテーションのみです。すべてのレプリカのミューテーションを確認するには、`clusterAllReplicas` 経由でテーブルを読み取ります。その際、`default` はご使用のクラスター名に置き換えてください。
+
+```sql
+SELECT
+    hostName() AS host,
+    database,
+    table,
+    count() AS unfinished_mutations,
+    min(create_time) AS oldest_create_time
+FROM clusterAllReplicas('default', system.mutations)
+WHERE NOT is_done
+GROUP BY
+    host,
+    database,
+    table
+ORDER BY oldest_create_time;
+```
+
+`ReplicatedMergeTree` テーブルのミューテーションは ClickHouse Keeper に保存され、そのテーブルのすべてのレプリカで共有されます。そのため、いずれか 1 つのレプリカでミューテーションを強制終了すると、すべてのレプリカから削除されます。ClickHouse Cloud では、[`system.mutations` リファレンス](/ja/reference/system-tables/mutations#monitoring-mutations)に記載のとおり、各ノードの `system.mutations` にサービス内のすべてのミューテーションがすでに含まれています。

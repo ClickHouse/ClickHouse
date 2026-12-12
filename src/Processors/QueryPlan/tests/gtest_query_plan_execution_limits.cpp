@@ -25,7 +25,7 @@ namespace
 
 SharedHeader makeHeader()
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, "k")}));
 }
 
@@ -129,6 +129,28 @@ TEST(QueryPlanExecutionLimits, ExtractSubplanPreservesLimitsAndResources)
 
     auto subplan = source.extractSubplan(source.getRootNode());
 
+    EXPECT_EQ(subplan.getMaxThreads(), 4u);
+    EXPECT_TRUE(subplan.getConcurrencyControl());
+    EXPECT_EQ(subplan.getInterpretersContexts().size(), 1u);
+    EXPECT_EQ(source.getInterpretersContexts().size(), 1u);
+}
+
+/// The static overload used by plan optimizations (e.g. `tryConvertJoinToIn`) works on the node list
+/// of the plan being optimized, so the plan to inherit the limits and resources from is passed explicitly.
+TEST(QueryPlanExecutionLimits, ExtractSubplanFromNodesPreservesSourceLimitsAndResources)
+{
+    auto owner = makeSourcePlan();
+    auto * root = owner.getRootNode();
+    auto [nodes, owner_resources] = QueryPlan::detachNodesAndResources(std::move(owner));
+
+    auto source = makeSourcePlan();
+    source.setMaxThreads(4);
+    source.setConcurrencyControl(true);
+    source.addInterpreterContext(Context::createCopy(getContext().context));
+
+    auto subplan = QueryPlan::extractSubplan(root, nodes, source);
+
+    EXPECT_TRUE(nodes.empty());
     EXPECT_EQ(subplan.getMaxThreads(), 4u);
     EXPECT_TRUE(subplan.getConcurrencyControl());
     EXPECT_EQ(subplan.getInterpretersContexts().size(), 1u);

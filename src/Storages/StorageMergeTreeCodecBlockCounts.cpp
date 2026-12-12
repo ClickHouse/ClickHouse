@@ -47,7 +47,7 @@ const String PART_NAME_COLUMN = "part_name";
 const String COLUMN_COLUMN = "column";
 const String SUBSTREAM_COLUMN = "substream";
 const String DATA_COMPRESSED_BYTES_COLUMN = "data_compressed_bytes";
-const String DATA_UNCOMPRESSED_BYTES_COLUMN = "data_uncompressed_bytes";
+[[clang::no_destroy]] const String DATA_UNCOMPRESSED_BYTES_COLUMN = "data_uncompressed_bytes";
 const String CODEC_BLOCK_COUNTS_COLUMN = "codec_block_counts";
 
 Map codecCountsToField(const std::map<String, UInt64> & counts)
@@ -170,7 +170,7 @@ private:
         }
 
         const size_t num_rows = column_column->size();
-        const auto string_type = std::make_shared<DataTypeString>();
+        const auto string_type = make_intrusive<DataTypeString>();
         return Block{
             {string_type->createColumnConst(num_rows, part->name), string_type, PART_NAME_COLUMN},
             {std::move(column_column), string_type, COLUMN_COLUMN},
@@ -273,9 +273,9 @@ void ReadFromMergeTreeCodecBlockCounts::applyFilters(ActionDAGNodes added_filter
         return;
 
     Block block_to_filter{
-        {{}, std::make_shared<DataTypeString>(), PART_NAME_COLUMN},
-        {{}, std::make_shared<DataTypeString>(), COLUMN_COLUMN},
-        {{}, std::make_shared<DataTypeString>(), SUBSTREAM_COLUMN},
+        {{}, make_intrusive<DataTypeString>(), PART_NAME_COLUMN},
+        {{}, make_intrusive<DataTypeString>(), COLUMN_COLUMN},
+        {{}, make_intrusive<DataTypeString>(), SUBSTREAM_COLUMN},
     };
 
     auto dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &block_to_filter, context);

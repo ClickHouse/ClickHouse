@@ -5,6 +5,7 @@
 
 #include <optional>
 #include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -40,6 +41,6 @@ namespace DB
   *
   * Function names are translated separately, on the AST (see TrinoFunctionMapper.h).
   */
-std::optional<String> translateTrinoSyntax(const std::vector<Token> & tokens, const char * begin, const char * end);
+std::optional<String> translateTrinoSyntax(const VectorWithMemoryTracking<Token> & tokens, const char * begin, const char * end);
 
 }

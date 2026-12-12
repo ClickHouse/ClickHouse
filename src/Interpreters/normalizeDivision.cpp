@@ -7,8 +7,8 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSetQuery.h>
-#include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTWithAlias.h>
+#include <Common/checkStackSize.h>
 
 namespace DB
 {
@@ -22,6 +22,8 @@ namespace
 
 bool normalize(IAST & ast, bool exact, const ContextPtr & context)
 {
+    checkStackSize();
+
     /// An explicit `ATTACH` definition may contain expressions from an older server.
     if (const auto * create = ast.as<ASTCreateQuery>(); create && create->attach)
         return false;
@@ -89,14 +91,6 @@ bool normalize(IAST & ast, bool exact, const ContextPtr & context)
             changed |= normalize(*child, exact, current_context);
     }
 
-    /// These expressions are stored outside `children`.
-    if (auto * ttl = ast.as<ASTTTLElement>())
-    {
-        for (const auto & key : ttl->group_by_key)
-            changed |= normalize(*key, exact, current_context);
-        for (const auto & assignment : ttl->group_by_assignments)
-            changed |= normalize(*assignment, exact, current_context);
-    }
     return changed;
 }
 

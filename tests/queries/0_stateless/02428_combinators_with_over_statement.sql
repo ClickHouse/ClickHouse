@@ -1,6 +1,8 @@
 drop table if exists test;
 create table test (x AggregateFunction(uniq, UInt64), y Int64) engine=Memory;
 set max_insert_threads = 1;
+-- The test is about the states of `uniq` processed as ordinary values by `uniq`, instead of being merged.
+set implicit_merge_of_aggregate_function_states = 0;
 insert into test select uniqState(number) as x, number as y from numbers(10) group by number order by y;
 select uniqStateMap(map(1, x)) OVER (PARTITION BY y) from test;
 select uniqStateForEach([x]) OVER (PARTITION BY y) from test;

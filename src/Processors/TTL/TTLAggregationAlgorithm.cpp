@@ -1,3 +1,4 @@
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/TTL/TTLAggregationAlgorithm.h>
 
 #include <Interpreters/ActionsDAG.h>
@@ -8,10 +9,11 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/NestedUtils.h>
 
 #include <Core/Settings.h>
 
-#include <unordered_set>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 
 namespace DB
 {
@@ -37,8 +39,14 @@ namespace Setting
     extern const SettingsFloat min_hit_rate_to_use_consecutive_keys_optimization;
     extern const SettingsBool optimize_group_by_constant_keys;
     extern const SettingsBool enable_packed_string_keys_in_aggregation;
+    extern const SettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
     extern const SettingsBool enable_producing_buckets_out_of_order_in_aggregation;
     extern const SettingsBool serialize_string_in_memory_with_zero_byte;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
 namespace
@@ -91,26 +99,35 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
     time_t current_time_,
     bool force_,
     const Block & header_,
+    const NamesAndTypesList & part_columns_,
     const MergeTreeData & storage_,
     const StorageMetadataPtr & metadata_snapshot_)
     : ITTLAlgorithm(ttl_expressions_, addImplicitlyAggregatedColumns(description_, header_, storage_.getContext()), old_ttl_info_, current_time_, force_)
     , header(header_)
 {
+    const auto & context = storage_.getContext();
+    const auto & storage_columns = metadata_snapshot_->getColumns();
+    Block header_of_stored_columns;
+    for (const auto & column : header)
+        if (storage_columns.hasPhysical(column.name))
+            header_of_stored_columns.insert(column);
+
+    if ((*storage_.getSettings())[MergeTreeSetting::share_nested_offsets])
+    {
+        const NameSet stored_columns = part_columns_.getNameSet();
+        for (const auto & column : header)
+            if (stored_columns.contains(column.name) && isArray(column.type) && !Nested::splitName(column.name).second.empty())
+                nested_array_columns.push_back(column.name);
+    }
+
     const auto & sorting_key = metadata_snapshot_->getSortingKey();
     if (!sorting_key.column_names.empty())
     {
-        const auto & context = storage_.getContext();
-
         /// The sorting key may be calculated from subcolumns, which are not separate columns of the header.
         /// A merge calculates the sorting key before the TTL, so its header may already have a column named after
         /// a subcolumn, e.g. `n.a` for `ORDER BY n.a`. It holds the value calculated before `SET`, so the subcolumn
         /// is extracted from the stored column instead.
         auto sorting_key_dag = sorting_key.expression->getActionsDAG().clone();
-        const auto & storage_columns = metadata_snapshot_->getColumns();
-        Block header_of_stored_columns;
-        for (const auto & column : header)
-            if (storage_columns.hasPhysical(column.name))
-                header_of_stored_columns.insert(column);
         auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(header_of_stored_columns, sorting_key_dag.getRequiredColumnsNames(), context);
         if (!extracting_subcolumns_dag.getNodes().empty())
             sorting_key_dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(sorting_key_dag));
@@ -169,13 +186,46 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
         /*enable_parallel_single_level_merge_=*/false,
         /*enable_parallel_single_level_merge_by_index_=*/true,
         settings[Setting::enable_packed_string_keys_in_aggregation],
+        settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation],
         /* enable_adaptive_aggregator */ false,
         /* adaptive_aggregator_freeze_threshold */ 0,
         /* adaptive_aggregator_freeze_threshold_bytes */ 0,
         /* adaptive_aggregator_disable_thaw */ false,
+        /* adaptive_aggregator_combine_arg_min_max */ false,
         /* use_aggregation_memory_tracker */ true);
 
-    aggregator = std::make_unique<Aggregator>(header, params);
+    aggregator_header = header;
+    const bool has_calculated_arguments = std::ranges::any_of(description.aggregate_descriptions, [&](const AggregateDescription & aggregate)
+        { return std::ranges::any_of(aggregate.argument_names, [&](const String & name) { return !header.has(name); }); });
+    for (const auto & set_part : description.set_parts)
+    {
+        if (!has_calculated_arguments || !set_part.expression_ast)
+            continue;
+        auto arguments_expression = set_part.buildArgumentsExpression(context);
+        if (!arguments_expression)
+            continue;
+
+        auto arguments_dag = arguments_expression->getActionsDAG().clone();
+        std::erase_if(arguments_dag.getOutputs(), [&](const ActionsDAG::Node * output) { return aggregator_header.has(output->result_name); });
+        if (arguments_dag.getOutputs().empty())
+            continue;
+        arguments_dag.removeUnusedActions();
+
+        Names names;
+        for (const auto * output : arguments_dag.getOutputs())
+        {
+            names.push_back(output->result_name);
+            aggregator_header.insert({output->result_type->createColumn(), output->result_type, output->result_name});
+        }
+
+        auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(header_of_stored_columns, arguments_dag.getRequiredColumnsNames(), context);
+        if (!extracting_subcolumns_dag.getNodes().empty())
+            arguments_dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(arguments_dag));
+
+        argument_expressions.emplace_back(std::make_shared<ExpressionActions>(std::move(arguments_dag), ExpressionActionsSettings(context)), std::move(names));
+    }
+
+    aggregator = std::make_unique<Aggregator>(aggregator_header, params);
 
     if (isMaxTTLExpired())
         new_ttl_info.ttl_finished = true;
@@ -210,12 +260,12 @@ void TTLAggregationAlgorithm::execute(Block & block)
         extractTimestamps(ttl_column.get(), timestamps);
 
         /// Resolve columns by name once per block, not once per row.
-        std::vector<const IColumn *> key_columns_in_block;
+        VectorWithMemoryTracking<const IColumn *> key_columns_in_block;
         key_columns_in_block.reserve(description.group_by_keys.size());
         for (const auto & key_column : description.group_by_keys)
             key_columns_in_block.push_back(block.getByName(key_column).column.get());
 
-        std::vector<std::pair<const IColumn *, size_t>> columns_in_block_and_header;
+        VectorWithMemoryTracking<std::pair<const IColumn *, size_t>> columns_in_block_and_header;
         columns_in_block_and_header.reserve(column_names.size());
         for (const auto & name : column_names)
             columns_in_block_and_header.emplace_back(block.getByName(name).column.get(), header.getPositionByName(name));
@@ -307,12 +357,24 @@ void TTLAggregationAlgorithm::execute(Block & block)
 void TTLAggregationAlgorithm::calculateAggregates(const MutableColumns & aggregate_columns, size_t start_pos, size_t length)
 {
     Columns aggregate_chunk;
-    aggregate_chunk.reserve(aggregate_columns.size());
+    aggregate_chunk.reserve(aggregator_header.columns());
     for (const auto & name : header.getNames())
     {
         const auto & column = aggregate_columns[header.getPositionByName(name)];
         ColumnPtr chunk_column = column->cut(start_pos, length);
         aggregate_chunk.emplace_back(std::move(chunk_column));
+    }
+
+    for (const auto & [expression, names] : argument_expressions)
+    {
+        Block arguments;
+        for (const auto & input : expression->getRequiredColumnsWithTypes())
+            arguments.insert({aggregate_chunk[header.getPositionByName(input.name)], input.type, input.name});
+        /// An argument may have no inputs, e.g. `sum(1)`, so the number of rows is passed explicitly.
+        size_t num_rows = length;
+        expression->execute(arguments, num_rows);
+        for (const auto & name : names)
+            aggregate_chunk.push_back(arguments.getByName(name).column);
     }
 
     aggregator->executeOnBlock(
@@ -327,7 +389,7 @@ void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
     if (!aggregation_result.empty())
     {
         auto aggregated_res = aggregator->convertToChunks(aggregation_result, true);
-        auto res_header = aggregator->getParams().getHeader(header, true);
+        auto res_header = aggregator->getParams().getHeader(aggregator_header, true);
 
         for (auto & agg_chunk : aggregated_res)
         {
@@ -337,44 +399,46 @@ void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
             {
                 it.expression->execute(agg_block);
 
-                /// Restore LowCardinality wrappers on SET expression results if needed
-                /// Aggregation strips LowCardinality, but result_columns expects it
+                /// An aggregate is resolved on its argument types with `LowCardinality` removed
+                /// recursively, so a column aggregated implicitly by `any` comes back without the
+                /// wrappers `header` declares, at any depth. Restore them before appending it.
                 const auto & result_column_type = header.getByName(it.column_name).type;
-                if (result_column_type->lowCardinality())
+                auto & column_with_type = agg_block.getByName(it.expression_result_column_name);
+
+                /// The expression can be a constant although it has an aggregate function,
+                /// e.g. `max(x) + NULL` or `toTypeName(count())`, while the rows are appended to a full column.
+                column_with_type.column = column_with_type.column->convertToFullColumnIfConst();
+
+                if (!column_with_type.type->equals(*result_column_type)
+                    && recursiveRemoveLowCardinality(result_column_type)->equals(*column_with_type.type))
                 {
-                    auto & column_with_type = agg_block.getByName(it.expression_result_column_name);
-                    // Only convert if the column doesn't already have LowCardinality
-                    if (!column_with_type.type->lowCardinality())
-                    {
-                        auto nested_type = recursiveRemoveLowCardinality(result_column_type);
-                        column_with_type.column = recursiveLowCardinalityTypeConversion(
-                            column_with_type.column, nested_type, result_column_type);
-                        column_with_type.type = result_column_type;
-                    }
+                    column_with_type.column = recursiveLowCardinalityTypeConversion(
+                        column_with_type.column, column_with_type.type, result_column_type);
+                    column_with_type.type = result_column_type;
                 }
             }
 
             /// Since there might be intersecting columns between GROUP BY and SET, we prioritize
             /// the SET values over the GROUP BY because doing it the other way causes unexpected
             /// results.
-            std::unordered_set<String> columns_added;
+            Block aggregated_rows;
             for (const auto & it : description.set_parts)
+                aggregated_rows.insert({agg_block.getByName(it.expression_result_column_name).column->convertToFullColumnIfConst(),
+                                        header.getByName(it.column_name).type, it.column_name});
+            for (const auto & name : description.group_by_keys)
+                if (!aggregated_rows.has(name))
+                    aggregated_rows.insert({agg_block.getByName(name).column, header.getByName(name).type, name});
+
+            if (!nested_array_columns.empty())
             {
-                const IColumn * values_column = agg_block.getByName(it.expression_result_column_name).column.get();
-                auto & result_column = result_columns[header.getPositionByName(it.column_name)];
-                result_column->insertRangeFrom(*values_column, 0, agg_block.rows());
-                columns_added.emplace(it.column_name);
+                Block nested_arrays;
+                for (const auto & name : nested_array_columns)
+                    nested_arrays.insert(aggregated_rows.getByName(name));
+                Nested::validateArraySizes(nested_arrays);
             }
 
-            for (const auto & name : description.group_by_keys)
-            {
-                if (!columns_added.contains(name))
-                {
-                    const IColumn * values_column = agg_block.getByName(name).column.get();
-                    auto & result_column = result_columns[header.getPositionByName(name)];
-                    result_column->insertRangeFrom(*values_column, 0, agg_block.rows());
-                }
-            }
+            for (const auto & column : aggregated_rows)
+                result_columns[header.getPositionByName(column.name)]->insertRangeFrom(*column.column, 0, agg_block.rows());
         }
     }
 

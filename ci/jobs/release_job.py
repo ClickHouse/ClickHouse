@@ -24,6 +24,7 @@ from ci.praktika.result import Result
 from ci.praktika.secret import Secret
 from ci.praktika.utils import Shell, Utils
 from ci.jobs.scripts.buildx import (
+    APT_MIRROR_REGION,
     build_rotating_apt_mirrors,
     buildx_timeout,
     with_timeout,
@@ -427,6 +428,8 @@ def main():
 
         uid = os.getuid()
         gid = os.getgid()
+        # Most pull requests of a release already have an entry in `CHANGELOG.md` on master, and `changelog.py` copies it. Requesting each of them from GitHub exhausts the hourly rate limit of the token: the script then sleeps until the limit is reset, and the job runs out of its time.
+        changelog_on_master = "./ci/tmp/changelog_on_master.md"
         for cmd in [
             "echo 'List versions'",
             "./utils/list-versions/list-versions.sh"
@@ -435,6 +438,7 @@ def main():
             "./utils/list-versions/update-docker-version.sh",
             "echo 'Generate ChangeLog'",
             "docker pull clickhouse/style-test:latest",
+            f"git show origin/master:CHANGELOG.md > {changelog_on_master}",
             # changelog.py runs in the container (no host gh session): the robot token goes in via -e GH_TOKEN / --gh-user-or-token, and the string carries $GH_TOKEN, not its value.
             f"CI=1 docker run -u {uid}:{gid} -e PYTHONUNBUFFERED=1 -e CI=1"
             f" -e GH_TOKEN --network=host --volume='{REPO_PATH}:/wd' --workdir=/wd"
@@ -442,6 +446,9 @@ def main():
             f" ./ci/tools/changelog.py -v --debug-helpers"
             f' --gh-user-or-token "$GH_TOKEN"'
             f" --jobs=5"
+            # An entry of an AI agent says who merged the pull request, which takes a token that can read the private membership of the organization. Whether the robot token can is not known here, and a release must not fail over a citation: without it these entries are written as before, and changelog.py logs an error.
+            f" --allow-missing-merged-by"
+            f" --reuse-entries-from={changelog_on_master}"
             f" --output=./docs/changelogs/{release_info.release_tag}.md {release_info.release_tag}",
             f"git add ./docs/changelogs/{release_info.release_tag}.md",
             "echo 'Generate Security'",
@@ -471,6 +478,7 @@ def main():
                 "docker/keeper/Dockerfile.distroless",
                 "docker/server/Dockerfile.alpine",
                 "docker/server/Dockerfile.distroless",
+                "docker/server/Dockerfile.scratch",
                 "docker/server/Dockerfile.ubuntu",
             ]
         )
@@ -579,14 +587,24 @@ def main():
                 version_minor = ".".join(parts[:3])
                 version_major = ".".join(parts[:2])
 
+                # Older release tags may not ship every Dockerfile (e.g.
+                # distroless and scratch were added later); skip variants whose
+                # Dockerfile is absent at this tag, matching the legacy workflow.
+                present_configs = []
                 for variant, dockerfile, context in build_configs:
-                    # Older release tags may not ship every Dockerfile (e.g.
-                    # distroless was added later); skip variants whose Dockerfile
-                    # is absent at this tag, matching the legacy workflow.
-                    if not os.path.isfile(dockerfile):
+                    if os.path.isfile(dockerfile):
+                        present_configs.append((variant, dockerfile, context))
+                    else:
                         print(f"Skipping {variant}: {dockerfile} not found at this tag")
-                        continue
-                    version_suffix = "" if variant == "ubuntu" else f"-{variant}"
+                assert present_configs, f"No Dockerfiles for {image} at this tag"
+                # The first present variant is published without a tag suffix:
+                # `scratch` for the server since it exists, `ubuntu` before that.
+                default_variant = present_configs[0][0]
+
+                for variant, dockerfile, context in present_configs:
+                    version_suffix = (
+                        "" if variant == default_variant else f"-{variant}"
+                    )
                     label_version = f"{version_string}{version_suffix}"
                     # Always publish the exact version tag.
                     tags = [f"--tag={image}:{version_string}{version_suffix}"]
@@ -616,7 +634,7 @@ def main():
                     log_files.append(build_log)
                     result = build_rotating_apt_mirrors(
                         f"{image}:{label_version}",
-                        "us-east-1",
+                        APT_MIRROR_REGION,
                         # A mirror that keeps trickling bytes is not bounded by apt's
                         # inactivity timeout, so bound each build to half of what is left,
                         # which keeps room for the build against the next mirror. The
@@ -691,7 +709,13 @@ def main():
             name="Docker clickhouse/clickhouse-server Building",
             command=_make_docker_build(
                 image="clickhouse/clickhouse-server",
+                # The first one is the default variant, see `_make_docker_build`.
                 build_configs=[
+                    (
+                        "scratch",
+                        "docker/server/Dockerfile.scratch",
+                        "docker/server",
+                    ),
                     (
                         "ubuntu",
                         "docker/server/Dockerfile.ubuntu",
@@ -716,6 +740,7 @@ def main():
             name="Docker clickhouse/clickhouse-keeper Building",
             command=_make_docker_build(
                 image="clickhouse/clickhouse-keeper",
+                # The first one is the default variant, see `_make_docker_build`.
                 build_configs=[
                     (
                         "ubuntu",

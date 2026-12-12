@@ -22,13 +22,9 @@ doc_type: 'reference'
     </Note>
 
     <div className="ch-image-lg">
-
-    <Frame>
-
-    ![Сведения о подсети BYOC в GCP с основным и вторичным диапазонами IPv4 и включенным Private Google Access](/images/cloud/reference/byoc-gcp-subnet.webp)
-
-    </Frame>
-
+      <Frame>
+        ![Сведения о подсети BYOC в GCP с основным и вторичным диапазонами IPv4 и включенным Private Google Access](/images/cloud/reference/byoc-gcp-subnet.webp)
+      </Frame>
     </div>
   </Step>
 
@@ -41,8 +37,8 @@ doc_type: 'reference'
 
     VPC без исходящего маршрута не сможет завершить подготовку; предварительная проверка контролирует, что сеть покрыта Cloud NAT gateway. Единого опубликованного списка конечных точек не существует; если ваша сетевая политика требует явного перечня, обратитесь в поддержку для анализа вашей конфигурации.
 
-    **DNS Resolution**
-    Убедитесь, что в вашей VPC корректно работает DNS-разрешение и что стандартные DNS-имена не блокируются, не изменяются и не подменяются. ClickHouse BYOC использует DNS для разрешения серверов control plane Tailscale и конечных точек сервиса ClickHouse. Если DNS недоступен или настроен неправильно, сервисы BYOC могут не подключаться или работать некорректно.
+    **Разрешение DNS-имён**
+    Убедитесь, что в вашей VPC корректно работает разрешение DNS-имён и что стандартные DNS-имена не блокируются, не изменяются и не подменяются. ClickHouse BYOC использует DNS для разрешения серверов control plane Tailscale и конечных точек сервиса ClickHouse. Если DNS недоступен или настроен неправильно, сервисы BYOC могут не подключаться или работать некорректно.
   </Step>
 
   <Step title="Настройте BYOC infrastructure" id="set-up-byoc-infrastructure">
@@ -60,13 +56,9 @@ doc_type: 'reference'
     6. Нажмите **Set up Infrastructure**, чтобы начать подготовку.
 
     <div className="ch-image-lg">
-
-    <Frame>
-
-    ![Интерфейс настройки ClickHouse Cloud BYOC с выбранным Use existing VPC для GCP, где показаны поля VPC network name, subnet name, secondary range names и Shared VPC host project ID](/images/cloud/reference/byoc-gcp-existing-vpc-ui.webp)
-
-    </Frame>
-
+      <Frame>
+        ![Интерфейс настройки ClickHouse Cloud BYOC с выбранным Use existing VPC для GCP, где показаны поля VPC network name, subnet name, secondary range names и Shared VPC host project ID](/images/cloud/reference/byoc-gcp-existing-vpc-ui.webp)
+      </Frame>
     </div>
   </Step>
 </Steps>
@@ -78,17 +70,17 @@ doc_type: 'reference'
 Для такой конфигурации есть два специфичных prerequisite:
 
 * **До начала работы включите host-проект как хост Shared VPC и присоедините к нему service-проект.** Оба шага обязательны и выполняются отдельно: проект, который ещё не является хостом Shared VPC, сначала нужно включить в этом качестве, и только затем можно присоединить service-проект. Кластер GKE в Shared VPC требует наличия такого присоединения. Предварительная проверка читает вашу сеть и подсеть через привилегии в host-проекте независимо от того, выполнено ли присоединение, поэтому она проходит успешно в любом случае, а подготовка затем падает уже на этапе создания кластера GKE. Обе операции выполняются на уровне organization тем, кто администрирует Shared VPC в вашей organization; Terraform для онбординга не сможет сделать это за вас.
-* **Запустите Terraform для онбординга с указанным host-проектом.** Передайте `shared_vpc_host_project_id`, `shared_vpc_host_subnet_region` и `shared_vpc_host_private_subnet_id` в [onboarding module](https://github.com/ClickHouse/terraform-byoc-onboarding/tree/main/modules/gcp). `shared_vpc_host_private_subnet_id` — это подсеть host-проекта, в которой работают ваши node GKE (та, которую вы настроили выше), а не подсеть Private Service Connect, описанная ниже. Если указать здесь подсеть PSC, grant `roles/compute.networkUser` будет назначен не на ту подсеть, и подготовка затем упадёт при создании кластера GKE. Один запуск вносит изменения сразу в оба проекта, поэтому credentials, под которыми он выполняется, должны иметь права IAM admin и в service-проекте, и в host-проекте.
+* **Запустите Terraform для онбординга с указанным host-проектом.** Передайте `shared_vpc_host_project_id`, `shared_vpc_host_subnet_region` и `shared_vpc_host_private_subnet_id` в [onboarding module](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/google). `shared_vpc_host_private_subnet_id` — это подсеть host-проекта, в которой работают ваши узлы GKE (та, которую вы настроили выше), а не подсеть Private Service Connect, описанная ниже. Если указать здесь подсеть PSC, grant `roles/compute.networkUser` будет назначен не на ту подсеть, и подготовка затем упадёт при создании кластера GKE. Один запуск вносит изменения сразу в оба проекта, поэтому credentials, под которыми он выполняется, должны иметь права IAM admin и в service-проекте, и в host-проекте.
 
 Привилегии, которые module добавляет в ваш host-проект, узкие, но не все из них только для чтения:
 
 | Grant в host-проекте                                                                                                                                                    | Кому выдан                                                                                                                            | Зачем                                                                                                                                                                                                                                                                                                                                                                                              |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `compute.networks.get`, `compute.subnetworks.get`, `compute.subnetworks.use`                                                                                            | Управляющий service account ClickHouse                                                                                                | Чтение вашей сети и подсети, а также возможность для присоединения Private Service Connect использовать вашу подсеть PSC                                                                                                                                                                                                                                                                           |
-| `roles/compute.networkUser` на подсети node                                                                                                                             | Управляющий service account ClickHouse, GKE service agent вашего service-проекта и service account Google APIs вашего service-проекта | Три identity, которые используют подсеть                                                                                                                                                                                                                                                                                                                                                           |
-| `roles/container.hostServiceAgentUser`                                                                                                                                  | GKE service agent вашего service-проекта                                                                                              | Требуется для любого кластера GKE в Shared VPC                                                                                                                                                                                                                                                                                                                                                      |
-| `compute.firewalls.create`, `compute.firewalls.delete`, `compute.firewalls.get`, `compute.firewalls.list`, `compute.firewalls.update` и `compute.networks.updatePolicy` | GKE service agent вашего service-проекта                                                                                              | В режиме Shared VPC GKE создаёт правила firewall для своего cluster и load balancer в host-проекте, а не в service-проекте. Без этого правило проверки health для внутреннего load balancer не будет создано, backend-соединения входного шлюза останутся нездоровыми, а private link не заработает. Это задокументированная Google гранулярная альтернатива выдаче `roles/compute.securityAdmin`. |
+| `roles/compute.networkUser` на подсети узлов                                                                                                                             | Управляющий service account ClickHouse, GKE service agent вашего service-проекта и service account Google APIs вашего service-проекта | Три identity, которые используют подсеть                                                                                                                                                                                                                                                                                                                                                           |
+| `roles/container.hostServiceAgentUser`                                                                                                                                  | GKE service agent вашего service-проекта                                                                                              | Требуется для любого кластера GKE в Shared VPC                                                                                                                                                                                                                                                                                                                                                     |
+| `compute.firewalls.create`, `compute.firewalls.delete`, `compute.firewalls.get`, `compute.firewalls.list`, `compute.firewalls.update` и `compute.networks.updatePolicy` | GKE service agent вашего service-проекта                                                                                              | В режиме Shared VPC GKE создаёт правила firewall для своего кластера и load balancer в host-проекте, а не в service-проекте. Без этого правило проверки health для внутреннего load balancer не будет создано, backend-соединения входного шлюза останутся нездоровыми, а private link не заработает. Это задокументированная Google гранулярная альтернатива выдаче `roles/compute.securityAdmin`. |
 
 Последняя строка — единственный доступ на запись, и он выдаётся GKE service agent вашего собственного проекта, а не ClickHouse. Управляющий service account ClickHouse никогда не пишет в host-проект. Module также включает API `container.googleapis.com` в host-проекте, благодаря чему создаётся собственный GKE service agent этого проекта.
 
-Затем укажите host-проект в поле **Shared VPC host project ID**, описанном выше. Если вам нужен private link, создайте в host-проекте отдельную подсеть `PRIVATE_SERVICE_CONNECT` — в той же сети и region, что и подсеть node. Она существует наряду с подсетью node, а не заменяет её, и это не та подсеть, которую вы передаёте в `shared_vpc_host_private_subnet_id`.
+Затем укажите host-проект в поле **Shared VPC host project ID**, описанном выше. Если вам нужен private link, создайте в host-проекте отдельную подсеть `PRIVATE_SERVICE_CONNECT` — в той же сети и регионе, что и подсеть узлов. Она существует наряду с подсетью узлов, а не заменяет её, и это не та подсеть, которую вы передаёте в `shared_vpc_host_private_subnet_id`.

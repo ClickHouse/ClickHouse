@@ -438,7 +438,7 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
         for (const auto & header : extra_headers)
         {
             if (!header.value.empty())  // Skip empty headers
-                poco_request.set(header.name, header.value);
+                poco_request.set(header.name, String(header.value));
         }
 
         /// Some SDK clients (e.g. Key Vault) do not set the `Content-Length` header themselves
@@ -499,6 +499,9 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
             while (true)
             {
                 request_body->nextIfAtEnd();
+                /// The server has answered with an error: the rest of the body is not sent.
+                if (request_body->stoppedByResponse())
+                    break;
 
                 const size_t read = body_stream->Read(reinterpret_cast<uint8_t *>(request_body->position()), request_body->available());
                 if (!read)

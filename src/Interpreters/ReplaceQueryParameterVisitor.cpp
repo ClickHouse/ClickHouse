@@ -1,6 +1,8 @@
 #include <Columns/IColumn.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
 #include <Formats/FormatSettings.h>
@@ -20,8 +22,6 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTViewTargets.h>
 #include <Parsers/FieldFromAST.h>
-#include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
-#include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Parsers/TablePropertiesQueriesASTs.h>
 #include <Analyzer/Utils.h>
 #include <Common/SettingsChanges.h>
@@ -145,24 +145,6 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
             else
                 visitChildren(ast);
         }
-        else if (auto * create_row_policy_query = dynamic_cast<ASTCreateRowPolicyQuery *>(ast.get()))
-        {
-            /// The filters are not children, see ASTCreateRowPolicyQuery::filters.
-            for (auto & [_, filter] : create_row_policy_query->filters)
-            {
-                if (filter)
-                    visit(filter);
-            }
-            visitChildren(ast);
-        }
-        else if (auto * create_masking_policy_query = dynamic_cast<ASTCreateMaskingPolicyQuery *>(ast.get()))
-        {
-            if (create_masking_policy_query->update_assignments)
-                visit(create_masking_policy_query->update_assignments);
-            if (create_masking_policy_query->where_condition)
-                visit(create_masking_policy_query->where_condition);
-            visitChildren(ast);
-        }
         else
             visitChildren(ast);
     }
@@ -205,6 +187,13 @@ bool needCastFromString(const DataTypePtr & type)
     return anyInTypeTree(*type, [](const IDataType & t) { return isVariant(t) || isDynamic(t) || isObject(t); });
 }
 
+/// Return true if the text of a `Field` of this type is not cast back from `String` to the same value:
+/// a `DateTime64` / `Time64` value is printed as a decimal, which a cast from `String` parses as date-time text.
+bool needExactLiteral(const DataTypePtr & type)
+{
+    return !needCastFromString(type) && anyInTypeTree(*type, [](const IDataType & t) { return isDateTime64(t) || isTime64(t); });
+}
+
 /// Build an AST literal for a query parameter, optionally wrapping it in a CAST.
 /// String literals don't need CAST to support substitutions in simple queries
 /// that don't support expressions (such as CREATE USER).
@@ -212,6 +201,25 @@ ASTPtr makeASTForQueryParameter(const Field & literal, const String & type_name,
 {
     if (typeid_cast<const DataTypeString *>(data_type.get()))
         return make_intrusive<ASTLiteral>(literal);
+    if (needExactLiteral(data_type))
+    {
+        /// The printed decimal of each `DateTime64` / `Time64` is cast back exactly through `Decimal128` of the same scale.
+        auto carrier_type = rewriteTypeTree(
+            data_type,
+            [](const DataTypePtr & type) -> DataTypePtr
+            {
+                if (isDateTime64(type) || isTime64(type))
+                    return make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal128>), getDecimalScale(*type));
+                /// Parsing the name checks the aggregate function's argument types, which may reject the decimals,
+                /// e.g. `SimpleAggregateFunction(timeSeriesGroupArray, ...)`.
+                if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName()))
+                    return type->cloneWithChildren(type->getChildren());
+                return type;
+            },
+            CustomizationPolicy::Refuse);
+        if (carrier_type)
+            return addTypeConversionToAST(addTypeConversionToAST(make_intrusive<ASTLiteral>(literal), carrier_type->getName()), type_name);
+    }
     return addTypeConversionToAST(make_intrusive<ASTLiteral>(literal), type_name);
 }
 

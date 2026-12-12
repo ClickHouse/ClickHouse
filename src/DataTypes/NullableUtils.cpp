@@ -13,6 +13,8 @@
 #include <Interpreters/Context.h>
 #include <Common/assert_cast.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -103,7 +105,7 @@ ColumnPtr getOuterNullMap(const IColumn & column)
     return nullptr;
 }
 
-ColumnPtr extractNestedColumnsAndNullMap(ColumnRawPtrs & key_columns, ConstNullMapPtr & null_map)
+ColumnPtr extractNestedColumnsAndNullMap(ColumnRawPtrs & key_columns, std::optional<NullMapView> & null_map)
 {
     ColumnPtr null_map_holder;
     for (auto & column : key_columns)
@@ -124,13 +126,15 @@ ColumnPtr extractNestedColumnsAndNullMap(ColumnRawPtrs & key_columns, ConstNullM
         }
     }
 
-    null_map = null_map_holder ? &assert_cast<const ColumnUInt8 &>(*null_map_holder).getData() : nullptr;
+    null_map.reset();
+    if (null_map_holder)
+        null_map = assert_cast<const ColumnUInt8 &>(*null_map_holder).getData();
     return null_map_holder;
 }
 
 
 void applyParentNullMapToExtractedSubcolumn(
-    IColumn & column, const NullMap & parent_null_map, size_t column_offset, size_t parent_null_map_offset)
+    IColumn & column, NullMapView parent_null_map, size_t column_offset, size_t parent_null_map_offset)
 {
     chassert(column_offset <= column.size());
     const size_t length = column.size() - column_offset;
@@ -219,7 +223,7 @@ SerializationPtr NullableSubcolumnCreator::create(const SerializationPtr & prev_
     return SerializationNullable::create(prev_serialization);
 }
 
-ColumnPtr NullableSubcolumnCreator::create(const ColumnPtr & prev) const
+ColumnPtr NullableSubcolumnCreator::create(const ColumnPtr & prev, const DataTypePtr &) const
 {
     if (canExtractedSubcolumnsBeInsideNullable(prev))
         return ColumnNullable::create(prev, null_map);

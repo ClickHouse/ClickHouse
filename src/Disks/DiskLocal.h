@@ -7,6 +7,8 @@
 #include <IO/WriteBufferFromFile.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
+#include <filesystem>
+
 
 namespace DB
 {
@@ -150,9 +152,6 @@ public:
     bool supportsStat() const override { return true; }
     struct stat stat(const String & path) const override;
 
-    bool supportsChmod() const override { return true; }
-    void chmod(const String & path, mode_t mode) override;
-
     ObjectStoragePtr getObjectStorage() override;
 
 protected:
@@ -165,6 +164,11 @@ private:
     /// Throw exception if it's not possible to setup necessary files and directories.
     void setup();
 
+    /// The disk root joined with a disk-relative UTF-8 path. Both parts have to enter
+    /// `std::filesystem` through `pathFromString`, or on Windows they would be decoded
+    /// through the active code page and name the wrong file under a non-ASCII root.
+    std::filesystem::path absolutePath(const String & path) const;
+
     const String disk_path;
     std::atomic<UInt64> keep_free_space_bytes;
     LoggerPtr logger;
@@ -173,7 +177,7 @@ private:
     UInt64 reserved_bytes = 0;
     UInt64 reservation_count = 0;
 
-    static std::mutex reservation_mutex;
+    mutable std::mutex reservation_mutex;
 
     std::atomic<bool> broken{false};
     std::atomic<bool> readonly{false};

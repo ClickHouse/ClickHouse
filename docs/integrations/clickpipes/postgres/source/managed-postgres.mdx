@@ -28,7 +28,7 @@ If you prefer to start from the destination side, open your ClickHouse service, 
 
 Open your ClickHouse Managed Postgres service and click **Connect** to see the host, port, database, user, and password. Use the direct Postgres connection, not the **via PgBouncer** toggle: ClickPipes doesn't support replication through PgBouncer or any other connection pooler. See [Connection](/products/managed-postgres/connection) for details.
 
-With [clickhousectl](/concepts/features/interfaces/cli), `clickhousectl cloud postgres get <postgres-id>` shows the hostname and username. It never returns the password: that's shown once, by `cloud postgres create`, and `clickhousectl cloud postgres reset-password <postgres-id> --generate` sets a new one.
+With [clickhousectl](/concepts/features/interfaces/cli), `clickhousectl cloud postgres get --postgres <ID_OR_NAME>` shows the hostname and username. It never returns the password: that's shown once, by `cloud postgres create`, and `clickhousectl cloud postgres reset-password --postgres <ID_OR_NAME> --generate` sets a new one.
 
 ### Creating a user with permissions {#creating-a-user-with-permissions}
 
@@ -82,10 +82,10 @@ SHOW wal_level; -- should be logical
 
 ### Network access {#network-access}
 
-ClickHouse Managed Postgres accepts connections from ClickPipes by default. If you have configured [IP filters](/products/managed-postgres/security#ip-whitelisting) on your Postgres service, add the [ClickPipes static IP addresses](/integrations/clickpipes/networking/static-ips) for the region of your **ClickHouse service** to the allowed list. With clickhousectl, add one rule per address on the direct Postgres port, and run `clickhousectl cloud postgres get <postgres-id>` to check the result:
+ClickHouse Managed Postgres accepts connections from ClickPipes by default. If you have configured [IP filters](/products/managed-postgres/security#ip-whitelisting) on your Postgres service, add the [ClickPipes static IP addresses](/integrations/clickpipes/networking/static-ips) for the region of your **ClickHouse service** to the allowed list. With clickhousectl, add one rule per address on the direct Postgres port, and run `clickhousectl cloud postgres get --postgres <ID_OR_NAME>` to check the result:
 
 ```bash
-clickhousectl cloud postgres update <postgres-id> \
+clickhousectl cloud postgres update --postgres <ID_OR_NAME> \
   --add-ip-allow '<clickpipes-ip>:5432=clickpipes'
 ```
 
@@ -100,19 +100,20 @@ If you create the pipe with clickhousectl, fetch the bundle and pass it with `--
 
 ## Option 3: Create the pipe with clickhousectl {#clickhousectl}
 
-[clickhousectl](/concepts/features/interfaces/cli) creates the same pipe from the command line. Set up the user and the `clickpipes` publication as in [option 2](#clickpipes-source) first. If you use the default `postgres` user instead, drop `--publication-name` and the CLI creates a publication for the mapped tables. Creating a pipe needs an [API key](/products/cloud/features/admin-features/api/openapi); OAuth login is read-only.
+[clickhousectl](/concepts/features/interfaces/cli) creates the same pipe from the command line. Set up the user and the `clickpipes` publication as in [option 2](#clickpipes-source) first. If you use the default `postgres` user instead, drop `--publication-name` and the CLI creates a publication for the mapped tables. Creating a pipe needs an [API key](/products/cloud/features/admin-features/api/openapi) — request a short-lived scoped key with `clickhousectl cloud access request --purpose "Create Postgres ClickPipe"` or configure an API key, as OAuth login is read-only. Cloud commands also require an organization: pin one for your project with `clickhousectl cloud use --org <org-id-or-name>` (find yours with `clickhousectl cloud org list`) or pass `--org <org-id-or-name>` on each command.
 
-Look up the hostname, then save the instance's CA bundle:
+Pin your organization, look up the hostname, and save the instance's CA bundle:
 
 ```bash
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output pg-ca.pem
+clickhousectl cloud use --org <org-id-or-name>
+clickhousectl cloud postgres get --postgres <postgres-id-or-name>
+clickhousectl cloud postgres certs get --postgres <postgres-id-or-name> --output pg-ca.pem
 ```
 
 Create the pipe on the destination ClickHouse service, passing the CA bundle with `--ca-certificate`:
 
 ```bash
-clickhousectl cloud clickpipe create postgres <clickhouse-service-id> \
+clickhousectl cloud clickpipe create postgres --clickhouse <clickhouse-id-or-name> \
   --name events-sync \
   --host <postgres-hostname> \
   --pg-database postgres \

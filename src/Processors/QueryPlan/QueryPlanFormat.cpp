@@ -3,6 +3,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSet.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/HiddenSecret.h>
@@ -24,6 +25,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
+#include <Processors/QueryPlan/ReadFromDictionaryStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
@@ -209,6 +211,22 @@ namespace QueryPlanFormat
             return std::nullopt;
         }
 
+        /// Whether `IColumn::get` would reach a `Nothing` value in `column`, which has no `Field`.
+        bool hasNothingValue(const IColumn & column)
+        {
+            if (column.isDummy())
+                return !column.empty();
+            if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+            {
+                /// `ColumnNullable::get` reads nothing of a NULL row.
+                const auto & null_map = nullable->getNullMapData();
+                return std::ranges::find(null_map, 0) != null_map.end() && hasNothingValue(nullable->getNestedColumn());
+            }
+            bool found = false;
+            column.forEachSubcolumn([&](const IColumn::WrappedPtr & subcolumn) { found = found || hasNothingValue(*subcolumn); });
+            return found;
+        }
+
         String formatConstant(const ActionsDAG::Node * node)
         {
             /// A masked secret constant must render as `[HIDDEN]`, never as the value held in its
@@ -229,13 +247,16 @@ namespace QueryPlanFormat
 
             /// node->column is a size-0 ColumnConst; read the value from its data column.
             const auto & data_col = node->column->getDataColumnPtr();
+            if (hasNothingValue(*data_col))
+                return node->result_name;
+
             WhichDataType data_type(node->result_type);
 
             if (data_type.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
             {
                 WriteBufferFromOwnString buf;
                 writeChar('\'', buf);
-                node->result_type->getDefaultSerialization()->serializeText(*data_col, 0, buf, {});
+                node->result_type->getDefaultSerialization()->serializeText(*data_col, 0, buf, getDefaultFormatSettings());
                 writeChar('\'', buf);
                 return buf.str();
             }
@@ -570,10 +591,7 @@ namespace QueryPlanFormat
 
         for (const auto & func : window_description.window_functions)
         {
-            String pretty;
-
-            if (func.aggregate_function)
-                pretty += func.aggregate_function->getName();
+            String pretty = func.getFunctionName();
 
             pretty += '(';
             for (size_t i = 0; i < func.argument_names.size(); ++i)
@@ -616,6 +634,8 @@ namespace QueryPlanFormat
                 return static_cast<const ReadFromParallelRemoteReplicasStep *>(node->step.get())->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromStorage")
                 return static_cast<const ReadFromStorageStep *>(node->step.get())->getStorage()->getStorageID().getFullNameNotQuoted();
+            if (step_name == "ReadFromDictionary")
+                return static_cast<const ReadFromDictionaryStep *>(node->step.get())->getStorage()->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromMemoryStorage")
                 return static_cast<const ReadFromMemoryStorageStep *>(node->step.get())->getStorage()->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromTable")

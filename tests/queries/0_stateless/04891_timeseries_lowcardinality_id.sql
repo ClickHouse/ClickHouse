@@ -52,8 +52,8 @@ SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) 
 
 SELECT '-- prometheus query evaluation over the dictionary-encoded ids';
 
-SELECT arraySort(tags), round(value, 6) FROM prometheusQuery(ts_lc, 'foo', 250) ORDER BY ALL;
-SELECT arraySort(tags), round(value, 6) FROM prometheusQuery(ts_lc, 'sum by (env) (rate(foo[5m]))', 400) ORDER BY ALL;
+SELECT tags, round(value, 6) FROM prometheusQuery(ts_lc, 'foo', 250) ORDER BY ALL;
+SELECT tags, round(value, 6) FROM prometheusQuery(ts_lc, 'sum by (env) (rate(foo[5m]))', 400) ORDER BY ALL;
 
 SELECT '-- the same queries over the plain layout return the same results';
 
@@ -65,8 +65,8 @@ INSERT INTO ts_plain (metric_name, tags, samples) VALUES
     ('foo', map(), [(toDateTime64(100, 3), 5.)]),
     ('bar', map('env', 'dev'), [(toDateTime64(100, 3), 100.), (toDateTime64(300, 3), 300.)]);
 
-SELECT arraySort(tags), round(value, 6) FROM prometheusQuery(ts_plain, 'foo', 250) ORDER BY ALL;
-SELECT arraySort(tags), round(value, 6) FROM prometheusQuery(ts_plain, 'sum by (env) (rate(foo[5m]))', 400) ORDER BY ALL;
+SELECT tags, round(value, 6) FROM prometheusQuery(ts_plain, 'foo', 250) ORDER BY ALL;
+SELECT tags, round(value, 6) FROM prometheusQuery(ts_plain, 'sum by (env) (rate(foo[5m]))', 400) ORDER BY ALL;
 
 SELECT '-- a custom generator with a LowCardinality id also works';
 

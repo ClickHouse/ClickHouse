@@ -11,7 +11,7 @@ A nested data structure is like a table inside a cell. The parameters of a neste
 <Tip>
 **Avoid using dots in column names**
 
-Column names containing dots, columns sharing a common dot-prefix, and columns with the `Array` type can each be interpreted as part of a flattened Nested structure when `flatten_nested = 1` (the default). This can cause unexpected array-length validation on inserts and renaming restrictions.
+Column names containing dots, columns sharing a common dot-prefix, and columns with the `Array` type can each be interpreted as part of a flattened Nested structure, regardless of the value of the `flatten_nested` setting. This can cause unexpected array-length validation on inserts and renaming restrictions. In `MergeTree` tables, only creating the table with the setting `share_nested_offsets = 0` disables this interpretation.
 
 Avoid using dots in column names if possible.
 Use underscores (`_`) or another separator instead of dots in column names unless you intentionally need `Nested` semantics.

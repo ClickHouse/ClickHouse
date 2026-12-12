@@ -1,3 +1,4 @@
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/ReplicasReconnector.h>
 #include <algorithm>
@@ -161,7 +162,6 @@ PoolWithFailover::PoolWithFailover(
             rw_timeout_,
             default_connections_,
             max_connections_,
-            MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE,
             MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT,
             enable_compression_));
         if (bg_reconnect)
@@ -230,6 +230,8 @@ PoolWithFailover::Entry PoolWithFailover::get()
                 if (bg_reconnect && !pool->isOnline())
                     continue;
 
+                DB::CurrentThread::checkIfNotCancelled();
+
                 try
                 {
                     Entry entry = shareable ? pool->get(wait_timeout) : pool->tryGet();
@@ -270,6 +272,9 @@ PoolWithFailover::Entry PoolWithFailover::get()
         else
             app.logger().warning("Connection to mysql failed " + std::to_string(try_no + 1) + " times");
     }
+
+    /// The last attempt has no next iteration to reach the check above.
+    DB::CurrentThread::checkIfNotCancelled();
 
     if (full_pool)
     {

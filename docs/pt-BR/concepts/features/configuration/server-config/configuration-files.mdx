@@ -32,7 +32,7 @@ Arquivos de configuração XML devem usar `<clickhouse>...</clickhouse>` como ta
 Em arquivos de configuração YAML, `clickhouse:` é opcional; se estiver ausente, o parser o insere automaticamente.
 
 <div id="merging">
-  ## Mesclagem de configuração
+  ## Mesclagem de configuração {#merging}
 </div>
 
 Dois arquivos de configuração (geralmente o arquivo de configuração principal e outro arquivo de configuração em `config.d/`) são mesclados da seguinte forma:
@@ -87,9 +87,7 @@ O arquivo de configuração mesclado resultante será:
 </clickhouse>
 ```
 
-<div id="from_env_zk">
-  ### Substituição por variáveis de ambiente e nós do ZooKeeper
-</div>
+### Substituição por variáveis de ambiente e nós do ZooKeeper {#from_env_zk}
 
 Para especificar que o valor de um elemento deve ser substituído pelo valor de uma variável de ambiente, você pode usar o atributo `from_env`.
 
@@ -161,11 +159,17 @@ Resultando na configuração a seguir:
 
   Versões anteriores reinterpretavam todo valor folha `from_zk` como XML, de modo que um `&`, `<` ou `>` bruto era rejeitado como XML malformado, e a única forma de incluí-lo era codificá-lo com entidades XML: um valor armazenado como `a&amp;b` era decodificado como `a&b`, `&lt;a&gt;1&lt;/a&gt;` como `<a>1</a>` e `&#13;` como um retorno de carro. Agora, um valor folha que não começa com `<` é mantido com seus bytes originais exatos, então esses mesmos nós passam a ser resolvidos como os literais `a&amp;b`, `&lt;a&gt;1&lt;/a&gt;` e `&#13;`. Ou seja, apenas escalares em *texto simples* mantêm o significado anterior: um valor folha que era codificado com entidades para o antigo caminho de processamento XML agora deve ser armazenado em forma bruta (por exemplo, armazene `a&b`, que o caminho antigo rejeitava, mas o novo aceita como o texto literal `a&b`).
 
-  A mesma mudança se aplica a um escalar simples substituído por meio de um `<include from_zk="…"/>` inline dentro de uma configuração folha ou de um segredo, por exemplo `<password><include from_zk="/secret"/></password>`: nesse caso, o escalar também passa a ser mantido com seus bytes originais exatos, então `/secret = a&amp;b` (que antes era decodificado como `a&b`) agora é resolvido como o literal `a&amp;b` e deve ser armazenado em forma bruta como `a&b`. Não use espaços em branco ao redor nessa forma, pois eles passam a fazer parte do valor resultante da configuração; prefira a forma direta `<password from_zk="…"/>` quando os bytes exatos forem importantes. (Um valor `from_zk` que começa com `<`, ou uma subárvore YAML referenciada com `<include from_zk="…" yaml="true"/>`, não é afetado — apenas valores sem marcação que não começam com `<` são mantidos como literais.)
+  A mesma mudança se aplica a um escalar simples substituído por meio de um `<include from_zk="…"/>` em linha dentro de uma configuração folha ou de um segredo, por exemplo `<password><include from_zk="/secret"/></password>`: nesse caso, o escalar também passa a ser mantido com seus bytes originais exatos, então `/secret = a&amp;b` (que antes era decodificado como `a&b`) agora é resolvido como o literal `a&amp;b` e deve ser armazenado em forma bruta como `a&b`. Não use espaços em branco ao redor nessa forma, pois eles passam a fazer parte do valor resultante da configuração; prefira a forma direta `<password from_zk="…"/>` quando os bytes exatos forem importantes. (Um valor `from_zk` que começa com `<`, ou uma subárvore YAML referenciada com `<include from_zk="…" yaml="true"/>`, não é afetado — apenas valores sem marcação que não começam com `<` são mantidos como literais.)
+</Note>
+
+<Note>
+  **`${...}` em um valor é texto simples**
+
+  Com exceção das substituições descritas nesta página, um valor da configuração é usado tal como está escrito. Em particular, `${name}` dentro de um valor não é uma referência a outro elemento da configuração nem a uma variável de ambiente. Versões anteriores substituíam `${key}` pelo valor do elemento `key`, e `${system.env.NAME}` pelo valor da variável de ambiente `NAME`, em todos os valores da configuração. Se uma configuração dependia disso, use, em vez disso, os atributos `from_env` e `from_zk` ou as substituições com `incl` e `include`.
 </Note>
 
 <div id="default-values">
-  #### Valores padrão
+  #### Valores padrão {#default-values}
 </div>
 
 Um elemento com os atributos `from_env` ou `from_zk` também pode ter o atributo `replace="1"` (este último deve aparecer antes de `from_env`/`from_zk`).
@@ -197,7 +201,7 @@ O resultado é a configuração:
 ```
 
 <div id="substitution-with-file-content">
-  ## Substituição com conteúdo de arquivo
+  ## Substituição com conteúdo de arquivo {#substitution-with-file-content}
 </div>
 
 Também é possível substituir partes da configuração pelo conteúdo de arquivos. Isso pode ser feito de duas formas:
@@ -227,7 +231,7 @@ Um exemplo disso é mostrado abaixo:
 Se você quiser mesclar o conteúdo da substituição com a configuração existente, em vez de apenas anexá-lo, pode usar o atributo `merge="true"`. Por exemplo: `<include from_zk="/some_path" merge="true">`. Nesse caso, a configuração existente será mesclada com o conteúdo da substituição, e as configurações existentes serão substituídas pelos valores da substituição.
 
 <div id="encryption">
-  ## Criptografando e ocultando a configuração
+  ## Criptografando e ocultando a configuração {#encryption}
 </div>
 
 Você pode usar criptografia simétrica para criptografar um elemento de configuração, por exemplo, uma senha em texto simples ou uma chave privada.
@@ -349,7 +353,7 @@ Por exemplo:
 ```
 
 <div id="user-settings">
-  ## Configurações de usuário
+  ## Configurações de usuário {#user-settings}
 </div>
 
 O arquivo `config.xml` pode especificar uma configuração separada com configurações de usuário, perfis e cotas. O caminho relativo para essa configuração é definido no elemento `users_config`. Por padrão, ele é `users.xml`. Se `users_config` for omitido, as configurações de usuário, os perfis e as cotas serão especificados diretamente em `config.xml`.
@@ -362,7 +366,7 @@ Os fragmentos de configuração de usuário são mesclados em ordem lexicográfi
 Observe que os arquivos de configuração primeiro são [mesclados](#merging), levando em conta as configurações, e as inclusões são processadas depois disso.
 
 <div id="example">
-  ## Exemplo em XML
+  ## Exemplo em XML {#example}
 </div>
 
 Por exemplo, você pode ter um arquivo de configuração separado para cada usuário, assim:
@@ -501,10 +505,8 @@ XML correspondente:
 <map_key attr1="value1">value2</map_key>
 ```
 
-<div id="implementation-details">
-  ## Detalhes de implementação
-</div>
+## Detalhes de implementação {#implementation-details}
 
-Para cada arquivo de configuração, o servidor também gera arquivos `file-preprocessed.xml` ao iniciar. Esses arquivos contêm todas as substituições e sobrescritas já resolvidas e se destinam apenas à consulta. Se substituições do ZooKeeper tiverem sido usadas nos arquivos de configuração, mas o ZooKeeper não estiver disponível na inicialização do servidor, o servidor carregará a configuração a partir do arquivo pré-processado.
+Para cada arquivo de configuração, o servidor também gera um arquivo pré-processado ao iniciar. Ele é gravado no subdiretório `preprocessed_configs` do [`path`](/pt-BR/reference/settings/server-settings/settings/other#path) do servidor, com o nome do arquivo de configuração e a extensão `.xml`, por exemplo, `/var/lib/clickhouse/preprocessed_configs/config.xml`. O arquivo pré-processado está sempre em formato XML, inclusive no caso de um arquivo de configuração YAML: `config.yaml` gera `config.xml`. Esses arquivos contêm todas as substituições e sobrescritas já resolvidas e se destinam apenas à consulta. Se substituições do ZooKeeper tiverem sido usadas nos arquivos de configuração, mas o ZooKeeper não estiver disponível na inicialização do servidor, o servidor carregará a configuração a partir do arquivo pré-processado.
 
 O servidor monitora alterações nos arquivos de configuração, bem como nos arquivos e nós do ZooKeeper usados para realizar substituições e sobrescritas, e recarrega dinamicamente as configurações de usuários e clusters. Isso significa que você pode modificar o cluster, os usuários e suas configurações sem reiniciar o servidor.

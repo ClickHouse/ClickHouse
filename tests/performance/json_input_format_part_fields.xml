@@ -23,8 +23,11 @@
         'sdsfsdfsddf'
     from numbers_mt(1000000)
     </fill_query>
+    <!-- A File table ignores the query's format settings, so the empty_as_default query reads a copy through file(). -->
+    <fill_query>insert into function file('json_input_format_part_fields.jsonl', JSONEachRow) select * from t settings engine_file_truncate_on_insert=1</fill_query>
 
     <query>select count(f1) from t settings max_threads=2</query>
+    <query>select count(f1), count(f2), count(f3), count(f4), count(f5), count(f6), count(f7), count(f8) from file('json_input_format_part_fields.jsonl', JSONEachRow, 'f1 Nullable(String), f2 Nullable(Int32), f3 Nullable(String), f4 Nullable(Int32), f5 Nullable(UInt64), f6 Nullable(UInt64), f7 Nullable(String), f8 Nullable(String)') settings max_threads=1, input_format_parallel_parsing=0, input_format_json_empty_as_default=1</query>
 
     <drop_query>drop table t</drop_query>
 </test>

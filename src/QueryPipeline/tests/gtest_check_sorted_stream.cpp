@@ -37,7 +37,7 @@ static Block getSortedBlockWithSize(
             column->getElement(j) = start;
             start += stride;
         }
-        cols.emplace_back(std::move(column), std::make_shared<DataTypeUInt64>(), columns[i]);
+        cols.emplace_back(std::move(column), DB::make_intrusive<DataTypeUInt64>(), columns[i]);
     }
     return Block(cols);
 }
@@ -61,7 +61,7 @@ static Block getUnSortedBlockWithSize(const std::vector<std::string> & columns, 
 
             start += stride;
         }
-        cols.emplace_back(std::move(column), std::make_shared<DataTypeUInt64>(), columns[i]);
+        cols.emplace_back(std::move(column), DB::make_intrusive<DataTypeUInt64>(), columns[i]);
     }
     return Block(cols);
 }
@@ -77,7 +77,7 @@ static Block getEqualValuesBlockWithSize(
         for (size_t j = 0; j < rows; ++j)
             column->getElement(j) = 0;
 
-        cols.emplace_back(std::move(column), std::make_shared<DataTypeUInt64>(), columns[i]);
+        cols.emplace_back(std::move(column), DB::make_intrusive<DataTypeUInt64>(), columns[i]);
     }
     return Block(cols);
 }

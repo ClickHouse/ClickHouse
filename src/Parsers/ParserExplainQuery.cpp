@@ -10,6 +10,7 @@
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/ParserSystemQuery.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -189,9 +190,9 @@ bool ParserExplainQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     return true;
 }
 
-std::map<String, Documentation> ParserExplainQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserExplainQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["EXPLAIN"] =
     {
@@ -1266,7 +1267,7 @@ For each side `EXPLAIN ANALYZE` reports:
 
 - `rows estimated <estimated_rows>` — the join-order optimizer's estimate of that side's rows, printed for comparison with the actual `rows` next to it; `no stats` when the optimizer produced no estimate (see [Estimated vs. actual join metrics](#explain-analyze-join-estimation)).
 - `rows <rows>` — the total number of rows of that side that passed through the join.
-- `q-error <ratio>`: `max(<estimated_rows> / <rows>, <rows> / <estimated_rows>)` of that side, as for `Output rows`; printed when both are non-zero. For a side that is a filtered table read, it is the q-error of the filter estimate. Join runtime filters remove rows from the side they apply to, and no estimate accounts for that; set `enable_join_runtime_filters = 0` to compare the estimate alone.
+- `q-error <ratio>`: `max(<estimated_rows> / <rows>, <rows> / <estimated_rows>)` of that side, as for `Output rows`; printed when both are non-zero. For a side that is a filtered table read, it is the q-error of the filter estimate. Join runtime filters remove rows from the side they apply to, and no estimate accounts for that; set `enable_join_runtime_filters = 0` to compare the estimate alone. Likewise, a hash join sharded by primary-key ranges (`query_plan_join_shard_by_pk_ranges`) does not read the probe-side rows of a range whose build side is empty when they cannot appear in the result; set `query_plan_join_shard_by_pk_ranges = 0` to compare the estimate alone.
 - `matched <matched_rows>` — the number of rows of that side that found at least one join partner on the other side. This counts *rows*, not keys: if a key occurs three times on the right and matches, all three right rows count as matched.
 - `match rate <match_rate>%` — the percentage of that side's rows that matched, computed as `100 * <matched_rows> / <rows>`.
 - `fanout <fanout>` — how many output rows an average matched row of that side produced.
@@ -1360,6 +1361,8 @@ strictness.
 | `ANY INNER`, `ANY LEFT`, `ASOF LEFT` | no | no |
 
 The right side is unavailable whenever the join keeps only one row per key in its hash table, which `ANY`, `SEMI` and `ANTI` joins do: the duplicate right rows are never stored, so they cannot be counted. The left side is unavailable when the join suppresses the output of a left row whose partner was already claimed by another left row, which makes the emitted rows an undercount of the matched ones.
+
+For `RIGHT` and `FULL` kinds the right side is the right rows minus the ones the join emits without a partner, after all probing. A query that stops before the join emitted all of them, for example on a `LIMIT`, reports it as `not collected`.
 
 Enabling [`any_join_distinct_right_table_keys`](/reference/settings/session-settings/other#any_join_distinct_right_table_keys) switches `ANY` to the older `RightAny` semantics, which emits one row per left row and therefore keeps both counts. `ANY RIGHT` and `ANY FULL` then report **both** sides, and `ANY INNER` is rewritten to `SEMI LEFT`.
 
@@ -1692,7 +1695,7 @@ Estimation:
   elapsed_us:       1126
 ```
 
-`marks` and `rows` are what the projection read itself would touch, not a share of the base-table read, because a projection granule holds different rows than a base granule. `read_ratio` is those marks over the base-table marks, so `0.02x` is fifty times less work and `15x` is fifteen times more. `verdict` applies the optimizer's own rule — fewer marks than the base table, or the same number when the projection serves the query's `ORDER BY` — so a candidate can be `applicable` and still not be chosen.
+`marks` and `rows` are what the projection read itself would touch, not a share of the base-table read, because a projection granule holds different rows than a base granule. `read_ratio` is those marks over the marks of the base table that the optimizer compares the projection with, so `0.02x` is fifty times less work and `15x` is fifteen times more. The baseline can show fewer marks than that: it counts the marks after the skip indexes of the table, and with `use_skip_indexes_on_data_read = 1` the optimizer can compare the projection before it applies them. `verdict` applies the optimizer's own rule — fewer marks than the base table, or the same number when the projection serves the query's `ORDER BY` — so a candidate can be `applicable` and still not be chosen.
 
 ### EXPLAIN CURRENT TRANSACTION {#explain-current-transaction}
 

@@ -13,10 +13,11 @@ add_library(_jieba
     "${JIEBA_DIR}/src/jieba_mp_seg.cpp"
     "${JIEBA_DIR}/src/jieba_hmm_seg.cpp")
 
-# Public headers live in include/; the embedded data (dict_<le|be>.dat.zst via
-# `#embed` and jieba_hmm_model.dat via a quoted `#include`) lives in data/. The
-# sources reference the data with quoted includes, so make data/ an include dir
-# and tell the compiler where `#embed` should resolve its operands.
+# Public headers live in include/; the embedded data (dict_<le|be>.dat.zst and
+# hmm_emit_<le|be>.dat.zst via `#embed`, jieba_hmm_model.dat via a quoted
+# `#include`) lives in data/. The sources reference the data with quoted
+# includes, so make data/ an include dir and tell the compiler where `#embed`
+# should resolve its operands.
 target_include_directories(_jieba SYSTEM PUBLIC "${JIEBA_DIR}/include")
 # darts-clone's include dir must appear before MeCab's (which also ships a darts.h
 # inside its source tree). Add it explicitly as BEFORE to win the include search race.
