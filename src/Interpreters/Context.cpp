@@ -7289,8 +7289,18 @@ void Context::setDDLWorker(std::unique_ptr<DDLWorker> ddl_worker, const LoadTask
         ignoreDependencyFailure,
         [this] (AsyncLoader &, const LoadJobPtr &)
         {
-            std::lock_guard lock2(shared->mutex);
-            shared->ddl_worker->startup();
+            /// Do not hold `shared->mutex` while starting the worker: if starting the cleanup thread
+            /// fails, `DDLWorker::startup` joins the already started main thread, which may be
+            /// waiting for a shared lock of `shared->mutex` (e.g. in `getConfigRef` on the path to
+            /// a fresh ZooKeeper connection). The pointer stays valid: `ddl_worker` is only
+            /// destroyed after shutdown, and both shutdown paths call `DDLWorker::shutdown` without
+            /// `shared->mutex` as well.
+            DDLWorker * worker = nullptr;
+            {
+                SharedLockGuard lock2(shared->mutex);
+                worker = shared->ddl_worker.get();
+            }
+            worker->startup();
         });
 
     shared->ddl_worker_startup_task = makeLoadTask(getAsyncLoader(), {job});
