@@ -67,7 +67,7 @@ static Block materializeScalar(InputFormatPtr input)
 
     return Block(ColumnsWithTypeAndName{{
         ColumnTuple::create(block.getColumns()),
-        make_intrusive<DataTypeTuple>(block.getDataTypes(), block.getNames()),
+        std::make_shared<DataTypeTuple>(block.getDataTypes(), block.getNames()),
         "tuple"
     }});
 }

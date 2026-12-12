@@ -163,17 +163,17 @@ public:
     explicit GroupArrayNumericImpl(
         const DataTypePtr & data_type_, const Array & parameters_, UInt64 max_elems_, std::optional<UInt64> seed_)
         : IAggregateFunctionDataHelper<GroupArrayNumericData<T, Trait::sampler != Sampler::NONE>, GroupArrayNumericImpl<T, Trait>>(
-            {data_type_}, parameters_, make_intrusive<DataTypeArray>(data_type_))
+            {data_type_}, parameters_, std::make_shared<DataTypeArray>(data_type_))
         , max_elems(max_elems_)
         , seed(seed_)
     {
     }
 
-    [[nodiscard]] String getName() const override { return getNameByTrait<Trait>(); }
+    String getName() const override { return getNameByTrait<Trait>(); }
 
     /// The sampler seeds itself from `thread_local_rng` unless the query names a seed, and then every
     /// evaluation of the same expression draws differently.
-    [[nodiscard]] bool isDeterministic() const override { return Trait::sampler != Sampler::RNG || seed.has_value(); }
+    bool isDeterministic() const override { return Trait::sampler != Sampler::RNG || seed.has_value(); }
 
     void insertWithSampler(Data & a, const T & v, Arena * arena) const
     {
@@ -398,7 +398,7 @@ public:
         }
     }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return true; }
+    bool allocatesMemoryInArena() const override { return true; }
 };
 
 
@@ -415,7 +415,7 @@ struct GroupArrayNodeBase
     /// Returns pointer to actual payload
     char * data() { return reinterpret_cast<char *>(this) + sizeof(Node); }
 
-    [[nodiscard]] const char * data() const { return reinterpret_cast<const char *>(this) + sizeof(Node); }
+    const char * data() const { return reinterpret_cast<const char *>(this) + sizeof(Node); }
 
     /// Clones existing node (does not modify next field)
     Node * clone(Arena * arena) const
@@ -534,18 +534,18 @@ class GroupArrayGeneralImpl final
 public:
     GroupArrayGeneralImpl(const DataTypePtr & data_type_, const Array & parameters_, UInt64 max_elems_, std::optional<UInt64> seed_)
         : IAggregateFunctionDataHelper<GroupArrayGeneralData<Node, Trait::sampler != Sampler::NONE>, GroupArrayGeneralImpl<Node, Trait>>(
-            {data_type_}, parameters_, make_intrusive<DataTypeArray>(data_type_))
+            {data_type_}, parameters_, std::make_shared<DataTypeArray>(data_type_))
         , data_type(this->argument_types[0])
         , max_elems(max_elems_)
         , seed(seed_)
     {
     }
 
-    [[nodiscard]] String getName() const override { return getNameByTrait<Trait>(); }
+    String getName() const override { return getNameByTrait<Trait>(); }
 
     /// The sampler seeds itself from `thread_local_rng` unless the query names a seed, and then every
     /// evaluation of the same expression draws differently.
-    [[nodiscard]] bool isDeterministic() const override { return Trait::sampler != Sampler::RNG || seed.has_value(); }
+    bool isDeterministic() const override { return Trait::sampler != Sampler::RNG || seed.has_value(); }
 
     void insertWithSampler(Data & a, const Node * v, Arena * arena) const
     {
@@ -762,7 +762,7 @@ public:
             node->insertInto(column_data);
     }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return true; }
+    bool allocatesMemoryInArena() const override { return true; }
 };
 
 

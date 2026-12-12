@@ -27,14 +27,6 @@ SET force_index_by_date = 1
 SET force_index_by_date
 ```
 
-The value of a setting of type `Map`, such as [additional_table_filters](/reference/settings/session-settings/additional#additional_table_filters), is written either in curly braces or as a call of the [map](/reference/functions/regular-functions/tuple-map-functions#map) function. In both forms, the keys and the values are string literals.
-
-```sql
--- These are equivalent:
-SET additional_table_filters = {'table_1': 'x != 2'}
-SET additional_table_filters = map('table_1', 'x != 2')
-```
-
 ## SET TIME ZONE {#set-time-zone}
 
 ```sql

@@ -10,11 +10,12 @@ doc_type: 'reference'
 
 import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/SettingsInfoBlock.jsx";
 import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHistory.jsx";
-import { ExperimentalBadge } from "/snippets/ko/components/ExperimentalBadge/ExperimentalBadge.jsx";
 
 이러한 설정은 [system.settings](/ko/reference/system-tables/settings)에서 확인할 수 있으며, [소스 코드](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp)에서 자동 생성됩니다.
 
-## compile_aggregate_expressions {#compile_aggregate_expressions}
+<div id="compile_aggregate_expressions">
+  ## compile_aggregate_expressions
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -29,7 +30,9 @@ import { ExperimentalBadge } from "/snippets/ko/components/ExperimentalBadge/Exp
 
 * [min&#95;count&#95;to&#95;compile&#95;aggregate&#95;expression](/ko/reference/settings/session-settings/min-count#min_count_to_compile_aggregate_expression)
 
-## compile_expressions {#compile_expressions}
+<div id="compile_expressions">
+  ## compile_expressions
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -37,7 +40,9 @@ import { ExperimentalBadge } from "/snippets/ko/components/ExperimentalBadge/Exp
 
 일부 스칼라 함수와 연산자를 네이티브 코드로 컴파일합니다.
 
-## compile_regular_expressions {#compile_regular_expressions}
+<div id="compile_regular_expressions">
+  ## compile_regular_expressions
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -45,17 +50,9 @@ import { ExperimentalBadge } from "/snippets/ko/components/ExperimentalBadge/Exp
 
 `match` 및 `extract`와 같은 함수에서 사용되는 단순한 정규식을 네이티브 코드로 컴파일합니다. 지원되는 부분 집합에 포함되지 않는 패턴은 자동으로 일반 엔진으로 폴백됩니다.
 
-## compile_regular_expressions_to_bitstreams {#compile_regular_expressions_to_bitstreams}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "비트 스트림을 사용해 정규식을 매칭하는 새 실험적 설정입니다."}]}]} />
-
-Parabix와 마찬가지로 `match`의 정규식을 비트 단위 연산으로 컴파일하여, 컬럼의 모든 행을 한 번의 패스로 매칭합니다. 이 방식의 매처는 선택(alternation)과 반복 그룹도 지원하며, 데이터와 관계없이 일정한 속도로 동작합니다. `compile_regular_expressions`와 함께 사용할 때만 동작합니다.
-
-## compile_sort_description {#compile_sort_description}
+<div id="compile_sort_description">
+  ## compile_sort_description
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 

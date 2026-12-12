@@ -1,6 +1,3 @@
--- Disable force_primary_key_reverse_order: Tests read-in-order optimization sensitive to sort direction
-SET force_primary_key_reverse_order = 0;
-
 DROP TABLE IF EXISTS nullable_key;
 DROP TABLE IF EXISTS nullable_key_without_final_mark;
 DROP TABLE IF EXISTS nullable_minmax_index;
@@ -37,7 +34,7 @@ SELECT * FROM nullable_key WHERE k IN (10, 20) ORDER BY v, k SETTINGS transform_
 SET max_rows_to_read = 5;
 SELECT * FROM nullable_key WHERE k IN (3, NULL) ORDER BY v, k SETTINGS transform_null_in = 1;
 
-CREATE TABLE nullable_key_without_final_mark (s Nullable(String)) ENGINE MergeTree ORDER BY s SETTINGS allow_nullable_key = 1;
+CREATE TABLE nullable_key_without_final_mark (s Nullable(String)) ENGINE MergeTree ORDER BY s SETTINGS allow_nullable_key = 1, write_final_mark = 0;
 INSERT INTO nullable_key_without_final_mark VALUES ('123'), (NULL);
 SET max_rows_to_read = 0;
 SELECT * FROM nullable_key_without_final_mark WHERE s IS NULL;

@@ -1,6 +1,5 @@
 #include <Storages/Kafka/Kafka2Source.h>
 
-#include <Storages/Kafka/Clients/Net/Transport.h>
 #include <Storages/Kafka/StorageKafka2.h>
 
 #include <Interpreters/ExpressionActions.h>
@@ -59,16 +58,6 @@ Chunk Kafka2Source::generateImpl()
 {
     auto component_guard = Coordination::setCurrentComponent("Kafka2Source::generateImpl");
 
-    /// `KILL QUERY` or the client cancels the query through `isCancelled`, `SYSTEM STOP/CANCEL STREAMING`
-    /// through the epoch.
-    auto is_cancelled = [&] { return isCancelled() || storage.isConsumeCancelRequested(cancel_epoch); };
-
-    /// The flag of the cancellation of the query ends the requests of the consumer to the brokers at once:
-    /// they wait for the brokers for as long as the timeout of the poll, and longer when a broker does not
-    /// answer, and `KILL QUERY` waits for this thread. Nothing is committed to the brokers here: only the
-    /// metadata, the offsets and the messages are requested.
-    const Kafka::Net::InterruptionScope interruption(getCancellationFlag());
-
     if (!consumer)
     {
         consumer = storage.acquireConsumer(consumer_index);
@@ -76,7 +65,7 @@ Chunk Kafka2Source::generateImpl()
         if (consumer->needsNewKeeper())
             consumer->setKeeper(storage.getZooKeeperAndAssertActive());
 
-        if (const auto cannot_poll_reason = consumer->prepareToPoll(storage.getLocksRefreshPolls()); cannot_poll_reason.has_value())
+        if (const auto cannot_poll_reason = consumer->prepareToPoll(); cannot_poll_reason.has_value())
         {
             LOG_DEBUG(log, "Cannot poll consumer for direct read");
             return {};
@@ -88,7 +77,7 @@ Chunk Kafka2Source::generateImpl()
 
     is_finished = true;
 
-    if (is_cancelled())
+    if (storage.isConsumeCancelRequested(cancel_epoch))
         return {};
 
     auto maybe_blocks_and_guard = storage.pollConsumer(*consumer, total_stopwatch, context, max_block_size);
@@ -98,7 +87,7 @@ Chunk Kafka2Source::generateImpl()
 
     /// The cancel may have arrived while pollConsumer was polling. Drop the block by not taking its
     /// offset guard.
-    if (is_cancelled())
+    if (storage.isConsumeCancelRequested(cancel_epoch))
         return {};
 
     offset_guard.emplace(std::move(maybe_blocks_and_guard->guard));

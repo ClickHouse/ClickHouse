@@ -109,9 +109,6 @@ public:
 
     String getName() const override { return "Loop"; }
 
-    /// The source reads its table again whenever it ends, so only a consumer that stops reading ends it.
-    bool isUnboundedSource() const override { return true; }
-
     void initLoop()
     {
         if (loop)
@@ -121,10 +118,7 @@ public:
 
         if (DatabaseCatalog::instance().isTableExist(inner_storage->getStorageID(), context))
         {
-            auto modified_context = Context::createCopy(context);
-            /// The table is read by its bound identity: its generated name is read as written.
-            modified_context->setAllowCompoundTableIdentifierQualification(false);
-            inner_context = modified_context;
+            inner_context = Context::createCopy(context);
             const auto & storage_id = inner_storage->getStorageID();
             buildSelectQueryPlan(
                 plan, column_names, query_info, inner_context,

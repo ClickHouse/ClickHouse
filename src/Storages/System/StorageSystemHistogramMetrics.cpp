@@ -17,14 +17,14 @@ ColumnsDescription StorageSystemHistogramMetrics::getColumnsDescription()
 {
     auto description = ColumnsDescription
     {
-        {"metric", make_intrusive<DataTypeString>(), "Metric name."},
-        {"value", make_intrusive<DataTypeFloat64>(), "Metric value."},
-        {"description", make_intrusive<DataTypeString>(), "Metric description."},
-        {"labels", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()), "Metric labels."},
+        {"metric", std::make_shared<DataTypeString>(), "Metric name."},
+        {"value", std::make_shared<DataTypeFloat64>(), "Metric value."},
+        {"description", std::make_shared<DataTypeString>(), "Metric description."},
+        {"labels", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()), "Metric labels."},
     };
 
     description.setAliases({
-        {"name", make_intrusive<DataTypeString>(), "metric"}
+        {"name", std::make_shared<DataTypeString>(), "metric"}
     });
 
     return description;

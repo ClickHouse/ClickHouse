@@ -2,7 +2,6 @@
 
 #include <Core/Types.h>
 #include <Core/UUID.h>
-#include <DataTypes/DataTypePtr_fwd.h>
 #include <IO/WriteHelpers.h>
 #include <fmt/format.h>
 
@@ -11,6 +10,7 @@ namespace DB
 {
 
 class IDataType;
+using DataTypePtr = std::shared_ptr<const IDataType>;
 class MergeTreeTransaction;
 class ReadBuffer;
 class WriteBuffer;
@@ -104,15 +104,15 @@ struct TransactionID
         return !(*this == rhs);
     }
 
-    [[nodiscard]] TIDHash getHash() const;
+    TIDHash getHash() const;
 
-    [[nodiscard]] bool isEmpty() const
+    bool isEmpty() const
     {
         chassert((local_tid == 0) == (start_csn == 0 && host_id == UUIDHelpers::Nil));
         return local_tid == 0;
     }
 
-    [[nodiscard]] bool isNonTransactional() const
+    bool isNonTransactional() const
     {
         /// Non-transactional changes carry `start_csn == NonTransactionalCSN`. We discriminate on
         /// `start_csn`, not `local_tid`, so a non-transactional operation can carry a unique

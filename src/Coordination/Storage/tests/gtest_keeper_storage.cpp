@@ -12,27 +12,14 @@
 #include <Coordination/Storage/SortedRun.h>
 #include <Coordination/Storage/StorageState.h>
 #include <Coordination/CoordinationSettings.h>
-#include <Coordination/KeeperCommon.h>
 #include <Coordination/KeeperContext.h>
-#include <Coordination/KeeperLSMTNodesStorage.h>
-#include <Coordination/KeeperStorage.h>
-#include <Common/FailPoint.h>
 #include <Common/SharedMutex.h>
-#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Disks/DiskLocal.h>
-#include <IO/CompressionMethod.h>
-#include <IO/ReadBufferFromFile.h>
-#include <IO/ReadBufferFromMemory.h>
-#include <IO/ReadHelpers.h>
-#include <base/scope_guard.h>
 
 #include <fmt/format.h>
-#include <pcg_random.hpp>
 
-#include <atomic>
 #include <chrono>
 #include <filesystem>
-#include <functional>
 #include <mutex>
 #include <set>
 #include <shared_mutex>
@@ -43,14 +30,8 @@
 
 using namespace Coordination::Storage;
 
-namespace DB::FailPoints
-{
-    extern const char keeper_lsmt_get_committed_node_after_repointing[];
-}
-
 namespace DB::CoordinationSetting
 {
-    extern const CoordinationSettingsBool use_lsmt_storage;
     extern const CoordinationSettingsBool storage_memory_only;
     extern const CoordinationSettingsUInt64 block_cache_size;
     extern const CoordinationSettingsUInt64 committed_memtable_size;
@@ -678,53 +659,6 @@ TEST(KeeperStorage, OnDiskWriterCleanup)
     storage.shutdown();
 }
 
-/// A block group can start when the previous group's compressed output filled the file buffer
-/// exactly. The adapter must still give the compressor room to write, or ZSTD loops forever.
-TEST(KeeperStorage, AppendWriteBufferOverFullBuffer)
-{
-    TestDataDir data_dir("./keeper_storage_append_full_buffer_test");
-    auto data_disk = std::make_shared<DB::DiskLocal>("DataDisk", data_dir.path);
-
-    auto file_writer = data_disk->writeFile("file", /*buf_size=*/ 4096, DB::WriteMode::Rewrite, {});
-    const std::string filler(file_writer->available(), 'f');
-    file_writer->write(filler.data(), filler.size());
-    ASSERT_EQ(file_writer->available(), 0u);
-
-    AppendWriteBuffer appender(file_writer.get());
-    SCOPE_EXIT({
-        appender.cancel();
-        file_writer->cancel();
-    });
-    ASSERT_GT(appender.available(), 0u);
-
-    /// Incompressible, so that the compressed output overflows the file buffer several times.
-    std::string payload(16384, '\0');
-    pcg64 rng(42);
-    for (char & c : payload)
-        c = static_cast<char>(rng());
-
-    auto compressed_writer = DB::wrapWriteBufferWithCompressionMethod(
-        &appender, DB::CompressionMethod::Zstd, /*level=*/ 3, /*zstd_window_log=*/ 0, DB::SnappyMode::Basic, /*buf_size=*/ 256);
-    compressed_writer->write(payload.data(), payload.size());
-    compressed_writer->finalize();
-    file_writer->finalize();
-
-    std::string contents;
-    {
-        DB::ReadBufferFromFile in(data_dir.path + "/file");
-        DB::readStringUntilEOF(contents, in);
-    }
-    ASSERT_GT(contents.size(), filler.size());
-    EXPECT_EQ(std::string_view(contents).substr(0, filler.size()), filler);
-
-    auto reader = DB::wrapReadBufferWithCompressionMethod(
-        std::make_unique<DB::ReadBufferFromMemory>(contents.data() + filler.size(), contents.size() - filler.size()),
-        DB::CompressionMethod::Zstd);
-    std::string decompressed;
-    DB::readStringUntilEOF(decompressed, *reader);
-    EXPECT_EQ(decompressed, payload);
-}
-
 /// SnapshotWriterNodeStream emits exactly the set of existing committed nodes, with no NodeAction
 /// nonsense. Here everything stays in a single mutable memtable (large committed_memtable_size, no
 /// flush), which exercises the memtable phase, including that a tombstone must suppress (not emit)
@@ -843,240 +777,6 @@ TEST(KeeperStorage, WriteThrottling)
     storage.sorted_runs.clear();
     storage.recalculateWriteThrottling();
     EXPECT_EQ(storage.write_throttling_us.load(), 0u);
-}
-
-/// A reader that loads an evicted block re-points the node cache entries of all nodes in it at its
-/// copy, through weak pointers. Concurrent readers of the same block (under a shared storage_mutex)
-/// may load their own copies and re-point the same entries; a reader that then drops its copy leaves
-/// the entries expired if the block cache keeps nothing. The first reader must still return its node.
-TEST(KeeperStorage, GetCommittedNodeAfterConcurrentReaderDroppedItsCopy)
-{
-    TestDataDir data_dir("./keeper_storage_repointed_entry_test");
-
-    auto settings = std::make_shared<DB::CoordinationSettings>();
-    (*settings)[DB::CoordinationSetting::storage_memory_only] = false;
-    (*settings)[DB::CoordinationSetting::committed_memtable_size] = 2048;
-    (*settings)[DB::CoordinationSetting::memtable_block_size] = 256;
-    (*settings)[DB::CoordinationSetting::file_block_size] = 256;
-    (*settings)[DB::CoordinationSetting::file_block_group_compressed_size] = 256;
-    (*settings)[DB::CoordinationSetting::sorted_file_uncompressed_size] = 2048;
-    /// The block cache keeps nothing: a block lives only as long as someone holds it.
-    (*settings)[DB::CoordinationSetting::block_cache_size] = 1;
-    /// No merges: publishing a merge takes storage_mutex exclusively, which would wait for the paused
-    /// reader and block the shared lock the test takes while the reader is paused.
-    (*settings)[DB::CoordinationSetting::min_files_to_merge] = 1'000'000;
-
-    auto keeper_context = std::make_shared<DB::KeeperContext>(/*standalone_keeper*/ true, settings);
-    keeper_context->setDataDisk(std::make_shared<DB::DiskLocal>("DataDisk", data_dir.path));
-
-    DB::SharedMutex storage_mutex;
-    StorageState storage(keeper_context, &storage_mutex);
-    storage.startup();
-
-    {
-        std::lock_guard lock(storage_mutex);
-        for (int i = 0; i < 200; ++i)
-        {
-            const std::string path = fmt::format("/n{:05}", i);
-            const std::string data = fmt::format("data{}", i);
-            FullNode node;
-            node.action = NodeAction::Create;
-            node.path = NodePath(path);
-            node.data_ptr = data.data();
-            node.stats.data_size = static_cast<uint32_t>(data.size());
-            storage.appendCommittedNode(node);
-        }
-    }
-
-    /// Wait until the first node's entry is expired, so the read below takes the slow path. That happens
-    /// once its memtable is flushed and the flush thread drops its reference to the memtable, which
-    /// may be a bit after the memtable is removed from `immutable_memtables`. Nothing re-points the
-    /// entry afterwards: there are no other readers, no writes and no merges.
-    const NodePathWithHash path = NodePath("/n00000").withCalculatedHash();
-    bool expired = false;
-    for (int attempt = 0; attempt < 4000 && !expired; ++attempt)
-    {
-        {
-            std::shared_lock lock(storage_mutex);
-            const NodeRefCache::Entry * entry = storage.node_cache.findEntry(path.hash);
-            ASSERT_NE(entry, nullptr);
-            std::lock_guard guard(entry->block);
-            expired = storage.immutable_memtables.empty() && !entry->block.get();
-        }
-        if (!expired)
-            std::this_thread::sleep_for(std::chrono::milliseconds(25));
-    }
-    ASSERT_TRUE(expired);
-
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_lsmt_get_committed_node_after_repointing);
-    SCOPE_EXIT({ DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_lsmt_get_committed_node_after_repointing); });
-
-    std::string read_data;
-    std::string read_error;
-    std::thread reader([&]
-    {
-        try
-        {
-            std::shared_lock lock(storage_mutex);
-            NodeRef ref = storage.getCommittedNode(path);
-            if (!ref)
-            {
-                read_error = "node not found";
-                return;
-            }
-            FullNode out;
-            std::string buf;
-            ref.read(out, buf);
-            read_data = std::string(out.getData());
-        }
-        catch (const DB::Exception & e)
-        {
-            read_error = e.message();
-        }
-    });
-
-    /// The reader has loaded the block and re-pointed the entries at its copy. Do what a concurrent
-    /// reader of the same block does: re-point the entry at another copy, then drop that copy.
-    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_lsmt_get_committed_node_after_repointing);
-    {
-        std::shared_lock lock(storage_mutex);
-        NodeRefCache::Entry * entry = storage.node_cache.findEntry(path.hash);
-        ASSERT_NE(entry, nullptr);
-        BlockPtr other_copy = BlockData::create(256);
-        std::lock_guard guard(entry->block);
-        entry->block.set(other_copy);
-    }
-    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_lsmt_get_committed_node_after_repointing);
-    reader.join();
-
-    EXPECT_EQ(read_error, "");
-    EXPECT_EQ(read_data, "data0");
-
-    storage.shutdown();
-}
-
-/// SetWatches reads committed nodes, so it must hold storage_mutex: background flushes and merges change
-/// `sorted_runs` under an exclusive storage_mutex. Pause a SetWatches lookup in the slow path, after the
-/// `sorted_runs` scan, and check that a publisher cannot take storage_mutex meanwhile.
-TEST(KeeperStorage, SetWatchesHoldsStorageMutexWhileReadingNodes)
-{
-    TestDataDir data_dir("./keeper_storage_set_watches_test");
-
-    auto settings = std::make_shared<DB::CoordinationSettings>();
-    (*settings)[DB::CoordinationSetting::use_lsmt_storage] = true;
-    (*settings)[DB::CoordinationSetting::storage_memory_only] = false;
-    (*settings)[DB::CoordinationSetting::committed_memtable_size] = 2048;
-    (*settings)[DB::CoordinationSetting::memtable_block_size] = 256;
-    (*settings)[DB::CoordinationSetting::file_block_size] = 256;
-    (*settings)[DB::CoordinationSetting::file_block_group_compressed_size] = 256;
-    (*settings)[DB::CoordinationSetting::sorted_file_uncompressed_size] = 2048;
-    /// The block cache keeps nothing, so every lookup of a flushed node takes the slow path.
-    (*settings)[DB::CoordinationSetting::block_cache_size] = 1;
-    /// No merges: the staged runs stay as flushed.
-    (*settings)[DB::CoordinationSetting::min_files_to_merge] = 1'000'000;
-
-    auto keeper_context = std::make_shared<DB::KeeperContext>(/*standalone_keeper*/ true, settings);
-    keeper_context->setDataDisk(std::make_shared<DB::DiskLocal>("DataDisk", data_dir.path));
-    keeper_context->setLocalLogsPreprocessed();
-
-    const auto storage_ptr = DB::KeeperStorage::create(500, "", keeper_context);
-    DB::KeeperStorage & storage = *storage_ptr;
-    StorageState & state = dynamic_cast<DB::KeeperLSMTNodesStorage &>(*storage.nodes_storage).state;
-
-    const int64_t watcher = 1;
-    const int64_t writer = 2;
-    int64_t zxid = 0;
-    for (int i = 0; i < 200; ++i)
-    {
-        auto request = std::make_shared<Coordination::ZooKeeperCreateRequest>();
-        request->path = fmt::format("/n{:05}", i);
-        request->data = fmt::format("data{}", i);
-        storage.preprocessRequest(request, writer, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
-        storage.processRequest(request, writer, zxid);
-    }
-
-    /// Only a lookup of an expired entry reaches the failpoint (see the test above).
-    const NodePathWithHash path = NodePath("/n00000").withCalculatedHash();
-    const auto entry_expired = [&]
-    {
-        std::shared_lock lock(*state.storage_mutex);
-        const NodeRefCache::Entry * entry = state.node_cache.findEntry(path.hash);
-        if (!entry)
-            return false;
-        std::lock_guard guard(entry->block);
-        return state.immutable_memtables.empty() && !entry->block.get();
-    };
-    bool expired = false;
-    for (int attempt = 0; attempt < 4000 && !expired; ++attempt)
-    {
-        expired = entry_expired();
-        if (!expired)
-            std::this_thread::sleep_for(std::chrono::milliseconds(25));
-    }
-    ASSERT_TRUE(expired);
-
-    /// Stop the flush and merge threads, so only the paused lookup below can hold storage_mutex.
-    state.background->shutdown();
-
-    SCOPE_EXIT({ DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_lsmt_get_committed_node_after_repointing); });
-
-    const auto lookup_excludes_publishers = [&](const std::function<void()> & send)
-    {
-        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_lsmt_get_committed_node_after_repointing);
-        std::atomic<bool> sent = false;
-        std::thread client([&]
-        {
-            send();
-            sent = true;
-            /// Ends the wait below if the lookup did not pause.
-            DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_lsmt_get_committed_node_after_repointing);
-        });
-        DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_lsmt_get_committed_node_after_repointing);
-        const bool paused = !sent;
-        EXPECT_TRUE(paused) << "The lookup did not reach the failpoint";
-        const bool publisher_could_lock = paused && state.storage_mutex->try_lock();
-        if (publisher_could_lock)
-            state.storage_mutex->unlock();
-        DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_lsmt_get_committed_node_after_repointing);
-        client.join();
-        return paused && !publisher_could_lock;
-    };
-
-    {
-        SCOPED_TRACE("SetWatches, local read");
-        DB::KeeperResponsesForSessions responses;
-        EXPECT_TRUE(lookup_excludes_publishers([&]
-        {
-            auto request = std::make_shared<Coordination::ZooKeeperSetWatchesRequest>();
-            request->zxid = zxid;
-            request->data_watches = {"/n00000"};
-            responses = storage.processLocalRequests({DB::KeeperRequestForSession{.session_id = watcher, .request = request}}, /*check_acl=*/true);
-        }));
-        ASSERT_EQ(responses.size(), 1);
-        EXPECT_EQ(responses[0].response->error, Coordination::Error::ZOK);
-    }
-
-    ASSERT_TRUE(entry_expired());
-
-    {
-        SCOPED_TRACE("SetWatches2, quorum read");
-        DB::KeeperResponsesForSessions responses;
-        const int64_t last_zxid = zxid;
-        const int64_t commit_zxid = ++zxid;
-        EXPECT_TRUE(lookup_excludes_publishers([&]
-        {
-            auto request = std::make_shared<Coordination::ZooKeeperSetWatches2Request>();
-            request->zxid = last_zxid;
-            request->data_watches = {"/n00000"};
-            storage.preprocessRequest(request, watcher, 0, commit_zxid, /*check_acl=*/true, /*log_idx=*/0);
-            responses = storage.processRequest(request, watcher, commit_zxid);
-        }));
-        ASSERT_EQ(responses.size(), 1);
-        EXPECT_EQ(responses[0].response->error, Coordination::Error::ZOK);
-    }
-
-    /// Both requests registered the same data watch.
-    EXPECT_EQ(storage.getTotalWatchesCount(), 1);
 }
 
 #endif

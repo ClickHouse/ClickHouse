@@ -83,7 +83,7 @@ public:
     using Base = IAggregateFunctionDataHelper<typename StatFunc::Data, AggregateFunctionVarianceSimple<StatFunc>>;
 
     explicit AggregateFunctionVarianceSimple(const DataTypes & argument_types_, StatisticsFunctionKind kind_)
-        : IAggregateFunctionDataHelper<typename StatFunc::Data, AggregateFunctionVarianceSimple<StatFunc>>(argument_types_, {}, make_intrusive<DataTypeNumber<ResultType>>())
+        : IAggregateFunctionDataHelper<typename StatFunc::Data, AggregateFunctionVarianceSimple<StatFunc>>(argument_types_, {}, std::make_shared<DataTypeNumber<ResultType>>())
         , src_scale(0), kind(kind_)
     {
         chassert(!argument_types_.empty());
@@ -91,12 +91,12 @@ public:
             src_scale = getDecimalScale(*argument_types_.front());
     }
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         return String(magic_enum::enum_name(kind));
     }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+    bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {

@@ -15,8 +15,6 @@
 #include <Common/StringUtils.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -36,10 +34,10 @@ bool isEnumType(const String & type_name_upper)
 /// group as a display width and breaking the parse round-trip.
 bool isIntegerTypeName(const String & type_name_upper)
 {
-    static const UnorderedSetWithMemoryTracking<std::string_view> integer_type_names
+    static const std::unordered_set<std::string_view> integer_type_names
     {
-        "INT8", "INT16", "INT32", "INT64", "INT128", "INT256", "INT512",
-        "UINT8", "UINT16", "UINT32", "UINT64", "UINT128", "UINT256", "UINT512",
+        "INT8", "INT16", "INT32", "INT64", "INT128", "INT256",
+        "UINT8", "UINT16", "UINT32", "UINT64", "UINT128", "UINT256",
         "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "INT1",
     };
     return integer_type_names.contains(type_name_upper);
@@ -51,7 +49,7 @@ bool isIntegerTypeName(const String & type_name_upper)
 /// Returns false to fall back to generic parser for auto-assigned values or special literals.
 bool parseEnumValues(
     IParser::Pos & pos,
-    ASTEnumDataType::Values & values,
+    std::vector<std::pair<String, Int64>> & values,
     Expected & expected)
 {
     bool first_element = true;
@@ -133,7 +131,7 @@ bool parseEnumValues(
 class DynamicArgumentParser : public IParserBase
 {
 private:
-    [[nodiscard]] const char * getName() const override { return "Dynamic data type optional argument"; }
+    const char * getName() const override { return "Dynamic data type optional argument"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override
     {
         ASTPtr identifier;
@@ -163,7 +161,7 @@ private:
 class ObjectArgumentParser : public IParserBase
 {
 private:
-    [[nodiscard]] const char * getName() const override { return "JSON data type optional argument"; }
+    const char * getName() const override { return "JSON data type optional argument"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override
     {
         auto argument = make_intrusive<ASTObjectTypeArgument>();
@@ -283,7 +281,6 @@ bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ///  * Array(`x.y`) -> Array(x.y) -> fails to parse
     ///  * `Null` -> Null -> parses as keyword instead of type name
     ///  * `8` -> 8 -> parses as a numeric literal instead of a type name
-    ///  * Nullable(`true`) -> Nullable(true) -> the argument parses back as a bool literal
     /// Here we check for these cases and reject.
     if (type_name.empty()
         || isNumericASCII(type_name[0])
@@ -300,13 +297,6 @@ bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         toUpperASCII(n);
         if (n == "NOT" || n == "NULL" || n == "DEFAULT" || n == "MATERIALIZED" || n == "EPHEMERAL" || n == "ALIAS" || n == "AUTO" || n == "PRIMARY" || n == "TTL" || n == "COMMENT" || n == "CODEC"
             || n == "SETTINGS" || n == "STATISTICS")
-        {
-            expected.add(pos, "type name");
-            return false;
-        }
-        /// Bareword literals (Bool and inf/nan Float64): in data type argument position
-        /// literals are parsed before nested types, so these names cannot round-trip.
-        if (n == "TRUE" || n == "FALSE" || n == "INF" || n == "INFINITY" || n == "NAN")
         {
             expected.add(pos, "type name");
             return false;
