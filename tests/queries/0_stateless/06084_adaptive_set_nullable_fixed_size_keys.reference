@@ -1,8 +1,8 @@
-one column with NULL	17143
-one column without NULL	25714
-tuple with NULL	85714
-flags in 32 bits	75586
-flags in 128 bits	74547
-part across words	61904
-wide part	61904
-flags on disk	75586
+one column with NULL	3428
+one column without NULL	5142
+tuple with NULL	17142
+flags in 32 bits	15117
+flags in 128 bits	14909
+part across words	12381
+wide part	12381
+flags on disk	15117

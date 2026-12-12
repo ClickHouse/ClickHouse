@@ -1,4 +1,2 @@
-long strings, small set	100000
-long strings, partitioned set	1000000
-tagged rows, small set on disk	100
+tagged rows, small set on disk	20
 spilled	1

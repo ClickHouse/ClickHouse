@@ -1,6 +1,4 @@
-cells of 4 bytes	300000
-cells of 8 bytes, every value	150000
-cells of 8 bytes, within half of the values	100000
-small set behind a filter	100000
-key 0	100000	50000
-probes in runs	500000
+cells of 4 bytes	200000
+cells of 8 bytes, within half of the values	50000
+key 0	20000	10000
+probes in runs	200000

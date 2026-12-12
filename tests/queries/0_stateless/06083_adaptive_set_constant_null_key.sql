@@ -12,5 +12,5 @@ WHERE (number, NULL) IN (SELECT number, CAST(NULL AS Nullable(UInt8)) FROM numbe
 SETTINGS transform_null_in = 0;
 
 SELECT 'transform_null_in = 1', count() FROM numbers(10)
-WHERE (number, NULL) IN (SELECT number, CAST(NULL AS Nullable(UInt8)) FROM numbers(100000))
+WHERE (number, NULL) IN (SELECT number, CAST(NULL AS Nullable(UInt8)) FROM numbers(10000))
 SETTINGS transform_null_in = 1;

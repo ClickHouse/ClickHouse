@@ -1,9 +1,9 @@
-strings, mostly absent	62520
-strings, all present	1000000
-strings, mostly absent, runs come and go	41352
-strings, all present, runs come and go	1000000
-short and long strings	250048
-rows, mostly absent	62520
-rows, all present	1000000
-rows, mostly absent, runs come and go	41352
-rows, all present, runs come and go	1000000
+strings, mostly absent	15640
+strings, all present	250000
+strings, mostly absent, runs come and go	10456
+strings, all present, runs come and go	250000
+short and long strings	62512
+rows, mostly absent	15640
+rows, all present	250000
+rows, mostly absent, runs come and go	10456
+rows, all present, runs come and go	250000
