@@ -299,7 +299,10 @@ bool IMergeTreeReader::isOnlyNestedLeafDroppedByPendingMutation(size_t pos) cons
             continue;
 
         /// A pending conversion changes the type of the member: the current type decides whether it keeps the sizes.
-        auto current = storage_snapshot->metadata->getColumns().tryGetPhysical(alter_conversions->getColumnNewName(part_column.name));
+        const auto current_name = alter_conversions->columnHasNewName(part_column.name)
+            ? alter_conversions->getColumnNewName(part_column.name)
+            : part_column.name;
+        auto current = storage_snapshot->metadata->getColumns().tryGetPhysical(current_name);
         if (isArray(current ? current->type : part_column.type))
             return true;
     }
