@@ -12,6 +12,7 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnObject.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnsNumber.h>
@@ -27,6 +28,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -209,6 +211,119 @@ bool mayHoldRawBool(const IColumn & column, const IDataType & type)
     }
 
     return true;
+}
+
+/// Sets every raw byte other than 0 or 1 in the `Bool` leaves of `column` to 1, the way the `Field` path
+/// normalizes it through `retagBoolInField`, but without leaving the column representation, so the
+/// discriminators of nested `Variant` / `Dynamic` values (e.g. which of the `UUID` and `UUID2` alternatives
+/// a value occupies) are kept. `column` must be exclusively owned (see `IColumn::mutate`). Values stored in
+/// a binary-serialized form - the shared variant of `Dynamic` and the shared data of `JSON` - are left as
+/// they are.
+void normalizeRawBoolBytesInPlace(ColumnPtr & column, const IDataType & type);
+
+void normalizeRawBoolBytesInDynamicInPlace(ColumnDynamic & dynamic_column)
+{
+    const DataTypePtr variant_type = dynamic_column.getVariantInfo().variant_type;
+    normalizeRawBoolBytesInPlace(dynamic_column.getVariantColumnPtr(), *variant_type);
+}
+
+void normalizeRawBoolBytesInPlace(ColumnPtr & column, const IDataType & type)
+{
+    if (!containsBool(type))
+        return;
+
+    if (type.getName() == "Bool")
+    {
+        if (auto * bool_column = typeid_cast<ColumnUInt8 *>(&column->assumeMutableRef()))
+            for (auto & value : bool_column->getData())
+                if (value > 1)
+                    value = 1;
+        return;
+    }
+
+    IColumn & mutable_column = column->assumeMutableRef();
+
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
+    {
+        if (auto * nullable_column = typeid_cast<ColumnNullable *>(&mutable_column))
+            normalizeRawBoolBytesInPlace(nullable_column->getNestedColumnPtr(), *nullable_type->getNestedType());
+        return;
+    }
+
+    if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(&type))
+    {
+        const auto * low_cardinality_column = typeid_cast<const ColumnLowCardinality *>(&mutable_column);
+        if (!low_cardinality_column
+            || !mayHoldRawBool(*low_cardinality_column->getDictionary().getNestedColumn(), *low_cardinality_type->getDictionaryType()))
+            return;
+        /// The dictionary must stay unique, so rebuild the column from the normalized full column.
+        ColumnPtr full = IColumn::mutate(low_cardinality_column->convertToFullColumn());
+        normalizeRawBoolBytesInPlace(full, *low_cardinality_type->getDictionaryType());
+        auto rebuilt = type.createColumn();
+        assert_cast<ColumnLowCardinality &>(*rebuilt).insertRangeFromFullColumn(*full, 0, full->size());
+        column = std::move(rebuilt);
+        return;
+    }
+
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
+    {
+        if (auto * array_column = typeid_cast<ColumnArray *>(&mutable_column))
+            normalizeRawBoolBytesInPlace(array_column->getDataPtr(), *array_type->getNestedType());
+        return;
+    }
+
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(&type))
+    {
+        if (auto * map_column = typeid_cast<ColumnMap *>(&mutable_column))
+            normalizeRawBoolBytesInPlace(map_column->getNestedColumnPtr(), *map_type->getNestedType());
+        return;
+    }
+
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
+    {
+        auto * tuple_column = typeid_cast<ColumnTuple *>(&mutable_column);
+        if (!tuple_column || tuple_column->tupleSize() != tuple_type->getElements().size())
+            return;
+        for (size_t i = 0; i < tuple_column->tupleSize(); ++i)
+            normalizeRawBoolBytesInPlace(tuple_column->getColumnPtr(i), *tuple_type->getElement(i));
+        return;
+    }
+
+    if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(&type))
+    {
+        auto * variant_column = typeid_cast<ColumnVariant *>(&mutable_column);
+        if (!variant_column || variant_column->getNumVariants() != variant_type->getVariants().size())
+            return;
+        for (size_t i = 0; i < variant_column->getNumVariants(); ++i)
+            normalizeRawBoolBytesInPlace(variant_column->getVariantPtrByGlobalDiscriminator(i), *variant_type->getVariant(i));
+        return;
+    }
+
+    if (isDynamic(type))
+    {
+        if (auto * dynamic_column = typeid_cast<ColumnDynamic *>(&mutable_column))
+            normalizeRawBoolBytesInDynamicInPlace(*dynamic_column);
+        return;
+    }
+
+    if (const auto * object_type = typeid_cast<const DataTypeObject *>(&type))
+    {
+        auto * object_column = typeid_cast<ColumnObject *>(&mutable_column);
+        if (!object_column)
+            return;
+        const auto & typed_path_types = object_type->getTypedPaths();
+        for (auto & [path, path_column] : object_column->getTypedPaths())
+        {
+            const auto it = typed_path_types.find(path);
+            if (it != typed_path_types.end())
+                normalizeRawBoolBytesInPlace(path_column, *it->second);
+        }
+        /// Modify the dynamic paths in place: `ColumnObject` also keeps raw pointers to them.
+        for (auto & [path, path_column] : object_column->getDynamicPaths())
+            if (auto * dynamic_column = typeid_cast<ColumnDynamic *>(&*path_column))
+                normalizeRawBoolBytesInDynamicInPlace(*dynamic_column);
+        return;
+    }
 }
 
 /// Faithful column-native `X -> Decimal` conversion. Reuses the exact public primitives that
@@ -548,22 +663,24 @@ ColumnPtr convertColumnToTypeOrNull(
     ColumnPtr full = value.convertToFullColumnIfConst();
     const IColumn & unwrapped = *full;
 
-    /// The value is already of the destination type. Extracting it into a `Field` would also lose the discriminators
-    /// of nested `Variant` values, e.g. which of the `UUID` and `UUID2` alternatives of `Array(Variant(UUID, UUID2))`.
-    /// Same as `convertFieldToType`, which returns the value untouched when `from` equals `to` - but
-    /// only for genuinely identical types that do not involve `Bool`. `IDataType::equals` ignores
-    /// custom names, so it also holds for `Bool` and its storage type `UInt8` (and for wrapper pairs
-    /// such as `Nullable(Bool)` and `Nullable(UInt8)`); like the identity check of `CAST`, require the
-    /// custom names to match too, comparing the full names so every nesting level is covered. And a
-    /// `Bool` column is a plain `ColumnUInt8` that may hold a raw byte such as 2 (e.g. from
-    /// `reinterpret`), which the `Field` path below normalizes to `true` through `retagBoolInField`
-    /// (and which `strict` rejects for a `Bool` target) - so a value with such a byte in any `Bool` leaf
-    /// is never returned untouched, not even for `Bool -> Bool`; `CAST` likewise treats `Bool -> Bool`
-    /// as `UInt8 -> Bool` normalization rather than identity. Without such a byte the `Field` path
-    /// would not change the value, apart from losing the nested discriminators, e.g. for
-    /// `Tuple(Array(Variant(UUID, UUID2)), Bool)`, so the value is returned untouched then.
-    if (from->equals(*to) && from->getName() == to->getName() && !mayHoldRawBool(unwrapped, *from))
-        return full;
+    /// The value is already of the destination type. Same as `convertFieldToType`, which returns the value untouched
+    /// when `from` equals `to`, but never through a `Field`: extracting the value into a `Field` would lose the
+    /// discriminators of nested `Variant` values, e.g. which of the `UUID` and `UUID2` alternatives of
+    /// `Array(Variant(UUID, UUID2))` it occupies, whatever the sibling types (`Bool`, `JSON`, ...) are.
+    /// `IDataType::equals` ignores custom names, so it also holds for `Bool` and its storage type `UInt8` (and for
+    /// wrapper pairs such as `Nullable(Bool)` and `Nullable(UInt8)`); like the identity check of `CAST`, require the
+    /// custom names to match too, comparing the full names so every nesting level is covered. A `Bool` column is a
+    /// plain `ColumnUInt8` that may hold a raw byte such as 2 (e.g. from `reinterpret`); `CAST` treats `Bool -> Bool`
+    /// as `UInt8 -> Bool` normalization, and so does the `Field` path (`retagBoolInField`), so such bytes are set
+    /// to 1 here, column-natively.
+    if (from->equals(*to) && from->getName() == to->getName())
+    {
+        if (!mayHoldRawBool(unwrapped, *from))
+            return full;
+        ColumnPtr normalized = IColumn::mutate(std::move(full));
+        normalizeRawBoolBytesInPlace(normalized, *from);
+        return normalized;
+    }
 
     if (auto native = tryConvertNumericColumnNative(unwrapped, from, to, strict, convert_inexact_floats))
         return std::move(*native);
