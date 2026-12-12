@@ -56,6 +56,7 @@
 #include <Parsers/ASTIdentifier.h>
 
 #include <fmt/format.h>
+#include <Poco/Net/SocketAddress.h>
 
 namespace CurrentMetrics
 {

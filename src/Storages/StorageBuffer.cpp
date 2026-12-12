@@ -161,8 +161,10 @@ std::shared_ptr<const BufferWriteIdentity> captureWriteIdentity(const ContextPtr
     identity->initial_user = client_info.initial_user;
     identity->authenticated_user = client_info.authenticated_user;
     identity->quota_key = client_info.quota_key;
-    identity->current_address = client_info.current_address;
-    identity->initial_address = client_info.initial_address;
+    if (client_info.current_address)
+        identity->current_address = *client_info.current_address;
+    if (client_info.initial_address)
+        identity->initial_address = *client_info.initial_address;
     identity->forwarded_for = client_info.forwarded_for;
     return identity;
 }
