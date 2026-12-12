@@ -14,6 +14,9 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Storages/StorageURL.h>
 #include <IO/CompressionMethod.h>
+#include <DataTypes/IDataType.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 
 #include <boost/algorithm/string/replace.hpp>
 #include <Poco/URI.h>
@@ -309,6 +312,73 @@ void StorageObjectStorageConfiguration::setSchemaHash(const String & hash)
     setPaths({path});
 }
 
+namespace
+{
+
+/// A stored definition with `PARTITION BY`, no `partition_strategy` and a path with neither a glob nor
+/// `{_partition_id}` was created either before 26.6, with no partition strategy (`PARTITION BY` was ignored),
+/// or since, with the implicit `hive` strategy. The text of the two is the same. A table of the first kind
+/// is told apart only when `hive` could not have taken its partition key: then no `CREATE` since 26.6
+/// produced it under `hive`. Returns why `hive` can't take the key, or nothing if it can.
+///
+/// The check repeats the conditions under which a table with an implicit `hive` strategy loaded from 26.6 on
+/// (`createHivePartitionStrategy` and the constructor of `StorageObjectStorage`), without analyzing the key:
+/// before 26.6 `PARTITION BY` of such a table was never analyzed, so it can name a column that doesn't exist
+/// or apply a function to the wrong type. It may say that `hive` takes a key it doesn't, never the reverse.
+/// Keep the conditions as they are even if `hive` later takes more keys (e.g. `Nullable` columns): a
+/// table created before 26.6 with such a key would then load as `hive` and read no rows.
+///
+/// The result must not depend on anything a load can change in the stored definition: the load does not store
+/// the strategy it picks, and an `ATTACH` replaces a format `auto` with the format it infers, so the format
+/// is not checked.
+std::optional<String> whyImplicitHiveCanNotTakePartitionKey(
+    const ASTPtr & partition_by, const NamesAndTypesList & ordinary_columns, bool path_has_schema_hash)
+{
+    if (path_has_schema_hash)
+        return "the path has a `{_schema_hash}` placeholder";
+
+    ASTs key_elements;
+    if (const auto * tuple = partition_by->as<ASTFunction>(); tuple && tuple->name == "tuple")
+    {
+        if (tuple->arguments)
+            key_elements = tuple->arguments->children;
+    }
+    else
+        key_elements.push_back(partition_by);
+
+    NameSet key_columns;
+    for (const auto & key_element : key_elements)
+    {
+        /// As in the analyzed key (`getAliasOrColumnName`), an element names a column by its alias, else by its result name:
+        /// `toString(k)` names a column `toString(k)`, and `toString(k) AS p` names a column `p`.
+        const auto name = key_element->getAliasOrColumnName();
+        if (!ordinary_columns.tryGetByName(name))
+            return fmt::format("`{}` is not an ordinary column of the table", name);
+
+        /// The type of an expression is not known without analyzing it, so only the type of a column the element reads is
+        /// checked: in `k AS p` it is the type of `k`.
+        if (const auto * identifier = key_element->as<ASTIdentifier>())
+        {
+            const auto column = ordinary_columns.tryGetByName(identifier->name());
+            if (!column)
+                return fmt::format("`{}` is not an ordinary column of the table", identifier->name());
+
+            const auto & type = column->type;
+            if (!isInteger(type) && !isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type) && !isStringOrFixedString(type))
+                return fmt::format("column `{}` has type `{}`", identifier->name(), type->getName());
+        }
+
+        key_columns.insert(name);
+    }
+
+    if (key_columns == ordinary_columns.getNameSet())
+        return "the partition key has every column of the table";
+
+    return std::nullopt;
+}
+
+}
+
 void StorageObjectStorageConfiguration::initPartitionStrategy(ASTPtr partition_by, const ColumnsDescription & columns, ContextPtr context)
 {
     /// An explicit `partition_strategy = 'none'` contradicts a `{_partition_id}` placeholder in
@@ -354,8 +424,17 @@ void StorageObjectStorageConfiguration::initPartitionStrategy(ASTPtr partition_b
             if (!is_create_query)
             {
                 /// Backward compatibility on ATTACH / server startup / RESTORE / replicated-DDL replay:
-                /// derive the implicit strategy from the path rather than from the mutable default.
-                partition_strategy_type = PartitionStrategyFactory::StrategyType::HIVE;
+                /// derive the implicit strategy from the definition rather than from the mutable default.
+                /// A key `hive` can't take means the table was created before 26.6, with no strategy.
+                if (const auto reason = whyImplicitHiveCanNotTakePartitionKey(
+                        partition_by, columns.getOrdinary(), getRawPath().hasSchemaHashWildcard()))
+                    LOG_INFO(
+                        getLogger("StorageObjectStorageConfiguration"),
+                        "The definition of the table at '{}' has `PARTITION BY` and no `partition_strategy`, and the 'hive' "
+                        "strategy can not take its partition key: {}. Loading it with no partition strategy, as before 26.6",
+                        getRawPath().path, *reason);
+                else
+                    partition_strategy_type = PartitionStrategyFactory::StrategyType::HIVE;
             }
             else
             {

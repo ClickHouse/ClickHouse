@@ -1,0 +1,32 @@
+-- keys 'hive' can't take: no strategy
+t_nullable		
+t_low_cardinality		
+t_expression		
+t_unknown_column		
+t_tuple_with_float		
+t_every_column		
+t_schema_hash		
+-- keys 'hive' can take: 'hive', definition unchanged
+t_string	k	
+t_tuple	(a, b)	
+t_expression_naming_column	toString(k)	
+-- short ATTACH
+t_nullable		
+t_string	k	
+-- RESTORE
+t_restored		
+-- the format doesn't decide: with format 'auto' and a key 'hive' can take, 'hive' refuses the format, as before
+BAD_ARGUMENTS
+-- an explicit 'hive' is still checked
+BAD_ARGUMENTS
+-- CREATE is unchanged
+t_create_string	k	
+BAD_ARGUMENTS
+-- a table with no strategy reads and writes the file at the path
+3
+3
+-- startup with stored definitions that have no 'partition_strategy'
+t_alias	tuple(toString(k) AS p)	
+t_alias_column	tuple(k AS p)	
+t_nullable		
+t_string	k	
