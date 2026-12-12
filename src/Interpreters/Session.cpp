@@ -2,6 +2,7 @@
 
 #include <base/isSharedPtrUnique.h>
 #include <Access/AccessControl.h>
+#include <Access/Common/AccessRightsElement.h>
 #include <Access/Credentials.h>
 #include <Access/ContextAccess.h>
 #include <Access/User.h>
@@ -24,6 +25,7 @@
 
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -50,8 +52,23 @@ namespace ErrorCodes
 
 class NamedSessionsStorage;
 
-/// User ID and session identifier. Named sessions are local to users.
-using NamedSessionKey = std::pair<UUID, String>;
+/// Named sessions are local to users and to the `GRANTS` limit of the authentication method: the retained
+/// state, e.g. temporary tables, is not checked against that limit, so a differently limited login gets its own session.
+struct NamedSessionKey
+{
+    UUID user_id;
+    String session_id;
+    /// `AccessRightsElements::toStringPrecise` of the limit; nullopt for a method without the `GRANTS` clause.
+    std::optional<String> authentication_grants;
+
+    bool operator==(const NamedSessionKey &) const = default;
+};
+
+static NamedSessionKey makeNamedSessionKey(
+    const UUID & user_id, const String & session_id, const std::shared_ptr<const AccessRightsElements> & authentication_grants)
+{
+    return {user_id, session_id, authentication_grants ? std::optional<String>(authentication_grants->toStringPrecise()) : std::nullopt};
+}
 
 /// Named sessions. The user could specify session identifier to reuse settings and temporary tables in subsequent requests.
 struct NamedSessionData
@@ -109,20 +126,17 @@ public:
     /// Find existing session or create a new.
     std::pair<std::shared_ptr<NamedSessionData>, bool> acquireSession(
         const ContextPtr & global_context,
-        const UUID & user_id,
-        const String & session_id,
+        const Key & key,
         std::chrono::steady_clock::duration timeout,
         bool throw_if_not_found)
     {
         std::unique_lock lock(mutex);
 
-        Key key{user_id, session_id};
-
         auto it = sessions.find(key);
         if (it == sessions.end())
         {
             if (throw_if_not_found)
-                throw Exception(ErrorCodes::SESSION_NOT_FOUND, "Session {} not found", session_id);
+                throw Exception(ErrorCodes::SESSION_NOT_FOUND, "Session {} not found", key.session_id);
 
             /// Create a new session from current context.
             it = sessions.insert(std::make_pair(key, std::make_shared<NamedSessionData>(key, global_context, timeout, *this))).first;
@@ -131,7 +145,7 @@ public:
             if (!thread.joinable())
                 thread = ThreadFromGlobalPool{&NamedSessionsStorage::cleanThread, this};
 
-            LOG_TRACE(log, "Create new session with session_id: {}, user_id: {}", key.second, key.first);
+            LOG_TRACE(log, "Create new session with session_id: {}, user_id: {}", key.session_id, key.user_id);
 
             return {session, true};
         }
@@ -139,10 +153,10 @@ public:
         /// Use existing session.
         const auto & session = it->second;
 
-        LOG_TRACE(log, "Reuse session from storage with session_id: {}, user_id: {}", key.second, key.first);
+        LOG_TRACE(log, "Reuse session from storage with session_id: {}, user_id: {}", key.session_id, key.user_id);
 
         if (!isSharedPtrUnique(session))
-            throw Exception(ErrorCodes::SESSION_IS_LOCKED, "Session {} is locked by a concurrent client", session_id);
+            throw Exception(ErrorCodes::SESSION_IS_LOCKED, "Session {} is locked by a concurrent client", key.session_id);
 
         if (session->close_time_bucket != std::chrono::steady_clock::time_point{})
         {
@@ -164,21 +178,20 @@ public:
         scheduleCloseSession(session, lock);
     }
 
-    void releaseAndCloseSession(const UUID & user_id, const String & session_id, std::shared_ptr<NamedSessionData> & session_data)
+    void releaseAndCloseSession(const Key & key, std::shared_ptr<NamedSessionData> & session_data)
     {
         std::unique_lock lock(mutex);
         session_data = nullptr;
 
-        Key key{user_id, session_id};
         auto it = sessions.find(key);
         if (it == sessions.end())
         {
-            LOG_INFO(log, "Session {} not found for user {}, probably it's already closed", session_id, user_id);
+            LOG_INFO(log, "Session {} not found for user {}, probably it's already closed", key.session_id, key.user_id);
             return;
         }
 
         if (!isSharedPtrUnique(it->second))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot close session {} with refcount {}", session_id, it->second.use_count());
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot close session {} with refcount {}", key.session_id, it->second.use_count());
 
         sessions.erase(it);
     }
@@ -190,8 +203,15 @@ private:
         size_t operator()(const Key & key) const
         {
             SipHash hash;
-            hash.update(key.first);
-            hash.update(key.second);
+            hash.update(key.user_id);
+            hash.update(key.session_id.size());
+            hash.update(key.session_id);
+            hash.update(key.authentication_grants.has_value());
+            if (key.authentication_grants)
+            {
+                hash.update(key.authentication_grants->size());
+                hash.update(*key.authentication_grants);
+            }
             return hash.get64();
         }
     };
@@ -220,7 +240,7 @@ private:
         bucket_sessions.insert(session.key);
 
         LOG_TEST(log, "Schedule closing session with session_id: {}, user_id: {}",
-            session.key.second, session.key.first);
+            session.key.session_id, session.key.user_id);
     }
 
     void cleanThread()
@@ -268,7 +288,7 @@ private:
                     /// have a session timeout less than close_interval, and also be able to reach this code before
                     /// resetting a pointer.
                     LOG_TEST(log, "Delay closing session with session_id: {}, user_id: {}, refcount: {}",
-                        key.second, key.first, session.use_count());
+                        key.session_id, key.user_id, session.use_count());
 
                     session->timeout = std::chrono::steady_clock::duration{0};
                     session->close_time_bucket = std::chrono::steady_clock::time_point{};
@@ -276,7 +296,7 @@ private:
                     continue;
                 }
 
-                LOG_TRACE(log, "Close session with session_id: {}, user_id: {}", key.second, key.first);
+                LOG_TRACE(log, "Close session with session_id: {}, user_id: {}", key.session_id, key.user_id);
                 closed_sessions.push_back(session);
                 sessions.erase(session_it);
             }
@@ -648,11 +668,12 @@ ContextMutablePtr Session::makeSessionContext(const String & session_name_, std:
             session_name_, toString(*user_id));
 
     /// Make a new session context OR
-    /// if the `session_id` and `user_id` were used before then just get a previously created session context.
+    /// if the same key was used before then just get a previously created session context.
+    const auto key = makeNamedSessionKey(*user_id, session_name_, getAuthenticationGrants());
     std::shared_ptr<NamedSessionData> new_named_session;
     bool new_named_session_created = false;
     std::tie(new_named_session, new_named_session_created)
-        = NamedSessionsStorage::instance().acquireSession(global_context, *user_id, session_name_, timeout_, session_check_);
+        = NamedSessionsStorage::instance().acquireSession(global_context, key, timeout_, session_check_);
 
     /// `acquireSession` unschedules the expiry of the session and only `release` schedules it again.
     SCOPE_EXIT_SAFE({
@@ -877,7 +898,7 @@ void Session::recordLoginSuccess(ContextPtr login_context) const
         const auto access       = login_context->getAccess();
 
         session_log->addLoginSuccess(auth_id,
-                                     named_session ? named_session->key.second : "",
+                                     named_session ? named_session->key.session_id : "",
                                      settings,
                                      access->getAccess(),
                                      getClientInfo(),
@@ -911,7 +932,8 @@ void Session::closeSession(const String & session_id)
     if (!named_session)
         return;
 
-    NamedSessionsStorage::instance().releaseAndCloseSession(*user_id, session_id, named_session);
+    NamedSessionsStorage::instance().releaseAndCloseSession(
+        makeNamedSessionKey(*user_id, session_id, getAuthenticationGrants()), named_session);
 }
 
 }

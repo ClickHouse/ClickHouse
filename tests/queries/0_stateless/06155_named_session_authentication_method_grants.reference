@@ -1,0 +1,13 @@
+-- The full credential copies the table into a temporary table of its named session
+CANARY
+-- The token can neither read the table nor create a temporary table
+ACCESS_DENIED
+ACCESS_DENIED
+-- The token does not find the session of the full credential
+SESSION_NOT_FOUND
+-- With the same session_id, the token gets its own session without the temporary table
+UNKNOWN_TABLE
+-- A method with the same GRANTS clause reattaches to the token's session
+UNKNOWN_TABLE
+-- The session of the full credential still has the temporary table
+CANARY
