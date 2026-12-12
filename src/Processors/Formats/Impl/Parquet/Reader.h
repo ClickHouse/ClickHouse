@@ -669,8 +669,6 @@ struct Reader
     std::optional<size_t> top_k_best_value_column_pos;
     /// `row_groups` are ordered by the TopN sort column's statistics instead of file position.
     bool row_groups_ordered_by_top_k = false;
-    /// TopN dynamic filtering: the first of `steps` is the filter by the running threshold, see `preparePrewhere`.
-    bool top_k_filter_is_first_step = false;
 
     /// Columns cache, see `ReadOptions::columns_cache` and `initColumnsCache`.
     /// The rows of a row group are cached in chunks of this many rows (the target rows of a stripe of the
@@ -823,6 +821,10 @@ struct Reader
     /// top-K heap, so the row group can be skipped without reading its column data. The threshold
     /// only ever tightens, so a `false` result is safely revisited by the row filter later.
     bool topKShouldSkipRowGroup(const RowGroup & row_group) const;
+    /// TopN dynamic filtering: the position of the sort column in `extended_sample_block`, if the filter by the
+    /// running threshold is a step of this reader (the first one, see `preparePrewhere`). It is known as soon as
+    /// `prefilterAndInitRowGroups` has found whether the file stores the column, before the steps are made.
+    std::optional<size_t> topKFilterStepColumn() const;
     bool topKRowGroupMayBeBoundedByDictionary(size_t row_group_idx, const std::optional<Range> & statistics_range) const;
     void refineTopKRangeFromDictionary(RowGroup & row_group) const;
     /// Folds the sort column of a chunk delivered from the row group into RowGroup::top_k_best_value.
