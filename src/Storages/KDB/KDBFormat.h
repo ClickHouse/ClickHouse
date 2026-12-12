@@ -88,7 +88,8 @@ Object parseObjectFile(std::string_view content, const String & path);
 /// Serializes a list of symbols into a file, as it is done for the list of columns (`.d`) and for the file of symbols (`sym`).
 String serializeSymbolsFile(const Strings & names);
 
-/// Reads a file with a list of symbols.
+/// Reads a file with a list of symbols that is written as a whole, such as the list of columns (`.d`).
+/// Unlike the file of symbols (`sym`), which kdb+ appends to, a file that is empty or ends in the middle of a name is not correct.
 Strings readSymbolsFile(const String & path);
 
 /// True, if the name can be the name of a file in a directory: the names of columns come from a file and cannot be trusted.

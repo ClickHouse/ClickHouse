@@ -1,0 +1,21 @@
+--- The files of the new tables
+.d a b
+.d a
+No file with the temporary name is left
+--- The number of the names in the header is not looked at: kdb+ writes zero there for many tables
+1	2
+1	2
+3	4
+--- An empty file
+--- A header that is cut
+--- A list without names
+--- A name that is cut
+--- The files are as they were
+.d a b
+.d a
+--- With the lists back
+1	2
+3	4
+0	10
+1	10
+2	10

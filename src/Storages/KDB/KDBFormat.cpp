@@ -345,7 +345,14 @@ String serializeSymbolsFile(const Strings & names)
 
 Strings readSymbolsFile(const String & path)
 {
-    SymbolDomain domain(path);
+    FileReader file(path);
+    SymbolDomain domain(path, SymbolDomain::Empty{});
+    domain.update(file);
+    /// The number of names in the header does not tell if the file is complete: kdb+ writes zero there for many tables.
+    if (domain.loadedSize() < symbols_file_header_size || domain.loadedSize() != file.size())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The file {} is not a complete list of kdb+ symbols: it has {} bytes, and {} of them are a header with names", path, file.size(), domain.loadedSize());
+
     const auto & names = domain.getNames();
     Strings res;
     res.reserve(names.size());

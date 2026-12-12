@@ -713,7 +713,7 @@ If the columns are listed:
 
 **Engine Parameters**
 
-- `path` — The path to a table or to a database (see [Tables on disk](#tables-on-disk)). On a server it has to be inside of [user_files_path](/reference/settings/server-settings/settings/user#user_files_path), and a path that is not absolute is a path in that directory. `clickhouse-local` uses any path.
+- `path` — The path to a table or to a database (see [Tables on disk](#tables-on-disk)). On a server it has to be inside of [user_files_path](/reference/settings/server-settings/settings/user#user_files_path), and a path that is not absolute is a path in that directory. `clickhouse-local` uses any path. A symbolic link inside of `user_files_path` is followed, as it is for the [file](/reference/functions/table-functions/file) table function, so a database can be on another disk. A `..` after a link is taken from where the link leads to, and the path that it gives has to be inside of `user_files_path`.
 - `table` — The name of a table of the database at `path`. Optional.
 
 The files do not belong to the table of ClickHouse: `DROP TABLE` does not remove them, and several tables can be created over the same files.
@@ -761,7 +761,7 @@ An `INSERT` creates the directories of the new partitions and appends rows to th
 
 A name of four digits is a year, and it is a number as well, so the names do not always tell if the partitions are years or numbers. If all names are numbers, `PARTITION BY year` or `PARTITION BY int` decides for the table: in the `CREATE TABLE` query of a `KDB` table, or in an `INSERT` into the `kdb` table function. A table that is partitioned by year has the partitions with the names of four digits only, and a table that is partitioned by number has all of them. Without `PARTITION BY`, the names decide, as they do for kdb+: a query that reads a table with the `kdb` table function gets the column `year` if all names have four digits, and the column `int` otherwise.
 
-A partition has a table if the directory of the table has the file `.d` there. An `INSERT` writes this file last, so a table in a partition that is being written for the first time is not seen yet.
+A partition has a table if the directory of the table has the file `.d` there. An `INSERT` writes this file last, under another name (`.d.tmp`), and gives it its name when it is complete, so a table in a partition that is being written for the first time is not seen until all of it is there. A file `.d` that is empty, lists no columns or ends in the middle of a name is an error, not a table without columns.
 
 ### Segmented databases {#segmented-databases}
 
@@ -851,7 +851,7 @@ An `INSERT` appends rows to the files of the columns, and creates the table, the
 - The attributes of the columns that have rows appended (`s#`, `u#`, `p#`, `g#`) are removed, with their indices, because the new rows can break them. Set them again in kdb+ if needed.
 - Rows cannot be appended to a compressed column that has an attribute (`s#`, `u#`, `p#`, `g#`), to a compressed column in the format of kdb+ before 3.6, to a column that is stored as a serialized list, and to a table in one file.
 - The columns of a block of rows are converted and checked before the files are changed, so the usual reasons of a failure, such as a value that cannot be converted or the limit of memory, leave the table as it was: the files, the attributes and the directories that the `INSERT` created are removed. Only the new symbols stay in the list of symbols, where no row refers to them. But an `INSERT` is not atomic. The blocks and the partitions that were written before a failure stay. If writing itself fails in the middle, ClickHouse cuts the files back, and this can fail as well; the attributes of the columns that were already written are not brought back.
-- If the server is stopped in the middle of an `INSERT` that creates a table or a partition, the directory of the table can stay with files of columns and without the file `.d`. It is not a table: the queries that read the other partitions do not see it, and an `INSERT` there fails until the directory is removed.
+- If the server is stopped in the middle of an `INSERT` that creates a table or a partition, the directory of the table can stay with files of columns and without the file `.d`. It is not a table: the queries that read the other partitions do not see it, and an `INSERT` there fails until the directory is removed. The files are not synced to the disk, so after a failure of the machine the last tables that were written can be incomplete.
 - The inserts of one server into kdb+ tables are done one after another. Nothing coordinates them with the other programs: do not insert into a table while kdb+ or another server writes to it. A kdb+ process that has a table mapped sees the new rows after it loads the database again.
 - A query that reads a table is not isolated from an `INSERT` into it. While rows are appended, a query can see the columns with different numbers of rows, or a compressed file whose end is being written again: it fails then, and it succeeds when it is run again after the `INSERT`.
 

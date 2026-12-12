@@ -54,6 +54,9 @@ namespace
 {
 
 constexpr auto columns_file_name = ".d";
+/// The list of the columns of a new table is written under this name and gets its name when it is complete.
+/// A column cannot have this name: the name of a column does not start with a dot.
+constexpr auto temporary_columns_file_name = ".d.tmp";
 constexpr auto default_enum_domain = "sym";
 
 /// The files of a table do not have a lock that kdb+ would respect, so at least the queries of this server do not write at the same time.
@@ -592,8 +595,9 @@ void TableWriter::write(const Block & block_)
 void TableWriter::appendToSplayedTable(const String & table_path, const Block & block)
 {
     fs::path directory = pathFromString(table_path);
-    String columns_file_path = pathToString(directory / columns_file_name);
-    bool is_new_table = !fs::exists(directory / columns_file_name);
+    fs::path columns_file_path = directory / columns_file_name;
+    fs::path temporary_columns_file_path = directory / temporary_columns_file_name;
+    bool is_new_table = !fs::exists(columns_file_path);
 
     Names names;
     UInt64 old_rows = 0;
@@ -641,11 +645,20 @@ void TableWriter::appendToSplayedTable(const String & table_path, const Block & 
 
         if (is_new_table)
         {
-            /// The table appears when it has the list of its columns.
-            columns_file = std::make_unique<FileWriter>(columns_file_path, CompressionParams());
+            /// The table appears when it has the list of its columns, and the list appears as a whole:
+            /// a query that reads at this moment sees either no table or all of it. The file is closed before it gets its name.
+            /// A file with the temporary name can only be what an `INSERT` that was interrupted at this place left:
+            /// the files of the columns were created here, so nothing else is creating this table.
+            {
+                std::error_code ec;
+                fs::remove(temporary_columns_file_path, ec);
+            }
+            columns_file = std::make_unique<FileWriter>(pathToString(temporary_columns_file_path), CompressionParams());
             String content = serializeSymbolsFile(names);
             columns_file->append(content.data(), content.size());
             columns_file->finish();
+            columns_file.reset();
+            fs::rename(temporary_columns_file_path, columns_file_path);
         }
     }
     catch (...)
@@ -655,7 +668,12 @@ void TableWriter::appendToSplayedTable(const String & table_path, const Block & 
         for (auto & column : columns)
             column->undo();
         if (is_new_table)
+        {
+            /// The list of the columns, if it was written and did not get its name.
+            std::error_code ec;
+            fs::remove(temporary_columns_file_path, ec);
             removeCreatedSymbolsFiles(directory);
+        }
         /// The directories that were created, while nothing is left in them.
         for (const auto & created : created_directories)
         {

@@ -311,6 +311,9 @@ Names readColumnNames(const String & table_path)
 {
     String path = pathToString(pathFromString(table_path) / columns_file_name);
     Strings names = readSymbolsFile(path);
+    /// A table has columns: a list without names is not a table without columns, it is a file that is not written yet.
+    if (names.empty())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} lists no columns", path);
 
     SetWithMemoryTracking<String> unique_names;
     for (const auto & name : names)
@@ -338,8 +341,6 @@ TableColumns readSplayedTableColumns(const String & table_path, const String & r
 UInt64 countSplayedTableRows(const String & table_path)
 {
     Names names = readColumnNames(table_path);
-    if (names.empty())
-        return 0;
     return countColumnRows(pathToString(pathFromString(table_path) / names.front()));
 }
 
