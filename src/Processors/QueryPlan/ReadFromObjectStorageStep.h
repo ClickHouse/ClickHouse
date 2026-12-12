@@ -79,6 +79,7 @@ public:
     bool requestReadingInOrder(int direction, const QueryPlanOptimizationSettings & optimization_settings);
 
     void setParallelizeOutputAfterReading(bool value) { parallelize_output_after_reading = value; }
+    void setReadTaskAccessCheck(StorageObjectStorage::ReadTaskAccessCheck check) { read_task_access_check = std::move(check); }
 
     // The name of the returned type is misleading, this order has nothing in common with the corresponding SELECT query
     // and is taken from the storage metadata.
@@ -136,6 +137,7 @@ private:
     size_t num_streams;
     const size_t max_num_streams;
     const bool distributed_processing;
+    StorageObjectStorage::ReadTaskAccessCheck read_task_access_check;
     std::shared_ptr<const FormatTopKFilterInfo> top_k_filter;
     bool allow_top_k_query_condition_cache = true;
     /// The table's answer, from its own format settings: `format_settings` may be changed for the data lake reader.

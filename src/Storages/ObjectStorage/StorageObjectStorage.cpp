@@ -998,6 +998,7 @@ void StorageObjectStorage::read(
         max_block_size,
         num_streams);
     read_step->setParallelizeOutputAfterReading(parallelizeOutputAfterReading(local_context));
+    read_step->setReadTaskAccessCheck(read_task_access_check);
 
     query_plan.addStep(std::move(read_step));
 
