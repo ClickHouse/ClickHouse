@@ -5,6 +5,7 @@
 #include <Common/Exception.h>
 #include <Common/checkStackSize.h>
 
+#include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/UnionNode.h>
@@ -137,20 +138,37 @@ public:
         return subquery_depth;
     }
 
+    /// set to true in a visitor that calls readsGroupByKey
+    static constexpr bool collects_group_by_key_readers = false;
+
+    /// true if node reads a group by key after aggregation, where the arguments of the key are gone
+    [[nodiscard]] bool readsGroupByKey(const QueryTreeNodePtr & node) const
+    {
+        static_assert(Derived::collects_group_by_key_readers);
+        return !group_by_key_readers.empty() && group_by_key_readers.back().contains(node);
+    }
+
     void visit(VisitQueryTreeNodeType & query_tree_node)
     {
         checkStackSize();
 
         auto current_scope_context_ptr = current_context;
         bool is_subquery_node = false;
+        bool has_group_by_key_readers = false;
         SCOPE_EXIT(
             current_context = std::move(current_scope_context_ptr);
             if (is_subquery_node)
                 --subquery_depth;
+            if (has_group_by_key_readers)
+                group_by_key_readers.pop_back();
         );
 
         if (auto * query_node = query_tree_node->template as<QueryNode>())
         {
+            /// before the visit: collecting can replace where and prewhere
+            group_by_key_readers.emplace_back(
+                Derived::collects_group_by_key_readers ? collectGroupByKeyReaders(*query_node) : std::unordered_set<QueryTreeNodePtr>{});
+            has_group_by_key_readers = true;
             current_context = query_node->getContext();
             is_subquery_node = true;
         }
@@ -229,6 +247,8 @@ private:
 
     ContextPtr current_context;
     size_t subquery_depth = 0;
+    /// readers of the enclosing queries, innermost last
+    std::vector<std::unordered_set<QueryTreeNodePtr>> group_by_key_readers;
 };
 
 }

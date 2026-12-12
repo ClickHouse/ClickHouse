@@ -482,6 +482,7 @@ class InverseDictionaryLookupVisitor : public InDepthQueryTreeVisitorWithContext
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<InverseDictionaryLookupVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     void enterImpl(QueryTreeNodePtr & node)
@@ -492,6 +493,9 @@ public:
         auto * node_function = node->as<FunctionNode>();
 
         if (!node_function)
+            return;
+
+        if (readsGroupByKey(node))
             return;
 
         static std::unordered_set<String> allowed_comparison_functions = {
