@@ -43,6 +43,7 @@ add_definitions(-DOPENSSL_NO_KTLS -DOPENSSLDIR="${OPENSSLDIR}" -DENGINESDIR="${O
 # `PLATFORM_DIRECTORY` nor a single one of the AES/BN/SHA/... cores below is set, and the build
 # gets all the way to the final link before failing on undefined `OPENSSL_cleanse` and friends.
 option(OPENSSL_NO_ASM "Build OpenSSL from the portable C sources instead of the hand-written assembly" OFF)
+set(sha256_asm_is_external 0)
 
 if(NOT (ARCH_AMD64 OR ARCH_AARCH64 OR ARCH_PPC64LE OR ARCH_S390X OR ARCH_RISCV64 OR ARCH_LOONGARCH64))
     message(STATUS "OpenSSL: no assembly for ${CMAKE_SYSTEM_PROCESSOR}, building the portable C sources")
@@ -73,6 +74,7 @@ elseif(ARCH_AMD64)
     else()
         set(PLATFORM_DIRECTORY linux_x86_64)
         add_definitions(-DAES_ASM -DBSAES_ASM -DCMLL_ASM -DECP_NISTZ256_ASM -DGHASH_ASM -DKECCAK1600_ASM -DMD5_ASM -DOPENSSL_BN_ASM_GF2m -DOPENSSL_BN_ASM_MONT -DOPENSSL_BN_ASM_MONT5 -DOPENSSL_CPUID_OBJ -DOPENSSL_IA32_SSE2 -DPOLY1305_ASM -DRC4_ASM -DSHA1_ASM -DSHA256_ASM -DSHA512_ASM -DVPAES_ASM -DWHIRLPOOL_ASM -DX25519_ASM -DL_ENDIAN)
+        set(sha256_asm_is_external 1)
     endif()
 elseif(ARCH_AARCH64)
     if(OS_DARWIN)
@@ -81,6 +83,7 @@ elseif(ARCH_AARCH64)
     else()
         set(PLATFORM_DIRECTORY linux_aarch64)
         add_definitions(-DBSAES_ASM -DECP_NISTZ256_ASM -DECP_SM2P256_ASM -DKECCAK1600_ASM -DMD5_ASM -DOPENSSL_BN_ASM_MONT -DOPENSSL_CPUID_OBJ -DOPENSSL_SM3_ASM -DPOLY1305_ASM -DSHA1_ASM -DSHA256_ASM -DSHA512_ASM -DSM4_ASM -DVPAES_ASM -DVPSM4_ASM -DL_ENDIAN)
+        set(sha256_asm_is_external 1)
     endif()
 elseif(ARCH_PPC64LE)
     set(PLATFORM_DIRECTORY linux_ppc64le)
@@ -95,6 +98,10 @@ elseif(ARCH_LOONGARCH64)
     set(PLATFORM_DIRECTORY linux_loongarch64)
     add_definitions(-DOPENSSL_CPUID_OBJ -DL_ENDIAN)
 endif()
+
+# `SHA256` (src/Functions/FunctionSHA256.cpp) calls `sha256_block_data_order`, and `sha256_multi_block` on x86_64, directly.
+# They have external linkage only where OpenSSL is built from its assembly; the C sources define them `static`.
+set(OPENSSL_SHA256_ASM_IS_EXTERNAL ${sha256_asm_is_external} CACHE INTERNAL "")
 
 file(STRINGS "common/include/openssl/opensslv.h" OPENSSL_VERSION_STR
     REGEX "^#[\t ]*define[\t ]+OPENSSL_VERSION_STR[\t ]+\"([0-9])+\\.([0-9])+\\.([0-9])+\".*")

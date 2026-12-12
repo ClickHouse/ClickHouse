@@ -25,13 +25,10 @@
 #cmakedefine01 USE_BZIP2
 #cmakedefine01 USE_SNAPPY
 #cmakedefine01 USE_HIVE
-#cmakedefine01 USE_REPLXX
 #cmakedefine01 USE_JEMALLOC
 #cmakedefine01 USE_H3
 #cmakedefine01 USE_S2_GEOMETRY
-#cmakedefine01 USE_WAGYU
 #cmakedefine01 USE_FASTOPS
-#cmakedefine01 USE_SQIDS
 #cmakedefine01 USE_BECH32
 #cmakedefine01 USE_IDNA
 #cmakedefine01 USE_NLP
@@ -73,6 +70,7 @@
 #cmakedefine01 USE_POLYGLOT
 #cmakedefine01 USE_VORTEX
 #cmakedefine01 USE_PCO
+#cmakedefine01 USE_MISA77
 #cmakedefine01 USE_ULID
 #cmakedefine01 USE_LIBFIU
 #cmakedefine01 USE_LIBARCHIVE

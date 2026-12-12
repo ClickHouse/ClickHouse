@@ -103,7 +103,7 @@ ColumnPtr FunctionArrayRemove::executeImpl(
         // Filter = NOT isNull(arr)
         auto is_arr_null_col = BuildAndExecuteFunction(is_null_resolver, {{arr_data_col, arr_data_type, "arr"}}, arr_elements_count);
         filter_col = BuildAndExecuteFunction(
-            not_resolver, {{is_arr_null_col, std::make_shared<DataTypeUInt8>(), "is_null_res"}}, arr_elements_count);
+            not_resolver, {{is_arr_null_col, make_intrusive<DataTypeUInt8>(), "is_null_res"}}, arr_elements_count);
     }
     else if (!canContainNull(*arr_data_type) && !canContainNull(*elem_type))
     {
@@ -124,8 +124,8 @@ ColumnPtr FunctionArrayRemove::executeImpl(
         auto is_arr_null_col = BuildAndExecuteFunction(is_null_resolver, {{arr_data_col, arr_data_type, "arr"}}, arr_elements_count);
         auto is_elem_null_col = BuildAndExecuteFunction(is_null_resolver, {{replicated_elem_col, elem_type, "elem"}}, arr_elements_count);
 
-        auto is_arr_null_arg = ColumnWithTypeAndName{is_arr_null_col, std::make_shared<DataTypeUInt8>(), "is_arr_null"};
-        auto is_elem_null_arg = ColumnWithTypeAndName{is_elem_null_col, std::make_shared<DataTypeUInt8>(), "is_elem_null"};
+        auto is_arr_null_arg = ColumnWithTypeAndName{is_arr_null_col, make_intrusive<DataTypeUInt8>(), "is_arr_null"};
+        auto is_elem_null_arg = ColumnWithTypeAndName{is_elem_null_col, make_intrusive<DataTypeUInt8>(), "is_elem_null"};
 
         // cond: or(isNull(arr), isNull(elem))
         auto cond_col = BuildAndExecuteFunction(or_resolver, {is_arr_null_arg, is_elem_null_arg}, arr_elements_count);
@@ -150,12 +150,12 @@ ColumnPtr FunctionArrayRemove::executeImpl(
                 "Function equals for arrayRemove returned unexpected type {} instead of UInt8",
                 else_col->getDataType());
 
-        auto cond_arg = ColumnWithTypeAndName{cond_col, std::make_shared<DataTypeUInt8>(), "cond"};
-        auto then_arg = ColumnWithTypeAndName{then_col, std::make_shared<DataTypeUInt8>(), "then"};
-        auto else_arg = ColumnWithTypeAndName{else_col, std::make_shared<DataTypeUInt8>(), "else"};
+        auto cond_arg = ColumnWithTypeAndName{cond_col, make_intrusive<DataTypeUInt8>(), "cond"};
+        auto then_arg = ColumnWithTypeAndName{then_col, make_intrusive<DataTypeUInt8>(), "then"};
+        auto else_arg = ColumnWithTypeAndName{else_col, make_intrusive<DataTypeUInt8>(), "else"};
 
         auto equality_check_col = BuildAndExecuteFunction(if_resolver, {cond_arg, then_arg, else_arg}, arr_elements_count);
-        auto equality_check_arg = ColumnWithTypeAndName{equality_check_col, std::make_shared<DataTypeUInt8>(), "eq_check"};
+        auto equality_check_arg = ColumnWithTypeAndName{equality_check_col, make_intrusive<DataTypeUInt8>(), "eq_check"};
 
         filter_col = BuildAndExecuteFunction(not_resolver, {equality_check_arg}, arr_elements_count);
     }
@@ -181,7 +181,7 @@ ColumnPtr FunctionArrayRemove::executeImpl(
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Filter column for arrayRemove was not evaluated as ColumnUInt8 but as {}", filter_col->getDataType());
 
-    const IColumn::Filter & filter = filter_col_uint8->getData();
+    IColumn::FilterView filter = filter_col_uint8->getData();
     ColumnPtr filtered = arr_col->getData().filter(filter, -1);
 
     auto column_offsets = ColumnArray::ColumnOffsets::create(arr_offsets.size());

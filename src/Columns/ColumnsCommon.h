@@ -4,6 +4,7 @@
 #include <Common/PODArray.h>
 
 #include <bit>
+#include <optional>
 
 #include <base/simd.h>
 
@@ -140,7 +141,7 @@ void filterArraysImplInPlace(
 namespace detail
 {
     template <typename T>
-    const PaddedPODArray<T> * getIndexesData(const IColumn & indexes);
+    std::optional<PaddedSpan<const T>> getIndexesData(const IColumn & indexes);
 }
 
 /// Check limit <= indexes->size() and call column.indexImpl(const PaddedPodArray<Type> & indexes, UInt64 limit).
@@ -153,13 +154,13 @@ ColumnPtr selectIndexImpl(const Column & column, const IColumn & indexes, size_t
     if (indexes.size() < limit)
         throwIndexesSizeTooSmall(indexes.size(), limit);
 
-    if (const auto * data_uint8 = detail::getIndexesData<UInt8>(indexes))
+    if (const auto data_uint8 = detail::getIndexesData<UInt8>(indexes))
         return column.template indexImpl<UInt8>(*data_uint8, limit);
-    if (const auto * data_uint16 = detail::getIndexesData<UInt16>(indexes))
+    if (const auto data_uint16 = detail::getIndexesData<UInt16>(indexes))
         return column.template indexImpl<UInt16>(*data_uint16, limit);
-    if (const auto * data_uint32 = detail::getIndexesData<UInt32>(indexes))
+    if (const auto data_uint32 = detail::getIndexesData<UInt32>(indexes))
         return column.template indexImpl<UInt32>(*data_uint32, limit);
-    if (const auto * data_uint64 = detail::getIndexesData<UInt64>(indexes))
+    if (const auto data_uint64 = detail::getIndexesData<UInt64>(indexes))
         return column.template indexImpl<UInt64>(*data_uint64, limit);
 
     throwUnsupportedIndexesColumnType(indexes.getName());

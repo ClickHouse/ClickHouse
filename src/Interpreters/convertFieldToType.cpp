@@ -572,7 +572,7 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
     {
         auto nested = widenIntegerElements(array->getNestedType(), carrier);
-        return nested ? std::make_shared<DataTypeArray>(nested) : nullptr;
+        return nested ? make_intrusive<DataTypeArray>(nested) : nullptr;
     }
 
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
@@ -589,8 +589,8 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
         }
         if (!widened)
             return nullptr;
-        return tuple->hasExplicitNames() ? std::make_shared<DataTypeTuple>(elements, tuple->getElementNames())
-                                         : std::make_shared<DataTypeTuple>(elements);
+        return tuple->hasExplicitNames() ? make_intrusive<DataTypeTuple>(elements, tuple->getElementNames())
+                                         : make_intrusive<DataTypeTuple>(elements);
     }
 
     if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
@@ -599,7 +599,7 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
         auto value = widenIntegerElements(map->getValueType(), carrier);
         if (!key && !value)
             return nullptr;
-        return std::make_shared<DataTypeMap>(key ? key : map->getKeyType(), value ? value : map->getValueType());
+        return make_intrusive<DataTypeMap>(key ? key : map->getKeyType(), value ? value : map->getValueType());
     }
 
     const WhichDataType which(type);
@@ -614,8 +614,8 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
         || (carrier == WideIntegerCarrier::SignedExceptUInt256 && !which.isUInt256())
         || (carrier == WideIntegerCarrier::SameSignedness && which.isInt());
     if (to_signed)
-        return which.isInt256() ? nullptr : std::make_shared<DataTypeInt256>();
-    return which.isUInt256() ? nullptr : std::make_shared<DataTypeUInt256>();
+        return which.isInt256() ? nullptr : make_intrusive<DataTypeInt256>();
+    return which.isUInt256() ? nullptr : make_intrusive<DataTypeUInt256>();
 }
 
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)

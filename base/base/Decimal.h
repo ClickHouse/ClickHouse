@@ -228,7 +228,7 @@ namespace std
     template <>
     struct hash<DB::Decimal512>
     {
-        size_t operator()(const DB::Decimal512 & x) const
+        size_t NO_SANITIZE_UNSIGNED_OVERFLOW operator()(const DB::Decimal512 & x) const
         {
             size_t res = 0;
             for (UInt64 item : x.value.items)

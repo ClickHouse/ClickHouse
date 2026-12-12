@@ -255,7 +255,7 @@ public:
 
     static DataTypePtr createResultType(const AggregateFunctionPtr & nested_function_)
     {
-        return std::make_shared<DataTypeArray>(nested_function_->getResultType());
+        return make_intrusive<DataTypeArray>(nested_function_->getResultType());
     }
 
     /// `transferred` counts the buckets whose transfer returned, so a caller that catches can undo those.

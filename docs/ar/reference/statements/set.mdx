@@ -20,12 +20,20 @@ SET param = value
 SET profile = 'profile-name-from-the-settings-file'
 ```
 
-بالنسبة إلى الإعدادات المنطقية المعيّنة إلى true، يمكنك استخدام صياغة مختصرة بحذف تعيين القيمة. وعند تحديد اسم الإعداد فقط، يُعيَّن تلقائيًا إلى `1` (true).
+بالنسبة إلى الإعدادات المنطقية المعيّنة إلى true، يمكنك استخدام صيغة مختصرة بحذف تعيين القيمة. وعند تحديد اسم الإعداد فقط، يُعيَّن تلقائيًا إلى `1` (true).
 
 ```sql
 -- These are equivalent:
 SET force_index_by_date = 1
 SET force_index_by_date
+```
+
+تُكتب قيمة الإعداد من النوع `Map`، مثل [additional&#95;table&#95;filters](/ar/reference/settings/session-settings/additional#additional_table_filters)، إما بين قوسين معقوفين أو بصيغة استدعاء للدالة [map](/ar/reference/functions/regular-functions/tuple-map-functions#map). وفي كلتا الصيغتين، تكون المفاتيح والقيم قيمًا نصية حرفية.
+
+```sql
+-- These are equivalent:
+SET additional_table_filters = {'table_1': 'x != 2'}
+SET additional_table_filters = map('table_1', 'x != 2')
 ```
 
 ## SET TIME ZONE {#set-time-zone}

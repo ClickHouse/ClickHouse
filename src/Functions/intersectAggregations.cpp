@@ -91,7 +91,8 @@ public:
         const auto & function = assert_cast<const DataTypeAggregateFunction &>(*result_type).getFunction();
 
         const size_t num_arguments = arguments.size();
-        VectorWithMemoryTracking<const ColumnAggregateFunction::Container *> containers(num_arguments);
+        VectorWithMemoryTracking<ColumnAggregateFunction::ContainerView> containers;
+        containers.reserve(num_arguments);
         VectorWithMemoryTracking<UInt8> is_const(num_arguments);
         for (size_t i = 0; i < num_arguments; ++i)
         {
@@ -101,7 +102,7 @@ public:
                 is_const[i] = true;
                 column = &column_const->getDataColumn();
             }
-            containers[i] = &assert_cast<const ColumnAggregateFunction &>(*column).getData();
+            containers.push_back(assert_cast<const ColumnAggregateFunction &>(*column).getData());
         }
 
         /// Created by the type to carry its state version.
@@ -112,11 +113,11 @@ public:
 
         for (size_t row = 0; row < input_rows_count; ++row)
         {
-            result.insertFrom((*containers[0])[is_const[0] ? 0 : row]);
+            result.insertFrom(containers[0][is_const[0] ? 0 : row]);
             AggregateDataPtr place = result.getData().back();
 
             for (size_t i = 1; i < num_arguments; ++i)
-                function->intersect(place, (*containers[i])[is_const[i] ? 0 : row], &arena);
+                function->intersect(place, containers[i][is_const[i] ? 0 : row], &arena);
         }
 
         return result_column;

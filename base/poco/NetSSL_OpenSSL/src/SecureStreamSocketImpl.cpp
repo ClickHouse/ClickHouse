@@ -186,6 +186,12 @@ void SecureStreamSocketImpl::throwHeldSendError()
 }
 
 
+Poco::UInt64 SecureStreamSocketImpl::bytesSentNow() const
+{
+	return _impl.bytesSentNow();
+}
+
+
 int SecureStreamSocketImpl::sendTo(const void* buffer, int length, const SocketAddress& address, int flags)
 {
 	throw Poco::InvalidAccessException("Cannot sendTo() on a SecureStreamSocketImpl");

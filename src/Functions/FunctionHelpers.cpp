@@ -299,14 +299,14 @@ checkAndGetNestedArrayOffset(const IColumn ** columns, size_t num_arguments)
 {
     chassert(num_arguments > 0);
     VectorWithMemoryTracking<const IColumn *> nested_columns(num_arguments);
-    const ColumnArray::Offsets * offsets = nullptr;
+    std::optional<ColumnArray::OffsetsView> offsets;
     for (size_t i = 0; i < num_arguments; ++i)
     {
-        const ColumnArray::Offsets * offsets_i = nullptr;
+        std::optional<ColumnArray::OffsetsView> offsets_i;
         if (const ColumnArray * arr = checkAndGetColumn<const ColumnArray>(columns[i]))
         {
             nested_columns[i] = &arr->getData();
-            offsets_i = &arr->getOffsets();
+            offsets_i = arr->getOffsets();
         }
         else
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} as argument of function", columns[i]->getName());
@@ -361,7 +361,7 @@ wrapInNullable(const ColumnPtr & src, const ColumnsWithTypeAndName & args, const
                 MutableColumnPtr mutable_result_null_map_column = IColumn::mutate(std::move(result_null_map_column));
 
                 NullMap & result_null_map = assert_cast<ColumnUInt8 &>(*mutable_result_null_map_column).getData();
-                const NullMap & src_null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
+                NullMapView src_null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
 
                 for (size_t i = 0, size = result_null_map.size(); i < size; ++i)
                     result_null_map[i] |= src_null_map[i];
@@ -413,7 +413,7 @@ ColumnPtr wrapInNullable(const ColumnPtr & src, ColumnPtr null_map)
         UInt8 is_null = 0;
         if (null_map)
         {
-            const NullMap & null_map_data = assert_cast<const ColumnUInt8 &>(*null_map).getData();
+            NullMapView null_map_data = assert_cast<const ColumnUInt8 &>(*null_map).getData();
             is_null = null_map_data.empty() ? 0 : null_map_data[0];
             for (size_t i = 1, size = null_map_data.size(); i < size; ++i)
             {

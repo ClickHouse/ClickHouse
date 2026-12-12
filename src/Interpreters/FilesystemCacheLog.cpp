@@ -23,30 +23,30 @@ static String typeToString(FilesystemCacheLogElement::CacheType type)
 ColumnsDescription FilesystemCacheLogElement::getColumnsDescription()
 {
     DataTypes types{
-        std::make_shared<DataTypeNumber<UInt64>>(),
-        std::make_shared<DataTypeNumber<UInt64>>(),
+        make_intrusive<DataTypeNumber<UInt64>>(),
+        make_intrusive<DataTypeNumber<UInt64>>(),
     };
 
-    auto low_cardinality_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto low_cardinality_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
 
     return ColumnsDescription
     {
-        {"hostname", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Hostname"},
-        {"clickhouse_version", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
-        {"system_processor", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
-        {"event_date", std::make_shared<DataTypeDate>(), "Event date"},
-        {"event_time", std::make_shared<DataTypeDateTime>(), "Event time"},
-        {"query_id", std::make_shared<DataTypeString>(), "Id of the query"},
-        {"source_file_path", std::make_shared<DataTypeString>(), "File segment path on filesystem"},
-        {"file_segment_range", std::make_shared<DataTypeTuple>(types), "File segment range"},
-        {"total_requested_range", std::make_shared<DataTypeTuple>(types), "Full read range"},
-        {"key", std::make_shared<DataTypeString>(), "File segment key"},
-        {"offset", std::make_shared<DataTypeUInt64>(), "File segment offset"},
-        {"size", std::make_shared<DataTypeUInt64>(), "Read size"},
-        {"read_type", std::make_shared<DataTypeString>(), "Read type: READ_FROM_CACHE, READ_FROM_FS_AND_DOWNLOADED_TO_CACHE, READ_FROM_FS_BYPASSING_CACHE"},
-        {"read_from_cache_attempted", std::make_shared<DataTypeUInt8>(), "Whether reading from cache was attempted"},
-        {"read_buffer_id", std::make_shared<DataTypeString>(), "Internal implementation read buffer id"},
-        {"user_id", std::make_shared<DataTypeString>(), "User id of the user which created the file segment"},
+        {"hostname", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Hostname"},
+        {"clickhouse_version", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
+        {"system_processor", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
+        {"event_date", make_intrusive<DataTypeDate>(), "Event date"},
+        {"event_time", make_intrusive<DataTypeDateTime>(), "Event time"},
+        {"query_id", make_intrusive<DataTypeString>(), "Id of the query"},
+        {"source_file_path", make_intrusive<DataTypeString>(), "File segment path on filesystem"},
+        {"file_segment_range", make_intrusive<DataTypeTuple>(types), "File segment range"},
+        {"total_requested_range", make_intrusive<DataTypeTuple>(types), "Full read range"},
+        {"key", make_intrusive<DataTypeString>(), "File segment key"},
+        {"offset", make_intrusive<DataTypeUInt64>(), "File segment offset"},
+        {"size", make_intrusive<DataTypeUInt64>(), "Read size"},
+        {"read_type", make_intrusive<DataTypeString>(), "Read type: READ_FROM_CACHE, READ_FROM_FS_AND_DOWNLOADED_TO_CACHE, READ_FROM_FS_BYPASSING_CACHE"},
+        {"read_from_cache_attempted", make_intrusive<DataTypeUInt8>(), "Whether reading from cache was attempted"},
+        {"read_buffer_id", make_intrusive<DataTypeString>(), "Internal implementation read buffer id"},
+        {"user_id", make_intrusive<DataTypeString>(), "User id of the user which created the file segment"},
     };
 }
 

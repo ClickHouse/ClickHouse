@@ -18,6 +18,7 @@
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ZstdDeflatingAppendableWriteBuffer.h>
+#include <IO/ZstdInflatingReadBuffer.h>
 #include <base/errnoToString.h>
 #include <base/scope_guard.h>
 #include <boost/algorithm/string/join.hpp>
@@ -821,7 +822,14 @@ public:
     {
         compression_method = chooseCompressionMethod(changelog_description->path, "");
         auto read_buffer_from_file = changelog_description->disk->readFile(changelog_description->path, getReadSettings());
-        read_buf = wrapReadBufferWithCompressionMethod(std::move(read_buffer_from_file), compression_method);
+        if (compression_method == CompressionMethod::Zstd)
+        {
+            /// `ZstdDeflatingAppendableWriteBuffer` flushes records without closing the frame.
+            read_buf = std::make_unique<ZstdInflatingReadBuffer>(
+                std::move(read_buffer_from_file), DBMS_DEFAULT_BUFFER_SIZE, nullptr, 0, 0, /* throw_on_truncated_input_= */ false);
+        }
+        else
+            read_buf = wrapReadBufferWithCompressionMethod(std::move(read_buffer_from_file), compression_method);
     }
 
     /// start_log_index -- all entries with index < start_log_index will be skipped, but accounted into total_entries_read_from_log
@@ -4719,9 +4727,8 @@ uint64_t Changelog::size() const
     return entry_storage.size();
 }
 
-void Changelog::shutdown()
+void Changelog::shutdownWriteThreads()
 {
-    LOG_DEBUG(log, "Shutting down Changelog");
     if (!changelog_operation_queue.isFinished())
         changelog_operation_queue.finish();
 
@@ -4733,12 +4740,22 @@ void Changelog::shutdown()
 
     if (write_thread->joinable())
         write_thread->join();
+}
 
+void Changelog::shutdownAppendCompletionThread()
+{
     if (!append_completion_queue.isFinished())
         append_completion_queue.finish();
 
     if (append_completion_thread->joinable())
         append_completion_thread->join();
+}
+
+void Changelog::shutdown()
+{
+    LOG_DEBUG(log, "Shutting down Changelog");
+    shutdownWriteThreads();
+    shutdownAppendCompletionThread();
 
     if (current_writer)
     {

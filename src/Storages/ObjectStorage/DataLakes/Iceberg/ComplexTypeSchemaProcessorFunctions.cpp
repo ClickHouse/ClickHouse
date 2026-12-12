@@ -355,8 +355,8 @@ public:
             {
                 case TransformType::STRUCT:
                 {
-                    auto current_types = std::static_pointer_cast<const DataTypeTuple>(old_type)->getElements();
-                    auto element_names = std::static_pointer_cast<const DataTypeTuple>(old_type)->getElementNames();
+                    auto current_types = boost::static_pointer_cast<const DataTypeTuple>(old_type)->getElements();
+                    auto element_names = boost::static_pointer_cast<const DataTypeTuple>(old_type)->getElementNames();
 
                     size_t result_index = current_types.size();
                     for (size_t i = 0; i < current_types.size(); ++i)
@@ -377,15 +377,15 @@ public:
                 case TransformType::ARRAY:
                 {
                     index_path.push_back(-1);
-                    old_type = std::static_pointer_cast<const DataTypeArray>(old_type)->getNestedType();
+                    old_type = boost::static_pointer_cast<const DataTypeArray>(old_type)->getNestedType();
                     break;
                 }
                 case TransformType::MAP:
                 {
                     index_path.push_back(-1);
-                    old_type = std::static_pointer_cast<const DataTypeTuple>(
-                                   std::static_pointer_cast<const DataTypeArray>(
-                                       std::static_pointer_cast<const DataTypeMap>(old_type)->getNestedType())
+                    old_type = boost::static_pointer_cast<const DataTypeTuple>(
+                                   boost::static_pointer_cast<const DataTypeArray>(
+                                       boost::static_pointer_cast<const DataTypeMap>(old_type)->getNestedType())
                                        ->getNestedType())
                                    ->getElement(1);
                     break;
@@ -393,8 +393,8 @@ public:
             }
         }
 
-        auto current_types = std::static_pointer_cast<const DataTypeTuple>(old_type)->getElements();
-        auto element_names = std::static_pointer_cast<const DataTypeTuple>(old_type)->getElementNames();
+        auto current_types = boost::static_pointer_cast<const DataTypeTuple>(old_type)->getElements();
+        auto element_names = boost::static_pointer_cast<const DataTypeTuple>(old_type)->getElementNames();
 
         index_to_delete = current_types.size();
         for (size_t i = 0; i < current_types.size(); ++i)
@@ -429,8 +429,8 @@ public:
             {
                 case TransformType::STRUCT:
                 {
-                    auto old_current_types = std::static_pointer_cast<const DataTypeTuple>(old_type)->getElements();
-                    auto old_element_names = std::static_pointer_cast<const DataTypeTuple>(old_type)->getElementNames();
+                    auto old_current_types = boost::static_pointer_cast<const DataTypeTuple>(old_type)->getElements();
+                    auto old_element_names = boost::static_pointer_cast<const DataTypeTuple>(old_type)->getElementNames();
 
                     size_t old_result_index = old_current_types.size();
                     for (size_t i = 0; i < old_current_types.size(); ++i)
@@ -447,8 +447,8 @@ public:
                     index_path.push_back(static_cast<Int32>(old_result_index));
                     old_type = old_current_types[old_result_index];
 
-                    current_types = std::static_pointer_cast<const DataTypeTuple>(type)->getElements();
-                    auto element_names = std::static_pointer_cast<const DataTypeTuple>(type)->getElementNames();
+                    current_types = boost::static_pointer_cast<const DataTypeTuple>(type)->getElements();
+                    auto element_names = boost::static_pointer_cast<const DataTypeTuple>(type)->getElementNames();
 
                     size_t result_index = current_types.size();
                     for (size_t i = 0; i < current_types.size(); ++i)
@@ -468,21 +468,21 @@ public:
                 case TransformType::ARRAY:
                 {
                     index_path.push_back(-1);
-                    old_type = std::static_pointer_cast<const DataTypeArray>(old_type)->getNestedType();
-                    type = std::static_pointer_cast<const DataTypeArray>(type)->getNestedType();
+                    old_type = boost::static_pointer_cast<const DataTypeArray>(old_type)->getNestedType();
+                    type = boost::static_pointer_cast<const DataTypeArray>(type)->getNestedType();
                     break;
                 }
                 case TransformType::MAP:
                 {
                     index_path.push_back(-1);
-                    old_type = std::static_pointer_cast<const DataTypeTuple>(
-                                   std::static_pointer_cast<const DataTypeArray>(
-                                       std::static_pointer_cast<const DataTypeMap>(old_type)->getNestedType())
+                    old_type = boost::static_pointer_cast<const DataTypeTuple>(
+                                   boost::static_pointer_cast<const DataTypeArray>(
+                                       boost::static_pointer_cast<const DataTypeMap>(old_type)->getNestedType())
                                        ->getNestedType())
                                    ->getElement(1);
-                    type = std::static_pointer_cast<const DataTypeTuple>(
-                               std::static_pointer_cast<const DataTypeArray>(
-                                   std::static_pointer_cast<const DataTypeMap>(type)->getNestedType())
+                    type = boost::static_pointer_cast<const DataTypeTuple>(
+                               boost::static_pointer_cast<const DataTypeArray>(
+                                   boost::static_pointer_cast<const DataTypeMap>(type)->getNestedType())
                                    ->getNestedType())
                                ->getElement(1);
                     break;
@@ -490,8 +490,8 @@ public:
             }
         }
 
-        current_types = std::static_pointer_cast<const DataTypeTuple>(type)->getElements();
-        auto element_names = std::static_pointer_cast<const DataTypeTuple>(type)->getElementNames();
+        current_types = boost::static_pointer_cast<const DataTypeTuple>(type)->getElements();
+        auto element_names = boost::static_pointer_cast<const DataTypeTuple>(type)->getElementNames();
 
         index_to_insert = current_types.size();
         for (size_t i = 0; i < current_types.size(); ++i)
@@ -540,8 +540,8 @@ public:
             {
                 case TransformType::STRUCT:
                 {
-                    current_types = std::static_pointer_cast<const DataTypeTuple>(type)->getElements();
-                    auto element_names = std::static_pointer_cast<const DataTypeTuple>(type)->getElementNames();
+                    current_types = boost::static_pointer_cast<const DataTypeTuple>(type)->getElements();
+                    auto element_names = boost::static_pointer_cast<const DataTypeTuple>(type)->getElementNames();
 
                     size_t result_index = current_types.size();
                     for (size_t i = 0; i < current_types.size(); ++i)
@@ -562,15 +562,15 @@ public:
                 case TransformType::ARRAY:
                 {
                     index_path.push_back(-1);
-                    type = std::static_pointer_cast<const DataTypeArray>(type)->getNestedType();
+                    type = boost::static_pointer_cast<const DataTypeArray>(type)->getNestedType();
                     break;
                 }
                 case TransformType::MAP:
                 {
                     index_path.push_back(-1);
-                    type = std::static_pointer_cast<const DataTypeTuple>(
-                               std::static_pointer_cast<const DataTypeArray>(
-                                   std::static_pointer_cast<const DataTypeMap>(type)->getNestedType())
+                    type = boost::static_pointer_cast<const DataTypeTuple>(
+                               boost::static_pointer_cast<const DataTypeArray>(
+                                   boost::static_pointer_cast<const DataTypeMap>(type)->getNestedType())
                                    ->getNestedType())
                                ->getElement(1);
                     break;

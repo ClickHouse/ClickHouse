@@ -42,6 +42,16 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
   تعني القيمة `0` استخدام جميع الأنوية.
 </Note>
 
+## max_cache_dictionary_update_thread_pool_size {#max_cache_dictionary_update_thread_pool_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="1000" changeable_without_restart="No" />
+
+الحد الأقصى للعدد الإجمالي لخيوط التنفيذ التي تُحدِّث القواميس ذات تخطيطات `cache` (`cache` و`complex_key_cache` و`ssd_cache` و`complex_key_ssd_cache`). وتتشارك جميع هذه القواميس خيوط التنفيذ هذه. ولا يستخدم القاموس خيط تنفيذ إلا أثناء طلبه المفاتيح من مصدره، أما حدّه الخاص فتُحدِّده مَعلمة التخطيط `max_threads_for_updates`.
+
+عندما تكون جميع خيوط التنفيذ مشغولة، فإن القاموس الذي يجري لديه تحديث بالفعل يُحيل الطلب الجديد إلى هذا التحديث. أما القاموس الذي لا يجري لديه أي تحديث فينتظر توفّر خيط تنفيذ لمدة أقصاها قيمة `update_queue_push_timeout_milliseconds` المحددة في التخطيط. وبعد انقضائها تفشل عملية البحث وسائر الطلبات الموجودة في قائمة انتظار هذا القاموس مع الخطأ `CANNOT_SCHEDULE_TASK`. ويشمل ذلك عملية البحث التي تقرأ مفاتيح منتهية الصلاحية باستخدام `allow_read_expired_keys`.
+
+يتطلب تغيير هذا الإعداد إعادة تشغيل الخادم.
+
 ## max_connections {#max_connections}
 
 <SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />الحد الأقصى لعدد اتصالات الخادم.

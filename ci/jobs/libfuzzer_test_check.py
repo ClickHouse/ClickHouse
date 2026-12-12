@@ -41,6 +41,10 @@ NO_CHANGES_MSG = "Nothing to run"
 # so the inputs one reader accepts do not crowd out the others in a shared corpus.
 FORMAT_FUZZER_FORMATS = ("Parquet", "ORC", "Avro", "Arrow")
 RUNNER_OUTPUT = "/test_output"
+DICTIONARY_RESULT_NAME = "fuzzer dictionary"
+# The tail of the update_dict.sh output kept in the report, enough for the list
+# of missing tokens and the error message after it.
+DICTIONARY_INFO_LINES = 50
 
 
 def zipdir(path, ziph):
@@ -99,10 +103,16 @@ def get_run_command(
 
 def generate_dictionary(
     fuzzers_path: Path, repo_path: Path, image: DockerImage
-) -> None:
+) -> Result:
     # The libFuzzer dictionary (all.dict) lists every function, data type and
     # keyword known to the server. It is generated here from the release binary,
     # so it never drifts from the actual SQL grammar (see tests/fuzz/update_dict.sh).
+    #
+    # A failure is returned as a failed result instead of raised: it must be
+    # reported, but it must not cancel the fuzzing of the night. The targets then
+    # run with the all.dict in place: update_dict.sh writes the binary-derived one
+    # before its source coverage check, and otherwise the source-derived one
+    # staged by the fuzzers build remains.
     clickhouse_bin = fuzzers_path / "clickhouse"
     assert clickhouse_bin.exists(), "ClickHouse release binary not found"
     original_mode = clickhouse_bin.stat().st_mode
@@ -126,12 +136,38 @@ def generate_dictionary(
         f"bash /repo/tests/fuzz/update_dict.sh"
     )
     logging.info("Generating fuzzer dictionary: %s", cmd)
+    stopwatch = Utils.Stopwatch()
     try:
-        subprocess.check_call(cmd, shell=True)
+        process = subprocess.run(
+            cmd,
+            shell=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            check=False,
+        )
     finally:
         # Everything executable in this directory is a fuzzer target to the
         # runner, so only the *_fuzzer files may stay executable in it.
         clickhouse_bin.chmod(original_mode)
+    print(process.stdout, end="", flush=True)
+
+    if process.returncode == 0:
+        return Result(
+            DICTIONARY_RESULT_NAME, Result.Status.OK, duration=stopwatch.duration
+        )
+    logging.error(
+        "Fuzzer dictionary generation failed with exit code %d, fuzzing continues",
+        process.returncode,
+    )
+    output_tail = "\n".join(process.stdout.splitlines()[-DICTIONARY_INFO_LINES:])
+    return Result(
+        DICTIONARY_RESULT_NAME,
+        Result.Status.FAIL,
+        duration=stopwatch.duration,
+        info=f"tests/fuzz/update_dict.sh exited with code {process.returncode}:\n{output_tail}",
+    )
 
 
 def count_fuzzers(path: Path) -> int:
@@ -534,8 +570,11 @@ def main():
 
     # A minimization run replays an existing corpus, which libFuzzer takes no
     # dictionary for, and is given no release binary to generate one from.
+    job_results = []
     if not args.minimize_only:
-        generate_dictionary(fuzzers_path, repo_path, docker_image)
+        job_results.append(
+            generate_dictionary(fuzzers_path, repo_path, docker_image)
+        )
 
     result_path = temp_path / "result_path"
     result_path.mkdir(parents=True, exist_ok=True)
@@ -582,9 +621,10 @@ def main():
         logging.info("Run failed")
 
     results = process_results(result_path)
+    job_results += results[3]
 
     Result.create_from(
-        results=results[3],
+        results=job_results,
         stopwatch=stopwatch,
         info=f"OK: {results[0]}, ERROR: {results[1]}, FAIL: {results[2]}",
     ).complete_job()
