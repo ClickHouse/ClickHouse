@@ -5994,6 +5994,38 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
     group.atoms.emplace_back(std::move(element));
 }
 
+static bool hasUnsafeFloatAndDecimalTupleElements(
+    const DataTypePtr & key, const DataTypePtr & constant, bool & has_float64_decimal_pair, bool & has_tuple_name_mismatch)
+{
+    const auto key_type = removeLowCardinalityAndNullable(key);
+    const auto constant_type = removeLowCardinalityAndNullable(constant);
+    if (isFloat(key_type) && isColumnedAsDecimal(constant_type))
+    {
+        if (!WhichDataType(key_type).isFloat64() || !isDecimal(constant_type))
+            return true;
+
+        has_float64_decimal_pair = true;
+        return false;
+    }
+    if (isColumnedAsDecimal(key_type) && isFloat(constant_type))
+        return true;
+
+    const auto * key_tuple = typeid_cast<const DataTypeTuple *>(key_type.get());
+    const auto * constant_tuple = typeid_cast<const DataTypeTuple *>(constant_type.get());
+    if (!key_tuple || !constant_tuple || key_tuple->getElements().size() != constant_tuple->getElements().size())
+        return false;
+
+    if (key_tuple->hasExplicitNames() && constant_tuple->hasExplicitNames()
+        && key_tuple->getElementNames() != constant_tuple->getElementNames())
+        has_tuple_name_mismatch = true;
+
+    for (size_t i = 0; i < key_tuple->getElements().size(); ++i)
+        if (hasUnsafeFloatAndDecimalTupleElements(
+                key_tuple->getElement(i), constant_tuple->getElement(i), has_float64_decimal_pair, has_tuple_name_mismatch))
+            return true;
+    return false;
+}
+
 void KeyCondition::extractBinaryComparisonAtoms(
     const RPNBuilderFunctionTreeNode & func,
     const BuildInfo & info,
@@ -6098,6 +6130,31 @@ void KeyCondition::extractBinaryComparisonAtoms(
         if (reversed.empty())
             return;
         normalized_func_name = reversed;
+    }
+
+    const auto key_type = removeLowCardinalityAndNullable(key_arg.getDAGNode()->result_type);
+    const auto constant_type = removeLowCardinalityAndNullable(constant.type);
+
+    if (isTuple(key_type))
+    {
+        /// Tuple comparisons promote mixed `Decimal` and float elements to `Float64` at each position.
+        /// A `Decimal` constant can be cast to a `Float64` key element, provided the tuple cast preserves positions.
+        bool has_float64_decimal_pair = false;
+        bool has_tuple_name_mismatch = false;
+        if (hasUnsafeFloatAndDecimalTupleElements(key_type, constant_type, has_float64_decimal_pair, has_tuple_name_mismatch)
+            || (has_float64_decimal_pair && has_tuple_name_mismatch))
+            return;
+    }
+
+    /// Row comparisons between `Decimal` and floating-point values promote both operands to `Float64`.
+    /// Normalize the constant before key transforms can round it to the key type.
+    if (isDecimal(constant_type) && isFloat(key_type))
+    {
+        const auto comparison_type = std::make_shared<DataTypeFloat64>();
+        /// A `ColumnConst` wrapper can have zero rows in the filter DAG.
+        constant.column = constant.column->cloneResized(1);
+        constant.column = castColumn(constant, comparison_type);
+        constant.type = comparison_type;
     }
 
     extractComparisonAtomsForKeyArgument(key_arg, info, normalized_func_name, constant, allow_relaxed_pruning, group);
