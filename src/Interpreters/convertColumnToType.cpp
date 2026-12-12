@@ -21,6 +21,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -339,7 +340,7 @@ std::optional<ColumnPtr> tryConvertBetweenDateAndDateTimeColumnNative(
 /// round-trip the `Field` tag for `Bool`: a `DataTypeBool` column is a plain `ColumnUInt8`, so `get`
 /// yields a `UInt64` `Field`. `convertFieldToType` keys on that tag (e.g. `Bool -> String` gives
 /// 'true'/'false' for a `Bool` field but '1'/'0' for a `UInt64` one), so re-tag `Bool` values in the
-/// reconstructed field - recursing through `Array`/`Tuple`/`Map` and unwrapping `Nullable`/
+/// reconstructed field - recursing through `Array`/`FixedArray`/`Tuple`/`Map` and unwrapping `Nullable`/
 /// `LowCardinality` - so the delegated `convertFieldToType` sees what it would for a genuine value of
 /// `from`. Verified by `gtest_convert_column_to_type`.
 ///
@@ -363,6 +364,13 @@ void retagBoolInField(Field & field, const DataTypePtr & type)
     {
         for (auto & element : field.safeGet<Array>())
             retagBoolInField(element, array_type->getNestedType());
+        return;
+    }
+
+    if (const auto * fixed_array_type = typeid_cast<const DataTypeFixedArray *>(unwrapped.get()))
+    {
+        for (auto & element : field.safeGet<Array>())
+            retagBoolInField(element, fixed_array_type->getNestedType());
         return;
     }
 

@@ -19,6 +19,14 @@
 
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnFixedArray.h>
+#include <Columns/ColumnMap.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFixedArray.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <Functions/CastOverloadResolver.h>
 #include <DataTypes/DataTypeNullable.h>
 
 #include <Parsers/ASTExpressionList.h>
@@ -720,6 +728,158 @@ std::shared_ptr<const Columns> Set::getSortedSetElements() const
     return sorted;
 }
 
+/// Whether `type` has a `FixedArray`, also nested in `Array`, `Tuple`, `Map` and `Nullable`. Checked before the
+/// rows are traversed, so that the probes of the key types without `FixedArray` pay nothing for the check below.
+static bool containsFixedArray(const DataTypePtr & type)
+{
+    if (isFixedArray(type))
+        return true;
+    WhichDataType which(type);
+    if (!which.isArray() && !which.isTuple() && !which.isMap() && !which.isNullable())
+        return false;
+    return std::ranges::any_of(type->getChildren(), [](const DataTypePtr & child) { return containsFixedArray(child); });
+}
+
+/// Marks in `mismatch` the rows of `column` of type `from_type` that a cast to `to_type` refuses because the
+/// size of an array does not match the size of a `FixedArray` in `to_type`. The cast to a `FixedArray` throws
+/// `SIZES_OF_ARRAYS_DONT_MATCH` for such a row, and `accurateCastOrNull` cannot produce a `FixedArray`,
+/// because it cannot be inside `Nullable`. Returns false when `to_type` has no `FixedArray` that could mismatch.
+static bool markFixedArraySizeMismatches(
+    const IColumn & column, const DataTypePtr & from_type, const DataTypePtr & to_type, PaddedPODArray<UInt8> & mismatch);
+
+/// The same for the elements of arrays: a row mismatches when one of its elements does.
+static bool markFixedArrayElementSizeMismatches(
+    const IColumn & data, const DataTypePtr & from_nested, const DataTypePtr & to_nested,
+    size_t rows, const auto & get_range, PaddedPODArray<UInt8> & mismatch)
+{
+    PaddedPODArray<UInt8> nested_mismatch(data.size(), 0);
+    if (!markFixedArraySizeMismatches(data, from_nested, to_nested, nested_mismatch))
+        return false;
+
+    for (size_t row = 0; row < rows; ++row)
+    {
+        if (mismatch[row])
+            continue;
+        auto [begin, end] = get_range(row);
+        for (size_t i = begin; i < end; ++i)
+        {
+            if (nested_mismatch[i])
+            {
+                mismatch[row] = 1;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+static bool markFixedArraySizeMismatches(
+    const IColumn & column, const DataTypePtr & from_type, const DataTypePtr & to_type, PaddedPODArray<UInt8> & mismatch)
+{
+    if (!containsFixedArray(to_type))
+        return false;
+
+    if (const auto * to_nullable = typeid_cast<const DataTypeNullable *>(to_type.get()))
+        return markFixedArraySizeMismatches(column, from_type, to_nullable->getNestedType(), mismatch);
+
+    if (const auto * from_nullable = typeid_cast<const DataTypeNullable *>(from_type.get()))
+    {
+        /// The NULLs are not converted, so they do not mismatch.
+        const auto & column_nullable = assert_cast<const ColumnNullable &>(column);
+        PaddedPODArray<UInt8> nested_mismatch(column.size(), 0);
+        if (!markFixedArraySizeMismatches(column_nullable.getNestedColumn(), from_nullable->getNestedType(), to_type, nested_mismatch))
+            return false;
+        const auto & null_map = column_nullable.getNullMapData();
+        for (size_t row = 0; row < column.size(); ++row)
+            mismatch[row] |= nested_mismatch[row] & !null_map[row];
+        return true;
+    }
+
+    const size_t rows = column.size();
+
+    if (const auto * to_fixed_array = typeid_cast<const DataTypeFixedArray *>(to_type.get()))
+    {
+        const size_t n = to_fixed_array->getArraySize();
+        if (const auto * from_fixed_array = typeid_cast<const DataTypeFixedArray *>(from_type.get()))
+        {
+            if (from_fixed_array->getArraySize() != n)
+            {
+                std::fill(mismatch.begin(), mismatch.end(), 1);
+                return true;
+            }
+            const auto & column_fixed_array = assert_cast<const ColumnFixedArray &>(column);
+            markFixedArrayElementSizeMismatches(column_fixed_array.getData(), from_fixed_array->getNestedType(), to_fixed_array->getNestedType(),
+                rows, [n](size_t row) { return std::pair{row * n, (row + 1) * n}; }, mismatch);
+            return true;
+        }
+        if (const auto * from_array = typeid_cast<const DataTypeArray *>(from_type.get()))
+        {
+            const auto & column_array = assert_cast<const ColumnArray &>(column);
+            for (size_t row = 0; row < rows; ++row)
+                if (column_array.getSize(row) != n)
+                    mismatch[row] = 1;
+            markFixedArrayElementSizeMismatches(column_array.getData(), from_array->getNestedType(), to_fixed_array->getNestedType(),
+                rows, [&column_array](size_t row) { return std::pair{column_array.getOffset(row), column_array.getOffset(row + 1)}; }, mismatch);
+            return true;
+        }
+        /// Any other conversion, e.g. the parsing of a `String`, reports its own errors.
+        return false;
+    }
+
+    if (const auto * to_array = typeid_cast<const DataTypeArray *>(to_type.get()))
+    {
+        if (const auto * from_array = typeid_cast<const DataTypeArray *>(from_type.get()))
+        {
+            const auto & column_array = assert_cast<const ColumnArray &>(column);
+            return markFixedArrayElementSizeMismatches(column_array.getData(), from_array->getNestedType(), to_array->getNestedType(),
+                rows, [&column_array](size_t row) { return std::pair{column_array.getOffset(row), column_array.getOffset(row + 1)}; }, mismatch);
+        }
+        if (const auto * from_fixed_array = typeid_cast<const DataTypeFixedArray *>(from_type.get()))
+        {
+            const size_t n = from_fixed_array->getArraySize();
+            const auto & column_fixed_array = assert_cast<const ColumnFixedArray &>(column);
+            return markFixedArrayElementSizeMismatches(column_fixed_array.getData(), from_fixed_array->getNestedType(), to_array->getNestedType(),
+                rows, [n](size_t row) { return std::pair{row * n, (row + 1) * n}; }, mismatch);
+        }
+        return false;
+    }
+
+    if (const auto * to_map = typeid_cast<const DataTypeMap *>(to_type.get()))
+    {
+        /// A map is an array of tuples of a key and a value, and a map is converted to a map by its keys and values.
+        if (const auto * from_map = typeid_cast<const DataTypeMap *>(from_type.get()))
+        {
+            const auto & column_map = assert_cast<const ColumnMap &>(column);
+            return markFixedArraySizeMismatches(column_map.getNestedColumn(), from_map->getNestedType(), to_map->getNestedType(), mismatch);
+        }
+        /// An array of tuples of a key and a value is converted to a map as well, like `[('a', [1])]`.
+        if (isArray(from_type))
+            return markFixedArraySizeMismatches(column, from_type, to_map->getNestedType(), mismatch);
+        return false;
+    }
+
+    if (const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to_type.get()))
+    {
+        const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from_type.get());
+        if (!from_tuple)
+            return false;
+        const auto positions = tryGetTupleCastElementPositions(*from_tuple, *to_tuple);
+        if (!positions)
+            return false;
+        const auto & column_tuple = assert_cast<const ColumnTuple &>(column);
+        bool has_fixed_array = false;
+        for (size_t i = 0; i < positions->size(); ++i)
+        {
+            if (const auto & position = (*positions)[i])
+                has_fixed_array |= markFixedArraySizeMismatches(
+                    column_tuple.getColumn(*position), from_tuple->getElement(*position), to_tuple->getElement(i), mismatch);
+        }
+        return has_fixed_array;
+    }
+
+    return false;
+}
+
 ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows) const
 {
     /// The constant columns to the left of `IN` are not supported directly, so they are materialized. The key
@@ -730,6 +890,51 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
         removeLowCardinality(column.type),
         column.name};
     const DataTypePtr & key_type = data_types[key];
+
+    /// A value whose array sizes do not fit a `FixedArray` of the key type is simply not a member, as below for
+    /// the values that do not fit other key types. The cast refuses such a row, so the rows that fit are
+    /// converted separately, and the others are filled with default values, which are excluded from the lookup.
+    PaddedPODArray<UInt8> size_mismatch;
+    if (containsFixedArray(key_type))
+        size_mismatch.resize_fill(probe.column->size(), 0);
+    if (!size_mismatch.empty()
+        && markFixedArraySizeMismatches(*probe.column, probe.type, key_type, size_mismatch)
+        && std::ranges::any_of(size_mismatch, [](UInt8 value) { return value != 0; }))
+    {
+        IColumn::Filter fits(size_mismatch.size());
+        for (size_t row = 0; row < size_mismatch.size(); ++row)
+            fits[row] = !size_mismatch[row];
+
+        const ColumnWithTypeAndName fitting_probe = {probe.column->filter(fits, -1), probe.type, probe.name};
+        ColumnPtr fitting_non_member_rows;
+        const ColumnPtr fitting_result = castToKeyType(fitting_probe, key, fitting_non_member_rows);
+
+        auto result = fitting_result->cloneEmpty();
+        result->reserve(size_mismatch.size());
+        auto mismatch_non_member_rows = ColumnUInt8::create(size_mismatch.size(), UInt8(0));
+        auto & mismatch_non_member_data = mismatch_non_member_rows->getData();
+        const auto * fitting_non_member_column
+            = fitting_non_member_rows ? &assert_cast<const ColumnUInt8 &>(*fitting_non_member_rows) : nullptr;
+        size_t fitting_row = 0;
+        for (size_t row = 0; row < size_mismatch.size(); ++row)
+        {
+            if (size_mismatch[row])
+            {
+                result->insertDefault();
+                mismatch_non_member_data[row] = 1;
+            }
+            else
+            {
+                result->insertFrom(*fitting_result, fitting_row);
+                if (fitting_non_member_column)
+                    mismatch_non_member_data[row] = fitting_non_member_column->getData()[fitting_row];
+                ++fitting_row;
+            }
+        }
+
+        non_member_rows = mergeNullMaps(std::move(non_member_rows), std::move(mismatch_non_member_rows));
+        return result;
+    }
 
     ColumnPtr result;
     if (canContainNull(*key_type) && !key_type->isNullable() && !probe.type->isNullable())

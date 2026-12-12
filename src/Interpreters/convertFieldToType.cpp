@@ -4,6 +4,7 @@
 #include <IO/ReadHelpers.h>
 
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypesDecimal.h>
@@ -575,6 +576,12 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
         return nested ? make_intrusive<DataTypeArray>(nested) : nullptr;
     }
 
+    if (const auto * fixed_array = typeid_cast<const DataTypeFixedArray *>(type.get()))
+    {
+        auto nested = widenIntegerElements(fixed_array->getNestedType(), carrier);
+        return nested ? make_intrusive<DataTypeFixedArray>(fixed_array->getArraySize(), nested) : nullptr;
+    }
+
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
     {
         DataTypes elements = tuple->getElements();
@@ -616,6 +623,45 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     if (to_signed)
         return which.isInt256() ? nullptr : make_intrusive<DataTypeInt256>();
     return which.isUInt256() ? nullptr : make_intrusive<DataTypeUInt256>();
+}
+
+/// The element type of an `Array` or a `FixedArray` source type, so that the elements are converted like their own type,
+/// e.g. a `Date` element to `DateTime` is converted from days to seconds.
+const IDataType * getArrayElementTypeHint(const IDataType * from_type_hint)
+{
+    if (!from_type_hint)
+        return nullptr;
+    if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(from_type_hint))
+        from_type_hint = nullable_hint->getNestedType().get();
+    if (const auto * array_hint = typeid_cast<const DataTypeArray *>(from_type_hint))
+        return array_hint->getNestedType().get();
+    if (const auto * fixed_array_hint = typeid_cast<const DataTypeFixedArray *>(from_type_hint))
+        return fixed_array_hint->getNestedType().get();
+    return nullptr;
+}
+
+/// The type of the element `i` of a `Tuple` source type, for the same reason as `getArrayElementTypeHint`.
+const IDataType * getTupleElementTypeHint(const IDataType * from_type_hint, size_t i, size_t size)
+{
+    if (!from_type_hint)
+        return nullptr;
+    if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(from_type_hint))
+        from_type_hint = nullable_hint->getNestedType().get();
+    if (const auto * tuple_hint = typeid_cast<const DataTypeTuple *>(from_type_hint))
+    {
+        const auto & elements = tuple_hint->getElements();
+        if (elements.size() == size)
+            return elements[i].get();
+    }
+    return nullptr;
+}
+
+/// The key and the value types of a `Map` source type, for the same reason as `getArrayElementTypeHint`.
+std::pair<const IDataType *, const IDataType *> getMapKeyValueTypeHints(const IDataType * from_type_hint)
+{
+    if (const auto * map_hint = typeid_cast<const DataTypeMap *>(from_type_hint))
+        return {map_hint->getKeyType().get(), map_hint->getValueType().get()};
+    return {nullptr, nullptr};
 }
 
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
@@ -1206,17 +1252,49 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             size_t src_arr_size = src_arr.size();
 
             const auto & element_type = *(type_array->getNestedType());
+            const auto * element_type_hint = getArrayElementTypeHint(from_type_hint);
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
             {
-                res[i] = convertFieldToType(src_arr[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                res[i] = convertFieldToType(src_arr[i], element_type, element_type_hint, format_settings, strict, convert_inexact_floats);
                 /// Strict: a value that is not representable is not a NULL element.
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_arr[i].isNull())))
                 {
                     // See the comment for Tuples below.
                     have_unconvertible_element = true;
                 }
+            }
+
+            return have_unconvertible_element ? Field(Null()) : Field(res);
+        }
+    }
+    else if (const DataTypeFixedArray * type_fixed_array = typeid_cast<const DataTypeFixedArray *>(&type))
+    {
+        if (src.getType() == Field::Types::Array)
+        {
+            const Array & src_arr = src.safeGet<Array>();
+            size_t size = type_fixed_array->getArraySize();
+            /// Strict: an array of another size is not representable, like a value out of range,
+            /// so that it is skipped in a set, like `[]` in `fixed_array IN ([], [1, 2])`.
+            if (src_arr.size() != size && strict)
+                return Field(Null());
+            if (src_arr.size() != size)
+                throw Exception(
+                    ErrorCodes::TYPE_MISMATCH,
+                    "Bad size of array when converting to {}. Expected size: {}, actual size: {}",
+                    type.getName(), size, src_arr.size());
+
+            const auto & element_type = *(type_fixed_array->getNestedType());
+            const auto * element_type_hint = getArrayElementTypeHint(from_type_hint);
+            bool have_unconvertible_element = false;
+            Array res(size);
+            for (size_t i = 0; i < size; ++i)
+            {
+                res[i] = convertFieldToType(src_arr[i], element_type, element_type_hint, format_settings, strict, convert_inexact_floats);
+                /// The same as for Array above.
+                if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_arr[i].isNull())))
+                    have_unconvertible_element = true;
             }
 
             return have_unconvertible_element ? Field(Null()) : Field(res);
@@ -1243,7 +1321,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             for (size_t i = 0; i < dst_tuple_size; ++i)
             {
                 const auto & element_type = *(type_tuple->getElements()[i]);
-                res[i] = convertFieldToType(src_tuple[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                const auto * element_type_hint = getTupleElementTypeHint(from_type_hint, i, dst_tuple_size);
+                res[i] = convertFieldToType(src_tuple[i], element_type, element_type_hint, format_settings, strict, convert_inexact_floats);
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_tuple[i].isNull())))
                 {
                     /*
@@ -1421,6 +1500,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
             const auto & map = src.safeGet<Map>();
             size_t map_size = map.size();
+            const auto [key_type_hint, value_type_hint] = getMapKeyValueTypeHints(from_type_hint);
 
             Map res(map_size);
 
@@ -1435,12 +1515,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
                 Tuple updated_entry(2);
 
-                updated_entry[0] = convertFieldToType(key, key_type, nullptr, format_settings, strict, convert_inexact_floats);
+                updated_entry[0] = convertFieldToType(key, key_type, key_type_hint, format_settings, strict, convert_inexact_floats);
 
                 if (updated_entry[0].isNull() && (!canContainNull(key_type) || (strict && !key.isNull())))
                     have_unconvertible_element = true;
 
-                updated_entry[1] = convertFieldToType(value, value_type, nullptr, format_settings, strict, convert_inexact_floats);
+                updated_entry[1] = convertFieldToType(value, value_type, value_type_hint, format_settings, strict, convert_inexact_floats);
                 if (updated_entry[1].isNull() && (!canContainNull(value_type) || (strict && !value.isNull())))
                     have_unconvertible_element = true;
 
@@ -1553,7 +1633,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         }
 
         /// A composite or `Variant` type cannot be promoted, so its integer leaves are parsed at their own width.
-        const bool parse_composite = which_type.isArray() || which_type.isTuple() || which_type.isMap() || which_type.isVariant();
+        const bool parse_composite = which_type.isArray() || which_type.isFixedArray() || which_type.isTuple() || which_type.isMap() || which_type.isVariant();
         std::optional<FormatSettings> composite_settings;
         if (parse_composite)
         {
@@ -1652,7 +1732,7 @@ Field convertFieldToTypeWithWiderIntegers(const Field & src, DataTypePtr & type,
         return {};
 
     const WhichDataType which(removeNullable(type));
-    if (!which.isArray() && !which.isTuple() && !which.isMap())
+    if (!which.isArray() && !which.isFixedArray() && !which.isTuple() && !which.isMap())
         return {};
 
     for (auto carrier : {WideIntegerCarrier::SameSignedness, WideIntegerCarrier::SignedExceptUInt256, WideIntegerCarrier::Signed,

@@ -1,4 +1,5 @@
 #include <Analyzer/IQueryTreeNode.h>
+#include <Analyzer/Resolve/EinsumLambdaRewrite.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <DataTypes/DataTypeString.h>
 #include <Analyzer/Resolve/FunctionCompositionRewrite.h>
@@ -37,6 +38,7 @@
 #include <Core/UUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNothing.h>
@@ -93,6 +95,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool enable_function_early_short_circuit;
     extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
     extern const SettingsBool execute_exists_as_scalar_subquery;
@@ -1032,6 +1035,29 @@ static QueryTreeNodePtr makeTupleHasNoNullElementsPredicate(const QueryTreeNodeP
     return result;
 }
 
+/// The number of dimensions of an `Array` or a `FixedArray`, which are both collections of elements on the right of IN,
+/// counting the nested `Array` and `FixedArray` alike. Zero for other types.
+static size_t getArrayOrFixedArrayDepth(const DataTypePtr & type)
+{
+    size_t depth = 0;
+    const IDataType * current = type.get();
+    while (true)
+    {
+        if (const auto * array_type = typeid_cast<const DataTypeArray *>(current))
+            current = array_type->getNestedType().get();
+        else if (const auto * fixed_array_type = typeid_cast<const DataTypeFixedArray *>(current))
+            current = fixed_array_type->getNestedType().get();
+        else
+            return depth;
+        ++depth;
+    }
+}
+
+static bool isArrayOrFixedArray(const DataTypePtr & type)
+{
+    return isArray(type) || isFixedArray(type);
+}
+
 /// A subquery on the right of IN whose single result column is an Array exactly one dimension
 /// deeper than the left argument is the set of the elements of those arrays, exactly like an
 /// array literal or an array-returning function on the right of IN (e.g.
@@ -1056,17 +1082,10 @@ static void flattenArraySubqueryOnRightOfIn(
         ? subquery_query_node->getProjectionColumns()
         : in_second_argument->as<UnionNode>()->computeProjectionColumns();
 
-    const auto * rhs_array_type = subquery_projection_columns.size() == 1
-        ? typeid_cast<const DataTypeArray *>(subquery_projection_columns.front().type.get())
-        : nullptr;
-    if (!rhs_array_type)
+    if (subquery_projection_columns.size() != 1 || !isArrayOrFixedArray(subquery_projection_columns.front().type))
         return;
 
-    const auto & lhs_type = in_first_argument->getResultType();
-    const auto * lhs_array_type = typeid_cast<const DataTypeArray *>(lhs_type.get());
-    const size_t lhs_depth = lhs_array_type ? lhs_array_type->getNumberOfDimensions() : 0;
-
-    if (rhs_array_type->getNumberOfDimensions() != lhs_depth + 1)
+    if (getArrayOrFixedArrayDepth(subquery_projection_columns.front().type) != getArrayOrFixedArrayDepth(in_first_argument->getResultType()) + 1)
         return;
 
     /// Wrap the subquery in `SELECT arrayJoin(<column>) FROM (<subquery>)`.
@@ -1112,15 +1131,10 @@ static void flattenArrayTableExpressionOnRightOfIn(
         return;
 
     const auto & column = columns.front();
-    const auto * rhs_array_type = typeid_cast<const DataTypeArray *>(column.type.get());
-    if (!rhs_array_type)
+    if (!isArrayOrFixedArray(column.type))
         return;
 
-    const auto & lhs_type = in_first_argument->getResultType();
-    const auto * lhs_array_type = typeid_cast<const DataTypeArray *>(lhs_type.get());
-    const size_t lhs_depth = lhs_array_type ? lhs_array_type->getNumberOfDimensions() : 0;
-
-    if (rhs_array_type->getNumberOfDimensions() != lhs_depth + 1)
+    if (getArrayOrFixedArrayDepth(column.type) != getArrayOrFixedArrayDepth(in_first_argument->getResultType()) + 1)
         return;
 
     /// Wrap the table as a `SELECT column FROM table` subquery, then flatten it like an array subquery.
@@ -1616,6 +1630,42 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             array_function_node->setAlias(node->getAlias());
             array_function_node->setOriginalAST(node->getOriginalAST());
             node = std::move(array_function_node);
+            return resolveFunction(node, scope, allow_niladic_functions);
+        }
+    }
+
+    /// The lambda form of `einsum` with the indices as the arguments of the lambda is rewritten to the form with subscripts.
+    if (function_name == "einsum"
+        && !function_node_ptr->isWindowCall()
+        && function_node_ptr->getParameters().getNodes().empty()
+        && !function_node_ptr->getArguments().getNodes().empty()
+        && function_node_ptr->getArguments().getNodes().front()->getNodeType() == QueryTreeNodeType::LAMBDA)
+    {
+        ScopedFunctionLookup is_scoped_function = [&](const String & name)
+        {
+            return tryResolveIdentifier({Identifier{name}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier;
+        };
+        /// A lambda function bound to the name `einsum` in the query, like `WITH f -> ... AS einsum`, is called as usual,
+        /// and so is a SQL or a WebAssembly user defined function with this name (it can only be one created before `einsum`
+        /// became a builtin function and loaded at startup; both are kept in the same storage, so `tryGet` finds a stored
+        /// `LANGUAGE WASM` definition too), and an executable user defined function with this name:
+        /// all of them take precedence over a builtin function in the lookup below.
+        if (!is_scoped_function(function_name)
+            && !UserDefinedSQLFunctionFactory::instance().tryGet(function_name)
+            && !UserDefinedExecutableFunctionFactory::has(function_name, scope.context)) /// NOLINT(readability-static-accessed-through-instance)
+        {
+            /// The same order of lookup as for a call below: a lambda function in the scope, then a SQL user defined function.
+            ScopedFunctionLookup get_called_lambda = [&](const String & name) -> QueryTreeNodePtr
+            {
+                if (auto scoped_function = is_scoped_function(name))
+                    return scoped_function;
+                if (auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(name))
+                    return tryGetLambdaFromUserDefinedSQLFunctions(user_defined_function, scope.context);
+                return nullptr;
+            };
+            node = rewriteEinsumLambda(
+                *function_node_ptr, is_scoped_function, get_called_lambda,
+                scope.context->getSettingsRef()[Setting::max_expanded_ast_elements]);
             return resolveFunction(node, scope, allow_niladic_functions);
         }
     }
@@ -2715,14 +2765,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     /// Array(T)`), the column is a single set element and must be handled as `x = col` below.
                     /// Without this, the column would be wrapped in tuple() and treated as a single set element,
                     /// giving a wrong (always-false) result for stringifiable elements or an error otherwise.
-                    const auto * rhs_array_type = typeid_cast<const DataTypeArray *>(in_second_argument_column->getColumnType().get());
-                    if (rhs_array_type)
+                    /// The same for a `FixedArray` column.
+                    const auto & rhs_column_type = in_second_argument_column->getColumnType();
+                    if (isArrayOrFixedArray(rhs_column_type))
                     {
-                        const auto & lhs_type = in_first_argument->getResultType();
-                        const auto * lhs_array_type = typeid_cast<const DataTypeArray *>(lhs_type.get());
-                        const size_t lhs_depth = lhs_array_type ? lhs_array_type->getNumberOfDimensions() : 0;
-
-                        if (rhs_array_type->getNumberOfDimensions() == lhs_depth + 1)
+                        if (getArrayOrFixedArrayDepth(rhs_column_type) == getArrayOrFixedArrayDepth(in_first_argument->getResultType()) + 1)
                             return buildHasExpression(
                                 node,
                                 in_second_argument,
@@ -2782,12 +2829,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
                 /// the type of the second argument
                 bool is_array_type = (candidate_name == "array") ||
-                    (non_const_set_candidate->isResolved() && isArray(non_const_set_candidate->getResultType()));
+                    (non_const_set_candidate->isResolved() && isArrayOrFixedArray(non_const_set_candidate->getResultType()));
                 bool is_tuple_function = (candidate_name == "tuple");
                 bool is_tuple_type = is_tuple_function ||
                     (non_const_set_candidate->isResolved() && isTuple(removeNullable(non_const_set_candidate->getResultType())));
                 bool is_not_array_or_tuple_type = non_const_set_candidate->isResolved() &&
-                    !isArray(non_const_set_candidate->getResultType()) &&
+                    !isArrayOrFixedArray(non_const_set_candidate->getResultType()) &&
                     !isTuple(non_const_set_candidate->getResultType());
                 if (!is_tuple_function
                     && is_tuple_type

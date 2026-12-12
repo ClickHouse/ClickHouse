@@ -7,6 +7,7 @@
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionFixedArrayAdaptor.h>
 #include <Functions/FunctionHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
@@ -55,6 +56,11 @@ public:
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
 
+    /// `FixedArray(N, T)` arrays are processed as `Array(T)` (the elements keep their types), but the accumulator keeps its type,
+    /// so a lambda function that returns a `FixedArray` accumulator matches it. The default implementation would convert
+    /// the accumulator to `Array` as well, while the lambda function still returns `FixedArray`.
+    [[nodiscard]] bool useDefaultImplementationForFixedArray() const override { return false; }
+
     void getLambdaArgumentTypes(DataTypes & arguments) const override
     {
         if (arguments.size() < 3)
@@ -64,7 +70,8 @@ public:
         accumulator_and_array_types[0] = arguments.back();
         for (size_t i = 1; i < accumulator_and_array_types.size(); ++i)
         {
-            const auto * array_type = checkAndGetDataType<DataTypeArray>(&*arguments[i]);
+            auto array_type_without_fixed_array = removeOuterFixedArray(arguments[i]);
+            const auto * array_type = checkAndGetDataType<DataTypeArray>(array_type_without_fixed_array.get());
             if (!array_type)
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Argument {} of function {} must be of type Array, found {} instead", i + 1, getName(), arguments[i]->getName());
             accumulator_and_array_types[i] = recursiveRemoveLowCardinality(array_type->getNestedType());
@@ -126,7 +133,7 @@ public:
         /// Validate array arguments and set pointers so we can access them more conveniently
         for (size_t i = 1; i < arguments.size() - 1; ++i)
         {
-            const auto & array_with_type_and_name = arguments[i];
+            const auto array_with_type_and_name = removeOuterFixedArray(arguments[i]);
             ColumnPtr array_col = array_with_type_and_name.column;
             const auto * array_col_concrete = checkAndGetColumn<ColumnArray>(array_col.get());
             if (!array_col_concrete)

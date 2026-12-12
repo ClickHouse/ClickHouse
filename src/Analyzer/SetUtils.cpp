@@ -5,9 +5,11 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnFixedArray.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -72,6 +74,12 @@ size_t getCompoundTypeDepth(const IDataType & type)
         if (which_type.isArray())
         {
             current_type = assert_cast<const DataTypeArray &>(*current_type).getNestedType().get();
+            ++depth;
+        }
+        else if (which_type.isFixedArray())
+        {
+            /// `FixedArray` has the same literals as `Array`: `[1, 2]::FixedArray(2, UInt8) IN ([1, 2], [3, 4])`.
+            current_type = assert_cast<const DataTypeFixedArray &>(*current_type).getNestedType().get();
             ++depth;
         }
         else if (which_type.isTuple())
@@ -801,6 +809,18 @@ ColumnsWithTypeAndName getSetElementsForConstantValue(
     {
         WhichDataType rhs_which_type(rhs_type);
 
+        /// (1, 2) IN [NULL, NULL]::FixedArray(2, Nullable(UInt8)): the same as for the `Array` of the same elements.
+        if (lhs_is_tuple && rhs_which_type.isFixedArray())
+        {
+            const auto & rhs_fixed_array_type = assert_cast<const DataTypeFixedArray &>(*rhs_type);
+            ColumnPtr rhs_full_column = rhs_column->convertToFullColumnIfConst();
+            return getSetElementsForConstantValue(
+                lhs_expression_type,
+                assert_cast<const ColumnFixedArray &>(*rhs_full_column).convertToArray(),
+                make_intrusive<DataTypeArray>(rhs_fixed_array_type.getNestedType()),
+                params);
+        }
+
         bool is_null_in_rhs = columnCollectionHasNull(rhs_column, rhs_which_type);
         bool has_tuple_in_rhs = columnCollectionHasTuple(rhs_column, rhs_type, rhs_which_type);
 
@@ -865,6 +885,18 @@ ColumnsWithTypeAndName getSetElementsForConstantValue(
 
         if (rhs_which_type.isArray())
             return build_from_array(rhs_type);
+
+        /// 1 in [1, 2]::FixedArray(2, UInt8): the same set as of the `Array` of the same elements.
+        if (rhs_which_type.isFixedArray())
+        {
+            const auto & rhs_fixed_array_type = assert_cast<const DataTypeFixedArray &>(*rhs_type);
+            ColumnPtr rhs_full_column = rhs_column->convertToFullColumnIfConst();
+            return getSetElementsForConstantValue(
+                lhs_expression_type,
+                assert_cast<const ColumnFixedArray &>(*rhs_full_column).convertToArray(),
+                make_intrusive<DataTypeArray>(rhs_fixed_array_type.getNestedType()),
+                params);
+        }
 
         if (rhs_which_type.isTuple())
             return build_from_tuple(rhs_type);

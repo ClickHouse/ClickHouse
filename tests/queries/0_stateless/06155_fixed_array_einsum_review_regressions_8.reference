@@ -1,0 +1,12 @@
+[2,4]
+[2,4]
+[11,12]
+[9,10]
+[9,10]
+[1,2]	FixedArray(2, UInt8)
+[1,2]	Array(UInt8)
+[3,13]	FixedArray(2, UInt64)
+6
+11
+FixedArray(2, UInt8)
+4

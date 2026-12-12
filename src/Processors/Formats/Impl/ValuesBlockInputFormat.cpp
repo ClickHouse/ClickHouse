@@ -23,6 +23,7 @@
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -420,10 +421,12 @@ namespace
                 tryToReplaceNullFieldsInComplexTypesWithDefaultValues(tuple_value[i], element_type);
             }
         }
-        else if (type.isArray() && value.getType() == Field::Types::Array)
+        else if ((type.isArray() || type.isFixedArray()) && value.getType() == Field::Types::Array)
         {
-            const DataTypeArray & type_aray = static_cast<const DataTypeArray &>(data_type);
-            const auto & element_type = *(type_aray.getNestedType());
+            /// `FixedArray` has the same `Field` representation as `Array`. The size is checked later by `convertFieldToType`.
+            const auto & element_type = type.isArray()
+                ? *static_cast<const DataTypeArray &>(data_type).getNestedType()
+                : *static_cast<const DataTypeFixedArray &>(data_type).getNestedType();
 
             if (element_type.isNullable())
                 return;

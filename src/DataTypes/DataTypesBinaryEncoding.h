@@ -77,11 +77,12 @@ enum class BinaryTypeIndex : uint8_t
     QBitWithStride = 0x37,
     UInt512 = 0x38,
     Int512 = 0x39,
-    Decimal512 = 0x3A
+    Decimal512 = 0x3A,
+    FixedArray = 0x3B,
 };
 
 /// Maximum value of BinaryTypeIndex + 1, used for sizing the index array in SimpleDataTypesCache.
-inline constexpr size_t BINARY_TYPE_INDEX_SIZE = 0x3B;
+inline constexpr size_t BINARY_TYPE_INDEX_SIZE = 0x3C;
 
 /**
 
