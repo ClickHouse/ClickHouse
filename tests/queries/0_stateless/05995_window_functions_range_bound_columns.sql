@@ -35,3 +35,6 @@ SETTINGS prefer_localhost_replica = 0;
 SELECT 'An Int64 offset on a DateTime column and an INTERVAL offset on a DateTime64 column';
 SELECT groupArray(c) FROM (SELECT count() OVER (ORDER BY toDateTime(number, 'UTC') RANGE BETWEEN toInt64(2) PRECEDING AND CURRENT ROW) AS c FROM numbers(4));
 SELECT groupArray(c) FROM (SELECT count() OVER (ORDER BY toDateTime64(number / 4, 3, 'UTC') RANGE BETWEEN INTERVAL 500 MILLISECOND PRECEDING AND CURRENT ROW) AS c FROM numbers(4));
+
+SELECT 'An offset that a Decimal column cannot hold is rejected';
+SELECT count() OVER (ORDER BY toDecimal32(number, 8) RANGE BETWEEN 30 PRECEDING AND CURRENT ROW) FROM numbers(3); -- { serverError ARGUMENT_OUT_OF_BOUND }
