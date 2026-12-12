@@ -43,27 +43,27 @@ FROM
     GROUP BY k
 );
 
-SELECT '-- LowCardinality(String)';
-SELECT count(), sum(c), min(c), max(c)
-FROM (SELECT k, count() AS c FROM (SELECT toLowCardinality(toString(number % 50000)) AS k FROM numbers(400000)) ARRAY JOIN range(4) AS a GROUP BY k);
-
-SELECT '-- LowCardinality(Nullable(String))';
+-- The keys of fixed width that the lazy replication takes (it leaves the numbers of up to 8 bytes
+-- and the `LowCardinality` columns as they are).
+SELECT '-- Keys of fixed width';
 SELECT count(), sum(c), sumIf(c, k IS NULL)
 FROM
 (
     SELECT k, count() AS c
-    FROM (SELECT toLowCardinality(if(number % 7 = 0, NULL, toString(number % 50000))) AS k FROM numbers(400000))
+    FROM (SELECT if(number % 7 = 0, NULL, number % 50000) AS k FROM numbers(400000))
     ARRAY JOIN range(4) AS a
     GROUP BY k
 );
-
-SELECT '-- FixedString';
 SELECT count(), sum(c), min(c), max(c)
-FROM (SELECT k, count() AS c FROM (SELECT toFixedString(toString(number % 50000), 5) AS k FROM numbers(400000)) ARRAY JOIN range(4) AS a GROUP BY k);
-
-SELECT '-- UInt64';
+FROM (SELECT k, count() AS c FROM (SELECT toFixedString(toString(number % 50000), 16) AS k FROM numbers(400000)) ARRAY JOIN range(4) AS a GROUP BY k);
 SELECT count(), sum(c), min(c), max(c)
-FROM (SELECT k, count() AS c FROM (SELECT number % 50000 AS k FROM numbers(400000)) ARRAY JOIN range(4) AS a GROUP BY k);
+FROM
+(
+    SELECT k, j, count() AS c
+    FROM (SELECT toNullable(toUInt32(number % 50000)) AS k, toNullable(toUInt8(intDiv(number, 200000))) AS j FROM numbers(400000))
+    ARRAY JOIN range(4) AS a
+    GROUP BY k, j
+);
 
 SELECT '-- Two keys';
 SELECT count(), sum(c), min(c), max(c)
@@ -75,15 +75,17 @@ FROM
     GROUP BY k, j
 );
 
+-- A number of 16 bytes is replicated along with the string, so the rows of the two keys are taken by groups too.
 SELECT '-- A number and a string';
 SELECT count(), sum(c), min(c), max(c)
 FROM
 (
     SELECT j, k, count() AS c
-    FROM (SELECT toString(number % 50000) AS k, intDiv(number, 200000) AS j FROM numbers(400000))
+    FROM (SELECT toString(number % 50000) AS k, toUInt128(intDiv(number, 200000)) AS j FROM numbers(400000))
     ARRAY JOIN range(4) AS a
     GROUP BY j, k
-);
+)
+SETTINGS max_threads = 1, log_comment = '06155_number_and_string';
 
 SELECT '-- The largest counts';
 SELECT k, count() AS c
@@ -124,7 +126,10 @@ SYSTEM FLUSH LOGS query_log;
 -- to skip the repeated rows of the other blocks, whose keys it mostly does not hold.
 SELECT '-- The repeated rows were skipped, and the frozen table staged records';
 SELECT
+    log_comment,
     ProfileEvents['ReplicatedColumnsRepeatedRowsSkipped'] >= 1000000 AS skipped,
     ProfileEvents['AdaptiveAggregationStagedRecords'] > 0 AS staged
 FROM system.query_log
-WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND log_comment = '06155_one_thread';
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
+    AND log_comment IN ('06155_one_thread', '06155_number_and_string')
+ORDER BY log_comment;

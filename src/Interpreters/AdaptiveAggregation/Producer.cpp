@@ -40,7 +40,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_AGGREGATED_DATA_VARIANT;
 }
 
@@ -774,9 +773,11 @@ void NO_INLINE Aggregator::executeFrozenCountOfGroupsImpl(
     AdaptiveAggregationProducer & adaptive,
     const PaddedPODArray<UInt32> & rows_in_group) const
 {
-    if constexpr (!MapAggregationMethod<LocalMethod>)
+    /// The dispatch over the variants compiles this for every method, and only the methods that take the groups get
+    /// the kernel (see `looksKeysUpByGroups`).
+    if constexpr (!AggregationMethodOfKeyGroups<LocalMethod>)
     {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A method without aggregate states counts the rows of the groups of rows of replicated keys");
+        throwMethodTakesNoKeyGroups();
     }
     else
     {

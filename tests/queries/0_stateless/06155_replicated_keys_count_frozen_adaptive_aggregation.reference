@@ -6,14 +6,10 @@
 25005	1600000	32	160000	800000
 -- Nullable(String)
 50001	1600000	228572
--- LowCardinality(String)
-50000	1600000	32	32
--- LowCardinality(Nullable(String))
+-- Keys of fixed width
 50001	1600000	228572
--- FixedString
 50000	1600000	32	32
--- UInt64
-50000	1600000	32	32
+100000	1600000	16	16
 -- Two keys
 100000	1600000	16	16
 -- A number and a string
@@ -31,4 +27,5 @@
 -- Totals
 50000	1600000
 -- The repeated rows were skipped, and the frozen table staged records
-1	1
+06155_number_and_string	1	1
+06155_one_thread	1	1
