@@ -224,8 +224,11 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     auto changed_settings = context->getSettingsRef().changes();
     /// Invoker filters must not be injected into a DEFINER/NONE body.
     changed_settings.removeSetting("additional_table_filters");
+    changed_settings.removeSetting("cluster_table_function_pushed_down_filter");
     /// Only the definer decides how much a view shows about the rows it hides.
     changed_settings.removeSetting("sql_security_view_isolation");
+    /// Nor may the invoker make a write through the view replace the data of its target.
+    changed_settings.removeSettings({"engine_file_truncate_on_insert", "s3_truncate_on_insert", "azure_truncate_on_insert", "hdfs_truncate_on_insert"});
 
     /// Internal initiator-set settings: kept for secondary queries so that followers read their slice of a body's SAMPLE,
     /// dropped for an initial query where only the invoker could supply them. The query kind is client-declared, not authenticated.
