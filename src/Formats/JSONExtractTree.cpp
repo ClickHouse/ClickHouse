@@ -3309,18 +3309,36 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
     }
 }
 
+template <typename JSONParser>
+std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTreeForDynamicPaths(const DataTypePtr & object_type)
+{
+    return std::make_unique<DynamicNode<JSONParser>>(assert_cast<const DataTypeObject &>(*object_type).getTypeOfNestedObjects());
+}
+
+JSONExtractInsertSettings getJSONTypeInsertSettings(const FormatSettings & format_settings)
+{
+    JSONExtractInsertSettings insert_settings;
+    insert_settings.escape_dots_in_json_keys = format_settings.json.json_type_escape_dots_in_keys;
+    insert_settings.skip_invalid_typed_paths = format_settings.json.type_json_skip_invalid_typed_paths;
+    insert_settings.use_partial_match_to_skip_paths_by_regexp = format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp;
+    return insert_settings;
+}
+
 #if USE_SIMDJSON
 template bool jsonElementToString<SimdJSONParser>(const SimdJSONParser::Element & element, WriteBuffer & buf, const FormatSettings & format_settings, size_t max_depth);
 template std::unique_ptr<JSONExtractTreeNode<SimdJSONParser>> buildJSONExtractTree<SimdJSONParser>(const DataTypePtr & type, const char * source_for_exception_message);
+template std::unique_ptr<JSONExtractTreeNode<SimdJSONParser>> buildJSONExtractTreeForDynamicPaths<SimdJSONParser>(const DataTypePtr & object_type);
 #endif
 
 #if USE_RAPIDJSON
 template bool jsonElementToString<RapidJSONParser>(const RapidJSONParser::Element & element, WriteBuffer & buf, const FormatSettings & format_settings, size_t max_depth);
 template std::unique_ptr<JSONExtractTreeNode<RapidJSONParser>> buildJSONExtractTree<RapidJSONParser>(const DataTypePtr & type, const char * source_for_exception_message);
+template std::unique_ptr<JSONExtractTreeNode<RapidJSONParser>> buildJSONExtractTreeForDynamicPaths<RapidJSONParser>(const DataTypePtr & object_type);
 template bool tryGetNumericValueFromJSONElement<RapidJSONParser, Float64>(Float64 & value, const RapidJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
 #else
 template bool jsonElementToString<DummyJSONParser>(const DummyJSONParser::Element & element, WriteBuffer & buf, const FormatSettings & format_settings, size_t max_depth);
 template std::unique_ptr<JSONExtractTreeNode<DummyJSONParser>> buildJSONExtractTree<DummyJSONParser>(const DataTypePtr & type, const char * source_for_exception_message);
+template std::unique_ptr<JSONExtractTreeNode<DummyJSONParser>> buildJSONExtractTreeForDynamicPaths<DummyJSONParser>(const DataTypePtr & object_type);
 template bool tryGetNumericValueFromJSONElement<DummyJSONParser, Float64>(Float64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
 template bool tryGetNumericValueFromJSONElement<DummyJSONParser, Int64>(Int64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
 template bool tryGetNumericValueFromJSONElement<DummyJSONParser, UInt64>(UInt64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);

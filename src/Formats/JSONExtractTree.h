@@ -47,6 +47,9 @@ struct JSONExtractInsertSettings
     bool no_number_to_bool_conversion = false;
 };
 
+/// The insert settings the `JSON` data type parses its text with.
+JSONExtractInsertSettings getJSONTypeInsertSettings(const FormatSettings & format_settings);
+
 template <typename JSONParser>
 class JSONExtractTreeNode
 {
@@ -59,6 +62,10 @@ public:
 /// Build a tree for insertion JSON element into a column with provided data type.
 template <typename JSONParser>
 std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const DataTypePtr & type, const char * source_for_exception_message);
+
+/// Build the node the `JSON` type inserts the values of its dynamic paths and shared data with.
+template <typename JSONParser>
+std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTreeForDynamicPaths(const DataTypePtr & object_type);
 
 /// Writes the element as JSON text, descending at most `max_depth` levels and writing `...` in place
 /// of deeper values. `max_depth` == 0 does not bound the descent, leaving checkStackSize as the only
