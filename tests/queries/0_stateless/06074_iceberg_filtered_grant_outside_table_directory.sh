@@ -64,6 +64,7 @@ create_table own mine/own
 create_table wpath mine/wpath
 create_table def mine/def
 create_table vip mine/vip
+create_table whint mine/whint
 $CLICKHOUSE_CLIENT -q "CREATE TABLE t_empty (s String, n Int64) ENGINE = IcebergS3(s3_conn, filename = '$DIR/mine/empty/')"
 # Copies of `secret` inside the user's directory, which keep the files of `secret`.
 edit_metadata secret mine/escape v1.metadata.json "m['location'] = m['location'].replace('/$DIR/secret', '/$DIR/mine/escape')"
@@ -71,6 +72,14 @@ edit_metadata secret mine/foreign v1.metadata.json "
 m['location'] = m['location'].replace('/$DIR/secret', '/$DIR/mine/foreign')
 for s in m['snapshots']:
     s['manifest-list'] = 's3://other-bucket-06074' + s['manifest-list'][s['manifest-list'].index('/$DIR/'):]"
+# The same, at a key whose separator is escaped, and at one that is not.
+for t in pct pctok; do
+    sep=$([ "$t" = pct ] && echo '%2F' || echo '/')
+    edit_metadata secret "mine/$t" v1.metadata.json "
+m['location'] = m['location'].replace('/$DIR/secret', '/$DIR/mine/$t')
+for s in m['snapshots']:
+    s['manifest-list'] = 's3://other-bucket-06074/$DIR/allowed$sep' + s['manifest-list'].rsplit('/', 1)[1]"
+done
 # The manifest list of `m` is inside, its manifests are not. Without the record counts in the summary, `count()` reads them.
 manifest_list=$(read_object "secret/metadata/$(latest_metadata secret)" | python3 -c "
 import json, sys
@@ -103,7 +112,7 @@ echo 2 | write_object mine/vh/metadata/version-hint.text
 echo 2 | write_object mine/vhgone/metadata/version-hint.text
 empty_uuid=$(read_object "mine/empty/metadata/$(latest_metadata mine/empty)" | python3 -c "import json, sys; print(json.load(sys.stdin)['table-uuid'])")
 
-$CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r, ${user}_vh, ${user}_hint"
+$CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r, ${user}_vh, ${user}_hint, ${user}_slash, ${user}_pct, ${user}_wh"
 $CLICKHOUSE_CLIENT -q "
     CREATE USER $user;
     GRANT CREATE TEMPORARY TABLE ON *.* TO $user;
@@ -122,7 +131,17 @@ $CLICKHOUSE_CLIENT -q "
     GRANT READ ON S3('$URL/mine/vh/(metadata/(v2[.]metadata[.]json)?)?') TO ${user}_vh;
     CREATE USER ${user}_hint;
     GRANT CREATE TEMPORARY TABLE ON *.* TO ${user}_hint;
-    GRANT READ ON S3('$URL/mine/(vh|vhgone)/(metadata/version-hint[.]text)?') TO ${user}_hint;"
+    GRANT READ ON S3('$URL/mine/(vh|vhgone)/(metadata/version-hint[.]text)?') TO ${user}_hint;
+    CREATE USER ${user}_slash;
+    GRANT CREATE TEMPORARY TABLE ON *.* TO ${user}_slash;
+    GRANT READ ON S3('$URL/mine/own(/.*)?') TO ${user}_slash;
+    GRANT READ ON S3('$URL/mine/def|$URL/mine/defmetadata/.*|$URL/mine/defdata/.*') TO ${user}_slash;
+    GRANT READ ON FILE('$USER_DIR/mine/o%41wn(/.*)?') TO ${user}_slash;
+    GRANT READ ON FILE('$USER_DIR/mine/def|$USER_DIR/mine/defmetadata/.*|$USER_DIR/mine/defdata/.*') TO ${user}_slash;
+    CREATE USER ${user}_pct;
+    GRANT CREATE TEMPORARY TABLE ON *.* TO ${user}_pct;
+    GRANT READ ON S3('$URL/mine/.*') TO ${user}_pct;
+    GRANT READ ON S3('s3://other-bucket-06074/$DIR/allowed/.*') TO ${user}_pct;"
 as_user() { run --user "$user" "$@"; }
 f() { echo "icebergS3('$URL/mine/$1/', 'test', 'testtest')"; }
 
@@ -157,6 +176,12 @@ for t in vh vhgone; do
 done
 echo '-- the manifest list is in another bucket'
 as_user -q "SELECT s FROM $(f foreign)"
+echo '-- the manifest list is in another bucket that the grant covers, at a key that escapes its separator, and at one that does not'
+run --user "${user}_pct" -q "SELECT s FROM $(f pct)"
+run --user "${user}_pct" -q "SELECT s FROM $(f pctok)"
+echo '-- the URI of the table without the trailing slash'
+run --user "${user}_slash" -q "SELECT s FROM icebergS3('$URL/mine/own', 'test', 'testtest')"
+run --user "${user}_slash" -q "SELECT s FROM icebergS3('$URL/mine/def', 'test', 'testtest')"
 echo '-- the structure, with the manifest list in the cache'
 as_user -q "DESCRIBE $(f escape)"
 as_user -q "DESCRIBE viewIfPermitted(SELECT * FROM system.users ELSE $(f escape))"
@@ -207,6 +232,14 @@ $CLICKHOUSE_CLIENT -q "
 run --user "${user}_r" --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION
     icebergS3('$URL/mine/escape/', 'test', 'testtest', 'Parquet', 's String, n Int64') VALUES ('x', 1)"
 run -q "SELECT count() FROM icebergS3(s3_conn, filename = '$DIR/mine/escape/')"
+echo '-- an insert by a user whose WRITE grant does not cover the version hint'
+$CLICKHOUSE_CLIENT -q "
+    CREATE USER ${user}_wh;
+    GRANT CREATE TEMPORARY TABLE ON *.*, READ ON S3 TO ${user}_wh;
+    GRANT WRITE ON S3('$URL/mine/whint/(|metadata/|metadata/.*[.](json|avro)|data/.*)') TO ${user}_wh;"
+# The insert warns that it could not advance the version hint.
+run --user "${user}_wh" --send_logs_level=error --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION $(f whint) VALUES ('x', 1)"
+run -q "SELECT count() FROM icebergS3(s3_conn, filename = '$DIR/mine/whint/')"
 
 echo '-- local'
 mkdir -p "$USER_DIR"
@@ -222,6 +255,15 @@ m['location'] = m['location'].replace('$USER_DIR/secret', '$USER_DIR/mine/escape
 json.dump(m, open('$USER_DIR/mine/escape/metadata/v1.metadata.json', 'w'))"
 as_user -q "SELECT s FROM icebergLocal('$USER_DIR/mine/escape/')"
 run -q "SELECT s FROM icebergLocal('$USER_DIR/mine/escape/')"
+echo '-- local, the path of the table without the trailing slash'
+# `%41` is a part of the local path, not an escape.
+$CLICKHOUSE_CLIENT --allow_insert_into_iceberg 1 -q "
+    CREATE TABLE t_local_own (s String) ENGINE = IcebergLocal('$USER_DIR/mine/o%41wn/');
+    INSERT INTO t_local_own VALUES ('own');
+    CREATE TABLE t_local_def (s String) ENGINE = IcebergLocal('$USER_DIR/mine/def/');
+    INSERT INTO t_local_def VALUES ('def');"
+run --user "${user}_slash" -q "SELECT s FROM icebergLocal('$USER_DIR/mine/o%41wn')"
+run --user "${user}_slash" -q "SELECT s FROM icebergLocal('$USER_DIR/mine/def')"
 
 echo '-- a table created from the function does not check the grant for its files'
 $CLICKHOUSE_CLIENT -q "GRANT CREATE TABLE ON ${CLICKHOUSE_DATABASE}.*, TABLE ENGINE ON IcebergS3, SELECT ON ${CLICKHOUSE_DATABASE}.* TO $user"
@@ -232,6 +274,6 @@ for s in m['snapshots']:
     s['manifest-list'] = s['manifest-list'].replace('/$DIR/mine/def/', '/$DIR/secret/').rsplit('/', 1)[0] + '/$manifest_list'"
 run -q "SELECT s FROM ${CLICKHOUSE_DATABASE}.t_def_copy"
 
-$CLICKHOUSE_CLIENT -q "DROP USER $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r, ${user}_vh, ${user}_hint"
-$CLICKHOUSE_CLIENT -q "DROP TABLE t_secret, t_own, t_wpath, t_def, t_vip, t_empty, t_local, t_def_copy, t_escape_copy"
+$CLICKHOUSE_CLIENT -q "DROP USER $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r, ${user}_vh, ${user}_hint, ${user}_slash, ${user}_pct, ${user}_wh"
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_secret, t_own, t_wpath, t_def, t_vip, t_whint, t_empty, t_local, t_local_own, t_local_def, t_def_copy, t_escape_copy"
 rm -rf "$USER_DIR"

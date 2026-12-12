@@ -21,6 +21,9 @@
 
 #include <Interpreters/parseColumnsListForTableFunction.h>
 
+#include <Common/FullyQualifiedObjectPath.h>
+#include <Poco/URI.h>
+
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
@@ -210,7 +213,16 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::checkP
                 const auto checked_configuration = weak_configuration.lock();
                 if (!checked_context || !checked_configuration)
                     throw Exception(ErrorCodes::ACCESS_DENIED, "Cannot check the source grant for '{}' after the query finished", path);
-                const String uri = is_uri ? path : checked_configuration->getURIForAccessCheck(path);
+                String uri;
+                if (!is_uri)
+                    uri = checked_configuration->getURIForAccessCheck(path);
+                else if (const auto qualified = trySplitFullyQualifiedObjectPath(path))
+                {
+                    /// The storage reads the key in another bucket as written, and the check decodes the path of the URI.
+                    String encoded_key;
+                    Poco::URI::encode(qualified->key, "", encoded_key);
+                    uri = fmt::format("{}://{}/{}", qualified->scheme, qualified->object_namespace, encoded_key);
+                }
                 try
                 {
                     if (check_read)

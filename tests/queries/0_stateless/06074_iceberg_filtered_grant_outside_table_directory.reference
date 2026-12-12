@@ -27,6 +27,12 @@ for the file 'mine/vh/metadata/v2.metadata.json'
 for the file 'mine/vhgone/metadata/v2.metadata.json'
 -- the manifest list is in another bucket
 ACCESS_DENIED
+-- the manifest list is in another bucket that the grant covers, at a key that escapes its separator, and at one that does not
+ACCESS_DENIED
+S3_ERROR
+-- the URI of the table without the trailing slash
+own
+ACCESS_DENIED
 -- the structure, with the manifest list in the cache
 ACCESS_DENIED
 ACCESS_DENIED
@@ -60,9 +66,14 @@ ACCESS_DENIED
 -- an insert with a structure, by a user whose WRITE grant has no filter, into a table whose manifest list is elsewhere
 ACCESS_DENIED
 1
+-- an insert by a user whose WRITE grant does not cover the version hint
+2
 -- local
 ACCESS_DENIED
 secret
+-- local, the path of the table without the trailing slash
+own
+ACCESS_DENIED
 -- a table created from the function does not check the grant for its files
 created
 secret
