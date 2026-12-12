@@ -1106,7 +1106,6 @@ static bool writeMetadataFiles(
 
     auto result = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateNextMetadata(
         filename_generator,
-        metadata_info.path,
         parent_snapshot,
         /* added_files */ data_files_count,
         /* added_records */ data_rows,
@@ -1468,6 +1467,7 @@ void mutate(
         filename_generator.setCompressionMethod(compression_method);
 
         auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+        MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).addPreviousMetadataFile(persistent_table_components.path_resolver.reverseResolve(metadata_path));
 
         const auto format_version = metadata->getValue<Int32>(f_format_version);
         if (format_version < 2)
@@ -1748,6 +1748,7 @@ void alter(
         filename_generator.setCompressionMethod(compression_method);
 
         auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+        MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).addPreviousMetadataFile(persistent_table_components.path_resolver.reverseResolve(metadata_path));
 
         /// `ignore` comes from ClickHouse's copy of the schema, which may lag other writers, so the latest one must agree.
         const auto & command = params[0];
@@ -1814,11 +1815,6 @@ void alter(
             metadata->getValue<Int64>(Iceberg::f_last_updated_ms),
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
         metadata->set(Iceberg::f_last_updated_ms, commit_timestamp);
-        appendToMetadataLog(
-            metadata,
-            metadata_info.path.serialize(),
-            commit_timestamp,
-            context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
 
         std::string json_representation = stringifyJSON(metadata, 4);
 

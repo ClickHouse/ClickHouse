@@ -937,6 +937,7 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
             log,
             compression_method,
             persistent_components.table_uuid));
+        MetadataGenerator(metadata_object, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).addPreviousMetadataFile(persistent_components.path_resolver.reverseResolve(metadata_file_path));
 
         /// -1 means that the table has no snapshot yet.
         Int64 parent_snapshot_id = -1;
@@ -953,7 +954,7 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
         auto metadata_info = filename_generator.generateMetadataPathWithInfo();
 
         auto result = MetadataGenerator(metadata_object, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateNextMetadata(
-            filename_generator, metadata_info.path, parent_snapshot_id,
+            filename_generator, parent_snapshot_id,
             /* added_files */ 0, /* added_records */ 0, /* added_files_size */ 0,
             /* num_partitions */ 0, /* added_delete_files */ 0, /* num_deleted_rows */ 0,
             std::nullopt, std::nullopt, MetadataGenerator::SnapshotOperation::Delete);
