@@ -23,6 +23,7 @@
 
 #include <algorithm>
 
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 
@@ -1208,6 +1209,35 @@ static size_t getBytesInColumn(const IColumn & column)
         /// Offsets are stored as VarInt; estimate their total size using the last offset's length.
         return getBytesInColumn(values)
             + offsets.size() * getLengthOfVarInt(offsets.getInt(offsets.size() - 1));
+    }
+    else if (const auto * col_replicated = typeid_cast<const ColumnReplicated *>(&column))
+    {
+        /// The values that the deduplication on read (`deduplicate_strings_on_read`) did not store twice were read
+        /// from the disk as well. So every row counts with the value it refers to, the same way as in a full column:
+        /// otherwise the limits on the bytes to read would depend on the representation of the column in memory.
+        const size_t num_rows = col_replicated->size();
+        if (num_rows == 0)
+            return 0;
+
+        const IColumn & nested = *col_replicated->getNestedColumn();
+        ColumnUInt64::Container rows_per_value(nested.size(), 0);
+        col_replicated->getIndexes().countRowsInIndexedData(rows_per_value);
+
+        if (const auto * nested_str = typeid_cast<const ColumnString *>(&nested))
+        {
+            const auto & nested_offsets = nested_str->getOffsets();
+            size_t chars_size = 0;
+            for (size_t i = 0; i < rows_per_value.size(); ++i)
+                chars_size += rows_per_value[i] * (nested_offsets[i] - nested_offsets[static_cast<ssize_t>(i) - 1]);
+
+            /// The last offset of the full column would be the size of its chars (see above).
+            return chars_size + num_rows * getLengthOfVarUInt(chars_size);
+        }
+
+        size_t bytes = 0;
+        for (size_t i = 0; i < rows_per_value.size(); ++i)
+            bytes += rows_per_value[i] * nested.byteSizeAt(i);
+        return bytes;
     }
     else
     {

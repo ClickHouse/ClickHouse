@@ -4,12 +4,14 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/Serializations/SerializationString.h>
 
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationStringSize.h>
+#include <DataTypes/Serializations/StringDeduplicator.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/ParseError.h>
 #include <IO/ReadBufferFromString.h>
@@ -28,6 +30,7 @@ namespace ErrorCodes
 {
     extern const int CANNOT_READ_ALL_DATA;
     extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
     extern const int TOO_LARGE_STRING_SIZE;
 }
 
@@ -566,6 +569,12 @@ void SerializationString::deserializeBinaryBulkWithMultipleStreams(
     DeserializeBinaryBulkStatePtr & state,
     SubstreamsCache * cache) const
 {
+    if (column.isReplicated())
+    {
+        deserializeBinaryBulkDeduplicated(column, limit, settings, cache);
+        return;
+    }
+
     switch (version)
     {
         case MergeTreeStringSerializationVersion::SINGLE_STREAM:
@@ -1096,6 +1105,67 @@ void SerializationString::deserializeBinaryBulkStatePrefix(
     settings.path.pop_back();
 }
 
+std::pair<ColumnPtr, size_t> SerializationString::deserializeStringSizes(
+    size_t limit, DeserializeBinaryBulkSettings & settings, SubstreamsCache * cache)
+{
+    if (auto cached_column_with_num_read_rows = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings.path))
+        return *cached_column_with_num_read_rows;
+
+    if (ReadBuffer * size_stream = settings.getter(settings.path))
+    {
+        auto mutable_size_column = ColumnUInt64::create();
+        SerializationNumber<UInt64>::create()->deserializeBinaryBulk(*mutable_size_column, *size_stream, limit, 0);
+        const size_t num_read_rows = mutable_size_column->size();
+        ColumnPtr size_column = std::move(mutable_size_column);
+        addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, size_column, num_read_rows);
+        return {std::move(size_column), num_read_rows};
+    }
+
+    return {nullptr, 0};
+}
+
+void SerializationString::deserializeBinaryBulkDeduplicated(
+    IColumn & column, size_t limit, DeserializeBinaryBulkSettings & settings, SubstreamsCache * cache) const
+{
+    /// A `ColumnReplicated` gets here only from a reader that asked for the deduplication: anything else
+    /// that reads into it does so through `SerializationReplicated`, which gives us the nested column.
+    if (!settings.string_deduplicator)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot read a String column into a {} without a deduplicator", column.getName());
+
+    auto & column_replicated = assert_cast<ColumnReplicated &>(column);
+
+    /// The column is not put into the substreams cache: nothing else reads it (the reader checks that),
+    /// and what else could read it expects a `ColumnString`.
+    if (version == MergeTreeStringSerializationVersion::SINGLE_STREAM)
+    {
+        settings.path.push_back(Substream::Regular);
+        if (ReadBuffer * stream = settings.getter(settings.path))
+            settings.string_deduplicator->deserializeWithInlineSizes(column_replicated, *stream, limit);
+        settings.path.pop_back();
+        return;
+    }
+
+    /// Over the network the stream of sizes carries offsets, and a column is never read from there this way.
+    if (!settings.position_independent_encoding)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Deduplication of String values is supported only for the data read from disk");
+
+    settings.path.push_back(Substream::StringSizes);
+    auto [size_column, num_read_rows] = deserializeStringSizes(limit, settings, cache);
+
+    settings.path.back() = Substream::Regular;
+    if (size_column && num_read_rows)
+    {
+        if (ReadBuffer * stream = settings.getter(settings.path))
+        {
+            const auto & sizes_data = assert_cast<const ColumnUInt64 &>(*size_column).getData();
+            settings.string_deduplicator->deserializeWithKnownSizes(
+                column_replicated, *stream, sizes_data.data() + (sizes_data.size() - num_read_rows), num_read_rows);
+        }
+    }
+
+    settings.path.pop_back();
+}
+
 size_t SerializationString::deserializeStringOffsetsAndGetDataSize(
     ColumnString & column,
     size_t limit,
@@ -1134,24 +1204,9 @@ size_t SerializationString::deserializeStringOffsetsAndGetDataSize(
 
     /// On disk the stream carries per-row sizes; read them into a sizes column reused via the substreams
     /// cache (so the `.size` subcolumn reader can reuse it), then turn them into offsets.
-    size_t num_read_rows = 0;
-    ColumnPtr size_column;
-    if (auto cached_column_with_num_read_rows = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings.path))
-    {
-        std::tie(size_column, num_read_rows) = *cached_column_with_num_read_rows;
-    }
-    else if (ReadBuffer * size_stream = settings.getter(settings.path))
-    {
-        auto mutable_size_column = ColumnUInt64::create();
-        SerializationNumber<UInt64>::create()->deserializeBinaryBulk(*mutable_size_column, *size_stream, limit, 0);
-        num_read_rows = mutable_size_column->size();
-        size_column = std::move(mutable_size_column);
-        addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, size_column, num_read_rows);
-    }
-    else
-    {
+    auto [size_column, num_read_rows] = deserializeStringSizes(limit, settings, cache);
+    if (!size_column)
         return 0;
-    }
 
     const auto & sizes_data = assert_cast<const ColumnUInt64 &>(*size_column).getData();
     const size_t prev_size = sizes_data.size() - num_read_rows;

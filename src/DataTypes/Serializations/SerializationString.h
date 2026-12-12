@@ -132,6 +132,21 @@ private:
         DeserializeBinaryBulkSettings & settings,
         DeserializeBinaryBulkStatePtr & state,
         SubstreamsCache * cache) const;
+
+    /// Reads the sizes of up to `limit` values from the stream of sizes, which `settings.path` points to,
+    /// or takes them from the substreams cache. Returns the column of the sizes and the number of the values
+    /// read: their sizes are the last ones in the column. Returns no column if there is no such stream.
+    static std::pair<ColumnPtr, size_t> deserializeStringSizes(
+        size_t limit,
+        DeserializeBinaryBulkSettings & settings,
+        SubstreamsCache * cache);
+
+    /// Reads the values into a `ColumnReplicated`, storing the repeated ones once, see `StringDeduplicator`.
+    void deserializeBinaryBulkDeduplicated(
+        IColumn & column,
+        size_t limit,
+        DeserializeBinaryBulkSettings & settings,
+        SubstreamsCache * cache) const;
 };
 
 }

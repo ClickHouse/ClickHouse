@@ -6,6 +6,8 @@
 SET min_count_to_compile_regular_expression = 0;
 SET max_block_size = 1024;
 SET use_query_condition_cache = 0;
+-- The test checks how many rows were searched, and `match` searches the repeated values of a deduplicated column once.
+SET deduplicate_strings_on_read = 0;
 
 -- Not sparse, so that `match` gets the empty rows between the others.
 DROP TABLE IF EXISTS t_regexp_bitstream;

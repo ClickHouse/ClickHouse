@@ -1,0 +1,83 @@
+serialization: with_size_stream, min_bytes_for_wide_part: 1000000000000
+100000	730189927624170700	16890292400156110536	13633440712186004888	12281053319878244641	13208221454530403984
+value_0	2703	run_0	phrase 80	32133
+value_1	2703	run_0	phrase 80	32134
+value_10	2703	run_0	phrase 80	32136
+value_11	2703	run_0	phrase 80	32136
+value_12	2703	run_0	phrase 80	32136
+run_0		unique_7
+run_1		unique_1007
+run_2		unique_2007
+run_3		unique_3007
+run_4		unique_4007
+27023
+1081	6379
+VALUE_0	6	1351
+VALUE_1	6	1351
+VALUE_10	6	1351
+VALUE_11	6	1351
+VALUE_12	6	1351
+value_25	8	8	1
+value_24	8	8	1
+value_23	8	8	1
+
+phrase 0
+phrase 100
+phrase 120
+phrase 140
+9	value_9	run_0
+46	value_9	run_0
+83	value_9	run_0
+120	value_9	run_0
+157	value_9	run_0
+value_24/run_12/
+value_25/run_12/
+value_26/run_12/
+value_0	\N	low_cardinality_0	0\0\0\0	['array_0','']
+value_25	\N	low_cardinality_4	0\0\0\0	['array_4','']
+value_1	run_0	unique_0
+value_2	run_0	unique_1
+value_3	run_0	unique_2
+value_4	run_0	unique_3
+37	100	16	100000	70001
+0	value_0
+1	value_1
+2	value_2
+3	value_3
+4	value_4
+500	run_0	14
+501	run_0	14
+502	run_0	14
+503	run_0	14
+504	run_0	14
+	95000
+value_0	2703
+value_1	2703
+value_10	2703
+value_11	2703
+{"repeated":"value_27","runs":"run_64","mostly_empty":"","switching":"unique_64999"}
+{"repeated":"value_28","runs":"run_65","mostly_empty":"phrase 200","switching":"unique_65000"}
+{"repeated":"value_29","runs":"run_65","mostly_empty":"","switching":"unique_65001"}
+18058301565559266191	14370367990136659748
+300	11175024233784040737
+value_2	run_10
+value_3	run_10
+value_4	run_10
+30000	14299976449422182835	13724167175897312480
+value_0	second
+value_1	first
+value_1	second
+60	270018	8267152053224090676
+0abcd	270000	20
+1abcd	270009	20
+2abcd	270018	20
+The results with the deduplication are identical
+Most of the values are deduplicated
+0
+The match finder is given up within a block
+TOO_MANY_BYTES
+TOO_MANY_BYTES
+100000	5983449078321363512
+100000	5983449078321363512
+66667	6969227183277084220
+66667	6969227183277084220
