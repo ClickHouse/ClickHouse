@@ -29,7 +29,6 @@
 
 namespace ProfileEvents
 {
-    extern const Event AggregationOptimizedEqualRangesOfKeys;
     extern const Event AdaptiveAggregationProbeBypasses;
     extern const Event AdaptiveAggregationDirectlyStagedBlocks;
 }
@@ -1062,7 +1061,6 @@ void NO_INLINE Aggregator::executeFrozenImpl(
                 for (size_t i = 0; i < aggregate_functions.size(); ++i)
                 {
                     AggregateFunctionInstruction * inst = aggregate_instructions + i;
-                    ProfileEvents::increment(ProfileEvents::AggregationOptimizedEqualRangesOfKeys);
                     addBatchSinglePlace(row_begin, row_end, inst, place + inst->state_offset, aggregates_pool);
                 }
             }
