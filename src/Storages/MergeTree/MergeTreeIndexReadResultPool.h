@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/SharedMutex.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
@@ -8,6 +9,7 @@
 #include <Storages/MergeTree/VectorSimilarityIndexCache.h>
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <Storages/MergeTree/KeyCondition.h>
+#include <Storages/MergeTree/MergeTreeIndexReader.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -23,9 +25,23 @@ using DataPartPtr = std::shared_ptr<const IMergeTreeDataPart>;
 
 struct SkipIndexReadInput;
 
+/// The readers of the skip indexes evaluated at read time over one part, by index name, kept by a thread that reads tasks
+/// of the part one after another and evaluates the indexes for each, so that a task does not open the index streams again.
+struct SkipIndexReadersOfPart
+{
+    /// A null reader: the part has no file of the index (e.g. added by `ALTER TABLE ... ADD INDEX` and not materialized),
+    /// later tasks skip it without looking for the file again.
+    UnorderedMapWithMemoryTracking<String, std::unique_ptr<MergeTreeIndexReader>> readers;
+};
+
 struct SkipIndexReadResult
 {
-    std::vector<bool> granules_selected; /// granules selected by skip index(es) at read time
+    /// Granules selected by skip index(es) at read time, from `first_mark` on: those of a part, or of the ranges of a
+    /// read task that evaluates the indexes itself.
+    std::vector<bool> granules_selected;
+    size_t first_mark = 0;
+    /// Evaluated over the ranges of one read task, which reads no mark outside them.
+    bool for_task = false;
     std::shared_ptr<MergeTreeIndexBulkGranulesMinMax> min_max_index_for_top_k;
     TopKThresholdTrackerPtr threshold_tracker;
 
@@ -72,16 +88,24 @@ public:
         ContextPtr context_,
         LoggerPtr log_);
 
+    /// `readers_of_part`: given when the input is the ranges of one read task, not those of the part, with the readers
+    /// kept by the previous tasks of the part.
     SkipIndexReadResultPtr read(
         const MergeTreeDataPartInfoForReaderPtr & part_info,
         const SkipIndexReadInput & input,
         const StorageMetadataPtr & metadata_snapshot,
         const NameSet & all_updated_columns,
-        const NameSet & value_updated_columns);
+        const NameSet & value_updated_columns,
+        SkipIndexReadersOfPart * readers_of_part = nullptr);
 
     /// Whether `read` prunes by JOIN runtime filters. It snapshots them once per part, fail-open,
     /// so its result must not be built before the build side has published the filters.
     bool hasRuntimeFilters() const;
+
+    /// The largest `GRANULARITY` of the skip indexes `read` evaluates, if it evaluates nothing else: no top-K pruning,
+    /// which also drops marks while the part is read, and no JOIN runtime filters. Otherwise 0. Such a result over some
+    /// ranges can be built again for other ranges of the part.
+    size_t getMaxGranularityOfPlainSkipIndexes() const;
 
     /// Lets `canSkipMark` skip granules by the primary key against a top-K threshold that becomes known
     /// while reading (see `TopKThresholdTracker`): the threshold column is the primary key column at
@@ -363,8 +387,24 @@ public:
     /// Should be called when the last task for the part has finished.
     void clear(size_t part_index);
 
+    /// Builds the skip-index result of `input` alone, in the calling thread, and keeps nothing: for a read whose tasks
+    /// each evaluate the skip indexes over their own ranges (see `MergeTreeIndexBuildContext::evaluate_skip_indexes_per_task`).
+    MergeTreeIndexReadResultPtr buildSkipIndexReadResult(
+        const MergeTreeDataPartInfoForReaderPtr & part_info,
+        const SkipIndexReadInput & input,
+        const StorageMetadataPtr & metadata_snapshot,
+        const NameSet & all_updated_columns,
+        const NameSet & value_updated_columns,
+        SkipIndexReadersOfPart * readers_of_part) const;
+
     /// Whether index read results may include a skip index part (for any part of the query).
     bool hasSkipIndexReader() const { return skip_index_reader != nullptr; }
+
+    /// See `MergeTreeSkipIndexReader::getMaxGranularityOfPlainSkipIndexes`; 0 also with a projection index.
+    size_t getMaxGranularityOfPlainSkipIndexes() const
+    {
+        return skip_index_reader && !projection_index_reader ? skip_index_reader->getMaxGranularityOfPlainSkipIndexes() : 0;
+    }
 
     /// Whether index read results depend on JOIN runtime filters (see MergeTreeSkipIndexReader::hasRuntimeFilters).
     bool hasRuntimeFilters() const { return skip_index_reader && skip_index_reader->hasRuntimeFilters(); }

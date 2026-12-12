@@ -9,6 +9,7 @@
 #include <Processors/Chunk.h>
 #include <Interpreters/SetSpillable.h>
 
+#include <mutex>
 #include <unordered_set>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
@@ -99,6 +100,28 @@ struct MergeTreeIndexBuildContext
     /// evaluate over `read_ranges`, which are whole parts until `addAnalyzedReadRanges` replaces them with the ranges
     /// analyzed on the initiator.
     bool needs_analyzed_ranges = false;
+
+    /// Set on a read by parallel replicas without order: a task evaluates the skip indexes over its own ranges instead
+    /// of waiting for one thread to evaluate them over the whole part. The coordinator hands all threads of a replica
+    /// pieces of the same part, so a build per part would run the evaluation of the parts one after another. Only for
+    /// plain skip indexes and no projection index, and only a task of at least `min_marks_to_evaluate_skip_indexes_per_task`
+    /// marks: a granule of an index spans several marks, and in a smaller task most of the granules it reads would be
+    /// read by other tasks too. See `PartEvaluatedPerTask` for a smaller task.
+    bool evaluate_skip_indexes_per_task = false;
+    size_t min_marks_to_evaluate_skip_indexes_per_task = 0;
+
+    /// With `min_marks_to_evaluate_skip_indexes_per_task`, for each part: the marks the tasks that evaluated the indexes
+    /// themselves have taken. The first smaller task of the part sets `rest` to the input over the marks of the part no
+    /// task has taken, and the result of the part is built over them, once; every later task of the part takes that
+    /// result. So no mark is evaluated twice, and a part whose first task is small is evaluated as a whole, as without
+    /// this. `rest` is shared, not copied, by the tasks: it can hold many ranges.
+    struct PartEvaluatedPerTask
+    {
+        std::mutex mutex;
+        MarkRanges taken;
+        std::shared_ptr<const SkipIndexReadInput> rest;
+    };
+    UnorderedMapWithMemoryTracking<size_t, std::unique_ptr<PartEvaluatedPerTask>> parts_evaluated_per_task;
 
     /// Parts whose `read_ranges` were replaced by `addAnalyzedReadRanges`.
     std::unordered_set<size_t> parts_with_analyzed_ranges;
