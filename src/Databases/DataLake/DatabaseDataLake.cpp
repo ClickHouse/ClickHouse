@@ -95,6 +95,10 @@ namespace DatabaseDataLakeSetting
     extern const DatabaseDataLakeSettingsSecretString catalog_credential;
     extern const DatabaseDataLakeSettingsBool use_unity_catalog_v2;
     extern const DatabaseDataLakeSettingsSecretString auth_header;
+    extern const DatabaseDataLakeSettingsSecretString bearer_token_endpoint;
+    extern const DatabaseDataLakeSettingsSecretString bearer_token_header;
+    extern const DatabaseDataLakeSettingsString bearer_token_response_format;
+    extern const DatabaseDataLakeSettingsString bearer_token_response_field;
     extern const DatabaseDataLakeSettingsString auth_scope;
     extern const DatabaseDataLakeSettingsString storage_endpoint;
     extern const DatabaseDataLakeSettingsS3UriStyle storage_uri_style;
@@ -448,6 +452,16 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalog(const Databa
     {
         case DB::DatabaseDataLakeCatalogType::ICEBERG_REST:
         {
+            std::shared_ptr<DataLake::JWTEndpointAuth> jwt_auth;
+
+            if (!settings[DatabaseDataLakeSetting::bearer_token_endpoint].value.empty())
+                jwt_auth = std::make_shared<DataLake::JWTEndpointAuth>(
+                    settings[DatabaseDataLakeSetting::bearer_token_endpoint].value,
+                    settings[DatabaseDataLakeSetting::bearer_token_header].value,
+                    settings[DatabaseDataLakeSetting::bearer_token_response_format].value,
+                    settings[DatabaseDataLakeSetting::bearer_token_response_field].value,
+                    Context::getGlobalContextInstance(), allow_server_credentials_in_user_queries);
+
             catalog = std::make_shared<DataLake::RestCatalog>(
                 settings[DatabaseDataLakeSetting::warehouse].value,
                 url,
@@ -458,7 +472,8 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalog(const Databa
                 settings[DatabaseDataLakeSetting::oauth_server_use_request_body].value,
                 settings[DatabaseDataLakeSetting::flat_namespaces].value,
                 Context::getGlobalContextInstance(),
-                snapshot_loading_mode);
+                snapshot_loading_mode,
+                std::move(jwt_auth));
             break;
         }
         case DB::DatabaseDataLakeCatalogType::ICEBERG_DELTA_SHARING:
@@ -2349,6 +2364,30 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         }
 
         auto catalog_type = database_settings[DB::DatabaseDataLakeSetting::catalog_type].value;
+        const bool has_bearer_endpoint = !database_settings[DatabaseDataLakeSetting::bearer_token_endpoint].value.empty();
+        const bool has_bearer_options = !database_settings[DatabaseDataLakeSetting::bearer_token_header].value.empty()
+            || database_settings[DatabaseDataLakeSetting::bearer_token_response_format].changed
+            || database_settings[DatabaseDataLakeSetting::bearer_token_response_field].changed;
+        if (has_bearer_endpoint || has_bearer_options)
+        {
+            if (catalog_type != DatabaseDataLakeCatalogType::ICEBERG_REST)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "JWT endpoint authentication requires `catalog_type = 'rest'");
+            if (!has_bearer_endpoint)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Bearer token request and response settings require `bearer_token_endpoint`");
+            if (!auth_header_str.empty()
+                || !database_settings[DatabaseDataLakeSetting::catalog_credential].value.empty()
+                || !database_settings[DatabaseDataLakeSetting::oauth_server_uri].value.empty()
+                || !database_settings[DatabaseDataLakeSetting::google_project_id].value.empty()
+                || database_settings[DatabaseDataLakeSetting::google_service_account].changed
+                || !database_settings[DatabaseDataLakeSetting::google_service_account_key].value.empty()
+                || database_settings[DatabaseDataLakeSetting::google_metadata_service].changed
+                || !database_settings[DatabaseDataLakeSetting::google_adc_client_id].value.empty()
+                || !database_settings[DatabaseDataLakeSetting::google_adc_client_secret].value.empty()
+                || !database_settings[DatabaseDataLakeSetting::google_adc_refresh_token].value.empty()
+                || !database_settings[DatabaseDataLakeSetting::google_adc_quota_project_id].value.empty()
+                || !database_settings[DatabaseDataLakeSetting::google_adc_credentials_file].value.empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "`bearer_token_endpoint` cannot be combined with other catalog authentication settings");
+        }
         /// Glue catalog is one per region, so it's fully identified by aws keys and region
         /// There is no URL you need to provide in constructor, even if we would want it
         ///  will be something like https://aws.amazon.com.
@@ -2565,11 +2604,6 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                 break;
         }
 
-        /// The catalog client is cached for every later query, so capture the restriction now from the CREATE
-        /// query rather than relying on the live per-session setting.
-        const bool allow_server_credentials_in_user_queries
-            = args.context->getSettingsRef()[Setting::s3_allow_server_credentials_in_user_queries];
-
         /// A database is replayed from its stored `ATTACH DATABASE` statement with plain `ATTACH` on startup
         /// (unlike tables, which use `FORCE_ATTACH`), so `isLoadingFromExistingMetadata` is too narrow. Treat the
         /// loader's attach (server startup) as a metadata load so a now-restricted catalog is left unavailable
@@ -2578,6 +2612,17 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         /// A replay of a stored definition as `CREATE` (see `is_recovery_from_stored_metadata` above) counts as well.
         const bool is_loading_from_existing_metadata
             = (args.is_metadata_replay && expectsExistingState(args.mode)) || is_recovery_from_stored_metadata;
+
+        /// A stored JWT endpoint definition was authorized before it was persisted. Preserve that authorization
+        /// on trusted metadata replay; a user `ATTACH` or `RESTORE` must still supply its own opt-in.
+        const bool allow_server_credentials_in_user_queries = args.context->getSettingsRef()[Setting::s3_allow_server_credentials_in_user_queries]
+            || (has_bearer_endpoint && is_loading_from_existing_metadata);
+        /// Check before persisting even a lazy `ATTACH`, so an unauthorized definition cannot become trusted
+        /// merely by restarting the server. Endpoint host and header restrictions are still checked on every fetch.
+        if (has_bearer_endpoint && args.context->shouldRestrictUserQueryS3Credentials(allow_server_credentials_in_user_queries))
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "JWT endpoint authentication from user queries requires `s3_allow_server_credentials_in_user_queries`");
 
         return std::make_shared<DatabaseDataLake>(
             args.database_name,
@@ -2652,6 +2697,10 @@ The following settings are supported:
 | `catalog_credential`    | Authentication credential for the catalog (e.g., API key or token)                      |
 | `use_unity_catalog_v2`  | For `catalog_type = 'unity'`: use the new implementation, which serves both Delta Lake and Iceberg tables. Default: `true`. Set it on `CREATE`, or change it for an existing database with `ALTER DATABASE ... MODIFY SETTING`. |
 | `auth_header`           | Custom HTTP header for authentication with the catalog service                          |
+| `bearer_token_endpoint` | For REST catalogs: HTTP(S) endpoint returning a JWT bearer token on GET. Cached tokens are refreshed using their integer `exp` claim. |
+| `bearer_token_header`   | Optional single header sent only to the token endpoint, such as `Metadata-Flavor: Google`. |
+| `bearer_token_response_format` | `raw` (default): the HTTP body is the token. `json`: extract the token from `bearer_token_response_field`. |
+| `bearer_token_response_field` | String field containing the token in JSON responses. Default: `access_token`. Supports nested paths such as `data.token`. Ignored for `raw`. |
 | `auth_scope`            | OAuth2 scope for authentication (if using OAuth)                                        |
 | `storage_endpoint`      | Endpoint URL for the underlying storage                                                 |
 | `oauth_server_uri`      | URI of the OAuth2 authorization server for authentication                               |
@@ -2768,6 +2817,35 @@ parts, exactly as for column names: `` catalog_name.`a.b`.table ``,
 table. Catalog objects whose native names contain literal dots cannot be told
 apart from nested paths, because the catalogs themselves spell nested namespaces
 with dots.
+
+For a REST catalog accepting JWT bearer tokens, set `bearer_token_endpoint` to an HTTP(S) endpoint issuing tokens on GET. Use `bearer_token_header` for an optional request header. With `bearer_token_response_format = 'raw'` (the default), the HTTP body is the token itself. With `bearer_token_response_format = 'json'`, ClickHouse extracts a string from `bearer_token_response_field`, which defaults to `access_token`. Dot-separated paths select nested object fields: for example, `data.token` extracts the JWT from `{"data":{"token":"eyJ..."}}`. Missing fields, invalid JSON, and non-string token values are rejected without trying another format.
+
+The extracted token must be a JWT with an integer `exp` claim in the future. ClickHouse caches the token for 90% of its remaining lifetime and refreshes it once if the catalog returns HTTP 401 or 403. The catalog validates the token's signature, issuer, and audience.
+
+Bearer token endpoint authentication requires `s3_allow_server_credentials_in_user_queries` when a user creates, attaches, or restores the database. An authorized database remains usable after a server restart without repeating the session opt-in. The endpoint hostname must be listed under `iceberg_bearer_token_host` in the server configuration. The endpoint allow-list, remote host restrictions, and HTTP header restrictions are checked on every token fetch, including after restart. Redirects are rejected. These settings cannot be combined with other catalog authentication settings and apply only to catalog requests. The database settings are fixed at creation.
+
+For Google ID tokens, configure the metadata identity endpoint with the audience expected by the catalog:
+
+```xml
+<clickhouse>
+    <iceberg_bearer_token_host>
+        <host>metadata.google.internal</host>
+    </iceberg_bearer_token_host>
+</clickhouse>
+```
+
+```sql
+SET allow_database_iceberg = 1;
+SET s3_allow_server_credentials_in_user_queries = 1;
+
+CREATE DATABASE iceberg_catalog
+ENGINE = DataLakeCatalog('https://catalog.example/api/catalog')
+SETTINGS
+    catalog_type = 'rest',
+    warehouse = 'my_warehouse',
+    bearer_token_endpoint = 'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=https%3A%2F%2Fcatalog.example&format=full',
+    bearer_token_header = 'Metadata-Flavor: Google';
+```
 
 ## Examples {#examples}
 

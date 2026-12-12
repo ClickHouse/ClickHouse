@@ -130,7 +130,7 @@ private:
     /// Crendetials to authenticate Iceberg Catalog.
     Poco::Net::HTTPBasicCredentials credentials;
     /// Effective `s3_allow_server_credentials_in_user_queries` captured when the database was created (or
-    /// implied when it is loaded from existing metadata). The catalog clients are built once and cached, so
+    /// preserved for a JWT endpoint on trusted metadata replay). The catalog clients are built once and cached, so
     /// the restriction cannot be read from the query context of whichever query touches the catalog first.
     const bool allow_server_credentials_in_user_queries;
     /// True when the database is loaded from existing metadata (server startup or RESTORE). If the catalog

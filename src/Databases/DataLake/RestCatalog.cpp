@@ -22,7 +22,6 @@
 #include <Core/Settings.h>
 #include <Common/escapeForFileName.h>
 #include <Common/threadPoolCallbackRunner.h>
-#include <Common/Base64.h>
 #include <Common/checkStackSize.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/CurrentThread.h>
@@ -40,6 +39,7 @@
 #include <Interpreters/ProcessList.h>
 #include <base/sleep.h>
 #include <filesystem>
+#include <algorithm>
 
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
 #include <Server/HTTP/HTMLForm.h>
@@ -63,6 +63,9 @@
 #include <base/scope_guard.h>
 #include <fmt/ranges.h>
 
+#if USE_JWT_CPP
+#include <jwt-cpp/jwt.h>
+#endif
 
 namespace DB::ErrorCodes
 {
@@ -73,6 +76,7 @@ namespace DB::ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int FAULT_INJECTED;
     extern const int ACCESS_DENIED;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int TABLE_ALREADY_EXISTS;
 }
 
@@ -247,18 +251,17 @@ bool isNamespaceNotFound(const DB::HTTPException & e)
     }
 }
 
-std::unordered_set<std::string> getAllowedBigLakeMetadataServiceHosts(
-    const Poco::Util::AbstractConfiguration & config)
+std::unordered_set<std::string> getAllowedTokenHosts(
+    const Poco::Util::AbstractConfiguration & config, const std::string & section)
 {
-    static constexpr auto SECTION = "iceberg_biglake_metadata_service_hosts";
     std::unordered_set<std::string> allowed;
-    if (!config.has(SECTION))
+    if (!config.has(section))
         return allowed;
 
     std::vector<std::string> keys;
-    config.keys(SECTION, keys);
+    config.keys(section, keys);
     for (const auto & key : keys)
-        allowed.insert(config.getString(std::string(SECTION) + "." + key));
+        allowed.insert(config.getString(section + "." + key));
     return allowed;
 }
 
@@ -291,7 +294,8 @@ RestCatalog::RestCatalog(
     bool oauth_server_use_request_body_,
     bool flat_namespaces_,
     DB::ContextPtr context_,
-    DB::DatabaseDataLakeSnapshotLoadingMode snapshot_loading_mode_)
+    DB::DatabaseDataLakeSnapshotLoadingMode snapshot_loading_mode_,
+    std::shared_ptr<JWTEndpointAuth> jwt_auth_)
     : ICatalog(warehouse_)
     , DB::WithContext(context_)
     , base_url(correctAPIURI(base_url_))
@@ -301,7 +305,9 @@ RestCatalog::RestCatalog(
     , oauth_server_use_request_body(oauth_server_use_request_body_)
     , flat_namespaces(flat_namespaces_)
     , snapshot_loading_mode(snapshot_loading_mode_)
+    , jwt_auth(std::move(jwt_auth_))
 {
+    update_token_if_expired = jwt_auth != nullptr;
     CatalogState initial_state;
     if (!catalog_credential_.empty())
     {
@@ -313,9 +319,8 @@ RestCatalog::RestCatalog(
         initial_state.auth_header = parseAuthHeader(auth_header_);
         validateAuthHeaders(initial_state.auth_header.value());
     }
-    /// `loadConfig` reaches the virtual `createReadBuffer`, but no catalog constructed through this
-    /// ctor (`OneLakeCatalog`, `BigLakeCatalog`) overrides it, so the base implementation is the intended
-    /// target. `S3TablesCatalog` overrides it and uses the separate ctor, calling `loadConfig` afterwards.
+    /// `loadConfig` reaches the virtual `createReadBuffer`; derived catalogs overriding it use the
+    /// separate constructor and load their configuration after initializing authentication.
     /// NOLINTNEXTLINE(clang-analyzer-optin.cplusplus.VirtualCall)
     initial_state.config = loadConfig(initial_state);
     state.set(std::make_unique<const CatalogState>(std::move(initial_state)));
@@ -464,6 +469,8 @@ DB::HTTPHeaderEntries RestCatalog::getAuthHeaders(const CatalogState & catalog_s
         headers.emplace_back("Authorization", fmt::format("Bearer {}", current->token));
         return headers;
     }
+    if (jwt_auth)
+        return jwt_auth->getAuthHeaders(update_token);
     return {};
 }
 
@@ -1108,6 +1115,12 @@ BigLakeCatalog::BigLakeCatalog(
     , google_service_account_key(google_service_account_key_)
     , allow_server_credentials_in_user_queries(allow_server_credentials_in_user_queries_)
 {
+    const bool has_adc = !google_adc_client_id.empty() || !google_adc_client_secret.empty() || !google_adc_refresh_token.empty();
+    if (has_adc && (google_adc_client_id.empty() || google_adc_client_secret.empty() || google_adc_refresh_token.empty()))
+        throw DB::Exception(
+            DB::ErrorCodes::BAD_ARGUMENTS,
+            "Invalid ADC credentials: client_id, client_secret, and refresh_token are required");
+
     if (!google_service_account_key.empty()
         && (!google_adc_client_id.empty() || !google_adc_client_secret.empty() || !google_adc_refresh_token.empty()))
         throw DB::Exception(
@@ -1116,7 +1129,7 @@ BigLakeCatalog::BigLakeCatalog(
             "(google_adc_client_id, google_adc_client_secret, google_adc_refresh_token), not both");
 
     update_token_if_expired = true;
-    // Get token before loading config so getAuthHeaders() can work
+    /// Get a token before loading config so `getAuthHeaders` can authenticate the request.
     if (usesGoogleOAuth())
     {
         access_token.set(std::make_unique<AccessToken>(retrieveGoogleCloudAccessToken()));
@@ -1126,39 +1139,171 @@ BigLakeCatalog::BigLakeCatalog(
     state.set(std::make_unique<const CatalogState>(std::move(initial_state)));
 }
 
-DB::HTTPHeaderEntries BigLakeCatalog::getAuthHeaders(const CatalogState & catalog_state, bool update_token) const
+JWTEndpointAuth::JWTEndpointAuth(
+    std::string_view token_url_, std::string_view token_header_,
+    const std::string & response_format_, const std::string & response_field_,
+    DB::ContextPtr context_, bool allow_server_credentials_in_user_queries_)
+    : DB::WithContext(context_)
+    , token_url(token_url_)
+    , response_format(response_format_)
+    , response_field(response_field_)
+    , allow_server_credentials_in_user_queries(allow_server_credentials_in_user_queries_)
 {
-    /// Google Cloud OAuth2 for BigLake.
-    /// Uses GCP metadata service or Application Default Credentials to get access token.
-    /// Only use Google OAuth if explicitly configured (`google_project_id`, `google_adc_client_id` or `google_service_account_key`).
-    /// https://developers.google.com/identity/protocols/oauth2
-    if (usesGoogleOAuth())
+    if (response_format != "raw" && response_format != "json")
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "`bearer_token_response_format` must be 'raw' or 'json'");
+    if (response_format == "json"
+        && (response_field.empty() || response_field.front() == '.' || response_field.back() == '.' || response_field.contains("..")))
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "`bearer_token_response_field` must be a nonempty dot-separated field path");
+    if (!token_header_.empty())
+        token_headers.emplace_back(parseAuthHeader(token_header_));
+}
+
+DB::HTTPHeaderEntries JWTEndpointAuth::getAuthHeaders(bool update_token) const
+{
+    auto current = access_token.get();
+    if (!current || update_token || current->isExpired())
     {
-        auto current = access_token.get();
-        if (!current || update_token || current->isExpired())
+        access_token.set(std::make_unique<AccessToken>(retrieveToken()));
+        current = access_token.get();
+    }
+    return {{"Authorization", fmt::format("Bearer {}", current->token)}};
+}
+
+AccessToken JWTEndpointAuth::retrieveToken() const
+{
+#if !USE_JWT_CPP
+    throw DB::Exception(DB::ErrorCodes::SUPPORT_IS_DISABLED, "JWT endpoint authentication requires jwt-cpp support");
+#else
+    const auto & context = getContext();
+    if (context->shouldRestrictUserQueryS3Credentials(allow_server_credentials_in_user_queries))
+        throw DB::Exception(
+            DB::ErrorCodes::ACCESS_DENIED,
+            "JWT endpoint authentication from user queries requires `s3_allow_server_credentials_in_user_queries`");
+
+    Poco::URI url;
+    try
+    {
+        url = Poco::URI(String(token_url));
+    }
+    catch (...)
+    {
+        /// URI parser errors may include credentials from the query string.
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Invalid `bearer_token_endpoint`");
+    }
+    if ((url.getScheme() != "http" && url.getScheme() != "https") || url.getHost().empty()
+        || !url.getUserInfo().empty() || !url.getFragment().empty())
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "`bearer_token_endpoint` must be an HTTP(S) URL without user info or a fragment");
+    if (url.getPath().empty())
+        url.setPath("/");
+
+    const auto allowed_hosts = getAllowedTokenHosts(context->getConfigRef(), "iceberg_bearer_token_host");
+    if (!allowed_hosts.contains(url.getHost()))
+        throw DB::Exception(
+            DB::ErrorCodes::BAD_ARGUMENTS, "Bearer token endpoint host is not in the server-side allow-list <iceberg_bearer_token_host>");
+    context->getRemoteHostFilter().checkHostAndPort(url.getHost(), std::to_string(url.getPort()));
+    auto headers = token_headers;
+    context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers);
+
+    String raw_token;
+    unsigned int status = 0;
+    try
+    {
+        const auto timeouts = DB::ConnectionTimeouts::getHTTPTimeouts(context->getSettingsRef(), context->getServerSettings());
+        auto session = makeHTTPSession(DB::HTTPConnectionGroupType::HTTP, url, timeouts, {});
+        if (!session)
+            throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Cannot create JWT endpoint HTTP session");
+        Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_GET, url.getPathAndQuery(), Poco::Net::HTTPRequest::HTTP_1_1);
+        for (const auto & header : headers)
+            request.set(header.name, String(header.value));
+        DB::sendHTTPRequest(*session, request)->finalize();
+        Poco::Net::HTTPResponse response;
+        auto in = DB::receiveHTTPResponse(*session, response);
+        status = response.getStatus();
+        if (status == Poco::Net::HTTPResponse::HTTP_OK)
+            DB::readStringUntilEOF(raw_token, *in);
+    }
+    catch (...)
+    {
+        /// Transport errors may contain the URL or header values; never expose them.
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Failed to fetch JWT from token endpoint");
+    }
+    if (status != Poco::Net::HTTPResponse::HTTP_OK)
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "JWT token endpoint returned HTTP status {}", status);
+
+    if (response_format == "json")
+    {
+        try
         {
-            access_token.set(std::make_unique<AccessToken>(retrieveGoogleCloudAccessToken()));
-            current = access_token.get();
+            Poco::JSON::Parser parser;
+            auto value = parser.parse(raw_token);
+            size_t begin = 0;
+            while (true)
+            {
+                const auto end = response_field.find('.', begin);
+                const auto field = response_field.substr(begin, end == String::npos ? String::npos : end - begin);
+                auto object = value.extract<Poco::JSON::Object::Ptr>();
+                if (!object || !object->has(field))
+                    throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Missing bearer token response field");
+                value = object->get(field);
+                if (end == String::npos)
+                    break;
+                begin = end + 1;
+            }
+            raw_token = value.extract<String>();
         }
-
-        DB::HTTPHeaderEntries headers;
-        headers.emplace_back("Authorization", fmt::format("Bearer {}", current->token));
-
-        std::string project_id = google_project_id;
-        if (project_id.empty() && !google_adc_quota_project_id.empty())
+        catch (...)
         {
-            project_id = google_adc_quota_project_id;
+            /// Parser errors may include the token response; report only the expected structure.
+            throw DB::Exception(
+                DB::ErrorCodes::BAD_ARGUMENTS,
+                "Bearer token endpoint must return a JSON object with a string at `bearer_token_response_field`");
         }
-
-        if (!project_id.empty())
-        {
-            headers.emplace_back("x-goog-user-project", project_id);
-        }
-
-        return headers;
     }
 
-    return RestCatalog::getAuthHeaders(catalog_state, update_token);
+    Int64 expires_at = 0;
+    try
+    {
+        const auto decoded_token = jwt::decode(raw_token);
+        if (decoded_token.get_header_base64().empty() || decoded_token.get_payload_base64().empty()
+            || decoded_token.get_signature_base64().empty())
+            throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "JWT requires three nonempty segments");
+        expires_at = decoded_token.get_payload_claim("exp").as_integer();
+    }
+    catch (...)
+    {
+        /// Decoder errors may include the token or decoded payload.
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "JWT token endpoint returned an invalid JWT or integer `exp` claim");
+    }
+    const auto now = std::chrono::system_clock::now();
+    const auto now_seconds = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+    const auto max_seconds = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::duration::max()).count();
+    if (expires_at <= now_seconds || expires_at > max_seconds)
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "JWT token endpoint returned an expired or out-of-range `exp` claim");
+    const auto expiration = std::chrono::system_clock::time_point(std::chrono::seconds(expires_at));
+    return {DB::SecretString(raw_token), now + (expiration - now) / 10 * 9};
+#endif
+}
+
+DB::HTTPHeaderEntries BigLakeCatalog::getAuthHeaders(const CatalogState & catalog_state, bool update_token) const
+{
+    if (!usesGoogleOAuth())
+        return RestCatalog::getAuthHeaders(catalog_state, update_token);
+
+    auto current = access_token.get();
+    if (!current || update_token || current->isExpired())
+    {
+        access_token.set(std::make_unique<AccessToken>(retrieveGoogleCloudAccessToken()));
+        current = access_token.get();
+    }
+
+    DB::HTTPHeaderEntries headers;
+    headers.emplace_back("Authorization", fmt::format("Bearer {}", current->token));
+
+    const auto & project_id = google_project_id.empty() ? google_adc_quota_project_id : google_project_id;
+    if (!project_id.empty())
+        headers.emplace_back("x-goog-user-project", project_id);
+
+    return headers;
 }
 
 AccessToken BigLakeCatalog::retrieveGoogleCloudAccessTokenFromRefreshToken() const
@@ -1227,7 +1372,7 @@ AccessToken BigLakeCatalog::retrieveGoogleCloudAccessToken() const
     /// https://cloud.google.com/compute/docs/metadata/overview
     static constexpr auto DEFAULT_REQUEST_TOKEN_PATH = "/computeMetadata/v1/instance/service-accounts";
 
-    const auto allowed_metadata_hosts = getAllowedBigLakeMetadataServiceHosts(context->getConfigRef());
+    const auto allowed_metadata_hosts = getAllowedTokenHosts(context->getConfigRef(), "iceberg_biglake_metadata_service_hosts");
     if (allowed_metadata_hosts.empty())
         throw DB::Exception(
             DB::ErrorCodes::BAD_ARGUMENTS,
@@ -1972,12 +2117,7 @@ String RestCatalog::sendRequest(const CatalogState & catalog_state, const String
 
     LOG_TEST(log, "REST catalog {} {} body ({} bytes): {}", method, endpoint, body_str.size(), body_str);
 
-    DB::HTTPHeaderEntries headers = getAuthHeaders(catalog_state, /* update_token = */ true);
-    headers.emplace_back("Content-Type", "application/json");
-    headers.emplace_back("X-Iceberg-Access-Delegation", "vended-credentials");
-
     const auto & context = getContext();
-    context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers);
 
     DB::ReadWriteBufferFromHTTP::OutStreamCallback out_stream_callback;
     if (!body_str.empty())
@@ -1995,26 +2135,36 @@ String RestCatalog::sendRequest(const CatalogState & catalog_state, const String
     if (!allow_retries)
         read_settings.http_settings.max_tries = 1;
 
-    auto wb = DB::BuilderRWBufferFromHTTP(url)
-        .withConnectionGroup(DB::HTTPConnectionGroupType::HTTP)
-        .withMethod(method)
-        .withSettings(read_settings)
-        .withTimeouts(DB::ConnectionTimeouts::getHTTPTimeouts(context->getSettingsRef(), context->getServerSettings()))
-        .withHostFilter(&context->getRemoteHostFilter())
-        .withHeaders(headers)
-        .withOutCallback(out_stream_callback)
-        /// Send the JSON body with an explicit Content-Length: Snowflake Horizon rejects
-        /// chunked transfer encoding on catalog commits with HTTP 500 and an empty body.
-        .withOutCallbackFixedContentLength(body_str.size())
-        .withSkipNotFound(false)
-        .create(credentials);
+    auto make_request = [&](bool force_refresh)
+    {
+        auto headers = getAuthHeaders(catalog_state, force_refresh);
+        headers.emplace_back("Content-Type", "application/json");
+        headers.emplace_back("X-Iceberg-Access-Delegation", "vended-credentials");
+        context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers);
 
-    String response_str;
-    if (!ignore_result)
-        readJSONObjectPossiblyInvalid(response_str, *wb);
-    else
-        wb->ignoreAll();
-    return response_str;
+        auto wb = DB::BuilderRWBufferFromHTTP(url)
+            .withConnectionGroup(DB::HTTPConnectionGroupType::HTTP)
+            .withMethod(method)
+            .withSettings(read_settings)
+            .withTimeouts(DB::ConnectionTimeouts::getHTTPTimeouts(context->getSettingsRef(), context->getServerSettings()))
+            .withHostFilter(&context->getRemoteHostFilter())
+            .withHeaders(headers)
+            .withOutCallback(out_stream_callback)
+            /// Send the JSON body with an explicit Content-Length: Snowflake Horizon rejects
+            /// chunked transfer encoding on catalog commits with HTTP 500 and an empty body.
+            .withOutCallbackFixedContentLength(body_str.size())
+            .withSkipNotFound(false)
+            .create(credentials);
+
+        String response_str;
+        if (!ignore_result)
+            readJSONObjectPossiblyInvalid(response_str, *wb);
+        else
+            wb->ignoreAll();
+        return response_str;
+    };
+
+    return requestWithTokenRefresh(update_token_if_expired, make_request);
 }
 
 void RestCatalog::createNamespaceIfNotExists(const String & namespace_name) const
