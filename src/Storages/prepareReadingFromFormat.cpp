@@ -8,10 +8,12 @@
 #include <Formats/FormatSettings.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Core/Settings.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/ExtractExpressionInfoVisitor.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -634,6 +636,33 @@ bool ReadFromFormatInfo::canSkipDataByStatisticsOf(const ColumnWithTypeAndName &
         return false;
     WhichDataType which(removeLowCardinalityAndNullable(column.type));
     return which.isNativeInteger() || which.isDate() || which.isDate32() || which.isDecimal();
+}
+
+bool ReadFromFormatInfo::skippingDataCanChangeDefaults(const ContextPtr & context) const
+{
+    for (const auto & column : columns_description)
+    {
+        if (!column.default_desc.expression)
+            continue;
+
+        auto expression = column.default_desc.expression->clone();
+        TablesWithColumns tables;
+        ExpressionInfoVisitor::Data expression_info{WithContext{context}, tables};
+        try
+        {
+            /// A table function's structure is not rewritten by `CREATE`, so its default can still call a SQL UDF
+            UserDefinedSQLFunctionVisitor::visit(expression, context);
+            ExpressionInfoVisitor(expression_info).visit(expression);
+        }
+        catch (const Exception &)
+        {
+            return true;
+        }
+        if (expression_info.is_stateful_function || !expression_info.is_deterministic_function
+            || expression_info.has_observable_side_effects)
+            return true;
+    }
+    return false;
 }
 
 void ReadFromFormatInfo::serialize(IQueryPlanStep::Serialization & ctx) const
