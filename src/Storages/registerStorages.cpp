@@ -84,7 +84,7 @@ void registerStorageRedis(StorageFactory & factory);
 void registerStorageBigQuery(StorageFactory & factory);
 
 
-#if USE_RDKAFKA
+#if USE_KAFKA
 void registerStorageKafka(StorageFactory & factory);
 #endif
 
@@ -201,7 +201,7 @@ void registerStorages()
     registerStorageRedis(factory);
     registerStorageBigQuery(factory);
 
-#if USE_RDKAFKA
+#if USE_KAFKA
     registerStorageKafka(factory);
 #endif
 

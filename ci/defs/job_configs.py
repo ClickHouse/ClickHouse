@@ -9,6 +9,7 @@ from ci.jobs.scripts.test_selection_config import SELECTION_CONFIG
 
 from ci.defs.defs import (
     ASAN_IT_NUM_BATCHES,
+    GH_AUTH_WRITE_LAMBDA_NAME,
     LLVM_ARTIFACTS_LIST,
     LLVM_FT_NUM_BATCHES,
     LLVM_FT_S3_DB_REPL_NUM_BATCHES,
@@ -126,6 +127,17 @@ CI_LOGS_CREDENTIALS_HOOK = (
     "python3 ./ci/jobs/scripts/job_hooks/fetch_ci_logs_credentials.py"
 )
 
+# Post-hook (runs on the host, which has AWS access) that inserts the performance
+# shard's results into CIDB from the manifest the job wrote. The job container has
+# no AWS access to the CIDB write secret, and the dashboard gate no longer waits
+# for the upload, so the insert happens here, after the job. See perf_cidb_upload_hook.py.
+PERF_CIDB_UPLOAD_HOOK = "python3 ./ci/jobs/scripts/job_hooks/perf_cidb_upload_hook.py"
+
+# Pre-hook (runs on the host, which has AWS access) that runs the PR performance
+# test selection where the privileged CIDB connection is reachable, and hands the
+# result to the in-docker job, which has no AWS access. See perf_select_tests_hook.py.
+PERF_SELECT_TESTS_HOOK = "python3 ./ci/jobs/scripts/job_hooks/perf_select_tests_hook.py"
+
 # Host-side targeted test selection: runs the CIDB/GitHub-backed selection on
 # the runner (where the CIDB secret is reachable) and hands the result to the
 # in-docker job, so the job never resolves the secret. A no-op for every job
@@ -179,6 +191,13 @@ build_digest_config = Job.CacheDigestConfig(
     exclude_paths=test_data_submodules,
     with_git_submodules=True,
 )
+
+# Inputs of one special build that the shared build digest does not cover (see JobConfigs.special_build_jobs).
+special_build_digest_paths = {
+    BuildTypes.ARM_FUZZERS: ["./tests/fuzz/", "./tests/queries/0_stateless/"],
+    # emcc runs every compilation of this build through the wrapper (see build_clickhouse.py)
+    BuildTypes.WASM64: ["./ci/jobs/scripts/emcc_sccache.sh"],
+}
 
 fast_test_digest_config = Job.CacheDigestConfig(
     include_paths=[
@@ -437,8 +456,14 @@ class JobConfigs:
         name=JobNames.CODE_REVIEW,
         runs_on=RunnerLabels.ARM_SMALL_REVIEW,
         command="python3 ./ci/jobs/codex_review_job.py",
-        allow_failure=True,
+        # Not allow_failure: a red review (unresolved blocking threads, or the AI
+        # review itself failing) must turn `Mergeable Check` red, so a PR cannot be
+        # merged without a passing review. The job still fails open at the pipeline
+        # level on an infrastructure error (`do_not_block_pipeline_on_failure` in
+        # `codex_review_job.py`), so the build/test matrix keeps running.
         enable_gh_auth=True,
+        # needs permissions to resolve review comments
+        gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
     )
     fast_test = Job.Config(
         name=JobNames.FAST_TEST,
@@ -767,15 +792,16 @@ class JobConfigs:
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
         Job.ParamSet(
-            # No artifact: `clickhouse.exe` is not something to hand to anyone yet. See
-            # docs/resources/develop-contribute/build/build-cross-windows.mdx.
+            # `clickhouse.exe` is published although the port is not finished: nothing else in CI
+            # uses it, but it is what lets the port be tried on a real Windows machine without
+            # a cross-build. See docs/resources/develop-contribute/build/build-cross-windows.mdx.
             #
             # An `amd64` runner, unlike every other cross-build here, because this job also runs
             # the binary it produced (see `build_clickhouse.py`): an `x86_64` PE needs an
             # `x86_64` host, and Wine on ARM ships no `x86` emulator. Cross-compiling is
             # arch-independent, so nothing else about the job changes.
             parameter=BuildTypes.AMD_WINDOWS,
-            provides=[],
+            provides=[ArtifactNames.CH_AMD_WINDOWS],
             runs_on=RunnerLabels.AMD_LARGE,
         ),
     )
@@ -792,12 +818,12 @@ class JobConfigs:
             job.set_digest_config(
                 Job.CacheDigestConfig(
                     include_paths=build_digest_config.include_paths
-                    + ["./tests/fuzz/", "./tests/queries/0_stateless/"],
+                    + special_build_digest_paths[job.parameter],
                     exclude_paths=build_digest_config.exclude_paths,
                     with_git_submodules=True,
                 )
             )
-            if job.parameter == BuildTypes.ARM_FUZZERS
+            if job.parameter in special_build_digest_paths
             else job
         )
         for job in special_build_jobs
@@ -2123,7 +2149,8 @@ class JobConfigs:
     )
 
     performance_comparison_with_master_head_job = Job.Config(
-        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK, PERF_SELECT_TESTS_HOOK],
+        post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=["#from param"],
         command='python3 ./ci/jobs/performance_tests.py --test-options "{PARAMETER}"',
@@ -2198,6 +2225,7 @@ class JobConfigs:
     # Iceberg code changes, see `filter_job.py`.
     performance_comparison_iceberg_jobs = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
+        post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=RunnerLabels.FUNC_TESTER_ARM,
         command='python3 ./ci/jobs/performance_tests.py --test-options "{PARAMETER}"',
@@ -2236,6 +2264,7 @@ class JobConfigs:
     )
     performance_comparison_with_release_base_jobs = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
+        post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=["#from param"],
         command='python3 ./ci/jobs/performance_tests.py --test-options "{PARAMETER}"',
@@ -2310,6 +2339,7 @@ class JobConfigs:
     # No `requires`: the wrapper downloads both binaries from S3.
     nightly_extended_performance_jobs = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
+        post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=RunnerLabels.ARM_MEDIUM_STORAGE,
         command='python3 ./ci/jobs/nightly_extended_performance.py --test-options "{PARAMETER}"',
@@ -2326,6 +2356,7 @@ class JobConfigs:
     # The Iceberg configuration of `performance_comparison_iceberg_jobs` in `NightlyExtendedPerformance`, every query of every test.
     nightly_iceberg_performance_jobs = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
+        post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=RunnerLabels.ARM_MEDIUM_STORAGE,
         command='python3 ./ci/jobs/nightly_extended_performance.py --test-options "{PARAMETER}"',

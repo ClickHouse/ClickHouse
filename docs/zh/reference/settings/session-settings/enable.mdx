@@ -26,17 +26,6 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 
 遵循外部聚合设置 (`max_bytes_before_external_group_by`、`max_bytes_ratio_before_external_group_by`) ：超过阈值后，线程会将其暂存记录写入磁盘并释放，合并时再逐桶读回。尚未冻结的表在占用足够内存后，会像常规外部聚合一样写入磁盘；已冻结的表则在其聚合状态 (例如 `uniqExact` 或 `groupArray` 的聚合状态) 增长到足够大时写入磁盘。随后，线程开始填充新表。
 
-## enable_adaptive_memory_spill_scheduler {#enable_adaptive_memory_spill_scheduler}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.2"},{"label": "0"},{"label": "新设置。启用将内存数据自适应落盘到外部存储。"}]}]} />
-
-当查询面临内存压力时，将符合条件的聚合、排序、`DISTINCT` 和哈希连接处理器自适应地落盘到外部存储。
-目前支持的哈希连接包括 `grace_hash` 以及自适应的 `hash` / `parallel_hash` 路径。
-
 ## enable_add_distinct_to_in_subqueries {#enable_add_distinct_to_in_subqueries}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -79,11 +68,11 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.5"},{"label": "0"},{"label": "新增设置"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置别名 `allow_experimental_cleanup_old_data_files_compaction`。"}]}]} />
 
-允许在 Iceberg 压实过程中清理旧的数据文件。
+允许通过后台合并整理清理 Iceberg 表的旧数据文件。
 
-清理操作会在压实完成后运行 `iceberg_compaction_data_cleanup`。它会将因本次压实而失效的快照标记为过期，方式与
-`expire_snapshots` 相同：将这些快照从表元数据中移除，并删除不再被任何其他快照引用的文件。对于格式版本为 1 的表，
-或由事务性目录管理的表，该操作仅删除文件，快照仍保留在元数据中。
+表的后台任务会将被较新快照替换已超过 `iceberg_compaction_data_cleanup` 时长的快照标记为过期 (被分支或标签引用的快照除外) ，方式与
+`expire_snapshots` 相同：将这些快照从表元数据中移除，并删除不再被任何其他快照引用的文件。它还会将同样在该时长之前被替换的元数据文件从元数据日志中丢弃并删除，
+除非表的元数据由事务性目录写入。任意副本上的查询正在读取的快照会保留，留待后续某次运行时再处理。对于格式版本为 1 的表，该设置不起作用。
 
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
@@ -133,7 +122,7 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置，用于控制是否启用实验性的 Elasticsearch 集成（`Elasticsearch` 表引擎和 `elasticsearch` 表函数）。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置，用于控制是否启用实验性的 Elasticsearch 集成（`Elasticsearch` 表引擎和 `elasticsearch` 表函数）。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "新增设置，用于控制是否启用实验性的 Elasticsearch 集成（`Elasticsearch` 表引擎和 `elasticsearch` 表函数）。"}]}]} />
 
 启用实验性的 Elasticsearch 集成，包括 `Elasticsearch` 表引擎和 `elasticsearch` 表函数。
 
@@ -181,6 +170,15 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 | `toStartOfMinute`         | 返回 `DateTime`<br />*注：对于超出 1970-2149 范围的值，结果会出错*     | 输入为 `Date`/`DateTime` 时，返回 `DateTime`<br />输入为 `Date32`/`DateTime64` 时，返回 `DateTime64`                       |
 | `timeSlot`                | 返回 `DateTime`<br />*注意：对于超出 1970-2149 范围的值，结果会不正确。*  | 对于 `Date`/`DateTime` 类型的输入，返回 `DateTime`<br />对于 `Date32`/`DateTime64` 类型的输入，返回 `DateTime64`                 |
 
+## enable_fixed_and_packed_string_keys_in_aggregation {#enable_fixed_and_packed_string_keys_in_aggregation}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "新增设置：当 `GROUP BY` 的键由总大小不超过 16 字节的定宽键和一个不可为空的 `String` 键组成时，使用专用哈希表。禁用时，使用序列化方法。"}]}]} />
+
+当 `GROUP BY` 的键由总大小不超过 16 字节的定宽键和一个不可为空的 `String` 键组成时，使用专用哈希表。其中任意键均可为 `LowCardinality`。字符串为空字符串的键仅存储其定宽值，所用单元与纯定宽键一样窄；其他键则存储为定宽值加上指向该字符串的打包式引用，该引用可将不超过 11 字节的字符串内联存储；若定宽值最多占用 4 字节，则可内联存储不超过 15 字节的字符串。不含聚合函数的 `GROUP BY` 仅存储键，不为聚合状态预留空间，因此内存占用更少。
+禁用时，使用序列化方法。
+
 ## enable_full_text_index {#enable_full_text_index}
 
 **别名**: `allow_experimental_full_text_index`
@@ -210,7 +208,7 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0"},{"label": "为设置 `allow_experimental_funnel_functions` 添加了别名。"}]}]} />
 
-启用漏斗 (funnel) 分析相关函数。
+启用用于漏斗分析的实验性聚合函数 `sequenceNextNode`。禁用此设置时，使用 `sequenceNextNode` 将抛出异常。
 
 ## enable_gdeflate_codec {#enable_gdeflate_codec}
 
@@ -236,7 +234,7 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "新增设置：`GROUP BY key [ORDER BY key] LIMIT n` 会将 top-K 堆的边界发布到 `MergeTree` 读取步骤，读取步骤据此过滤行并跳过粒度。当 `compatibility` 低于 26.10 时将禁用该功能。"}]}]} />
 
-此设置作用于 [enable&#95;group&#95;by&#95;top&#95;k&#95;optimization](/zh/reference/settings/session-settings/enable#enable_group_by_top_k_optimization)：当第一个参与排序的 `GROUP BY` 键是从 `MergeTree` 表中读取的列时，一旦 top-K 堆中已有 `LIMIT` 个键，聚合就会将该堆的边界发布到读取步骤。随后，读取步骤会在读取其他列之前 (`PREWHERE`) 丢弃键值超出边界的行，并利用主键或该列上的 `minmax` 跳过索引，跳过完全超出边界的粒度。
+此设置作用于 [enable&#95;group&#95;by&#95;top&#95;k&#95;optimization](/zh/reference/settings/session-settings/enable#enable_group_by_top_k_optimization)：当第一个参与排序的 `GROUP BY` 键是从 `MergeTree` 表中读取的列时，一旦 top-K 堆中已有 `LIMIT` 个键，聚合就会将该堆的边界发布到读取步骤。随后，读取步骤会在读取其他列之前 (`PREWHERE`) 丢弃键值超出边界的行，并利用主键或该列上的 `minmax` 跳过索引，跳过完全超出边界的粒度。当该列从 `Parquet` 文件中读取时 (`file`、`s3`、`azureBlobStorage`、`hdfs` 以及数据湖表函数和表引擎) ，读取器会自行丢弃此类行，并根据统计信息跳过完全超出边界的行组。
 
 此功能适用于 `GROUP BY key ORDER BY key LIMIT n`，以及不带 `ORDER BY` 的 `GROUP BY key LIMIT n` (此时任意 `n` 个分组都是有效结果) 。
 
@@ -450,7 +448,39 @@ _time:1h error | stats by (host) count()
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-启用用于聚合的内存受限合并策略。
+在分布式查询和使用并行副本的查询中，启用内存受限的策略来合并部分聚合结果。
+
+如果远程服务器上的聚合是按照 `GROUP BY` 键的顺序执行的 (参见 `optimize_aggregation_in_order`) ，远程服务器会发送已按这些键排序的部分结果，发起服务器则按顺序合并这些结果，因此每次只需在内存中保留一小部分聚合状态。
+
+## enable_minlz_codec {#enable_minlz_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置，用于启用实验性的 `MinLZ` 压缩编解码器。"}]}]} />
+
+启用 `MinLZ` 压缩编解码器。
+
+## enable_misa77_codec {#enable_misa77_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "用于启用实验性 `MISA77` 压缩编解码器的新增设置。"}]}]} />
+
+启用 `MISA77` 压缩编解码器。
+
+## enable_mssql {#enable_mssql}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置。"}]}]} />
+
+启用 `MSSQL` 表引擎和 `mssql` 表函数，用于与 Microsoft SQL Server 集成。
 
 ## enable_multiple_prewhere_read_steps {#enable_multiple_prewhere_read_steps}
 
@@ -490,6 +520,16 @@ _time:1h error | stats by (host) count()
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "为设置 `allow_experimental_object_storage_queue_hive_partitioning` 添加了别名。"}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0"},{"label": "新增设置。"}]}]} />
 
 允许在 `S3Queue`/`AzureQueue` 引擎中使用 Hive 分区
+
+## enable_oracle {#enable_oracle}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置。"}]}]} />
+
+启用 `Oracle` 表引擎和 `oracle` 表函数，以便与 Oracle Database 集成。
 
 ## enable_order_by_all {#enable_order_by_all}
 
@@ -548,7 +588,7 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 由于哈希表更小，连接会更晚触及 `max_bytes_in_join` 和 `max_bytes_before_external_join` 的限制。
 
-该设置不适用于 `FixedString` 或 `LowCardinality(Nullable(String))` 键、使用 `Join` 引擎的表，以及 `joinGet`。基于 `LowCardinality(String)` 键的连接可能会改用该键的字典。如果连接右侧的估计行数少于 `min_rows_for_packed_string_keys_in_hash_join`，该设置同样不会生效。
+该设置不适用于 `FixedString` 或 `LowCardinality(Nullable(String))` 键、使用 `Join` 引擎的表，以及 `joinGet`。基于 `LowCardinality(String)` 键的连接可能会改用该键的字典。如果连接的哈希表能够放入 CPU 的 L2 缓存，连接会保留精确键；如果连接需要对所有左侧键计算哈希，且右侧行数少于 `min_rows_for_packed_string_keys_in_hash_join`，同样会保留精确键。若将该设置设为 0，则所有连接都会采用打包式键，包括哈希表能够放入 L2 缓存的连接。
 
 ## enable_paimon_storage_engine {#enable_paimon_storage_engine}
 
@@ -614,6 +654,19 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 启用 PRQL——一种可替代 SQL 的查询语言。
 
+## enable_pulsar {#enable_pulsar}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置，用于控制是否启用新的实验性 `Pulsar` 表引擎。"}]}]} />
+
+允许创建使用 `Pulsar` 表引擎的表。可选值：
+
+* 0 — 禁用 `Pulsar` 表引擎。
+* 1 — 启用 `Pulsar` 表引擎。
+
 ## enable_quantized_codec {#enable_quantized_codec}
 
 <ExperimentalBadge />
@@ -662,9 +715,23 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置。在 26.10 中，`parallel_hash` 连接的哈希表在变大时会使用 Robin Hood 模式，这样可以节省内存，但可能会拖慢大型连接。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置。除 26.10.15 之前的 26.10 版本外，所有发行版均未默认对连接的哈希表使用 Robin Hood 模式。"}]}]} />
 
-对于将哈希表拆分为多个部分的哈希连接 (参见 `hash_join_layout`) ，允许其哈希表在变大时切换到 Robin Hood 模式，与聚合所用哈希表的做法相同。启用后，键数量超过约 800 万的右表，其哈希表占用的内存最多可减少一半，但连接的查找速度可能会变慢，具体取决于键本身。
+对于将哈希表拆分为多个 parts 的哈希连接 (参见 `hash_join_layout`) ，使其哈希表在变大时切换到 Robin Hood 模式，与聚合所用哈希表的做法相同。启用后，键数量超过约 800 万的右表，其哈希表占用的内存最多可减少一半，但连接的查找速度可能会变慢，具体取决于键本身。
+
+启用此设置后，`enable_robin_hood_hash_under_memory_pressure` 将不再生效。此时，右表较小的连接会像未使用 Robin Hood 模式时一样落盘或失败。
+
+## enable_robin_hood_hash_under_memory_pressure {#enable_robin_hood_hash_under_memory_pressure}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置。当哈希表扩容会导致哈希连接落盘或超出内存限制时，哈希连接会将其哈希表切换为 Robin Hood 模式。达到落盘阈值时，它会以该模式重建哈希表，所占内存减半。"}]}]} />
+
+使哈希连接在原本会落盘或因 `MEMORY_LIMIT_EXCEEDED` 而失败的情况下仍能保留在内存中，并返回相同的结果。该设置适用于将哈希表拆分为多个 parts 的哈希连接 (参见 `hash_join_layout`) 。具体做法是由连接将这些 parts 切换为 Robin Hood 模式。处于该模式的 part 在相同内存下最多可容纳约 1.8 倍的键，但查找速度可能更慢。
+
+如果扩容某个 part 会导致连接落盘 (参见 `max_bytes_before_external_join` 和 `max_bytes_ratio_before_external_join`) 或超出查询的内存限制 (`max_memory_usage`，或用户级、服务器级的内存限制) ，该 part 会切换模式，而不是扩容。如果连接仍然达到落盘阈值，且以 Robin Hood 模式重建 parts 足以使其保留在内存中，连接会先以该模式重建 parts，所占内存减半。未重建的 parts 会在下次扩容时切换模式。
+
+当 `enable_robin_hood_hash_for_joins` 已启用时，该设置不起作用。当这两个设置均已禁用时，parts 永远不会切换到 Robin Hood 模式。
 
 ## enable_s3_requests_logging {#enable_s3_requests_logging}
 
@@ -694,10 +761,14 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.6"},{"label": "0"},{"label": "用于在查询中共享存储快照的新设置"}]}, {"id": "row-2","items": [{"label": "25.12"},{"label": "1"},{"label": "默认启用在查询中共享存储快照"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.6"},{"label": "0"},{"label": "用于在查询中共享存储快照的新增设置"}]}, {"id": "row-2","items": [{"label": "25.12"},{"label": "1"},{"label": "默认启用在查询中共享存储快照"}]}]} />
 
 如果启用，单个查询中的所有子查询在访问每个表时都将共享同一个 StorageSnapshot。
 这样可确保整个查询中的数据视图保持一致，即使同一个表被多次访问也是如此。
+
+此设置仅适用于 `MergeTree` 系列的表。
+其他引擎的表 (例如 `Iceberg`) 不会共享快照。
+如果查询多次读取此类表，每次读取到的数据可能不同。
 
 对于那些需要保证数据分区片段内部一致性的查询，此设置是必需的。示例：
 
@@ -714,7 +785,7 @@ WHERE (_part, _part_offset) IN (
 
 如果没有此设置，外层查询和内层查询可能会基于不同的数据快照执行，从而导致结果不正确。
 
-可能的值：
+可选值：
 
 * 0 - 已禁用
 * 1 - 已启用
@@ -759,6 +830,72 @@ WHERE (_part, _part_offset) IN (
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "新增设置，可在不启用 `allow_experimental_codecs` 的情况下单独启用 Experimental `SZ3` 压缩编解码器。"}]}]} />
 
 启用 `SZ3` 压缩编解码器。
+
+## enable_t64_codec_mask_variants {#enable_t64_codec_mask_variants}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置，用于启用 `T64` 压缩编解码器的实验性 `byte_mask` 和 `bit_mask` 变体。"}]}]} />
+
+允许使用 `T64` 压缩编解码器的实验性 `byte_mask` 和 `bit_mask` 变体。
+
+## enable_table_namespaces {#enable_table_namespaces}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增实验性设置，用于对带点号的表标识符进行命名空间感知解析。"}]}]} />
+
+允许对带点号的表标识符进行命名空间感知解析。
+
+启用该设置后，表表达式中形如 `db.ns.table` 的带点号表路径表示数据库 `db` 中的表 `ns.table`，
+等同于用引号括起的名称 ``db.`ns.table` ``。未启用该设置时，从此类表表达式读取数据的查询会被拒绝并报 `INVALID_IDENTIFIER` 错误，
+此时必须使用用引号括起的名称。该检查由 analyzer 针对表表达式的原始写法执行。直接指定 target table 的语句 (`INSERT`、
+`CREATE`、`DROP`、`ALTER`、`DESCRIBE` 等) 无论是否启用该设置都接受该路径。服务器在分析前会进行重写的语句，
+例如 `SHOW ... WHERE` 或变更，也可能接受该路径。
+已存储的定义 (视图或 materialized view 的查询、约束、SQL 函数) 会像查询一样接受检查，且每次分析时都使用当时生效的设置，
+即读取该视图、向该表插入数据或调用该函数的用户的设置。表级 `TTL` 使用服务器设置进行分析，而可刷新的
+materialized view 在刷新时并不使用创建它的会话的设置，因此会话设置对两者均不适用。若要使定义不受这些设置影响，请使用用引号括起的名称，或在定义内部的查询中添加
+`SETTINGS enable_table_namespaces = 1`；但对于 `readonly = 1` 的用户，该子句会被忽略，而用引号括起的名称对所有用户均有效。定义会以用引号括起的名称存储，因此一旦
+从已存储的文本加载 (重启或执行 `ATTACH` 之后) ，其表表达式中的路径便不再需要
+该设置。
+启用该设置后，analyzer 还会：
+
+* 将表表达式中的两段式名称 `a.b` 解析为数据库 `a` 中的表 `b`；如果当前数据库支持表命名空间 (数据湖目录) 且 `a` 不是
+  `system`，则还会将其解析为当前数据库中的表 `a.b`。如果两者都存在且用户对两者都有访问权限，则查询失败并返回 `AMBIGUOUS_IDENTIFIER`；
+  如果用户只能访问其中之一，则使用该表。数据库 `a` 必须存在；
+  如果不存在，即使表 `a.b` 存在，查询也会失败并返回 `UNKNOWN_DATABASE`。
+  按当前数据库解析的规则不适用于定义中存储的 SQL (视图和 materialized view 的
+  定义体、行策略条件、变更、列的 `DEFAULT` / `MATERIALIZED` / `ALIAS` 表达式、
+  在同一服务器上执行的 `ClickHouse` 字典源查询、SQL 函数体、`Executable` 或 `ExecutablePool` 表的输入
+  查询，以及使用 `CREATE TABLE ... AS f(...)` 创建表时和读取该表时表函数的查询参数) ，在这些情况下 `a.b` 始终表示
+  数据库 `a` 中的表 `b`，
+  但此类 SQL 所调用的表函数 `view`、`viewIfPermitted`、`eval`、`obfuscate`、
+  `explain` 和 `executable` 的查询参数除外。该规则同样不适用于引擎按已存储名称读取的表：`Merge` 表或 `merge` 表函数中的表、
+  `loop` 表函数按名称读取的表，以及
+  `Distributed` 表或 `remote` / `cluster` 表函数从由发起服务器自行规划的分片中读取的表
+  (启用 `prefer_localhost_replica` 时的本地副本，或接收已序列化查询计划的分片) 。以文本形式接收查询的分片则使用其自身的当前数据库进行解析。应用于此类表的
+  `additional_table_filters` 过滤器同样按原样解析。对于 `loop`，
+  `additional_result_filter` 过滤器也是如此。建立在此类表之上的 `Buffer` 表
+  (例如建立在 `Distributed` 表之上) 会通过由调用查询生成的查询读取其中仍缓存的行，
+  该查询中的表名同样按原样解析。
+  cluster 表函数 (`s3Cluster`、`fileCluster`、`urlCluster` 等) 会根据由调用查询生成的查询计算表头，
+  该查询中的表名同样按原样解析。
+  带有下推过滤器并发送到各分片的 `GLOBAL IN` 子查询，其临时表的结构
+  取自由调用查询生成的查询，该查询中的表名同样按原样解析。
+  当 `parallel_distributed_insert_select` 在各分片上执行从 `Distributed` 表 (或从
+  指定了表的 `remote` / `cluster`) 到 `Distributed` 表的 `INSERT ... SELECT` 时，分片上的表
+  通过重写后的查询读取。在本地副本上 (启用 `prefer_localhost_replica` 时) ，该
+  查询中的表名 (包括其子查询中的表名) 同样按原样解析。
+  调用查询中在
+  SQL 函数体内解析的部分同样按原样解析：作为参数传入的 lambda、函数体
+  调用的 `WITH` lambda，以及函数体或此类 lambda 引用的 CTE。此类 CTE 在同一查询中后续
+  被使用时也仍按原样解析；
+* 允许列限定符跨越此类表名的各个组成部分，因此 `ns.table.column` 和
+  `db.ns.table.column` 均指表 `ns.table` 中的列。
 
 ## enable_time_series_aggregate_functions {#enable_time_series_aggregate_functions}
 
@@ -851,6 +988,16 @@ WHERE (_part, _part_offset) IN (
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.6"},{"label": "1"},{"label": "修复 bug 后，再次默认启用 vertical final"}]}, {"id": "row-2","items": [{"label": "24.1"},{"label": "1"},{"label": "默认使用 vertical final"}]}]} />
 
 如果启用，则在 FINAL 期间会通过将行标记为已删除并在后续进行过滤来移除重复行，而不是通过合并行来实现
+
+## enable_wallaby_codec {#enable_wallaby_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置，用于单独启用实验性的 `Wallaby` 压缩编解码器，无需启用 `allow_experimental_codecs`。"}]}]} />
+
+允许使用实验性的 `Wallaby` 压缩编解码器。
 
 ## enable_writes_to_columns_cache {#enable_writes_to_columns_cache}
 
