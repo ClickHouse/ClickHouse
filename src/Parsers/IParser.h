@@ -101,6 +101,9 @@ struct Expected
     /// Opening brackets where reading a literal failed in this parse; copies share it.
     std::shared_ptr<FailedLiteralReadings> failed_literal_readings;
 
+    /// Keep decimal numeric literals until the partition key type is known.
+    bool preserve_partition_number_literals = false;
+
     /// 'description' should be statically allocated string.
     ALWAYS_INLINE void add(const char * current_pos, const char * description)
     {

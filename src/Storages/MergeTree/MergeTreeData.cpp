@@ -17,6 +17,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadPool.h>
+#include <Common/checkStackSize.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
 
@@ -50,15 +51,19 @@
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeUUID.h>
+#include <DataTypes/DataTypesDecimal.h>
+#include <DataTypes/FieldToDataType.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <DataTypes/TypeTree.h>
@@ -11811,6 +11816,229 @@ static bool containsDecimalField(const Field & value)
     }
 }
 
+template <typename Carrier, typename Float>
+static bool readsAsFloat(Carrier ticks, UInt32 scale, Float original)
+{
+    WriteBufferFromOwnString text;
+    writeText(ticks, scale, text);
+    ReadBufferFromString input(text.str());
+    Float result{};
+    return tryReadFloatTextPrecise(result, input) && input.eof() && result == original;
+}
+
+template <typename Carrier>
+static std::optional<Carrier> parsePartitionTicks(std::string_view text, UInt32 scale, UInt32 precision, bool truncate_fraction)
+{
+    const bool negative = text.starts_with('-');
+    if (negative || text.starts_with('+'))
+        text.remove_prefix(1);
+
+    const auto exponent_position = text.find_first_of("eE");
+    std::string_view exponent_text;
+    if (exponent_position != std::string_view::npos)
+    {
+        exponent_text = text.substr(exponent_position + 1);
+        text = text.substr(0, exponent_position);
+
+        auto exponent_digits = exponent_text;
+        if (exponent_digits.starts_with('+') || exponent_digits.starts_with('-'))
+            exponent_digits.remove_prefix(1);
+        if (exponent_digits.empty() || exponent_digits.find_first_not_of("0123456789") != std::string_view::npos)
+            return std::nullopt;
+    }
+
+    String digits(text);
+    const auto point = digits.find('.');
+    const auto fractional_digits = point == String::npos ? 0 : digits.size() - point - 1;
+    if (point != String::npos)
+        digits.erase(point, 1);
+    if (digits.empty() || digits.find_first_not_of("0123456789") != String::npos)
+        return std::nullopt;
+
+    const auto first_nonzero = digits.find_first_not_of('0');
+    if (first_nonzero == String::npos)
+        return Carrier(0);
+
+    Int32 exponent = 0;
+    if (!exponent_text.empty())
+    {
+        ReadBufferFromString input(exponent_text);
+        if (!tryReadIntText(exponent, input) || !input.eof())
+            return std::nullopt;
+    }
+
+    const auto last_nonzero = digits.find_last_not_of('0');
+    const auto trailing_zeros = digits.size() - last_nonzero - 1;
+    auto significand = std::string_view(digits).substr(first_nonzero, last_nonzero - first_nonzero + 1);
+    Int64 shift = static_cast<Int64>(exponent) + scale + static_cast<Int64>(trailing_zeros) - static_cast<Int64>(fractional_digits);
+    if (shift < 0)
+    {
+        if (!truncate_fraction)
+            return std::nullopt;
+        if (-shift >= static_cast<Int64>(significand.size()))
+            return Carrier(0);
+        significand.remove_suffix(static_cast<size_t>(-shift));
+        shift = 0;
+    }
+    if (shift + static_cast<Int64>(significand.size()) > static_cast<Int64>(precision))
+        return std::nullopt;
+
+    /// A value within the carrier's maximum decimal precision fits in its native integer.
+    using Native = typename Carrier::NativeType;
+    ReadBufferFromString input(significand);
+    Native mantissa{};
+    if (!tryReadIntText(mantissa, input) || !input.eof())
+        return std::nullopt;
+    const Native ticks = mantissa * DecimalUtils::scaleMultiplier<Carrier>(static_cast<UInt32>(shift));
+    return Carrier(negative ? -ticks : ticks);
+}
+
+template <typename Carrier, typename Float>
+static Field parseFixedPointPartitionValueImpl(
+    std::string_view text, const IDataType & type, UInt32 scale, UInt32 precision, std::optional<Float> original_float)
+{
+    auto ticks = parsePartitionTicks<Carrier>(text, scale, precision, /*truncate_fraction=*/ original_float.has_value());
+    const auto invalid_value = [&]
+    {
+        return Exception(ErrorCodes::INVALID_PARTITION_VALUE, "Partition value {} is not a valid value of type {}", text, type.getName());
+    };
+    if (!ticks)
+        throw invalid_value();
+
+    if (original_float)
+    {
+        /// An evaluated float has already discarded its original spelling. Check the ticks
+        /// bracketing it at the key scale, and accept only a uniquely matching tick.
+        if (!readsAsFloat(*ticks, scale, *original_float))
+            ticks->value += text.starts_with('-') ? -1 : 1;
+        const typename Carrier::NativeType limit = DecimalUtils::scaleMultiplier<Carrier>(precision);
+        if (ticks->value <= -limit || ticks->value >= limit || !readsAsFloat(*ticks, scale, *original_float))
+            throw invalid_value();
+        if (readsAsFloat(Carrier(ticks->value - 1), scale, *original_float)
+            || readsAsFloat(Carrier(ticks->value + 1), scale, *original_float))
+            throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
+                "Partition value {} is ambiguous for type {}: use an explicitly typed partition value", text, type.getName());
+    }
+
+    /// Validate the leaf before conversion inside a nullable composite could turn
+    /// an out-of-range temporal value into a NULL partition selector.
+    Field converted = convertFieldToType(DecimalField<Carrier>(*ticks, scale), type, nullptr, {}, /*strict=*/ true);
+    if (converted.isNull())
+        throw invalid_value();
+
+    return converted;
+}
+
+/// Parse a numeric selector at the key scale using an integer wide enough for the declared precision.
+template <typename Float = Float64>
+static Field parseFixedPointPartitionValue(std::string_view text, const IDataType & type, UInt32 scale, std::optional<Float> original_float = {})
+{
+    /// The subsequent conversion checks the calendar and clock ranges of DateTime64 and Time64.
+    constexpr UInt32 default_precision = DecimalUtils::max_precision<Decimal256>;
+    const UInt32 precision = isDecimal(type) ? getDecimalPrecision(type) : default_precision;
+    if (precision <= default_precision)
+        return parseFixedPointPartitionValueImpl<Decimal256>(text, type, scale, precision, original_float);
+
+    const auto parse_wide_decimal = [&]<typename DataType>() -> std::optional<Field>
+    {
+        using Carrier = typename DataType::FieldType;
+        if constexpr (DecimalUtils::max_precision<Carrier> > default_precision)
+            if (type.getTypeId() == TypeToTypeIndex<Carrier>)
+                return parseFixedPointPartitionValueImpl<Carrier>(text, type, scale, precision, original_float);
+        return std::nullopt;
+    };
+
+#define DISPATCH_PARTITION_DECIMAL(DATA_TYPE) \
+    if (auto result = parse_wide_decimal.template operator()<DATA_TYPE>()) \
+        return std::move(*result);
+    FOR_EACH_DECIMAL_TYPE(DISPATCH_PARTITION_DECIMAL)
+#undef DISPATCH_PARTITION_DECIMAL
+
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot parse fixed-point partition value for type {}", type.getName());
+}
+
+template <typename Float>
+static Field convertFloatingPartitionNumber(Float value, const IDataType & type, UInt32 scale)
+{
+    WriteBufferFromOwnString text;
+    writeFloatText(value, text);
+    return parseFixedPointPartitionValue(text.str(), type, scale, std::optional{value});
+}
+
+static void normalizePartitionNumbers(
+    Field & value, const IDataType * type, const IDataType * source_type = nullptr, bool validate_float_fallback = false)
+{
+    checkStackSize();
+    const auto nested_type = type ? removeLowCardinalityAndNullable(type->getPtr()) : nullptr;
+    const auto nested_source = source_type ? removeLowCardinalityAndNullable(source_type->getPtr()) : nullptr;
+
+    if (value.getType() == Field::Types::Number || value.getType() == Field::Types::Float64)
+    {
+        const auto scale = nested_type ? tryGetDecimalScale(*nested_type) : std::nullopt;
+        if (value.getType() == Field::Types::Number)
+        {
+            const auto & literal = value.safeGet<NumberLiteral>();
+            if (scale)
+            {
+                auto exact = parseFixedPointPartitionValue(literal.value, *nested_type, *scale);
+                if (validate_float_fallback && convertFloatingPartitionNumber(literal.toFloat64(), *nested_type, *scale) != exact)
+                    throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
+                        "Partition value {} cannot be converted exactly by the expression: use an explicitly typed partition value",
+                        literal.value);
+                value = std::move(exact);
+            }
+            else
+                value = literal.toFloat64();
+        }
+        else if (scale)
+        {
+            const Float64 original = value.safeGet<Float64>();
+            if (nested_source && WhichDataType(*nested_source).isFloat32())
+                value = convertFloatingPartitionNumber(static_cast<Float32>(original), *nested_type, *scale);
+            else if (nested_source && WhichDataType(*nested_source).isBFloat16())
+                value = convertFloatingPartitionNumber(BFloat16(original), *nested_type, *scale);
+            else
+                value = convertFloatingPartitionNumber(original, *nested_type, *scale);
+        }
+        return;
+    }
+
+    if (value.getType() == Field::Types::Array)
+    {
+        const auto * array = typeid_cast<const DataTypeArray *>(nested_type.get());
+        const auto * source_array = typeid_cast<const DataTypeArray *>(nested_source.get());
+        for (auto & element : value.safeGet<Array>())
+            normalizePartitionNumbers(element,
+                array ? array->getNestedType().get() : nullptr, source_array ? source_array->getNestedType().get() : nullptr,
+                validate_float_fallback);
+    }
+    else if (value.getType() == Field::Types::Tuple)
+    {
+        const auto * tuple = typeid_cast<const DataTypeTuple *>(nested_type.get());
+        const auto * source_tuple = typeid_cast<const DataTypeTuple *>(nested_source.get());
+        auto & elements = value.safeGet<Tuple>();
+        const bool matching_tuple = tuple && elements.size() == tuple->getElements().size();
+        const bool matching_source = source_tuple && elements.size() == source_tuple->getElements().size();
+        for (size_t i = 0; i < elements.size(); ++i)
+            normalizePartitionNumbers(elements[i],
+                matching_tuple ? tuple->getElement(i).get() : nullptr, matching_source ? source_tuple->getElement(i).get() : nullptr,
+                validate_float_fallback);
+    }
+    else if (value.getType() == Field::Types::Map)
+    {
+        const auto map_entry_type = [](const IDataType * data_type) -> const IDataType *
+        {
+            if (const auto * map = typeid_cast<const DataTypeMap *>(data_type))
+                return assert_cast<const DataTypeArray &>(*map->getNestedType()).getNestedType().get();
+            return nullptr;
+        };
+        const auto * entry_type = map_entry_type(nested_type.get());
+        const auto * source_entry_type = map_entry_type(nested_source.get());
+        for (auto & entry : value.safeGet<Map>())
+            normalizePartitionNumbers(entry, entry_type, source_entry_type, validate_float_fallback);
+    }
+}
+
 /// Converts one field of a partition value to the type of the partition key column.
 ///
 /// Text parsing of the date and time types is lenient: a day or a time of day that does not exist rolls over
@@ -11826,14 +12054,16 @@ static Field convertPartitionFieldToType(const Field & value, const DataTypePtr 
     const WhichDataType which(nested_type);
     if (value.getType() != Field::Types::String || !which.isDateOrDate32OrDateTimeOrDateTime64())
     {
-        Field converted = convertFieldToTypeOrThrow(value, *type);
+        Field normalized = value;
+        normalizePartitionNumbers(normalized, type.get(), value_type.get());
+        Field converted = convertFieldToTypeOrThrow(normalized, *type);
 
         /// A `Decimal`, `DateTime64` or `Time64` value is truncated to the scale of the key, so `.5009` of a
         /// `DateTime64(4)` value would name the `.500` partition of a `DateTime64(3)` key. The fields are checked,
         /// not the type, to also catch such a value in an `Array`, a `Tuple` or a `Dynamic`. Inside an `Array` or
         /// a `Tuple` only the strict conversion is used: the round trip cannot compare an element parsed from a string.
         if (containsDecimalField(value)
-            && tryConvertFieldToTypeExact(value, *type, Field::isDecimal(value.getType()) ? value_type.get() : nullptr).isNull())
+            && tryConvertFieldToTypeExact(normalized, *type, Field::isDecimal(value.getType()) ? value_type.get() : nullptr).isNull())
             throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
                             "Partition value {} of type {} is not a valid value of type {}: it is read as {}",
                             value, value_type ? value_type->getName() : value.getTypeName(), type->getName(), converted);
@@ -11919,6 +12149,131 @@ static Field convertPartitionFieldToType(const Field & value, const DataTypePtr 
                         text, type->getName(), parsed_text.str());
 
     return converted;
+}
+
+static DataTypes getPartitionConstructorTypes(const ASTFunction & function, const DataTypePtr & type)
+{
+    if (!function.arguments)
+        return {};
+
+    const auto nested_type = removeLowCardinalityAndNullable(type);
+    const size_t size = function.arguments->children.size();
+    if (function.name == "tuple")
+    {
+        if (const auto * tuple = typeid_cast<const DataTypeTuple *>(nested_type.get()); tuple && size == tuple->getElements().size())
+            return tuple->getElements();
+    }
+    else if (function.name == "array")
+    {
+        if (const auto * array = typeid_cast<const DataTypeArray *>(nested_type.get()))
+            return DataTypes(size, array->getNestedType());
+    }
+    else if (function.name == "map" && size % 2 == 0)
+    {
+        if (const auto * map = typeid_cast<const DataTypeMap *>(nested_type.get()))
+        {
+            DataTypes types;
+            types.reserve(size);
+            for (size_t i = 0; i < size; i += 2)
+            {
+                types.push_back(map->getKeyType());
+                types.push_back(map->getValueType());
+            }
+            return types;
+        }
+    }
+    return {};
+}
+
+static bool partitionExpressionHasAliases(const IAST & ast)
+{
+    checkStackSize();
+    return !ast.tryGetAlias().empty()
+        || std::ranges::any_of(ast.children, [](const ASTPtr & child) { return partitionExpressionHasAliases(*child); });
+}
+
+static void validatePartitionLiteralFallback(const IAST & ast, const DataTypePtr & type)
+{
+    checkStackSize();
+    if (const auto * literal = ast.as<ASTLiteral>())
+    {
+        Field value = literal->value;
+        normalizePartitionNumbers(value, type.get(), nullptr, /*validate_float_fallback=*/ true);
+    }
+    else if (const auto * function = ast.as<ASTFunction>())
+    {
+        auto types = getPartitionConstructorTypes(*function, type);
+        for (size_t i = 0; i < types.size(); ++i)
+            validatePartitionLiteralFallback(*function->arguments->children[i], types[i]);
+    }
+}
+
+struct EvaluatedPartitionValue
+{
+    Field value;
+    DataTypePtr type;
+    /// For a constructor, this is the ordinary expression type before key conversion.
+    DataTypePtr expression_type;
+};
+
+/// Check constructor source types with the normal function resolver, while converting
+/// each argument with its own source type so a common Float64 type cannot widen it.
+static EvaluatedPartitionValue evaluatePartitionValue(
+    const ASTPtr & ast, const DataTypePtr & type, const ContextPtr & context)
+{
+    checkStackSize();
+
+    const auto has_fixed_point_type = [](const IDataType & element) { return tryGetDecimalScale(element).has_value(); };
+    if (type && anyInTypeTree(*type, has_fixed_point_type))
+    {
+        if (const auto * literal = ast->as<ASTLiteral>())
+        {
+            auto literal_type = applyVisitor(FieldToDataType(), literal->value);
+            return {literal->value, literal_type, literal_type};
+        }
+
+        if (const auto * function = ast->as<ASTFunction>())
+        {
+            const auto types = getPartitionConstructorTypes(*function, type);
+            if (partitionExpressionHasAliases(*ast))
+            {
+                /// The ordinary analyzer resolves sibling aliases together. Verify that
+                /// its floating-point evaluation will preserve the bare selector values.
+                validatePartitionLiteralFallback(*ast, type);
+            }
+            else if (!types.empty())
+            {
+                const auto & arguments = function->arguments->children;
+                ColumnsWithTypeAndName source_arguments;
+                source_arguments.reserve(arguments.size());
+                Row values;
+                values.reserve(arguments.size());
+                for (size_t i = 0; i < arguments.size(); ++i)
+                {
+                    auto [value, value_type, expression_type] = evaluatePartitionValue(arguments[i], types[i], context);
+                    source_arguments.emplace_back(nullptr, expression_type, arguments[i]->tryGetAlias());
+                    values.push_back(convertPartitionFieldToType(value, value_type, types[i]));
+                }
+
+                auto expression_type = FunctionFactory::instance().get(function->name, context)->getReturnType(source_arguments);
+                auto key_type = removeLowCardinalityAndNullable(type);
+                if (function->name == "tuple")
+                    return {Tuple(std::make_move_iterator(values.begin()), std::make_move_iterator(values.end())), key_type, expression_type};
+                if (function->name == "array")
+                    return {Array(std::make_move_iterator(values.begin()), std::make_move_iterator(values.end())), key_type, expression_type};
+
+                Map entries;
+                entries.reserve(values.size() / 2);
+                for (size_t i = 0; i < values.size(); i += 2)
+                    entries.emplace_back(Tuple{std::move(values[i]), std::move(values[i + 1])});
+                return {std::move(entries), key_type, expression_type};
+            }
+        }
+    }
+
+    ASTPartition::resolveNumberLiterals(*ast);
+    auto [value, value_type] = evaluateConstantExpression(ast, context);
+    return {std::move(value), value_type, value_type};
 }
 
 String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr local_context, const DataPartsLock * acquired_lock) const
@@ -12043,6 +12398,7 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
         {
             /// E.g. a cast of an empty tuple, produced by a substituted query parameter of type `Tuple()`. The value may be
             /// carried by a `Variant`/`Dynamic` or a `Nullable`; `NULL` is not an empty tuple.
+            ASTPartition::resolveNumberLiterals(*partition_value_ast);
             const auto partition_key_value = resolveActiveAlternative(evaluateConstantExpressionAsColumn(partition_value_ast, local_context));
             const auto partition_key_type = removeNullable(partition_key_value.getType());
             const auto * partition_key_tuple = typeid_cast<const DataTypeTuple *>(partition_key_type.get());
@@ -12074,7 +12430,9 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
             }
         }
         /// Simple partition key, need to evaluate and cast
-        auto [partition_key_value, partition_key_type] = evaluateConstantExpression(partition_value_ast, local_context);
+        auto partition_value = evaluatePartitionValue(partition_value_ast, key_sample_block.getByPosition(0).type, local_context);
+        auto & partition_key_value = partition_value.value;
+        auto & partition_key_type = partition_value.type;
 
         /// A cast of a one-element tuple (e.g. a substituted query parameter of type `Tuple(T)`)
         /// evaluates to a tuple; unwrap it, unless the partition key column itself is a tuple.
@@ -12094,7 +12452,10 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
     else
     {
         /// Complex key, need to evaluate, untuple and cast
-        const auto [partition_key_value, partition_key_type] = evaluateConstantExpression(partition_value_ast, local_context);
+        const DataTypePtr tuple_type_of_key{new DataTypeTuple(key_sample_block.getDataTypes())};
+        const auto partition_value = evaluatePartitionValue(partition_value_ast, tuple_type_of_key, local_context);
+        const auto & partition_key_value = partition_value.value;
+        const auto & partition_key_type = partition_value.type;
         if (partition_key_value.getType() != Field::Types::Tuple)
             throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
                             "Expected tuple for complex partition key, got {}", partition_key_value.getTypeName());
