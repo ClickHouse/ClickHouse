@@ -3,8 +3,8 @@
 #include <Functions/AI/AnthropicProvider.h>
 #include <Common/Exception.h>
 #include <Common/HTTPHeaderFilter.h>
-#include <Common/HiddenSecret.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/maskURIPassword.h>
 #include <Interpreters/Context.h>
 
 #include <Poco/JSON/Parser.h>
@@ -66,27 +66,9 @@ String IAIProvider::formatProviderError(int status_code, const String & response
 
     auto safe_text = [&](std::string_view text, size_t limit = std::string_view::npos)
     {
-        /// Find overlaps in the original text before replacing any secret.
-        VectorWithMemoryTracking<std::pair<size_t, size_t>> matches;
-        for (const auto secret : secrets)
-            for (size_t pos = text.find(secret); pos != std::string_view::npos && pos < limit; pos = text.find(secret, pos + 1))
-                matches.emplace_back(pos, pos + secret.size());
-
-        std::sort(matches.begin(), matches.end());
-        String safe;
-        size_t consumed = 0;
-        for (const auto & [start, end] : matches)
-        {
-            if (start >= consumed)
-            {
-                safe.append(text.substr(consumed, start - consumed));
-                safe.append(HIDDEN_SECRET);
-            }
-            consumed = std::max(consumed, end);
-        }
-        if (consumed < limit)
-            safe.append(text.substr(consumed, limit - consumed));
-        return sanitize(std::string_view(safe).substr(0, limit));
+        if (auto masked = maskSecretValuesInText(text, secrets, limit))
+            return sanitize(*masked);
+        return sanitize(text.substr(0, limit));
     };
 
     try
