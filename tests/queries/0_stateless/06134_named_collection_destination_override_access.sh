@@ -78,6 +78,7 @@ SELECT * FROM remote(${nc}_remote, host = '127.0.0.1')
 SELECT * FROM remote(${nc}_remote, hostname = '127.0.0.1', port = 1)
 SELECT * FROM remote(${nc}_remote_overridable, port = 1)
 CREATE DICTIONARY dict_destination (x UInt8) PRIMARY KEY x SOURCE(HTTP(NAME ${nc}_headers URL 'http://127.0.0.1:1/' FORMAT 'TSV')) LAYOUT(FLAT()) LIFETIME(0)
+CREATE DICTIONARY dict_destination (dummy UInt8) PRIMARY KEY dummy SOURCE(CLICKHOUSE(NAME ${nc}_remote secure 1)) LAYOUT(FLAT()) LIFETIME(0)
 CREATE DICTIONARY dict_destination (x UInt8) PRIMARY KEY x SOURCE(POSTGRESQL(NAME ${nc}_pg replica(host '127.0.0.1' port 5432 priority 1) TABLE 't')) LAYOUT(FLAT()) LIFETIME(0)
 CREATE TABLE kafka_destination (payload String) ENGINE = Kafka(${nc}_kafka, \`kafka.sasl.oauthbearer.token.endpoint.url\` = 'http://127.0.0.1:1/token') SETTINGS kafka_broker_list = 'broker:9092', kafka_topic_list = 'topic', kafka_group_name = 'group', kafka_format = 'JSONEachRow'
 CREATE TABLE kafka_destination (payload String) ENGINE = Kafka(${nc}_kafka, \`kafka.bootstrap_servers\` = 'broker:9092') SETTINGS kafka_topic_list = 'topic', kafka_group_name = 'group', kafka_format = 'JSONEachRow'
