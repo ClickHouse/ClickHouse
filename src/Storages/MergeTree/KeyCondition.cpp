@@ -4277,6 +4277,9 @@ bool KeyCondition::setElementsContainNaN(const Columns & set_columns, const SetA
 ///     set index considers two NaNs equal while `has` does not);
 ///   - an `Enum` next to a native integer: `has` compares enums numerically (see
 ///     `00674_has_array_enum`) and the cast accepts the codes of declared values;
+///   - `DateTime` next to `DateTime64`, `Date` next to `Date32`: `has` compares them by value, an element the cast
+///     changes relaxes the atom, and the cast rejects only elements that no `DateTime` or `Date` value equals. Two
+///     `DateTime64` scales and `Time`/`Time64` are declined: their columns can hold values the cast rejects;
 ///   - `Nothing` on the element side: an all-NULL element never equals a non-NULL key value under
 ///     `has`, and the accurate-or-null cast likewise keeps it NULL, dropping it from the set;
 ///   - `Tuple` / `Array` / `Map` pairs are compared element-wise (`Tuple`s additionally have to
@@ -4344,6 +4347,10 @@ static bool areTypesCompatibleForHasSetIndex(
             return true;
 
         if ((isEnum(set_type) && key_is_native_integer) || (set_is_native_integer && isEnum(key_type)))
+            return true;
+
+        if ((isDateTime(set_type) && isDateTime64(key_type)) || (isDateTime64(set_type) && isDateTime(key_type))
+            || (isDateOrDate32(set_type) && isDateOrDate32(key_type)))
             return true;
     }
 
