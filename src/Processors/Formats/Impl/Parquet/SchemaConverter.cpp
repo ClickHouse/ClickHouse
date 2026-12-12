@@ -383,9 +383,6 @@ void SchemaConverter::processSubtree(TraversalNode & node)
     const size_t schema_idx_before = schema_idx;
     const size_t primitive_column_idx_before = primitive_column_idx;
     processSubtreeImpl(node);
-    /// A pass that skips the element can stop inside its subtree, so continue after the furthest pass.
-    size_t schema_idx_after = schema_idx;
-    size_t primitive_column_idx_after = primitive_column_idx;
     for (size_t match = 1; match < node.matches; ++match)
     {
         const size_t leaves_in_arrays_size = leaves_in_arrays.size();
@@ -395,13 +392,9 @@ void SchemaConverter::processSubtree(TraversalNode & node)
         TraversalNode again = unbound;
         again.match = match;
         processSubtreeImpl(again);
-        schema_idx_after = std::max(schema_idx_after, schema_idx);
-        primitive_column_idx_after = std::max(primitive_column_idx_after, primitive_column_idx);
         leaves_in_arrays.resize(leaves_in_arrays_size);
         tuples_in_arrays.resize(tuples_in_arrays_size);
     }
-    schema_idx = schema_idx_after;
-    primitive_column_idx = primitive_column_idx_after;
 }
 
 void SchemaConverter::processSubtreeImpl(TraversalNode & node)
