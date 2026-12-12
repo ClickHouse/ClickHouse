@@ -1,0 +1,16 @@
+-- CLEAR COLUMN, then a change of the type and the default
+cleared	5	UInt32
+modified	5	UInt64	6
+executed	1	5	UInt64	6
+executed	2	6	UInt64	7
+-- The same in a Compact part
+modified	5	UInt64	6
+executed	5	UInt64	6
+-- DROP COLUMN, the column is added again, then a change of the type and the default
+added	7	UInt16
+modified	7	UInt64	8
+executed	7	UInt64	8
+-- A frozen default of another kind of type
+modified	5	UInt64	6
+prewhere	1
+executed	5	UInt64	6

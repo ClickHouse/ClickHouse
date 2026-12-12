@@ -41,7 +41,8 @@ SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
 INSERT INTO t_carried_over SELECT number, 10 FROM numbers(4);
 ALTER TABLE t_carried_over ADD COLUMN v UInt32 DEFAULT 7 STATISTICS(basic);
 ALTER TABLE t_carried_over MATERIALIZE STATISTICS v, s;
-ALTER TABLE t_carried_over MODIFY COLUMN v UInt32 DEFAULT 99;
+-- With `freeze_column_defaults_on_alter = 0` the rows that do not store the column take the new default.
+ALTER TABLE t_carried_over MODIFY COLUMN v UInt32 DEFAULT 99 SETTINGS freeze_column_defaults_on_alter = 0;
 
 SELECT 'a mutation that carries the columns over';
 -- the premise: the part has no bytes for `v`
@@ -63,7 +64,8 @@ INSERT INTO t_rewritten SELECT number FROM numbers(4);
 ALTER TABLE t_rewritten ADD COLUMN v UInt32 DEFAULT 7 STATISTICS(basic);
 ALTER TABLE t_rewritten ADD PROJECTION p (SELECT id, v ORDER BY v);
 ALTER TABLE t_rewritten MATERIALIZE PROJECTION p;
-ALTER TABLE t_rewritten MODIFY COLUMN v UInt32 DEFAULT 99;
+-- With `freeze_column_defaults_on_alter = 0` the rows that do not store the column take the new default.
+ALTER TABLE t_rewritten MODIFY COLUMN v UInt32 DEFAULT 99 SETTINGS freeze_column_defaults_on_alter = 0;
 
 SELECT 'a mutation that rewrites every column';
 SELECT arraySort(groupArray(column)) FROM system.parts_columns

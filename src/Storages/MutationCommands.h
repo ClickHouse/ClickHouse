@@ -66,6 +66,11 @@ struct MutationCommand
         REWRITE_PARTS,
         RENAME_COLUMN,
         MATERIALIZE_COLUMN,
+        /// Records, in the parts that do not store the column, the default the column had before
+        /// `ALTER TABLE ... MODIFY COLUMN ... DEFAULT` changed it (`column_name`, `data_type` and
+        /// `default_expression`), so that the rows written before the `ALTER` keep their values.
+        /// Does not write column data: only `serialization.json` of the part changes.
+        FREEZE_COLUMN_DEFAULT,
         APPLY_DELETED_MASK,
         APPLY_PATCHES,
         ALTER_WITHOUT_MUTATION, /// pure metadata command
@@ -121,6 +126,11 @@ struct MutationCommand
     /// For reads, drops and etc.
     String column_name = {};
     DataTypePtr data_type = {}; /// Maybe empty if we just want to drop column
+
+    /// For FREEZE_COLUMN_DEFAULT: the default expression the column had before the ALTER, as SQL text.
+    /// It does not read other columns. Empty if the column had no default expression (the default of
+    /// `data_type` is frozen then).
+    String default_expression = {};
 
     /// We need just clear column, not drop from metadata.
     bool clear = false;

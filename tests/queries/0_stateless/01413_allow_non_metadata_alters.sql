@@ -36,6 +36,11 @@ ALTER TABLE non_metadata_alters MODIFY COLUMN value3 UInt16 TTL value5 + INTERVA
 
 SHOW CREATE TABLE non_metadata_alters;
 
+-- A change of a default creates a mutation that records the previous default in the parts.
+ALTER TABLE non_metadata_alters MODIFY COLUMN value1 String DEFAULT 'X'; --{serverError ALTER_OF_COLUMN_IS_FORBIDDEN}
+
+SET freeze_column_defaults_on_alter = 0;
+
 ALTER TABLE non_metadata_alters MODIFY COLUMN value1 String DEFAULT 'X';
 
 ALTER TABLE non_metadata_alters MODIFY COLUMN value2 Enum8('Hello' = 1, 'World' = 2, '!' = 3);

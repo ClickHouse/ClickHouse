@@ -184,7 +184,78 @@ bool AlterConversions::isSupportedAlterMutation(MutationCommand::Type type)
 bool AlterConversions::isSupportedMetadataMutation(MutationCommand::Type type)
 {
     return type == MutationCommand::RENAME_COLUMN
-        || type == MutationCommand::DROP_COLUMN;
+        || type == MutationCommand::DROP_COLUMN
+        || type == MutationCommand::FREEZE_COLUMN_DEFAULT;
+}
+
+namespace
+{
+
+/// A drop of `n` drops `n.a` when the offsets of `Nested` are shared: the same rule as in `AlterConversions::isColumnDropped`.
+bool isNestedOf(const String & name, const String & nested_name)
+{
+    auto nested_prefix_end = name.find('.');
+    return nested_prefix_end != std::string::npos && std::string_view(name).substr(0, nested_prefix_end) == nested_name;
+}
+
+}
+
+bool AlterConversions::isColumnDroppedBy(const String & name, const String & dropped_name, bool share_nested_offsets)
+{
+    return name == dropped_name || (share_nested_offsets && isNestedOf(name, dropped_name));
+}
+
+const AlterConversions::FrozenDefault * AlterConversions::tryGetFrozenDefault(const String & name_in_part, bool share_nested_offsets) const
+{
+    auto it = frozen_defaults.find(name_in_part);
+    if (it == frozen_defaults.end())
+        return nullptr;
+
+    const auto & pending = it->second;
+
+    /// Without shared offsets a column with a dotted name is independent, and the drop of `n` does not affect `n.a`.
+    if (!share_nested_offsets || !pending.nested_dropped)
+        return &pending.frozen;
+
+    return pending.frozen_after_nested_drop ? &*pending.frozen_after_nested_drop : nullptr;
+}
+
+AlterConversions::FrozenDefaults AlterConversions::getFrozenDefaults(bool share_nested_offsets) const
+{
+    FrozenDefaults res;
+    for (const auto & [name_in_part, pending] : frozen_defaults)
+    {
+        if (const auto * frozen = tryGetFrozenDefault(name_in_part, share_nested_offsets))
+            res.emplace(name_in_part, *frozen);
+    }
+    return res;
+}
+
+std::optional<SerializationInfoByName::MissingColumnInfo> tryGetFrozenColumnDefault(
+    const SerializationInfoByName & serialization_infos,
+    const AlterConversions * alter_conversions,
+    const String & name_in_part,
+    bool share_nested_offsets,
+    bool with_pending_freezes)
+{
+    /// A column that a pending `DROP COLUMN` or `CLEAR COLUMN` drops does not take the default the part records.
+    const bool dropped = alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested_offsets);
+
+    if (!dropped)
+    {
+        /// The default recorded in the part was frozen before every pending command.
+        if (const auto * recorded = serialization_infos.getMissingColumnInfo(name_in_part); recorded && !recorded->type_name.empty())
+            return *recorded;
+    }
+
+    /// A default frozen by a pending command was frozen after the last pending drop of the column.
+    if (alter_conversions && with_pending_freezes)
+    {
+        if (const auto * frozen = alter_conversions->tryGetFrozenDefault(name_in_part, share_nested_offsets))
+            return SerializationInfoByName::MissingColumnInfo{name_in_part, frozen->type->getName(), frozen->default_expression};
+    }
+
+    return {};
 }
 
 void AlterConversions::addUpdatedColumns(const MutationCommand & command, NameSet & updated_columns)
@@ -259,7 +330,38 @@ void AlterConversions::addMutationCommand(const MutationCommand & command, const
 
         /// The reader returns the replacement column's defaults instead of the stored values.
         value_updated_columns.insert(dropped_column_name);
+
+        /// The defaults frozen before the drop belong to the dropped column.
+        frozen_defaults.erase(dropped_column_name);
+
+        /// The drop of `n` drops `n.a` as well only when the offsets of `Nested` are shared, which is known when the
+        /// default is looked up (see `tryGetFrozenDefault`).
+        for (auto & [name_in_part, pending] : frozen_defaults)
+        {
+            if (isNestedOf(name_in_part, dropped_column_name))
+            {
+                pending.nested_dropped = true;
+                pending.frozen_after_nested_drop.reset();
+            }
+        }
+
         dropped_columns.emplace(std::move(dropped_column_name));
+    }
+    else if (command.type == FREEZE_COLUMN_DEFAULT)
+    {
+        /// The part knows the column under the name it had before the pending renames.
+        String name_in_part = command.column_name;
+        if (isColumnRenamed(name_in_part))
+            name_in_part = getColumnOldName(name_in_part);
+
+        /// The first frozen default wins: it is the one the rows of the part had before all the commands.
+        FrozenDefault frozen{command.data_type, command.default_expression};
+        auto [it, inserted] = frozen_defaults.try_emplace(std::move(name_in_part));
+        auto & pending = it->second;
+        if (inserted)
+            pending.frozen = std::move(frozen);
+        else if (pending.nested_dropped && !pending.frozen_after_nested_drop)
+            pending.frozen_after_nested_drop = std::move(frozen);
     }
     else if (command.type == READ_COLUMN)
     {

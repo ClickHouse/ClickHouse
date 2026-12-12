@@ -1,0 +1,23 @@
+-- Wide
+0
+1	0	1
+2	6	7
+1	1
+2	7
+1	100
+2	106
+PREWHERE	1
+WHERE	2
+-- Compact, the default is changed without freezing
+0
+1	1
+2	61
+1	0	1
+2	6	61
+1	1
+2	61
+-- An array of a Nested data structure in a Wide part
+0
+1
+1
+1

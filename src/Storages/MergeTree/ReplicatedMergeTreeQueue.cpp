@@ -49,6 +49,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 max_postpone_time_for_failed_replicated_tasks_ms;
     extern const MergeTreeSettingsUInt64 replicated_fetches_min_part_level;
     extern const MergeTreeSettingsUInt64 replicated_fetches_min_part_level_timeout_seconds;
+    extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
 namespace ErrorCodes
@@ -2521,6 +2522,8 @@ MergeTreeData::MutationsSnapshotPtr ReplicatedMergeTreeQueue::getMutationsSnapsh
     if (!params.need_data_mutations && !params.need_alter_mutations && !need_metadata_mutations)
         return std::make_shared<MutationsSnapshot>(params, std::move(mutations_snapshot_counters), std::move(mutations_snapshot), std::move(patch_parts));
 
+    const bool share_nested_offsets = (*storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+
     std::shared_lock lock(state_mutex);
 
     for (const auto & [partition_id, mutations] : mutations_by_partition)
@@ -2540,10 +2543,30 @@ MergeTreeData::MutationsSnapshotPtr ReplicatedMergeTreeQueue::getMutationsSnapsh
             if (seen_all_data_mutations && seen_all_metadata_mutations)
                 break;
 
-            if (mutation_version > max_mutation_version_to_include)
-                continue;
-
             auto alter_version = status->entry->alter_version;
+
+            if (mutation_version > max_mutation_version_to_include)
+            {
+                /// Only an ALTER that the parts have not passed, and that the metadata of the snapshot contains, is of interest.
+                if (alter_version == -1 || seen_all_metadata_mutations
+                    || alter_version > params.metadata_version || alter_version <= params.min_part_metadata_version)
+                    continue;
+
+                auto commands_above_max_version = MergeTreeData::IMutationsSnapshot::getCommandsAppliedAboveMaxMutationVersion(
+                    status->entry->commands, partition_id, share_nested_offsets);
+                if (!commands_above_max_version.empty())
+                {
+                    incrementMutationsCounters(mutations_snapshot_counters, commands_above_max_version);
+
+                    /// The other commands of the mutation must not be applied to the parts, so the snapshot gets a copy
+                    /// of the entry without them.
+                    auto entry_above_max_version = std::make_shared<ReplicatedMergeTreeMutationEntry>(*status->entry);
+                    entry_above_max_version->commands = std::move(commands_above_max_version);
+                    partition_snapshot.emplace(mutation_version, std::move(entry_above_max_version));
+                }
+                continue;
+            }
+
             if (alter_version != -1)
             {
                 if (seen_all_metadata_mutations || alter_version > params.metadata_version)

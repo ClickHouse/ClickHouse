@@ -39,6 +39,7 @@ ALTER TABLE alter_default MODIFY COLUMN value UInt16 DEFAULT 100;
 
 SHOW CREATE TABLE alter_default;
 
+-- The rows that existed before the default was changed keep the previous one (see `freeze_column_defaults_on_alter`).
 SELECT sum(value) from alter_default;
 
 ALTER TABLE alter_default MODIFY COLUMN value UInt8 DEFAULT 10;

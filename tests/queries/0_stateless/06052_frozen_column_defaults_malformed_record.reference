@@ -1,0 +1,12 @@
+-- arrayJoin
+recorded	1	0
+replaced: 1
+other columns	1
+requires ARRAY JOIN
+(CORRUPTED_DATA)
+-- A subquery
+recorded	1	0
+replaced: 1
+other columns	1
+contains a subquery
+(CORRUPTED_DATA)
