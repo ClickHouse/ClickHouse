@@ -62,58 +62,59 @@ UInt64 xxh3(std::string_view value)
 }
 #pragma clang diagnostic pop
 
-/// Inserts a hash of the key of each row that `selector` selects and `skip` does not skip into `sketch`. It combines XXH3 of
-/// each `String` column with the weak hash of each other column.
-void sketchKeyColumns(
-    std::span<const IColumn * const> key_columns, const ScatteredBlock::Selector & selector, const UInt8 * skip, JoinKeySketch & sketch)
+/// Inserts a hash of the key of each row of `rows` into `sketch`. It combines XXH3 of each `String` column with the weak hash of
+/// each other column. With `ASOF`, the last key column is not part of the key.
+void sketchKeyColumns(const HashJoinTable::InsertRows & rows, bool is_asof_join, JoinKeySketch & sketch)
 {
+    const auto & selector = rows.selector;
+    if (selector.size() == 0)
+        return;
+    const std::span<const IColumn * const> key_columns(rows.key_columns.data(), rows.key_columns.size() - is_asof_join);
     chassert(!key_columns.empty());
-    static constexpr size_t chunk_rows = 256;
-    UInt32 weak_hashes[chunk_rows];
-    UInt64 key_hashes[chunk_rows];
-    const auto hash_range = [&](size_t begin, size_t end, UInt64 * out)
-    {
-        for (size_t i = 0; i < key_columns.size(); ++i)
-        {
-            const auto combine = [&](size_t row, UInt64 hash)
-            { out[row - begin] = i == 0 ? hash : CityHash_v1_0_2::Hash128to64({out[row - begin], hash}); };
-            if (const auto * string_column = typeid_cast<const ColumnString *>(key_columns[i]))
-            {
-                for (size_t row = begin; row < end; ++row)
-                    combine(row, xxh3(string_column->getDataAt(row)));
-            }
-            else
-            {
-                key_columns[i]->computeHashInto(begin, end, weak_hashes, /*initial=*/true);
-                for (size_t row = begin; row < end; ++row)
-                    combine(row, weak_hashes[row - begin]);
-            }
-        }
-    };
+    IColumn::Filter skip_buffer;
+    const UInt8 * skip = buildRowSkipData(rows.null_map, rows.join_mask, skip_buffer);
+    const auto is_taken = [&](size_t row) { return !skip || !skip[row]; };
+    /// Within its range, `selector` leaves out only the rows with a `NULL` in the `ASOF` column.
+    const size_t first = selector[0];
+    const size_t last = selector[selector.size() - 1] + 1;
 
+    /// One call per column: the weak hash of some columns, e.g. `Variant`, hashes all their rows at each call.
+    PaddedPODArray<UInt64> key_hashes(last - first);
+    PaddedPODArray<UInt32> weak_hashes;
+    for (size_t i = 0; i < key_columns.size(); ++i)
+    {
+        const auto combine = [&](size_t row, UInt64 hash)
+        {
+            UInt64 & key_hash = key_hashes[row - first];
+            key_hash = i == 0 ? hash : CityHash_v1_0_2::Hash128to64({key_hash, hash});
+        };
+        if (const auto * string_column = typeid_cast<const ColumnString *>(key_columns[i]))
+        {
+            for (size_t row = first; row < last; ++row)
+                if (is_taken(row))
+                    combine(row, xxh3(string_column->getDataAt(row)));
+        }
+        else
+        {
+            weak_hashes.resize(last - first);
+            key_columns[i]->computeHashInto(first, last, weak_hashes.data(), /*initial=*/true);
+            for (size_t row = first; row < last; ++row)
+                if (is_taken(row))
+                    combine(row, weak_hashes[row - first]);
+        }
+    }
+
+    const auto insert = [&](size_t row)
+    {
+        if (is_taken(row))
+            sketch.insert(joinKeySketchHash(key_hashes[row - first]));
+    };
     if (selector.isContinuousRange())
-    {
-        const auto [first, last] = selector.getRange();
-        for (size_t begin = first; begin < last; begin += chunk_rows)
-        {
-            const size_t end = std::min(last, begin + chunk_rows);
-            hash_range(begin, end, key_hashes);
-            for (size_t row = begin; row < end; ++row)
-                if (!skip || !skip[row])
-                    sketch.insert(joinKeySketchHash(key_hashes[row - begin]));
-        }
-    }
+        for (size_t row = first; row < last; ++row)
+            insert(row);
     else
-    {
         for (const size_t row : selector)
-        {
-            if (skip && skip[row])
-                continue;
-            UInt64 key_hash = 0;
-            hash_range(row, row + 1, &key_hash);
-            sketch.insert(joinKeySketchHash(key_hash));
-        }
-    }
+            insert(row);
     sketch.markChanged();
 }
 
@@ -363,19 +364,10 @@ void HashJoinTable::sketchKeysTyped(const InsertRows & rows, JoinKeySketch & ske
     if (!num_rows)
         return;
 
-    IColumn::Filter skip_buffer;
-    const UInt8 * skip = buildRowSkipData(rows.null_map, rows.join_mask, skip_buffer);
-    /// The key of a `hashed` map, and a packed `String` of 16 bytes or more, is a `SipHash`, which the insert computes again.
-    if constexpr (
-        TYPE == Type::hashed || TYPE == Type::two_level_hashed || TYPE == Type::key_packed_string
-        || TYPE == Type::two_level_key_packed_string)
-    {
-        sketchKeyColumns({rows.key_columns.data(), rows.key_columns.size() - is_asof_join}, selector, skip, sketch);
-        return;
-    }
-
     [[maybe_unused]] const Map & map = typedMap<TYPE, Maps>(*this);
     KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(rows.key_columns, key_sizes);
+    IColumn::Filter skip_buffer;
+    const UInt8 * skip = buildRowSkipData(rows.null_map, rows.join_mask, skip_buffer);
     /// Within its range, `selector` leaves out only the rows with a `NULL` in the `ASOF` column, whose keys are built but not read.
     if constexpr (PreparedKeyGetter<KeyGetter>)
         key_getter.prepareRange({selector[0], selector[num_rows - 1] + 1}, key_getter.skipOrAllSelected(skip));
@@ -441,7 +433,17 @@ void HashJoinTable::sketchKeys(const InsertRows & rows, JoinKeySketch & sketch) 
         [&](const auto & maps_)
         {
             using Maps = std::decay_t<decltype(maps_)>;
-            dispatchType([&]<Type TYPE>() { sketchKeysTyped<TYPE, Maps>(rows, sketch); });
+            dispatchType(
+                [&]<Type TYPE>()
+                {
+                    /// A `hashed` key, and a packed `String` key of 16 bytes or more, is a `SipHash` of the key columns.
+                    if constexpr (
+                        TYPE == Type::hashed || TYPE == Type::two_level_hashed || TYPE == Type::key_packed_string
+                        || TYPE == Type::two_level_key_packed_string)
+                        sketchKeyColumns(rows, std::is_same_v<Maps, HashJoin::MapsAsof>, sketch);
+                    else
+                        sketchKeysTyped<TYPE, Maps>(rows, sketch);
+                });
         },
         maps);
 }
