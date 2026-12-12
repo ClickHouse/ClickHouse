@@ -172,6 +172,7 @@ public:
     CancellationCode killPartMoveToShard(const UUID & task_uuid);
 
     std::vector<Entry> getEntries();
+    std::vector<Entry> readEntries(const zkutil::ZooKeeperPtr & zk) const;
 
 private:
     void run();

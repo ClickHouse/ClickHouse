@@ -76,6 +76,7 @@ struct LightweightUpdateHolderInKeeper
     zkutil::ZooKeeperPtr zookeeper;
     zkutil::EphemeralNodeHolderPtr lock;
     PartitionBlockNumbersHolder partition_block_numbers;
+    std::optional<int32_t> pinned_part_uuids_version;
 };
 
 UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands, const ContextPtr & context);
