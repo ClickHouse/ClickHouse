@@ -342,7 +342,7 @@ private:
 
         void addCreatingSetsStep(QueryPlan &, ContextPtr) const;
 
-        ContextPtr getContext() const { return policy_context; }
+        [[nodiscard]] ContextPtr getContext() const { return policy_context; }
 
     private:
         ContextPtr policy_context;

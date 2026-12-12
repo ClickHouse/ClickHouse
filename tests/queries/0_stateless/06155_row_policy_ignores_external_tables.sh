@@ -225,6 +225,9 @@ echo -n "N8 a MATERIALIZED CTE in the policy (t1): "
 native "${U}" allowed "SELECT DISTINCT secret FROM protected_mcte ORDER BY secret SETTINGS enable_materialized_cte = 1" 2
 echo -n "N9 a MATERIALIZED CTE that a distributed read in the policy uses (t1): "
 native "${U}" allowed "SELECT DISTINCT secret FROM protected_mcte2 ORDER BY secret SETTINGS enable_materialized_cte = 1, prefer_localhost_replica = 0" 2
+# Same text as the policy's subquery, another table: if the two shared one set, NOT IN would return nothing.
+echo -n "N10 the reader's NOT IN repeats the policy's subquery (t1): "
+native "${U}" allowed "SELECT secret FROM protected_sub WHERE tenant NOT IN (SELECT tenant FROM allowed) ORDER BY secret" 2
 
 echo "-- T: table functions in the policy"
 echo -n "T1 view() (t1): "; native "${U}" allowed "SELECT secret FROM protected_tv ORDER BY secret" 2
