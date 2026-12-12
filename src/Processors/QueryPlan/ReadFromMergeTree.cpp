@@ -28,6 +28,7 @@
 #include <Formats/FormatSettings.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
@@ -47,6 +48,7 @@
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Interpreters/InterpreterSelectQuery.h>
+#include <Interpreters/ITokenizer.h>
 #include <Interpreters/PredicateStatisticsLog.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -77,6 +79,8 @@
 #include <Storages/MergeTree/ConditionTemplate.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
+#include <Storages/MergeTree/MergeTreeIndexTextPostprocessor.h>
+#include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
 #include <Storages/MergeTree/MergeTreeIndexReadResultPool.h>
 #include <Storages/MergeTree/MergeTreeIndexVectorSimilarity.h>
 #include <Storages/MergeTree/MergeTreePrefetchedReadPool.h>
@@ -3714,6 +3718,182 @@ void ReadFromMergeTree::copyJoinRuntimeFilterIndexAnalysisDescriptors(const Read
         addJoinRuntimeFilterIndexAnalysisOnDataRead(descr);
 }
 
+/// Text-search functions whose rows `processAndOptimizeTextIndexFunctions` evaluates with the haystack's text index transforms.
+static bool isTextIndexTransformedFunction(const String & name)
+{
+    return name == "hasToken" || name == "hasAnyTokens" || name == "hasAllTokens" || name == "hasPhrase";
+}
+
+/// Visits the nodes of `dag` and of the `indexHint` arguments in it, which the indexes analyze from the hint's own DAG.
+static void visitNodesWithIndexHints(const ActionsDAG & dag, const std::function<void(const ActionsDAG::Node &)> & visit)
+{
+    for (const auto & node : dag.getNodes())
+    {
+        visit(node);
+        if (node.type == ActionsDAG::ActionType::FUNCTION)
+            if (const auto * index_hint = FunctionIndexHint::tryGet(node.function_base))
+                visitNodesWithIndexHints(index_hint->getActions(), visit);
+    }
+}
+
+/// Replaces in `copy`, a clone of `dag` by `mapping`, every node `is_hidden` selects, also in `indexHint` arguments,
+/// by an input named outside `taken_names`. Returns whether it replaced any.
+static bool hideNodes(
+    ActionsDAG & copy,
+    const ActionsDAG & dag,
+    const ActionsDAG::NodeMapping & mapping,
+    const std::function<bool(const ActionsDAG::Node &)> & is_hidden,
+    NameSet & taken_names)
+{
+    UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> hidden_inputs;
+    bool hidden_any = false;
+
+    for (const auto & node : dag.getNodes())
+    {
+        if (node.type != ActionsDAG::ActionType::FUNCTION)
+            continue;
+
+        const auto * node_copy = mapping.at(&node);
+        if (const auto * index_hint = FunctionIndexHint::tryGet(node.function_base))
+        {
+            ActionsDAG::NodeMapping hint_mapping;
+            auto hint_copy = index_hint->getActions().clone(hint_mapping);
+            if (!hideNodes(hint_copy, index_hint->getActions(), hint_mapping, is_hidden, taken_names))
+                continue;
+
+            auto hidden_hint = std::make_shared<FunctionIndexHint>();
+            hidden_hint->setActions(ActionsDAG::cloneSubDAG(hint_copy.getOutputs(), /* remove_aliases */ true));
+            hidden_hint->setImplied(index_hint->isImplied());
+            const auto & hint_node = copy.addFunction(
+                std::make_shared<FunctionToOverloadResolverAdaptor>(std::move(hidden_hint)), node_copy->children, node_copy->result_name);
+            copy.replaceWithAlias(node_copy, hint_node);
+            hidden_any = true;
+        }
+        else if (is_hidden(node))
+        {
+            auto [it, inserted] = hidden_inputs.try_emplace(node.result_name, nullptr);
+            if (inserted)
+            {
+                String name = "__hidden_" + node.result_name;
+                while (taken_names.contains(name))
+                    name = "_" + name;
+                taken_names.insert(name);
+                it->second = &copy.addInput(std::move(name), node.result_type);
+            }
+
+            copy.replaceWithAlias(node_copy, *it->second);
+            hidden_any = true;
+        }
+    }
+
+    return hidden_any;
+}
+
+/// Returns `filter` with every text-search call the rows evaluate with text index transforms replaced by an input no index
+/// can bind, or `filter` itself if there is none: only the text index analyzes such a call as the rows evaluate it.
+static ReadFromMergeTree::IndexAnalysisFilter hideTextIndexTransformedCalls(
+    const ReadFromMergeTree::IndexAnalysisFilter & filter,
+    const StorageMetadataPtr & metadata_snapshot,
+    const MergeTreeSettings & data_settings,
+    const ContextPtr & query_context)
+{
+    if (!filter.dag || !filter.dag->predicate)
+        return filter;
+
+    const auto & dag = *filter.dag->dag;
+    auto is_candidate = [](const ActionsDAG::Node & node)
+    {
+        return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base
+            && isTextIndexTransformedFunction(node.function_base->getName());
+    };
+    bool has_candidate = false;
+    visitNodesWithIndexHints(dag, [&](const ActionsDAG::Node & node) { has_candidate = has_candidate || is_candidate(node); });
+    if (!has_candidate)
+        return filter;
+
+    /// A text index condition points into the tokenizer of its index helper.
+    VectorWithMemoryTracking<std::pair<MergeTreeIndexPtr, MergeTreeIndexConditionPtr>> text_indexes;
+    for (const auto & index : metadata_snapshot->getSecondaryIndices())
+    {
+        if (index.type != "text")
+            continue;
+
+        auto index_helper = MergeTreeIndexFactory::instance().get(metadata_snapshot, index, data_settings);
+        if (!index_helper->isTextIndex())
+            continue;
+
+        auto condition = index_helper->createIndexCondition(/* predicate */ nullptr, query_context);
+        text_indexes.emplace_back(std::move(index_helper), std::move(condition));
+    }
+    if (text_indexes.empty())
+        return filter;
+
+    auto is_transformed_by_text_index = [&](const ActionsDAG::Node & node)
+    {
+        if (node.children.size() < 2 || node.children.size() > 3)
+            return false;
+
+        const auto * needle = node.children[1];
+        if (needle->type != ActionsDAG::ActionType::COLUMN || !needle->column || needle->column->onlyNull())
+            return false;
+
+        const auto function_name = node.function_base->getName();
+        ActionsDAGWithInversionPushDown canonical_dag(&node, query_context, /* boolean_context */ false);
+        const auto & canonical_node = canonical_dag.predicate ? *canonical_dag.predicate : node;
+
+        for (const auto & text_index : text_indexes)
+        {
+            const auto & text_condition = typeid_cast<const MergeTreeIndexConditionText &>(*text_index.second);
+            if (text_condition.getHeader().columns() != 1 || !text_condition.createTextSearchQuery(canonical_node)
+                || !text_condition.canAnswerFunctionNode(node))
+                continue;
+
+            const auto preprocessor = text_condition.getPreprocessor();
+            const auto postprocessor = text_condition.getPostprocessor();
+            const auto * tokenizer = text_condition.getTokenizer();
+
+            if (postprocessor && postprocessor->hasActions())
+                return true;
+
+            if (preprocessor && preprocessor->hasActions() && !canonical_node.children.empty()
+                && text_condition.isIndexExpression(*canonical_node.children.front()))
+                return true;
+
+            /// Without a tokenizer argument, these functions split by non-alpha characters.
+            if (function_name != "hasToken" && node.children.size() == 2 && tokenizer
+                && tokenizer->getType() != ITokenizer::Type::SplitByNonAlpha)
+                return true;
+        }
+        return false;
+    };
+
+    NameSet taken_names;
+    visitNodesWithIndexHints(dag, [&](const ActionsDAG::Node & node)
+    {
+        if (node.type == ActionsDAG::ActionType::INPUT)
+            taken_names.insert(node.result_name);
+    });
+    for (const auto & column : metadata_snapshot->getColumns())
+        taken_names.insert(column.name);
+    for (const auto & name : metadata_snapshot->getPrimaryKey().column_names)
+        taken_names.insert(name);
+    for (const auto & name : metadata_snapshot->getSortingKey().column_names)
+        taken_names.insert(name);
+    for (const auto & index : metadata_snapshot->getSecondaryIndices())
+        taken_names.insert(index.column_names.begin(), index.column_names.end());
+
+    ActionsDAG::NodeMapping mapping;
+    ActionsDAG hidden_dag = dag.clone(mapping);
+    auto is_hidden = [&](const ActionsDAG::Node & node) { return is_candidate(node) && is_transformed_by_text_index(node); };
+    if (!hideNodes(hidden_dag, dag, mapping, is_hidden, taken_names))
+        return filter;
+
+    /// The push-down drops the aliases, so no node keeps the name of a hidden call.
+    return {
+        std::make_shared<ActionsDAGWithInversionPushDown>(mapping.at(filter.dag->predicate), query_context, /* boolean_context */ true),
+        /* skip_constant_folding */ true};
+}
+
 void ReadFromMergeTree::buildPartitionPruningIndexes(
     Indexes & indexes,
     const std::shared_ptr<ActionsDAGWithInversionPushDown> & filter_dag_ptr,
@@ -3842,6 +4022,7 @@ void ReadFromMergeTree::buildKeyConditions(
 void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
     ReadFromMergeTree::Indexes & indexes,
     const IndexAnalysisFilter & filter,
+    const IndexAnalysisFilter & text_index_filter,
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeSettings & data_settings,
     [[maybe_unused]] const std::optional<VectorSearchParameters> & vector_search_parameters,
@@ -3914,7 +4095,8 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
             };
         }
 
-        auto condition_template = std::make_shared<ConditionTemplate<MergeTreeIndexConditionPtr>>(filter.dag, std::move(factory), metadata_snapshot, query_context, filter.skip_constant_folding);
+        const auto & index_filter = index_helper->isTextIndex() ? text_index_filter : filter;
+        auto condition_template = std::make_shared<ConditionTemplate<MergeTreeIndexConditionPtr>>(index_filter.dag, std::move(factory), metadata_snapshot, query_context, index_filter.skip_constant_folding);
 
         const auto & unsubstituted = condition_template->generateUnsubstituted();
         if (unsubstituted && !unsubstituted->alwaysUnknownOrTrue())
@@ -3995,8 +4177,11 @@ void ReadFromMergeTree::buildIndexes(
 
     const auto filter = prepareIndexAnalysisFilter(
         filter_actions_dag_, data.merging_params, *metadata_snapshot, query_info_.isFinal(), query_context, skip_partition_pruning_);
+    const auto other_indexes_filter = hideTextIndexTransformedCalls(filter, metadata_snapshot, *data.getSettings(), query_context);
+    /// The disjunction analysis matches all index conditions by RPN position, so none folds partition values if a call is hidden.
+    const IndexAnalysisFilter text_index_filter{filter.dag, filter.skip_constant_folding || other_indexes_filter.dag != filter.dag};
 
-    buildKeyConditions(indexes, filter, metadata_snapshot, query_context);
+    buildKeyConditions(indexes, other_indexes_filter, metadata_snapshot, query_context);
 
     buildPartitionPruningIndexes(*indexes, filter.dag, data, query_context, metadata_snapshot, skip_partition_pruning_);
 
@@ -4004,8 +4189,8 @@ void ReadFromMergeTree::buildIndexes(
         = MergeTreeDataSelectExecutor::filterPartsByVirtualColumns(metadata_snapshot, data, parts, filter.dag->predicate, query_context);
 
     buildOffsetAndSkipIndexConditions(
-        *indexes, filter, metadata_snapshot, *data.getSettings(), vector_search_parameters, top_k_filter_info, query_context,
-        query_info_.isFinal());
+        *indexes, other_indexes_filter, text_index_filter, metadata_snapshot, *data.getSettings(), vector_search_parameters,
+        top_k_filter_info, query_context, query_info_.isFinal());
 }
 
 String SkipIndexOrderCache::makeKey(const IMergeTreeDataPart & part)
