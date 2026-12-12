@@ -304,10 +304,10 @@ private:
     const ColumnType * getRawColumnPtr() const { return assert_cast<const ColumnType *>(column_holder.get()); }
 
     /// `src` must be `ColumnType` or `Nullable(ColumnType)`.
-    std::pair<const ColumnType *, const NullMap *> getValuesAndNullMap(const IColumn & src) const;
+    std::pair<const ColumnType *, std::optional<NullMapView>> getValuesAndNullMap(const IColumn & src) const;
 
     /// The NULL and default value rules of `uniqueInsertRangeFrom`. Returns nothing for any other value.
-    ALWAYS_INLINE std::optional<size_t> getSpecialValueIndex(const ColumnType & src, const NullMap * null_map, size_t row) const;
+    ALWAYS_INLINE std::optional<size_t> getSpecialValueIndex(const ColumnType & src, std::optional<NullMapView> null_map, size_t row) const;
 
     template <typename IndexType>
     MutableColumnPtr uniqueInsertRangeImpl(
@@ -561,15 +561,15 @@ void ColumnUnique<ColumnType>::uniqueInsertRowsFrom(const IColumn & src, std::sp
 }
 
 template <typename ColumnType>
-std::pair<const ColumnType *, const NullMap *> ColumnUnique<ColumnType>::getValuesAndNullMap(const IColumn & src) const
+std::pair<const ColumnType *, std::optional<NullMapView>> ColumnUnique<ColumnType>::getValuesAndNullMap(const IColumn & src) const
 {
     const ColumnType * src_column = nullptr;
-    const NullMap * null_map = nullptr;
+    std::optional<NullMapView> null_map;
 
     if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&src))
     {
         src_column = typeid_cast<const ColumnType *>(&nullable_column->getNestedColumn());
-        null_map = &nullable_column->getNullMapData();
+        null_map = nullable_column->getNullMapData();
     }
     else
         src_column = typeid_cast<const ColumnType *>(&src);
@@ -582,7 +582,7 @@ std::pair<const ColumnType *, const NullMap *> ColumnUnique<ColumnType>::getValu
 }
 
 template <typename ColumnType>
-std::optional<size_t> ColumnUnique<ColumnType>::getSpecialValueIndex(const ColumnType & src, const NullMap * null_map, size_t row) const
+std::optional<size_t> ColumnUnique<ColumnType>::getSpecialValueIndex(const ColumnType & src, std::optional<NullMapView> null_map, size_t row) const
 {
     if (null_map && (*null_map)[row])
         return getNullValueIndex();
@@ -732,6 +732,9 @@ int ColumnUnique<ColumnType>::compareAt(size_t n, size_t m, const IColumn & rhs,
 int ColumnUnique<ColumnType>::doCompareAt(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint) const
 #endif
 {
+    const auto & rhs_unique = assert_cast<const ColumnUnique<ColumnType> &>(rhs);
+    chassert(is_nullable == rhs_unique.is_nullable);
+
     if (is_nullable)
     {
         /// See ColumnNullable::compareAt
@@ -746,8 +749,8 @@ int ColumnUnique<ColumnType>::doCompareAt(size_t n, size_t m, const IColumn & rh
         }
     }
 
-    const auto & column_unique = static_cast<const IColumnUnique &>(rhs);
-    return getNestedColumn()->compareAt(n, m, *column_unique.getNestedColumn(), nan_direction_hint);
+    /// A nullable dictionary keeps NULL only at index 0, so the other indexes compare as the values of `column_holder`.
+    return getRawColumnPtr()->compareAt(n, m, *rhs_unique.getRawColumnPtr(), nan_direction_hint);
 }
 
 template <typename IndexType>
@@ -980,6 +983,8 @@ extern template class ColumnUnique<ColumnInt128>;
 extern template class ColumnUnique<ColumnUInt128>;
 extern template class ColumnUnique<ColumnInt256>;
 extern template class ColumnUnique<ColumnUInt256>;
+extern template class ColumnUnique<ColumnInt512>;
+extern template class ColumnUnique<ColumnUInt512>;
 extern template class ColumnUnique<ColumnBFloat16>;
 extern template class ColumnUnique<ColumnFloat32>;
 extern template class ColumnUnique<ColumnFloat64>;
@@ -994,5 +999,6 @@ extern template class ColumnUnique<ColumnDecimal<Decimal32>>;
 extern template class ColumnUnique<ColumnDecimal<Decimal64>>;
 extern template class ColumnUnique<ColumnDecimal<Decimal128>>;
 extern template class ColumnUnique<ColumnDecimal<Decimal256>>;
+extern template class ColumnUnique<ColumnDecimal<Decimal512>>;
 
 }

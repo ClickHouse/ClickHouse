@@ -180,6 +180,10 @@ if (TARGET ch_contrib::sz3)
     target_link_libraries (clickhouse_compression PUBLIC ch_contrib::sz3)
 endif()
 
+if (TARGET ch_contrib::misa77)
+    target_link_libraries (clickhouse_compression PRIVATE ch_contrib::misa77)
+endif()
+
 add_headers_and_sources(dbms Disks/IO)
 add_headers_and_sources(dbms Disks/DiskObjectStorage)
 add_headers_and_sources(dbms Disks/DiskObjectStorage/Replication)
@@ -197,9 +201,21 @@ if (TARGET ch_contrib::sqlite)
     add_headers_and_sources(dbms Databases/SQLite)
 endif()
 
-if (TARGET ch_contrib::rdkafka)
+if (USE_KAFKA)
     add_headers_and_sources(dbms Storages/Kafka)
 endif()
+
+# The Kafka protocol client; compiled regardless of `USE_KAFKA` (it needs only the libraries that are always built).
+# Its record-batch codec links the always-built compression codecs below (snappy is
+# optional and guarded by USE_SNAPPY in the sources).
+# Not on Windows: its transport is written for POSIX sockets (it waits with `poll` on a socket together
+# with a pipe), and the table engines that use it are switched off there, see `cmake/target.cmake`.
+if (NOT OS_WINDOWS)
+    add_headers_and_sources(dbms Storages/Kafka/Clients)
+    add_headers_and_sources(dbms Storages/Kafka/Clients/Net)
+    add_headers_and_sources(dbms Storages/Kafka/Clients/Protocol)
+    add_headers_and_sources(dbms Storages/Kafka/Clients/Protocol/Messages)
+endif ()
 
 if (USE_NATS)
     add_headers_and_sources(dbms Storages/NATS)
@@ -231,8 +247,12 @@ add_headers_and_sources(dbms Common/Scheduler/Workload)
 
 add_headers_and_sources(dbms Core/YTsaurus)
 add_headers_and_sources(dbms Storages/YTsaurus)
+add_headers_and_sources(dbms Core/Oracle)
+add_headers_and_sources(dbms Storages/Oracle)
 add_headers_and_sources(dbms Storages/BigQuery)
 add_headers_and_sources(dbms Storages/Elasticsearch)
+add_headers_and_sources(dbms Core/MSSQL)
+add_headers_and_sources(dbms Storages/MSSQL)
 
 add_headers_and_sources(dbms Core/Streaming)
 add_headers_and_sources(dbms Storages/Streaming)
@@ -435,6 +455,7 @@ add_object_library(clickhouse_interpreters_jit Interpreters/JIT)
 add_object_library(clickhouse_interpreters_wasm Interpreters/WebAssembly)
 add_object_library(clickhouse_interpreters_merge_tree_transaction Interpreters/MergeTreeTransaction)
 add_object_library(clickhouse_interpreters_streaming Interpreters/Streaming)
+add_object_library(clickhouse_interpreters_system_commands Interpreters/SystemCommands)
 add_object_library(clickhouse_columns Columns)
 add_object_library(clickhouse_storages Storages)
 
@@ -463,6 +484,7 @@ add_object_library(clickhouse_storages_time_series Storages/TimeSeries)
 add_object_library(clickhouse_storages_time_series_prometheus_query_to_sql Storages/TimeSeries/PrometheusQueryToSQL)
 add_object_library(clickhouse_storages_arrowflight Storages/ArrowFlight)
 add_object_library(clickhouse_client Client)
+add_object_library(clickhouse_client_line_editor Client/LineEditor)
 # Always compile this file with the highest possible level of optimizations, even in Debug builds.
 # https://github.com/ClickHouse/ClickHouse/issues/65745
 set_source_files_properties(Client/ClientApplicationBaseParser.cpp PROPERTIES COMPILE_FLAGS "-O3")
@@ -744,15 +766,6 @@ if (TARGET ch_contrib::fastpfor)
     target_link_libraries(dbms PUBLIC ch_contrib::fastpfor)
 endif()
 
-if (TARGET ch_contrib::rdkafka)
-    target_link_libraries(dbms PUBLIC ch_contrib::rdkafka ch_contrib::cppkafka)
-endif()
-
-
-if (TARGET ch_contrib::sasl2)
-    target_link_libraries(dbms PRIVATE ch_contrib::sasl2)
-endif()
-
 if (TARGET ch_contrib::krb5)
     target_link_libraries(dbms PRIVATE ch_contrib::krb5)
     target_link_libraries(clickhouse_compression PRIVATE ch_contrib::krb5)
@@ -808,13 +821,15 @@ target_link_libraries(dbms PUBLIC
     ch_contrib::driftsort)
 
 target_link_libraries(dbms PRIVATE ch_contrib::zstd)
+# gzip support of the Kafka protocol client (Storages/Kafka/Clients/Protocol/Compression.cpp).
+target_link_libraries(dbms PRIVATE ch_contrib::zlib)
 
 if (TARGET ch_contrib::simdcomp)
     target_link_libraries (dbms PRIVATE ch_contrib::simdcomp)
 endif()
 
 target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::zstd)
-target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::xz)
+target_link_libraries(clickhouse_common_io PUBLIC clickhouse_lzma)
 
 if (TARGET ch_contrib::pocketfft)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::pocketfft)
@@ -919,8 +934,12 @@ if (TARGET ch_contrib::brotli)
     target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::brotli)
 endif()
 
+# `crc32c` is always built (see contrib/CMakeLists.txt); the snappy framing format and
+# the Kafka protocol client (Storages/Kafka/Clients) depend on it.
+target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::crc32c)
+
 if (TARGET ch_contrib::snappy)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::snappy ch_contrib::crc32c)
+    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::snappy)
 endif()
 
 if (TARGET ch_contrib::sqlite)
@@ -974,10 +993,6 @@ endif()
 if (TARGET ch_contrib::libarchive)
     target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::libarchive)
 endif()
-
-if (TARGET ch_contrib::minizip)
-    target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::minizip)
-endif ()
 
 if (TARGET ch_contrib::simdjson)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::simdjson)
@@ -1049,6 +1064,7 @@ if (ENABLE_TESTS)
 
     # attach all dbms gtest sources
     grep_gtest_sources("${ClickHouse_SOURCE_DIR}/src" dbms_gtest_sources)
+    list(FILTER dbms_gtest_sources EXCLUDE REGEX "(^|/)gtest_wyrd[^/]*\\.cpp$")
     clickhouse_add_executable(unit_tests_dbms ${dbms_gtest_sources})
     add_dependencies (unit_tests_dbms clickhouse-microbenchmarks-objects)
 
@@ -1058,6 +1074,8 @@ if (ENABLE_TESTS)
         # gtest prints pointers in its assertion messages, so the ban on printing of pointers (see the root CMakeLists.txt) is lifted for tests.
         -UFMT_DISALLOW_POINTERS
         -U_LIBCPP_DISALLOW_PRINTING_POINTERS
+        # gtest prints std::chrono values with their operator<<, which LIBCXX_NO_TRANSITIVE_FORMAT_INCLUDE leaves to <format>.
+        -U_LIBCPP_NO_TRANSITIVE_FORMAT_INCLUDE
     )
 
     target_compile_definitions(unit_tests_dbms PRIVATE
@@ -1071,7 +1089,6 @@ if (ENABLE_TESTS)
         clickhouse_aggregate_functions
         clickhouse_parsers
         clickhouse_storages_system
-        clickhouse_wyrd
         dbms
         clickhouse_common_zookeeper_base
         clickhouse_common_config
@@ -1136,17 +1153,9 @@ if (ENABLE_TESTS)
 endif ()
 
 if (ENABLE_TESTS)
-    macro (grep_wyrd_gtest_sources BASE_DIR DST_VAR)
-        file(GLOB_RECURSE "${DST_VAR}" CONFIGURE_DEPENDS RELATIVE "${BASE_DIR}" "gtest_wyrd*.cpp")
-    endmacro()
+    get_property(wyrd_tests_sources GLOBAL PROPERTY CLICKHOUSE_WYRD_TESTS_SOURCES)
+    clickhouse_add_executable(unit_tests_wyrd ${wyrd_tests_sources})
 
-    # attach all wyrd gtest sources
-    grep_wyrd_gtest_sources("${ClickHouse_SOURCE_DIR}/src" wyrd_gtest_sources)
-    clickhouse_add_executable(unit_tests_wyrd ${wyrd_gtest_sources})
-
-    # `dbms` references symbols defined in `clickhouse_functions` and `clickhouse_storages_system`
-    # (e.g. `StorageSystemNumbers`, `clearPointInPolygonCache`). Builds without function and data
-    # sections (the coverage build) cannot drop these references, so the libraries must be linked.
     target_link_libraries(unit_tests_wyrd PRIVATE
         clickhouse_wyrd_enabled
         clickhouse_functions

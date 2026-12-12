@@ -1,6 +1,6 @@
 from praktika import Job, Workflow
 
-from ci.defs.defs import BASE_BRANCH, SECRETS, RunnerLabels
+from ci.defs.defs import BASE_BRANCH, GH_AUTH_WRITE_LAMBDA_NAME, SECRETS, RunnerLabels
 
 # Nightly sync of the ClickHouse Cloud API reference docs from the live OpenAPI
 # spec (https://api.clickhouse.cloud/v1). The job regenerates the per-endpoint
@@ -19,12 +19,15 @@ workflow = Workflow.Config(
             command="python3 ./ci/jobs/cloud_api_docs_nightly.py",
             runs_on=RunnerLabels.ARM_TINY,
             enable_gh_auth=True,
+            # Opens/refreshes the bot PR, so it needs the write-capable minter
+            # rather than the minimal-scope default.
+            gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
         ),
     ],
     secrets=SECRETS,
     enable_report=True,
     enable_cidb=False,
-    cron_schedules=["13 7 * * *"],
+    cron_schedules=["0 14 * * *"],
 )
 
 WORKFLOWS = [
