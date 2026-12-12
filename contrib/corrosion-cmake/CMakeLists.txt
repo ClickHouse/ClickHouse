@@ -480,56 +480,86 @@ function(_clickhouse_set_rust_lib_location target_name location)
     endforeach()
 endfunction()
 
-# Post-process the static library of a Rust crate with
-#     bash SCRIPT <library.a> ARGS...
-# where SCRIPT rewrites the library in place.
+# Post-process the static library of a Rust crate with `cmake/postprocess_rust_lib.sh`: localize the C symbols that
+# the reference libraries recorded by `clickhouse_config_crate_flags` define too, and, with STRIP <ld>, strip the
+# internal symbols, in one pass (see the script).
 #
-# Corrosion runs cargo on every build and copies its output to IMPORTED_LOCATION with
-# `copy_if_different`, so an unchanged library keeps its timestamp and nothing is relinked.
-# Rewriting that copy in place would break this: it no longer matches the cargo output, so
-# every build copies it again, rewrites it again and relinks every binary that uses it.
-# Instead, the result of each step goes to its own file, the step runs only when its input
-# changes, and the binaries link the result of the last step.
+#     clickhouse_postprocess_rust_lib(<target> [STRIP <ld>])
 #
-#     clickhouse_postprocess_rust_lib(<target> STEP <name> SCRIPT <script> [ARGS ...] [DEPENDS ...] [COMMENT ...])
+# With Ninja, the step reads the library from the target directory of cargo and depends on the cargo command itself, not
+# on the copy that Corrosion makes after it (with `copy_if_different`, in a separate edge). The C++ objects of the
+# targets that link the library wait for that copy (an order-only dependency on the cargo target), so when it finishes,
+# thousands of them become ready at once in a warm build, and Ninja runs first the jobs with the longest path to the end
+# of the build by the durations of the build log, where the objects of a cold build are long: the step started ~8 s
+# later, on the critical path of the build. When cargo finishes, the copy and the step are the only ready jobs, and the
+# machine is idle. (Running the step as a POST_BUILD command of the cargo target, in the edge of the copy, would delay all
+# these objects by its duration.) The command of cargo runs on every build, and so does the step, which then returns
+# at once when its input has not changed since its last run, and leaves its output untouched, so nothing is relinked.
 function(clickhouse_postprocess_rust_lib target_name)
-    cmake_parse_arguments(ARG "" "STEP;SCRIPT;COMMENT" "ARGS;DEPENDS" ${ARGN})
+    cmake_parse_arguments(ARG "" "STRIP" "" ${ARGN})
 
-    # The input is the result of the previous step, if any, otherwise the copy made by Corrosion.
-    get_target_property(_input ${target_name} CLICKHOUSE_RUST_LIB)
-    get_target_property(_previous_step ${target_name} CLICKHOUSE_RUST_LIB_STEP)
-    if (NOT _previous_step)
-        set(_previous_step cargo-build_${target_name})
+    get_target_property(_localize_refs ${target_name} CLICKHOUSE_RUST_LOCALIZE_REFS)
+    get_target_property(_localize_deps ${target_name} CLICKHOUSE_RUST_LOCALIZE_DEPENDS)
+
+    set(_args "")
+    set(_depends "")
+    if (ARG_STRIP)
+        list(APPEND _args --strip "${ARG_STRIP}")
     endif()
-    if (NOT _input)
+    if (_localize_refs)
+        list(APPEND _args --localize ${_localize_refs})
+        # The targets of the reference libraries, and the prebuilt platform libm (a file).
+        set(_depends ${_localize_deps} ${CH_RUST_LOCALIZE_MATHLIB})
+    elseif (NOT ARG_STRIP)
+        return()
+    endif()
+
+    set(_name "lib${target_name}.a")
+    get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if (CMAKE_GENERATOR MATCHES "Ninja" AND NOT _multi_config)
+        # The output of cargo, where Corrosion copies it from (see `_corrosion_add_cargo_build`): the target directory
+        # is named after the directory of the manifest and a hash of its path, then the target triple and the profile.
+        cmake_path(GET RUST_CONTRIB_WORKSPACE_MANIFEST PARENT_PATH _manifest_dir)
+        cmake_path(GET _manifest_dir FILENAME _manifest_dir_name)
+        string(SHA1 _manifest_hash "${RUST_CONTRIB_WORKSPACE_MANIFEST}")
+        string(SUBSTRING "${_manifest_hash}" 0 5 _manifest_hash)
+        _corrosion_strip_target_triple(${Rust_CARGO_TARGET} _triple)
+        get_target_property(_profile ${target_name} INTERFACE_CORROSION_CARGO_PROFILE)
+        if (NOT _profile OR _profile STREQUAL "dev")
+            set(_profile "debug")
+        endif()
+        set(_input "${CMAKE_BINARY_DIR}/cargo/build/${_manifest_dir_name}_${_manifest_hash}/${_triple}/${_profile}/${_name}")
+        # The output of the cargo command of the custom target in build.ninja: it is never created, so it always runs.
+        list(APPEND _depends "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/_cargo-build_${target_name}")
+    else()
         get_target_property(_input ${target_name} IMPORTED_LOCATION)
         if (NOT _input OR _input MATCHES "NOTFOUND")
-            set(_input "${CMAKE_CURRENT_BINARY_DIR}/lib${target_name}.a")
+            set(_input "${CMAKE_CURRENT_BINARY_DIR}/${_name}")
         endif()
+        list(APPEND _depends "${_input}")
     endif()
-    get_filename_component(_name "${_input}" NAME)
-    set(_output "${CMAKE_CURRENT_BINARY_DIR}/${ARG_STEP}/${_name}")
 
+    set(_output "${CMAKE_CURRENT_BINARY_DIR}/postprocessed/${_name}")
+    set(_explicit_only "")
+    if (CMAKE_VERSION VERSION_GREATER_EQUAL "3.27")
+        set(_explicit_only DEPENDS_EXPLICIT_ONLY)
+    endif()
     add_custom_command(OUTPUT "${_output}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/${ARG_STEP}"
-        COMMAND ${CMAKE_COMMAND} -E copy "${_input}" "${_output}.tmp"
-        COMMAND bash "${ARG_SCRIPT}" "${_output}.tmp" ${ARG_ARGS}
-        COMMAND ${CMAKE_COMMAND} -E rename "${_output}.tmp" "${_output}"
-        DEPENDS "${_input}" "${ARG_SCRIPT}" ${ARG_DEPENDS}
-        COMMENT "${ARG_COMMENT}"
+        COMMAND bash "${ClickHouse_SOURCE_DIR}/cmake/postprocess_rust_lib.sh" "${_input}" "${_output}"
+            "${CMAKE_AR}" "${CMAKE_OBJCOPY}" "${NM_PATH}" ${_args}
+        DEPENDS "${ClickHouse_SOURCE_DIR}/cmake/postprocess_rust_lib.sh" ${_depends}
+        COMMENT "Post-processing the Rust library ${_name}"
+        ${_explicit_only}
         VERBATIM
     )
-    add_custom_target(${ARG_STEP}_${target_name} DEPENDS "${_output}")
-    # Each step runs after the previous one: other generators attach the previous step's rule to this target too.
-    add_dependencies(${ARG_STEP}_${target_name} ${_previous_step})
+    add_custom_target(postprocess_${target_name} DEPENDS "${_output}")
+    add_dependencies(postprocess_${target_name} _cargo-build_${target_name})
     # A dependency of `<target>` is an order-only dependency of every object of every target that links it, so the
     # C++ compilation would wait for the step, although only the link needs its result. Ninja finds the rule by the
     # path of the library in the link command; other generators need the dependency between the targets.
     if (NOT CMAKE_GENERATOR MATCHES "Ninja")
-        add_dependencies(${target_name} ${ARG_STEP}_${target_name})
+        add_dependencies(${target_name} postprocess_${target_name})
     endif()
-    set_property(TARGET ${target_name} PROPERTY CLICKHOUSE_RUST_LIB "${_output}")
-    set_property(TARGET ${target_name} PROPERTY CLICKHOUSE_RUST_LIB_STEP ${ARG_STEP}_${target_name})
 
     # Link the result. Corrosion sets IMPORTED_LOCATION of `<target>-static` in a call deferred to
     # the end of the directory that imported the crate, so override it at the end of the top-level
@@ -758,13 +788,9 @@ function(clickhouse_config_crate_flags target_name)
         endif()
 
         if (_localize_ref_libs)
-            clickhouse_postprocess_rust_lib(${target_name}
-                STEP localize_rust_c
-                SCRIPT "${ClickHouse_SOURCE_DIR}/cmake/localize_rust_c_symbols.sh"
-                ARGS "${CMAKE_AR}" "${CMAKE_OBJCOPY}" "${NM_PATH}" ${_localize_ref_libs}
-                DEPENDS ${_localize_ref_deps} ${CH_RUST_LOCALIZE_MATHLIB}
-                COMMENT "Localizing C-namespace symbols in ${target_name}"
-            )
+            # Applied by `clickhouse_postprocess_rust_lib`.
+            set_property(TARGET ${target_name} PROPERTY CLICKHOUSE_RUST_LOCALIZE_REFS ${_localize_ref_libs})
+            set_property(TARGET ${target_name} PROPERTY CLICKHOUSE_RUST_LOCALIZE_DEPENDS ${_localize_ref_deps})
         else()
             message(STATUS
                 "localize_rust_c_symbols: no reference C libraries for this "
