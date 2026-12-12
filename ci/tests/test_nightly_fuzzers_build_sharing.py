@@ -52,7 +52,6 @@ from ci.defs.job_configs import JobConfigs  # noqa: E402
 from ci.praktika.native_jobs import _publish_latest_docker_manifest  # noqa: E402
 from ci.workflows.master import workflow as master_workflow  # noqa: E402
 from ci.workflows.nightly_fuzzers import workflow as nightly_workflow  # noqa: E402
-from ci.workflows.nightly_sqlancer import workflow as sqlancer_workflow  # noqa: E402
 from ci.workflows.release_branches import (  # noqa: E402
     workflow as release_workflow,
 )
@@ -233,9 +232,9 @@ class TestLatestTagIsBaseBranchOnly:
         )
 
     def test_a_workflow_that_does_not_tag_latest_never_publishes(self):
-        assert not sqlancer_workflow.set_latest_for_docker_merged_manifest
-        for branch in (*sqlancer_workflow.branches, "some/other-branch"):
-            assert not _publish_latest_docker_manifest(sqlancer_workflow, branch)
+        assert not corpus_workflow.set_latest_for_docker_merged_manifest
+        for branch in (*corpus_workflow.branches, "some/other-branch"):
+            assert not _publish_latest_docker_manifest(corpus_workflow, branch)
 
     def _add_latest_reaching_the_merge(self, monkeypatch, branch):
         """The argument `Docker.merge_manifest` receives, not the decision alone.
