@@ -11,6 +11,7 @@
 #include <Common/Config/ConfigHelper.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
@@ -137,10 +138,14 @@ public:
             flags.erase(key);
     }
 
-    std::unordered_map<T, bool> wait(bool & finished)
+    std::unordered_map<T, bool> wait(bool & finished, std::chrono::steady_clock::time_point retry_at)
     {
         std::unique_lock<std::mutex> lk(mu);
-        cv.wait(lk, [this]() -> bool { return any_need_update || stop_flag; });
+        auto ready = [this] { return any_need_update || stop_flag; };
+        if (retry_at == std::chrono::steady_clock::time_point::max())
+            cv.wait(lk, ready);
+        else
+            cv.wait_until(lk, retry_at, ready);
         finished = stop_flag;
 
         any_need_update = false;
@@ -566,6 +571,8 @@ void ClusterDiscovery::initialUpdate()
     is_initialized = true;
 }
 
+static constexpr auto discovery_retry_interval = std::chrono::seconds(5);
+
 void ClusterDiscovery::findDynamicClusters(
     std::unordered_map<String, ClusterDiscovery::ClusterInfo> & info,
     std::unordered_set<size_t> * unchanged_roots)
@@ -576,33 +583,51 @@ void ClusterDiscovery::findDynamicClusters(
 
     size_t zk_root_index = 0;
 
-    for (const auto & path : multicluster_discovery_paths)
+    for (auto & path : multicluster_discovery_paths)
     {
         ++zk_root_index;
 
-        if (unchanged_roots)
+        if (unchanged_roots && !path.need_update->exchange(false)
+            && std::chrono::steady_clock::now() < path.retry_at
+            && path.watch.elapsedSeconds() <= std::chrono::seconds(force_update_interval).count())
         {
-            if (!path.need_update->exchange(false))
-            {
-                /// force updating periodically
-                bool force_update = path.watch.elapsedSeconds() > std::chrono::seconds(force_update_interval).count();
-                if (!force_update)
-                {
-                    unchanged_roots->insert(zk_root_index);
-                    continue;
-                }
-            }
+            unchanged_roots->insert(zk_root_index);
+            continue;
         }
 
-        auto zk = context->getDefaultOrAuxiliaryZooKeeper(path.zk_name);
+        Strings clusters;
+        try
+        {
+            auto zk = context->getDefaultOrAuxiliaryZooKeeper(path.zk_name);
+            clusters = zk->getChildrenWatch(
+                path.zk_path,
+                nullptr,
+                Coordination::WatchCallbackPtrOrEventPtr{path.watch_callback, ProfileEvents::ZooKeeperWatchTriggeredClusterDiscovery});
+        }
+        catch (const Coordination::Exception & e)
+        {
+            if (!unchanged_roots)
+                throw;
 
-        auto clusters = zk->getChildrenWatch(
-            path.zk_path,
-            nullptr,
-            Coordination::WatchCallbackPtrOrEventPtr{path.watch_callback, ProfileEvents::ZooKeeperWatchTriggeredClusterDiscovery});
+            /// An unreadable root is not an empty root. Keep its clusters until we can rescan it.
+            unchanged_roots->insert(zk_root_index);
+            path.retry_at = std::chrono::steady_clock::now() + discovery_retry_interval;
+            LOG_WARNING(log, "Failed to read discovery path '{}', will retry: {}", path.zk_path, e.message());
+            continue;
+        }
 
+        /// A sibling's watch can wake discovery before the retry deadline.
+        /// Defer only failed names that are still present, not newly arrived clusters.
+        std::unordered_set<String> deferred;
+        const bool retry_due = std::chrono::steady_clock::now() >= path.retry_at;
         for (const auto & cluster : clusters)
         {
+            if (!retry_due && path.failed_clusters.contains(cluster))
+            {
+                deferred.insert(cluster);
+                continue;
+            }
+
             auto p = clusters_info.find(cluster);
             if (p != clusters_info.end() && !p->second.zk_root_index)
             {
@@ -639,6 +664,9 @@ void ClusterDiscovery::findDynamicClusters(
             );
         }
 
+        path.failed_clusters = std::move(deferred);
+        if (path.failed_clusters.empty())
+            path.retry_at = std::chrono::steady_clock::time_point::max();
         path.watch.restart();
     }
 }
@@ -709,7 +737,10 @@ bool ClusterDiscovery::runMainThread(std::function<void()> up_to_date_callback)
     while (!finished)
     {
         bool all_up_to_date = true;
-        auto clusters = clusters_to_update->wait(finished);
+        auto retry_at = std::chrono::steady_clock::time_point::max();
+        for (const auto & path : multicluster_discovery_paths)
+            retry_at = std::min(retry_at, path.retry_at);
+        auto clusters = clusters_to_update->wait(finished, retry_at);
         if (finished)
             break;
 
@@ -717,7 +748,6 @@ bool ClusterDiscovery::runMainThread(std::function<void()> up_to_date_callback)
         std::unordered_set<size_t> unchanged_roots;
         findDynamicClusters(new_dynamic_clusters_info, &unchanged_roots);
 
-        std::unordered_set<String> clusters_to_insert;
         std::unordered_set<String> clusters_to_remove;
 
         /// Remove clusters that are not found in new_dynamic_clusters_info
@@ -729,14 +759,37 @@ bool ClusterDiscovery::runMainThread(std::function<void()> up_to_date_callback)
                 && !unchanged_roots.contains(info.zk_root_index))
                 clusters_to_remove.insert(cluster_name);
         }
-        /// new_dynamic_clusters_info now contains only new clusters
-        for (const auto & [cluster_name, _] : new_dynamic_clusters_info)
-            clusters_to_insert.insert(cluster_name);
 
         for (const auto & cluster_name : clusters_to_remove)
             removeCluster(cluster_name, /* is_dynamic_cluster */true);
 
-        clusters_info.merge(new_dynamic_clusters_info);
+        /// A failed first read has no watch to wake us. Rediscover it from the root
+        /// instead of treating it as an existing cluster with a populated cache.
+        for (auto & [cluster_name, cluster_info] : new_dynamic_clusters_info)
+        {
+            try
+            {
+                auto zk = context->getDefaultOrAuxiliaryZooKeeper(cluster_info.zk_name);
+                registerInZk(zk, cluster_info);
+                if (!upsertCluster(cluster_info))
+                {
+                    all_up_to_date = false;
+                    clusters_to_update->set(cluster_name);
+                }
+                else
+                    cluster_info.watch.restart();
+                clusters_info.emplace(cluster_name, std::move(cluster_info));
+            }
+            catch (const Coordination::Exception & e)
+            {
+                auto & path = multicluster_discovery_paths[cluster_info.zk_root_index - 1];
+                if (path.failed_clusters.empty())
+                    path.retry_at = std::chrono::steady_clock::now() + discovery_retry_interval;
+                path.failed_clusters.insert(cluster_name);
+                get_nodes_callbacks.erase(cluster_name);
+                LOG_WARNING(log, "Failed to discover cluster '{}', will retry: {}", cluster_name, e.message());
+            }
+        }
 
         for (const auto & [cluster_name, need_update] : clusters)
         {
@@ -767,29 +820,6 @@ bool ClusterDiscovery::runMainThread(std::function<void()> up_to_date_callback)
                 /// no need to trigger convar, will retry after timeout in `wait`
                 clusters_to_update->set(cluster_name);
                 LOG_WARNING(log, "Cluster '{}' wasn't updated, will retry", cluster_name);
-            }
-        }
-
-        for (const auto & cluster_name : clusters_to_insert)
-        {
-            auto cluster_info_it = clusters_info.find(cluster_name);
-            if (cluster_info_it == clusters_info.end())
-            {
-                LOG_ERROR(log, "Unknown dynamic cluster '{}'", cluster_name);
-                continue;
-            }
-            auto & cluster_info = cluster_info_it->second;
-            if (upsertCluster(cluster_info))
-            {
-                cluster_info.watch.restart();
-                LOG_DEBUG(log, "Dynamic cluster '{}' inserted successfully", cluster_name);
-            }
-            else
-            {
-                all_up_to_date = false;
-                /// no need to trigger convar, will retry after timeout in `wait`
-                clusters_to_update->set(cluster_name);
-                LOG_WARNING(log, "Dynamic cluster '{}' wasn't inserted, will retry", cluster_name);
             }
         }
 

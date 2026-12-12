@@ -2,7 +2,10 @@ import time
 import pytest
 import json
 
+from kazoo.security import OPEN_ACL_UNSAFE, make_acl
+
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import assert_eq_with_retry, wait_condition
 
 cluster = ClickHouseCluster(__file__)
 
@@ -44,6 +47,54 @@ def get_clusters_hosts(node, expected):
         time.sleep(1)
         count -= 1
     return hosts
+
+
+def test_dynamic_cluster_root_without_shards(start_cluster):
+    # Exercise discovery at runtime, not registration during startup.
+    for node in nodes.values():
+        node.wait_for_log_line("ClusterDiscovery: Initialized")
+
+    observer = nodes["node_observer"]
+    zk = cluster.get_kazoo_client("zoo1")
+    ready = "/clickhouse/discovery/test_ready"
+    delayed = "/clickhouse/discovery/test_delayed"
+    member = b'{"version":1,"address":"node0:9000","shard_id":1}'
+
+    try:
+        # Discover both roots together, but prevent creation of one shards path.
+        txn = zk.transaction()
+        txn.create(delayed, acl=[make_acl("world", "anyone", read=True, admin=True)])
+        txn.create(ready)
+        results = txn.commit()
+        assert results == [delayed, ready]
+
+        def add_member(path):
+            wait_condition(lambda: zk.exists(f"{path}/shards"), bool, max_attempts=200)
+            zk.create(f"{path}/shards/node0", member)
+
+        add_member(ready)
+        query = (
+            "SELECT cluster, host_name FROM system.clusters "
+            "WHERE cluster IN ('test_ready', 'test_delayed') ORDER BY cluster"
+        )
+        assert_eq_with_retry(observer, query, [["test_ready", "node0"]])
+
+        # No late observer should be able to create shards on its first attempt.
+        for node in nodes.values():
+            node.wait_for_log_line("Failed to discover cluster 'test_delayed'")
+        assert not zk.exists(f"{delayed}/shards")
+        # Changing permissions does not trigger a children watch on the parent.
+        zk.set_acls(delayed, OPEN_ACL_UNSAFE)
+        add_member(delayed)
+        assert_eq_with_retry(
+            observer, query, [["test_delayed", "node0"], ["test_ready", "node0"]]
+        )
+    finally:
+        for path in (ready, delayed):
+            if zk.exists(path):
+                zk.delete(path, recursive=True)
+        zk.stop()
+        zk.close()
 
 
 def test_cluster_discovery_startup_and_stop(start_cluster):
