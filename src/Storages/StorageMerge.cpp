@@ -480,6 +480,10 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
             return lhs.database_name == rhs.database_name && lhs.table_name == rhs.table_name;
         };
 
+        /// Not intersected with the columns of the tables in the chain, which are not read before the grants on them
+        /// are checked, see above.
+        const Names forwarded_columns = metadata_snapshot->getColumns().getNamesOfPhysical();
+
         std::vector<StorageID> chain{getStorageID()};
         StorageID next_id = target_id;
         while (true)
@@ -503,8 +507,15 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
             if (!next || !next->insertsThroughNestedQuery())
                 break;
 
-            /// `SHOW_TABLES` allows to see only that the table exists, not where it forwards the inserts.
-            if (!local_context->getAccess()->isGranted(AccessType::SHOW_COLUMNS, next_id.database_name, next_id.table_name))
+            /// `SHOW_TABLES` allows to see only that the table exists, not where it forwards the inserts. A grant to
+            /// insert into one of the columns that are forwarded to it is enough as well: with it the user could insert
+            /// into that table directly and see the same. The exact columns are checked by the nested query.
+            if (!local_context->getAccess()->isGranted(AccessType::SHOW_COLUMNS, next_id.database_name, next_id.table_name)
+                && std::ranges::none_of(forwarded_columns, [&](const String & column)
+                    {
+                        return local_context->getAccess()->isGranted(
+                            AccessType::INSERT, next_id.database_name, next_id.table_name, column);
+                    }))
                 local_context->checkAccess(AccessType::INSERT, next_id.database_name, next_id.table_name);
 
             chain.push_back(next_id);
