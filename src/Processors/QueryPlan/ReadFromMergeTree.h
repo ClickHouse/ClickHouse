@@ -120,6 +120,10 @@ struct TopKFilterInfo
     std::shared_ptr<std::atomic<bool>> rows_equal_to_threshold_dropped = nullptr;
 };
 
+/// Whether the skip index `index` can select the top-K granules for `top_k_filter_info`.
+/// The caller checks `use_skip_indexes_for_top_k`.
+bool canSkipIndexBeUsedForTopKFiltering(const IndexDescription & index, const TopKFilterInfo & top_k_filter_info);
+
 namespace QueryPlanOptimizations
 {
 /// The PREWHERE that `installTopKDynamicFilter` gives a read whose current PREWHERE is `existing_prewhere_info`
