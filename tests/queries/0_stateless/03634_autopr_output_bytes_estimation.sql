@@ -88,7 +88,7 @@ SET enable_parallel_replicas=0, automatic_parallel_replicas_mode=0;
 
 SYSTEM FLUSH LOGS query_log;
 
--- Check the output estimate against what the replicas actually send (ratio within 2.5x).
+-- Check the output estimate against what the replicas actually send (ratio within 3x).
 -- The expected values are `NetworkReceiveBytes` on the initiator, measured per query with
 -- `parallel_replicas_local_plan = 0`, `prefer_localhost_replica = 0` and compression forced on every
 -- replica of the cluster. Forcing it is what makes the measurement meaningful: every replica address of
@@ -117,9 +117,12 @@ SYSTEM FLUSH LOGS query_log;
 --
 -- Both bounds are set off the estimate's measured spread with the thread count pinned. The widest
 -- difference the slack has to absorb is 49676 bytes on `query_23`, hence 64 KB. Outside the slack the
--- widest ratio is 1.80x on `query_10`, whose `uniqExact` states are sampled from the hash table, hence
--- 2.5x. The rest sit well inside: `query_28` 1.07x, `query_15` 1.16x, `query_43` 1.18x, `query_12` 1.20x
--- and `query_34` 1.62x, each repeating within 3%.
+-- widest ratio is 1.80x on `query_10`, whose `uniqExact` states are sampled from the hash table. But in
+-- CI its estimate also falls to 141929..142174, which is 2.55x and close to the low end of what it measured
+-- with fewer threads (see above): six pull requests between 2026-12-03 and 2026-12-12, each time in a
+-- single run, and 74 reruns of one of them with the same settings all passed. Hence 3x. The rest sit well inside:
+-- `query_28` 1.07x, `query_15` 1.16x, `query_43` 1.18x, `query_12` 1.20x and `query_34` 1.62x, each
+-- repeating within 3%.
 --
 -- Aggregate states are the residual: they are sampled from the hash table and so priced in hash-table
 -- order, while the replicas send them in key order.
@@ -137,5 +140,5 @@ FROM
       ORDER BY event_time_microseconds
     )
 )
-WHERE (greatest(res.2, res.3) / least(res.2, res.3)) > 2.5
+WHERE (greatest(res.2, res.3) / least(res.2, res.3)) > 3
   AND (greatest(res.2, res.3) - least(res.2, res.3)) > 65536;

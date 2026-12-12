@@ -41,34 +41,19 @@ class Foundation_API Bugcheck
 {
 public:
     static void assertion(const char * cond, const char * file, int line, const char * text = 0);
-    /// An assertion failed. Break into the debugger, if
-    /// possible, then throw an AssertionViolationException.
+    /// An assertion failed. Throw an AssertionViolationException.
 
     static void nullPointer(const char * ptr, const char * file, int line);
-    /// An null pointer was encountered. Break into the debugger, if
-    /// possible, then throw an NullPointerException.
+    /// A null pointer was encountered. Throw an NullPointerException.
 
     static void bugcheck(const char * file, int line);
-    /// An internal error was encountered. Break into the debugger, if
-    /// possible, then throw an BugcheckException.
+    /// An internal error was encountered. Throw an BugcheckException.
 
     static void bugcheck(const char * msg, const char * file, int line);
-    /// An internal error was encountered. Break into the debugger, if
-    /// possible, then throw an BugcheckException.
+    /// An internal error was encountered. Throw an BugcheckException.
 
     static void unexpected(const char * file, int line);
-    /// An exception was caught in a destructor. Break into debugger,
-    /// if possible and report exception. Must only be called from
-    /// within a catch () block as it rethrows the exception to
-    /// determine its class.
-
-    static void debugger(const char * file, int line);
-    /// An internal error was encountered. Break into the debugger, if
-    /// possible.
-
-    static void debugger(const char * msg, const char * file, int line);
-    /// An internal error was encountered. Break into the debugger, if
-    /// possible.
+    /// An exception was caught in a destructor. Does nothing.
 
 protected:
     static std::string what(const char * msg, const char * file, int line, const char * text = 0);
@@ -185,12 +170,6 @@ protected:
 
 
 #define poco_unexpected() Poco::Bugcheck::unexpected(__FILE__, __LINE__);
-
-
-#define poco_debugger() Poco::Bugcheck::debugger(__FILE__, __LINE__)
-
-
-#define poco_debugger_msg(msg) Poco::Bugcheck::debugger(msg, __FILE__, __LINE__)
 
 
 #if defined(_DEBUG)
