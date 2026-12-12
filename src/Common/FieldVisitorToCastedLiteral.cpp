@@ -229,6 +229,11 @@ String FieldVisitorToCastedLiteral::operator() (const Object & x) const
     return FieldVisitorToString()(x);
 }
 
+String FieldVisitorToCastedLiteral::operator() (const ObjectWithSource & x) const
+{
+    return FieldVisitorToString()(x);
+}
+
 String FieldVisitorToCastedLiteral::operator() (const AggregateFunctionStateData & x) const
 {
     return FieldVisitorToString()(x);

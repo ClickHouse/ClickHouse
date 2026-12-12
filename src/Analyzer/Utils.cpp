@@ -1821,13 +1821,15 @@ Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, cons
 
 /// True if a value of this type cannot be printed as a plain literal and re-parsed into the same type:
 /// a static `Decimal`/`DateTime64`/`Time64` anywhere (all scaled decimals), a `Variant` anywhere (a literal
-/// does not keep the active member type), a `Dynamic` whose value's type is not visible in the type, or a
-/// `QBit`, whose `Field` is its internal tuple of bit planes.
+/// does not keep the active member type), a `Dynamic` whose value's type is not visible in the type, a
+/// `QBit`, whose `Field` is its internal tuple of bit planes, or a `JSON` with the source, whose text is sent apart.
 bool typeNeedsExactLiteralSerialization(const IDataType & type)
 {
     return anyInTypeTree(type, [](const IDataType & nested)
     {
         WhichDataType which(nested);
+        if (const auto * object_type = typeid_cast<const DataTypeObject *>(&nested); object_type && object_type->hasSource())
+            return true;
         return which.isDecimal() || which.isDateTime64() || which.isTime64() || which.isVariant() || which.isDynamic()
             || which.isQBit();
     });
@@ -2110,8 +2112,19 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
             /// the shard reparses each into the exact stored value, instead of through the DST-ambiguous
             /// local date-time text used by the default String path. Dynamic/shared-data paths keep the text
             /// form because their value type is inferred from the JSON token.
-            return make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteralImpl(
+            auto object_ast = make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteralImpl(
                 column, row, type, /*is_inside_object=*/false, /*datetime64_as_numbers=*/true, date_time_as_numbers));
+
+            /// Parsing the text does not always give the object, so a value with the source is sent as both.
+            const auto & object_type = assert_cast<const DataTypeObject &>(*type);
+            if (!object_type.hasSource())
+                return object_ast;
+
+            const auto & source = assert_cast<const ColumnObject &>(*column).getSourceColumn();
+            return makeASTFunction(
+                "__jsonWithSource",
+                makeASTFunction("_CAST", std::move(object_ast), make_intrusive<ASTLiteral>(object_type.getTypeWithSource(false)->getName())),
+                make_intrusive<ASTLiteral>(String(source.getDataAt(row))));
         }
         default:
             return make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteral(column, row, type, date_time_as_numbers));

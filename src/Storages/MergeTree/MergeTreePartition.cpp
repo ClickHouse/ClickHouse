@@ -162,6 +162,13 @@ namespace
                 applyVisitor(*this, value);
             }
         }
+        void operator() (const ObjectWithSource & x) const
+        {
+            UInt8 type = Field::Types::ObjectWithSource;
+            hash.update(type);
+            (*this)(x.getObject());
+            (*this)(x.getSource());
+        }
         void operator() (const DecimalField<Decimal32> & x) const
         {
             UInt8 type = Field::Types::Decimal32;

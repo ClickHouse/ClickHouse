@@ -56,6 +56,7 @@ GTEST_TEST(FieldBinaryEncoding, EncodeAndDecode)
     check(Tuple({Field(UInt64(42)), Field(Null()), Field(UUID(42)), Field(String("Hello, World!"))}));
     check(Map({Tuple{Field(UInt64(42)), Field(String("str_42"))}, Tuple{Field(UInt64(43)), Field(String("str_43"))}}));
     check(Object({{String("key_1"), Field(UInt64(42))}, {String("key_2"), Field(UInt64(43))}}));
+    check(ObjectWithSource(Object({{String("key_1"), Field(UInt64(42))}}), R"({ "key_1" : 42 })"));
     check(DecimalField<Decimal32>(4242, 3));
     check(DecimalField<Decimal64>(4242, 3));
     check(DecimalField<Decimal128>(Int128(4242), 3));
@@ -75,6 +76,18 @@ GTEST_TEST(FieldBinaryEncoding, EncodeAndDecode)
         Tuple({Field(UInt64(42)), Map({Tuple{Field(UInt64(42)), Field(String("str_42"))}, Tuple{Field(UInt64(43)), Field(String("str_43"))}}), Field(UUID(42)), Field(String("Hello, World!"))}),
         Tuple({Field(UInt64(43)), Map({Tuple{Field(UInt64(43)), Field(String("str_43"))}, Tuple{Field(UInt64(44)), Field(String("str_44"))}}), Field(UUID(43)), Field(String("Hello, World 2!"))})
     }));
+}
+
+GTEST_TEST(FieldBinaryEncoding, ReadWriteFieldBinaryObjectWithSource)
+{
+    Field field = ObjectWithSource(Object({{String("key_1"), Field(UInt64(42))}}), R"({ "key_1" : 42 })");
+    WriteBufferFromOwnString ostr;
+    writeFieldBinary(field, ostr);
+    ReadBufferFromString istr(ostr.str());
+    Field decoded_field = readFieldBinary(istr);
+    ASSERT_TRUE(istr.eof());
+    ASSERT_EQ(decoded_field.getType(), Field::Types::ObjectWithSource);
+    ASSERT_EQ(field, decoded_field);
 }
 
 GTEST_TEST(FieldBinaryEncoding, WriteBinarySize)
@@ -97,6 +110,7 @@ GTEST_TEST(FieldBinaryEncoding, WriteBinarySize)
     checkWriteBinarySize(Tuple({Field(UInt64(42)), Field(Null()), Field(UUID(42)), Field(String("Hello, World!"))}));
     checkWriteBinarySize(Map({Tuple{Field(UInt64(42)), Field(String("str_42"))}, Tuple{Field(UInt64(43)), Field(String("str_43"))}}));
     checkWriteBinarySize(Object({{String("key_1"), Field(UInt64(42))}, {String("key_2"), Field(UInt64(43))}}));
+    checkWriteBinarySize(ObjectWithSource(Object({{String("key_1"), Field(UInt64(42))}}), R"({ "key_1" : 42 })"));
     checkWriteBinarySize(DecimalField<Decimal32>(4242, 3));
     checkWriteBinarySize(DecimalField<Decimal64>(4242, 3));
     checkWriteBinarySize(DecimalField<Decimal128>(Int128(4242), 3));

@@ -10,6 +10,7 @@
 #include <Interpreters/castColumn.h>
 #include <IO/WriteBufferFromString.h>
 #include <Formats/JSONExtractTree.h>
+#include <Formats/JSONRoundTripFormatSettings.h>
 #include <Formats/SchemaInferenceUtils.h>
 
 #if USE_SIMDJSON
@@ -2763,8 +2764,8 @@ ObjectConversionPlan buildObjectConversionPlan(
     }
 
     /// Find new skip rules.
-    const auto & src_skip = src_type.getPathsToSkip();
-    const auto & dst_skip = dst_type.getPathsToSkip();
+    const auto & src_skip = src_type.getPathsToSkip()->getPaths();
+    const auto & dst_skip = dst_type.getPathsToSkip()->getPaths();
     for (const auto & path : dst_skip)
     {
         if (!src_skip.contains(path))
@@ -2781,7 +2782,7 @@ ObjectConversionPlan buildObjectConversionPlan(
     /// Apply every destination regexp, including one already in the source type: its match mode is a
     /// setting, so the source may have been filtered under another mode (see shouldSkip). A true
     /// self-conversion is handled earlier by the identity wrapper, so this does not re-filter a no-op cast.
-    for (const auto & regexp : dst_type.getPathRegexpsToSkip())
+    for (const auto & regexp : dst_type.getPathsToSkip()->getRegexps())
         plan.skip_regexps.push_back(std::make_shared<const re2::RE2>(regexp));
 
     return plan;
@@ -2978,32 +2979,6 @@ bool newLeafTypedPathsNeedFormatParse(
     }
 
     return false;
-}
-
-/// Settings for writing values as JSON text that is parsed back right away: numbers are written unquoted
-/// so they are read back as numbers, and inf and nan, which JSON has no number for, are quoted instead of
-/// being written as null. Decimals keep the user's quoting: an unquoted decimal is read back through Float64.
-FormatSettings getJSONRoundTripFormatSettings(const FormatSettings & format_settings)
-{
-    FormatSettings result = format_settings;
-    result.json.quote_64bit_integers = false;
-    result.json.quote_64bit_floats = false;
-    result.json.quote_denormals = true;
-    /// An internal round trip must be lossless and independent of the user's presentation settings, which
-    /// would otherwise change the stored value.
-    result.float_precision = 0;
-    result.decimal_trailing_zeros = false;
-    result.trim_fixed_string = false;
-    result.always_write_decimal_point_in_float_and_decimal = false;
-    result.interval_output_format = FormatSettings::IntervalOutputFormat::Numeric;
-    result.bool_true_representation = "true";
-    result.bool_false_representation = "false";
-    result.json.write_named_tuples_as_objects = true;
-    result.json.skip_null_value_in_named_tuples = false;
-    result.json.write_map_as_array_of_tuples = false;
-    /// The text holds stored values, not user input, so a date/time is read back in its type's zone.
-    result.session_time_zone = nullptr;
-    return result;
 }
 
 /// The round trip of the optimized conversion: a DateTime is written as a CAST to String writes it, so a
@@ -3290,6 +3265,60 @@ ColumnPtr castColumnRejectingInvalid(
     return castColumnWithSettings({column, from, ""}, to, convert_settings, CastType::nonAccurate);
 }
 
+void checkPathIsNotReservedForSource(std::string_view path)
+{
+    if (DataTypeObject::isSourceSubcolumnPath(path))
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Path '{}' is not allowed in JSON types with 'with_source=1' because the name '{}' and paths nested in it are reserved for the subcolumn with JSON source",
+            path,
+            DataTypeObject::SOURCE_SUBCOLUMN_NAME);
+}
+
+/// A reserved dynamic path is rejected only if some row has a value in it, as the parser sees only present paths
+/// (e.g. after a filter, the path stays with NULLs only). Such a path is removed from the result.
+void removeDynamicPathsReservedForSource(UnorderedMapWithMemoryTracking<String, ColumnPtr> & dynamic_columns)
+{
+    for (auto it = dynamic_columns.begin(); it != dynamic_columns.end();)
+    {
+        if (!DataTypeObject::isSourceSubcolumnPath(it->first))
+        {
+            ++it;
+            continue;
+        }
+
+        const auto & column = *it->second;
+        for (size_t i = 0; i != column.size(); ++i)
+        {
+            if (!column.isNullAt(i))
+                checkPathIsNotReservedForSource(it->first);
+        }
+        it = dynamic_columns.erase(it);
+    }
+}
+
+/// The JSON text of each row of a converted object, written as the format+parse conversion writes it.
+/// The paths reserved for the source subcolumn in the shared data are rejected, as the parser does.
+ColumnPtr createSourceFromObject(const ColumnObject & column, const DataTypeObject & type, const FormatSettings & format_settings)
+{
+    const auto [shared_data_paths, _] = column.getSharedDataPathsAndValues();
+    for (size_t i = 0; i != shared_data_paths->size(); ++i)
+        checkPathIsNotReservedForSource(shared_data_paths->getDataAt(i));
+
+    auto source = ColumnString::create();
+    ColumnStringHelpers::WriteHelper<ColumnString> write_helper(*source, column.size());
+    auto & write_buffer = write_helper.getWriteBuffer();
+    FormatSettings settings = getJSONRoundTripFormatSettings(format_settings);
+    auto serialization = type.getDefaultSerialization();
+    for (size_t i = 0; i != column.size(); ++i)
+    {
+        serialization->serializeTextJSON(column, i, write_buffer, settings);
+        write_helper.finishRow();
+    }
+    write_helper.finalize();
+    return source;
+}
+
 /// Main optimized Object-to-Object conversion.
 ColumnPtr convertObjectColumns(
     const ColumnPtr & src_col_ptr,
@@ -3368,11 +3397,10 @@ ColumnPtr convertObjectColumns(
 
     for (const auto & [path, _col] : src_dynamic_paths)
     {
-        if (shouldSkip(path))
-            continue;
+        /// Typed paths are never skipped.
         if (plan.new_typed_paths.contains(path))
             src_dynamic_paths_to_typed.insert(path);
-        else
+        else if (!shouldSkip(path))
             src_dynamic_paths_to_reuse.push_back(path);
     }
 
@@ -3381,91 +3409,66 @@ ColumnPtr convertObjectColumns(
     using PathToColumnMap = UnorderedMapWithMemoryTracking<String, ColumnPtr>;
     PathToColumnMap dst_typed_columns;
 
-    const auto & dst_typed_path_types = dst_type.getTypedPaths();
-
-    /// Unchanged typed paths: reuse by pointer (unless a new skip rule matches).
+    /// Typed paths are never skipped. Unchanged typed paths: reuse by pointer.
     for (const auto & path : plan.unchanged_typed_paths)
-    {
-        if (shouldSkip(path))
-        {
-            /// New skip rule covers this typed path — fill with defaults, matching format+parse behavior.
-            const auto & type = dst_typed_path_types.at(path);
-            auto col = type->createColumn();
-            type->insertManyDefaultsInto(*col, rows);
-            dst_typed_columns[path] = std::move(col);
-        }
-        else
-        {
-            auto it = src_typed_paths.find(path);
-            dst_typed_columns[path] = it->second;
-        }
-    }
+        dst_typed_columns[path] = src_typed_paths.find(path)->second;
 
-    /// Changed typed paths: CAST (unless a new skip rule matches).
+    /// Changed typed paths: CAST.
     for (const auto & [path, type_pair] : plan.changed_typed_paths)
     {
         const auto & [from_tp, to_tp] = type_pair;
-        if (shouldSkip(path))
+        auto it = src_typed_paths.find(path);
+
+        /// Stripping Nullable and casting reproduces the parser only when a source NULL maps to the
+        /// destination default: nothing but the Nullable wrapper may differ (else the converted source
+        /// default diverges from the destination default), the destination default must be the plain
+        /// zero CAST produces (not e.g. an Enum's first value), and a NULL must become a default at all.
+        /// A NULL becomes a default with null_as_default, or with type_json_skip_null_typed_paths when the
+        /// path itself is the dropped Nullable, since then it is left out of the serialized object.
+        /// Between DateTime types the defaults are the same instant, so the nested types may differ.
+        const bool converts_instants = isDateTimeToDateTimeConversion(from_tp, to_tp);
+        const bool nullable_mismatch = hasNullableMismatchForCast(from_tp, to_tp);
+        const bool can_strip_nullable = nullable_mismatch
+            && (converts_instants || nullableMismatchIsOnlyDifference(from_tp, to_tp))
+            && strippedNullsGetTrivialDefaults(from_tp, to_tp)
+            && (format_settings.null_as_default
+                || (format_settings.json.type_json_skip_null_typed_paths
+                    && !hasNullableMismatchForCast(removeNullableOrLowCardinalityNullable(from_tp), to_tp)));
+
+        /// A CAST between DateTime types cannot fail and does not depend on how the values are written as text.
+        if ((!converts_instants
+                && (skip_invalid
+                    || needsFormatParseFallback(from_tp, format_settings)
+                    || parsesDateTimeNumbersUnlikeCast(to_tp, format_settings)))
+            || (nullable_mismatch && !can_strip_nullable))
         {
-            auto col = to_tp->createColumn();
-            to_tp->insertManyDefaultsInto(*col, rows);
-            dst_typed_columns[path] = std::move(col);
+            dst_typed_columns[path]
+                = convertTypedColumnToTyped(it->second, from_tp, to_tp, rows, format_settings, /*skip_on_failure=*/skip_invalid);
         }
         else
         {
-            auto it = src_typed_paths.find(path);
+            auto src_col = it->second;
+            auto src_type = from_tp;
 
-            /// Stripping Nullable and casting reproduces the parser only when a source NULL maps to the
-            /// destination default: nothing but the Nullable wrapper may differ (else the converted source
-            /// default diverges from the destination default), the destination default must be the plain
-            /// zero CAST produces (not e.g. an Enum's first value), and a NULL must become a default at all.
-            /// A NULL becomes a default with null_as_default, or with type_json_skip_null_typed_paths when the
-            /// path itself is the dropped Nullable, since then it is left out of the serialized object.
-            /// Between DateTime types the defaults are the same instant, so the nested types may differ.
-            const bool converts_instants = isDateTimeToDateTimeConversion(from_tp, to_tp);
-            const bool nullable_mismatch = hasNullableMismatchForCast(from_tp, to_tp);
-            const bool can_strip_nullable = nullable_mismatch
-                && (converts_instants || nullableMismatchIsOnlyDifference(from_tp, to_tp))
-                && strippedNullsGetTrivialDefaults(from_tp, to_tp)
-                && (format_settings.null_as_default
-                    || (format_settings.json.type_json_skip_null_typed_paths
-                        && !hasNullableMismatchForCast(removeNullableOrLowCardinalityNullable(from_tp), to_tp)));
-
-            /// A CAST between DateTime types cannot fail and does not depend on how the values are written as text.
-            if ((!converts_instants
-                    && (skip_invalid
-                        || needsFormatParseFallback(from_tp, format_settings)
-                        || parsesDateTimeNumbersUnlikeCast(to_tp, format_settings)))
-                || (nullable_mismatch && !can_strip_nullable))
+            /// Strip Nullable where destination is non-Nullable to avoid
+            /// CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN from CAST. NULL rows become the nested
+            /// type default, which is what the parser inserts here (see can_strip_nullable).
+            if (nullable_mismatch)
             {
-                dst_typed_columns[path]
-                    = convertTypedColumnToTyped(it->second, from_tp, to_tp, rows, format_settings, /*skip_on_failure=*/skip_invalid);
-            }
-            else
-            {
-                auto src_col = it->second;
-                auto src_type = from_tp;
-
-                /// Strip Nullable where destination is non-Nullable to avoid
-                /// CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN from CAST. NULL rows become the nested
-                /// type default, which is what the parser inserts here (see can_strip_nullable).
-                if (nullable_mismatch)
+                if (auto stripped = removeNullableForCast(src_col, src_type, to_tp))
                 {
-                    if (auto stripped = removeNullableForCast(src_col, src_type, to_tp))
-                    {
-                        src_col = std::move(stripped->first);
-                        src_type = std::move(stripped->second);
-                    }
+                    src_col = std::move(stripped->first);
+                    src_type = std::move(stripped->second);
                 }
-
-                ColumnPtr cast_result;
-                if (castMatchesParse(src_col, src_type, to_tp))
-                    cast_result = castColumnRejectingInvalid(src_col, src_type, to_tp, convert_settings);
-
-                dst_typed_columns[path] = cast_result
-                    ? cast_result
-                    : convertTypedColumnToTyped(it->second, from_tp, to_tp, rows, format_settings, /*skip_on_failure=*/skip_invalid);
             }
+
+            ColumnPtr cast_result;
+            if (castMatchesParse(src_col, src_type, to_tp))
+                cast_result = castColumnRejectingInvalid(src_col, src_type, to_tp, convert_settings);
+
+            dst_typed_columns[path] = cast_result
+                ? cast_result
+                : convertTypedColumnToTyped(it->second, from_tp, to_tp, rows, format_settings, /*skip_on_failure=*/skip_invalid);
         }
     }
 
@@ -3676,11 +3679,7 @@ ColumnPtr convertObjectColumns(
             {
                 auto path = src_paths_col->getDataAt(idx);
 
-                /// Check skip rules first — skip wins over typed-path promotion.
-                if (shouldSkip(path))
-                    return;
-
-                /// Check if this path should become a new typed path.
+                /// Check if this path should become a new typed path. Typed paths are never skipped.
                 auto it = new_typed_path_mutable_columns.find(String(path));
                 if (it != new_typed_path_mutable_columns.end())
                 {
@@ -3718,6 +3717,9 @@ ColumnPtr convertObjectColumns(
                     populated_in_row.insert(String(path));
                     return;
                 }
+
+                if (shouldSkip(path))
+                    return;
 
                 /// Copy entry to destination.
                 dst_shared_paths_col.insertData(path.data(), path.size());
@@ -3786,6 +3788,9 @@ ColumnPtr convertObjectColumns(
         dst_typed_columns[path] = std::move(col);
     }
 
+    if (dst_type.hasSource())
+        removeDynamicPathsReservedForSource(dst_dynamic_columns);
+
     /// Lock max_dynamic_paths if shared data is non-empty.
     size_t effective_max_dynamic_paths = dst_global_max_dynamic_paths;
     if (!assert_cast<const ColumnArray &>(*dst_shared_data).getData().empty())
@@ -3796,7 +3801,7 @@ ColumnPtr convertObjectColumns(
     dst_max_dynamic_paths_upper_bound = std::max(dst_max_dynamic_paths_upper_bound, dst_dynamic_columns.size());
     effective_max_dynamic_paths = std::min(effective_max_dynamic_paths, dst_max_dynamic_paths_upper_bound);
 
-    return ColumnObject::create(
+    auto result = ColumnObject::create(
         dst_typed_columns,
         dst_dynamic_columns,
         dst_shared_data,
@@ -3804,6 +3809,24 @@ ColumnPtr convertObjectColumns(
         dst_max_dynamic_paths_upper_bound,
         dst_global_max_dynamic_paths,
         dst_max_dynamic_types);
+    if (!dst_type.hasSource())
+        return result;
+
+    /// The text is kept, and a type that gains the source gets the text of the converted object.
+    ColumnPtr source = src.hasSource()
+        ? src.getSourcePtr()
+        : createSourceFromObject(assert_cast<const ColumnObject &>(*result), dst_type, format_settings);
+    return ColumnObject::create(
+        dst_typed_columns,
+        dst_dynamic_columns,
+        dst_shared_data,
+        effective_max_dynamic_paths,
+        dst_max_dynamic_paths_upper_bound,
+        dst_global_max_dynamic_paths,
+        dst_max_dynamic_types,
+        /*statistics_=*/ {},
+        dst_type.getPtr(),
+        source);
 }
 
 /// Format+parse fallback for Object->Object conversion (existing approach).
@@ -3833,10 +3856,25 @@ ColumnPtr convertObjectViaFormatParse(
     parse_settings.format_settings.session_time_zone = nullptr;
 
     ColumnsWithTypeAndName args_with_json_string = {ColumnWithTypeAndName(json_string->getPtr(), make_intrusive<DataTypeString>(), "")};
+    ColumnPtr result;
     if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
-        return ConvertImplGenericFromString<false>::execute(args_with_json_string, makeNullable(result_type), nullable_source, input_rows_count, parse_settings);
+        result = ConvertImplGenericFromString<false>::execute(args_with_json_string, makeNullable(result_type), nullable_source, input_rows_count, parse_settings);
+    else
+        result = ConvertImplGenericFromString<true>::execute(args_with_json_string, result_type, nullable_source, input_rows_count, parse_settings);
 
-    return ConvertImplGenericFromString<true>::execute(args_with_json_string, result_type, nullable_source, input_rows_count, parse_settings);
+    /// The text is kept, as in `convertObjectColumns`: the parser stored the text of the object instead.
+    const auto * src_object = typeid_cast<const ColumnObject *>(arguments[0].column.get());
+    if (!src_object || !src_object->hasSource())
+        return result;
+
+    auto mutable_result = IColumn::mutate(std::move(result));
+    IColumn * result_column = mutable_result.get();
+    if (auto * result_nullable = typeid_cast<ColumnNullable *>(result_column))
+        result_column = &result_nullable->getNestedColumn();
+    auto & result_object = assert_cast<ColumnObject &>(*result_column);
+    if (result_object.hasSource())
+        result_object.getSourcePtr() = src_object->getSourcePtr();
+    return mutable_result;
 }
 
 } /// anonymous namespace
@@ -3875,7 +3913,8 @@ FunctionCast::WrapperType FunctionCast::createObjectWrapper(const DataTypePtr & 
         auto plan = buildObjectConversionPlan(*from_object, *to_object);
 
         /// Identity: only metadata changes (e.g. removing skip rules) — return source column directly.
-        if (plan.isIdentity())
+        /// Adding or removing `with_source` adds or removes the source column, so it is not an identity.
+        if (plan.isIdentity() && from_object->hasSource() == to_object->hasSource())
         {
             return [](ColumnsWithTypeAndName & arguments, const DataTypePtr &, const ColumnNullable *, size_t)
             {

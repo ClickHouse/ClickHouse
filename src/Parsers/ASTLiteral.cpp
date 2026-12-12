@@ -224,6 +224,11 @@ public:
         return derived()(convertObjectToString(x));
     }
 
+    String operator() (const ObjectWithSource & x) const
+    {
+        return derived()(x.getSource());
+    }
+
 private:
     FieldVisitorToString visitor;
 
