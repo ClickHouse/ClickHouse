@@ -7,42 +7,42 @@
       "versionId": "c33c082ec2260c6f4f3b7a67780dabde513078879bf6c10f878a75a00b604e2d",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-12T00:29:07.411Z",
+          "updatedAt": "2026-12-12T00:37:48.757Z",
           "fileName": "docs.json",
           "postProcessHash": "ed626d6027439379314961e5dac64aa23b102de1fa7aa55a5640317d1d50169e"
         },
         "ar": {
-          "updatedAt": "2026-12-12T00:29:07.908Z",
+          "updatedAt": "2026-12-12T00:37:49.451Z",
           "fileName": "docs.json",
           "postProcessHash": "ed626d6027439379314961e5dac64aa23b102de1fa7aa55a5640317d1d50169e"
         },
         "zh": {
-          "updatedAt": "2026-12-12T00:29:07.831Z",
+          "updatedAt": "2026-12-12T00:37:49.344Z",
           "fileName": "docs.json",
           "postProcessHash": "ed626d6027439379314961e5dac64aa23b102de1fa7aa55a5640317d1d50169e"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-12T00:29:07.676Z",
+          "updatedAt": "2026-12-12T00:37:49.123Z",
           "fileName": "docs.json",
           "postProcessHash": "ed626d6027439379314961e5dac64aa23b102de1fa7aa55a5640317d1d50169e"
         },
         "ru": {
-          "updatedAt": "2026-12-12T00:29:07.755Z",
+          "updatedAt": "2026-12-12T00:37:49.237Z",
           "fileName": "docs.json",
           "postProcessHash": "ed626d6027439379314961e5dac64aa23b102de1fa7aa55a5640317d1d50169e"
         },
         "fr": {
-          "updatedAt": "2026-12-12T00:29:07.984Z",
+          "updatedAt": "2026-12-12T00:37:49.550Z",
           "fileName": "docs.json",
           "postProcessHash": "ed626d6027439379314961e5dac64aa23b102de1fa7aa55a5640317d1d50169e"
         },
         "ja": {
-          "updatedAt": "2026-12-12T00:29:07.517Z",
+          "updatedAt": "2026-12-12T00:37:48.896Z",
           "fileName": "docs.json",
           "postProcessHash": "ed626d6027439379314961e5dac64aa23b102de1fa7aa55a5640317d1d50169e"
         },
         "ko": {
-          "updatedAt": "2026-12-12T00:29:07.597Z",
+          "updatedAt": "2026-12-12T00:37:49.014Z",
           "fileName": "docs.json",
           "postProcessHash": "ed626d6027439379314961e5dac64aa23b102de1fa7aa55a5640317d1d50169e"
         }
@@ -152999,47 +152999,47 @@
     },
     {
       "fileId": "7db727315b5ac0ebf9180881a60e8a4fd1820d9881390927f4428a8f0d4cee40",
-      "versionId": "e9ef7015a73402683ee0bcc236a3cb6f8ad91b290e715e921bdca7e7eee51a91",
+      "versionId": "a0d2ff068d20ea9a57d95235ca38cc156fb34bfc3d15ff59fe4fcf80f284dba6",
       "translations": {
-        "fr": {
-          "updatedAt": "2026-12-01T23:24:10.030Z",
-          "fileName": "fr/concepts/features/operations/insert/schema-inference.mdx",
-          "postProcessHash": "942b2f4c0796cc700788b676e3cbfef5a9d4472499ecee99f5a9669dbcd18209"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-01T23:24:10.036Z",
-          "fileName": "pt-BR/concepts/features/operations/insert/schema-inference.mdx",
-          "postProcessHash": "2dcb597f2b296ecc673e5c8c6d07a6901e26788f7974dee9fc465a098e9d932c"
-        },
-        "ko": {
-          "updatedAt": "2026-12-01T23:24:10.037Z",
-          "fileName": "ko/concepts/features/operations/insert/schema-inference.mdx",
-          "postProcessHash": "6d7bcc25910782e2f56e54d1470ef06c84e338101cdfeecefc6e4d5341ba1a12"
+        "ru": {
+          "updatedAt": "2026-12-12T00:37:52.265Z",
+          "fileName": "ru/concepts/features/operations/insert/schema-inference.mdx",
+          "postProcessHash": "0475aa2ac823877cdc6d49c250a998c208da47b8b9a9b1f8791afa75e4c31a42"
         },
         "es": {
-          "updatedAt": "2026-12-01T23:24:10.049Z",
+          "updatedAt": "2026-12-12T00:37:52.266Z",
           "fileName": "es/concepts/features/operations/insert/schema-inference.mdx",
-          "postProcessHash": "84e0265b37466cc8f25d38a98dc667e4c6a07822ae532625644b77808ef266e1"
+          "postProcessHash": "75e80324e3021128ddd118484f7e8c2b0a301a790e84920cee018a85d2b1ad70"
         },
         "zh": {
-          "updatedAt": "2026-12-01T23:24:10.082Z",
+          "updatedAt": "2026-12-12T00:37:52.267Z",
           "fileName": "zh/concepts/features/operations/insert/schema-inference.mdx",
-          "postProcessHash": "197a46a2df81746d18faf52a7b389beb105600255ac7f86dddea8118717fb8e0"
-        },
-        "ja": {
-          "updatedAt": "2026-12-01T23:24:10.087Z",
-          "fileName": "ja/concepts/features/operations/insert/schema-inference.mdx",
-          "postProcessHash": "b4430310b1a4abc04a4b78c83335b72279e52555cb786bbb24f3c6a43b91bfc8"
-        },
-        "ru": {
-          "updatedAt": "2026-12-01T23:24:10.088Z",
-          "fileName": "ru/concepts/features/operations/insert/schema-inference.mdx",
-          "postProcessHash": "a52378cf498286b6bace690b2d25ca3866879507dd6af8e87ae446f7290a5077"
+          "postProcessHash": "41bd439ffa121aae5fb07dae2229a0eaa19a7b8c5411015069ceb43094b0cc3d"
         },
         "ar": {
-          "updatedAt": "2026-12-01T23:24:10.091Z",
+          "updatedAt": "2026-12-12T00:37:52.269Z",
           "fileName": "ar/concepts/features/operations/insert/schema-inference.mdx",
-          "postProcessHash": "2de7ee3828aaab95a00dce0e89c90a191d7371d1b61dc4c3912b1efe44d71fdf"
+          "postProcessHash": "d43a8c2cca68a7bec1bd2255bfd430b16eb47bce803008b2bc593f519e964a72"
+        },
+        "fr": {
+          "updatedAt": "2026-12-12T00:37:52.270Z",
+          "fileName": "fr/concepts/features/operations/insert/schema-inference.mdx",
+          "postProcessHash": "8e4e65b0df34c2131b21cd8db32838ad712ffc5ac5ba3ea68d9c36157604b2c9"
+        },
+        "ja": {
+          "updatedAt": "2026-12-12T00:37:52.271Z",
+          "fileName": "ja/concepts/features/operations/insert/schema-inference.mdx",
+          "postProcessHash": "01c47a7a3100679fbb00e6a94074b889a96125d06f5ea53f3475bb8f7a4907f4"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-12T00:37:52.272Z",
+          "fileName": "pt-BR/concepts/features/operations/insert/schema-inference.mdx",
+          "postProcessHash": "a11081a327661ec65278c02a58760bb837daf4caf84f393b7e084d96d422a9d9"
+        },
+        "ko": {
+          "updatedAt": "2026-12-12T00:37:52.273Z",
+          "fileName": "ko/concepts/features/operations/insert/schema-inference.mdx",
+          "postProcessHash": "7684de2c0daf496df1d50711a273f812ddb95a003a1afba82154998f96ffaa22"
         }
       },
       "fileName": "concepts/features/operations/insert/schema-inference.mdx"

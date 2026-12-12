@@ -1533,6 +1533,7 @@ DESC format(TSV, 'Hello, World!    42    [1, 2, 3]') settings column_names_for_s
 
 Lista de nombres de columnas y tipos que se utilizarán en la inferencia del esquema en lugar de los tipos determinados automáticamente. Formato: &#39;column&#95;name1 column&#95;type1, column&#95;name2 column&#95;type2, ...&#39;.
 Este parámetro de configuración permite especificar los tipos de las columnas que no se hayan podido determinar automáticamente u optimizar el esquema.
+También funciona con los [formatos autodescriptivos](#self-describing-formats) `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro` y `Native`: los tipos especificados en las indicaciones reemplazan a los tipos almacenados en los datos.
 
 **Ejemplo**
 
@@ -1846,6 +1847,32 @@ Los formatos autodescriptivos incluyen información sobre la estructura de los d
 ya sea mediante una cabecera con una descripción, un árbol binario de tipos o algún tipo de tabla.
 Para inferir automáticamente un esquema a partir de archivos en estos formatos, ClickHouse lee la parte de los datos que contiene
 información sobre los tipos y la convierte en el esquema de la tabla de ClickHouse.
+
+Para leer datos `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro` o `Native` con tipos distintos de los almacenados en ellos, utilice el parámetro de configuración [`schema_inference_hints`](#schema-inference-hints).
+
+**Ejemplo**
+
+```sql
+DESC file('data.parquet')
+```
+
+```response
+┌─name─┬─type───┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ id   │ UInt64 │              │                    │         │                  │                │
+│ name │ String │              │                    │         │                  │                │
+└──────┴────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
+```
+
+```sql
+DESC file('data.parquet') SETTINGS schema_inference_hints = 'id UInt8, name LowCardinality(String)'
+```
+
+```response
+┌─name─┬─type───────────────────┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ id   │ UInt8                  │              │                    │         │                  │                │
+│ name │ LowCardinality(String) │              │                    │         │                  │                │
+└──────┴────────────────────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
+```
 
 ### Formatos con el sufijo -WithNamesAndTypes {#formats-with-names-and-types}
 

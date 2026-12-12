@@ -1534,6 +1534,7 @@ DESC format(TSV, 'Hello, World!    42    [1, 2, 3]') settings column_names_for_s
 
 قائمة بأسماء الأعمدة وأنواعها لاستخدامها في استنتاج المخطط بدلاً من الأنواع المستنتجة تلقائياً. الصيغة: &#39;column&#95;name1 column&#95;type1, column&#95;name2 column&#95;type2, ...&#39;.
 يمكن استخدام هذا الإعداد لتحديد أنواع column التي تعذّر استنتاجها تلقائياً أو لتحسين المخطط.
+ويعمل أيضاً مع [الصيغ ذاتية الوصف](#self-describing-formats) `Parquet` و`ORC` و`Arrow` و`ArrowStream` و`Avro` و`Native`، إذ تحلّ الأنواع المحددة في التلميحات محلّ الأنواع المخزَّنة في البيانات.
 
 **مثال**
 
@@ -1847,6 +1848,32 @@ $$)
 وقد تكون هذه المعلومات في ترويسة تتضمن وصفًا، أو شجرة أنواع ثنائية، أو جدول من نوع ما.
 لاستنتاج مخطط تلقائيًا من ملفات بهذه الصيغ، يقرأ ClickHouse الجزء من البيانات الذي يحتوي على
 معلومات عن الأنواع، ويحوّل هذه المعلومات إلى مخطط لجدول ClickHouse.
+
+لقراءة بيانات `Parquet` أو `ORC` أو `Arrow` أو `ArrowStream` أو `Avro` أو `Native` بأنواع مختلفة عن الأنواع المخزَّنة فيها، استخدم الإعداد [`schema_inference_hints`](#schema-inference-hints).
+
+**مثال**
+
+```sql
+DESC file('data.parquet')
+```
+
+```response
+┌─name─┬─type───┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ id   │ UInt64 │              │                    │         │                  │                │
+│ name │ String │              │                    │         │                  │                │
+└──────┴────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
+```
+
+```sql
+DESC file('data.parquet') SETTINGS schema_inference_hints = 'id UInt8, name LowCardinality(String)'
+```
+
+```response
+┌─name─┬─type───────────────────┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ id   │ UInt8                  │              │                    │         │                  │                │
+│ name │ LowCardinality(String) │              │                    │         │                  │                │
+└──────┴────────────────────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
+```
 
 ### الصيغ ذات اللاحقة -WithNamesAndTypes {#formats-with-names-and-types}
 
