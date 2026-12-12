@@ -44,6 +44,7 @@
 #include <Common/NamePrompter.h>
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
+#include <Common/ListWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -175,6 +176,9 @@ namespace ErrorCodes
     extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
     extern const int UNEXPECTED_EXPRESSION;
     extern const int SYNTAX_ERROR;
+    extern const int MEMORY_LIMIT_EXCEEDED;
+    extern const int QUERY_WAS_CANCELLED;
+    extern const int TIMEOUT_EXCEEDED;
 }
 
 namespace
@@ -425,7 +429,13 @@ QueryAnalyzer::QueryAnalyzer(
     , replaced_storage(std::move(replaced_storage_))
     , view_source_in_subqueries(view_source_in_subqueries_)
     , allow_compound_table_identifier_qualification(allow_compound_table_identifier_qualification_)
-{}
+{
+    outer_expression_alias_type_resolver
+        = [this](const IdentifierResolveScope & lookup_scope, const IdentifierResolveScope & alias_scope, const std::string & alias_name)
+    {
+        return tryGetTypeOfOuterExpressionAlias(lookup_scope, alias_scope, alias_name);
+    };
+}
 
 QueryAnalyzer::~QueryAnalyzer() = default;
 
@@ -671,6 +681,8 @@ std::optional<JoinTableSide> QueryAnalyzer::getColumnSideFromJoinTree(const Quer
 IdentifierResolveScope & QueryAnalyzer::createIdentifierResolveScope(const QueryTreeNodePtr & scope_node, IdentifierResolveScope * parent_scope)
 {
     auto [it, _] = node_to_scope_map.emplace(scope_node, IdentifierResolveScope{scope_node, parent_scope});
+    if (!parent_scope)
+        it->second.outer_expression_alias_type_resolver = &outer_expression_alias_type_resolver;
     return it->second;
 }
 
@@ -1629,6 +1641,15 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
         return {};
     }
 
+    /// The expression of the alias is resolved in another scope, where it must not be mistaken for an alias of that scope.
+    const bool resolve_in_other_scope = scope_to_resolve_alias_expression != &scope;
+    if (resolve_in_other_scope)
+        scope_to_resolve_alias_expression->outer_aliases_in_resolve_process.emplace_back(scope.scope_node.get(), identifier_bind_part);
+    SCOPE_EXIT({
+        if (resolve_in_other_scope)
+            scope_to_resolve_alias_expression->outer_aliases_in_resolve_process.pop_back();
+    });
+
     /// Resolve expression if necessary
     if (node_type == QueryTreeNodeType::IDENTIFIER)
     {
@@ -1727,6 +1748,149 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
         scope.used_alias_names.insert(identifier_bind_part);
 
     return { .resolved_identifier = alias_node, .resolve_place = IdentifierResolvePlace::ALIASES };
+}
+
+std::optional<DataTypePtr> QueryAnalyzer::tryGetTypeOfOuterExpressionAlias(
+    const IdentifierResolveScope & lookup_scope, const IdentifierResolveScope & alias_scope, const std::string & alias_name)
+{
+    /** Asking for the type must not change the query: the alias may turn out not to provide the identifier, and then
+      * the query does not use it at all. But resolving an expression has side effects on the scopes (the aliases that
+      * were used, the stacks of the expressions in resolve process, the caches) and on the analyzer (the scopes of
+      * nested subqueries, the entries that an exception leaves behind). So, as the type inference of the early
+      * short-circuit of `and` / `or` does, resolve the alias in copies of the scopes with a dedicated analyzer.
+      *
+      * The first attempt does not execute scalar subqueries. If it fails after it has resolved one without execution,
+      * the failure is inconclusive: an expression such as `CAST(x, (SELECT 'Tuple(val UInt64)'))` needs the value of
+      * the subquery to have a type at all. Then the alias is resolved once more, with its scalar subqueries executed,
+      * as the regular resolution would do once the name is hidden, so the type is known exactly.
+      */
+    bool scalar_subquery_value_is_needed = false;
+
+    auto probe = [&](bool execute_scalar_subqueries) -> std::optional<DataTypePtr>
+    {
+        QueryAnalyzer probe_analyzer(
+            only_analyze, positional_arguments_already_resolved, replaced_storage, view_source_in_subqueries, allow_compound_table_identifier_qualification);
+
+        ListWithMemoryTracking<IdentifierResolveScope> probe_scopes;
+        IdentifierResolveScope * probe_lookup_scope = nullptr;
+        IdentifierResolveScope * probe_alias_scope = nullptr;
+
+        /// The query nodes are shared with the copies of the scopes, and resolving a column of an enclosing query
+        /// registers it as a correlated column of every query in between, see `checkCorrelatedColumn`.
+        VectorWithMemoryTracking<std::pair<ListNode *, size_t>> correlated_columns_sizes;
+        SCOPE_EXIT({
+            for (auto & [correlated_columns, size] : correlated_columns_sizes)
+                correlated_columns->getNodes().resize(size);
+        });
+
+        for (const auto * scope = &lookup_scope; scope; scope = scope->parent_scope)
+        {
+            auto * inner_probe_scope = probe_scopes.empty() ? nullptr : &probe_scopes.back();
+            auto & probe_scope = probe_scopes.emplace_back(*scope);
+            probe_scope.parent_scope = nullptr;
+            /** The resolution below asks the probe analyzer for the types of other aliases, as the regular resolution
+              * does: e.g. in `WITH materialize(1) AS t, CAST(tuple((SELECT count() FROM t AS a WHERE t.val > 15)), ...) AS u`
+              * the scalar `t` has no `val`, so `t.val` inside the alias `u` must keep reading the table `t AS a`.
+              * Counting `t` as a reading would hide the table name, make the probe of `u` fail and drop `u` from the
+              * lookup. The recursion ends because an alias being resolved is on the copied stack of expressions in
+              * resolve process, and such an alias gives the identifier no reading.
+              */
+            probe_scope.outer_expression_alias_type_resolver = &probe_analyzer.outer_expression_alias_type_resolver;
+
+            if (inner_probe_scope)
+                inner_probe_scope->parent_scope = &probe_scope;
+            else
+                probe_lookup_scope = &probe_scope;
+
+            if (scope == &alias_scope)
+                probe_alias_scope = &probe_scope;
+
+            if (auto * query_node = scope->scope_node->as<QueryNode>())
+                correlated_columns_sizes.emplace_back(&query_node->getCorrelatedColumns(), query_node->getCorrelatedColumns().getNodes().size());
+            else if (auto * union_node = scope->scope_node->as<UnionNode>())
+                correlated_columns_sizes.emplace_back(&union_node->getCorrelatedColumns(), union_node->getCorrelatedColumns().getNodes().size());
+        }
+
+        if (!probe_alias_scope)
+            return std::nullopt;
+
+        /// Scalar subqueries are analyzed, but not executed, unless their values are needed for the type.
+        probe_analyzer.early_short_circuit_type_inference_in_process = !execute_scalar_subqueries;
+        probe_analyzer.subquery_counter = subquery_counter;
+        probe_analyzer.function_name_to_user_defined_lambda = function_name_to_user_defined_lambda;
+        probe_analyzer.lambdas_in_resolve_process = lambdas_in_resolve_process;
+        probe_analyzer.ctes_in_resolve_process = ctes_in_resolve_process;
+        probe_analyzer.cte_definitions_in_resolve_process = cte_definitions_in_resolve_process;
+        probe_analyzer.windows_in_resolve_process = windows_in_resolve_process;
+        probe_analyzer.cte_copy_to_original_map = cte_copy_to_original_map;
+        probe_analyzer.replaced_table_storages = replaced_table_storages;
+        probe_analyzer.table_expression_to_inlined_view_name = table_expression_to_inlined_view_name;
+        /** A query-stable function such as `randConstant` must have one value in the whole query, so the probe shares
+          * the built functions with the query: e.g. the type of
+          * `CAST(..., if(randConstant() % 2, 'Tuple(a UInt64)', 'Tuple(b UInt64)'))` must be the same in both. A copy is
+          * not enough: the probe can call back into this analyzer, e.g. to resolve a storage `ALIAS` column, and the
+          * function that this analyzer builds then must be the one the probe sees.
+          */
+        probe_analyzer.functions_cache = functions_cache;
+
+        /// As in `tryResolveIdentifierInParentScopes`.
+        IdentifierResolveContext identifier_resolve_context;
+        identifier_resolve_context.resolveAliasesAt(probe_lookup_scope);
+        identifier_resolve_context.allow_to_check_database_catalog = false;
+
+        IdentifierLookup alias_lookup{Identifier(std::vector<std::string>{alias_name}), IdentifierLookupContext::EXPRESSION};
+        QueryTreeNodePtr resolved_alias;
+        try
+        {
+            resolved_alias = probe_analyzer.tryResolveIdentifierFromAliases(alias_lookup, *probe_alias_scope, identifier_resolve_context).resolved_identifier;
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() == ErrorCodes::LOGICAL_ERROR
+                || e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED
+                || e.code() == ErrorCodes::QUERY_WAS_CANCELLED
+                || e.code() == ErrorCodes::TIMEOUT_EXCEEDED)
+                throw;
+
+            /// The failure can come from a scalar subquery that was resolved without its value, see above.
+            if (probe_analyzer.scalar_subquery_value_is_unknown)
+                scalar_subquery_value_is_needed = true;
+
+            /// Otherwise, an alias that cannot be resolved gives the lookup no expression to read. If the query uses the
+            /// alias, the error is reported where it is used; if it does not, the alias must not make the query fail.
+            return DataTypePtr{};
+        }
+
+        /// The resolution succeeded, but on a placeholder value of a scalar subquery: e.g. the sample value of
+        /// `EXISTS(...)` can select another branch of `if` in `CAST(..., if(EXISTS(...), 'Tuple(a UInt64)', ...))`.
+        /// The type is not known then, so resolve the alias once more with its scalar subqueries executed.
+        if (!execute_scalar_subqueries && probe_analyzer.early_short_circuit_type_inference_failed)
+        {
+            scalar_subquery_value_is_needed = true;
+            return std::nullopt;
+        }
+
+        if (!resolved_alias)
+            return DataTypePtr{};
+
+        switch (resolved_alias->getNodeType())
+        {
+            case QueryTreeNodeType::CONSTANT:
+            case QueryTreeNodeType::COLUMN:
+                return resolved_alias->getResultType();
+            case QueryTreeNodeType::FUNCTION:
+                if (resolved_alias->as<FunctionNode &>().isResolved())
+                    return resolved_alias->getResultType();
+                return std::nullopt;
+            default:
+                return std::nullopt;
+        }
+    };
+
+    auto type = probe(/*execute_scalar_subqueries=*/ false);
+    if (scalar_subquery_value_is_needed)
+        type = probe(/*execute_scalar_subqueries=*/ true);
+    return type;
 }
 
 /* Try to resolve identifier as Common Table Expression (CTE)
@@ -1847,7 +2011,12 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierInParentScopes(const 
 
     identifier_resolve_context.allow_to_check_database_catalog = false;
 
-    auto resolve_result = tryResolveIdentifier(identifier_lookup, *scope.parent_scope, identifier_resolve_context);
+    /// The table names of the enclosing scopes that are hidden by an alias depend on the scope where the lookup started,
+    /// see `IdentifierResolver::tableNameIsHiddenByAlias`.
+    IdentifierLookup parent_identifier_lookup = identifier_lookup;
+    parent_identifier_lookup.initial_scope = identifier_resolve_context.scope_to_resolve_alias_expression;
+
+    auto resolve_result = tryResolveIdentifier(parent_identifier_lookup, *scope.parent_scope, identifier_resolve_context);
     auto & resolved_identifier = resolve_result.resolved_identifier;
 
     if (!resolved_identifier)

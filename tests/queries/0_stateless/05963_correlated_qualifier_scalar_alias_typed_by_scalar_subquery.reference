@@ -1,0 +1,10 @@
+qualified column
+2
+2
+matcher qualifier
+10
+an alias that fails to resolve with the value of the subquery
+2
+2
+a tuple alias still hides the name
+2

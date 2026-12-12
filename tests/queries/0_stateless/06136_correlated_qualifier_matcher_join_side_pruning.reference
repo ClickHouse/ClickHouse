@@ -1,0 +1,6 @@
+the side named by the qualifier is on the right
+1	(100)	100
+the side named by the qualifier is on the left
+1	(100)	100
+without the setting the qualifier addresses the inner table
+1	(100)	10

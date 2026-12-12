@@ -239,6 +239,17 @@ private:
         IdentifierResolveScope & scope,
         IdentifierResolveContext identifier_resolve_context);
 
+    /** Returns the type of the expression that the alias `alias_name` of `alias_scope`, an enclosing scope of
+      * `lookup_scope`, gives a lookup that starts in `lookup_scope`. The alias is resolved for that as such a lookup
+      * resolves it, so the answer does not depend on which expressions of the enclosing query are already resolved.
+      * It is resolved in copies of the scopes with a dedicated analyzer, so that asking for the type leaves no trace in
+      * the query. Scalar subqueries are not executed there, unless the alias fails to resolve without their values.
+      * Returns nullptr if the alias gives the lookup no expression, which includes an alias that cannot be resolved,
+      * and std::nullopt if the type cannot be determined because the alias does not resolve to an expression.
+      */
+    std::optional<DataTypePtr> tryGetTypeOfOuterExpressionAlias(
+        const IdentifierResolveScope & lookup_scope, const IdentifierResolveScope & alias_scope, const std::string & alias_name);
+
     IdentifierResolveResult tryResolveIdentifierFromCTE(
         const IdentifierLookup & identifier_lookup,
         IdentifierResolveScope & scope);
@@ -423,11 +434,17 @@ private:
 
     std::unordered_map<QueryTreeNodePtr, IdentifierResolveScope> node_to_scope_map;
 
+    /// The scopes point to it, see `IdentifierResolveScope::outer_expression_alias_type_resolver`.
+    OuterExpressionAliasTypeResolver outer_expression_alias_type_resolver;
+
     /// Deduplicates the built `FunctionBase` for non-deterministic functions (e.g. `randConstant`)
     /// by tree hash, so syntactically-identical calls fold to the same constant. For server constants
     /// the key also holds `Context::isDistributed` of the scope, because their bases capture it.
     /// See `resolveFunction`.
-    std::map<std::pair<IQueryTreeNode::Hash, bool>, FunctionBasePtr> functions_cache;
+    /// It is shared with the analyzers that `tryGetTypeOfOuterExpressionAlias` creates, so that a function is built once
+    /// for the whole query, whichever analyzer builds it first.
+    using FunctionsCache = std::map<std::pair<IQueryTreeNode::Hash, bool>, FunctionBasePtr>;
+    std::shared_ptr<FunctionsCache> functions_cache = std::make_shared<FunctionsCache>();
 
     const bool only_analyze;
 
@@ -455,6 +472,11 @@ private:
     /// Set during early short-circuit type inference when a scalar subquery needs runtime
     /// cardinality or value information. The optimization must then fall back to normal analysis.
     bool early_short_circuit_type_inference_failed = false;
+
+    /// Set during early short-circuit type inference when a scalar subquery is resolved without execution, so its
+    /// value is not known to the expressions that use it. Their failure to resolve is then inconclusive,
+    /// see `tryGetTypeOfOuterExpressionAlias`.
+    bool scalar_subquery_value_is_unknown = false;
 
     /// True while arguments of a table function are resolved. Table functions are resolved
     /// into storages even in only-analyze mode (the storage is required to infer the query
