@@ -547,6 +547,7 @@ static ASTPtr convertIntoTableExpressionAST(
 {
     ASTPtr table_expression_node_ast;
     auto node_type = table_expression_node->getNodeType();
+    bool is_subquery = node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION;
 
     if (node_type == QueryTreeNodeType::IDENTIFIER)
     {
@@ -556,6 +557,14 @@ static ASTPtr convertIntoTableExpressionAST(
         table_expression_node_ast = make_intrusive<ASTTableIdentifier>(std::vector<String>(identifier.getParts()));
 
         table_expression_node_ast->setAlias(identifier_node.getAlias());
+    }
+    else if (const auto * union_of_constants = table_expression_node->as<TableFunctionNode>();
+        union_of_constants && union_of_constants->isUnionOfConstants())
+    {
+        /// In a query it is the chain of `UNION` of constants that it stands for, see `TableFunctionNode::isUnionOfConstants`.
+        table_expression_node_ast = union_of_constants->getUnionOfConstantsAsSubquery();
+        table_expression_node_ast->setAlias(union_of_constants->getAlias());
+        is_subquery = true;
     }
     else
     {
@@ -567,7 +576,7 @@ static ASTPtr convertIntoTableExpressionAST(
 
     std::optional<TableExpressionModifiers> table_expression_modifiers;
 
-    if (node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
+    if (is_subquery)
     {
         result_table_expression->subquery = result_table_expression->children.back();
 

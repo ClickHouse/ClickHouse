@@ -2207,6 +2207,13 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
 
         auto table_expression_query_info = select_query_info;
         table_expression_query_info.table_expression = table_expression;
+
+        /// The rows are constants of the query, not data to read: neither the limits of this query
+        /// nor the limits of the outer ones apply to them. `StorageValues::read` counts them in the progress
+        /// of reading as the rows of `system.one` that the queries of the chain would read: it finds it out
+        /// from the table expression, because the storage is shared with the identical calls of `values`.
+        if (table_function_node && table_function_node->isUnionOfConstants())
+            table_expression_query_info.storage_limits = std::make_shared<const StorageLimitsList>();
         if (const auto & filter_actions = table_expression_data.getFilterActions())
             table_expression_query_info.filter_actions_dag = std::make_shared<const ActionsDAG>(filter_actions->clone());
 
@@ -3069,6 +3076,46 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             table_expression_query_info.table_expression_modifiers.value_or(TableExpressionModifiers{}));
 
                         query_plan.addStep(std::move(reading_from_table));
+                    }
+                    else if (table_function_node && table_function_node->isUnionOfConstants())
+                    {
+                        /// The plan is for another server to execute (`serialize_query_plan`), and a read from a table function
+                        /// is sent in it as the text of the table function. The table function that a chain of `UNION` of constants
+                        /// is replaced with (see `TableFunctionNode::isUnionOfConstants`) would be an ordinary `values` there,
+                        /// whose rows are data that the query reads: the limits on reading would apply to them.
+                        ///
+                        /// So the plan of the chain itself is sent, the one that is built for a chain that is not replaced.
+                        /// It is built here, in the context of this query, and not by the other server from the text of the chain,
+                        /// because the settings of this query and of the queries around it decide what the chain reads
+                        /// (`additional_table_filters`), and the other server executes the plan with the settings of the outermost query.
+                        auto chain = table_function_node->getUnionOfConstantsAsQuery(columns_names);
+
+                        /// The chain is not replaced again.
+                        auto chain_context = Context::createCopy(query_context);
+                        chain_context->setSetting("optimize_min_union_of_constants_chain_length", Field(UInt64(0)));
+
+                        /// The queries of the chain are at the depth of this query, which stands for them, see `max_subquery_depth`.
+                        auto chain_options = select_query_options.subquery();
+                        chain_options.subquery_depth = select_query_options.subquery_depth;
+
+                        InterpreterSelectQueryAnalyzer interpreter(chain, chain_context, chain_options);
+                        query_plan = std::move(interpreter).extractQueryPlan();
+                        query_plan.addInterpreterContext(chain_context);
+
+                        /// The columns of the table function are the columns of the chain.
+                        const auto & chain_header = *query_plan.getCurrentHeader();
+                        bool same_columns = chain_header.columns() == sample_block->columns();
+                        for (size_t i = 0; same_columns && i < chain_header.columns(); ++i)
+                        {
+                            const auto & chain_column = chain_header.getByPosition(i);
+                            const auto & table_function_column = sample_block->getByPosition(i);
+                            same_columns = chain_column.name == table_function_column.name && chain_column.type->equals(*table_function_column.type);
+                        }
+
+                        if (!same_columns)
+                            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                                "The columns of a chain of UNION of constants ({}) are not the columns of the table function that it is replaced with ({})",
+                                chain_header.dumpStructure(), sample_block->dumpStructure());
                     }
                     else if (table_function_node)
                     {
@@ -4128,6 +4175,11 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
     {
         auto * table_node = table_expressions_stack[0]->as<TableNode>();
         if (table_node && shouldIgnoreQuota(*table_node))
+            select_query_options.ignore_quota = true;
+
+        /// It stands for a chain of queries each of which reads only `system.one`, and such a chain is exempt.
+        auto * table_function_node = table_expressions_stack[0]->as<TableFunctionNode>();
+        if (table_function_node && table_function_node->isUnionOfConstants())
             select_query_options.ignore_quota = true;
     }
 

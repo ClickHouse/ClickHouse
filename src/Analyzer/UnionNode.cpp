@@ -34,6 +34,7 @@
 
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/UnionOfConstantsToValues.h>
 #include <Analyzer/Utils.h>
 
 namespace DB
@@ -335,9 +336,21 @@ ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
     /// can be re-parsed. Writing it to `settings_ast` instead would format a nested union as
     /// `((SELECT ...) UNION ALL (SELECT ...) SETTINGS ...)`, which no parser accepts.
     auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
-    select_with_union_query->union_mode = union_mode;
     select_with_union_query->is_normalized = true;
-    select_with_union_query->children.push_back(getQueriesNode()->toAST(options));
+
+    if (auto union_of_constants = tryConvertValuesToUnionOfConstants(*this, options))
+    {
+        /// A chain of queries with constants that was replaced by one query is written as the chain,
+        /// with its trailing `SETTINGS` clause on its last query, bare, as the parser gives it.
+        select_with_union_query->union_mode = union_of_constants->union_mode;
+        select_with_union_query->children.push_back(std::move(union_of_constants->list_of_selects));
+    }
+    else
+    {
+        select_with_union_query->union_mode = union_mode;
+        select_with_union_query->children.push_back(getQueriesNode()->toAST(options));
+    }
+
     select_with_union_query->list_of_selects = select_with_union_query->children.back();
 
     /// Every `QueryNode` is converted to a `ASTSelectWithUnionQuery` wrapping its `ASTSelectQuery`, which is
@@ -390,7 +403,15 @@ ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
         }
     }
 
-    ASTPtr result_query = std::move(select_with_union_query);
+    /// A `UNION` of one query (see `QueryTreeBuilder::buildSelectWithUnionExpression`) that is not written as a chain
+    /// above is written as that query. As the only query of a list it would be formatted in parentheses of its own,
+    /// and it is not a query in every place then: `view((SELECT ...))` is not parsed.
+    ASTPtr result_query;
+    if (auto & arms = select_with_union_query->list_of_selects->children; arms.size() == 1 && arms.front()->as<ASTSelectWithUnionQuery>())
+        result_query = std::move(arms.front());
+    else
+        result_query = std::move(select_with_union_query);
+
     bool set_subquery_cte_name = options.set_subquery_cte_name;
 
     if (recursive_cte_table)

@@ -2271,6 +2271,29 @@ The minimum length of the expression `expr = x1 OR ... expr = xN` for optimizati
     DECLARE(UInt64, optimize_min_inequality_conjunction_chain_length, 3, R"(
 The minimum length of the expression `expr <> x1 AND ... expr <> xN` for optimization
 )", 0) \
+    DECLARE(UInt64, optimize_min_union_of_constants_chain_length, 16, R"(
+The minimum number of queries in a chain of `UNION ALL` or `UNION DISTINCT` of queries that select only literals, with no `FROM` and no other clause, for the chain to be replaced by a single query from the [values](/reference/functions/table-functions/values) table function.
+
+For example, `SELECT 1 AS id, 'a' AS name UNION ALL SELECT 2, 'b' UNION ALL ...` is replaced by `SELECT c1 AS id, c2 AS name FROM values('c1 UInt8, c2 String', (1, 'a'), (2, 'b'), ...)`, and a chain of `UNION DISTINCT` by `SELECT DISTINCT` from the same table function.
+
+Chains of thousands of such queries are written by code generators and by tools that export a table as SQL. Without the replacement, every query of a chain is analyzed, planned and executed separately, which takes a lot of time and memory.
+
+The replacement does not change the names and the types of the columns, nor the rows of the result. The order of the rows is arbitrary, as it is without the replacement: the rows are read in several streams, so that what the query does with every row next is done in parallel, as it is for the queries of a chain.
+
+A chain is replaced only if the values of every column have a common type that is a number, a string, `Bool`, or `Nullable`, `Array` or `Tuple` of them. A chain is not replaced either if a column of the type `UInt64` starts with a value from 4294967296 to 9223372036854775807: the type of such a literal keeps track of the fact that the value fits `Int64`, so that it can be combined with signed numbers, and a column of the table function would lose it.
+
+The rows of a replaced chain are treated as the constants of queries with no `FROM`, not as the data of a table function: the limits on reading, such as `max_rows_to_read`, do not apply to them, every row counts as one row of one byte in the progress of reading, and a query that consists only of such a chain is exempt from quotas.
+
+The chain remains a `UNION` for everything that distinguishes a `UNION` from a single query, and a query that is sent to another server contains the chain itself, which that server replaces according to its own settings. The replacement is visible in the output of `EXPLAIN QUERY TREE` and `EXPLAIN PLAN`.
+
+A chain is not replaced if `enable_scopes_for_with_statement` is disabled, if `additional_table_filters` or `additional_result_filter` is set, if the chain as a whole exceeds `max_rows_to_sort` or `max_bytes_to_sort` (these limits are checked for every stream of data, and every query of a chain is a stream of its own), if `use_query_cache` is enabled, if there is a row policy on `system.one`, or if the chain is an element of `WITH RECURSIVE`.
+
+Possible values:
+
+- 0 — The replacement is disabled.
+- Positive integer — The minimum number of queries in a chain.
+)", 0, \
+        {"26.12", 0, 16, "New setting to replace a long chain of `UNION ALL` / `UNION DISTINCT` of queries that select only literals with a single query from the `values` table function. The previous value is 0, so `compatibility` with the versions before 26.12 keeps such chains as they are written."}) \
     \
     DECLARE(UInt64, min_bytes_to_use_direct_io, 0, R"(
 The minimum data volume required for using direct I/O access to the storage disk.

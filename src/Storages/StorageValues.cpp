@@ -1,6 +1,8 @@
+#include <Analyzer/TableFunctionNode.h>
 #include <Storages/IStorage.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageValues.h>
+#include <Processors/ISource.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Interpreters/ActionsDAG.h>
@@ -18,6 +20,37 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
+}
+
+namespace
+{
+
+/// Returns the rows of a chain of `UNION` of queries with no `FROM`, and reports to the progress of reading
+/// what the queries of the chain would: each of them reads one row of `system.one`, which is one byte.
+class UnionOfConstantsSource final : public ISource
+{
+public:
+    UnionOfConstantsSource(SharedHeader header, Chunk chunk_)
+        : ISource(std::move(header), /*enable_auto_progress=*/ false), chunk(std::move(chunk_))
+    {
+        addTotalRowsApprox(chunk.getNumRows());
+    }
+
+    String getName() const override { return "UnionOfConstants"; }
+
+protected:
+    Chunk generate() override
+    {
+        size_t rows = chunk.getNumRows();
+        if (rows)
+            progress(rows, rows);
+        return std::move(chunk);
+    }
+
+private:
+    Chunk chunk;
+};
+
 }
 
 StorageValues::StorageValues(
@@ -49,11 +82,11 @@ StorageValues::StorageValues(
 Pipe StorageValues::read(
     const Names & column_names,
     const StorageSnapshotPtr & storage_snapshot,
-    SelectQueryInfo & /*query_info*/,
+    SelectQueryInfo & query_info,
     ContextPtr context,
     QueryProcessingStage::Enum /*processed_stage*/,
     size_t /*max_block_size*/,
-    size_t /*num_streams*/)
+    size_t num_streams)
 {
     storage_snapshot->check(column_names);
 
@@ -111,7 +144,41 @@ Pipe StorageValues::read(
         block.insert(res_block.getColumnOrSubcolumnByName(name));
 
     Chunk chunk(block.getColumns(), block.rows());
-    return Pipe(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(block.cloneEmpty()), std::move(chunk)));
+    auto header = std::make_shared<const Block>(block.cloneEmpty());
+
+    /// What the rows stand for is a property of the table expression that is read, not of the storage:
+    /// the identical calls of a table function in a query share one storage (see `Context::executeTableFunction`),
+    /// and a call of `values` written in the query shares it with the one made of a chain of `UNION` of the same constants.
+    const auto * table_function_node = query_info.table_expression ? query_info.table_expression->as<TableFunctionNode>() : nullptr;
+    if (!table_function_node || !table_function_node->isUnionOfConstants())
+        return Pipe(std::make_shared<SourceFromSingleChunk>(std::move(header), std::move(chunk)));
+
+    /// Every query of the chain was a stream of its own, so what the query around the chain does with every row
+    /// (an expensive function, `ARRAY JOIN`) was done for the rows in parallel. It is kept so: the rows are spread
+    /// evenly over as many streams as the query reads a table in. The order of the rows was arbitrary, and so it is.
+    size_t rows = chunk.getNumRows();
+    size_t streams = table_function_node->isUnionOfConstantsReadRowPerStream() ? rows : std::min(num_streams, rows);
+    if (streams <= 1)
+        return Pipe(std::make_shared<UnionOfConstantsSource>(std::move(header), std::move(chunk)));
+
+    const auto & columns = chunk.getColumns();
+
+    Pipes pipes;
+    pipes.reserve(streams);
+    for (size_t stream = 0; stream < streams; ++stream)
+    {
+        size_t begin = rows * stream / streams;
+        size_t end = rows * (stream + 1) / streams;
+
+        Columns columns_of_stream;
+        columns_of_stream.reserve(columns.size());
+        for (const auto & column : columns)
+            columns_of_stream.push_back(column->cut(begin, end - begin));
+
+        pipes.emplace_back(std::make_shared<UnionOfConstantsSource>(header, Chunk(std::move(columns_of_stream), end - begin)));
+    }
+
+    return Pipe::unitePipes(std::move(pipes));
 }
 
 std::optional<UInt64> StorageValues::totalRows(ContextPtr) const

@@ -525,6 +525,11 @@ public:
                 return false;
         }
 
+        /// The arguments of a table function that stands for a chain of `UNION` of constants are not sent:
+        /// the chain is, see `TableFunctionNode::isUnionOfConstants`.
+        if (auto * table_function_node = parent->as<TableFunctionNode>(); table_function_node && table_function_node->isUnionOfConstants())
+            return false;
+
         if (auto * sort_node = parent->as<SortNode>())
         {
             /// Do not replace WITH FILL FROM/TO/STEP/STALENESS constants. The planner reads them
