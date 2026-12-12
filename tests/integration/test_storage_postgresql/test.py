@@ -1822,6 +1822,13 @@ def test_postgres_query_passing(started_cluster):
     assert node1.query(f"SELECT big FROM {q_wide}").rstrip() == big_value
     assert node1.query(f"SELECT arr2 FROM {q_wide}").rstrip() == "[[1,2],[3,4]]"
 
+    # A query that ends with a comment: the structure, the array dimensions and the data are all read through it.
+    q_comment = (
+        f"postgresql('{host}', 'postgres', query('SELECT arr2 FROM {wide_name} -- the arrays'), "
+        f"'postgres', '{pg_pass}')"
+    )
+    assert node1.query(f"SELECT arr2 FROM {q_comment}").rstrip() == "[[1,2],[3,4]]"
+
     # When the first sampled row of an array column is NULL or an empty array, the number of dimensions
     # cannot be inferred. The query path must fail early during schema inference with a clear error (as the
     # table-name path does in its recheck_array step) instead of silently inferring a one-dimensional array
