@@ -869,6 +869,7 @@
           ]
         },
         "reference/formats/CapnProto",
+        "reference/formats/Chart",
         {
           "expanded": false,
           "group": "CustomSeparated",
