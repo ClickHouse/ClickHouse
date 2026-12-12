@@ -16,6 +16,7 @@
 #include <Storages/StorageFactory.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
+#include <mutex>
 #include <optional>
 #include <Databases/DataLake/StorageCredentials.h>
 #include <Storages/MergeTree/BackgroundJobsAssignee.h>
@@ -168,8 +169,34 @@ public:
 
     [[nodiscard]] virtual bool isDataLakeConfiguration() const { return false; }
     [[nodiscard]] virtual bool isIcebergConfiguration() const { return false; }
+    [[nodiscard]] virtual bool isDeltaLakeConfiguration() const { return false; }
 
     [[nodiscard]] virtual bool supportsFullyQualifiedPaths() const { return false; }
+
+    /// Set by an Iceberg or Delta Lake table function that only a filtered source grant allows. It checks the grant for a
+    /// path in the storage, or for a URI in another bucket. The metadata keeps the holder, so it sees a check set after it was built.
+    using SourceAccessCheck = std::function<void(const String & path, bool is_uri)>;
+    class SourceAccessCheckHolder
+    {
+    public:
+        void set(SourceAccessCheck check_)
+        {
+            std::lock_guard lock(mutex);
+            check = std::move(check_);
+        }
+        SourceAccessCheck get() const
+        {
+            std::lock_guard lock(mutex);
+            return check;
+        }
+
+    private:
+        mutable std::mutex mutex;
+        SourceAccessCheck check;
+    };
+    void setSourceAccessCheck(SourceAccessCheck check) { source_access_check->set(std::move(check)); }
+    [[nodiscard]] const std::shared_ptr<SourceAccessCheckHolder> & getSourceAccessCheck() const { return source_access_check; }
+    [[nodiscard]] bool isSourceAccessFiltered() const { return static_cast<bool>(source_access_check->get()); }
 
     [[nodiscard]] virtual bool supportsTotalRows(ContextPtr, ObjectStorageType) const { return false; }
     virtual std::optional<size_t> totalRows(ContextPtr, const std::optional<DataLakeTableStateSnapshot> &) { return {}; }
@@ -508,6 +535,8 @@ private:
     // Path used for reading, by default it is the same as `getRawPath`
     // When using `partition_strategy=hive`, a recursive reading pattern will be appended `'table_root/**.parquet'
     Path read_path;
+
+    std::shared_ptr<SourceAccessCheckHolder> source_access_check = std::make_shared<SourceAccessCheckHolder>();
 };
 
 using StorageObjectStorageConfigurationPtr = std::shared_ptr<StorageObjectStorageConfiguration>;

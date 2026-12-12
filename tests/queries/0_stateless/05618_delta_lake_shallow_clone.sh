@@ -116,6 +116,12 @@ for f in "deltaLakeLocal('${USER_DIR}_clone')" "deltaLake('$s3_clone', 'test', '
     $CLICKHOUSE_CLIENT --user "$user" -q "SELECT sum(value) FROM $f" 2>&1 \
         | grep -o -m1 -E 'necessary to have the grant READ ON (FILE|S3|AZURE)'
 done
+echo '-- a user granted the source table too, through a cluster whose nodes run as the cluster user, and as the user'
+for log in "$SRC"/_delta_log/*.json; do upload "src/_delta_log/$(basename "$log")" "$log"; done
+$CLICKHOUSE_CLIENT -q "GRANT READ ON S3('http://localhost:11111/test/$S3_DIR/src/.*') TO $user"
+$CLICKHOUSE_CLIENT --user "$user" -q "SELECT sum(value) FROM deltaLakeCluster('test_shard_localhost', 'http://localhost:11111/test/$S3_DIR/src/', 'test', 'testtest')" 2>&1 \
+    | grep -o -m1 'ACCESS_DENIED'
+$CLICKHOUSE_CLIENT --user "$user" -q "SELECT sum(value) FROM deltaLakeCluster('test_cluster_interserver_secret', 'http://localhost:11111/test/$S3_DIR/src/', 'test', 'testtest')"
 $CLICKHOUSE_CLIENT -q "DROP USER $user"
 
 rm -rf "$DIR" "${USER_DIR}_src" "${USER_DIR}_clone" "${USER_DIR}_escape"

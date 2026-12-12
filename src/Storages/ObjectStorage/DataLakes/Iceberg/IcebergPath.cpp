@@ -166,6 +166,11 @@ BlobStorageDescription BlobStorageDescription::fromConfiguration(const DB::Stora
         .allow_foreign_namespaces = configuration.supportsFullyQualifiedPaths(),
         /// The native GCS object storage reads every key from the bucket it was created for.
         .reject_foreign_namespaces = configuration.getType() == DB::ObjectStorageType::GCS,
+        .check_access = [holder = configuration.getSourceAccessCheck()](const String & path, bool is_uri)
+        {
+            if (const auto check = holder->get())
+                check(path, is_uri);
+        },
     };
 }
 
@@ -361,9 +366,18 @@ void IcebergPathResolver::throwUnresolvable(const IcebergPathFromMetadata & meta
 
 String IcebergPathResolver::resolve(const IcebergPathFromMetadata & metadata_path) const
 {
-    if (auto resolved = resolveImpl(metadata_path.serialize()))
-        return std::move(*resolved);
-    throwUnresolvable(metadata_path);
+    auto resolved = resolveImpl(metadata_path.serialize());
+    if (!resolved)
+        throwUnresolvable(metadata_path);
+    checkAccess(*resolved);
+    return std::move(*resolved);
+}
+
+void IcebergPathResolver::checkAccess(const String & storage_path) const
+{
+    /// Only a path in another namespace keeps its scheme.
+    if (blob_storage.check_access)
+        blob_storage.check_access(storage_path, hasIcebergURIScheme(storage_path));
 }
 
 std::optional<String> IcebergPathResolver::tryStorageIdentity(const IcebergPathFromMetadata & metadata_path) const
