@@ -19,6 +19,8 @@
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Processors/QueryPlan/ReadFromTimeSeries.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/ReadFromSystemNumbersStep.h>
+#include <Processors/QueryPlan/ReadFromSystemPrimesStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Common/CurrentThread.h>
@@ -108,6 +110,11 @@ static Optimization::ExtraSettings makeExtraSettings(const QueryPlanOptimization
         optimization_settings.enable_lazy_columns_replication,
         optimization_settings.filter_push_down_below_limit_by,
     };
+}
+
+static bool isNumbersLikeRead(const IQueryPlanStep & step)
+{
+    return typeid_cast<const ReadFromSystemNumbersStep *>(&step) || typeid_cast<const ReadFromSystemPrimesStep *>(&step);
 }
 
 static String describeProjectionRejections(const UnorderedMapWithMemoryTracking<String, String> & reject_reasons)
@@ -336,7 +343,10 @@ void optimizeTreeSecondPass(
 
     while (!stack.empty())
     {
-        if (optimization_settings.query_plan_optimize_primary_key)
+        /// The candidate plan of automatic parallel replicas skips this, because its `MergeTree` reads take the index
+        /// analysis of the single-node plan. Reads of `numbers` and `primes` have no index analysis to take, and their
+        /// `LIMIT` comes only from here.
+        if (optimization_settings.query_plan_optimize_primary_key || isNumbersLikeRead(*stack.back().node->step))
             optimizePrimaryKeyConditionAndLimit(stack);
 
         updateQueryConditionCache(stack, optimization_settings);
