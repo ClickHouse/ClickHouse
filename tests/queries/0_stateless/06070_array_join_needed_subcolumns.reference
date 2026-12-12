@@ -1,0 +1,12 @@
+4
+5
+4
+15	150	['u','v','x','y','z']
+22
+4	6
+-- the columns that the plan reads
+['arr.size0']
+['arr.size0']
+['arr.size0','arr2','tup.a']
+['arr']
+['arr','arr2.size0']

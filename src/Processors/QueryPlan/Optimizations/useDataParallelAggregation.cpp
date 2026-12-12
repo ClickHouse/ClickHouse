@@ -141,6 +141,8 @@ ActionsDAG buildArrayJoinDAG(const ArrayJoinStep & array_join)
     const NameSet joined(columns.begin(), columns.end());
 
     ActionsDAG dag(array_join.getInputHeaders().front()->getColumnsWithTypeAndName());
+    /// a sizes-only column is not in the output
+    std::erase_if(dag.getOutputs(), [&](const auto * output) { return array_join.getOnlySizesColumns().contains(output->result_name); });
     for (auto & output : dag.getOutputs())
         if (joined.contains(output->result_name))
             output = &dag.addArrayJoin(*output, output->result_name);
