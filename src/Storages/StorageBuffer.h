@@ -17,6 +17,8 @@ namespace Poco { class Logger; }
 namespace DB
 {
 
+struct BufferWriteIdentity;
+
 
 /** During insertion, buffers the data in the RAM until certain thresholds are exceeded.
   * When thresholds are exceeded, flushes the data to another table.
@@ -54,7 +56,7 @@ public:
         size_t rows = 0;  /// The number of rows in the block.
         size_t bytes = 0; /// The number of (uncompressed) bytes in the block.
 
-        std::string toString() const;
+        [[nodiscard]] std::string toString() const;
     };
 
     /** num_shards - the level of internal parallelism (the number of independent buffers)
@@ -94,7 +96,13 @@ public:
 
     bool supportsParallelInsert() const override { return true; }
 
-    bool supportsSubcolumns() const override { return true; }
+    bool supportsSubcolumns() const override
+    {
+        /// read() passes the requested subcolumns to the destination, so it must be able to read them (StripeLog can not).
+        if (auto destination = getDestinationTable())
+            return destination->supportsSubcolumns();
+        return true;
+    }
 
     bool supportsColumnsWithDynamicStructure() const override { return true; }
 
@@ -137,6 +145,7 @@ public:
     /// Distributed). Fails closed like supportsPrewhere(): no destination means no rewrite.
     bool supportsOptimizationToSubcolumns() const override;
     bool supportsOptimizationToTupleElementSubcolumns() const override;
+    bool hasBucketedMapSerialization() const override;
     bool supportsFinal() const override { return true; }
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
@@ -156,6 +165,9 @@ private:
     {
         time_t first_write_time = 0;
         Block data;
+
+        /// The identity the shard's rows are flushed under; null while the shard holds no rows.
+        std::shared_ptr<const BufferWriteIdentity> write_identity;
 
         /// Schema version, checked to avoid mixing blocks with different sets of columns, from
         /// before and after an ALTER. There are some remaining mild problems if an ALTER happens
@@ -207,7 +219,12 @@ private:
     bool checkThresholdsImpl(bool direct, size_t rows, size_t bytes, time_t time_passed) const;
 
     /// `table` argument is passed, as it is sometimes evaluated beforehand. It must match the `destination`.
-    void writeBlockToDestination(const Block & block, StoragePtr table);
+    /// `query_context` is the context of the `INSERT` that writes the block directly, or `nullptr` for a flush.
+    void writeBlockToDestination(
+        const Block & block,
+        StoragePtr table,
+        const std::shared_ptr<const BufferWriteIdentity> & write_identity,
+        const Context * query_context = nullptr);
 
     void backgroundFlush();
     void reschedule(size_t min_delay);

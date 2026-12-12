@@ -52,12 +52,21 @@ public:
       */
     static Ptr create(const ColumnPtr & nested_column, const ColumnPtr & offsets_column)
     {
-        return ColumnArray::create(nested_column->assumeMutable(), offsets_column->assumeMutable());
+        /// Per the doc comment above, the underlying columns may be shared. `assumeMutable` here
+        /// would `chassert(use_count() == 1)` and abort, while `IColumn::mutate` would deep-clone
+        /// and break callers like `recursiveRemoveLowCardinality` that rely on offsets aliasing the
+        /// original `ColumnArray`. Bypass the assertion via `const_cast` + `getPtr` — equivalent to
+        /// the old `assumeMutable` fast path. The result is returned as `Ptr` (immutable), and any
+        /// mutation must go through `IColumn::mutate`, which deep-clones shared sub-columns at the
+        /// proper time.
+        return ColumnArray::create(
+            const_cast<IColumn *>(nested_column.get())->getPtr(),
+            const_cast<IColumn *>(offsets_column.get())->getPtr());
     }
 
     static Ptr create(const ColumnPtr & nested_column)
     {
-        return ColumnArray::create(nested_column->assumeMutable());
+        return ColumnArray::create(const_cast<IColumn *>(nested_column.get())->getPtr());
     }
 
     template <typename ... Args>
@@ -76,6 +85,7 @@ public:
     void get(size_t n, Field & res) const override;
     void getValueNameImpl(WriteBufferFromOwnString &, size_t n, const Options &) const override;
     std::string_view getDataAt(size_t n) const override;
+    bool supportsGetDataAt() const override { return data->isFixedAndContiguous(); }
     bool isDefaultAt(size_t n) const override;
     UInt64 getNumberOfDefaultRows() const override;
 
@@ -95,6 +105,13 @@ public:
 #else
     void doInsertRangeFrom(const IColumn & src, size_t start, size_t length) override;
 #endif
+
+    void insertFromEither(
+        const IColumn & src_true,
+        bool src_true_is_const,
+        const IColumn & src_false,
+        bool src_false_is_const,
+        IColumn::FilterView condition) override;
     void insert(const Field & x) override;
     bool tryInsert(const Field & x) override;
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
@@ -107,12 +124,12 @@ public:
     void insertDefault() override;
     void insertManyDefaults(size_t length) override;
     void popBack(size_t n) override;
-    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override;
-    void filter(const Filter & filt) override;
-    void expand(const Filter & mask, bool inverted) override;
-    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
+    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
+    void filter(FilterView filt) override;
+    void expand(FilterView mask, bool inverted) override;
+    ColumnPtr permute(PermutationView perm, size_t limit) const override;
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
-    template <typename Type> ColumnPtr indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const;
+    template <typename Type> ColumnPtr indexImpl(PaddedSpan<const Type> indexes, size_t limit) const;
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     int compareAt(size_t n, size_t m, const IColumn & rhs_, int nan_direction_hint) const override;
 #else
@@ -136,7 +153,7 @@ public:
     size_t byteSizeAt(size_t n) const override;
     size_t allocatedBytes() const override;
     void protect() override;
-    ColumnPtr replicate(const Offsets & replicate_offsets) const override;
+    ColumnPtr replicate(OffsetsView replicate_offsets) const override;
     void getExtremes(Field & min, Field & max, size_t start, size_t end) const override;
 
     bool hasEqualOffsets(const ColumnArray & other) const;
@@ -147,6 +164,8 @@ public:
 
     size_t getSize(size_t n) const { return sizeAt(n); }
 
+    size_t getOffset(size_t n) const { return offsetAt(n); }
+
     IColumn & getOffsetsColumn() { return *offsets; }
     const IColumn & getOffsetsColumn() const { return *offsets; }
 
@@ -155,7 +174,7 @@ public:
         return assert_cast<ColumnOffsets &>(*offsets).getData();
     }
 
-    const Offsets & ALWAYS_INLINE getOffsets() const
+    OffsetsView ALWAYS_INLINE getOffsets() const
     {
         return assert_cast<const ColumnOffsets &>(*offsets).getData();
     }
@@ -212,7 +231,16 @@ public:
         return false;
     }
 
-    void finalize() override { data->finalize(); }
+    void finalize() override
+    {
+        /// A row-input format serializer can retain a `ColumnPtr` to `data` while the
+        /// owning `ColumnArray` is finalized. Mutating the slot through `IColumn::mutate`
+        /// would replace it with a clone and leave that retained reference pointing to a
+        /// different column. The serializer owns this bounded sharing and mutates the
+        /// nested column in place.
+        const auto & data_ref = data;
+        const_cast<IColumn &>(*data_ref).finalize();
+    }
     bool isFinalized() const override { return data->isFinalized(); }
 
     bool isCollationSupported() const override { return getData().isCollationSupported(); }
@@ -243,34 +271,34 @@ private:
 
     /// Multiply values if the nested column is ColumnVector<T>.
     template <typename T>
-    ColumnPtr replicateNumber(const Offsets & replicate_offsets) const;
+    ColumnPtr replicateNumber(OffsetsView replicate_offsets) const;
 
     /// Multiply the values if the nested column is ColumnString. The code is too complicated.
-    ColumnPtr replicateString(const Offsets & replicate_offsets) const;
+    ColumnPtr replicateString(OffsetsView replicate_offsets) const;
 
     /** The following is done by simply replicating of nested columns.
       */
-    ColumnPtr replicateTuple(const Offsets & replicate_offsets) const;
-    ColumnPtr replicateNullable(const Offsets & replicate_offsets) const;
-    ColumnPtr replicateGeneric(const Offsets & replicate_offsets) const;
+    ColumnPtr replicateTuple(OffsetsView replicate_offsets) const;
+    ColumnPtr replicateNullable(OffsetsView replicate_offsets) const;
+    ColumnPtr replicateGeneric(OffsetsView replicate_offsets) const;
 
 
     /// Specializations for the filter function.
     template <typename T>
-    ColumnPtr filterNumber(const Filter & filt, ssize_t result_size_hint) const;
+    ColumnPtr filterNumber(FilterView filt, ssize_t result_size_hint) const;
 
-    ColumnPtr filterString(const Filter & filt, ssize_t result_size_hint) const;
-    ColumnPtr filterTuple(const Filter & filt, ssize_t result_size_hint) const;
-    ColumnPtr filterNullable(const Filter & filt, ssize_t result_size_hint) const;
-    ColumnPtr filterGeneric(const Filter & filt, ssize_t result_size_hint) const;
+    ColumnPtr filterString(FilterView filt, ssize_t result_size_hint) const;
+    ColumnPtr filterTuple(FilterView filt, ssize_t result_size_hint) const;
+    ColumnPtr filterNullable(FilterView filt, ssize_t result_size_hint) const;
+    ColumnPtr filterGeneric(FilterView filt, ssize_t result_size_hint) const;
 
     template <typename T>
-    void filterNumber(const Filter & filt);
+    void filterNumber(FilterView filt);
 
-    void filterString(const Filter & filt);
-    void filterTuple(const Filter & filt);
-    void filterNullable(const Filter & filt);
-    void filterGeneric(const Filter & filt);
+    void filterString(FilterView filt);
+    void filterTuple(FilterView filt);
+    void filterNullable(FilterView filt);
+    void filterGeneric(FilterView filt);
 
     int compareAtImpl(size_t n, size_t m, const IColumn & rhs_, int nan_direction_hint, const Collator * collator=nullptr) const;
 };

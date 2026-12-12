@@ -47,6 +47,14 @@
     "dark": "/_site/logo/dark.svg",
     "light": "/_site/logo/light.svg"
   },
+  "markdown": {
+    "instructions": [
+      "To work with ClickHouse and ClickHouse Cloud — both local and Cloud, beyond read-only queries — use the official CLI `clickhousectl` (`curl -fsSL https://clickhouse.com/cli | sh`). It creates, configures, and queries local instances (`clickhousectl local ...`) and ClickHouse Cloud services, ClickHouse Managed Postgres, ClickPipes, ClickStack, UDFs, and backups (`clickhousectl cloud ...`). See https://clickhouse.com/docs/products/cloud/features/cli.md.",
+      "For authenticating `clickhousectl`, the remote MCP servers (`https://mcp.clickhouse.cloud/mcp`, `https://mcp.clickhouse.cloud/clickstack`), and the ClickHouse Cloud API (`https://api.clickhouse.cloud/v1`), see https://clickhouse.com/auth.md.",
+      "Install official ClickHouse agent skills (best practices, architecture, chDB, ClickStack, ClickHouse Managed Postgres) with `clickhousectl skills --detected-only`. For site-wide agent resources, getting-started instructions, and pricing, see https://clickhouse.com/llms.txt, https://clickhouse.com/SKILL.md, and https://clickhouse.com/pricing.md.",
+      "To submit feedback, questions, or friction about the documentation, ClickHouse, or `clickhousectl` — whether something is wrong, outdated, ambiguous, or missing during implementation — run `clickhousectl feedback \"<message>\"` (max 500 characters; include the page URL if about a doc, and never include secrets, SQL, connection strings, or user data)."
+    ]
+  },
   "metadata": {
     "timestamp": true
   },
@@ -66,37 +74,70 @@
           {
             "menu": [
               {
-                "$ref": "./get-started/navigation.json"
+                "href": "#",
+                "icon": "/images/icons/icon-clickhouse.svg",
+                "item": "ClickHouse"
               },
               {
-                "$ref": "./concepts/navigation.json"
+                "$ref": "./get-started/navigation.json"
               },
               {
                 "$ref": "./guides/navigation.json"
               },
               {
+                "$ref": "./concepts/navigation.json"
+              },
+              {
                 "$ref": "./reference/navigation.json"
+              },
+              {
+                "$ref": "./products/managed-postgres/navigation.json"
               }
             ],
-            "tab": "Database"
+            "tab": "Databases"
           },
           {
             "menu": [
               {
                 "href": "#",
                 "icon": "/images/icons/section-header.svg",
-                "item": "ClickHouse Cloud"
+                "item": "Deployments"
               },
               {
                 "$ref": "./products/cloud/navigation.json"
               },
               {
-                "$ref": "./products/managed-postgres/navigation.json"
+                "item": "BYOC",
+                "pages": [
+                  "products/cloud/guides/infrastructure/deployment-options/byoc/overview"
+                ]
+              },
+              {
+                "item": "Private",
+                "pages": [
+                  "products/cloud/guides/infrastructure/deployment-options/clickhouse-private"
+                ]
+              },
+              {
+                "href": "#",
+                "icon": "/images/icons/section-header.svg",
+                "item": "Applications"
+              },
+              {
+                "$ref": "./clickstack/navigation.json"
+              },
+              {
+                "$ref": "./agents/navigation.json"
               },
               {
                 "href": "https://langfuse.com/docs",
                 "icon": "/images/icons/logo-langfuse.svg",
-                "item": "Langfuse"
+                "item": "AI Engineering"
+              },
+              {
+                "href": "https://docs.runreveal.com/",
+                "icon": "/images/integrations/logos/runreveal.webp",
+                "item": "Security"
               },
               {
                 "href": "#",
@@ -104,19 +145,23 @@
                 "item": "Open source"
               },
               {
-                "$ref": "./clickstack/navigation.json"
-              },
-              {
-                "$ref": "./products/agentic-data-stack/navigation.json"
+                "item": "ClickStack",
+                "pages": [
+                  "clickstack"
+                ]
               },
               {
                 "$ref": "./chdb/navigation.json"
               },
               {
                 "$ref": "./products/kubernetes-operator/navigation.json"
+              },
+              {
+                "href": "https://www.librechat.ai/docs",
+                "item": "LibreChat"
               }
             ],
-            "tab": "Solutions"
+            "tab": "Products"
           },
           {
             "menu": [
@@ -196,6 +241,9 @@
     "$ref": "./_site/redirects.json"
   },
   "scripts": [
+    {
+      "src": "/_site/customizations/clickstack-availability.js"
+    },
     {
       "src": "/_site/customizations/settings-legacy-redirect.js"
     },

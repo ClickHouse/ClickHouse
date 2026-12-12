@@ -29,7 +29,7 @@ struct ConnectionParameterStorage
     const String password;
     const String bind_host;
 
-    ClusterConnectionParameters params(const String & name) const
+    [[nodiscard]] ClusterConnectionParameters params(const String & name) const
     {
         return ClusterConnectionParameters{username, password, 9000, false, false, false, bind_host, Priority{1}, name, ""};
     }
@@ -114,7 +114,7 @@ ClusterPtr makeReplicatedDatabaseCluster(
 {
     std::vector<std::vector<DatabaseReplicaInfo>> infos;
     for (size_t i = 0; i < shard_names.size(); ++i)
-        infos.push_back({DatabaseReplicaInfo{"127.0.0." + std::to_string(i + 1), shard_names[i], "replica1", {}}});
+        infos.push_back({DatabaseReplicaInfo{"127.0.0." + std::to_string(i + 1), shard_names[i], "replica1", {}, ""}});
 
     const ConnectionParameterStorage storage;
     const auto params = storage.params(name);
@@ -161,7 +161,7 @@ ContextMutablePtr makeContextWithScalar(const Block & shard_num_scalar)
 Block singleColumnShardNum(UInt32 shard_num)
 {
     ColumnPtr column = DataTypeUInt32().createColumnConst(1, shard_num);
-    return Block{{column, std::make_shared<DataTypeUInt32>(), "_shard_num"}};
+    return Block{{column, DB::make_intrusive<DataTypeUInt32>(), "_shard_num"}};
 }
 
 /// The wire values of `ShardScopeKind`, so a kind can be compared without naming the enumerators
