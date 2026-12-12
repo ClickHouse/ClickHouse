@@ -10210,6 +10210,23 @@ void Context::setBlockMarshallingCallback(BlockMarshallingCallback && callback)
     block_marshalling_callback = std::move(callback);
 }
 
+bool Context::hasQueryCoordinationCallback() const
+{
+    return query_coordination_callback.has_value();
+}
+
+QueryCoordinationCallback Context::getQueryCoordinationCallback() const
+{
+    if (!query_coordination_callback)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Query coordination callback is not set for query {}", getInitialQueryId());
+    return *query_coordination_callback;
+}
+
+void Context::setQueryCoordinationCallback(QueryCoordinationCallback callback)
+{
+    query_coordination_callback = std::move(callback);
+}
+
 void Context::setParallelReplicasGroupUUID(UUID uuid)
 {
     parallel_replicas_group_uuid = uuid;
