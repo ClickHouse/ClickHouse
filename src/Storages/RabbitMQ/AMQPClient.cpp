@@ -587,10 +587,10 @@ void Connection::flushOutput()
             continue;
         }
 
-        /// Would block. TLS may need to read before it can write (renegotiation).
+        /// Would block. TLS may need to read before it can write (renegotiation); a plain socket returns -1 for `EAGAIN`.
         int mode = Poco::Net::Socket::SELECT_WRITE;
 #if USE_SSL
-        if (rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_READ)
+        if (socket->secure() && rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_READ)
             mode = Poco::Net::Socket::SELECT_READ;
 #endif
         const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();

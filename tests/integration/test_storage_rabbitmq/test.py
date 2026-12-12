@@ -891,6 +891,48 @@ def test_rabbitmq_insert(rabbitmq_cluster, db, unique):
     rabbitmq_check_result(result, True)
 
 
+def test_rabbitmq_insert_large_message(rabbitmq_cluster, db, unique):
+    # The message does not fit into the socket buffers, so publishing it waits for the plain-TCP socket to be writable.
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (s String)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_exchange_name = '{unique}',
+                     rabbitmq_exchange_type = 'direct',
+                     rabbitmq_routing_key_list = 'large',
+                     rabbitmq_format = 'RawBLOB';
+        """
+    )
+
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    parameters = pika.ConnectionParameters(
+        rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials
+    )
+    connection = pika.BlockingConnection(parameters)
+    channel = connection.channel()
+    queue_name = channel.queue_declare(queue="", exclusive=True).method.queue
+    channel.queue_bind(exchange=unique, queue=queue_name, routing_key="large")
+
+    # Shorter than the 30 s request timeout that a wait for the wrong readiness runs into.
+    instance.query(
+        f"INSERT INTO {db}.rabbitmq SELECT repeat('xxxxxxxx', 1000000)",
+        settings={"max_execution_time": 20},
+    )
+
+    body = None
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while body is None and time.monotonic() < deadline:
+        _, _, body = channel.basic_get(queue_name, auto_ack=True)
+        if body is None:
+            time.sleep(0.1)
+    remaining = channel.queue_declare(queue=queue_name, passive=True).method.message_count
+    connection.close()
+
+    assert body == b"x" * 8000000
+    assert remaining == 0
+
+
 def test_rabbitmq_insert_reuses_producer_connection(rabbitmq_cluster, db, unique):
     # With rabbitmq_max_idle_producer_connections an insert publishes over the connection and channel of a previous
     # insert instead of connecting to RabbitMQ again. A dedicated vhost isolates the connections of this table.
