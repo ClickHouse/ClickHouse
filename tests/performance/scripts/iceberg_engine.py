@@ -357,24 +357,41 @@ SETTING_NAME = re.compile(r"\w+")
 CREATE_TABLE = re.compile(r"(?:CREATE (?:OR REPLACE )?(?:TEMPORARY )?|REPLACE )TABLE ")
 
 # A token of a statement as it is written in a test: a literal, a quoted
-# identifier, a comment, a parenthesis or a word.
-TOKEN = re.compile(r"'(?:[^'\\]|\\.|'')*'|`[^`]*`|\"(?:[^\"\\]|\\.)*\"|--[^\n]*|/\*.*?\*/|[()]|\w+", re.S)
+# identifier, a comment, a parenthesis, a dot or a word.
+TOKEN = re.compile(r"'(?:[^'\\]|\\.|'')*'|`[^`]*`|\"(?:[^\"\\]|\\.)*\"|--[^\n]*|/\*.*?\*/|[().]|\w+", re.S)
+
+# What follows the table of an `INSERT`: a query, or the rows.
+INSERT_SOURCES = ("SELECT", "VALUES", "FORMAT")
+
+# The head of an `INSERT` in the canonical one-line format, up to the name of
+# the table or of the table function. The name can be the word of a clause.
+INSERT_INTO = re.compile(r"INSERT INTO (?:FUNCTION )?(?:`[^`]+`|\w+)(?:\.(?:`[^`]+`|\w+))?")
 
 
 def _has_inline_rows(query):
     """Whether a statement as written is an `INSERT` with its rows after it
     (`VALUES ...`, `FORMAT <name> ...`). `clickhouse format` cannot print such a
     statement: it keeps only the first line of the rows, or fails."""
+    tokens = [token for token in TOKEN.findall(query) if not token.startswith(("--", "/*"))]
+    words = [token.upper() for token in tokens]
+    if words[:2] != ["INSERT", "INTO"]:
+        return False
+    # `INSERT INTO [TABLE] [FUNCTION] name[.name]`, as the parser of the server reads it.
+    i = 2
+    for keyword in ("TABLE", "FUNCTION"):
+        if words[i:i + 1] == [keyword]:
+            i += 1
+    i += 1
+    while tokens[i:i + 1] == ["."]:
+        i += 2
     depth = 0
-    for token in TOKEN.findall(query):
+    for token, word in zip(tokens[i:], words[i:]):
         if token == "(":
             depth += 1
         elif token == ")":
             depth -= 1
-        elif depth == 0 and token.upper() == "SELECT":
-            return False
-        elif depth == 0 and token.upper() in ("VALUES", "FORMAT"):
-            return True
+        elif depth == 0 and word in INSERT_SOURCES:
+            return word != "SELECT"
     return False
 
 
@@ -382,9 +399,10 @@ def _fills_table(query):
     """Whether a statement in the canonical one-line format runs a query that writes
     rows into a table: an `INSERT ... SELECT`, or a `CREATE TABLE ... AS` with a query
     after the `AS` (`AS SELECT`, `AS WITH`, `AS (SELECT ...)`), not a table or a table function."""
-    if query.startswith("INSERT INTO "):
-        positions = [p for keyword in ("SELECT", "VALUES", "FORMAT") if (p := _find_keyword(query, keyword)) != -1]
-        return bool(positions) and query.startswith("SELECT", min(positions))
+    if insert := INSERT_INTO.match(query):
+        rest = query[insert.end():]
+        positions = [p for keyword in INSERT_SOURCES if (p := _find_keyword(rest, keyword)) != -1]
+        return bool(positions) and rest.startswith("SELECT", min(positions))
     if not CREATE_TABLE.match(query):
         return False
     position = _find_keyword(query, "AS")
