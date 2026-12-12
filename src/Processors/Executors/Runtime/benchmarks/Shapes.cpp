@@ -45,7 +45,7 @@ namespace
 
 SharedHeader numbersHeader()
 {
-    return std::make_shared<const Block>(Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "number")});
+    return std::make_shared<const Block>(Block{ColumnWithTypeAndName(ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), "number")});
 }
 
 Pipe numbersSource(size_t chunks, size_t rows_per_chunk, UInt64 first, UInt64 stride)
@@ -117,7 +117,7 @@ void addFunction(
     std::initializer_list<UInt64> constants = {})
 {
     ActionsDAG dag(plan.getCurrentHeader()->getNamesAndTypesList());
-    const auto type = std::make_shared<DataTypeUInt64>();
+    const auto type = make_intrusive<DataTypeUInt64>();
 
     ActionsDAG::NodeRawConstPtrs arguments{&dag.findInOutputs(input_name)};
     for (const UInt64 constant : constants)
