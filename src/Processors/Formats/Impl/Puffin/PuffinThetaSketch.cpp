@@ -65,17 +65,17 @@ std::optional<DataTypePtr> getCastType(const DataTypePtr & type)
         case TypeIndex::UInt8:
             if (isBool(type))
                 return DataTypePtr{};
-            return std::make_shared<DataTypeInt32>();
+            return make_intrusive<DataTypeInt32>();
         case TypeIndex::Int8:
         case TypeIndex::Int16:
         case TypeIndex::UInt16:
         case TypeIndex::Date:
-            return std::make_shared<DataTypeInt32>();
+            return make_intrusive<DataTypeInt32>();
         case TypeIndex::UInt32:
         case TypeIndex::UInt64:
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         case TypeIndex::DateTime:
-            return std::make_shared<DataTypeDateTime64>(ICEBERG_TIMESTAMP_SCALE);
+            return make_intrusive<DataTypeDateTime64>(ICEBERG_TIMESTAMP_SCALE);
         case TypeIndex::DateTime64:
         {
             const auto scale = assert_cast<const DataTypeDateTime64 &>(*type).getScale();
@@ -83,7 +83,7 @@ std::optional<DataTypePtr> getCastType(const DataTypePtr & type)
                 return {};
             if (scale == ICEBERG_TIMESTAMP_SCALE)
                 return DataTypePtr{};
-            return std::make_shared<DataTypeDateTime64>(ICEBERG_TIMESTAMP_SCALE);
+            return make_intrusive<DataTypeDateTime64>(ICEBERG_TIMESTAMP_SCALE);
         }
         default:
             return {};
@@ -163,7 +163,7 @@ struct PuffinColumnThetaSketch::Impl
         }
     }
 
-    void update(const ColumnPtr & column, const NullMap * null_map)
+    void update(const ColumnPtr & column, std::optional<NullMapView> null_map)
     {
         const auto encoded = encode(column);
         for (size_t i = 0; i < encoded->size(); ++i)
@@ -207,10 +207,10 @@ void PuffinColumnThetaSketch::update(const IColumn & column)
 {
     const ColumnPtr full_column = column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
     ColumnPtr nested = full_column;
-    const NullMap * null_map = nullptr;
+    std::optional<NullMapView> null_map;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(full_column.get()))
     {
-        null_map = &nullable->getNullMapData();
+        null_map = nullable->getNullMapData();
         nested = nullable->getNestedColumnPtr();
     }
     impl->update(nested, null_map);

@@ -17,6 +17,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/PreparedSets.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Context.h>
@@ -176,12 +177,12 @@ static void fillLiteralInfo(DataTypes & nested_types, LiteralInfo & info)
         /// Promote integers to 64 bit types
         if (type_info.isNativeUInt())
         {
-            nested_type = std::make_shared<DataTypeUInt64>();
+            nested_type = make_intrusive<DataTypeUInt64>();
             field_type = Field::Types::UInt64;
         }
         else if (type_info.isNativeInt())
         {
-            nested_type = std::make_shared<DataTypeInt64>();
+            nested_type = make_intrusive<DataTypeInt64>();
             field_type = Field::Types::Int64;
         }
         else if (type_info.isFloat64())
@@ -207,7 +208,7 @@ static void fillLiteralInfo(DataTypes & nested_types, LiteralInfo & info)
         else if (type_info.isUInt8())
         {
             /// Could be Bool - treat as UInt64 for templating
-            nested_type = std::make_shared<DataTypeUInt64>();
+            nested_type = make_intrusive<DataTypeUInt64>();
             field_type = Field::Types::UInt64;
         }
         else
@@ -215,7 +216,7 @@ static void fillLiteralInfo(DataTypes & nested_types, LiteralInfo & info)
                             nested_type->getName());
 
         if (is_nullable)
-            nested_type = std::make_shared<DataTypeNullable>(nested_type);
+            nested_type = make_intrusive<DataTypeNullable>(nested_type);
 
         info.special_parser.nested_types.emplace_back(field_type, is_nullable);
     }
@@ -354,20 +355,20 @@ private:
 
         /// Do not use 8, 16 and 32 bit types, so template will match all integers
         if (field_type == Field::Types::UInt64)
-            info.type = std::make_shared<DataTypeUInt64>();
+            info.type = make_intrusive<DataTypeUInt64>();
         else if (field_type == Field::Types::Int64)
-            info.type = std::make_shared<DataTypeInt64>();
+            info.type = make_intrusive<DataTypeInt64>();
         else if (field_type == Field::Types::Float64)
-            info.type = std::make_shared<DataTypeFloat64>();
+            info.type = make_intrusive<DataTypeFloat64>();
         else if (field_type == Field::Types::String)
-            info.type = std::make_shared<DataTypeString>();
+            info.type = make_intrusive<DataTypeString>();
         else if (field_type == Field::Types::Array)
         {
             info.special_parser.is_array = true;
             info.type = applyVisitor(FieldToDataType(), info.literal->value);
             DataTypes nested_types = { assert_cast<const DataTypeArray &>(*info.type).getNestedType() };
             fillLiteralInfo(nested_types, info);
-            info.type = std::make_shared<DataTypeArray>(nested_types[0]);
+            info.type = make_intrusive<DataTypeArray>(nested_types[0]);
         }
         else if (field_type == Field::Types::Tuple)
         {
@@ -375,7 +376,7 @@ private:
             info.type = applyVisitor(FieldToDataType(), info.literal->value);
             auto nested_types = assert_cast<const DataTypeTuple &>(*info.type).getElements();
             fillLiteralInfo(nested_types, info);
-            info.type = std::make_shared<DataTypeTuple>(nested_types);
+            info.type = make_intrusive<DataTypeTuple>(nested_types);
         }
         else if (field_type == Field::Types::Map)
         {
@@ -384,7 +385,7 @@ private:
             info.type = applyVisitor(FieldToDataType(), info.literal->value);
             auto nested_types = assert_cast<const DataTypeMap &>(*info.type).getKeyValueTypes();
             fillLiteralInfo(nested_types, info);
-            info.type = std::make_shared<DataTypeMap>(nested_types);
+            info.type = make_intrusive<DataTypeMap>(nested_types);
         }
         else
             throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -451,10 +452,16 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
 
     auto syntax_result = TreeRewriter(context).analyze(expression, literals.getNamesAndTypesList());
     result_column_name = expression->getColumnName();
-    actions_on_literals = ExpressionAnalyzer(expression, syntax_result, context).getActions(false);
+    ExpressionAnalyzer analyzer(expression, syntax_result, context);
+    actions_on_literals = analyzer.getActions(false);
     if (actions_on_literals->hasArrayJoin())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Array joins are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
+
+    /// `evaluateAll` executes the actions directly, so the sets of `IN` subqueries are never built.
+    if (analyzer.getPreparedSets()->hasSubqueries())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Subqueries are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
 
 }
 
@@ -765,7 +772,7 @@ ColumnPtr ConstantExpressionTemplate::evaluateAll(BlockMissingValues & nulls, si
     Block evaluated = structure->literals.cloneWithColumns(std::move(columns));
     columns = structure->literals.cloneEmptyColumns();
     if (!structure->literals.columns())
-        evaluated.insert({ColumnConst::create(ColumnUInt8::create(1, static_cast<UInt8>(0)), rows_count), std::make_shared<DataTypeUInt8>(), "_dummy"});
+        evaluated.insert({ColumnConst::create(ColumnUInt8::create(1, static_cast<UInt8>(0)), rows_count), make_intrusive<DataTypeUInt8>(), "_dummy"});
     structure->actions_on_literals->execute(evaluated);
 
     if (evaluated.empty() || evaluated.rows() != rows_count)

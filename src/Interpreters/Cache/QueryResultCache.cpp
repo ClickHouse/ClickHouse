@@ -7,6 +7,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -99,39 +100,46 @@ struct HasNonDeterministicFunctionsMatcher
         }
 
         if (const auto * function = node->as<ASTFunction>())
+            visitFunction(function->name, data);
+        /// The function of `APPLY(f)` is a name in the transformer, as the name of a function is in `ASTFunction`:
+        /// there is no node of this function among the children. The function of `APPLY(x -> f(x))` is.
+        else if (const auto * apply = node->as<ASTColumnsApplyTransformer>(); apply && !apply->func_name.empty())
+            visitFunction(apply->func_name, data);
+    }
+
+    static void visitFunction(const String & name, Data & data)
+    {
+        /// The `eval` table function hides its real query inside an opaque string argument, so the
+        /// generated query cannot be inspected here. Treat it as non-deterministic (and, in
+        /// HasSystemTablesMatcher, as touching a system table) to keep such queries out of the cache,
+        /// e.g. `eval('SELECT now()')` must not be cached as if it were deterministic.
+        if (name == "eval")
         {
-            /// The `eval` table function hides its real query inside an opaque string argument, so the
-            /// generated query cannot be inspected here. Treat it as non-deterministic (and, in
-            /// HasSystemTablesMatcher, as touching a system table) to keep such queries out of the cache,
-            /// e.g. `eval('SELECT now()')` must not be cached as if it were deterministic.
-            if (function->name == "eval")
+            data.has_non_deterministic_functions = true;
+            return;
+        }
+        if (const auto func = FunctionFactory::instance().tryGet(name, data.context))
+        {
+            if (!func->isDeterministic())
+                data.has_non_deterministic_functions = true;
+            return;
+        }
+        if (const auto udf_sql = UserDefinedSQLFunctionFactory::instance().tryGet(name))
+        {
+            /// Driver-created executable functions are also persisted in the SQL-object storage,
+            /// but their determinism is described by the generated executable UDF configuration checked below.
+            if (!udf_sql->as<ASTCreateFunctionWithDriverQuery>())
             {
+                /// ClickHouse currently doesn't know if SQL-based UDFs are deterministic or not. We must assume they are non-deterministic.
                 data.has_non_deterministic_functions = true;
                 return;
             }
-            if (const auto func = FunctionFactory::instance().tryGet(function->name, data.context))
-            {
-                if (!func->isDeterministic())
-                    data.has_non_deterministic_functions = true;
-                return;
-            }
-            if (const auto udf_sql = UserDefinedSQLFunctionFactory::instance().tryGet(function->name))
-            {
-                /// Driver-created executable functions are also persisted in the SQL-object storage,
-                /// but their determinism is described by the generated executable UDF configuration checked below.
-                if (!udf_sql->as<ASTCreateFunctionWithDriverQuery>())
-                {
-                    /// ClickHouse currently doesn't know if SQL-based UDFs are deterministic or not. We must assume they are non-deterministic.
-                    data.has_non_deterministic_functions = true;
-                    return;
-                }
-            }
-            if (const auto udf_executable = UserDefinedExecutableFunctionFactory::tryGet(function->name, data.context))
-            {
-                if (!udf_executable->isDeterministic())
-                    data.has_non_deterministic_functions = true;
-                return;
-            }
+        }
+        if (const auto udf_executable = UserDefinedExecutableFunctionFactory::tryGet(name, data.context))
+        {
+            if (!udf_executable->isDeterministic())
+                data.has_non_deterministic_functions = true;
+            return;
         }
     }
 };
@@ -715,6 +723,14 @@ bool QueryResultCache::IsStale::operator()(const Key & key) const
     return (key.expires_at < std::chrono::system_clock::now());
 };
 
+bool QueryResultCache::IsAccessible::operator()(const Key & key, const Key & entry_key) const
+{
+    if (entry_key.is_shared)
+        return true;
+
+    return entry_key.user_id == key.user_id && entry_key.current_user_roles == key.current_user_roles;
+}
+
 QueryResultCacheWriter::QueryResultCacheWriter(
     Cache & cache_,
     const QueryResultCache::Key & key_,
@@ -1063,9 +1079,7 @@ QueryResultCacheReader::QueryResultCacheReader(Cache & cache_, const Cache::Key 
     const auto & entry_key = entry->key;
     const auto & entry_mapped = entry->mapped;
 
-    const bool is_same_user_id = ((!entry_key.user_id.has_value() && !key.user_id.has_value()) || (entry_key.user_id.has_value() && key.user_id.has_value() && *entry_key.user_id == *key.user_id));
-    const bool is_same_current_user_roles = (entry_key.current_user_roles == key.current_user_roles);
-    if (!entry_key.is_shared && (!is_same_user_id || !is_same_current_user_roles))
+    if (!QueryResultCache::IsAccessible()(key, entry_key))
     {
         LOG_TRACE(logger, "Inaccessible query result found for query {}", doubleQuoteString(key.query_string));
         return;
@@ -1203,7 +1217,7 @@ std::unique_ptr<SourceFromChunks> QueryResultCacheReader::getSourceExtremes()
 }
 
 QueryResultCache::QueryResultCache(size_t max_size_in_bytes, size_t max_entries, size_t max_entry_size_in_bytes_, size_t max_entry_size_in_rows_)
-    : cache(std::make_unique<TTLCachePolicy<Key, Entry, KeyHasher, EntryWeight, IsStale>>(
+    : cache(std::make_unique<TTLCachePolicy<Key, Entry, KeyHasher, EntryWeight, IsStale, IsAccessible>>(
             CurrentMetrics::QueryCacheBytes, CurrentMetrics::QueryCacheEntries, std::make_unique<PerUserTTLCachePolicyUserQuota>()))
 {
     updateConfiguration(max_size_in_bytes, max_entries, max_entry_size_in_bytes_, max_entry_size_in_rows_);

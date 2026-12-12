@@ -6,12 +6,26 @@
 
 #include <Coordination/KeeperStorage.h>
 
+#include <Common/ZooKeeper/KeeperSpans.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/Stopwatch.h>
 
+#include <fmt/format.h>
+
 #include <map>
 #include <unordered_set>
+
+namespace HistogramMetrics
+{
+    extern MetricFamily & KeeperReadProcessTimeMetricFamily;
+}
+
+namespace DB::CoordinationSetting
+{
+    extern const CoordinationSettingsUInt64 parallel_read_threads;
+    extern const CoordinationSettingsUInt64 parallel_read_min_batch;
+}
 
 TEST_P(CoordinationTest, TestSystemNodeModify)
 {
@@ -134,6 +148,154 @@ TEST_P(CoordinationTest, TestSessionIDBatchZxid)
     /// 4. And a plain request after all that gets the next zxid.
     ASSERT_NO_FATAL_FAILURE(commit_batch({make_create_request("/plain")}));
     ASSERT_EQ(storage.getZXID(), 10);
+}
+
+/// Requests for a session that is unknown to the storage (not yet committed on a lagging follower,
+/// or already closed) must not add it to the active sessions with zero timeout.
+TEST_P(CoordinationTest, TestRequestsForUnknownSessionDoNotAddIt)
+{
+    using namespace Coordination;
+
+    this->keeper_context->setServerState(KeeperContext::Phase::RUNNING);
+    const auto storage_ptr = DB::KeeperStorage::create(500, "", this->keeper_context);
+    DB::KeeperStorage & storage = *storage_ptr;
+
+    const auto local_read = [&](int64_t session_id)
+    {
+        auto request = std::make_shared<ZooKeeperExistsRequest>();
+        request->path = "/";
+        DB::KeeperRequestsForSessions requests{DB::KeeperRequestForSession{.session_id = session_id, .request = request}};
+        auto responses = storage.processLocalRequests(requests, /*check_acl=*/true);
+        ASSERT_EQ(responses.size(), 1);
+    };
+
+    int64_t zxid = 1;
+    const auto write = [&](const ZooKeeperRequestPtr & request, int64_t session_id)
+    {
+        storage.preprocessRequest(request, session_id, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        storage.processRequest(request, session_id, zxid);
+        ++zxid;
+    };
+
+    /// A local read on a follower that has not yet committed the session.
+    ASSERT_NO_FATAL_FAILURE(local_read(1));
+    EXPECT_TRUE(storage.getActiveSessions().empty());
+
+    /// The session is committed later and must get its real timeout.
+    const int64_t session_id = storage.getSessionID(120000);
+    ASSERT_EQ(session_id, 1);
+    EXPECT_EQ(storage.getActiveSessions(), (DB::SessionAndTimeout{{session_id, 120000}}));
+
+    auto close_request = std::make_shared<ZooKeeperCloseRequest>();
+    close_request->xid = CLOSE_XID;
+    write(close_request, session_id);
+    EXPECT_TRUE(storage.getActiveSessions().empty());
+
+    /// Late requests for the closed session must not resurrect it.
+    ASSERT_NO_FATAL_FAILURE(local_read(session_id));
+    write(std::make_shared<ZooKeeperHeartbeatRequest>(), session_id);
+    EXPECT_TRUE(storage.getActiveSessions().empty());
+    EXPECT_TRUE(storage.getDeadSessions().empty());
+}
+
+/// `keeper_read_process_time_milliseconds` gets one sample per client request, also for a `MultiRead`
+/// with many subrequests (processed on the read thread pool) and for a `MultiRead` without subrequests.
+TEST_P(CoordinationTest, TestReadProcessTimeSamplePerClientRequest)
+{
+    using namespace DB;
+    using namespace Coordination;
+
+    constexpr size_t num_nodes = 200;
+
+    /// The parallel path of `KeeperReadThreadPool::execute` runs when there are threads and the batch has
+    /// at least `parallel_read_min_batch` tasks. The fixture uses the default settings (8 and 128).
+    const auto & settings = this->keeper_context->getCoordinationSettings();
+    ASSERT_GT(settings[CoordinationSetting::parallel_read_threads], 0);
+    ASSERT_LE(settings[CoordinationSetting::parallel_read_min_batch], num_nodes);
+
+    const auto storage_ptr = KeeperStorage::create(500, "", this->keeper_context);
+    KeeperStorage & storage = *storage_ptr;
+
+    int64_t zxid = 0;
+    const auto create = [&](const String & path, const String & data)
+    {
+        auto request = std::make_shared<ZooKeeperCreateRequest>();
+        request->path = path;
+        request->data = data;
+        ++zxid;
+        storage.preprocessRequest(request, 1, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        auto responses = storage.processRequest(request, 1, zxid);
+        ASSERT_EQ(responses.size(), 1);
+        ASSERT_EQ(responses[0].response->error, Error::ZOK);
+    };
+
+    ASSERT_NO_FATAL_FAILURE(create("/test_read_hist", ""));
+    for (size_t i = 0; i < num_nodes; ++i)
+        ASSERT_NO_FATAL_FAILURE(create(fmt::format("/test_read_hist/{}", i), fmt::format("data_{}", i)));
+
+    const auto make_get = [](size_t i)
+    {
+        auto request = std::make_shared<ZooKeeperGetRequest>();
+        request->path = fmt::format("/test_read_hist/{}", i);
+        return request;
+    };
+
+    auto big_multi = std::make_shared<ZooKeeperMultiRequest>();
+    big_multi->operation_type = ZooKeeperMultiRequest::OperationType::Read;
+    for (size_t i = 0; i < num_nodes; ++i)
+        big_multi->requests.push_back(make_get(i));
+    big_multi->xid = 1;
+    ASSERT_EQ(big_multi->getOpNum(), OpNum::MultiRead);
+
+    auto get = make_get(7);
+    get->xid = 2;
+
+    auto empty_multi = std::make_shared<ZooKeeperMultiRequest>();
+    empty_multi->operation_type = ZooKeeperMultiRequest::OperationType::Read;
+    empty_multi->xid = 3;
+    ASSERT_EQ(empty_multi->getOpNum(), OpNum::MultiRead);
+
+    /// `Metric::observe` increments exactly one (non-cumulative) bucket counter, so sum all of them,
+    /// including the last one for values above the highest bucket bound.
+    const auto count_observations = []
+    {
+        const auto & metric = HistogramMetrics::KeeperReadProcessTime;
+        const size_t num_buckets = HistogramMetrics::KeeperReadProcessTimeMetricFamily.getBuckets().size();
+        HistogramMetrics::Metric::Counter total = 0;
+        for (size_t i = 0; i <= num_buckets; ++i)
+            total += metric.getCounter(i);
+        return total;
+    };
+
+    KeeperRequestsForSessions requests{
+        KeeperRequestForSession{.session_id = 1, .request = big_multi},
+        KeeperRequestForSession{.session_id = 1, .request = get},
+        KeeperRequestForSession{.session_id = 1, .request = empty_multi},
+    };
+
+    const auto observations_before = count_observations();
+    const auto responses = storage.processLocalRequests(requests, /*check_acl=*/true);
+    const auto observations_after = count_observations();
+
+    EXPECT_EQ(observations_after - observations_before, requests.size());
+
+    ASSERT_EQ(responses.size(), 3);
+    for (const auto & response : responses)
+        EXPECT_EQ(response.response->error, Error::ZOK);
+
+    const auto & big_multi_response = dynamic_cast<const ZooKeeperMultiReadResponse &>(*responses[0].response);
+    ASSERT_EQ(big_multi_response.responses.size(), num_nodes);
+    for (const size_t i : {size_t{0}, size_t{7}, size_t{127}, size_t{128}, num_nodes - 1})
+    {
+        const auto & get_response = dynamic_cast<const GetResponse &>(*big_multi_response.responses[i]);
+        EXPECT_EQ(get_response.error, Error::ZOK) << "index " << i;
+        EXPECT_EQ(get_response.data, fmt::format("data_{}", i)) << "index " << i;
+    }
+
+    EXPECT_EQ(dynamic_cast<const ZooKeeperGetResponse &>(*responses[1].response).data, "data_7");
+
+    const auto & empty_multi_response = dynamic_cast<const ZooKeeperMultiReadResponse &>(*responses[2].response);
+    EXPECT_TRUE(empty_multi_response.responses.empty());
 }
 
 TEST_P(CoordinationTest, TestCheckNotExistsRequest)

@@ -77,14 +77,14 @@ TEST(NativeWriterTypeCache, WritesTheSameBytesAsWithoutTheMap)
     tryRegisterAggregateFunctions();
 
     constexpr size_t rows = 100;
-    const DataTypePtr number_type = std::make_shared<DataTypeUInt64>();
+    const DataTypePtr number_type = DB::make_intrusive<DataTypeUInt64>();
     const DataTypePtr state_type = DataTypeFactory::instance().get("AggregateFunction(uniq, UInt64)");
     const auto & state_function = assert_cast<const DataTypeAggregateFunction &>(*state_type).getFunction();
-    const DataTypePtr tuple_type = std::make_shared<DataTypeTuple>(DataTypes{number_type});
-    const DataTypePtr nested_tuple_type = std::make_shared<DataTypeTuple>(DataTypes{tuple_type});
+    const DataTypePtr tuple_type = DB::make_intrusive<DataTypeTuple>(DataTypes{number_type});
+    const DataTypePtr nested_tuple_type = DB::make_intrusive<DataTypeTuple>(DataTypes{tuple_type});
     const DataTypePtr simple_type = DataTypeFactory::instance().get("SimpleAggregateFunction(anyLast, AggregateFunction(uniq, UInt64))");
-    const DataTypePtr string_type = std::make_shared<DataTypeString>();
-    const DataTypePtr pair_type = std::make_shared<DataTypeTuple>(DataTypes{number_type, string_type});
+    const DataTypePtr string_type = DB::make_intrusive<DataTypeString>();
+    const DataTypePtr pair_type = DB::make_intrusive<DataTypeTuple>(DataTypes{number_type, string_type});
     auto header = std::make_shared<const Block>(Block{
         ColumnWithTypeAndName(number_type->createColumn(), number_type, "a"),
         ColumnWithTypeAndName(number_type->createColumn(), number_type, "b"),
@@ -157,14 +157,14 @@ TEST(NativeWriterTypeCache, WritesTheSameBytesAsWithoutTheMap)
 /// writes all kinds again with another number of rows, and the kept serializations must not change.
 TEST(NativeWriterTypeCache, KeepsTheSerializationsForTheFirstKindsOnly)
 {
-    const DataTypePtr number_type = std::make_shared<DataTypeUInt64>();
-    const DataTypePtr tuple_type = std::make_shared<DataTypeTuple>(DataTypes{number_type, number_type, number_type});
+    const DataTypePtr number_type = DB::make_intrusive<DataTypeUInt64>();
+    const DataTypePtr tuple_type = DB::make_intrusive<DataTypeTuple>(DataTypes{number_type, number_type, number_type});
     auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName(tuple_type->createColumn(), tuple_type, "t")});
     constexpr size_t kinds = 8;
     constexpr size_t limit = NativeWriterTypeCache::max_serializations_per_type;
 
     NativeWriterTypeCache type_cache;
-    std::vector<NativeWriterTypeCache::Serialization> kept;
+    VectorWithMemoryTracking<NativeWriterTypeCache::Serialization> kept;
     for (size_t rows : {50, 70})
     {
         for (size_t sparse_elements = 0; sparse_elements < kinds; ++sparse_elements)
@@ -197,7 +197,7 @@ TEST(NativeWriterTypeCacheDeathTest, RejectsWritersThatChangeTheTypes)
 {
     ::testing::FLAGS_gtest_death_test_style = "threadsafe";
 
-    const DataTypePtr number_type = std::make_shared<DataTypeUInt64>();
+    const DataTypePtr number_type = DB::make_intrusive<DataTypeUInt64>();
     auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName(number_type->createColumn(), number_type, "x")});
     NativeWriterTypeCache type_cache;
     WriteBufferFromOwnString out;

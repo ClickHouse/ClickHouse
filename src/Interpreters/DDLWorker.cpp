@@ -1,4 +1,5 @@
 
+#include <Access/Common/AccessRightsElement.h>
 #include <Common/CurrentThread.h>
 #include <Common/QueryScope.h>
 #include <Core/ServerSettings.h>
@@ -12,6 +13,7 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLWorker.h>
+#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ZooKeeperLog.h>
 #include <Interpreters/executeQuery.h>
@@ -32,6 +34,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadPool.h>
 #include <Common/ZooKeeper/KeeperException.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperLock.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
@@ -49,8 +52,6 @@
 #include <random>
 #include <pcg_random.hpp>
 
-
-namespace fs = std::filesystem;
 
 namespace CurrentMetrics
 {
@@ -91,6 +92,8 @@ namespace ErrorCodes
 }
 
 constexpr const char * TASK_PROCESSED_OUT_REASON = "Task has been already processed";
+
+static constexpr int MAX_TRIES_TO_EXECUTE = 3;
 
 
 DDLWorker::DDLWorker(
@@ -246,7 +249,7 @@ DDLTaskPtr DDLWorker::initAndCheckTask(const String & entry_name, String & out_r
         return {};
 
     String node_data;
-    String entry_path = fs::path(queue_dir) / entry_name;
+    String entry_path = zkutil::joinZooKeeperPath(queue_dir, entry_name);
 
     auto task = std::make_unique<DDLTask>(entry_name, entry_path);
 
@@ -261,7 +264,7 @@ DDLTaskPtr DDLWorker::initAndCheckTask(const String & entry_name, String & out_r
     {
         LOG_ERROR(log, "Cannot parse DDL task {}: {}. Will try to send error status: {}", entry_name, reason, status.message);
         createStatusDirs(entry_path, zookeeper);
-        zookeeper->tryCreate(fs::path(entry_path) / "finished" / host_id, status.serializeText(), zkutil::CreateMode::Persistent);
+        zookeeper->tryCreate(zkutil::joinZooKeeperPath(entry_path, "finished", host_id), status.serializeText(), zkutil::CreateMode::Persistent);
     };
 
     auto add_to_skip_set = [&]()
@@ -380,7 +383,7 @@ void DDLWorker::scheduleTasks(bool reinitialized)
                 chassert(task->was_executed);
                 /// Status must be written (but finished/ node may not exist if entry was deleted).
                 /// If someone is deleting entry concurrently, then /active status dir must not exist.
-                chassert(zookeeper->exists(task->getFinishedNodePath()) || !zookeeper->exists(fs::path(task->entry_path) / "active"));
+                chassert(zookeeper->exists(task->getFinishedNodePath()) || !zookeeper->exists(zkutil::joinZooKeeperPath(task->entry_path, "active")));
                 ++task_it;
             }
             else if (task->was_executed)
@@ -434,6 +437,14 @@ void DDLWorker::scheduleTasks(bool reinitialized)
         Coordination::WatchCallbackPtrOrEventPtr{queue_updated_event, ProfileEvents::ZooKeeperWatchTriggeredDistributedDDL});
     size_t size_before_filtering = queue_nodes.size();
     filterAndSortQueueNodes(queue_nodes);
+
+    {
+        std::lock_guard lock(failed_attempts_mutex);
+        std::erase_if(failed_attempts, [&](const auto & attempts)
+        {
+            return !std::binary_search(queue_nodes.begin(), queue_nodes.end(), attempts.first);
+        });
+    }
     /// The following message is too verbose, but it can be useful to debug mysterious test failures in CI
     LOG_TRACE(log, "scheduleTasks: initialized={}, size_before_filtering={}, queue_size={}, "
                    "entries={}..{}, "
@@ -495,7 +506,7 @@ void DDLWorker::scheduleTasks(bool reinitialized)
             /// Return true if entry should be scheduled.
             /// There is a minor race condition: initAndCheckTask(...) may return not null
             /// if someone is deleting outdated entry right now (including finished/ nodes), so we also check active/ status dir.
-            bool maybe_concurrently_deleting = task && !zookeeper->exists(fs::path(task->entry_path) / "active");
+            bool maybe_concurrently_deleting = task && !zookeeper->exists(zkutil::joinZooKeeperPath(task->entry_path, "active"));
             return task && !maybe_concurrently_deleting && !maybe_currently_processing;
         }
         if (last_skipped_entry_name.has_value() && !queue_fully_loaded_after_initialization_debug_helper)
@@ -596,6 +607,11 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
     try
     {
         auto query_context = task.makeQueryContext(context, zookeeper);
+        /// Without the user, the query has the rights on named collections that its initiator required, see `executeDDLQueryOnCluster`.
+        query_context->setReplayNamedCollectionRights(getNamedCollectionsOfQuery(task.query).getRights());
+        /// Parallel replicas would send the `SELECT` of `CREATE ... AS SELECT` over the interserver secret, which a replay without a user cannot do.
+        if (query_context->getClientInfo().initial_user.empty())
+            query_context->setSetting("enable_parallel_replicas", Field{0});
 
         chassert(!query_context->getCurrentTransaction());
         if (query_context->getSettingsRef()[Setting::implicit_transaction])
@@ -817,6 +833,15 @@ void DDLWorker::processTask(DDLTaskBase & task, const ZooKeeperPtr & zookeeper, 
         {
             bool status_written_by_table_or_db = task.ops.empty();
             bool is_replicated_database_task = dynamic_cast<DatabaseReplicatedTask *>(&task);
+            /// The single-replica path and Replicated databases bound their retries themselves.
+            if (retriable && !is_replicated_database_task && !task.execute_on_single_replica)
+            {
+                std::lock_guard lock(failed_attempts_mutex);
+                retriable = ++failed_attempts[task.entry_name] <= MAX_TRIES_TO_EXECUTE;
+                if (!retriable)
+                    LOG_WARNING(log, "Maximum retries count for task {} exceeded, finishing it with the last error", task.entry_name);
+            }
+
             if (status_written_by_table_or_db || is_replicated_database_task || retriable)
             {
                 throw Exception(ErrorCodes::UNFINISHED, "Unexpected error: {}", task.execution_status.message);
@@ -825,6 +850,11 @@ void DDLWorker::processTask(DDLTaskBase & task, const ZooKeeperPtr & zookeeper, 
             /// task.ops where not executed by table or database engine, so DDLWorker is responsible for
             /// writing query execution status into ZooKeeper.
             task.ops.emplace_back(zkutil::makeSetRequest(finished_node_path, task.execution_status.serializeText(), -1));
+        }
+
+        {
+            std::lock_guard lock(failed_attempts_mutex);
+            failed_attempts.erase(task.entry_name);
         }
 
         /// We need to distinguish ZK errors occurred before and after query executing
@@ -898,11 +928,11 @@ bool DDLWorker::tryExecuteQueryOnSingleReplica(
     std::unique_ptr<zkutil::ZooKeeperLock> & execute_on_single_replica_lock)
 {
     String shard_path = task.getShardNodePath();
-    String is_executed_path = fs::path(shard_path) / "executed";
-    String tries_to_execute_path = fs::path(shard_path) / "tries_to_execute";
-    String max_tries_exceeded_path = fs::path(shard_path) / "max_tries_exceeded";
-    chassert(shard_path.starts_with(String(fs::path(task.entry_path) / "shards" / "")));
-    zookeeper->createIfNotExists(fs::path(task.entry_path) / "shards", "");
+    String is_executed_path = zkutil::joinZooKeeperPath(shard_path, "executed");
+    String tries_to_execute_path = zkutil::joinZooKeeperPath(shard_path, "tries_to_execute");
+    String max_tries_exceeded_path = zkutil::joinZooKeeperPath(shard_path, "max_tries_exceeded");
+    chassert(shard_path.starts_with(zkutil::joinZooKeeperPath(task.entry_path, "shards") + "/"));
+    zookeeper->createIfNotExists(zkutil::joinZooKeeperPath(task.entry_path, "shards"), "");
     zookeeper->createIfNotExists(shard_path, "");
 
     /// Leader replica creates is_executed_path node on successful query execution.
@@ -912,7 +942,6 @@ bool DDLWorker::tryExecuteQueryOnSingleReplica(
     /// Node exists, or we will create or we will get an exception
     zookeeper->tryCreate(tries_to_execute_path, "0", zkutil::CreateMode::Persistent);
 
-    static constexpr int MAX_TRIES_TO_EXECUTE = 3;
     static constexpr int MAX_EXECUTION_TIMEOUT_SEC = 3600;
 
     String executed_by;
@@ -1080,7 +1109,7 @@ void DDLWorker::cleanupQueue(Int64, const ZooKeeperPtr & zookeeper)
             return;
 
         String node_name = *it;
-        String node_path = fs::path(queue_dir) / node_name;
+        String node_path = zkutil::joinZooKeeperPath(queue_dir, node_name);
 
         Coordination::Stat stat;
 
@@ -1094,7 +1123,7 @@ void DDLWorker::cleanupQueue(Int64, const ZooKeeperPtr & zookeeper)
                 continue;
 
             /// At first we remove entry/active node to prevent staled hosts from executing entry concurrently
-            auto rm_active_res = zookeeper->tryRemove(fs::path(node_path) / "active");
+            auto rm_active_res = zookeeper->tryRemove(zkutil::joinZooKeeperPath(node_path, "active"));
             if (rm_active_res != Coordination::Error::ZOK && rm_active_res != Coordination::Error::ZNONODE)
             {
                 if (rm_active_res == Coordination::Error::ZNOTEMPTY)
@@ -1112,7 +1141,7 @@ void DDLWorker::cleanupQueue(Int64, const ZooKeeperPtr & zookeeper)
             /// but node_path/finished already exists, it will detect concurrent deletion and back off.
             /// This also handles the rare case when the initiator lost connection after enqueueing the entry
             /// and never created status dirs (node_path/finished didn't exist).
-            zookeeper->tryCreate(fs::path(node_path) / "finished", {}, zkutil::CreateMode::Persistent);
+            zookeeper->tryCreate(zkutil::joinZooKeeperPath(node_path, "finished"), {}, zkutil::CreateMode::Persistent);
 
             /// We recursively delete all nodes except node_path/finished to prevent staled hosts from
             /// creating node_path/active node (see createStatusDirs(...))
@@ -1122,7 +1151,7 @@ void DDLWorker::cleanupQueue(Int64, const ZooKeeperPtr & zookeeper)
             Coordination::Requests ops;
             Coordination::Responses res;
             ops.emplace_back(zkutil::makeCheckRequest(node_path, -1));  /// See a comment below
-            ops.emplace_back(zkutil::makeRemoveRequest(fs::path(node_path) / "finished", -1));
+            ops.emplace_back(zkutil::makeRemoveRequest(zkutil::joinZooKeeperPath(node_path, "finished"), -1));
             ops.emplace_back(zkutil::makeRemoveRequest(node_path, -1));
             auto rm_entry_res = zookeeper->tryMulti(ops, res);
 
@@ -1161,8 +1190,8 @@ bool DDLWorker::canRemoveQueueEntry(const String & entry_name, const Coordinatio
 void DDLWorker::createStatusDirs(const std::string & node_path, const ZooKeeperPtr & zookeeper)
 {
     Coordination::Requests ops;
-    ops.emplace_back(zkutil::makeCreateRequest(fs::path(node_path) / "active", {}, zkutil::CreateMode::Persistent));
-    ops.emplace_back(zkutil::makeCreateRequest(fs::path(node_path) / "finished", {}, zkutil::CreateMode::Persistent));
+    ops.emplace_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(node_path, "active"), {}, zkutil::CreateMode::Persistent));
+    ops.emplace_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(node_path, "finished"), {}, zkutil::CreateMode::Persistent));
 
     Coordination::Responses responses;
     Coordination::Error code = zookeeper->tryMulti(ops, responses);
@@ -1172,7 +1201,7 @@ void DDLWorker::createStatusDirs(const std::string & node_path, const ZooKeeperP
     /// Failed on attempt to create node_path/active because it exists, so node_path/finished must exist too
     bool both_already_exists = responses.size() == 2 && responses[0]->error == Coordination::Error::ZNODEEXISTS
                                                      && responses[1]->error == Coordination::Error::ZRUNTIMEINCONSISTENCY;
-    chassert(!both_already_exists || (zookeeper->exists(fs::path(node_path) / "active") && zookeeper->exists(fs::path(node_path) / "finished")));
+    chassert(!both_already_exists || (zookeeper->exists(zkutil::joinZooKeeperPath(node_path, "active")) && zookeeper->exists(zkutil::joinZooKeeperPath(node_path, "finished"))));
 
     /// Failed on attempt to create node_path/finished, but node_path/active does not exist
     bool is_currently_deleting = responses.size() == 2 && responses[0]->error == Coordination::Error::ZOK
@@ -1222,7 +1251,7 @@ String DDLWorker::enqueueQueryAttempt(DDLLogEntry & entry)
 {
     auto zookeeper = getZooKeeperFromContext();
 
-    String query_path_prefix = fs::path(queue_dir) / "query-";
+    String query_path_prefix = zkutil::joinZooKeeperPath(queue_dir, "query-");
     zookeeper->createAncestors(query_path_prefix);
 
     NameSet host_ids;
@@ -1269,7 +1298,7 @@ bool DDLWorker::initializeMainThread()
         try
         {
             auto zookeeper = getAndSetZooKeeper();
-            zookeeper->createAncestors(fs::path(queue_dir) / "");
+            zookeeper->createAncestors(queue_dir + "/");
             initializeReplication();
             markReplicasActive(/*reinitialized=*/true);
             initialized = true;
@@ -1414,7 +1443,7 @@ void DDLWorker::runMainThread()
 void DDLWorker::initializeReplication()
 {
     auto zookeeper = getZooKeeper();
-    zookeeper->createAncestors(fs::path(replicas_dir) / "");
+    zookeeper->createAncestors(replicas_dir + "/");
 }
 
 void DDLWorker::createReplicaDirs(const ZooKeeperPtr & zookeeper, const NameSet & host_ids)
@@ -1423,7 +1452,7 @@ void DDLWorker::createReplicaDirs(const ZooKeeperPtr & zookeeper, const NameSet 
     for (const auto & host_id : host_ids)
     {
         LOG_INFO(log, "Creating replica dir for host id {}", host_id);
-        zookeeper->createAncestors(fs::path(replicas_dir) / host_id / "");
+        zookeeper->createAncestors(zkutil::joinZooKeeperPath(replicas_dir, host_id) + "/");
     }
 }
 
@@ -1521,7 +1550,7 @@ void DDLWorker::markReplicasActive(bool reinitialized)
         if (it != active_node_holders.end())
             continue;
 
-        String active_path = fs::path(replicas_dir) / host_id / "active";
+        String active_path = zkutil::joinZooKeeperPath(replicas_dir, host_id, "active");
         String active_id = toString(ServerUUID::get());
 
         LOG_TRACE(log, "Trying to mark a replica active: active_path={}, active_id={}", active_path, active_id);
@@ -1559,7 +1588,7 @@ void DDLWorker::markReplicasActive(bool reinitialized)
         Coordination::Responses res;
         ops.emplace_back(zkutil::makeCreateRequest(active_path, active_id, zkutil::CreateMode::Ephemeral));
         /// To bump node mtime
-        ops.emplace_back(zkutil::makeSetRequest(fs::path(replicas_dir) / host_id, "", -1));
+        ops.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(replicas_dir, host_id), "", -1));
         auto code = zookeeper->tryMulti(ops, res);
 
         /// We have this tryMulti for a very weird edge case when it's related to localhost.
@@ -1591,8 +1620,12 @@ void DDLWorker::cleanupStaleReplicas(Int64 current_time_seconds, const ZooKeeper
     static constexpr Int64 REPLICA_MAX_INACTIVE_SECONDS = 86400;
     for (const auto & replica : replicas)
     {
-        auto replica_path = fs::path(replicas_dir) / replica;
-        auto responses = zookeeper->tryGet({replica_path, fs::path(replica_path) / "active"});
+        const String replica_path = zkutil::joinZooKeeperPath(replicas_dir, replica);
+        auto responses = zookeeper->tryGet({replica_path, zkutil::joinZooKeeperPath(replica_path, "active")});
+        /// Already removed, e.g. by the cleanup thread of another server
+        if (responses[0].error != Coordination::Error::ZOK)
+            continue;
+
         /// Replica not active
         if (responses[1].error == Coordination::Error::ZNONODE)
         {

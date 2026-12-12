@@ -80,15 +80,15 @@ public:
 
     /// Fetch columns for keys, this method is not write thread safe
     virtual SimpleKeysStorageFetchResult fetchColumnsForKeys(
-        const PaddedPODArray<UInt64> & keys,
+        PaddedSpan<const UInt64> keys,
         const DictionaryStorageFetchRequest & fetch_request,
         IColumn::Filter * default_mask) = 0;
 
     /// Fetch columns for keys, this method is not write thread safe
-    virtual void insertColumnsForKeys(const PaddedPODArray<UInt64> & keys, Columns columns) = 0;
+    virtual void insertColumnsForKeys(PaddedSpan<const UInt64> keys, Columns columns) = 0;
 
     /// Insert default keys
-    virtual void insertDefaultKeys(const PaddedPODArray<UInt64> & keys) = 0;
+    virtual void insertDefaultKeys(PaddedSpan<const UInt64> keys) = 0;
 
     /// Return cached simple keys
     [[nodiscard]] virtual PaddedPODArray<UInt64> getCachedSimpleKeys() const = 0;
@@ -98,15 +98,15 @@ public:
 
     /// Fetch columns for keys, this method is not write thread safe
     virtual ComplexKeysStorageFetchResult fetchColumnsForKeys(
-        const PaddedPODArray<std::string_view> & keys,
+        PaddedSpan<const std::string_view> keys,
         const DictionaryStorageFetchRequest & column_fetch_requests,
         IColumn::Filter * default_mask) = 0;
 
     /// Fetch columns for keys, this method is not write thread safe
-    virtual void insertColumnsForKeys(const PaddedPODArray<std::string_view> & keys, Columns columns) = 0;
+    virtual void insertColumnsForKeys(PaddedSpan<const std::string_view> keys, Columns columns) = 0;
 
     /// Insert default keys
-    virtual void insertDefaultKeys(const PaddedPODArray<std::string_view> & keys) = 0;
+    virtual void insertDefaultKeys(PaddedSpan<const std::string_view> keys) = 0;
 
     /// Return cached complex keys.
     /// It is client responsibility to ensure keys proper lifetime.

@@ -1,5 +1,6 @@
 #include <Storages/StorageTimeSeriesSelector.h>
 
+#include <Access/Common/AccessFlags.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
@@ -29,12 +30,14 @@
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/Prometheus/parseTimeSeriesTypes.h>
+#include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Parsers/makeASTForLogicalFunction.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
+#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Storages/TimeSeries/TimeSeriesIDGenerator.h>
 #include <Storages/TimeSeries/TimeSeriesIDRange.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
@@ -50,6 +53,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <vector>
 
 
 namespace DB
@@ -65,11 +69,12 @@ namespace ErrorCodes
 namespace TimeSeriesSetting
 {
     extern const TimeSeriesSettingsBool filter_by_min_time_and_max_time;
-    extern const TimeSeriesSettingsMap tags_to_columns;
     extern const TimeSeriesSettingsASTFunction id_generator;
     extern const TimeSeriesSettingsUInt64 recent_samples_bucket_step_seconds;
     extern const TimeSeriesSettingsUInt64 recent_samples_ttl_seconds;
     extern const TimeSeriesSettingsUInt64 samples_bucket_step_seconds;
+    extern const TimeSeriesSettingsUInt64 tags_bucket_step_seconds;
+    extern const TimeSeriesSettingsMap tags_to_columns;
 }
 
 namespace Setting
@@ -126,15 +131,21 @@ DateTime64 convertToScale(DateTime64 timestamp, UInt32 timestamp_scale, UInt32 t
     return DateTime64{quotient};
 }
 
-/// Parses the value of the argument `return_columns` of the table function: 'samples' or 'timestamp_and_value'.
+/// Parses the value of the argument `return_columns` of the table function, the names of the returned columns:
+/// 'samples', 'histograms', 'samples_and_histograms' or 'timestamp_and_value'.
 StorageTimeSeriesSelector::Configuration::ReturnColumns parseReturnColumns(std::string_view str, std::string_view function_name)
 {
     if (str == "samples")
         return StorageTimeSeriesSelector::Configuration::ReturnColumns::Samples;
+    if (str == "histograms")
+        return StorageTimeSeriesSelector::Configuration::ReturnColumns::Histograms;
+    if (str == "samples_and_histograms")
+        return StorageTimeSeriesSelector::Configuration::ReturnColumns::SamplesAndHistograms;
     if (str == "timestamp_and_value")
         return StorageTimeSeriesSelector::Configuration::ReturnColumns::TimestampAndValue;
     throw Exception(ErrorCodes::BAD_ARGUMENTS,
-        "Table function '{}' requires the argument 'return_columns' to be 'samples' or 'timestamp_and_value', got {}",
+        "Table function '{}' requires the argument 'return_columns' to be 'samples', 'histograms', 'samples_and_histograms' "
+        "or 'timestamp_and_value', got {}",
         function_name, quoteString(str));
 }
 
@@ -216,19 +227,27 @@ TableTimeRange makeTableTimeRange(
 
 /// Returns the time range to filter the identifiers of time series by the stored time ranges of the series (`min_time`, `max_time`):
 /// `table_time_range` if the table stores them in the "time ranges" table (`time_ranges_table_id` is set), or in the "tags" table
-/// (tables of earlier versions) with the `filter_by_min_time_and_max_time` setting enabled. Otherwise the range with all timestamps:
+/// (tables of earlier versions) with the `filter_by_min_time_and_max_time` setting enabled, or if the "tags" table stores a row
+/// per time bucket (then the identifiers are filtered by the `bucket` column). Otherwise the range with all timestamps:
 /// the identifiers aren't filtered by time, only the samples are filtered by their timestamps.
 /// A `table_time_range` without timestamps is returned as is: no series can have samples in it, whatever the table stores.
 TableTimeRange getTimeRangeToFilterIDs(
     const TableTimeRange & table_time_range, const StorageID & time_ranges_table_id, const TimeSeriesSettings & settings)
 {
-    if (table_time_range.containsNoTimestamps() || time_ranges_table_id)
+    if (table_time_range.containsNoTimestamps() || time_ranges_table_id || settings.hasBucketedTags())
         return table_time_range;
 
     if (settings.hasMinTimeAndMaxTimeInTagsTable() && settings[TimeSeriesSetting::filter_by_min_time_and_max_time])
         return table_time_range;
 
     return TableTimeRange::ALL_TIMESTAMPS;
+}
+
+/// Returns the step in seconds of the buckets of the "tags" table,
+/// zero for a table storing one row per time series (see `TimeSeriesSettings::hasBucketedTags`).
+UInt64 getTagsBucketStepSeconds(const TimeSeriesSettings & settings)
+{
+    return settings.hasBucketedTags() ? settings[TimeSeriesSetting::tags_bucket_step_seconds].value : 0;
 }
 
 }
@@ -269,8 +288,11 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     {
         if (args.size() == min_num_args)
         {
-            /// timeSeriesSelector( 'my_time_series_table', ... )
-            time_series_storage_id.table_name = getStringConstArgument(args[argument_index++], context, "table_name");
+            /// timeSeriesSelector( '[my_db.]my_time_series_table', ... )
+            auto table_name = getStringConstArgument(args[argument_index++], context, "table_name");
+            auto qualified_name = QualifiedTableName::tryParseFromString(table_name).value_or(QualifiedTableName{.database = {}, .table = table_name});
+            time_series_storage_id.database_name = qualified_name.database;
+            time_series_storage_id.table_name = qualified_name.table;
         }
         else
         {
@@ -281,6 +303,9 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     }
 
     time_series_storage_id = context->resolveStorageID(time_series_storage_id);
+    /// The configuration is read from the definition of the TimeSeries table, as `DESCRIBE TABLE` of it does. Checked before the table
+    /// is looked up, so that an error tells nothing about a table without the grant: neither whether it exists nor its version.
+    context->checkAccess(AccessType::SHOW_COLUMNS, time_series_storage_id);
 
     auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
     checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
@@ -301,7 +326,7 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     auto min_time = parseTimeSeriesTimestamp(resolveActiveAlternative(min_time_value), parameters_scale);
     auto max_time = parseTimeSeriesTimestamp(resolveActiveAlternative(max_time_value), parameters_scale);
 
-    /// The argument `return_columns` chooses the columns returning the samples: 'samples' or 'timestamp_and_value'.
+    /// The argument `return_columns` names the columns returning the samples (see `Configuration::ReturnColumns`).
     String return_columns_str = getStringConstArgument(args[argument_index++], context, "return_columns");
     auto return_columns = parseReturnColumns(return_columns_str, function_name);
 
@@ -312,6 +337,16 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     config.table_id_type = std::move(table_id_type);
     config.table_timestamp_type = std::move(table_timestamp_type);
     config.table_value_type = std::move(table_value_type);
+    config.table_samples_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{config.table_timestamp_type, config.table_value_type}));
+    if (time_series_storage->getStorageSettings()->hasHistogramsInSamples())
+        config.table_histograms_type = TimeSeriesHistogramsColumns::makeHistogramsArrayType(config.table_timestamp_type);
+    else if ((return_columns == Configuration::ReturnColumns::Histograms)
+             || (return_columns == Configuration::ReturnColumns::SamplesAndHistograms))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Table function '{}' with the argument 'return_columns' = {} requires a TimeSeries table storing native histogram samples "
+            "(`version` at least {}), but the table {} has version {}",
+            function_name, quoteString(return_columns_str), TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS,
+            config.time_series_storage_id.getNameForLogs(), time_series_storage->getVersion());
     config.return_columns = return_columns;
     config.selector = std::move(selector);
     config.time_scale = parameters_scale;
@@ -343,8 +378,8 @@ StorageTimeSeriesSelector::StorageTimeSeriesSelector(
 VirtualColumnsDescription StorageTimeSeriesSelector::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -431,6 +466,49 @@ namespace
                 "lessOrEquals",
                 make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MinTime),
                 timeSeriesTimestampToAST(*time_range_to_filter_ids.max_time, table_timestamp_type)));
+        }
+
+        return conditions;
+    }
+
+    /// Returns a step of time buckets at the scale of the timestamp type of the table.
+    Int64 scaleBucketStep(UInt64 bucket_step_seconds, const DataTypePtr & table_timestamp_type)
+    {
+        return static_cast<Int64>(bucket_step_seconds)
+            * DecimalUtils::scaleMultiplier<Int64>(tryGetDecimalScale(*table_timestamp_type).value_or(0));
+    }
+
+    /// Makes the conditions selecting the rows of a table with time buckets of `bucket_step_seconds` whose buckets intersect `time_range`:
+    /// `bucket >= <the bucket of min_time> AND bucket <= <max_time>`.
+    /// The bounds of `time_range` must have the scale of `table_timestamp_type`.
+    ASTs makeBucketConditions(
+        const TableTimeRange & time_range,
+        UInt64 bucket_step_seconds,
+        const DataTypePtr & table_timestamp_type)
+    {
+        chassert(bucket_step_seconds);
+        ASTs conditions;
+
+        if (time_range.min_time)
+        {
+            /// The same rounding as in TimeSeriesSink: towards negative infinity, so that a bucket starts at or before its samples.
+            DateTime64 min_bucket{DateLUTImpl::roundDownToMultiple(
+                time_range.min_time->value, scaleBucketStep(bucket_step_seconds, table_timestamp_type))};
+
+            /// bucket >= <min_bucket>
+            conditions.push_back(makeASTFunction(
+                "greaterOrEquals",
+                make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket),
+                timeSeriesTimestampToAST(min_bucket, table_timestamp_type)));
+        }
+
+        if (time_range.max_time)
+        {
+            /// bucket <= <max_time>
+            conditions.push_back(makeASTFunction(
+                "lessOrEquals",
+                make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket),
+                timeSeriesTimestampToAST(*time_range.max_time, table_timestamp_type)));
         }
 
         return conditions;
@@ -566,8 +644,8 @@ namespace
     /// of the query (see makeWhereFilterForTagsTable), so the query is left as is.
     void applyTimeRangeFilterToSelectIDsQuery(
         ASTSelectQuery & select_query,
-        const StorageID & time_ranges_table_id,
         const TableTimeRange & time_range_to_filter_ids,
+        const StorageID & time_ranges_table_id,
         const std::optional<TimeSeriesIDRanges> & metric_id_ranges,
         const DataTypePtr & table_timestamp_type)
     {
@@ -578,14 +656,16 @@ namespace
     }
 
     /// Makes the WHERE clause of a query selecting identifiers from the tags table.
-    /// The conditions on the time range are added only if the tags table stores it itself (tables of earlier versions),
-    /// otherwise the time range filter is applied by applyTimeRangeFilterToSelectIDsQuery.
+    /// The conditions on the time range are added only if the tags table stores it itself: as the columns `min_time` and `max_time`
+    /// (tables of earlier versions), or as a row per time bucket (then `tags_bucket_step_seconds` is the step of the buckets, otherwise zero).
+    /// Otherwise the time range filter is applied by applyTimeRangeFilterToSelectIDsQuery.
     /// The bounds of `time_range_to_filter_ids` must have the scale of `table_timestamp_type`.
     ASTPtr makeWhereFilterForTagsTable(
         const PrometheusQueryTree::MatcherList & matchers,
-        const std::unordered_map<String, String> & column_name_by_tag_name,
-        const StorageID & time_ranges_table_id,
         const TableTimeRange & time_range_to_filter_ids,
+        const std::unordered_map<String, String> & column_name_by_tag_name,
+        UInt64 tags_bucket_step_seconds,
+        const StorageID & time_ranges_table_id,
         const DataTypePtr & table_timestamp_type)
     {
         ASTs asts;
@@ -595,7 +675,9 @@ namespace
         if (asts.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Instant selector without matchers is not allowed");
 
-        if (!time_ranges_table_id)
+        if (tags_bucket_step_seconds)
+            insertAtEnd(asts, makeBucketConditions(time_range_to_filter_ids, tags_bucket_step_seconds, table_timestamp_type));
+        else if (!time_ranges_table_id)
             insertAtEnd(asts, makeTimeRangeConditions(time_range_to_filter_ids, table_timestamp_type));
 
         return makeASTForLogicalAnd(std::move(asts));
@@ -625,9 +707,10 @@ namespace
     ASTPtr makeSelectQueryFromTagsTable(
         const StorageID & tags_table_id,
         const PrometheusQueryTree::MatcherList & matchers,
-        const std::unordered_map<String, String> & column_name_by_tag_name,
-        const StorageID & time_ranges_table_id,
         const TableTimeRange & time_range_to_filter_ids,
+        const std::unordered_map<String, String> & column_name_by_tag_name,
+        UInt64 tags_bucket_step_seconds,
+        const StorageID & time_ranges_table_id,
         const std::optional<TimeSeriesIDRanges> & metric_id_ranges,
         const DataTypePtr & table_timestamp_type)
     {
@@ -671,12 +754,13 @@ namespace
 
         /// WHERE <filter>
         {
-            auto where_filter = makeWhereFilterForTagsTable(matchers, column_name_by_tag_name, time_ranges_table_id, time_range_to_filter_ids, table_timestamp_type);
+            auto where_filter = makeWhereFilterForTagsTable(
+                matchers, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, time_ranges_table_id, table_timestamp_type);
             select_query->setExpression(ASTSelectQuery::Expression::WHERE, std::move(where_filter));
         }
 
         /// If there is a time ranges table: LEFT JOIN it and keep the time series with a matching time range (see addTimeRangesTableJoin).
-        applyTimeRangeFilterToSelectIDsQuery(*select_query, time_ranges_table_id, time_range_to_filter_ids, metric_id_ranges, table_timestamp_type);
+        applyTimeRangeFilterToSelectIDsQuery(*select_query, time_range_to_filter_ids, time_ranges_table_id, metric_id_ranges, table_timestamp_type);
 
         return wrapIntoSelectWithUnionQuery(std::move(select_query));
     }
@@ -687,31 +771,10 @@ namespace
     /// The bounds of `time_range` must have the scale of `table_timestamp_type`.
     ASTs makeBucketedSamplesTimeRangeConditions(
         const TableTimeRange & time_range,
-        const DataTypePtr & table_timestamp_type,
-        Decimal64 bucket_step)
+        UInt64 samples_bucket_step_seconds,
+        const DataTypePtr & table_timestamp_type)
     {
-        ASTs conditions;
-
-        if (time_range.min_time)
-        {
-            /// The same rounding as in TimeSeriesSink: towards negative infinity, so that a bucket starts at or before its samples.
-            DateTime64 min_bucket{DateLUTImpl::roundDownToMultiple(time_range.min_time->value, bucket_step.value)};
-
-            /// bucket >= <min_bucket>
-            conditions.push_back(makeASTFunction(
-                "greaterOrEquals",
-                make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket),
-                timeSeriesTimestampToAST(min_bucket, table_timestamp_type)));
-        }
-
-        if (time_range.max_time)
-        {
-            /// bucket <= <max_time>
-            conditions.push_back(makeASTFunction(
-                "lessOrEquals",
-                make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket),
-                timeSeriesTimestampToAST(*time_range.max_time, table_timestamp_type)));
-        }
+        ASTs conditions = makeBucketConditions(time_range, samples_bucket_step_seconds, table_timestamp_type);
 
         /// max_time >= <min_time> AND min_time <= <max_time>
         insertAtEnd(conditions, makeTimeRangeConditions(time_range, table_timestamp_type));
@@ -719,14 +782,52 @@ namespace
         return conditions;
     }
 
+    /// A column of the samples table the selector reads in its inner query and returns (see `readImpl`), with the type this storage
+    /// declares for it: for a table with buckets of samples the array of one kind of samples (`samples`, `histograms`) cut to the time
+    /// range, for a table storing one sample per row `timestamp` and `value`.
+    struct SamplesColumnToRead
+    {
+        String name;
+        DataTypePtr type;
+    };
+
+    /// The columns of the samples table holding the kinds of samples named by `config.return_columns`.
+    std::vector<SamplesColumnToRead> getSamplesColumnsToRead(
+        const StorageTimeSeriesSelector::Configuration & config, bool has_bucketed_samples)
+    {
+        using ReturnColumns = StorageTimeSeriesSelector::Configuration::ReturnColumns;
+
+        /// A table storing one sample per row stores no histogram samples: `getConfiguration` rejects the kinds returning them.
+        if (!has_bucketed_samples)
+        {
+            return {{TimeSeriesColumnNames::Timestamp, config.table_timestamp_type},
+                    {TimeSeriesColumnNames::Value, config.table_value_type}};
+        }
+
+        const SamplesColumnToRead samples{TimeSeriesColumnNames::Samples, config.table_samples_type};
+        const SamplesColumnToRead histograms{TimeSeriesColumnNames::Histograms, config.table_histograms_type};
+        switch (config.return_columns)
+        {
+            /// 'timestamp_and_value' unfolds the arrays of float samples (see convertToReturnColumns).
+            case ReturnColumns::Samples:
+            case ReturnColumns::TimestampAndValue:
+                return {samples};
+            case ReturnColumns::Histograms:
+                return {histograms};
+            case ReturnColumns::SamplesAndHistograms:
+                return {samples, histograms};
+        }
+        UNREACHABLE();
+    }
+
     /// The bounds of `time_range_to_filter_samples` must have the scale of `table_timestamp_type`.
-    /// `bucket_step` is the step of the buckets of the table being read, zero for a table storing one sample per row.
+    /// `samples_bucket_step_seconds` is the step of the buckets of the table being read, zero for a table storing one sample per row.
     ASTPtr makeWhereFilterForSamplesTable(
         ASTPtr select_query_from_tags_table,
         const TableTimeRange & time_range_to_filter_samples,
-        const DataTypePtr & table_timestamp_type,
-        Decimal64 bucket_step,
-        ASTPtr whole_metric_id_range_condition)
+        UInt64 samples_bucket_step_seconds,
+        ASTPtr whole_metric_id_range_condition,
+        const DataTypePtr & table_timestamp_type)
     {
         ASTs conditions;
 
@@ -738,11 +839,11 @@ namespace
         /// and running the cheap comparisons before the hash-set probe of `in` significantly
         /// reduces the scan CPU of short-window selectors.
 
-        if (bucket_step)
+        if (samples_bucket_step_seconds)
         {
             /// bucket >= <min_bucket> AND bucket <= <max_time> AND max_time >= <min_time> AND min_time <= <max_time>
             insertAtEnd(conditions, makeBucketedSamplesTimeRangeConditions(
-                time_range_to_filter_samples, table_timestamp_type, bucket_step));
+                time_range_to_filter_samples, samples_bucket_step_seconds, table_timestamp_type));
         }
         else
         {
@@ -781,27 +882,31 @@ namespace
         return makeASTForLogicalAnd(std::move(conditions));
     }
 
-    /// Makes the query reading the samples of the selected time series from the samples table.
-    /// For a table with buckets of samples:
+    /// Makes the query reading the samples of the selected time series from the samples table: `id` and the `select_columns`
+    /// (see SamplesColumnToRead). For a table with buckets of samples:
     ///
     /// SELECT id, timeSeriesSliceSortedArray(samples, <min_time>, <max_time>) AS samples
+    ///        [, timeSeriesSliceSortedArray(histograms, <min_time>, <max_time>) AS histograms]
     /// FROM samples_table_id
     /// WHERE (bucket >= <min_bucket>) AND (bucket <= <max_time>) AND (max_time >= <min_time>) AND (min_time <= <max_time>)
     ///       AND (id IN <select_query_from_tags_table>)
     ///
-    /// For a table of an earlier version storing one sample per row (`bucket_step` is zero):
+    /// with the arrays of the `select_columns` (`samples`, `histograms` or both), each cut to [min_time, max_time].
+    ///
+    /// For a table of an earlier version storing one sample per row (`samples_bucket_step_seconds` is zero):
     ///
     /// SELECT id, timestamp, value
     /// FROM samples_table_id
     /// WHERE (timestamp >= <min_time>) AND (timestamp <= <max_time>) AND (id IN <select_query_from_tags_table>)
     ///
-    /// The bounds of `time_range_to_filter_samples` must have the scale of `table_timestamp_type`.
+    /// The bounds of `time_range_to_filter_samples` have the scale of `table_timestamp_type`.
     ASTPtr makeSelectQueryFromSamplesTable(const StorageID & samples_table_id,
+                                           const std::vector<SamplesColumnToRead> & select_columns,
                                            ASTPtr select_query_from_tags_table,
                                            const TableTimeRange & time_range_to_filter_samples,
-                                           const DataTypePtr & table_timestamp_type,
-                                           Decimal64 bucket_step,
-                                           ASTPtr whole_metric_id_range_condition)
+                                           UInt64 samples_bucket_step_seconds,
+                                           ASTPtr whole_metric_id_range_condition,
+                                           const DataTypePtr & table_timestamp_type)
     {
         auto select_query = make_intrusive<ASTSelectQuery>();
 
@@ -816,24 +921,26 @@ namespace
 
             select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
 
-            if (bucket_step)
+            chassert(!select_columns.empty());
+            for (const auto & column : select_columns)
             {
-                /// timeSeriesSliceSortedArray(samples, <min_time>, <max_time>) AS samples
-                /// A row contains the samples of one series within one bucket sorted by timestamp,
-                /// the function cuts out the samples with timestamps in [min_time, max_time].
-                auto samples = makeASTFunction(
-                    "timeSeriesSliceSortedArray",
-                    make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Samples),
-                    timeSeriesTimestampToAST(time_range_to_filter_samples.min_time.value_or(minRepresentableTime(table_timestamp_type)), table_timestamp_type),
-                    timeSeriesTimestampToAST(time_range_to_filter_samples.max_time.value_or(maxRepresentableTime(table_timestamp_type)), table_timestamp_type));
-                samples->setAlias(TimeSeriesColumnNames::Samples);
-                select_list.push_back(std::move(samples));
-            }
-            else
-            {
-                /// timestamp, value
-                select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp));
-                select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Value));
+                if (isArray(column.type))
+                {
+                    /// timeSeriesSliceSortedArray(<array>, <min_time>, <max_time>) AS <array>
+                    /// A row contains the samples of one series within one bucket sorted by timestamp,
+                    /// the function cuts out the samples with timestamps in [min_time, max_time].
+                    auto sliced = makeASTFunction(
+                        "timeSeriesSliceSortedArray",
+                        make_intrusive<ASTIdentifier>(column.name),
+                        timeSeriesTimestampToAST(time_range_to_filter_samples.min_time.value_or(minRepresentableTime(table_timestamp_type)), table_timestamp_type),
+                        timeSeriesTimestampToAST(time_range_to_filter_samples.max_time.value_or(maxRepresentableTime(table_timestamp_type)), table_timestamp_type));
+                    sliced->setAlias(column.name);
+                    select_list.push_back(std::move(sliced));
+                }
+                else
+                {
+                    select_list.push_back(make_intrusive<ASTIdentifier>(column.name));
+                }
             }
 
             select_query->setExpression(ASTSelectQuery::Expression::SELECT, select_list_exp);
@@ -861,7 +968,7 @@ namespace
         /// with the time ranges table joined to filter the time series by time (see addTimeRangesTableJoin).
         {
             auto where_filter = makeWhereFilterForSamplesTable(
-                select_query_from_tags_table, time_range_to_filter_samples, table_timestamp_type, bucket_step, std::move(whole_metric_id_range_condition));
+                select_query_from_tags_table, time_range_to_filter_samples, samples_bucket_step_seconds, std::move(whole_metric_id_range_condition), table_timestamp_type);
             select_query->setExpression(ASTSelectQuery::Expression::WHERE, std::move(where_filter));
         }
 
@@ -869,24 +976,29 @@ namespace
     }
 
     /// Wraps the select query from the samples table into an outer SELECT which casts the columns to the data types
-    /// expected by this storage. For a table with buckets of samples:
+    /// expected by this storage (`table_id_type` and the types of the `select_columns`, see SamplesColumnToRead). For a table with
+    /// buckets of samples:
     ///
     /// SELECT _CAST(id, 'UInt64') AS id, _CAST(samples, 'Array(Tuple(DateTime64(3), Float64))') AS samples
+    ///        [, _CAST(histograms, 'Array(Tuple(timestamp DateTime64(3), is_float Bool, ...))') AS histograms]
     /// FROM (select_query_from_samples_table)
-    /// WHERE notEmpty(samples)    -- if the time range is shorter than a bucket
+    /// WHERE notEmpty(samples) [OR notEmpty(histograms)]    -- if the time range is shorter than a bucket
     ///
-    /// For a table of an earlier version storing one sample per row (`bucket_step` is zero):
+    /// with the arrays of the `select_columns` (`samples`, `histograms` or both).
+    ///
+    /// For a table of an earlier version storing one sample per row (`samples_bucket_step_seconds` is zero):
     ///
     /// SELECT _CAST(id, 'UInt64') AS id, _CAST(timestamp, 'DateTime64(3)') AS timestamp, _CAST(value, 'Float64') AS value
     /// FROM (select_query_from_samples_table)
     ///
     /// The requested columns (see `Configuration::ReturnColumns`) are made from this query by convertToReturnColumns().
-    ASTPtr makeSelectQuery(ASTPtr select_query_from_samples_table,
+    /// The bounds of `time_range_to_filter_samples` have the scale of `table_timestamp_type`.
+    ASTPtr makeSelectQuery(const std::vector<SamplesColumnToRead> & select_columns,
+                           ASTPtr select_query_from_samples_table,
                            const TableTimeRange & time_range_to_filter_samples,
+                           UInt64 samples_bucket_step_seconds,
                            const DataTypePtr & table_id_type,
-                           const DataTypePtr & table_timestamp_type,
-                           const DataTypePtr & table_value_type,
-                           Decimal64 bucket_step)
+                           const DataTypePtr & table_timestamp_type)
     {
         auto select_query = make_intrusive<ASTSelectQuery>();
 
@@ -905,36 +1017,35 @@ namespace
             "_CAST", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), make_intrusive<ASTLiteral>(table_id_type->getName())));
         select_list.back()->setAlias(TimeSeriesColumnNames::ID);
 
-        if (bucket_step)
-        {
-            /// _CAST(samples, 'Array(Tuple(DateTime64(3), Float64))') AS samples
-            DataTypePtr samples_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{table_timestamp_type, table_value_type}));
-            select_list.push_back(makeASTFunction(
-                "_CAST", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Samples), make_intrusive<ASTLiteral>(samples_type->getName())));
-            select_list.back()->setAlias(TimeSeriesColumnNames::Samples);
+        /// WHERE notEmpty(samples) OR notEmpty(histograms): the conditions of the inner query select the rows of a table with buckets of
+        /// samples by `min_time` and `max_time`, so a row can match them without having samples in the requested range; a row with
+        /// samples of a read kind in the range is kept. A table storing one sample per row needs no such filter.
+        /// A row matching `min_time` and `max_time` has no samples in the range only if the range lies strictly between them,
+        /// so only a range shorter than a bucket needs the filter. They cover the samples of every kind, so with one kind read a
+        /// longer range can still return a row with an empty array: its samples in the range are all of another kind.
+        const auto & range = time_range_to_filter_samples;
+        const bool filter_empty_slices = samples_bucket_step_seconds && range.min_time && range.max_time
+            && static_cast<Int128>(range.max_time->value) - range.min_time->value < scaleBucketStep(samples_bucket_step_seconds, table_timestamp_type);
+        ASTs where_conditions;
 
-            /// WHERE notEmpty(samples)
-            /// A row matching `min_time` and `max_time` has no samples in the range only if the range lies strictly between them,
-            /// so only a range shorter than a bucket needs the filter.
-            const auto & range = time_range_to_filter_samples;
-            if (range.min_time && range.max_time
-                && static_cast<Int128>(range.max_time->value) - range.min_time->value < bucket_step.value)
+        chassert(!select_columns.empty());
+        for (const auto & column : select_columns)
+        {
+            /// _CAST(<column>, '<type>') AS <column>
+            /// The cast of `histograms` keeps the names of the tuple elements, which the consumers use (e.g. `h.count_int`).
+            select_list.push_back(makeASTFunction(
+                "_CAST", make_intrusive<ASTIdentifier>(column.name), make_intrusive<ASTLiteral>(column.type->getName())));
+            select_list.back()->setAlias(column.name);
+
+            if (filter_empty_slices)
             {
-                select_query->setExpression(ASTSelectQuery::Expression::WHERE,
-                    makeASTFunction("notEmpty", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Samples)));
+                chassert(isArray(column.type));
+                where_conditions.push_back(makeASTFunction("notEmpty", make_intrusive<ASTIdentifier>(column.name)));
             }
         }
-        else
-        {
-            /// _CAST(timestamp, 'DateTime64(3)') AS timestamp, _CAST(value, 'Float64') AS value
-            select_list.push_back(makeASTFunction(
-                "_CAST", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp), make_intrusive<ASTLiteral>(table_timestamp_type->getName())));
-            select_list.back()->setAlias(TimeSeriesColumnNames::Timestamp);
 
-            select_list.push_back(makeASTFunction(
-                "_CAST", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Value), make_intrusive<ASTLiteral>(table_value_type->getName())));
-            select_list.back()->setAlias(TimeSeriesColumnNames::Value);
-        }
+        if (!where_conditions.empty())
+            select_query->setExpression(ASTSelectQuery::Expression::WHERE, makeASTForLogicalOr(std::move(where_conditions)));
 
         select_query->setExpression(ASTSelectQuery::Expression::SELECT, select_list_exp);
 
@@ -958,16 +1069,15 @@ namespace
     /// SELECT id, _CAST([(timestamp, value)], 'Array(Tuple(DateTime64(3), Float64))') AS samples
     /// FROM (select_query)
     ///
-    /// `bucket_step` is the step of the buckets of the table being read, zero for a table storing one sample per row.
+    /// `table_samples_type` is the type of the column `samples` (see `Configuration::table_samples_type`),
+    /// `table_has_bucketed_samples` tells whether the table being read stores buckets of samples or one sample per row.
     ASTPtr convertToReturnColumns(ASTPtr select_query,
-                                  const DataTypePtr & table_timestamp_type,
-                                  const DataTypePtr & table_value_type,
-                                  Decimal64 bucket_step,
+                                  const DataTypePtr & table_samples_type,
+                                  bool table_has_bucketed_samples,
                                   StorageTimeSeriesSelector::Configuration::ReturnColumns return_columns)
     {
-        const bool table_has_bucketed_samples = (bucket_step.value != 0);
-        const bool return_samples = (return_columns == StorageTimeSeriesSelector::Configuration::ReturnColumns::Samples);
-        if (table_has_bucketed_samples == return_samples)
+        const bool return_arrays = (return_columns != StorageTimeSeriesSelector::Configuration::ReturnColumns::TimestampAndValue);
+        if (table_has_bucketed_samples == return_arrays)
             return select_query;
 
         auto outer_select_query = make_intrusive<ASTSelectQuery>();
@@ -994,8 +1104,7 @@ namespace
             /// _CAST([(timestamp, value)], 'Array(Tuple(DateTime64(3), Float64))') AS samples
             auto samples = makeASTFunction("array", makeASTFunction("tuple",
                 make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp), make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Value)));
-            DataTypePtr samples_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{table_timestamp_type, table_value_type}));
-            select_list.push_back(makeASTFunction("_CAST", std::move(samples), make_intrusive<ASTLiteral>(samples_type->getName())));
+            select_list.push_back(makeASTFunction("_CAST", std::move(samples), make_intrusive<ASTLiteral>(table_samples_type->getName())));
             select_list.back()->setAlias(TimeSeriesColumnNames::Samples);
         }
 
@@ -1053,6 +1162,7 @@ namespace
         const StorageID & samples_table_id,
         const ColumnsDescription & samples_table_columns,
         const StorageID & tags_table_id,
+        UInt64 tags_bucket_step_seconds,
         const StorageID & time_ranges_table_id,
         const TableTimeRange & time_range_to_filter_ids,
         const DataTypePtr & table_id_type,
@@ -1109,7 +1219,9 @@ namespace
             }
 
             ASTPtr probe_where = makeASTForLogicalAnd(
-                {makeWhereFilterForTagsTable(name_matcher_only, column_name_by_tag_name, time_ranges_table_id, time_range_to_filter_ids, table_timestamp_type),
+                {makeWhereFilterForTagsTable(
+                     name_matcher_only, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, time_ranges_table_id,
+                     table_timestamp_type),
                  std::move(counterexample)});
 
             /// SELECT id FROM tags_table WHERE <probe_where>
@@ -1121,7 +1233,7 @@ namespace
                 probe_select_ids->setExpression(ASTSelectQuery::Expression::TABLES, makeTablesInSelectQuery(make_intrusive<ASTTableIdentifier>(tags_table_id)));
                 probe_select_ids->setExpression(ASTSelectQuery::Expression::WHERE, std::move(probe_where));
             }
-            applyTimeRangeFilterToSelectIDsQuery(*probe_select_ids, time_ranges_table_id, time_range_to_filter_ids, metric_id_ranges, table_timestamp_type);
+            applyTimeRangeFilterToSelectIDsQuery(*probe_select_ids, time_range_to_filter_ids, time_ranges_table_id, metric_id_ranges, table_timestamp_type);
 
             /// SELECT 1 FROM (<probe_select_ids>) LIMIT 1
             auto probe_select = make_intrusive<ASTSelectQuery>();
@@ -1213,8 +1325,8 @@ ASTPtr StorageTimeSeriesSelector::makeSelectIDsQuery(
         const auto metric_id_ranges = tryGetTimeSeriesIDRanges(
             matchers, getIDGenerator(time_series_settings, tags_table_metadata->getColumns(), table_id_type), table_id_type);
         select_query = makeSelectQueryFromTagsTable(
-            tags_table_id, matchers, makeColumnNameByTagNameMap(time_series_settings), time_ranges_table_id, time_range_to_filter_ids,
-            metric_id_ranges, table_timestamp_type);
+            tags_table_id, matchers, time_range_to_filter_ids, makeColumnNameByTagNameMap(time_series_settings),
+            getTagsBucketStepSeconds(time_series_settings), time_ranges_table_id, metric_id_ranges, table_timestamp_type);
     }
 
     /// Alias the returned expression (`timeSeriesStoreTags(...)`, which returns `id`) so callers can reference the column by a fixed name.
@@ -1247,9 +1359,9 @@ void StorageTimeSeriesSelector::readImpl(
 
     /// The step of the buckets of the table being read (the samples table and the recent samples table have their own steps),
     /// zero for a table storing one sample per row (see `TimeSeriesSettings::hasBucketedSamples`).
-    UInt64 bucket_step_seconds = 0;
+    UInt64 samples_bucket_step_seconds = 0;
     if (time_series_settings->hasBucketedSamples())
-        bucket_step_seconds = (*time_series_settings)[TimeSeriesSetting::samples_bucket_step_seconds];
+        samples_bucket_step_seconds = (*time_series_settings)[TimeSeriesSetting::samples_bucket_step_seconds];
     const auto recent_samples_ttl_seconds = (*time_series_settings)[TimeSeriesSetting::recent_samples_ttl_seconds].value;
     if (recent_samples_ttl_seconds && context->getSettingsRef()[Setting::time_series_prefer_recent_samples_table])
     {
@@ -1259,7 +1371,7 @@ void StorageTimeSeriesSelector::readImpl(
         {
             samples_table_kind = ViewTarget::RecentSamples;
             if (time_series_settings->hasBucketedSamples())
-                bucket_step_seconds = (*time_series_settings)[TimeSeriesSetting::recent_samples_bucket_step_seconds];
+                samples_bucket_step_seconds = (*time_series_settings)[TimeSeriesSetting::recent_samples_bucket_step_seconds];
             LOG_DEBUG(log, "Selector {} time range [{}, {}] fits in the recent samples TTL window: reading from the recent samples table",
                       quoteString(config.selector.toString()), config.min_time.value, config.max_time.value);
         }
@@ -1267,6 +1379,10 @@ void StorageTimeSeriesSelector::readImpl(
 
     auto samples_table_id = time_series_storage->getTargetTableID(samples_table_kind, context);
     auto tags_table_id = time_series_storage->getTargetTableID(ViewTarget::Tags, context);
+
+    /// Not `column_names`: the row filter checks the read arrays, and the rows must not depend on the requested columns, which the
+    /// analyzer prunes, e.g. to the first column of a subquery for `SELECT count() FROM (SELECT id, samples FROM timeSeriesSelector(...))`.
+    const auto columns_to_read = getSamplesColumnsToRead(config, samples_bucket_step_seconds != 0);
 
     auto column_name_by_tag_name = makeColumnNameByTagNameMap(*time_series_settings);
 
@@ -1286,14 +1402,12 @@ void StorageTimeSeriesSelector::readImpl(
         : StorageID::createEmpty();
     const TableTimeRange time_range_to_filter_ids = getTimeRangeToFilterIDs(table_time_range, time_ranges_table_id, *time_series_settings);
 
-    /// The step of the buckets of the table being read at the scale of its timestamp type, zero for a table storing one sample per row.
-    const Decimal64 bucket_step{static_cast<Int64>(bucket_step_seconds)
-        * DecimalUtils::scaleMultiplier<Int64>(tryGetDecimalScale(*config.table_timestamp_type).value_or(0))};
-
     auto samples_table_metadata = time_series_storage->getTargetTable(samples_table_kind, context)->getInMemoryMetadataPtr(context, false);
     auto tags_table_metadata = time_series_storage->getTargetTable(ViewTarget::Tags, context)->getInMemoryMetadataPtr(context, false);
 
     auto modified_context = Context::createCopy(context);
+    /// The generated query names resolved tables: they are read as written.
+    modified_context->setAllowCompoundTableIdentifierQualification(false);
     ContextPtr interpreter_context = modified_context;
     applySettingsForSelectIDsQuery(*modified_context);
 
@@ -1305,11 +1419,13 @@ void StorageTimeSeriesSelector::readImpl(
 
     /// A row of a table with buckets of samples contains many samples, so the threshold in rows for a concurrent read
     /// is disabled: otherwise the default threshold in rows (163840) would dominate the threshold in bytes.
-    if (bucket_step && !context->getSettingsRef().isChanged("merge_tree_min_rows_for_concurrent_read"))
+    if (samples_bucket_step_seconds && !context->getSettingsRef().isChanged("merge_tree_min_rows_for_concurrent_read"))
         modified_context->setSetting("merge_tree_min_rows_for_concurrent_read", UInt64{0});
 
     const auto metric_id_ranges = tryGetTimeSeriesIDRanges(
         matchers, getIDGenerator(*time_series_settings, tags_table_metadata->getColumns(), config.table_id_type), config.table_id_type);
+
+    const UInt64 tags_bucket_step_seconds = getTagsBucketStepSeconds(*time_series_settings);
 
     /// A table storing one sample per row (see `TimeSeriesSettings::hasBucketedSamples`) can read the samples table by a primary-key
     /// range of the whole metric instead of the id set, if a probe of the tags table shows that the selector matches the whole metric
@@ -1326,6 +1442,7 @@ void StorageTimeSeriesSelector::readImpl(
             samples_table_id,
             samples_table_metadata->getColumns(),
             tags_table_id,
+            tags_bucket_step_seconds,
             time_ranges_table_id,
             time_range_to_filter_ids,
             config.table_id_type,
@@ -1335,8 +1452,8 @@ void StorageTimeSeriesSelector::readImpl(
     }
 
     ASTPtr select_query_from_tags_table = makeSelectQueryFromTagsTable(
-        tags_table_id, matchers, column_name_by_tag_name, time_ranges_table_id, time_range_to_filter_ids, metric_id_ranges,
-        config.table_timestamp_type);
+        tags_table_id, matchers, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, time_ranges_table_id,
+        metric_id_ranges, config.table_timestamp_type);
 
     if (whole_metric_id_range_condition)
     {
@@ -1350,22 +1467,23 @@ void StorageTimeSeriesSelector::readImpl(
 
     ASTPtr select_query_from_samples_table = makeSelectQueryFromSamplesTable(
         samples_table_id,
+        columns_to_read,
         select_query_from_tags_table,
         time_range_to_filter_samples,
-        config.table_timestamp_type,
-        bucket_step,
-        std::move(whole_metric_id_range_condition));
+        samples_bucket_step_seconds,
+        std::move(whole_metric_id_range_condition),
+        config.table_timestamp_type);
 
     ASTPtr select_query = makeSelectQuery(
+        columns_to_read,
         std::move(select_query_from_samples_table),
         time_range_to_filter_samples,
+        samples_bucket_step_seconds,
         config.table_id_type,
-        config.table_timestamp_type,
-        config.table_value_type,
-        bucket_step);
+        config.table_timestamp_type);
 
     select_query = convertToReturnColumns(
-        std::move(select_query), config.table_timestamp_type, config.table_value_type, bucket_step, config.return_columns);
+        std::move(select_query), config.table_samples_type, time_series_settings->hasBucketedSamples(), config.return_columns);
 
     LOG_DEBUG(log, "Building SQL for selector: {}", config.selector.toString());
     LOG_DEBUG(log, "Will execute query:\n{}", select_query->formatForLogging());

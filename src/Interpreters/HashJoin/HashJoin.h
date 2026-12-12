@@ -17,6 +17,7 @@
 
 #include <Columns/ColumnNullable.h>
 #include <Core/Block_fwd.h>
+#include <Interpreters/HashJoin/JoinGrowthBudget.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <QueryPipeline/SizeLimits.h>
@@ -83,6 +84,8 @@ struct HashJoinBuildLayout
     bool two_level;
     size_t num_build_streams;
     size_t num_slots;
+    /// See `IJoin::getProbeStreamsCutoff`.
+    size_t probe_streams_cutoff = 0;
 
     /// One-bucket maps behind one slot, whatever the number of build streams.
     static HashJoinBuildLayout oneBucket(size_t num_build_streams) { return {false, std::max<size_t>(1, num_build_streams), 1}; }
@@ -92,6 +95,13 @@ struct HashJoinBuildLayout
     {
         const size_t streams = std::max<size_t>(1, num_build_streams);
         return {true, streams, std::min<size_t>(std::bit_ceil(streams), NUM_HASH_TABLE_BUCKETS)};
+    }
+
+    [[nodiscard]] HashJoinBuildLayout withProbeStreamsCutoff(size_t cutoff) const
+    {
+        HashJoinBuildLayout layout = *this;
+        layout.probe_streams_cutoff = cutoff;
+        return layout;
     }
 };
 
@@ -226,14 +236,21 @@ public:
         return cloneWith(table_join_, right_sample_block_, build_layout);
     }
 
-    /// `joinPipelinesByShards` never installs `NonJoinedBlocksTransform`: a clone reporting parallel
-    /// non-joined processing would skip the unmatched right rows of a RIGHT/FULL join.
-    std::shared_ptr<IJoin> cloneNoParallel(
+    /// The join of a shard has the layout of this join, for the streams of the shard: built in parallel
+    /// only if this join is and the shard has several streams.
+    std::shared_ptr<IJoin> cloneForShard(
         const std::shared_ptr<TableJoin> & table_join_,
         SharedHeader,
-        SharedHeader right_sample_block_) const override
+        SharedHeader right_sample_block_,
+        size_t num_streams,
+        size_t /*total_streams*/) const override
     {
-        return cloneWith(table_join_, right_sample_block_, HashJoinBuildLayout::oneBucket(1));
+        return cloneWith(table_join_, right_sample_block_, layoutForShard(num_streams));
+    }
+
+    [[nodiscard]] HashJoinBuildLayout layoutForShard(size_t num_streams) const
+    {
+        return supportParallelJoin() && num_streams > 1 ? HashJoinBuildLayout::twoLevel(num_streams) : HashJoinBuildLayout::oneBucket(1);
     }
 
     /** Add block of data from right hand of JOIN to the map.
@@ -262,6 +279,7 @@ public:
     /// stream, so its output row order stays reproducible.
     bool supportParallelJoin() const override { return build_layout.num_slots > 1; }
     size_t getMaxBuildThreads() const override { return build_layout.num_build_streams; }
+    size_t getProbeStreamsCutoff() const override { return build_layout.probe_streams_cutoff; }
 
     bool supportParallelNonJoinedBlocksProcessing() const override;
 
@@ -290,11 +308,10 @@ public:
         size_t bucket_idx, size_t num_buckets) const override;
 
     void onBuildPhaseFinish() override;
-    void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override
-    {
-        hash_table_matches = matched_right_rows;
-        probe_phase_finished = true;
-    }
+    void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override;
+
+    /// Counts a block of the probe side for the statistics of the probe. `joinBlock` counts the blocks it joins.
+    void countProbeBlock(size_t rows);
 
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;
@@ -508,14 +525,16 @@ public:
         std::shared_ptr<JoinTwoLevelHashMap<UInt128, Mapped, UInt128HashCRC32>>   two_level_key_packed_string;
         std::shared_ptr<JoinHashMap<UInt128, Mapped, UInt128HashCRC32>>           key_packed_string;
 
-        void create(Type which, bool robin_hood_allowed)
+        void create(Type which, RobinHoodMode robin_hood_mode, HashTableGrowthBudget * growth_budget)
         {
-            visit(which, [robin_hood_allowed]<typename Table>(std::shared_ptr<Table> & map)
-            {
-                map = std::make_shared<Table>();
-                if constexpr (requires { map->setRobinHoodAllowed(robin_hood_allowed); })
-                    map->setRobinHoodAllowed(robin_hood_allowed);
-            });
+            visit(
+                which,
+                [robin_hood_mode, growth_budget]<typename Table>(std::shared_ptr<Table> & map)
+                {
+                    map = std::make_shared<Table>();
+                    if constexpr (requires { map->setRobinHoodMode(robin_hood_mode, growth_budget); })
+                        map->setRobinHoodMode(robin_hood_mode, growth_budget);
+                });
         }
 
         /// Calls `f` with the map of type `which`, a `std::shared_ptr` that is null until `create`.
@@ -620,6 +639,9 @@ public:
         ~RightTableData();
 
         void spliceBuildStreamLists();
+
+        /// Declared before `tables`, whose growers point to it, so that it outlives them.
+        JoinGrowthBudget growth_budget;
 
         /// One table per `ON` disjunct:
         /// tab1 join tab2 on t1.x = t2.x or t1.y = t2.y
@@ -822,10 +844,9 @@ private:
 
     const HashJoinStatsCollectingParams stats_collecting_params;
     bool build_phase_finished = false;
-    bool probe_phase_finished = false;
 
-    /// Rows emitted from hash-table matches across all probe threads (excludes default/miss rows).
-    std::optional<size_t> hash_table_matches;
+    std::atomic<size_t> probe_rows{0};
+    std::atomic<size_t> probe_blocks{0};
 
     /// Whether the maps store keys alone, see `JoinMapsKind::Set`. Decided once, before they are created.
     bool use_set_maps = false;
@@ -846,8 +867,6 @@ private:
 
     class ContinuationResult;
 
-    JoinResultPtr runJoinDispatch(ScatteredBlock block);
-
     bool preferUseMapsAll() const;
 
     bool canUseSetMaps() const;
@@ -864,6 +883,23 @@ public:
     /// Called once that algorithm can no longer take them - it has settled on this join. A join that
     /// stores only the keys reads nothing from them, so they can go.
     void dropRightBlocksKeptForAnotherAlgorithm();
+
+    void setSpillThreshold(size_t max_bytes_before_external_join) { data->growth_budget.setSpillThreshold(max_bytes_before_external_join); }
+
+    /// What `halveHashTables` would do now: the bytes it would free, and the most one call allocates at once, its largest new
+    /// bucket buffer. Both are 0 unless the buckets are in the mode `RobinHoodMode::OnMemoryPressure`. Call it while no build
+    /// thread inserts.
+    struct Halving
+    {
+        size_t freed_bytes = 0;
+        size_t peak_bytes = 0;
+    };
+    Halving estimateHalvingHashTables() const;
+
+    /// Rebuilds each bucket in the Robin Hood mode in half its cells, if its keys fit there. It takes buckets from
+    /// `next_bucket` until none are left, so the threads that call it with the same `next_bucket` share the work. A halved bucket
+    /// doubles at its next growth, and every other bucket switches in place. Call it while no build thread inserts.
+    void halveHashTables(std::atomic<size_t> & next_bucket);
 
 private:
 

@@ -22,7 +22,7 @@ endif ()
 message (STATUS "Using compiler:\n${COMPILER_SELF_IDENTIFICATION}")
 
 # Require minimum compiler versions
-set (CLANG_MINIMUM_VERSION 21)
+set (CLANG_MINIMUM_VERSION 22)
 if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS ${CLANG_MINIMUM_VERSION})
     message (FATAL_ERROR "Compilation with Clang version ${CMAKE_CXX_COMPILER_VERSION} is unsupported, the minimum required version is ${CLANG_MINIMUM_VERSION}.")
 endif ()
@@ -59,9 +59,12 @@ if (NOT LINKER_NAME)
         ch_find_program (LLD_PATH NAMES "ld64.lld-${COMPILER_VERSION_MAJOR}" "ld64.lld" "ld")
         # Duplicate libraries passed to the linker is not a problem.
         set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-no_warn_duplicate_libraries")
+    elseif (OS_WINDOWS)
+        # `ld.lld`, not `lld-link`: the mingw driver drives LLD through its GNU interface.
+        ch_find_program (LLD_PATH NAMES "ld.lld-${COMPILER_VERSION_MAJOR}" "ld.lld")
     endif ()
     if (LLD_PATH)
-        if (OS_LINUX OR OS_DARWIN)
+        if (OS_LINUX OR OS_DARWIN OR OS_WINDOWS)
             # Clang driver simply allows full linker path.
             set (LINKER_NAME ${LLD_PATH})
         endif ()
@@ -74,6 +77,15 @@ if (LINKER_NAME)
         message (FATAL_ERROR "Using linker ${LINKER_NAME} but can't find its path.")
     endif ()
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} --ld-path=${LLD_PATH}")
+endif ()
+
+# Ask the linker what it is: `LINKER_NAME` can be an alias such as `ld` for `lld`.
+set (LINKER_IS_LLD 0)
+if (LINKER_NAME AND NOT USING_DUMMY_LAUNCHERS)
+    execute_process (COMMAND "${LLD_PATH}" --version OUTPUT_VARIABLE LINKER_VERSION_OUTPUT ERROR_QUIET)
+    if (LINKER_VERSION_OUTPUT MATCHES "LLD [0-9]")
+        set (LINKER_IS_LLD 1)
+    endif ()
 endif ()
 
 if (LINKER_NAME)

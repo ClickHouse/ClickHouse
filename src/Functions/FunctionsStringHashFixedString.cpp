@@ -23,12 +23,6 @@
 #    include <Common/Crypto/OpenSSLInitializer.h>
 #endif
 
-#if USE_SHA3IUF
-extern "C" {
-    #include <sha3.h>
-}
-#endif
-
 
 /// Instatiating only the functions that require FunctionStringHashFixedString in a separate file
 /// to better parallelize the build procedure and avoid MSan build failure
@@ -120,16 +114,7 @@ struct SHA224Impl
 
 };
 
-struct SHA256Impl
-{
-    static constexpr auto name = "SHA256";
-    static constexpr const EVP_MD * (*provider)() = &EVP_sha256;
-    static constexpr bool available_in_fips_mode = true;
-    enum
-    {
-        length = SHA256_DIGEST_LENGTH
-    };
-};
+/// SHA256 is in FunctionSHA256.cpp.
 
 struct SHA384Impl
 {
@@ -174,6 +159,33 @@ struct RIPEMD160Impl
         length = RIPEMD160_DIGEST_LENGTH
     };
 };
+
+/// The original Keccak-256 with the `0x01` padding, as used by Ethereum, not the `SHA3-256` of FIPS 202.
+/// OpenSSL has no `EVP_keccak_256`, so the digest is fetched by name from the `default` provider.
+/// The FIPS provider does not have it.
+struct Keccak256Impl
+{
+    static constexpr auto name = "keccak256";
+    static constexpr bool available_in_fips_mode = false;
+    enum
+    {
+        length = 32
+    };
+
+    static const EVP_MD * provider()
+    {
+        /// Fetched once and never freed, like the digests that `EVP_sha256` and friends return.
+        /// If the fetch throws, the next call tries again.
+        static const EVP_MD * const md = []
+        {
+            EVP_MD * fetched = EVP_MD_fetch(nullptr, "KECCAK-256", nullptr);
+            if (!fetched)
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_MD_fetch failed for KECCAK-256: {}", getOpenSSLErrors());
+            return fetched;
+        }();
+        return md;
+    }
+};
 #endif
 
 template <typename Impl>
@@ -212,22 +224,6 @@ struct ImplBLAKE3
 
 #endif
 
-#if USE_SHA3IUF
-struct Keccak256Impl
-{
-    static constexpr auto name = "keccak256";
-    enum
-    {
-        length = 32
-    };
-
-    static void apply(const char * begin, size_t size, unsigned char * out_char_data)
-    {
-        sha3_HashBuffer(256, SHA3_FLAGS_KECCAK, begin, static_cast<unsigned>(size), out_char_data, static_cast<unsigned>(Keccak256Impl::length));
-    }
-};
-#endif
-
 template <typename Impl>
 class FunctionStringHashFixedString final : public IFunction
 {
@@ -260,8 +256,8 @@ public:
         {
             auto col_to = ColumnFixedString::create(Impl::length);
 
-            const typename ColumnString::Chars & data = col_from->getChars();
-            const typename ColumnString::Offsets & offsets = col_from->getOffsets();
+            typename ColumnString::CharsView data = col_from->getChars();
+            typename ColumnString::OffsetsView offsets = col_from->getOffsets();
             auto & chars_to = col_to->getChars();
             chars_to.resize(input_rows_count * Impl::length);
 
@@ -283,7 +279,7 @@ public:
         if (const ColumnFixedString * col_from_fix = checkAndGetColumn<ColumnFixedString>(arguments[0].column.get()))
         {
             auto col_to = ColumnFixedString::create(Impl::length);
-            const typename ColumnFixedString::Chars & data = col_from_fix->getChars();
+            typename ColumnFixedString::CharsView data = col_from_fix->getChars();
             auto & chars_to = col_to->getChars();
             const auto length = col_from_fix->getN();
             chars_to.resize(input_rows_count * Impl::length);
@@ -301,7 +297,7 @@ public:
         if (const ColumnIPv6 * col_from_ip = checkAndGetColumn<ColumnIPv6>(arguments[0].column.get()))
         {
             auto col_to = ColumnFixedString::create(Impl::length);
-            const typename ColumnIPv6::Container & data = col_from_ip->getData();
+            typename ColumnIPv6::ContainerView data = col_from_ip->getData();
             auto & chars_to = col_to->getChars();
             const auto length = sizeof(IPv6::UnderlyingType);
             chars_to.resize(input_rows_count * Impl::length);
@@ -320,15 +316,15 @@ public:
     }
 };
 
-#if USE_SSL || USE_BLAKE3 || USE_SHA3IUF
+#if USE_SSL || USE_BLAKE3
 REGISTER_FUNCTION(HashFixedStrings)
 {
 #    if USE_SSL
     using FunctionMD4 = FunctionStringHashFixedString<OpenSSLProvider<MD4Impl>>;
     /// MD5 is registered separately in FunctionMD5.cpp (multi-buffer SIMD implementation).
     /// SHA1 is registered separately in FunctionSHA1.cpp (multi-buffer SIMD implementation).
+    /// SHA256 is registered separately in FunctionSHA256.cpp (calls the OpenSSL assembly directly).
     using FunctionSHA224 = FunctionStringHashFixedString<OpenSSLProvider<SHA224Impl>>;
-    using FunctionSHA256 = FunctionStringHashFixedString<OpenSSLProvider<SHA256Impl>>;
     using FunctionSHA384 = FunctionStringHashFixedString<OpenSSLProvider<SHA384Impl>>;
     using FunctionSHA512 = FunctionStringHashFixedString<OpenSSLProvider<SHA512Impl>>;
     using FunctionSHA512_256 = FunctionStringHashFixedString<OpenSSLProvider<SHA512Impl256>>;
@@ -419,35 +415,6 @@ SELECT HEX(SHA224('abc'));
     FunctionDocumentation documentation_SHA224 = {description_SHA224, syntax_SHA224, arguments_SHA224, {}, returned_value_SHA224, example_SHA224, introduced_in_SHA224, category_SHA224};
 
     factory.registerFunction<FunctionSHA224>(documentation_SHA224);
-
-    FunctionDocumentation::Description description_SHA256 = R"(
-Calculates the SHA256 hash of the given string.
-    )";
-    FunctionDocumentation::Syntax syntax_SHA256 = "SHA256(s)";
-    FunctionDocumentation::Arguments arguments_SHA256 = {
-        {"s", "The input string to hash.", {"String"}}
-    };
-    FunctionDocumentation::ReturnedValue returned_value_SHA256 = {
-        "Returns the SHA256 hash of the given input string as a fixed-length string.", {"FixedString(32)"}
-    };
-    FunctionDocumentation::Examples example_SHA256 = {
-    {
-        "Usage example",
-        R"(
-SELECT HEX(SHA256('abc'));
-        )",
-        R"(
-┌─HEX(SHA256('abc'))───────────────────────────────────────────────┐
-│ BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD │
-└──────────────────────────────────────────────────────────────────┘
-        )"
-    }
-    };
-    FunctionDocumentation::IntroducedIn introduced_in_SHA256 = {1, 1};
-    FunctionDocumentation::Category category_SHA256 = FunctionDocumentation::Category::Hash;
-    FunctionDocumentation documentation_SHA256 = {description_SHA256, syntax_SHA256, arguments_SHA256, {}, returned_value_SHA256, example_SHA256, introduced_in_SHA256, category_SHA256};
-
-    factory.registerFunction<FunctionSHA256>(documentation_SHA256);
 
     FunctionDocumentation::Description description_SHA384 = R"(
 Calculates the SHA384 hash of the given string.
@@ -575,8 +542,8 @@ SELECT hex(BLAKE3('ABC'))
     factory.registerFunction<FunctionBLAKE3>(documentation_BLAKE3);
 #    endif
 
-#   if USE_SHA3IUF
-    using FunctionKeccak256 = FunctionStringHashFixedString<GenericProvider<Keccak256Impl>>;
+#    if USE_SSL
+    using FunctionKeccak256 = FunctionStringHashFixedString<OpenSSLProvider<Keccak256Impl>>;
 
     FunctionDocumentation::Description description_keccak256 = R"(
 Calculates the Keccak-256 cryptographic hash of the given string.

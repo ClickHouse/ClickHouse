@@ -38,6 +38,13 @@ constexpr UInt64 default_min_bytes_for_wide_part = 10485760lu;
 constexpr UInt64 default_min_bytes_for_wide_part = 1024lu * 1024lu * 1024lu;
 #endif
 
+/// ClickHouse Cloud configures the part formats for object storage on its own.
+#if !CLICKHOUSE_CLOUD
+constexpr UInt64 default_min_bytes_for_full_part_storage_on_object_storage = 1024lu * 1024lu * 1024lu;
+#else
+constexpr UInt64 default_min_bytes_for_full_part_storage_on_object_storage = 0;
+#endif
+
 namespace DB
 {
 
@@ -255,6 +262,29 @@ bytes) with some gap to avoid filesystem errors.
     DECLARE(UInt64, min_bytes_for_full_part_storage, 0, R"(
     Minimal uncompressed size in bytes to use full type of storage for data part instead of packed
     )", 0) \
+    DECLARE(UInt64, min_bytes_for_full_part_storage_on_object_storage, default_min_bytes_for_full_part_storage_on_object_storage, R"(
+The value of `min_bytes_for_full_part_storage` for a table that writes new data parts to object storage,
+that is, a table whose storage policy has a remote disk (such as S3, Azure Blob Storage, GCS or HDFS)
+in its first volume, where inserts go.
+
+On object storage every file of a data part is a separate object, and reading or writing it takes a
+separate request. A part in packed storage keeps most of its files in a single object, so by default
+such a table keeps the parts smaller than 1 GiB in packed storage.
+
+For such a table this setting is used instead of `min_bytes_for_full_part_storage`, unless
+`min_bytes_for_full_part_storage` is set explicitly (in the `SETTINGS` of the table or in the
+`merge_tree` section of the server configuration) and this setting is not.
+`0` means that there is no separate threshold for object storage.
+
+A mutation of a part in packed storage rewrites all of its columns, because the files of such a part
+cannot be shared with the new part one by one.
+
+The data of a part in packed storage is kept in memory until the part is written completely, so an
+insert, a merge or a mutation that writes such a part takes more memory, up to the compressed size of
+the part. The setting `max_bytes_to_buffer_for_packed_part` limits this memory by moving the data to
+temporary files.
+)", 0, \
+        {"26.12", 0, default_min_bytes_for_full_part_storage_on_object_storage, "New setting. A table that writes new data parts to object storage keeps the parts smaller than 1 GiB in packed storage by default. The previous value (0) keeps `min_bytes_for_full_part_storage` in effect for such tables, so older `compatibility` modes preserve the previous behavior."}) \
     DECLARE(UInt32, min_level_for_full_part_storage, 0, R"(
     Minimal part level to use full type of storage for data part instead of packed
     )", 0, \
@@ -327,7 +357,8 @@ Escape special symbols in filenames created for subcolumns of Variant data type 
     DECLARE(Bool, share_nested_offsets, true, R"(
 When enabled (default), Array columns with dotted names that share a common prefix (e.g. n.a and n.b)
 are treated as part of a Nested structure: they share a single offsets file on disk (e.g. n.size0),
-and their array sizes are validated to be equal during INSERT.
+and their array sizes are validated to be equal during INSERT. As n.size0 names the shared array sizes,
+no Array column can be named n.size0 then.
 When disabled, each Array column gets its own independent offset file, dotted names carry no special
 semantics, and a scalar column may coexist with dotted Array columns sharing the same prefix
 (e.g. n UInt32 alongside n.a Array(String)). This setting is immutable after table creation.
@@ -352,20 +383,27 @@ switch to `with_types` (or `with_missing_columns`) to enable the corresponding f
         {"25.11", "basic", "with_types", "Change to the newer format allowing custom string serialization"}, \
         {"25.10", "basic", "basic", "New setting"}) \
     DECLARE(MergeTreeStringSerializationVersion, string_serialization_version, "with_size_stream", R"(
-Controls the serialization format for top-level `String` columns.
+Controls the serialization format for `String` columns.
 
 This setting is only effective when `serialization_info_version` is set to "with_types" or newer.
-When set to `with_size_stream`, top-level `String` columns are serialized with a separate
+When set to `with_size_stream`, `String` columns are serialized with a separate
 `.size` subcolumn storing string lengths, rather than inline. This allows real `.size`
 subcolumns and can improve compression efficiency.
 
-Nested `String` types (e.g., inside `Nullable`, `LowCardinality`, `Array`, or `Map`)
-are not affected, except when they appear in a `Tuple`.
+By default, this setting also applies to `String` types inside nested types, such as
+`Array`, `Map`, `Nullable`, `Variant`, and `JSON`. Set
+`propagate_types_serialization_versions_to_nested_types` to `false` to restrict it to
+top-level columns and `Tuple` elements.
+
+A separate `.size` stream can use more disk space than inline lengths when its compression
+codec is ineffective for the string-length distribution. This can be especially noticeable
+for `String` values in `Map` columns using a low-level `ZSTD` codec. Use `single_stream` if
+its lower storage use for your data outweighs the benefits of a `.size` subcolumn.
 
 Possible values:
 
 - `single_stream` — Use the standard serialization format with inline sizes.
-- `with_size_stream` — Use a separate size stream for top-level `String` columns.
+- `with_size_stream` — Use a separate size stream for `String` columns.
 )", 0, \
         {"25.11", "single_stream", "with_size_stream", "Change to the newer format with separate sizes"}, \
         {"25.10", "single_stream", "single_stream", "New setting"}) \
@@ -471,7 +509,10 @@ Possible values:
         {"25.12", "v2", "v3", "Enable v3 serialization version for Dynamic by default for better serialization/deserialization"}, \
         {"25.8", "v2", "v2", "Add a setting to control Dynamic serialization versions"}) \
     DECLARE(Bool, propagate_types_serialization_versions_to_nested_types, true, R"(
-If true, serialization versions like string_serialization_version will be propagated inside nested types like Array/Map/Nullable/JSON/etc. If disabled, the serialization version will take affect only to top-level columns of this type and Tuple el
+Controls whether serialization versions, such as `string_serialization_version`, apply to
+types nested inside `Array`, `Map`, `Nullable`, `Variant`, and `JSON`.
+
+When disabled, serialization versions apply only to top-level columns and `Tuple` elements.
 )", 0, \
         {"26.3", false, true, "Propagate data types serialization version to nested types by default"})\
     DECLARE(MergeTreeMapSerializationVersion, map_serialization_version, "basic", R"(
@@ -844,7 +885,34 @@ a local file on a disk rather than to ClickHouse Keeper.
     DECLARE(UInt64, max_parts_to_merge_at_once, 100, R"(
 Max amount of parts which can be merged at once (0 - disabled). Doesn't affect
 OPTIMIZE FINAL query.
+
+Also lowered automatically when merging that many parts of this table would not fit in memory, see
+`merge_memory_estimate_per_source_part_column`.
 )", 0) \
+    DECLARE(UInt64, merge_memory_estimate_per_source_part_column, 4096, R"(
+Estimated memory, in bytes, that a merge needs per (source part, column) regardless of how much data the
+parts hold, used to lower `max_parts_to_merge_at_once` so that this estimated fixed cost of one merge takes
+at most a sixteenth of the server's memory limit (`max_server_memory_usage`). It is not a bound on the peak
+memory of a merge: the memory for the rows being read and written comes on top of it, and a merge is never
+narrowed below two parts, even when the estimated fixed cost of two parts is above that share.
+
+A merge keeps one block from every source part alive at the same time, and every column of every one of
+those blocks costs at least a minimum allocation even when the block holds a handful of rows. For a table
+with thousands of columns - `system.metric_log` has over two thousand - merging the default 100 parts at
+once takes hundreds of megabytes before a single row is read. On a server with little memory the merge
+then fails with `MEMORY_LIMIT_EXCEEDED`, its source parts stay where they were, and the next selection
+round picks the same parts again, so the table stops compacting altogether.
+
+The estimate counts every physical column of the table (or of its widest projection), as if the merge
+holds all of them at once. A vertical merge (see `enable_vertical_merge_algorithm`) holds only the key
+columns, so it is narrowed more than it needs to be. The estimate applies to the regular merges selected
+by the `Simple`, `StochasticSimple` and `Trivial` merge selectors, not to the merges that apply TTL, and
+not to `OPTIMIZE ... FINAL`. A partition with more parts than the lowered limit is not merged entirely by
+`min_age_to_force_merge_on_partition_only`; its parts are merged by the regular merges instead.
+
+Set to `0` to disable this and select merges by `max_parts_to_merge_at_once` alone.
+)", 0, \
+        {"26.12", 0, 4096, "New setting. Lowers `max_parts_to_merge_at_once` when merging that many parts of a very wide table would not fit in memory, so that such merges stop failing with `MEMORY_LIMIT_EXCEEDED` on small servers. The previous value disables the estimate, preserving pre-26.12 behavior."}) \
     DECLARE(Bool, materialize_statistics_on_merge, true, R"(When enabled, merges will build and store statistics for new parts.
     Otherwise they can be created/stored by explicit [MATERIALIZE STATISTICS](/reference/statements/alter/statistics)
     or [during INSERTs](/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert))", 0, \
@@ -897,6 +965,13 @@ ALTER TABLE tab MODIFY SETTING exclude_materialize_skip_indexes_on_merge = '';
 ```
 )", 0, \
         {"25.10", "", "", "New setting."}) \
+    DECLARE(Bool, merge_text_indexes_and_projections_on_delete_only_merges, true, R"(
+When enabled, merges that can only delete source rows (e.g. merges in `ReplacingMergeTree` and `CollapsingMergeTree`,
+merges applying lightweight deletes or `TTL ... DELETE`) merge text indexes and projections with the `_part_offset` column
+instead of rebuilding them for the resulting part. A text index of a column is still built for the resulting part
+when a vertical merge keeps at most a tenth of the source rows.
+)", 0, \
+        {"26.12", false, true, "New setting to merge text indexes and projections with the `_part_offset` column instead of rebuilding them in merges that can only delete rows"}) \
     DECLARE(NonZeroUInt64, text_index_dictionary_block_size, 8192, R"(
 Default dictionary block size for text indexes.
 Can be overridden by explicit `dictionary_block_size` index argument.
@@ -927,10 +1002,11 @@ Can be overridden by explicit `posting_list_codec` index argument.
 )", 0, \
         {"26.11", "none", "pfor", "Use the `pfor` posting list codec for text indexes by default"}, \
         {"26.6", "none", "none", "New setting"}) \
-    DECLARE(Bool, allow_experimental_text_index_phrase_search, false, R"(
-Allow creating text indexes with the experimental `support_phrase_search` argument
+    DECLARE_WITH_ALIAS(Bool, enable_text_index_phrase_search, true, R"(
+Allow creating text indexes with the `support_phrase_search` argument,
 which stores token positions to support exact phrase matching.
-)", EXPERIMENTAL, \
+)", BETA, allow_experimental_text_index_phrase_search, \
+        {"26.12", false, true, "Make phrase search Beta and enable it by default. Added an alias for setting `allow_experimental_text_index_phrase_search`."}, \
         {"26.7", false, false, "New setting"}) \
     DECLARE(MergeTreeTextIndexSerializationVersion, text_index_serialization_version, MergeTreeTextIndexSerializationVersion::V2_WithPositions, R"(
 The preferred on-disk serialization format version for writing text indexes.
@@ -2056,6 +2132,11 @@ Timeouts for interserver HTTP communication. Only available in ClickHouse
 Cloud
 )", 0, \
         {"25.1", 10000, 10000, "Cloud sync"}) \
+    DECLARE(UInt64, shared_merge_tree_metadata_cache_hint_receive_timeout_ms, 1000, R"(
+Timeout for receiving a metadata cache hint for a part from another replica. After it the next replica is asked, and
+then the metadata is read from Keeper. Only available in ClickHouse Cloud
+)", 0, \
+        {"26.12", 10000, 1000, "New setting. The previous value is the timeout that `shared_merge_tree_interserver_http_timeout_ms` gave to these requests."}) \
     DECLARE(UInt64, shared_merge_tree_max_replicas_for_parts_deletion, 10, R"(
 Max replicas which will participate in parts deletion (killer thread). Only
 available in ClickHouse Cloud
@@ -2300,9 +2381,20 @@ needed only to temporarily allow to run the server with wrong tables for
 backward compatibility.
 )", 0) \
     DECLARE(UInt64, finished_mutations_to_keep, 100, R"(
-How many records about mutations that are done to keep. If zero, then keep
-all of them.
+How many records about mutations that are done to keep. If zero, then no
+finished mutation entries are kept: the entry of a mutation is removed by the
+background cleanup once the mutation is finished. To keep all the entries, set
+a large value instead (in previous versions, zero meant keeping all of them).
 )", 0) \
+    DECLARE(Bool, count_affected_rows_in_mutations, true, R"(
+Count the rows affected by each `ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` command and show them in
+the `affected_rows` column of [system.mutations](/reference/system-tables/mutations). The parts mutated while it is
+disabled add nothing to `affected_rows`.
+
+Counting adds a temporary column with the index of the command to each block of a mutated part, and one more read of
+a part whose rows are all deleted by several `DELETE` commands. Disable it if this cost matters more than the counts.
+)", 0, \
+        {"26.12", true, true, "New setting"}) \
     DECLARE(UInt64, min_merge_bytes_to_use_direct_io, 10ULL * 1024 * 1024 * 1024, R"(
 The minimum data volume for merge operation that is required for using direct
 I/O access to the storage disk. When merging data parts, ClickHouse calculates
@@ -2361,11 +2453,31 @@ to apply it to existing parts. `Compact` parts always use adaptive granularity.
 Compress in memory values of index granularity if it is possible
 )", 0) \
     DECLARE(Int64, merge_with_ttl_timeout, 3600 * 4, R"(
-Minimum delay in seconds before repeating a merge with delete TTL.
+Minimum delay in seconds before repeating a merge with delete TTL in the same partition.
+With `persist_ttl_merge_times`, the delay is kept after a server restart too.
 )", 0) \
     DECLARE(Int64, merge_with_recompression_ttl_timeout, 3600 * 4, R"(
-Minimum delay in seconds before repeating a merge with recompression TTL.
+Minimum delay in seconds before repeating a merge with recompression TTL in the same partition.
+With `persist_ttl_merge_times`, the delay is kept after a server restart too.
 )", 0) \
+    DECLARE(Bool, persist_ttl_merge_times, false, R"(
+Store the time of the last merge with delete TTL and of the last merge with recompression TTL in the
+`ttl.txt` file of the parts, and count `merge_with_ttl_timeout` and `merge_with_recompression_ttl_timeout`
+from it. Without it, the time is kept only in memory: after a server restart every partition with expired
+rows gets a TTL merge at once, and every replica of a `ReplicatedMergeTree` table counts the timeout
+from the TTL merges it assigned itself.
+
+When disabled, the stored times are ignored, and the merges and the mutations that write `ttl.txt` again
+do not carry them over to the new parts.
+
+Enable it only after all replicas are upgraded to a version that knows this setting: the older versions
+write `ttl.txt` without the time, so a TTL merge executed by them is not byte-identical to the same merge
+executed with this setting, and the replica that commits it later has to fetch the merged part.
+
+Use the same value on all replicas: `ALTER TABLE ... MODIFY SETTING` is not replicated, so use `ON CLUSTER`.
+With different values, a merged or mutated part can get a different checksum, and the replica has to fetch it.
+)", 0, \
+        {"26.12", false, false, "New setting to store the time of the last TTL merge in the parts, so that `merge_with_ttl_timeout` survives a restart."}) \
     DECLARE(Bool, ttl_only_drop_parts, false, R"(
 Controls whether data parts are fully dropped in MergeTree tables when all
 rows in that part have expired according to their `TTL` settings.
@@ -2582,9 +2694,25 @@ Disable FETCH PARTITION query for zero copy replication.
 )", 0) \
     DECLARE_WITH_ALIAS(Bool, enable_block_number_column, false, R"(
 Enable persisting column _block_number for each row.
+
+The setting can be set only when the table is created. It cannot be changed with `ALTER TABLE ... MODIFY SETTING` or `RESET SETTING`.
+The only exception is disabling `enable_block_number_column` and `enable_block_offset_column` at once for a table that has both enabled.
+
+<Note>
+Before disabling them, apply the lightweight updates that are not materialized yet with [`ALTER TABLE ... APPLY PATCHES`](/reference/statements/alter/apply-patches).
+Once the settings are disabled, merges no longer keep `_block_number` and `_block_offset` of the rows, so the remaining patch parts stop matching them and these updates are lost.
+</Note>
 )", 0, allow_experimental_block_number_column) \
     DECLARE(Bool, enable_block_offset_column, false, R"(
 Persists virtual column `_block_offset` on merges.
+
+The setting can be set only when the table is created. It cannot be changed with `ALTER TABLE ... MODIFY SETTING` or `RESET SETTING`.
+The only exception is disabling `enable_block_number_column` and `enable_block_offset_column` at once for a table that has both enabled.
+
+<Note>
+Before disabling them, apply the lightweight updates that are not materialized yet with [`ALTER TABLE ... APPLY PATCHES`](/reference/statements/alter/apply-patches).
+Once the settings are disabled, merges no longer keep `_block_number` and `_block_offset` of the rows, so the remaining patch parts stop matching them and these updates are lost.
+</Note>
 )", 0) \
     DECLARE(MergeTreePartMinMaxIndexColumns, part_minmax_index_columns, MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY, R"(
 Selects which columns the per-part min-max index covers. Each value enables an additional group of columns on top of the previous one.
@@ -2829,13 +2957,14 @@ Enables commit-order projections that store `_block_number` and `_block_offset` 
 Requires `enable_block_number_column` and `enable_block_offset_column` to be enabled.
 )", EXPERIMENTAL, \
         {"26.4", false, false, "New setting"}) \
-    DECLARE(Bool, enable_adaptive_codec_selection, false, R"(
+    DECLARE(Bool, enable_adaptive_codec_selection, true, R"(
 When enabled, merges and mutations choose a codec per block for columns that use the default codec (no `CODEC` clause, or `CODEC(Default)`).
 The candidates are the table's default codec (see the `default_compression_codec` setting), `NONE`, and specialized codecs suited to the column type, each on its own and, when the default codec is a general-purpose compression such as `LZ4` or `ZSTD`, followed by it.
 The smallest output wins and incompressible blocks are stored raw. The choice is made on one block in every `adaptive_codec_selection_period` blocks and reused for the blocks in between.
 A column whose default codec includes encryption (e.g. `AES_128_GCM_SIV`) is never selected adaptively, so encryption is always applied.
 Per-block codecs are reported by the [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/index) table function.
-)", BETA, \
+)", 0, \
+        {"26.12", false, true, "Adaptive codec selection is production-ready and enabled by default."}, \
         {"26.11", false, false, "Adaptive codec selection was moved to Beta."}, \
         {"26.8", false, false, "New setting."}) \
     DECLARE(NonZeroUInt64, adaptive_codec_selection_period, 8, R"(
@@ -2846,7 +2975,8 @@ A priced block is never larger than the default codec would make it, a block reu
 The profile events `AdaptiveCodecBlocksPriced`, `AdaptiveCodecBlocksRepriced` and `AdaptiveCodecBlocksReused` count the blocks of each kind per merge or mutation in `system.part_log`.
 `AdaptiveCodecBytesDefault` and `AdaptiveCodecBytesWritten` sum the default codec's size and the written size of the sample blocks, so their ratio is the saving of adaptive selection, exact with period `1`.
 Streams whose only candidates are the default codec and `NONE` are not counted.
-)", BETA, \
+)", 0, \
+        {"26.12", 8, 8, "Adaptive codec selection is production-ready. The default is unchanged."}, \
         {"26.11", 8, 8, "New setting"}) \
     DECLARE(Bool, notify_newest_block_number, false, R"(
 Notify newest block number to SharedJoin or SharedSet. Only in ClickHouse Cloud.
@@ -3044,6 +3174,9 @@ If set to true, the table is in read-only mode.
 All foreground operations that would modify the table are rejected: inserts, mutations, `OPTIMIZE`, and the data-mutating partition commands
 (`ATTACH`/`MOVE`/`DROP`/`DROP DETACHED`/`FETCH`/`REPLACE PARTITION`, as well as `MOVE PARTITION ... TO TABLE` targeting this table). Operations
 that do not modify the table's data, such as `FREEZE`/`UNFREEZE` and `FORGET PARTITION`, remain allowed.
+
+Since version 26.12, a `RESTORE` of data into the table is rejected as well. Only a `RESTORE` with the setting
+`create_table = 'create'` is allowed, because it creates the table. Use that setting to restore a backup of a read-only table.
 
 Background work that modifies table data is not scheduled: regular merges, TTL merges (`DELETE`/`MOVE`/recompression), recompression merges, background mutations,
 and background part moves are all suppressed. As a consequence, a table with a TTL no longer reclaims or moves its expired data while this setting
@@ -3690,7 +3823,7 @@ void MergeTreeSettings::dumpToSystemMergeTreeSettingsColumns(MutableColumnsAndCo
         res_columns[col++]->insert(setting.getDescription());
         Field min;
         Field max;
-        std::vector<Field> disallowed_values;
+        VectorWithMemoryTracking<Field> disallowed_values;
         SettingConstraintWritability writability = SettingConstraintWritability::WRITABLE;
         constraints.get(*this, setting_name, min, max, disallowed_values, writability);
 

@@ -118,6 +118,7 @@ if (ENABLE_GPU)
     add_subdirectory (GPU)
 
     add_headers_and_sources(dbms GPU)
+    add_headers_and_sources(dbms GPU/QueryPlan)
 endif ()
 
 if (ENABLE_EXAMPLES)
@@ -147,10 +148,15 @@ if (OMIT_HEAVY_DEBUG_SYMBOLS)
 endif()
 
 add_headers_and_sources(clickhouse_common_io Common)
+# Without LTO these lists (and their data) are not imported into other modules, so adding an entry does not
+# invalidate the ThinLTO cache entries of the modules that use them.
+clickhouse_add_no_lto_sources(clickhouse_common_io
+    Common/ProfileEvents.cpp Common/CurrentMetrics.cpp Common/ErrorCodes.cpp Common/FailPoint.cpp)
 add_headers_and_sources(clickhouse_common_io Common/RegexpJIT)
 add_headers_and_sources(clickhouse_common_io Common/Crypto)
 add_headers_and_sources(clickhouse_common_io Common/JSONParsers)
 add_headers_and_sources(clickhouse_common_io Common/HashTable)
+add_headers_and_sources(clickhouse_common_io Common/Geometry)
 add_headers_and_sources(clickhouse_common_io Common/Scheduler)
 add_headers_and_sources(clickhouse_common_io Common/Scheduler/Nodes)
 add_headers_and_sources(clickhouse_common_io Common/Silk)
@@ -175,6 +181,10 @@ if (TARGET ch_contrib::sz3)
     target_link_libraries (clickhouse_compression PUBLIC ch_contrib::sz3)
 endif()
 
+if (TARGET ch_contrib::misa77)
+    target_link_libraries (clickhouse_compression PRIVATE ch_contrib::misa77)
+endif()
+
 add_headers_and_sources(dbms Disks/IO)
 add_headers_and_sources(dbms Disks/DiskObjectStorage)
 add_headers_and_sources(dbms Disks/DiskObjectStorage/Replication)
@@ -192,16 +202,29 @@ if (TARGET ch_contrib::sqlite)
     add_headers_and_sources(dbms Databases/SQLite)
 endif()
 
-if (TARGET ch_contrib::rdkafka)
+if (USE_KAFKA)
     add_headers_and_sources(dbms Storages/Kafka)
 endif()
 
-if (TARGET ch_contrib::nats_io)
+# The Kafka protocol client; compiled regardless of `USE_KAFKA` (it needs only the libraries that are always built).
+# Its record-batch codec links the always-built compression codecs below (snappy is
+# optional and guarded by USE_SNAPPY in the sources).
+# Not on Windows: its transport is written for POSIX sockets (it waits with `poll` on a socket together
+# with a pipe), and the table engines that use it are switched off there, see `cmake/target.cmake`.
+if (NOT OS_WINDOWS)
+    add_headers_and_sources(dbms Storages/Kafka/Clients)
+    add_headers_and_sources(dbms Storages/Kafka/Clients/Net)
+    add_headers_and_sources(dbms Storages/Kafka/Clients/Protocol)
+    add_headers_and_sources(dbms Storages/Kafka/Clients/Protocol/Messages)
+endif ()
+
+if (USE_NATS)
     add_headers_and_sources(dbms Storages/NATS)
 endif()
 
 if (USE_PULSAR)
     add_subdirectory(Storages/Pulsar/Client/Proto)
+    add_headers_and_sources(dbms Storages/Pulsar)
     add_headers_and_sources(dbms Storages/Pulsar/Client)
 endif()
 
@@ -216,6 +239,7 @@ add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/Common)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/Iceberg)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/DeltaLake)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/Paimon)
+add_headers_and_sources(dbms Common/ColumnsHashing)
 add_headers_and_sources(dbms Common/NamedCollections)
 add_headers_and_sources(dbms Common/SQLDefinedHandlers)
 add_headers_and_sources(dbms Common/OOMCanary)
@@ -224,8 +248,12 @@ add_headers_and_sources(dbms Common/Scheduler/Workload)
 
 add_headers_and_sources(dbms Core/YTsaurus)
 add_headers_and_sources(dbms Storages/YTsaurus)
+add_headers_and_sources(dbms Core/Oracle)
+add_headers_and_sources(dbms Storages/Oracle)
 add_headers_and_sources(dbms Storages/BigQuery)
 add_headers_and_sources(dbms Storages/Elasticsearch)
+add_headers_and_sources(dbms Core/MSSQL)
+add_headers_and_sources(dbms Storages/MSSQL)
 
 add_headers_and_sources(dbms Core/Streaming)
 add_headers_and_sources(dbms Storages/Streaming)
@@ -234,8 +262,12 @@ add_headers_and_sources(dbms Storages/MergeTree/Streaming/Cursors)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadingPlan)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/Subscription)
 
-if (TARGET ch_contrib::amqp_cpp)
+if (USE_RABBITMQ)
     add_headers_and_sources(dbms Storages/RabbitMQ)
+endif()
+
+if (USE_MONGODB)
+    add_headers_and_sources(dbms Core/MongoDB)
 endif()
 
 if (USE_LIBPQXX)
@@ -258,8 +290,14 @@ if (TARGET ch_contrib::azure_sdk)
     add_headers_and_sources(dbms IO/AzureBlobStorage)
 endif()
 
-if (TARGET ch_contrib::hdfs)
+if (TARGET ch_contrib::google_cloud_cpp)
+    add_headers_and_sources(dbms Disks/DiskObjectStorage/ObjectStorages/GCS)
+    add_headers_and_sources(dbms Storages/ObjectStorage/GCS)
+endif()
+
+if (USE_HDFS)
     add_headers_and_sources(dbms Disks/DiskObjectStorage/ObjectStorages/HDFS)
+    add_headers_and_sources(dbms Storages/ObjectStorage/HDFS/Client)
 endif()
 
 add_headers_and_sources(dbms Databases/DataLake)
@@ -292,6 +330,8 @@ else()
 endif ()
 
 list(APPEND clickhouse_common_io_sources ${CONFIG_INCLUDE_PATH}/config_version.cpp)
+# Changes with every commit.
+clickhouse_add_no_lto_sources(clickhouse_common_io ${CONFIG_INCLUDE_PATH}/config_version.cpp)
 
 if (NOT ENABLE_SSL)
     list (REMOVE_ITEM clickhouse_common_io_sources Common/OpenSSLHelpers.cpp)
@@ -338,13 +378,9 @@ endif ()
 # the ThreadFuzzer test); see commit d5825ec8 / azat 2024-03-04.
 set_source_files_properties(Common/ThreadFuzzer.cpp PROPERTIES COMPILE_FLAGS "-fomit-frame-pointer -momit-leaf-frame-pointer")
 
-# Arrow IPC buffers use intentionally unaligned int32 offset arrays — suppress the alignment check.
 # RocksDB EmbeddedRocksDB full scan hits a pointer-overflow when a corrupted slice size
 # causes pointer arithmetic to overflow. Pre-existing bug: https://github.com/ClickHouse/ClickHouse/issues/99862
 if (SANITIZE STREQUAL "address,undefined")
-    set_source_files_properties(
-        ${CMAKE_CURRENT_SOURCE_DIR}/Processors/Formats/Impl/ArrowColumnToCHColumn.cpp
-        PROPERTIES COMPILE_FLAGS "-fno-sanitize=alignment")
     set_source_files_properties(
         ${CMAKE_CURRENT_SOURCE_DIR}/Storages/RocksDB/StorageEmbeddedRocksDB.cpp
         PROPERTIES COMPILE_FLAGS "-fno-sanitize=pointer-overflow")
@@ -396,6 +432,7 @@ add_object_library(clickhouse_core_mysql Core/MySQL)
 add_object_library(clickhouse_querypipeline QueryPipeline)
 add_object_library(clickhouse_datatypes DataTypes)
 add_object_library(clickhouse_datatypes_serializations DataTypes/Serializations)
+add_object_library(clickhouse_datatypes_time_series DataTypes/TimeSeries)
 add_object_library(clickhouse_databases Databases)
 add_object_library(clickhouse_databases_mysql Databases/MySQL)
 add_object_library(clickhouse_disks Disks)
@@ -408,6 +445,9 @@ add_object_library(clickhouse_interpreters_cache Interpreters/Cache)
 add_object_library(clickhouse_interpreters_filecache Interpreters/FileCache)
 add_object_library(clickhouse_interpreters_hash_join Interpreters/HashJoin)
 add_object_library(clickhouse_interpreters_adaptive_aggregation Interpreters/AdaptiveAggregation)
+add_object_library(clickhouse_interpreters_adaptive_aggregation_combining Interpreters/AdaptiveAggregation/Combining)
+add_object_library(clickhouse_interpreters_adaptive_aggregation_top_k Interpreters/AdaptiveAggregation/TopK)
+add_object_library(clickhouse_interpreters_disk_set Interpreters/DiskSet)
 add_object_library(clickhouse_interpreters_access Interpreters/Access)
 add_object_library(clickhouse_interpreters_whatif Interpreters/WhatIf)
 add_object_library(clickhouse_interpreters_mysql Interpreters/MySQL)
@@ -416,6 +456,7 @@ add_object_library(clickhouse_interpreters_jit Interpreters/JIT)
 add_object_library(clickhouse_interpreters_wasm Interpreters/WebAssembly)
 add_object_library(clickhouse_interpreters_merge_tree_transaction Interpreters/MergeTreeTransaction)
 add_object_library(clickhouse_interpreters_streaming Interpreters/Streaming)
+add_object_library(clickhouse_interpreters_system_commands Interpreters/SystemCommands)
 add_object_library(clickhouse_columns Columns)
 add_object_library(clickhouse_storages Storages)
 
@@ -444,6 +485,7 @@ add_object_library(clickhouse_storages_time_series Storages/TimeSeries)
 add_object_library(clickhouse_storages_time_series_prometheus_query_to_sql Storages/TimeSeries/PrometheusQueryToSQL)
 add_object_library(clickhouse_storages_arrowflight Storages/ArrowFlight)
 add_object_library(clickhouse_client Client)
+add_object_library(clickhouse_client_line_editor Client/LineEditor)
 # Always compile this file with the highest possible level of optimizations, even in Debug builds.
 # https://github.com/ClickHouse/ClickHouse/issues/65745
 set_source_files_properties(Client/ClientApplicationBaseParser.cpp PROPERTIES COMPILE_FLAGS "-O3")
@@ -459,28 +501,8 @@ add_object_library(clickhouse_server_http Server/HTTP)
 add_object_library(clickhouse_server_iceberg_rest_catalog Server/IcebergRESTCatalog)
 
 # Track dependencies for #embed directives so that changes to embedded files trigger recompilation.
-set_source_files_properties(Server/WebUIRequestHandler.cpp PROPERTIES OBJECT_DEPENDS
-    "${CMAKE_SOURCE_DIR}/programs/server/play.html;\
-${CMAKE_SOURCE_DIR}/programs/server/dashboard.html;\
-${CMAKE_SOURCE_DIR}/programs/server/js/uplot.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/uplot.min.css;\
-${CMAKE_SOURCE_DIR}/programs/server/js/leaflet.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/leaflet.css;\
-${CMAKE_SOURCE_DIR}/programs/server/js/lz-string.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/xterm.min.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/xterm.min.css;\
-${CMAKE_SOURCE_DIR}/programs/server/js/addon-fit.min.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/addon-web-links.min.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/viz-standalone.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/marked.min.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/katex.min.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/katex.min.css;\
-${CMAKE_SOURCE_DIR}/programs/server/binary.html;\
-${CMAKE_SOURCE_DIR}/programs/server/merges.html;\
-${CMAKE_SOURCE_DIR}/programs/server/jemalloc.html;\
-${CMAKE_SOURCE_DIR}/programs/server/schema.html;\
-${CMAKE_SOURCE_DIR}/programs/server/processors_profile.html;\
-${CMAKE_SOURCE_DIR}/programs/server/docs.html")
+set_source_files_properties(Interpreters/Lemmatizers.cpp PROPERTIES OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Interpreters/LemmatizerModels/en.bin")
 
 set_source_files_properties(Server/IndexRequestHandler.cpp PROPERTIES OBJECT_DEPENDS
     "${CMAKE_SOURCE_DIR}/programs/server/index.html")
@@ -574,8 +596,8 @@ add_object_library(clickhouse_user_defined_functions Functions/UserDefined)
 
 if (USE_PARQUET)
     add_object_library(clickhouse_processors_formats_impl_parquet Processors/Formats/Impl/Parquet)
-elseif (USE_AVRO)
-    # The Avro input format reads Iceberg variants with the Parquet variant decoder.
+elseif (USE_AVRO OR USE_ORC)
+    # The Avro and ORC input formats read Iceberg variants with the Parquet variant decoder.
     list (APPEND dbms_sources Processors/Formats/Impl/Parquet/VariantEncoding.cpp)
     list (APPEND dbms_headers Processors/Formats/Impl/Parquet/VariantEncoding.h)
 endif()
@@ -611,6 +633,35 @@ if (ENABLE_GPU)
         "$<TARGET_PROPERTY:_cccl,INTERFACE_INCLUDE_DIRECTORIES>"
         "$<TARGET_PROPERTY:_rmm,INTERFACE_INCLUDE_DIRECTORIES>")
 endif ()
+# The pages, scripts and styles of the Web UI are embedded into the binary compressed: see `Server/WebUIRequestHandler.cpp`.
+include ("${ClickHouse_SOURCE_DIR}/cmake/embed_compressed_resources.cmake")
+add_embedded_compressed_resources (web_ui_resources
+    NAMESPACE "DB::WebUI"
+    HEADER "WebUIResources.generated.h"
+    SOURCE_DIR "${ClickHouse_SOURCE_DIR}/programs/server"
+    FILES
+        binary.html
+        dashboard.html
+        docs.html
+        jemalloc.html
+        merges.html
+        play.html
+        processors_profile.html
+        schema.html
+        js/addon-fit.min.js
+        js/addon-web-links.min.js
+        js/katex.min.css
+        js/katex.min.js
+        js/leaflet.css
+        js/leaflet.js
+        js/lz-string.js
+        js/marked.min.js
+        js/uplot.js
+        js/uplot.min.css
+        js/viz-standalone.js
+        js/xterm.min.css
+        js/xterm.min.js)
+target_link_libraries (dbms PRIVATE web_ui_resources)
 target_link_libraries (dbms PRIVATE ch_contrib::sql_console_resources)
 target_link_libraries (dbms PRIVATE ch_contrib::clickstack_resources)
 target_link_libraries (dbms PRIVATE ch_contrib::xxHash)
@@ -685,20 +736,12 @@ target_link_libraries(clickhouse_common_io
             Poco::Foundation
 )
 
-if (TARGET ch_contrib::libdeflate)
-    target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::libdeflate)
-endif()
-
 if (TARGET ch_contrib::libfiu)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::libfiu)
 endif()
 
 if (TARGET ch_contrib::silk_fibers)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::silk_fibers)
-endif()
-
-if (TARGET ch_contrib::cpuid)
-    target_link_libraries(clickhouse_common_io PRIVATE ch_contrib::cpuid)
 endif()
 
 if (TARGET ch_contrib::crc32-vpmsum)
@@ -722,18 +765,6 @@ target_link_libraries (clickhouse_common_io PUBLIC absl::stacktrace)
 target_link_libraries(dbms PUBLIC ch_contrib::roaring)
 if (TARGET ch_contrib::fastpfor)
     target_link_libraries(dbms PUBLIC ch_contrib::fastpfor)
-endif()
-
-if (TARGET ch_contrib::rdkafka)
-    target_link_libraries(dbms PUBLIC ch_contrib::rdkafka ch_contrib::cppkafka)
-endif()
-
-if (TARGET ch_contrib::nats_io)
-    target_link_libraries(dbms PRIVATE ch_contrib::nats_io ch_contrib::uv)
-endif()
-
-if (TARGET ch_contrib::sasl2)
-    target_link_libraries(dbms PRIVATE ch_contrib::sasl2)
 endif()
 
 if (TARGET ch_contrib::krb5)
@@ -762,23 +793,11 @@ target_link_libraries(
         boost::system
         clickhouse_compression
         clickhouse_common_io
-        Poco::Redis
 )
 
 if (TARGET ch_contrib::jwt-cpp)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::jwt-cpp)
 endif()
-
-if (TARGET ch_contrib::mongocxx)
-    target_link_libraries(
-        dbms
-        PUBLIC
-            ch_contrib::libbson
-            ch_contrib::libmongoc
-            ch_contrib::bsoncxx
-            ch_contrib::mongocxx
-    )
-endif ()
 
 if (TARGET ch::mysqlxx)
     target_link_libraries(dbms PUBLIC ch::mysqlxx)
@@ -803,13 +822,15 @@ target_link_libraries(dbms PUBLIC
     ch_contrib::driftsort)
 
 target_link_libraries(dbms PRIVATE ch_contrib::zstd)
+# gzip support of the Kafka protocol client (Storages/Kafka/Clients/Protocol/Compression.cpp).
+target_link_libraries(dbms PRIVATE ch_contrib::zlib)
 
 if (TARGET ch_contrib::simdcomp)
     target_link_libraries (dbms PRIVATE ch_contrib::simdcomp)
 endif()
 
 target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::zstd)
-target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::xz)
+target_link_libraries(clickhouse_common_io PUBLIC clickhouse_lzma)
 
 if (TARGET ch_contrib::pocketfft)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::pocketfft)
@@ -835,10 +856,6 @@ if (TARGET ch_contrib::parquet_format)
     target_link_libraries(dbms PRIVATE ch_contrib::parquet_format)
 endif ()
 
-if (TARGET ch_contrib::parquet)
-    target_link_libraries(dbms PRIVATE ch_contrib::parquet)
-endif ()
-
 # Native Arrow IPC reader/writer needs only the FlatBuffers-generated metadata headers, not the Arrow runtime.
 if (TARGET ch_contrib::arrow_ipc_metadata)
     target_link_libraries(dbms PUBLIC ch_contrib::arrow_ipc_metadata)
@@ -846,6 +863,14 @@ endif ()
 
 if (TARGET ch_contrib::avrocpp)
     target_link_libraries(dbms PRIVATE ch_contrib::avrocpp)
+endif ()
+
+if (TARGET ch_rust::dwarf)
+    target_link_libraries(dbms PRIVATE ch_rust::dwarf)
+    set_source_files_properties(
+        Processors/Formats/Impl/DWARFBlockInputFormat.cpp
+        PROPERTIES INCLUDE_DIRECTORIES "${ClickHouse_SOURCE_DIR}/contrib/dwarf-cmake/include"
+    )
 endif ()
 
 set_source_files_properties(Common/CaresPTRResolver.cpp PROPERTIES COMPILE_FLAGS -Wno-reserved-identifier)
@@ -875,8 +900,9 @@ if (TARGET clickhouse_grpc_protos)
     target_link_libraries(dbms PUBLIC clickhouse_grpc_protos)
 endif()
 
-if (TARGET ch_contrib::hdfs)
-    target_link_libraries(dbms PRIVATE ch_contrib::hdfs)
+if (USE_HDFS)
+    # For the checksums of the HDFS data transfer protocol.
+    target_link_libraries(dbms PRIVATE ch_contrib::crc32c)
 endif()
 
 if (TARGET ch_contrib::hivemetastore)
@@ -909,20 +935,16 @@ if (TARGET ch_contrib::brotli)
     target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::brotli)
 endif()
 
-if (TARGET ch_contrib::snappy)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::snappy ch_contrib::crc32c)
-endif()
+# `crc32c` is always built (see contrib/CMakeLists.txt); the snappy framing format and
+# the Kafka protocol client (Storages/Kafka/Clients) depend on it.
+target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::crc32c)
 
-if (TARGET ch_contrib::amqp_cpp)
-    target_link_libraries(dbms PUBLIC ch_contrib::amqp_cpp)
+if (TARGET ch_contrib::snappy)
+    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::snappy)
 endif()
 
 if (TARGET ch_contrib::sqlite)
     target_link_libraries(dbms PUBLIC ch_contrib::sqlite)
-endif()
-
-if (TARGET ch_contrib::bcrypt)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::bcrypt)
 endif()
 
 if (TARGET ch_contrib::msgpack)
@@ -957,11 +979,6 @@ if (TARGET ch_contrib::stemmer)
     target_link_libraries(dbms PUBLIC ch_contrib::stemmer)
 endif()
 
-if (ENABLE_NLP)
-    target_link_libraries(dbms PUBLIC ch_contrib::wnb)
-    target_link_libraries(dbms PUBLIC ch_contrib::lemmagen)
-endif()
-
 if (TARGET ch_contrib::ulid)
     target_link_libraries(dbms PUBLIC ch_contrib::ulid)
 endif()
@@ -977,10 +994,6 @@ endif()
 if (TARGET ch_contrib::libarchive)
     target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::libarchive)
 endif()
-
-if (TARGET ch_contrib::minizip)
-    target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::minizip)
-endif ()
 
 if (TARGET ch_contrib::simdjson)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::simdjson)
@@ -1024,10 +1037,6 @@ if (TARGET ch_rust::vortex)
     target_link_libraries(dbms PRIVATE ch_rust::vortex)
 endif ()
 
-if (TARGET ch_contrib::sha3iuf)
-    target_link_libraries(dbms PUBLIC ch_contrib::sha3iuf)
-endif()
-
 if (TARGET ch_contrib::arrow_flight_proto)
     target_link_libraries(dbms PUBLIC ch_contrib::arrow_flight_proto)
 endif()
@@ -1056,6 +1065,7 @@ if (ENABLE_TESTS)
 
     # attach all dbms gtest sources
     grep_gtest_sources("${ClickHouse_SOURCE_DIR}/src" dbms_gtest_sources)
+    list(FILTER dbms_gtest_sources EXCLUDE REGEX "(^|/)gtest_wyrd[^/]*\\.cpp$")
     clickhouse_add_executable(unit_tests_dbms ${dbms_gtest_sources})
     add_dependencies (unit_tests_dbms clickhouse-microbenchmarks-objects)
 
@@ -1065,6 +1075,8 @@ if (ENABLE_TESTS)
         # gtest prints pointers in its assertion messages, so the ban on printing of pointers (see the root CMakeLists.txt) is lifted for tests.
         -UFMT_DISALLOW_POINTERS
         -U_LIBCPP_DISALLOW_PRINTING_POINTERS
+        # gtest prints std::chrono values with their operator<<, which LIBCXX_NO_TRANSITIVE_FORMAT_INCLUDE leaves to <format>.
+        -U_LIBCPP_NO_TRANSITIVE_FORMAT_INCLUDE
     )
 
     target_compile_definitions(unit_tests_dbms PRIVATE
@@ -1128,10 +1140,6 @@ if (ENABLE_TESTS)
         target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::azure_sdk)
     endif()
 
-    if (TARGET ch_contrib::hdfs)
-        target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::hdfs)
-    endif()
-
     if (TARGET ch_contrib::parquet_format)
         target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::parquet_format)
     endif()
@@ -1143,6 +1151,18 @@ if (ENABLE_TESTS)
     if (TARGET ch_contrib::silk_fibers)
         target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::silk_fibers)
     endif()
+endif ()
+
+if (ENABLE_TESTS)
+    get_property(wyrd_tests_sources GLOBAL PROPERTY CLICKHOUSE_WYRD_TESTS_SOURCES)
+    clickhouse_add_executable(unit_tests_wyrd ${wyrd_tests_sources})
+
+    target_link_libraries(unit_tests_wyrd PRIVATE
+        clickhouse_wyrd_enabled
+        clickhouse_functions
+        clickhouse_storages_system
+        dbms
+    )
 endif ()
 
 if (TARGET ch_contrib::jwt-cpp)

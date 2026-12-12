@@ -12,6 +12,7 @@
 #include <Common/Scheduler/ResourceGuard.h>
 #include <Common/HTTPConnectionInfo.h>
 #include <base/sleep.h>
+#include <limits>
 
 
 namespace ProfileEvents
@@ -77,7 +78,10 @@ WriteBufferFromAzureBlobStorage::WriteBufferFromAzureBlobStorage(
     , buffer_allocation_policy(createBufferAllocationPolicy(*settings_))
     , settings(settings_)
     , max_single_part_upload_size(settings_->max_single_part_upload_size)
-    , max_unexpected_write_error_retries(write_settings_.is_initial_access_check ? settings_->max_unexpected_write_error_retries * 3 : settings_->max_unexpected_write_error_retries)
+    , max_unexpected_write_error_retries(
+          write_settings_.is_initial_access_check
+              ? std::min(settings_->max_unexpected_write_error_retries, std::numeric_limits<size_t>::max() / 3) * 3
+              : settings_->max_unexpected_write_error_retries)
     , blob_path(blob_path_)
     , write_settings(write_settings_)
     , blob_container_client(blob_container_client_)
@@ -126,6 +130,7 @@ WriteBufferFromAzureBlobStorage::~WriteBufferFromAzureBlobStorage()
 
 void WriteBufferFromAzureBlobStorage::execWithRetry(std::function<void(size_t)> func, size_t num_tries, size_t cost)
 {
+    num_tries = std::max<size_t>(num_tries, 1);
     size_t sleep_time_with_backoff_milliseconds = 100;
     for (size_t i = 0; i < num_tries; ++i)
     {

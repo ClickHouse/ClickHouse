@@ -13,6 +13,7 @@
     <use_datalake_metadata_statistics>1</use_datalake_metadata_statistics>
     <iceberg_metadata_log_level>none</iceberg_metadata_log_level>
     <allow_insert_into_iceberg>1</allow_insert_into_iceberg>
+    <iceberg_write_table_statistics_ndv>1</iceberg_write_table_statistics_ndv>
     <!-- One sink keeps the primary-key order of the copies, so both servers write the same data files. -->
     <max_insert_threads>1</max_insert_threads>
 </settings>

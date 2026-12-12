@@ -16,7 +16,7 @@
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Common/CurrentThread.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Interpreters/Context.h>
 
 
@@ -39,7 +39,7 @@ namespace ErrorCodes
 
 template <typename FieldType>
 static typename DataTypeEnum<FieldType>::Values checkAndBuildEnumValues(
-    const std::vector<std::pair<String, Int64>> & values, const char * type_name)
+    const ASTEnumDataType::Values & values, const char * type_name)
 {
     typename DataTypeEnum<FieldType>::Values enum_values;
     enum_values.reserve(values.size());
@@ -54,7 +54,7 @@ static typename DataTypeEnum<FieldType>::Values checkAndBuildEnumValues(
 }
 
 /// Helper to create Enum data type from ASTEnumDataType values
-static DataTypePtr createEnumFromValues(const String & type_name, const std::vector<std::pair<String, Int64>> & values)
+static DataTypePtr createEnumFromValues(const String & type_name, const ASTEnumDataType::Values & values)
 {
     String type_name_upper = Poco::toUpper(type_name);
     bool use_enum16 = (type_name_upper == "ENUM16");
@@ -73,8 +73,8 @@ static DataTypePtr createEnumFromValues(const String & type_name, const std::vec
     }
 
     if (use_enum16)
-        return std::make_shared<DataTypeEnum16>(checkAndBuildEnumValues<Int16>(values, "Enum16"));
-    return std::make_shared<DataTypeEnum8>(checkAndBuildEnumValues<Int8>(values, "Enum8"));
+        return make_intrusive<DataTypeEnum16>(checkAndBuildEnumValues<Int16>(values, "Enum16"));
+    return make_intrusive<DataTypeEnum8>(checkAndBuildEnumValues<Int8>(values, "Enum8"));
 }
 
 /// Helper to create Tuple data type from ASTTupleDataType
@@ -82,7 +82,7 @@ static DataTypePtr createTupleFromAST(const ASTTupleDataType * tuple_ast)
 {
     const auto arguments = tuple_ast->getArguments();
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeTuple>(DataTypes{});
+        return make_intrusive<DataTypeTuple>(DataTypes{});
 
     DataTypes nested_types;
     nested_types.reserve(arguments->children.size());
@@ -92,7 +92,7 @@ static DataTypePtr createTupleFromAST(const ASTTupleDataType * tuple_ast)
 
     /// If element_names is empty, it's an unnamed tuple
     if (tuple_ast->element_names.empty())
-        return std::make_shared<DataTypeTuple>(nested_types);
+        return make_intrusive<DataTypeTuple>(nested_types);
 
     /// Named tuple - validate all elements have names (no mixed named/unnamed)
     for (const auto & elem_name : tuple_ast->element_names)
@@ -104,7 +104,7 @@ static DataTypePtr createTupleFromAST(const ASTTupleDataType * tuple_ast)
     if (tuple_ast->element_names.size() != nested_types.size())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Names are specified not for all elements of Tuple type");
 
-    return std::make_shared<DataTypeTuple>(nested_types, tuple_ast->element_names);
+    return make_intrusive<DataTypeTuple>(nested_types, tuple_ast->element_names);
 }
 
 DataTypePtr DataTypeFactory::get(const String & full_name) const
@@ -383,7 +383,7 @@ const DataTypeFactory::Value * DataTypeFactory::findCreatorByName(const String &
 DataTypeFactory::DataTypeFactory()
 {
     /// Lives as long as the process, not the query that first needs a data type.
-    MemoryTrackerBlockerInThread not_charged_to_the_query;
+    ServerOwnedMemoryScope not_charged_to_the_query;
 
     registerDataTypeNumbers(*this);
     registerDataTypeDecimal(*this);

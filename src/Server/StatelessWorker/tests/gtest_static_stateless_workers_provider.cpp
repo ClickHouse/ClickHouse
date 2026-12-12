@@ -2,6 +2,7 @@
 
 #include <Server/StatelessWorker/StatelessWorkerAllocation.h>
 #include <Server/StatelessWorker/StaticStatelessWorkersProvider.h>
+#include <Server/StatelessWorker/StatelessWorkersProviderFactory.h>
 #include <Server/StatelessWorker/StatelessWorkersProviderRegistry.h>
 #include <Interpreters/Context.h>
 #include <Common/Config/ConfigProcessor.h>
@@ -11,7 +12,10 @@
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 
+#include <algorithm>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 
 namespace ProfileEvents
@@ -25,6 +29,8 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int SUPPORT_IS_DISABLED;
+    extern const int NO_ELEMENTS_IN_CONFIG;
+    extern const int INVALID_CONFIG_PARAMETER;
 }
 
 namespace
@@ -410,7 +416,9 @@ TEST(StatelessWorkersProviderRegistry, ListsBuiltProvidersByCluster)
     auto provider_a = registry.getProvider("a");
     auto built = registry.getBuiltProviders();
     ASSERT_EQ(built.size(), 2u);
-    std::map<String, StatelessWorkersProviderPtr> by_cluster(built.begin(), built.end());
+    std::map<String, StatelessWorkersProviderPtr> by_cluster;
+    for (const auto & provider : built)
+        by_cluster.emplace(provider->getClusterName(), provider);
     EXPECT_EQ(by_cluster.at("").get(), default_provider.get());
     EXPECT_EQ(by_cluster.at("a").get(), provider_a.get());
     EXPECT_FALSE(by_cluster.contains("b"));
@@ -430,8 +438,159 @@ TEST(StatelessWorkersProviderRegistry, ListsDefaultClusterUnderItsName)
     auto provider = registry.getProvider("main");
     auto built = registry.getBuiltProviders();
     ASSERT_EQ(built.size(), 1u);
-    EXPECT_EQ(built[0].first, "main");
-    EXPECT_EQ(built[0].second.get(), provider.get());
+    EXPECT_EQ(built[0].get(), provider.get());
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterDisplayName(getContext().context->getConfigRef(), built[0]->getClusterName()), "main");
+}
+
+/// A query may select a named cluster by its alias; resolution lands on the very same provider
+/// instance as selecting it by its real name, and `getClusterAlias` reports the alias for it.
+TEST(StatelessWorkersProviderRegistry, ResolvesNamedClusterByAlias)
+{
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <clusters>
+            <m><alias>M</alias><host>host-m</host></m>
+        </clusters>
+    </stateless_worker_client>
+)");
+    StatelessWorkersProviderRegistry registry;
+    auto by_name = registry.getProvider("m");
+    auto by_alias = registry.getProvider("M");
+    EXPECT_EQ(by_name.get(), by_alias.get());
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterAlias(getContext().context->getConfigRef(), "m"), "M");
+}
+
+/// The default cluster's alias resolves it exactly like an empty value would.
+TEST(StatelessWorkersProviderRegistry, ResolvesDefaultClusterByAlias)
+{
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <alias>S</alias>
+        <host>default-host</host>
+    </stateless_worker_client>
+)");
+    StatelessWorkersProviderRegistry registry;
+    auto by_empty = registry.getProvider("");
+    auto by_alias = registry.getProvider("S");
+    EXPECT_EQ(by_empty.get(), by_alias.get());
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterAlias(getContext().context->getConfigRef(), ""), "S");
+}
+
+/// Moving an alias from one cluster to another on reload resolves it to the new owner; the cluster
+/// whose own worker source did not change is not rebuilt (an alias is not part of its config signature).
+TEST(StatelessWorkersProviderRegistry, ReloadMovingAliasToAnotherClusterResolvesToNewOwner)
+{
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <clusters>
+            <a><alias>M</alias><host>host-a</host></a>
+            <b><host>host-b</host></b>
+        </clusters>
+    </stateless_worker_client>
+)");
+    StatelessWorkersProviderRegistry registry;
+    auto provider_a = registry.getProvider("a");
+    EXPECT_EQ(provider_a.get(), registry.getProvider("M").get());
+
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <clusters>
+            <a><host>host-a</host></a>
+            <b><alias>M</alias><host>host-b</host></b>
+        </clusters>
+    </stateless_worker_client>
+)");
+    registry.reloadConfig(getContext().context->getConfigRef());
+
+    /// `a`'s own worker source is unchanged, so it keeps its provider.
+    EXPECT_EQ(registry.getProvider("a").get(), provider_a.get());
+
+    auto provider_b = registry.getProvider("M");
+    EXPECT_EQ(provider_b.get(), registry.getProvider("b").get());
+    EXPECT_NE(provider_b.get(), provider_a.get());
+}
+
+/// A cluster's own real name wins over another cluster's alias equal to it.
+TEST(StatelessWorkersProviderRegistry, RealNameWinsOverAnotherClustersAlias)
+{
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <clusters>
+            <a><alias>b</alias><host>host-a</host></a>
+            <b><host>host-b</host></b>
+        </clusters>
+    </stateless_worker_client>
+)");
+    StatelessWorkersProviderRegistry registry;
+    EXPECT_EQ(registry.getProvider("b")->getClusterName(), "b");
+    EXPECT_EQ(registry.getProvider("a")->getClusterName(), "a");
+}
+
+/// An alias configured on two clusters selects the first of them, and fails neither another selection nor a reload.
+TEST(StatelessWorkersProviderRegistry, DuplicateAliasSelectsFirstCluster)
+{
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <clusters>
+            <a><alias>M</alias><host>host-a</host></a>
+            <b><alias>M</alias><host>host-b</host></b>
+            <c><host>host-c</host></c>
+        </clusters>
+    </stateless_worker_client>
+)");
+    StatelessWorkersProviderRegistry registry;
+    EXPECT_EQ(registry.getProvider("a")->getClusterName(), "a");
+    EXPECT_EQ(registry.getProvider("b")->getClusterName(), "b");
+    EXPECT_EQ(registry.getProvider("c")->getClusterName(), "c");
+    EXPECT_EQ(registry.getProvider("M")->getClusterName(), "a");
+    EXPECT_NO_THROW(registry.reloadConfig(getContext().context->getConfigRef()));
+}
+
+/// A block without a worker source is not a cluster, so neither its alias nor its name takes a
+/// selection away from a cluster that has one.
+TEST(StatelessWorkersProviderRegistry, BlockWithoutWorkerSourceIsSkipped)
+{
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <alias>M</alias>
+        <clusters>
+            <sourceless><alias>M</alias></sourceless>
+            <a><alias>M</alias><host>host-a</host></a>
+            <b><alias>sourceless</alias><host>host-b</host></b>
+        </clusters>
+    </stateless_worker_client>
+)");
+    StatelessWorkersProviderRegistry registry;
+    EXPECT_EQ(registry.getProvider("M")->getClusterName(), "a");
+    EXPECT_EQ(registry.getProvider("sourceless")->getClusterName(), "b");
+}
+
+/// A `default_cluster_name` that also names a cluster under `clusters` selects the default cluster;
+/// the named cluster stays reachable by its alias.
+TEST(StatelessWorkersProviderRegistry, DefaultClusterNameWinsOverClusterWithTheSameName)
+{
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <default_cluster_name>blue</default_cluster_name>
+        <host>default-host</host>
+        <clusters>
+            <blue><alias>M</alias><host>host-blue</host></blue>
+        </clusters>
+    </stateless_worker_client>
+)");
+    StatelessWorkersProviderRegistry registry;
+    EXPECT_EQ(registry.getProvider("")->getClusterName(), "");
+    EXPECT_EQ(registry.getProvider("blue")->getClusterName(), "");
+    EXPECT_EQ(registry.getProvider("M")->getClusterName(), "blue");
+    EXPECT_NO_THROW(registry.reloadConfig(getContext().context->getConfigRef()));
 }
 
 /// End-to-end: the registry resolves a named static cluster and allocates its workers (no discovery).
@@ -559,6 +718,74 @@ TEST(Context, RefusesProviderWhenClientIsNotConfigured)
     {
         EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
     }
+}
+
+namespace
+{
+
+/// Counts how the registry refreshes it.
+struct RecordingProvider : IStatelessWorkersProvider
+{
+    size_t reloads = 0;
+    size_t credential_refreshes = 0;
+
+    StatelessWorkerAllocationPtr allocate(size_t, uint64_t) override { return nullptr; }
+    StatelessWorkerAllocationPtr tryAllocate(size_t, uint64_t) override { return nullptr; }
+    std::vector<StatelessWorkerState> getWorkersState() const override { return {}; }
+    size_t getPlanningNodeCount(size_t requested_workers) const override { return requested_workers; }
+    std::string getAuthToken() const override { return {}; }
+    void start() override {}
+    void shutdown() override {}
+    void reloadConfig(const Poco::Util::AbstractConfiguration &, const std::string &) override { ++reloads; }
+    void refreshSharedCredentials(const Poco::Util::AbstractConfiguration &) override { ++credential_refreshes; }
+};
+
+}
+
+/// A provider retired while a query holds it is listed as retired and refreshes its shared credentials on every
+/// reload, but never takes its cluster's new definition. The registry forgets it once no query holds it.
+TEST(StatelessWorkersProviderRegistry, RetiredProviderRefreshesSharedCredentialsUntilDrained)
+{
+    static std::once_flag registered;
+    std::call_once(registered, []
+    {
+        StatelessWorkersProviderFactory::instance().registerProviderKind("recording", StatelessWorkersProviderFactory::ProviderKind{
+            .create = [](const Poco::Util::AbstractConfiguration &, const String &) -> StatelessWorkersProviderPtr
+            { return std::make_shared<RecordingProvider>(); },
+            .config_signature = [](const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
+            { return config.getString(config_prefix + ".recording"); },
+        });
+    });
+
+    auto config_with_source = [](const std::string & source)
+    {
+        return "<stateless_worker_client><enabled>1</enabled><clusters><foo><recording>" + source
+            + "</recording></foo></clusters></stateless_worker_client>";
+    };
+    applyStatelessWorkerConfig(config_with_source("a"));
+    StatelessWorkersProviderRegistry registry;
+    auto held = std::static_pointer_cast<RecordingProvider>(registry.getProvider("foo"));
+
+    /// Redefined under the same name: the held provider is retired.
+    applyStatelessWorkerConfig(config_with_source("b"));
+    const auto & config = getContext().context->getConfigRef();
+    registry.reloadConfig(config);
+    registry.reloadConfig(config);
+    EXPECT_EQ(held->credential_refreshes, 2u);
+    EXPECT_EQ(held->reloads, 0u);
+    EXPECT_NE(registry.getProvider("foo").get(), held.get());
+    auto built = registry.getBuiltProviders();
+    ASSERT_EQ(built.size(), 2u);
+    EXPECT_TRUE(std::find(built.begin(), built.end(), held) != built.end());
+    built.clear();
+    EXPECT_EQ(held->getClusterName(), "foo");
+    EXPECT_TRUE(held->getRetireTime().has_value());
+    EXPECT_FALSE(registry.getProvider("foo")->getRetireTime().has_value());
+
+    std::weak_ptr<IStatelessWorkersProvider> weak = held;
+    held.reset();
+    EXPECT_TRUE(weak.expired());
+    EXPECT_EQ(registry.getBuiltProviders().size(), 1u);
 }
 
 }

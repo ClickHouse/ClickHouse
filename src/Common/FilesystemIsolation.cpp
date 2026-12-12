@@ -907,6 +907,27 @@ DynamicEntries getDynamicEntries(const std::string & path)
     return entries;
 }
 
+/// Whether the file is an ELF file of the class, the byte order and the architecture of the server. The dynamic loader
+/// skips a library that is not, such as a 32-bit one in `/lib/i386-linux-gnu`, and looks in the next directory.
+bool isLibraryForThisArchitecture(const std::string & path)
+{
+    ElfW(Ehdr) header{};
+    std::ifstream in(path, std::ios::binary);
+    if (!in.read(reinterpret_cast<char *>(&header), sizeof(header)) || memcmp(header.e_ident, ELFMAG, SELFMAG) != 0)
+        return false;
+
+    static const ElfW(Ehdr) server_header = []
+    {
+        ElfW(Ehdr) result{};
+        std::ifstream executable("/proc/self/exe", std::ios::binary);
+        executable.read(reinterpret_cast<char *>(&result), sizeof(result));
+        return result;
+    }();
+    return header.e_ident[EI_CLASS] == server_header.e_ident[EI_CLASS]
+        && header.e_ident[EI_DATA] == server_header.e_ident[EI_DATA]
+        && header.e_machine == server_header.e_machine;
+}
+
 /// The directories where the dynamic loader finds the shared libraries: the directories of the mapped libraries,
 /// such as the one of the C library, the directories of `/etc/ld.so.conf`, from which `ldconfig` builds
 /// `/etc/ld.so.cache`, and the default directories.
@@ -1012,7 +1033,7 @@ std::vector<std::string> findLibraries(
         for (const auto & path : candidates)
         {
             std::error_code error;
-            if (!fs::exists(path, error))
+            if (!fs::exists(path, error) || !isLibraryForThisArchitecture(path))
                 continue;
             if (!seen.insert(path).second)
                 break;
@@ -1186,7 +1207,30 @@ std::optional<std::string> getInterpreter()
 
 std::string describeAccess(FilesystemIsolationPath::Access access)
 {
-    return access == FilesystemIsolationPath::Access::ReadWrite ? "read-write" : "read-only";
+    switch (access)
+    {
+        case FilesystemIsolationPath::Access::ReadOnly:
+            return "read-only";
+        case FilesystemIsolationPath::Access::ReadWrite:
+            return "read-write";
+        case FilesystemIsolationPath::Access::ReadWriteExecutable:
+            return "read-write, executable";
+    }
+}
+
+/// For equal paths, the one that allows more wins: a read-write path is needed for writing, while a read-only one is
+/// only kept executable, and a path declared read-write and executable is both.
+int accessRank(FilesystemIsolationPath::Access access)
+{
+    switch (access)
+    {
+        case FilesystemIsolationPath::Access::ReadOnly:
+            return 0;
+        case FilesystemIsolationPath::Access::ReadWrite:
+            return 1;
+        case FilesystemIsolationPath::Access::ReadWriteExecutable:
+            return 2;
+    }
 }
 
 /// Resolves the paths, drops the missing ones, and the ones that a mount of a containing directory with the same
@@ -1201,7 +1245,7 @@ std::vector<Mount> planMounts(const std::vector<FilesystemIsolationPath> & paths
 
         /// The server would create it anyway, and there is no way to do it from inside. An existing path, which can be
         /// a file, such as a device for a log, is left as it is.
-        if (std::error_code error; path.access == FilesystemIsolationPath::Access::ReadWrite && !fs::exists(path.path, error))
+        if (std::error_code error; FilesystemIsolationPath::isWritable(path.access) && !fs::exists(path.path, error))
         {
             fs::create_directories(path.path, error);
             if (error)
@@ -1236,13 +1280,12 @@ std::vector<Mount> planMounts(const std::vector<FilesystemIsolationPath> & paths
         resolved.push_back({std::move(*real_path), path.access, path.source});
     }
 
-    /// For equal paths, the read-write one goes first and wins: a read-write path is needed for writing, while a
-    /// read-only one is only kept executable.
+    /// For equal paths, the one that allows more goes first and wins (see `accessRank`).
     std::sort(resolved.begin(), resolved.end(), [](const Mount & lhs, const Mount & rhs)
     {
         if (lhs.path != rhs.path)
             return lhs.path < rhs.path;
-        return lhs.access == FilesystemIsolationPath::Access::ReadWrite && rhs.access != FilesystemIsolationPath::Access::ReadWrite;
+        return accessRank(lhs.access) > accessRank(rhs.access);
     });
 
     std::vector<Mount> mounts;
@@ -1411,7 +1454,7 @@ std::string checkPidFile(const std::string & pid_file, const std::vector<Mount> 
     };
     for (const auto & mount : mounts)
     {
-        if (mount.access != FilesystemIsolationPath::Access::ReadWrite)
+        if (!FilesystemIsolationPath::isWritable(mount.access))
             continue;
         if (auto location = getFilesystemLocation(mount.path, mount_info))
             add_writable_location(mount, std::move(*location));
@@ -1428,7 +1471,7 @@ std::string checkPidFile(const std::string & pid_file, const std::vector<Mount> 
         const Mount * writable = nullptr;
         for (const auto & mount : mounts)
         {
-            if (mount.access == FilesystemIsolationPath::Access::ReadWrite && isSameOrInside(entry.string(), mount.path))
+            if (FilesystemIsolationPath::isWritable(mount.access) && isSameOrInside(entry.string(), mount.path))
                 writable = &mount;
         }
         const auto location = writable ? std::nullopt : getFilesystemLocation(entry.string(), mount_info);
@@ -1674,8 +1717,11 @@ FilesystemIsolationStatus isolateFilesystem(
 
     for (const auto & mount : mounts)
     {
-        const bool read_write = mount.access == FilesystemIsolationPath::Access::ReadWrite;
-        unsigned long flags = read_write ? (MS_NOSUID | MS_NOEXEC) : (MS_RDONLY | MS_NOSUID); // NOLINT(google-runtime-int)
+        unsigned long flags = MS_NOSUID; // NOLINT(google-runtime-int)
+        if (mount.access == FilesystemIsolationPath::Access::ReadOnly)
+            flags |= MS_RDONLY;
+        else if (mount.access == FilesystemIsolationPath::Access::ReadWrite)
+            flags |= MS_NOEXEC;
         /// A device stays usable only if it is explicitly listed.
         if (!isSameOrInside(mount.path, "/dev"))
             flags |= MS_NODEV;

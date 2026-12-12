@@ -309,7 +309,7 @@ const ActionsDAG::Node & addAccurateCastOrNull(
     auto type_name = target_type->getName();
     auto type_name_column = DataTypeString().createColumnConst(0, type_name);
     /// The name is prefixed to avoid a collision with a column of the subplan header.
-    const auto & type_name_node = dag.addColumn(std::move(type_name_column), std::make_shared<DataTypeString>(), "__correlated_cast_type_" + type_name);
+    const auto & type_name_node = dag.addColumn(std::move(type_name_column), make_intrusive<DataTypeString>(), "__correlated_cast_type_" + type_name);
     return dag.addFunction(FunctionFactory::instance().get("accurateCastOrNull", query_context), {&node, &type_name_node}, {});
 }
 
@@ -497,7 +497,7 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
             else
                 new_outputs.push_back(input);
         }
-        auto marker_type = std::make_shared<DataTypeUInt8>();
+        auto marker_type = make_intrusive<DataTypeUInt8>();
         new_outputs.push_back(&dag.materializeNode(dag.addColumn(marker_type->createColumnConst(0, 1u), marker_type, marker_name)));
         dag.getOutputs() = std::move(new_outputs);
 
@@ -754,7 +754,7 @@ QueryPlan decorrelateQueryPlan(
         if (lhs_plan.getCurrentHeader()->columns() == 0)
         {
             ActionsDAG marker_dag(lhs_plan.getCurrentHeader()->getNamesAndTypesList());
-            auto marker_type = std::make_shared<DataTypeUInt8>();
+            auto marker_type = make_intrusive<DataTypeUInt8>();
             auto marker_column = marker_type->createColumnConst(0, 0u);
             row_marker_name = "__correlated_subquery_row_marker_" + context.correlated_subquery.action_node_name;
             marker_dag.getOutputs() = { &marker_dag.materializeNode(marker_dag.addColumn(std::move(marker_column), marker_type, *row_marker_name)) };
@@ -1084,13 +1084,16 @@ QueryPlan decorrelateQueryPlan(
             const auto * marker_node = &filter_dag.findInOutputs(marker_name);
             bool has_folded_filters = false;
 
-            auto marker_type = std::make_shared<DataTypeUInt8>();
+            auto marker_type = make_intrusive<DataTypeUInt8>();
             for (size_t aggregate_index = 0; aggregate_index < new_aggregates.size(); ++aggregate_index)
             {
                 auto & aggregate = new_aggregates[aggregate_index];
                 if (aggregate.function->getName().ends_with("If") && !aggregate.argument_names.empty())
                 {
                     const auto & filter_type = aggregate.function->getArgumentTypes().back();
+                    /// A `Nullable(Nothing)` condition passes no row, the filler rows included.
+                    if (filter_type->onlyNull())
+                        continue;
                     const auto & filter_node = filter_dag.findInOutputs(aggregate.argument_names.back());
                     const auto * combined = &filter_dag.addFunction(
                         FunctionFactory::instance().get("and", query_context), {&filter_node, marker_node}, {});
@@ -1231,6 +1234,7 @@ QueryPlan decorrelateQueryPlan(
 
         auto result_step = std::make_unique<LimitByStep>(
             input_header,
+            LimitByStep::Settings::forInternalStep(context.planner_context->getQueryContext()->getSettingsRef()),
             limit_step->getLimit(),
             limit_step->getOffset(),
             std::move(limit_by_columns),
@@ -1257,6 +1261,7 @@ QueryPlan decorrelateQueryPlan(
 
         auto result_step = std::make_unique<LimitByStep>(
             input_header,
+            LimitByStep::Settings::forInternalStep(context.planner_context->getQueryContext()->getSettingsRef()),
             std::numeric_limits<UInt64>::max(),
             offset_step->getOffset(),
             std::move(limit_by_columns));
@@ -1367,7 +1372,7 @@ void buildExistsResultExpression(
 )
 {
     ActionsDAG dag(query_plan.getCurrentHeader()->getNamesAndTypesList());
-    auto result_type = std::make_shared<DataTypeUInt8>();
+    auto result_type = make_intrusive<DataTypeUInt8>();
     auto column = result_type->createColumnConst(0, 1);
     const auto * exists_result = &dag.materializeNode(dag.addColumn(std::move(column), result_type, correlated_subquery.action_node_name));
 

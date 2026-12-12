@@ -119,14 +119,14 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Dockers Build (arm)' --workflow "NightlyKeeperNoFaults" --ci --timestamp
 
-  build_arm_binary:
-    runs-on: [self-hosted, arm-medium-cpu]
+  build_arm_release:
+    runs-on: [self-hosted, arm-large]
     needs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFybV9iaW5hcnkp') }}
-    name: "Build (arm_binary)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFybV9yZWxlYXNlKQ==') }}
+    name: "Build (arm_release)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -154,12 +154,12 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (arm_binary)' --workflow "NightlyKeeperNoFaults" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (arm_release)' --workflow "NightlyKeeperNoFaults" --ci --timestamp
 
   keeper_stress_no_faults:
     runs-on: [self-hosted, arm-large]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -198,7 +198,7 @@ jobs:
   finish_workflow:
     runs-on: [self-hosted, arm-tiny]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm

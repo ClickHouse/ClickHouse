@@ -6,6 +6,7 @@
 #include <Client/BuzzHouse/Generator/RandomSettings.h>
 #include <Client/BuzzHouse/Generator/SQLCatalog.h>
 #include <Client/BuzzHouse/Generator/SQLFuncs.h>
+#include <Common/isValidUTF8.h>
 
 namespace BuzzHouse
 {
@@ -651,10 +652,11 @@ private:
     void generateNextDrop(RandomGenerator & rg, Drop * dp);
     void generateInsertToTable(RandomGenerator & rg, const SQLTable & t, bool in_parallel, std::optional<uint64_t> rows, Insert * ins);
     void generateNextInsert(RandomGenerator & rg, bool in_parallel, Insert * ins);
-    void generateNextUpdate(RandomGenerator & rg, const SQLTable & t, Update * upt);
+    /// `keep_count` skips special columns such as `is_deleted` or a TTL one, so `count` with `FINAL` does not change
+    void generateNextUpdate(RandomGenerator & rg, const SQLTable & t, Update * upt, bool keep_count = false);
     void generateNextDelete(RandomGenerator & rg, const SQLTable & t, Delete * del);
     template <typename T>
-    void generateNextUpdateOrDeleteOnTable(RandomGenerator & rg, const SQLTable & t, T * st);
+    void generateNextUpdateOrDeleteOnTable(RandomGenerator & rg, const SQLTable & t, T * st, bool keep_count = false);
     template <typename T>
     void generateNextUpdateOrDelete(RandomGenerator & rg, T * st);
     void generateNextTruncate(RandomGenerator & rg, Truncate * trunc);
@@ -667,7 +669,8 @@ private:
     void generateNextExchange(RandomGenerator & rg, Exchange * exc);
     void generateNextKill(RandomGenerator & rg, Kill * kil);
     void generateUptDelWhere(RandomGenerator & rg, const SQLTable & t, Expr * expr);
-    void generateUpdateSets(RandomGenerator & rg, const SQLTable & t, UpdateSet * first, std::function<UpdateSet *()> add_next);
+    void generateUpdateSets(
+        RandomGenerator & rg, const SQLTable & t, UpdateSet * first, std::function<UpdateSet *()> add_next, bool keep_count = false);
     std::optional<String>
     alterSingleTable(RandomGenerator & rg, SQLTable & t, uint32_t nalters, bool no_oracle, bool in_parallel, Alter * at);
     void generateAlter(RandomGenerator & rg, bool in_parallel, Alter * at);
@@ -1076,8 +1079,17 @@ public:
         = [](const SQLTable & t) { return t.isAttached() && !t.isNotTruncableEngine() && t.isDeterministic(); };
     const std::function<bool(const SQLTable &)> attached_tables_for_clickhouse_table_peer_oracle
         = [](const SQLTable & t) { return t.isAttached() && !t.isNotTruncableEngine() && t.hasClickHousePeer(); };
-    const std::function<bool(const SQLTable &)> attached_tables_for_external_call
-        = [](const SQLTable & t) { return t.isAttached() && t.integration == IntegrationCall::Dolor; };
+    /// The names are sent in a JSON body to the harness, which only accepts valid UTF-8. A table can get
+    /// a nasty identifier with invalid UTF-8 after a `RENAME`, so skip it instead of failing the external call.
+    /// The harness also doesn't follow a `RENAME` or an `EXCHANGE`: it fails to find a lake or a file table
+    /// under a name other than the one the table was registered with, so skip such a table as well.
+    const std::function<bool(const SQLTable &)> attached_tables_for_external_call = [](const SQLTable & t)
+    {
+        const auto is_valid_utf8
+            = [](const String & s) { return DB::UTF8::isValidUTF8(reinterpret_cast<const ::UInt8 *>(s.data()), s.size()) != 0; };
+        return t.isAttached() && t.integration == IntegrationCall::Dolor && is_valid_utf8(t.getBaseName(false))
+            && is_valid_utf8(t.getDatabaseName()) && t.isKnownToDolorByCurrentName();
+    };
     const std::function<bool(const SQLDictionary &)> attached_dictionaries_to_compare_content
         = [](const SQLDictionary & d) { return d.isAttached() && d.isDeterministic(); };
     const std::function<bool(const SQLView &)> attached_views_to_compare_content

@@ -29,8 +29,10 @@ same rule and enable both architectures: submodules, build files, compiler image
 the performance harness, fixtures and server configuration, setting defaults,
 and the constants in `src/Core/Defines.h` used by default expressions.
 The `ci-force-all` label runs the full suite on eight shards per architecture.
-Full runs retain the existing query sampling settings. Master, release, nightly
-and special Iceberg comparisons keep their existing behavior.
+Full runs, and the Iceberg runs of a pull request, measure every query of each
+test XML the pull request adds or changes, and at most 10 queries, chosen at
+random, of every other test unless it sets `run_all_queries="1"`. Master,
+release, nightly and special Iceberg comparisons do not use coverage selection.
 
 Each job attaches `performance_selection.json` with its tests, selection reasons,
 coverage identities, source mapping gaps and query policy. Tests whose coverage
@@ -92,17 +94,31 @@ Test template:
 
 The drop queries also run when the test fails, and a test whose drop queries cannot be shown to have cleaned up stops the rest of its batch.
 
-Currently, do not use `run_all_queries="1"` outside the standard benchmarks `clickbench.xml`, `tpch.xml` and `tpcds.xml`. Master runs and full pull request runs measure at most 10 queries of a test, chosen at random, and the attribute makes them measure every query of the test, which slows down CI. The nightly job runs all queries of every test anyway.
+Currently, do not use `run_all_queries="1"` outside the standard benchmarks `clickbench.xml`, `tpch.xml` and `tpcds.xml`. Master runs and full pull request runs measure at most 10 queries of a test, chosen at random, and the attribute makes them measure every query of the test, which slows down CI. A pull request measures every query of each test XML it adds or changes without the attribute, and the nightly job runs all queries of every test anyway.
 
 If your test takes more than 10 minutes, please, add tag `long` to have an opportunity to run all tests and skip long ones.
 
 ### Queries whose time keeps growing with each run
 
-Every query runs several times on the same tables, with nothing reset between the runs. The check of a pull request that adds or changes a test fails when the time of a query of the test keeps growing with each run on the tested server (at least 5 runs, correlation of run number and time above 0.8, last run over first above 1.2). Usually each run reads what the previous runs changed, for example a table that grows with every timed `INSERT`. A pull request job runs at most 10 queries of a test, chosen at random, unless the test sets `run_all_queries="1"`. Make every run do the same work, for example write to `/dev/null` instead of a file, or make an `UPDATE` skip the rows it already rewrote.
+Every query runs several times on the same tables, with nothing reset between the runs. The check of a pull request that adds or changes a test fails when the time of a query of the test keeps growing with each run on the tested server (at least 5 runs, correlation of run number and time above 0.8, last run over first above 1.2). Usually each run reads what the previous runs changed, for example a table that grows with every timed `INSERT`. Make every run do the same work, for example write to `/dev/null` instead of a file, or make an `UPDATE` skip the rows it already rewrote.
 
 ### Unstable queries in a new or changed test
 
 The check of a pull request also fails when a query of a test it adds or changes is unstable. If the pull request changes only files under `tests/` and the reference server runs the performance reference build of the master commit the pull request is merged with, both servers run the same code built the same way, and the check fails when the report marks the query changed or unstable (a relative difference above 15% that is at least its randomization threshold, or a randomization threshold above 25%; higher for a query with history or a test with its own threshold). Otherwise the two servers do not run the same build (the pull request changes code, or the reference is the official build or a build of an older master commit), and the check fails when the standard deviation of the query's run times on the tested server is more than half their median (at least 5 runs). This includes a spread that the change itself causes: after the merge both servers of master run that code, so the query would vary as much on both. A query that failed on the reference server and ran only on the tested one, which the report does not compare, is judged by the standard deviation of its run times in any pull request. Usually the query runs for a few milliseconds or waits for something besides its own work, such as Keeper or the network; make each run do more work.
+
+### Slowdowns explained by code placement
+
+A slowdown that the check of a pull request flags is rerun on restarted servers, and it blocks only if it reproduces. A slowdown that reproduces can still be not a property of the change: the two servers execute the same machine code and do the same work, and one of them needs more CPU cycles for it, because the linker put the functions at other addresses (other alignment of loops and branch targets, other neighbours in the instruction cache and in the branch predictor). The next unrelated change moves the functions again, so there is nothing to fix in the pull request.
+
+The rerun checks for this when at most 10 queries are flagged. After the measured runs of a query, `perf.py --code-placement-runs` runs it a few more times on each server with six hardware counters and nothing else (so few that they are exact), and as many times with the CPU profiler only (a short query is repeated there, the same number of times on both servers). `ci/jobs/scripts/perf/code_placement.py` then gives the verdict `placement`, which makes the slowdown non-blocking, only when all of these hold:
+
+* The same work: the retired instructions and the retired branches of the query differ by at most 1% between the servers.
+* The slowdown is CPU cycles: the extra cycles are at least half of the extra time, and where the machine counts stalled cycles (aarch64), at least half of the extra cycles are stalls of the front end. A change of the data layout stalls the back end instead.
+* The same code: at most 2% of the CPU samples of either server, and at most 10% of the extra samples (of what the right server has more than the left one in all), are outside of functions whose machine code is the same in both executables. Such a function takes the time on both servers: what it has on one server beyond five times its samples on the other one, and beyond the noise of counting, counts as samples outside, because then the query runs other code, which both executables have. Fields that depend on addresses (branch targets, addresses of data, offsets of thread-local variables) have to lead to the same thing in both, whether their bytes differ or not; nothing else may differ. A function is paired with the function of the same name in the other executable; when several functions have the name, as functions that are local to their files can, with the one that the same direct call of a caller with identical code leads to, and it does not count as identical when the stacks show no such call.
+
+Otherwise the verdict is `not placement` or `undetermined` (too few samples or runs, no counters), and the slowdown keeps blocking, as it does when anything in the check fails. The verdict and its reason are in the row of the query in the report; the counters, the shares of the samples and the hottest functions with the distance each one moved by are in `analyze-dashboard-confirm/code-placement-details.txt` of the job's `logs.tar.zst`.
+
+What the check cannot see: a change that keeps both the code of the hot functions and the number of instructions, and makes that code slower through its data, for example another size of a buffer. The condition on the front end excludes it on aarch64; nothing does on x86-64.
 
 ### Disabling a query
 

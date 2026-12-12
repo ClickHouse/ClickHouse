@@ -91,7 +91,7 @@ static bool haveCompatibleColumnStructure(const IColumn & actual, const IColumn 
     if (actual_agg && expected_agg)
         return actual_agg->getAggregateFunction()->haveSameStateRepresentation(*expected_agg->getAggregateFunction());
 
-    if (typeid(actual) != typeid(expected))
+    if (!typeidEquals(typeid(actual), typeid(expected)))
         return false;
 
     /// `Variant` is compositional too: its type equality (checked before this point) already
@@ -1015,6 +1015,27 @@ bool blocksHaveEqualStructure(const Block & lhs, const Block & rhs)
 }
 
 
+bool blocksHaveIdenticalStructure(const Block & lhs, const Block & rhs)
+{
+    size_t columns = lhs.columns();
+    if (rhs.columns() != columns)
+        return false;
+
+    for (size_t i = 0; i < columns; ++i)
+    {
+        const auto & left = lhs.getByPosition(i);
+        const auto & right = rhs.getByPosition(i);
+
+        if (left.name != right.name
+            || !left.type || !right.type || !left.type->equals(*right.type)
+            || !left.column || !right.column || !left.column->structureEquals(*right.column))
+            return false;
+    }
+
+    return true;
+}
+
+
 void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::string_view context_description)
 {
     checkBlockStructure<void>(lhs, rhs, context_description, false);
@@ -1271,7 +1292,7 @@ String addDummyColumnWithRowCount(Block & block, size_t num_rows)
 
     ColumnWithTypeAndName dummy_column;
     dummy_column.column = DataTypeUInt8().createColumnConst(num_rows, Field(1));
-    dummy_column.type = std::make_shared<DataTypeUInt8>();
+    dummy_column.type = make_intrusive<DataTypeUInt8>();
     /// Generate a random name to avoid collisions with real columns.
     dummy_column.name = "....dummy...." + toString(UUIDHelpers::generateV4());
     block.insert(dummy_column);

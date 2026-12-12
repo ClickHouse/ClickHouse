@@ -262,6 +262,10 @@ public:
     PeerTableDatabase peer_table = PeerTableDatabase::None;
     std::optional<String> file_format;
     IntegrationCall integration = IntegrationCall::None;
+    /// The database and table names la Casa del Dolor registered the table with. Its registries of lake and file
+    /// tables are keyed by these names, and they don't follow a `RENAME` or an `EXCHANGE` done in ClickHouse.
+    std::optional<String> dolor_database_name;
+    std::optional<String> dolor_table_name;
 
     SQLBase() = default;
     explicit SQLBase(const String && n) { name = n; }
@@ -364,8 +368,15 @@ public:
     /// Kafka, NATS or RabbitMQ: a broker that la Casa del Dolor feeds
     [[nodiscard]] bool isAnyStreamingEngine(bool as_alias = false) const;
 
+    /// File, S3, AzureBlobStorage or URL: one data file that la Casa del Dolor may write
+    [[nodiscard]] bool isDataFileEngine() const;
+
     /// The name la Casa del Dolor gives the engine of a table it handles
     [[nodiscard]] String getDolorEngineName() const;
+
+    /// Whether la Casa del Dolor can find the table by its current name. It looks up lake and file tables in its
+    /// registries and fails for an unknown name, while for the streaming engines it falls back to another table.
+    [[nodiscard]] bool isKnownToDolorByCurrentName() const;
 
     [[nodiscard]] bool isTimeSeriesEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::TimeSeries, as_alias); }
 

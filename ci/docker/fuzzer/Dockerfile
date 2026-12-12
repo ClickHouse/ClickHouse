@@ -40,7 +40,7 @@ RUN arch="$(uname -m)" \
 # S3 (SeaweedFS) and Azure (azurite-rs) emulators, so fuzzed object storage queries reach the server
 # code instead of failing to connect. Keep the versions in sync with `ci/docker/stateless-test`.
 ARG SEAWEEDFS_VERSION=4.48
-ARG AZURITE_RS_VERSION=v0.1.0-1bc0ba9
+ARG AZURITE_RS_VERSION=v0.1.0-1d92c4f
 ARG TARGETARCH
 RUN arch=${TARGETARCH:-amd64} \
     && curl -fL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 60 --max-time 600 \

@@ -120,6 +120,11 @@ void appendHostBytes(PinnedBuffer & buffer, std::string_view bytes)
     if (bytes.empty())
         return;
 
+    /// Every growth is a new buffer from the pool, which takes and gives back memory synchronously, and a buffer of a batch
+    /// starts empty in every query: doubling from a page would make a few megabytes of compressed blocks a dozen of them,
+    /// which took a reader of TPC-H A15 over S3 30 ms of its 110.
+    if (buffer.size() + bytes.size() > buffer.capacity())
+        buffer.reserve(std::max({buffer.capacity() * 2, buffer.size() + bytes.size(), size_t(1) << 20}));
     buffer.insert(bytes.data(), bytes.data() + bytes.size());
 }
 
@@ -210,13 +215,6 @@ StreamPtr createStream()
     cudaStream_t stream = nullptr;
     checkCuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "Cannot create a CUDA stream");
     return StreamPtr(stream);
-}
-
-EventPtr createEvent()
-{
-    cudaEvent_t event = nullptr;
-    checkCuda(cudaEventCreateWithFlags(&event, cudaEventDisableTiming), "Cannot create a CUDA event");
-    return EventPtr(event);
 }
 
 }

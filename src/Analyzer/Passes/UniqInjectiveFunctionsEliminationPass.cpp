@@ -96,6 +96,13 @@ public:
         for (const auto & function_node_argument : replaced_uniq_function_arguments_nodes)
             replaced_argument_types.emplace_back(function_node_argument->getResultType());
 
+        /// `uniq(tuple(state))` is the number of distinct states, while `uniq(state)` for a state of `uniq` merges the states
+        /// where the function is resolved again by its name, such as on a shard of a distributed query
+        /// (see the setting `implicit_merge_of_aggregate_function_states`).
+        if (AggregateFunctionFactory::instance().tryGetNameWithMergeOfStates(
+                function_node->getFunctionName(), NullsAction::EMPTY, replaced_argument_types))
+            return;
+
         auto current_aggregate_function = function_node->getAggregateFunction();
         AggregateFunctionProperties properties;
         auto replaced_aggregate_function = AggregateFunctionFactory::instance().get(

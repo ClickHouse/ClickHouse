@@ -7,6 +7,7 @@
 #include <Columns/ColumnVector.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <Compression/CompressionInfo.h>
+#include <Compression/ICompressionCodec.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 
@@ -15,7 +16,6 @@
 namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-    extern const int NOT_IMPLEMENTED;
 }
 
 namespace DB::GPU
@@ -39,14 +39,6 @@ std::optional<GPUElementType> elementTypeOf(const IDataType & type)
     }
 }
 
-GPUElementType elementTypeOrThrow(const IDataType & type)
-{
-    if (const auto element_type = elementTypeOf(type))
-        return *element_type;
-
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Columns of {} are not supported on the GPU yet", type.getName());
-}
-
 std::optional<GPUElementType> filterElementTypeOf(const IDataType & type)
 {
     switch (type.getTypeId())
@@ -64,8 +56,14 @@ std::optional<GPUCodec> codecOf(UInt8 method_byte)
     {
         case static_cast<UInt8>(CompressionMethodByte::LZ4): return GPUCodec::LZ4;
         case static_cast<UInt8>(CompressionMethodByte::ZSTD): return GPUCodec::ZSTD;
+        case static_cast<UInt8>(CompressionMethodByte::GDeflate): return GPUCodec::GDEFLATE;
     }
     return {};
+}
+
+std::optional<GPUCodec> deviceCodecOf(const ICompressionCodec & codec)
+{
+    return codecOf(codec.getMethodByte());
 }
 
 std::string_view rawValuesOf(const IColumn & column, size_t num_rows, size_t element_size)
@@ -179,19 +177,6 @@ std::optional<GPUAggregationKind> aggregationOf(const String & aggregate_functio
     return {};
 }
 
-String aggregationName(GPUAggregationKind aggregation)
-{
-    switch (aggregation)
-    {
-        case GPUAggregationKind::Sum: return "sum";
-        case GPUAggregationKind::Min: return "min";
-        case GPUAggregationKind::Max: return "max";
-        case GPUAggregationKind::Count: return "count";
-        case GPUAggregationKind::Mean: return "avg";
-    }
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown GPU aggregation {}", aggregation);
-}
-
 std::optional<GPUElementType> keyElementTypeOf(const IDataType & type)
 {
     if (const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(&type))
@@ -297,6 +282,11 @@ bool canAggregateOnDevice(
 
     /// `CudfGroupBy` combines `min` and `max` of strings from per-batch partial results, which `avg` cannot be.
     return !(averages && extremes_of_strings);
+}
+
+bool canGroupOnDevice(const IDataType * argument_type, const IDataType & result_type, GPUAggregationKind aggregation)
+{
+    return canAggregateOnDevice(argument_type, result_type, aggregation, /*grouped=*/true);
 }
 }
 

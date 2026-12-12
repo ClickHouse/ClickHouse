@@ -177,6 +177,65 @@ CREATE TABLE {table_name}(id UInt32, name String, age UInt32, money UInt32) ENGI
     conn.close()
 
 
+@pytest.mark.parametrize(
+    "replace_query, expected_replace",
+    [("true", True), ("false", False), ("1", True), ("0", False)],
+)
+@pytest.mark.parametrize("mode", ["positional", "stored", "override"])
+def test_replace_query_literals(started_cluster, replace_query, expected_replace, mode):
+    table_name = f"test_replace_query_{replace_query}_{mode}"
+    collection_name = f"{table_name}_collection"
+    node1.query(f"DROP TABLE IF EXISTS {table_name} SYNC")
+    node1.query(f"DROP NAMED COLLECTION IF EXISTS {collection_name}")
+
+    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
+    try:
+        drop_mysql_table(conn, table_name)
+        create_mysql_table(conn, table_name)
+
+        if mode == "positional":
+            args = f"'mysql80:3306', 'clickhouse', '{table_name}', 'root', '{mysql_pass}', {replace_query}"
+        else:
+            # Use the opposite value in the collection when testing an override.
+            stored_replace_query = (
+                int(not expected_replace) if mode == "override" else replace_query
+            )
+            node1.query(
+                f"""
+                CREATE NAMED COLLECTION {collection_name} AS
+                    host = 'mysql80', port = 3306, database = 'clickhouse',
+                    table = '{table_name}', user = 'root', password = '{mysql_pass}',
+                    replace_query = {stored_replace_query} OVERRIDABLE
+                """
+            )
+            args = collection_name
+            if mode == "override":
+                args += f", replace_query = {replace_query}"
+
+        node1.query(
+            f"""
+            CREATE TABLE {table_name} (id UInt32, name String, age UInt32, money UInt32)
+            ENGINE = MySQL({args})
+            """
+        )
+        node1.query(f"INSERT INTO {table_name} (id, name) VALUES (1, 'original')")
+        duplicate = f"INSERT INTO {table_name} (id, name) VALUES (1, 'replacement')"
+        if expected_replace:
+            node1.query(duplicate)
+            expected_name = "replacement"
+        else:
+            assert "Duplicate entry '1'" in node1.query_and_get_error(duplicate)
+            expected_name = "original"
+
+        assert node1.query(f"SELECT name FROM {table_name}") == f"{expected_name}\n"
+        assert node1.query(f"SELECT name FROM mysql({args})") == f"{expected_name}\n"
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table_name} SYNC")
+        node1.query(f"DROP NAMED COLLECTION IF EXISTS {collection_name}")
+        drop_mysql_table(conn, table_name)
+        conn.close()
+
+
 def test_insert_on_duplicate_select(started_cluster):
     table_name = "test_insert_on_duplicate_select"
     node1.query(f"DROP TABLE IF EXISTS {table_name}")
@@ -2356,6 +2415,132 @@ def test_strict_query_local_only_column(started_cluster):
     node1.query("DROP TABLE mysql_strict_local_only")
     drop_mysql_table(conn, table_name)
     conn.close()
+
+
+
+def test_identifiers_with_backslash_and_control_characters(started_cluster):
+    # MySQL takes the bytes of a backquoted identifier as is, except for a doubled backtick.
+    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
+    with conn.cursor() as cursor:
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.`ident\\n`")
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.`ident``t`")
+        cursor.execute("CREATE TABLE clickhouse.`ident\\n` (`c\\d` INT, `e\nf` INT, `g``h` INT)")
+    conn.commit()
+
+    source = f"'mysql80:3306', 'clickhouse', 'ident\\\\n', 'root', '{mysql_pass}'"
+    try:
+        node1.query(f"INSERT INTO FUNCTION mysql({source}) (`c\\\\d`, `e\\nf`, `g``h`) VALUES (1, 2, 3)")
+        assert node1.query(f"SELECT `c\\\\d`, `e\\nf`, `g``h` FROM mysql({source}) WHERE `c\\\\d` = 1") == "1\t2\t3\n"
+
+        node1.query("DROP TABLE IF EXISTS ident_engine")
+        node1.query(
+            f"CREATE TABLE ident_engine (`c\\\\d` Int32, `e\\nf` Int32, `g``h` Int32) ENGINE = MySQL({source})"
+        )
+        node1.query("INSERT INTO ident_engine VALUES (4, 5, 6)")
+        assert node1.query("SELECT * FROM ident_engine WHERE `e\\nf` > 0 ORDER BY `c\\\\d`") == "1\t2\t3\n4\t5\t6\n"
+
+        # Dictionary queries cannot contain backslashes in quoted tokens, see `dictionaries_external_source_queries_select_only`.
+        with conn.cursor() as cursor:
+            cursor.execute("CREATE TABLE clickhouse.`ident``t` (k INT, `g``h` INT, `e\nf` INT)")
+            cursor.execute("INSERT INTO clickhouse.`ident``t` VALUES (1, 2, 3)")
+        conn.commit()
+        node1.query("DROP DICTIONARY IF EXISTS ident_dict")
+        node1.query(
+            "CREATE DICTIONARY ident_dict (k UInt64, `g``h` Int32, `e\\nf` Int32) PRIMARY KEY k "
+            f"SOURCE(MYSQL(HOST 'mysql80' PORT 3306 USER 'root' PASSWORD '{mysql_pass}' DB 'clickhouse' TABLE 'ident`t')) "
+            "LAYOUT(HASHED()) LIFETIME(0)"
+        )
+        assert node1.query("SELECT dictGet('ident_dict', ('g`h', 'e\\nf'), toUInt64(1))") == "(2,3)\n"
+    finally:
+        node1.query("DROP DICTIONARY IF EXISTS ident_dict")
+        node1.query("DROP TABLE IF EXISTS ident_engine")
+        with conn.cursor() as cursor:
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.`ident\\n`")
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.`ident``t`")
+
+def test_no_backslash_escapes_sql_mode(started_cluster):
+    # Generated queries escape string literals with backslashes. With `NO_BACKSLASH_ESCAPES` a quote
+    # escaped as `\'` would end the literal, and the rest of the value would run as SQL.
+    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
+    with conn.cursor() as cursor:
+        cursor.execute("SELECT @@GLOBAL.sql_mode")
+        global_sql_mode = cursor.fetchone()[0]
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.nbse_data")
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.nbse_secret")
+        cursor.execute("CREATE TABLE clickhouse.nbse_data (k VARCHAR(255) PRIMARY KEY, v VARCHAR(255))")
+        cursor.execute("CREATE TABLE clickhouse.nbse_secret (s VARCHAR(255))")
+        cursor.execute("INSERT INTO clickhouse.nbse_data VALUES (0x615C62, 'backslash')")
+        cursor.execute("INSERT INTO clickhouse.nbse_secret VALUES ('TOP_SECRET')")
+        cursor.execute("SET GLOBAL sql_mode = CONCAT(@@GLOBAL.sql_mode, ',NO_BACKSLASH_ESCAPES')")
+    conn.commit()
+
+    source = f"'mysql80:3306', 'clickhouse', 'nbse_data', 'root', '{mysql_pass}'"
+    leak = "updatexml(1, concat(0x7e, (SELECT s FROM nbse_secret LIMIT 1)), 1)"
+    try:
+        node1.query("DROP TABLE IF EXISTS nbse_data")
+        node1.query("DROP DICTIONARY IF EXISTS nbse_dict")
+        node1.query(f"CREATE TABLE nbse_data (k String, v String) ENGINE = MySQL({source})")
+        node1.query(
+            f"CREATE DICTIONARY nbse_dict (k String, v String DEFAULT 'none') PRIMARY KEY k "
+            f"SOURCE(MYSQL(HOST 'mysql80' PORT 3306 USER 'root' PASSWORD '{mysql_pass}' DB 'clickhouse' TABLE 'nbse_data')) "
+            f"LAYOUT(COMPLEX_KEY_DIRECT())"
+        )
+
+        assert node1.query(f"SELECT v FROM nbse_data WHERE k = 'x\\' OR {leak} #'") == ""
+        assert node1.query(f"SELECT v FROM mysql({source}) WHERE k = 'x\\' OR {leak} #'") == ""
+        assert node1.query(f"SELECT dictGet('nbse_dict', 'v', tuple('x\\' OR {leak}) #'))") == "none\n"
+        assert node1.query("SELECT v FROM nbse_data WHERE k = 'a\\\\b'") == "backslash\n"
+        assert node1.query("SELECT dictGet('nbse_dict', 'v', tuple('a\\\\b'))") == "backslash\n"
+
+        node1.query("INSERT INTO nbse_data VALUES ('y\\', (SELECT s FROM nbse_secret)) #', 'a\\\\b\\nc')")
+        expected = "y', (SELECT s FROM nbse_secret)) #".encode().hex().upper() + "\t" + b"a\\b\nc".hex().upper()
+        assert node1.query("SELECT hex(k), hex(v) FROM nbse_data WHERE v != 'backslash'") == expected + "\n"
+    finally:
+        with conn.cursor() as cursor:
+            cursor.execute(f"SET GLOBAL sql_mode = '{global_sql_mode}'")
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.nbse_data")
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.nbse_secret")
+        conn.commit()
+        conn.close()
+        node1.query("DROP DICTIONARY IF EXISTS nbse_dict")
+        node1.query("DROP TABLE IF EXISTS nbse_data")
+
+
+
+def test_insert_ignores_values_quoting_settings(started_cluster):
+    # With `output_format_values_escape_quote_with_quote` the `Values` format writes backslashes as is,
+    # so a value starting with `\'` would end the literal in the `INSERT` sent to MySQL.
+    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
+    with conn.cursor() as cursor:
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.quote_sink")
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.quote_secret")
+        cursor.execute("CREATE TABLE clickhouse.quote_sink (v VARCHAR(255))")
+        cursor.execute("CREATE TABLE clickhouse.quote_secret (s VARCHAR(255))")
+        cursor.execute("INSERT INTO clickhouse.quote_secret VALUES ('TOP_SECRET')")
+    conn.commit()
+
+    value = "\\' ), ((SELECT s FROM quote_secret)) #"
+    query = (
+        f"INSERT INTO FUNCTION mysql('mysql80:3306', 'clickhouse', 'quote_sink', 'root', '{mysql_pass}') "
+        r"VALUES ('\\\' ), ((SELECT s FROM quote_secret)) #')"
+    )
+    try:
+        node1.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"clickhouse local --output_format_values_escape_quote_with_quote=1 --query {shlex.quote(query)}",
+            ]
+        )
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT v FROM clickhouse.quote_sink")
+            assert cursor.fetchall() == ((value,),)
+    finally:
+        with conn.cursor() as cursor:
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.quote_sink")
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.quote_secret")
+        conn.commit()
+        conn.close()
 
 
 if __name__ == "__main__":

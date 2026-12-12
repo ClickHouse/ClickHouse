@@ -148,7 +148,7 @@ bool traverseDAGFilterSingleColumn(
 
         /// `=` compares a float with a `Decimal`, `DateTime64` or `Time64` key as `Float64`, so the float can equal keys other than its cast.
         /// A constant of the DAG is a `ColumnConst` of 0 rows.
-        if (floatValuesMissKeyValues(value->column->cloneResized(1), value->result_type, primary_key_type, std::make_shared<DataTypeFloat64>()))
+        if (floatValuesMissKeyValues(value->column->cloneResized(1), value->result_type, primary_key_type, make_intrusive<DataTypeFloat64>()))
             return false;
 
         /// The type of the literal decides how it converts: a `DateTime` literal compared with a `Date`
@@ -355,9 +355,9 @@ bool traverseDAGFilter(
                                       value_tuple_column->getColumnPtr(i),
                                       value_full_tuple_type->getElement(i),
                                       primary_key_types[i],
-                                      std::make_shared<DataTypeFloat64>())
+                                      make_intrusive<DataTypeFloat64>())
                                 : floatValuesMissKeyValues(
-                                      right->column->cloneResized(1), right->result_type, primary_key_types[i], std::make_shared<DataTypeFloat64>()))
+                                      right->column->cloneResized(1), right->result_type, primary_key_types[i], make_intrusive<DataTypeFloat64>()))
                     return false;
 
                 DataTypePtr element_type;
@@ -445,7 +445,7 @@ bool traverseDAGFilter(
                 /// The keys below are converted from a `Field`, which holds a `Float32` as `Float64`.
                 if (WhichDataType(removeLowCardinalityAndNullable(elements_type)).isFloat32())
                 {
-                    DataTypePtr float64_type = std::make_shared<DataTypeFloat64>();
+                    DataTypePtr float64_type = make_intrusive<DataTypeFloat64>();
                     if (isNullableOrLowCardinalityNullable(elements_type))
                         float64_type = makeNullable(float64_type);
                     elements = castColumn({elements, elements_type, ""}, float64_type);
@@ -609,7 +609,7 @@ std::vector<std::string> serializeKeysToRawString(
     {
         std::string & serialized_key = result.emplace_back();
         WriteBufferFromString wb(serialized_key);
-        key_column_type->getDefaultSerialization()->serializeBinary(*it, wb, {});
+        key_column_type->getDefaultSerialization()->serializeBinary(*it, wb, getDefaultFormatSettings());
 
         ++it;
         ++rows_processed;
@@ -636,7 +636,7 @@ std::vector<std::string> serializeKeysToRawString(
         if (key_column_types.size() == 1)
         {
             // Single column: field is a plain value
-            key_column_types[0]->getDefaultSerialization()->serializeBinary(*it, wb, {});
+            key_column_types[0]->getDefaultSerialization()->serializeBinary(*it, wb, getDefaultFormatSettings());
         }
         else
         {
@@ -649,7 +649,7 @@ std::vector<std::string> serializeKeysToRawString(
                 size_t num_elements = std::min(tuple.size(), key_column_types.size());
                 for (size_t i = 0; i < num_elements; ++i)
                 {
-                    key_column_types[i]->getDefaultSerialization()->serializeBinary(tuple[i], wb, {});
+                    key_column_types[i]->getDefaultSerialization()->serializeBinary(tuple[i], wb, getDefaultFormatSettings());
                 }
             }
             else
@@ -682,7 +682,7 @@ std::vector<std::string> serializeKeysToRawString(const ColumnWithTypeAndName & 
         Field field;
         keys.column->get(i, field);
         /// TODO(@vdimir): use serializeBinaryBulk
-        keys.type->getDefaultSerialization()->serializeBinary(field, wb, {});
+        keys.type->getDefaultSerialization()->serializeBinary(field, wb, getDefaultFormatSettings());
     }
     return result;
 }
@@ -717,7 +717,7 @@ std::vector<std::string> serializeKeysToRawString(
             /// Leave `serialized_key` empty; the lookup will not match any stored key.
             continue;
         }
-        serialization->serializeBinary(field, wb, {});
+        serialization->serializeBinary(field, wb, getDefaultFormatSettings());
     }
     return result;
 }

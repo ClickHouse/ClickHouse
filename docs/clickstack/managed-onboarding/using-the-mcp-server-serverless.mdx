@@ -1,0 +1,349 @@
+---
+title: 'Connecting an AI agent with the MCP server'
+sidebarTitle: 'Connect an AI agent'
+description: 'Turn on the MCP server for your ClickHouse Observability service, connect Claude Code, Cursor, VS Code, Codex, OpenCode, or any other MCP client, and ask your agent to investigate your logs, traces, and metrics.'
+doc_type: 'guide'
+keywords: ['ClickHouse Observability', 'MCP', 'Model Context Protocol', 'ClickStack MCP server', 'AI agent', 'Claude', 'Claude Code', 'Claude Desktop', 'Cursor', 'VS Code', 'Codex', 'OpenCode', 'OAuth', 'investigation']
+hidden: true
+custom_edit_url: null
+hide_advert: true
+---
+
+
+<Info>
+**TL;DR**
+
+Turn on the remote MCP server in your service's settings, add it to the AI client you already use, and sign in with your ClickHouse Cloud account. Then ask your agent about your telemetry in plain language. There is no API key to manage and nothing to deploy.
+
+Time required: about 10 minutes
+</Info>
+
+## Why connect an agent {#why-connect-an-agent}
+
+We believe most investigations will start with an agent. You describe the symptom, and the agent checks which services changed, finds the errors behind the change, and follows a slow request to the span responsible. To get the best out of ClickHouse Observability, connect one as soon as data is flowing.
+
+The ClickStack MCP server gives your agent two ways to help you investigate:
+
+- **[Purpose-built tools](/clickstack/observability/mcp#capabilities).** Each one runs a step of an investigation: compare every service's error rate and latency with an earlier window, group logs into recurring patterns, find what separates failing requests from healthy ones, or show where the time went in a trace. In our evaluations, that means more accurate answers, fewer tool calls, and more consistent results from one run to the next.
+- **SQL as the escape hatch.** When a question cannot be answered by a tool, the agent runs ClickHouse SQL directly.
+
+In our benchmark of five incident scenarios, an agent using these tools scored 7 to 20 percentage points higher than the same model with SQL access alone. [How we build and evaluate our MCP server for SRE agents](https://clickhouse.com/blog/benchmarking-the-clickstack-mcp-server-with-hdx-evals) explains the method and the results.
+
+<Note>
+**No data yet?**
+
+An agent needs telemetry to investigate. Start with [Instrument your application with OpenTelemetry](/clickstack/managed-onboarding/instrument-application-serverless), or send a burst of sample data as described in [Connecting an OpenTelemetry Collector](/clickstack/managed-onboarding/setting-up-your-opentelemetry-collector-serverless#send-sample-data).
+</Note>
+
+## Prerequisites {#prerequisites}
+
+- A ClickHouse Observability service that is receiving telemetry. If you do not have one yet, follow the [Getting started guide](/clickstack/observability/getting-started).
+- An AI client that supports remote MCP servers. Your service has ready-made setup for Claude Code, Cursor, VS Code, Codex, and OpenCode, and a URL for any other client, such as Claude Desktop.
+- Permission to turn on the MCP server for your service, or an administrator who can turn it on for you.
+
+## Connect your agent {#connect-your-agent}
+
+Use whichever client you already work in. The steps below cover each one. From sign-in onwards, the examples use [Claude Code](https://code.claude.com/docs). Signing in and the results of an investigation should be similar in the other clients.
+
+<Steps>
+<Step title="Turn on the remote MCP server" id="turn-on-the-remote-mcp-server">
+Open your ClickHouse Observability service, select **Team settings** in the sidebar, then **AI agents** under **Developer**. The remote MCP server is off until you turn it on.
+
+Turn on **Remote MCP server**. Its status changes to **Enabled**, and a tab for each client appears below it.
+</Step>
+
+<Step title="Add the server to your client" id="add-the-server-to-your-client">
+Select the tab for the client you use. Each one gives you a command, a button, or a URL.
+
+<Tabs>
+<Tab title="Claude Code" id="claude-code">
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![AI agents page in Team settings with the Remote MCP server enabled, the Claude Code tab selected, and a claude mcp add command ready to copy](/images/clickstack/getting-started/observability-mcp-ai-agents-enabled.png)
+
+</Frame>
+
+</div>
+
+Select **Copy**, then paste the command into a terminal, in the directory you work from:
+
+```shell wrap
+claude mcp add clickstack --transport http "https://mcp.clickhouse.cloud/clickstack?serviceId=<your-service-id>"
+```
+
+Claude Code adds the server for the current directory only. To use it from every project, add `--scope user` to the command.
+
+</Tab>
+<Tab title="Claude Desktop" id="claude-desktop">
+
+Claude Desktop connects through a custom connector, which needs only the URL. Select the **Other** tab and copy the URL.
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![AI agents page with the Other tab selected, showing the MCP server URL to copy](/images/clickstack/getting-started/observability-mcp-ai-agents-other.png)
+
+</Frame>
+
+</div>
+
+Then, in Claude Desktop:
+
+1. Open **Customize → Connectors**.
+2. Select **+**, then **Add custom connector**.
+3. Enter a name such as `ClickHouse Observability`, paste the URL, and select **Add**.
+4. Select the new connector, then **Connect**.
+
+</Tab>
+<Tab title="Cursor" id="cursor">
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![AI agents page with the Cursor tab selected, showing the Add to Cursor button and a Manual setup link](/images/clickstack/getting-started/observability-mcp-ai-agents-cursor.png)
+
+</Frame>
+
+</div>
+
+Select **Add to Cursor** to open Cursor with the server ready to install. To add it by hand, select **Manual setup** and paste the JSON it shows into Cursor's MCP settings.
+
+</Tab>
+<Tab title="VS Code" id="vs-code">
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![AI agents page with the VS Code tab selected, showing the Add to VS Code button and a Manual setup link](/images/clickstack/getting-started/observability-mcp-ai-agents-vs-code.png)
+
+</Frame>
+
+</div>
+
+Select **Add to VS Code** to open VS Code with the server ready to install. This needs VS Code 1.101 or later with MCP support turned on in Copilot Chat. To add it by hand, select **Manual setup** and paste the JSON it shows into `.vscode/mcp.json`.
+
+</Tab>
+<Tab title="Codex" id="codex">
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![AI agents page with the Codex tab selected, showing a codex mcp add command and a codex mcp login command](/images/clickstack/getting-started/observability-mcp-ai-agents-codex.png)
+
+</Frame>
+
+</div>
+
+Select **Copy**, then paste the command into a terminal:
+
+```shell wrap
+codex mcp add clickstack --url "https://mcp.clickhouse.cloud/clickstack?serviceId=<your-service-id>"
+```
+
+Codex opens your browser to sign in. If it does not, run:
+
+```shell
+codex mcp login clickstack
+```
+
+</Tab>
+<Tab title="OpenCode" id="opencode">
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![AI agents page with the OpenCode tab selected, showing an opencode mcp add command and an opencode mcp auth command](/images/clickstack/getting-started/observability-mcp-ai-agents-opencode.png)
+
+</Frame>
+
+</div>
+
+Select **Copy**, then paste the command into a terminal, in your project. Add `--global` to use the server in every project:
+
+```shell wrap
+opencode mcp add clickstack --url "https://mcp.clickhouse.cloud/clickstack?serviceId=<your-service-id>"
+```
+
+Then sign in:
+
+```shell
+opencode mcp auth clickstack
+```
+
+</Tab>
+<Tab title="Other" id="other">
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![AI agents page with the Other tab selected, showing the MCP server URL to add as a Streamable HTTP MCP server](/images/clickstack/getting-started/observability-mcp-ai-agents-other.png)
+
+</Frame>
+
+</div>
+
+Copy the URL and add it to your client as a Streamable HTTP MCP server. The client then signs in with OAuth.
+
+</Tab>
+</Tabs>
+
+The URL includes your service ID, so the agent's requests go to this service. It contains no secret. You sign in with your ClickHouse Cloud account when the client first connects, so there is no API key to copy, store, or rotate. The ingestion API key you send telemetry with is not used here.
+</Step>
+
+<Step title="Sign in" id="sign-in">
+The first time your client connects, it opens a ClickHouse page in your browser. In Claude Code, start a session:
+
+```shell
+claude
+```
+
+Claude Code reports that one MCP server needs authentication. Run `/mcp`, select `clickstack`, and choose **Authenticate**.
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![Claude Code MCP servers list showing the clickstack server with the status needs sign-in](/images/clickstack/getting-started/observability-mcp-claude-code-sign-in.png)
+
+</Frame>
+
+</div>
+
+The page asks whether to connect your client. Sign in with the account you use for ClickHouse Observability if asked, then select **Connect app**. The agent then uses the tools with your existing account permissions.
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![ClickHouse page asking whether to connect Claude Code to ClickHouse MCP, with Cancel and Connect app buttons](/images/clickstack/getting-started/observability-mcp-connect-app.png)
+
+</Frame>
+
+</div>
+
+Claude Code confirms with `Signed in and connected to clickstack.`
+</Step>
+
+<Step title="Check the connection" id="check-the-connection">
+Ask your agent a question that needs your data:
+
+```text
+Which ClickHouse Observability sources can you see, and what is in each?
+```
+
+Claude Code names the tool it wants to run and asks before running it for the first time.
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![Claude Code asking for approval to run the clickstack List Sources and Connections tool](/images/clickstack/getting-started/observability-mcp-claude-code-approval.png)
+
+</Frame>
+
+</div>
+
+Approve the call, and it lists your sources for logs, traces, metrics, and sessions, with a summary of what each holds. In Claude Code, `/mcp` also shows `clickstack` as connected, with its tools.
+</Step>
+</Steps>
+
+## An example investigation {#an-example-investigation}
+
+This section is an example, not a step to follow. It shows a real investigation that Claude Code ran against Encore, a demo ticketing app whose customers reported trouble signing in. Your own data and questions will differ.
+
+The prompt describes the symptom the way it was reported, and leaves the choice of tools to the agent:
+
+```text wrap
+Customers of Encore, our ticketing app, say that signing in sometimes hangs for a few seconds and then fails, and that it comes and goes. Use ClickStack to find out what is failing, when it happens and what the root cause is. Show the evidence for each step.
+```
+
+In this run, Claude answered the first two questions with numbers from the telemetry: which request fails and with what error, and the ten minutes of each hour in which it fails.
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![Claude Code answering the sign-in prompt after 13 clickstack tool calls, naming the failing service and error and listing the hourly windows in which logins fail](/images/clickstack/getting-started/observability-mcp-investigation-prompt.png)
+
+</Frame>
+
+</div>
+
+It got there in under two minutes and 13 tool calls, working from every service down to a single request:
+
+1. **Service Health** checked all six services and flagged one, `identity-service`, for its error rate.
+2. **Time-Series Chart** plotted logins, errors, and p95 latency in 5-minute buckets, which showed the failures arriving in the same ten minutes of every hour.
+3. **Aggregation Table** grouped that service's spans and warning logs by operation and message. Every failed login was a timeout waiting for a database connection.
+4. **Time-Series Chart**, this time on metrics, showed the connection pool's waiting requests and timeouts rising and falling with the worker count of a cleanup job.
+5. **Search Events** read the cleanup job's own log lines for its schedule and settings.
+6. **Trace Waterfall** opened one failed sign-in: three seconds waiting for a connection, and no query run.
+
+Every step used a purpose-built tool. Claude did not need raw SQL for this one.
+
+The root cause was a cleanup job running 32 workers per pod against a shared pool of 20 database connections. For ten minutes each hour, the job saturated the pool, leaving login requests waiting behind 11-second deletes until they reached the 3-second connection timeout.
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![Claude Code stating the root cause, a cleanup job that saturates a shared database connection pool, followed by fix options and what it could not determine](/images/clickstack/getting-started/observability-mcp-investigation-root-cause.png)
+
+</Frame>
+
+</div>
+
+The answer also says what the telemetry could not show, so you know what still needs checking. The path an agent takes varies from run to run and from one client to another, but every client works with the same tools, so the outcome should be similar.
+
+## Prompts for your own data {#prompts-for-your-own-data}
+
+Describe the symptom the way it was reported to you, and let the agent choose the tools. If you do not have a symptom to chase, these work on any service with logs and traces:
+
+- `Check the health of my services over the last hour compared with the same time yesterday. Which ones need attention?`
+- `What are the most common error patterns in the logs for <service>? Are any of them new?`
+- `Find a slow or failing trace from <service> and show me where the time went.`
+- `Create a dashboard with the error rate and p95 latency for <service>.`
+
+Naming the server in the prompt, as in "Use ClickStack", tells the agent where to look when you have other tools connected.
+
+## Tools you will see {#tools-you-will-see}
+
+Your agent names each tool when it asks for approval. These are the ones you will see most. For everything the tools cover, including dashboards, alerts, and saved searches, see the [ClickStack MCP server](/clickstack/observability/mcp#capabilities) page.
+
+| Tool | What it does |
+| --- | --- |
+| **Service Health** | Compares throughput, error rate, and latency for every service with an earlier window. |
+| **Event Pattern Mining** | Groups logs or spans into recurring [patterns](/clickstack/observability/features/event-patterns). |
+| **Emerging & Disappeared Signals** | Finds patterns that are new, or gone, compared with a baseline. |
+| **Compare Events: Target vs Baseline** | Finds the [attributes that differ](/clickstack/observability/features/event-deltas) between two groups of events. |
+| **Trace Waterfall** | Returns one trace as a tree of spans. |
+| **Search Events**, **Aggregation Table**, **Time-Series Chart** | Browse rows, aggregate, and chart values over time. |
+| **Raw SQL Query** | Runs ClickHouse SQL for anything the other tools cannot express. |
+
+Each tool is marked as read-only or as one that changes something, such as saving a dashboard, so your client can ask before the agent modifies anything. In Claude Code, `/mcp` lists every tool with its marking.
+
+## If it does not connect {#if-it-does-not-connect}
+
+- If the sign-in page does not open, start it from your client. In Claude Code, run `/mcp`, select `clickstack`, and choose **Authenticate**. In Codex, run `codex mcp login clickstack`. In OpenCode, run `opencode mcp auth clickstack`.
+- If sign-in does not finish, check that your browser is not blocking the redirect, then try again. The account you sign in with must have access to the service.
+- If `clickstack` does not appear in Claude Code's `/mcp` list, start Claude Code from the directory where you ran the command, or add the server again with `--scope user`.
+- If the client cannot reach the server, confirm **Remote MCP server** still shows **Enabled**, and that the URL ends in `/clickstack?serviceId=...`. The general ClickHouse Cloud endpoint, which ends in `/mcp`, does not include the observability tools.
+- If the agent answers about the wrong service, copy the connection details again from the service you want. The `serviceId` in the URL decides which service the agent queries.
+- If the agent finds no data, ask it for a longer time range, and check in **Search** that the service has data for that period.
+- If the agent answers without using the tools, ask it to use the `clickstack` tools. In Claude Desktop, confirm the connector is turned on for the chat.
+
+## Next steps {#next-steps}
+
+- [ClickStack MCP server](/clickstack/observability/mcp): more on each client, and [what the tools cover](/clickstack/observability/mcp#capabilities).
+- [How we build and evaluate our MCP server for SRE agents](https://clickhouse.com/blog/benchmarking-the-clickstack-mcp-server-with-hdx-evals): the scenarios we test agents on and how the tools compare with SQL alone.
+- [Event patterns](/clickstack/observability/features/event-patterns) and [Event deltas](/clickstack/observability/features/event-deltas): the same analyses the agent runs, in the UI.
+- [Text-to-Dashboard](/clickstack/observability/text-to-dashboard): describe a dashboard and have it built without leaving the UI.
+- [Alerts](/clickstack/observability/features/alerts): ask your agent to turn what it found into an alert, or create one yourself.

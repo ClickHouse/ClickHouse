@@ -643,7 +643,7 @@ void SerializationObject::deserializeBinaryBulkStatePrefix(
         for (const auto & path : *structure_state_concrete->sorted_dynamic_paths)
             object_state->dynamic_path_states[path] = nullptr;
 
-        size_t task_size = std::max(structure_state_concrete->sorted_dynamic_paths->size() / num_tasks, 1ul);
+        size_t task_size = std::max(structure_state_concrete->sorted_dynamic_paths->size() / num_tasks, 1uz);
 
         /// Ensure all already-scheduled tasks are drained on any exit path (including exceptions),
         /// so pool threads do not dereference dangling references to stack locals.
@@ -672,12 +672,8 @@ void SerializationObject::deserializeBinaryBulkStatePrefix(
             };
 
             auto task = std::make_shared<DeserializationTask>(std::move(deserialize));
-            static_cast<void>(settings.prefixes_deserialization_thread_pool->trySchedule([task_ptr = task, thread_group = CurrentThread::getGroup()]()
-            {
-                ThreadGroupSwitcher switcher(thread_group, ThreadName::PREFIX_READER);
-
-                task_ptr->tryExecute();
-            }));
+            static_cast<void>(settings.prefixes_deserialization_thread_pool->trySchedule(
+                attachedJob(ThreadName::PREFIX_READER, [task_ptr = task] { task_ptr->tryExecute(); })));
 
             tasks.push_back(task);
             caches.push_back(std::move(cache_copy));

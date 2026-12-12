@@ -1,0 +1,119 @@
+---
+title: '`system.parts`에 대한 `SELECT` 권한이 있는데도 결과(result)가 비어 있는 이유는 무엇입니까?'
+sidebarTitle: 'GRANT SELECT 후 시스템 테이블이 비어 있는 경우'
+slug: /resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select
+description: 'system.parts, system.tables 및 기타 시스템 테이블의 행(rows)은 SHOW 권한(privilege)에 따라 필터링되므로, 시스템 테이블에 대한 SELECT 권한 부여만 하면 빈 결과(result)가 반환됩니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'System Tables', 'Troubleshooting']
+keywords: ['system.parts', 'GRANT SELECT', 'SHOW TABLES', 'empty result', 'access control']
+---
+
+`GRANT SELECT ON system.parts`를 실행하면 사용자가 해당 테이블을 쿼리할 수는 있지만, 이 테이블은 사용자에게 조회가 허용된 테이블에 관한 행(rows)만 반환합니다. 해당 테이블에 대한 `SHOW TABLES` 권한(privilege)이 없는 사용자에게는 오류 없이 빈 결과(result)가 반환됩니다. 사용자가 파트를 확인해야 하는 테이블에 대해 `SHOW TABLES` 권한(privilege)(또는 다른 권한(privilege))을 부여하십시오.
+
+## 예시 {#example}
+
+관리자 권한으로 테이블을 생성하고 `system.parts`를 읽을 수 있는 사용자를 생성합니다:
+
+```sql
+CREATE DATABASE db1;
+
+CREATE TABLE db1.events
+(
+    id UInt64,
+    message String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO db1.events SELECT number, 'event' FROM numbers(1000);
+
+CREATE USER monitoring IDENTIFIED WITH sha256_password BY '<password>';
+
+GRANT SELECT ON system.parts TO monitoring;
+```
+
+`monitoring` 사용자로 연결한 후 다음을 실행하십시오.
+
+```sql
+SELECT database, table, name, rows
+FROM system.parts
+WHERE active;
+```
+
+쿼리는 성공하지만 행(rows)이 반환되지 않습니다. 이제 관리자 권한으로 누락된 권한(privilege)을 부여하십시오:
+
+```sql
+GRANT SHOW TABLES ON db1.* TO monitoring;
+```
+
+같은 쿼리를 `monitoring` 사용자로 실행하면 이제 해당 파트가 반환됩니다:
+
+```text
+   ┌─database─┬─table──┬─name──────┬─rows─┐
+1. │ db1      │ events │ all_1_1_0 │ 1000 │
+   └──────────┴────────┴───────────┴──────┘
+```
+
+`SHOW TABLES`는 메타데이터만 보여 줍니다. `db1.events`에 대한 `SELECT` 권한을 부여하기 전까지는 `db1.events` 자체를 읽으려 해도 여전히 `ACCESS_DENIED` 오류가 발생하며 거부됩니다.
+
+## 발생 원인 {#why-this-happens}
+
+`system.parts`는 데이터베이스와 테이블의 이름을 노출하므로, 현재 사용자가 해당 파트가 속한 테이블에 대해 `SHOW TABLES` 권한(privilege)을 보유한 경우에만 그 파트를 표시합니다. 이 검사는 테이블마다 개별적으로 수행되므로, 사용자는 일부 테이블의 파트는 볼 수 있어도 다른 테이블의 파트는 보지 못할 수 있습니다.
+
+`SHOW TABLES` 권한은 단일 테이블, 데이터베이스 또는 전체를 대상으로 부여할 수 있습니다.
+
+```sql
+GRANT SHOW TABLES ON db1.events TO monitoring;
+GRANT SHOW TABLES ON db1.* TO monitoring;
+GRANT SHOW TABLES ON *.* TO monitoring;
+```
+
+사용자가 어떤 객체에 대해 다른 권한(privilege)을 하나라도 가지고 있으면 해당 객체에 대한 `SHOW` 권한도 암묵적으로 갖게 됩니다. 예를 들어 `db1.events`에 대한 `SELECT` 권한이 있는 사용자는 `SHOW TABLES` 권한 부여를 별도로 받지 않아도 `db1.events`의 파트를 볼 수 있습니다.
+
+## 행(rows)을 숨기는 기타 시스템 테이블 {#other-system-tables-that-hide-rows}
+
+데이터베이스, 테이블, 컬럼 및 딕셔너리에 대한 정보를 제공하는 다른 시스템 테이블에도 동일한 필터링이 적용됩니다.
+
+| 시스템 테이블                                                                                                                                                      | 행(rows)을 표시하는 데 필요한 권한(privilege)     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------- |
+| `system.databases`                                                                                                                                           | 해당 데이터베이스에 대한 `SHOW DATABASES`  |
+| `system.tables`, `system.detached_tables`                                                                                                                    | 해당 테이블에 대한 `SHOW TABLES`        |
+| `system.columns`                                                                                                                                             | 해당 컬럼에 대한 `SHOW COLUMNS`        |
+| `system.dictionaries`                                                                                                                                        | 해당 딕셔너리에 대한 `SHOW DICTIONARIES` |
+| `system.parts`, `system.parts_columns`, `system.projection_parts`, `system.projection_parts_columns`, `system.detached_parts`, `system.dropped_tables_parts` | 해당 테이블에 대한 `SHOW TABLES`        |
+| `system.merges`, `system.moves`, `system.mutations`, `system.replicas`, `system.replication_queue`, `system.replicated_fetches`, `system.distribution_queue` | 해당 테이블에 대한 `SHOW TABLES`        |
+| `system.data_skipping_indices`, `system.projections`                                                                                                         | 해당 테이블에 대한 `SHOW TABLES`        |
+
+`SHOW COLUMNS`에는 `SHOW TABLES`가 포함되며, `SHOW TABLES` 또는 `SHOW DICTIONARIES`에는 `SHOW DATABASES`가 포함됩니다. 모니터링 사용자가 모든 메타데이터를 볼 수 있도록 하려면 다음과 같이 그룹 전체에 대한 권한을 부여하십시오.
+
+```sql
+GRANT SHOW ON *.* TO monitoring;
+```
+
+`system.databases`, `system.tables`, `system.columns`는 `SELECT` 권한 부여가 없어도 모든 사용자가 읽을 수 있으며, 동일한 방식으로 필터링됩니다.
+
+## `SELECT` 권한 부여 누락과 숨겨진 행(rows)을 구분하는 방법 {#how-to-tell-a-missing-select-grant-from-hidden-rows}
+
+[`select_from_system_db_requires_grant`](/ko/reference/settings/server-settings/settings/access-control#access_control_improvements) 설정이 기본값인 경우, 시스템 테이블에 대한 `SELECT` 권한 부여가 누락되면 빈 결과(result)가 반환되는 대신 오류가 발생합니다.
+
+```text
+Code: 497. DB::Exception: monitoring: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON system.merges. (ACCESS_DENIED)
+```
+
+쿼리는 성공했지만 일부 행(rows)이 누락된 경우에는 해당 사용자의 `SHOW` 권한을 확인하십시오.
+
+```sql
+SHOW GRANTS FOR monitoring;
+```
+
+```text
+GRANT SHOW TABLES ON db1.* TO monitoring
+GRANT SELECT ON system.parts TO monitoring
+```
+
+## 관련 문서 {#related-documentation}
+
+* [`GRANT`: `SHOW` 권한](/ko/reference/statements/grant#show)
+* [`system.parts`](/ko/reference/system-tables/parts)
+* [액세스 제어 및 계정 관리](/ko/concepts/features/security/access-rights)

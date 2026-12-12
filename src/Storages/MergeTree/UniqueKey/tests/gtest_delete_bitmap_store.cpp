@@ -60,7 +60,7 @@ struct TableFixture
 
         StorageInMemoryMetadata metadata;
         ColumnsDescription columns;
-        columns.add(ColumnDescription("id", std::make_shared<DataTypeUInt64>()));
+        columns.add(ColumnDescription("id", DB::make_intrusive<DataTypeUInt64>()));
         metadata.setColumns(columns);
 
         auto order_by_ast = with_unique_key
@@ -77,7 +77,7 @@ struct TableFixture
         auto partition_key = metadata.partition_key.expression_list_ast->clone();
         metadata.minmax_count_projection.emplace(ProjectionDescription::getMinMaxCountProjection(
             columns, partition_key, metadata.getColumnsRequiredForPartitionKey(),
-            metadata.primary_key, &metadata.partition_key, context));
+            metadata.primary_key, metadata.sorting_key, &metadata.partition_key, context));
 
         /// Per instance, not shared: `addPart` writes real files under this path.
         const auto unique_id
@@ -115,7 +115,7 @@ struct TableFixture
             id_column->insertValue(first_id + i);
 
         auto block = std::make_shared<Block>(Block{
-            ColumnWithTypeAndName(std::move(id_column), std::make_shared<DataTypeUInt64>(), "id")});
+            ColumnWithTypeAndName(std::move(id_column), DB::make_intrusive<DataTypeUInt64>(), "id")});
         BlockWithPartition block_with_partition(std::move(block), Row{});
 
         /// Bound to a named lvalue: converting an rvalue handle to `StorageMetadataPtr` is deleted.

@@ -8,10 +8,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 ClickHouse 支持与多个目录 (如 Unity、Glue、Polaris 等) 集成。本指南将逐步说明如何使用 ClickHouse 和 [Unity Catalog](https://www.databricks.com/product/unity-catalog) 查询由 Databricks 管理的数据。
 
 Databricks 的湖仓支持多种数据格式。借助 ClickHouse，您可以查询使用外部存储位置的 Unity Catalog Delta 和 Iceberg 表。
@@ -21,7 +17,7 @@ Databricks 的湖仓支持多种数据格式。借助 ClickHouse，您可以查�
 </Note>
 
 <Note>
-  此功能目前处于 Beta 阶段，请使用以下命令启用：
+  从 26.12 版本起，Unity catalog 默认处于启用状态。在更早的版本中，或当 `compatibility` 设置指定的版本早于 26.12 时，请使用以下命令启用：
   `SET allow_database_unity_catalog = 1;`
 
   [读取 Iceberg](#read-iceberg) 示例使用的是 `catalog_type = 'rest'`，因此需要改用 `SET allow_database_iceberg = 1;`。

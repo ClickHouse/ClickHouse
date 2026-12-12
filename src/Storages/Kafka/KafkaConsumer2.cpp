@@ -1,27 +1,27 @@
 #include <Storages/Kafka/KafkaConsumer2.h>
 
-#include <iterator>
 #include <IO/ReadBufferFromMemory.h>
-#include <Storages/Kafka/StorageKafkaUtils.h>
-#include <cppkafka/cppkafka.h>
-#include <cppkafka/exceptions.h>
-#include <cppkafka/topic_partition.h>
-#include <cppkafka/topic_partition_list.h>
-#include <fmt/ostream.h>
+#include <Storages/Kafka/Clients/Error.h>
+#include <Storages/Kafka/Clients/Net/Transport.h>
+#include <Storages/Kafka/Clients/Protocol/BrokerError.h>
+#include <Storages/Kafka/Clients/Types.h>
 #include <fmt/ranges.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/DateLUT.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
+#include <Common/maskURIPassword.h>
 #include <Common/StackTrace.h>
 #include <Common/logger_useful.h>
 
+#include <unordered_set>
 
 namespace ProfileEvents
 {
 extern const Event KafkaMessagesPolled;
 extern const Event KafkaCommitFailures;
 extern const Event KafkaCommits;
+extern const Event KafkaConsumerErrors;
 }
 
 namespace DB
@@ -33,10 +33,22 @@ namespace ErrorCodes
 };
 
 using namespace std::chrono_literals;
-static constexpr auto EVENT_POLL_TIMEOUT = 50ms;
-static constexpr auto DRAIN_TIMEOUT_MS = 5000ms;
-static constexpr auto GET_KAFKA_METADATA_TIMEOUT_MS = 1000ms;
-static constexpr size_t DRAIN_REMOVED_PARTITION_BATCH_SIZE = 1024;
+static constexpr auto GET_KAFKA_METADATA_TIMEOUT = 1000ms;
+/// Offset resolution is a coordinator round trip with internal retries.
+static constexpr auto OFFSET_RESOLUTION_TIMEOUT = 10000ms;
+
+namespace
+{
+
+/// Brokers that are not reachable and a topic that the brokers do not know (yet, or anymore) are
+/// conditions of the outside world. The consumer tries again by itself, so they are not errors of
+/// the server, and the `Kafka` engine with the offsets in the brokers reports them as warnings too.
+bool isTransient(const Kafka::Exception & e)
+{
+    return e.getKind() == Kafka::ErrorKind::Timeout || e.isRetriable();
+}
+
+}
 
 bool KafkaConsumer2::TopicPartition::operator<(const TopicPartition & other) const
 {
@@ -61,237 +73,283 @@ KafkaConsumer2::KafkaConsumer2(
 {
 }
 
-KafkaConsumer2::~KafkaConsumer2()
-{
-    if (!consumer)
-        return;
+/// The client owns no threads and runs no callbacks, so the destruction is
+/// a plain synchronous teardown.
+KafkaConsumer2::~KafkaConsumer2() = default;
 
-    auto consumer_to_close = moveConsumer();
-    consumer_to_close.reset();
-}
-
-void KafkaConsumer2::createConsumer(cppkafka::Configuration consumer_config)
+void KafkaConsumer2::createConsumer(Configuration configuration)
 {
-    if (consumer)
+    if (client)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "KafkaConsumer2::createConsumer called when consumer already exists");
 
-    if (consumer_config.get("statistics.interval.ms") != "0")
-    {
-        consumer_config.set_stats_callback(
-            [weak_this = weak_from_this()](cppkafka::KafkaHandleBase &, const std::string & stat_json)
-            {
-                auto shared_this = weak_this.lock();
-                if (!shared_this)
-                    return;
-
-                std::lock_guard<std::mutex> lock(shared_this->rdkafka_stat_mutex);
-                shared_this->rdkafka_stat = stat_json;
-            });
-    }
-    // Create a consumer and subscribe to topics
-    consumer = std::make_shared<cppkafka::Consumer>(std::move(consumer_config));
-    consumer->set_destroy_flags(RD_KAFKA_DESTROY_F_NO_CONSUMER_CLOSE);
+    group = std::move(configuration.group_id);
+    fetch_max_bytes = configuration.fetch_max_bytes;
+    fetch_min_bytes = configuration.fetch_min_bytes;
+    fetch_max_wait = configuration.fetch_max_wait;
+    poll_max_bytes = configuration.poll_max_bytes;
+    offset_reset_policy = configuration.offset_reset_policy;
+    client = std::make_unique<Kafka::Client>(std::move(configuration.client));
 }
 
-CppKafkaConsumerPtr && KafkaConsumer2::moveConsumer()
+Kafka::PartitionReader & KafkaConsumer2::createReader(const TopicPartition & topic_partition, Int64 offset)
 {
-    // messages and queues should be destroyed before consumer
-    cleanQueuesAndMessages();
-    StorageKafkaUtils::consumerStopWithoutRebalance(
-        *consumer,
-        DRAIN_TIMEOUT_MS,
-        log,
-        [this](const cppkafka::Error & err) { IKafkaExceptionInfoSink::setExceptionInfo(err, /* with_stacktrace = */ true); });
-    return std::move(consumer);
-}
-
-void KafkaConsumer2::pollEvents()
-{
-    static constexpr auto max_tries = 5;
-    for (auto i = 0; i < max_tries; ++i)
-    {
-        auto msg = consumer->poll(EVENT_POLL_TIMEOUT);
-        if (!msg)
-            return;
-        // All the partition queues are detached, so the consumer shouldn't be able to poll any real messages
-        const auto err = msg.get_error();
-        chassert(RD_KAFKA_RESP_ERR_NO_ERROR != err.get_error() && "Consumer returned a message when it was not expected");
-        LOG_ERROR(log, "Consumer received error while polling events, code {}, error '{}'", err.get_error(), err.to_string());
-    }
-};
-
-bool KafkaConsumer2::polledDataUnusable(const TopicPartition & topic_partition) const
-{
-    const auto different_topic_partition = current == messages.end()
-        ? false
-        : (current->get_topic() != topic_partition.topic || current->get_partition() != topic_partition.partition_id);
-    return different_topic_partition;
+    auto & reader = readers
+        .try_emplace(topic_partition, *client, Kafka::TopicPartition{topic_partition.topic, topic_partition.partition_id}, offset)
+        .first->second;
+    reader.setFetchMaxBytes(fetch_max_bytes);
+    reader.setFetchMinBytes(fetch_min_bytes);
+    reader.setFetchMaxWait(fetch_max_wait);
+    return reader;
 }
 
 void KafkaConsumer2::updateOffsets(TopicPartitionOffsets && topic_partition_offsets)
 {
-    cppkafka::TopicPartitionList original_topic_partitions;
-    original_topic_partitions.reserve(topic_partition_offsets.size());
-    std::transform(
-        std::move_iterator(topic_partition_offsets.begin()),
-        std::move_iterator(topic_partition_offsets.end()),
-        std::back_inserter(original_topic_partitions),
-        [](TopicPartitionOffset && tp) { return cppkafka::TopicPartition{std::move(tp.topic), tp.partition_id, tp.offset}; });
-    initializeQueues(original_topic_partitions);
+    chassert(client);
+
+    /// No requests to the brokers here. This is also how the consumer is returned to the committed
+    /// offsets after a failure, so it must not depend on the brokers being reachable, and a topic
+    /// that the brokers do not know must not take the other partitions of the assignment with it.
+    CurrentOffsetsMap new_offsets;
+    for (const auto & tpo : topic_partition_offsets)
+        new_offsets.emplace(tpo, tpo.offset);
+
+    std::erase_if(readers, [&](const auto & entry) { return !new_offsets.contains(entry.first); });
+    for (const auto & [tp, offset] : new_offsets)
+    {
+        /// Without an offset, where to start is asked from the brokers at the first poll of the partition, see `readerFor`.
+        if (offset == INVALID_OFFSET)
+            readers.erase(tp);
+        else if (const auto it = readers.find(tp); it != readers.end())
+            it->second.seek(offset);
+        else
+            createReader(tp, offset);
+    }
+
+    messages.clear();
+    current = messages.end();
+    /// The readers are at other offsets now: what the poll in progress knew about its partition is void.
+    poll_continues = false;
+    {
+        std::lock_guard lock(offsets_snapshot_mutex);
+        offsets_snapshot = std::move(new_offsets);
+    }
     stalled_status = StalledStatus::NOT_STALLED;
 }
 
-void KafkaConsumer2::cleanQueuesAndMessages()
+Kafka::PartitionReader & KafkaConsumer2::readerFor(const TopicPartition & topic_partition)
 {
-    queues.clear();
-    messages.clear();
-    current = messages.end();
+    if (const auto it = readers.find(topic_partition); it != readers.end())
+        return it->second;
+
+    {
+        std::lock_guard lock(offsets_snapshot_mutex);
+        if (!offsets_snapshot.contains(topic_partition))
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Topic-partition [{}:{}] is not assigned; `updateOffsets` must assign it first",
+                topic_partition.topic,
+                topic_partition.partition_id);
+    }
+
+    /// The partition has no offset in Keeper. It starts at the offset that the consumer group has
+    /// in the brokers, and where `auto.offset.reset` says when the group has none either.
+    const Kafka::TopicPartition tp{topic_partition.topic, topic_partition.partition_id};
+    Int64 offset = -1;
+    for (const auto & committed : client->fetchCommittedOffsets(group, {tp}, OFFSET_RESOLUTION_TIMEOUT))
+        offset = committed.offset;
+    if (offset < 0)
+    {
+        offset = resetOffset(tp);
+        LOG_TRACE(
+            log,
+            "Topic-partition [{}:{}] has no committed offset in Keeper or Kafka, starting from the offset {}",
+            tp.topic,
+            tp.partition,
+            offset);
+    }
+
+    auto & reader = createReader(topic_partition, offset);
+    {
+        std::lock_guard lock(offsets_snapshot_mutex);
+        offsets_snapshot[topic_partition] = offset;
+    }
+    return reader;
 }
 
-void KafkaConsumer2::initializeQueues(const cppkafka::TopicPartitionList & topic_partitions)
+Int64 KafkaConsumer2::resetOffset(const Kafka::TopicPartition & tp)
 {
-    std::unordered_set<TopicPartition, TopicPartitionHash, TopicPartitionEquality> new_partitions;
-    for (const auto & topic_partition : topic_partitions)
-        new_partitions.emplace(TopicPartition{topic_partition.get_topic(), topic_partition.get_partition()});
-
-    /// After a failed call `queues` may not match the consumer's assignment, so take the assignment from librdkafka.
-    cppkafka::TopicPartitionList removed_partitions;
-    for (const auto & topic_partition : consumer->get_assignment())
-        if (!new_partitions.contains(TopicPartition{topic_partition.get_topic(), topic_partition.get_partition()}))
-            removed_partitions.emplace_back(topic_partition.get_topic(), topic_partition.get_partition());
-
-    if (!removed_partitions.empty())
+    switch (offset_reset_policy)
     {
-        /// Removing a partition from the assignment only stops its fetcher: the messages librdkafka has already
-        /// prefetched stay in the partition queue, which is owned by librdkafka and is not freed when we drop our handle.
-        /// Pausing makes these messages outdated, and reading the queue drops outdated messages and frees them.
-        /// Pausing alone is not enough: librdkafka purges the queue on pause, but the purge stops at the version barrier
-        /// that the pause itself puts at the head of the queue.
-        /// Remember the partitions before pausing them, so that they are resumed when they come back even if the pause
-        /// succeeds only for some of them and throws, or draining throws.
-        for (const auto & topic_partition : removed_partitions)
-            paused_partitions.emplace(TopicPartition{topic_partition.get_topic(), topic_partition.get_partition()});
-        consumer->pause_partitions(removed_partitions);
-
-        for (const auto & topic_partition : removed_partitions)
-        {
-            TopicPartition key{topic_partition.get_topic(), topic_partition.get_partition()};
-            /// The handle is lost if the previous call failed after the assignment.
-            if (!queues.contains(key))
-                queues.emplace(key, consumer->get_partition_queue(topic_partition));
-            const auto & queue = queues.at(key);
-            LOG_DEBUG(
-                log,
-                "Draining {} queued entries of partition {}:{} that is removed from the assignment",
-                queue.get_length(),
-                key.topic,
-                key.partition_id);
-            /// After the pause every queued message is outdated, so `consume_batch` frees them without returning them,
-            /// and normally the first call empties the queue. A paused partition gets no new messages, so the queue only
-            /// shrinks and its current length bounds the number of batches.
-            for (size_t batches_left = queue.get_length() / DRAIN_REMOVED_PARTITION_BATCH_SIZE + 1; batches_left > 0; --batches_left)
-                if (queue.consume_batch(DRAIN_REMOVED_PARTITION_BATCH_SIZE, 0ms).empty())
-                    break;
-        }
+        case Kafka::OffsetResetPolicy::Earliest:
+            return client->listOffset(tp, Kafka::OffsetSpec::earliest(), OFFSET_RESOLUTION_TIMEOUT);
+        case Kafka::OffsetResetPolicy::Latest:
+            return client->listOffset(tp, Kafka::OffsetSpec::latest(), OFFSET_RESOLUTION_TIMEOUT);
+        case Kafka::OffsetResetPolicy::Error:
+            throw Kafka::Exception(
+                Kafka::BrokerCode{Kafka::BrokerError::OFFSET_OUT_OF_RANGE},
+                "There is no valid offset for {}[{}] and `auto.offset.reset` is to fail",
+                tp.topic,
+                tp.partition);
     }
+}
 
-    cleanQueuesAndMessages();
+void KafkaConsumer2::notifyStopped() const
+{
+    if (client)
+        client->notify();
+}
 
-    queues.reserve(topic_partitions.size());
-    // `get_partition_queue` creates the partition queue if needed and disables forwarding to the main consumer queue.
-    // Do this before `assign` starts fetching, otherwise messages may leak into the main queue before we detach it.
+KafkaConsumer2::Messages
+KafkaConsumer2::pollReader(Kafka::PartitionReader & reader, size_t max_messages, std::chrono::milliseconds timeout)
+{
     try
     {
-        /// `assign` recreates the toppar of a still-assigned partition that librdkafka does not know (e.g. its topic was deleted),
-        /// so empty the assignment first: then the queues below belong to the toppars that `assign` fetches.
-        consumer->unassign();
-
-        for (const auto & topic_partition : topic_partitions)
-            queues.emplace(
-                TopicPartition{topic_partition.get_topic(), topic_partition.get_partition()},
-                consumer->get_partition_queue(topic_partition));
-
-        consumer->assign(topic_partitions);
-
-        /// Unassigning clears only librdkafka's own pause flag, so a partition we paused stays paused when it comes back.
-        cppkafka::TopicPartitionList partitions_to_resume;
-        for (const auto & topic_partition : new_partitions)
-            if (paused_partitions.contains(topic_partition))
-                partitions_to_resume.emplace_back(topic_partition.topic, topic_partition.partition_id);
-        if (!partitions_to_resume.empty())
-        {
-            consumer->resume_partitions(partitions_to_resume);
-            /// Forget the partitions only after the resume succeeded, so that if it throws, the next call retries it.
-            for (const auto & topic_partition : partitions_to_resume)
-                paused_partitions.erase(TopicPartition{topic_partition.get_topic(), topic_partition.get_partition()});
-        }
+        return reader.poll(timeout, max_messages);
     }
-    catch (...)
+    catch (const Kafka::Exception & e)
     {
-        cleanQueuesAndMessages();
-        throw;
+        if (e.getKind() != Kafka::ErrorKind::Broker || e.getBrokerCode() != Kafka::BrokerError::OFFSET_OUT_OF_RANGE)
+            throw;
     }
+
+    /// The records at the offset do not exist: they were deleted by the retention of the topic while
+    /// nobody read it, or the topic was created again. It was the same with librdkafka: the partition
+    /// continues from where `auto.offset.reset` says, and the messages in between, if any, are lost.
+    const auto & tp = reader.topicPartition();
+    const auto offset = resetOffset(tp);
+    LOG_WARNING(
+        log,
+        "The offset {} of topic-partition [{}:{}] is out of range, continuing from the offset {}",
+        reader.position(),
+        tp.topic,
+        tp.partition,
+        offset);
+    reader.seek(offset);
+    return reader.poll(timeout, max_messages);
 }
 
 // it does the poll when needed
 ReadBufferPtr KafkaConsumer2::consume(const TopicPartition & topic_partition, const std::optional<uint64_t> & message_count)
 {
     resetIfStopped();
-
-    // TODO: `polledDataUnusable` should be renamed to `clearMessagesIfNotSameTopicPartition` and it should be okay to
-    // continue without returning nullptr.
-    if (polledDataUnusable(topic_partition))
+    if (stalled_status == StalledStatus::CONSUMER_STOPPED)
         return nullptr;
 
-    if (hasMorePolledMessages())
+    // TODO: it should be okay to continue after clearing the leftover messages of another topic-partition
+    // instead of returning nullptr.
+    if (current != messages.end() && current_topic_partition != topic_partition)
+        return nullptr;
+
+    if (stalled_status == StalledStatus::NOT_STALLED && current != messages.end())
     {
         if (auto next_message = getNextMessage(); next_message)
             return next_message;
     }
 
-    while (true)
+    /// Either the next fetch of the poll in progress, or the first one of a new poll, see `poll_continues`.
+    const bool poll_in_progress
+        = stalled_status == StalledStatus::NOT_STALLED && poll_continues && current_topic_partition == topic_partition;
+    poll_continues = false;
+    if (!poll_in_progress)
     {
-        stalled_status = StalledStatus::NO_MESSAGES_RETURNED;
-
-        auto & queue_to_poll_from = queues.at(topic_partition);
-        LOG_TRACE(log, "Batch size {}", batch_size);
-        /// The requested count may exceed the configured batch size (e.g. when a large intent is
-        /// replayed), but a single pull must still respect `kafka_poll_max_batch_size`. The caller
-        /// pulls the rest with further calls.
-        const auto messages_to_pull = std::min<uint64_t>(message_count.value_or(batch_size), batch_size);
-        /// Don't drop old messages immediately, since we may need them for virtual columns.
-        auto new_messages = queue_to_poll_from.consume_batch(messages_to_pull, std::chrono::milliseconds(poll_timeout));
-        num_messages_read += new_messages.size();
-
-        resetIfStopped();
-        if (stalled_status == StalledStatus::CONSUMER_STOPPED)
-        {
-            return nullptr;
-        }
-
-        if (new_messages.empty())
-        {
-            LOG_TRACE(log, "Stalled");
-            return nullptr;
-        }
-
-        messages = std::move(new_messages);
-        current = messages.begin();
-        LOG_TRACE(
-            log,
-            "Polled batch of {} messages. Offsets position: {}",
-            messages.size(),
-            consumer->get_offsets_position(consumer->get_assignment()));
-        break;
+        poll_messages = 0;
+        poll_bytes = 0;
     }
+    /// The poll in progress knows that the partition has more records: there is nothing to wait for, and
+    /// if the brokers return nothing after all (the records of a transaction that is not decided yet), the
+    /// poll ends without the wait of a new one.
+    const std::chrono::milliseconds timeout{poll_in_progress ? size_t{0} : poll_timeout};
 
-    filterMessageErrors();
-    if (current == messages.end())
+    stalled_status = StalledStatus::NO_MESSAGES_RETURNED;
+
+    LOG_TRACE(log, "Batch size {}", batch_size);
+    /// The requested count may exceed the configured batch size (e.g. when a large intent is
+    /// replayed), but a single poll must still respect `kafka_poll_max_batch_size`. The caller
+    /// pulls the rest with further calls.
+    const auto messages_to_pull = std::min<uint64_t>(message_count.value_or(batch_size), batch_size - poll_messages);
+
+    Messages new_messages;
+    Kafka::PartitionReader * reader = nullptr;
+    try
     {
-        LOG_ERROR(log, "Only errors left");
+        /// The requests for the offsets and the fetch wait for a broker longer than the timeout of the poll:
+        /// a fetch for as long as the broker may hold it and five seconds more, the offsets for ten seconds.
+        /// When the consumer is being stopped they end at once: the one that stops the table (also to move it
+        /// to another session of Keeper) waits for this thread, see `StorageKafka2::partialShutdown`.
+        const Kafka::Net::InterruptionScope interruption(stopped);
+        reader = &readerFor(topic_partition);
+        new_messages = pollReader(*reader, messages_to_pull, timeout);
+    }
+    catch (const Kafka::Exception & e)
+    {
+        if (e.getKind() == Kafka::ErrorKind::Wakeup)
+        {
+            /// Not an error of the consumer: it is being stopped, or the query that reads from it is cancelled
+            /// (see `Kafka2Source::generateImpl`).
+            LOG_TRACE(log, "The poll of topic-partition [{}:{}] was interrupted: {}", topic_partition.topic, topic_partition.partition_id, e.message());
+            resetIfStopped();
+            return nullptr;
+        }
+
+        /// Fetch errors are transient from the engine's point of view (stale
+        /// leaders and lost connections are retried inside the client already):
+        /// report them and stall; the next cycle retries. This mirrors the old
+        /// behavior where broker errors arrived as error messages in the batch.
+        ProfileEvents::increment(ProfileEvents::KafkaConsumerErrors);
+        if (isTransient(e))
+            LOG_WARNING(
+                log,
+                "Consumer error while polling topic-partition [{}:{}]: {}",
+                topic_partition.topic,
+                topic_partition.partition_id,
+                e.message());
+        else
+            LOG_ERROR(
+                log,
+                "Consumer error while polling topic-partition [{}:{}]: {}",
+                topic_partition.topic,
+                topic_partition.partition_id,
+                e.message());
+        setExceptionInfo(e.message(), /* with_stacktrace = */ false);
         stalled_status = StalledStatus::ERRORS_RETURNED;
         return nullptr;
     }
+
+    num_messages_read += new_messages.size();
+
+    resetIfStopped();
+    if (stalled_status == StalledStatus::CONSUMER_STOPPED)
+        return nullptr;
+
+    if (new_messages.empty())
+    {
+        LOG_TRACE(log, "Stalled");
+        return nullptr;
+    }
+
+    messages = std::move(new_messages);
+    current = messages.begin();
+    current_topic_partition = topic_partition;
+    {
+        std::lock_guard lock(offsets_snapshot_mutex);
+        offsets_snapshot[topic_partition] = reader->position();
+    }
+
+    poll_messages += messages.size();
+    for (const auto & message : messages)
+        poll_bytes += (message.key ? message.key->size() : 0) + (message.value ? message.value->size() : 0);
+    /// A call for a count of messages (what is left of the replay of an intent, the single message of a
+    /// retry) that got all of them ends the poll: the caller ends its batch with them, and the next batch
+    /// is another poll.
+    const bool count_is_reached = message_count.has_value() && messages.size() >= *message_count;
+    poll_continues = !count_is_reached && poll_messages < batch_size && poll_bytes < poll_max_bytes && reader->hasMore();
+    LOG_TRACE(
+        log,
+        "Polled batch of {} messages from [{}:{}]. Next position: {}",
+        messages.size(),
+        topic_partition.topic,
+        topic_partition.partition_id,
+        reader->position());
 
     ProfileEvents::increment(ProfileEvents::KafkaMessagesPolled, messages.size());
 
@@ -301,6 +359,7 @@ ReadBufferPtr KafkaConsumer2::consume(const TopicPartition & topic_partition, co
 
 void KafkaConsumer2::commit(const TopicPartitionOffset & topic_partition_offset)
 {
+    chassert(client);
     static constexpr auto max_retries = 5;
     bool committed = false;
 
@@ -311,22 +370,20 @@ void KafkaConsumer2::commit(const TopicPartitionOffset & topic_partition_offset)
         topic_partition_offset.topic,
         topic_partition_offset.partition_id);
 
-    const auto topic_partition_list = std::vector{cppkafka::TopicPartition{
-        topic_partition_offset.topic,
-        topic_partition_offset.partition_id,
-        topic_partition_offset.offset,
-    }};
+    const std::vector<Kafka::TopicPartitionOffset> offsets_to_commit{
+        {.topic = topic_partition_offset.topic,
+         .partition = topic_partition_offset.partition_id,
+         .offset = topic_partition_offset.offset,
+         .leader_epoch = -1,
+         .metadata = {}}};
 
     for (auto try_count = 0; try_count < max_retries && !committed; ++try_count)
     {
         try
         {
-            // See https://github.com/confluentinc/librdkafka/issues/1470
-            // broker may reject commit if during offsets.commit.timeout.ms (5000 by default), there were not enough
-            // replicas available for the __consumer_offsets topic. also some other temporary issues like client-server
-            // connectivity problems are possible
-
-            consumer->commit(topic_partition_list);
+            /// The broker may transiently reject the commit, e.g. while the replicas of the
+            /// __consumer_offsets topic catch up, or on client-server connectivity problems.
+            client->commitOffsets(group, offsets_to_commit, StorageKafkaUtils::COMMIT_TIMEOUT_MS);
             committed = true;
             LOG_INFO(
                 log,
@@ -335,21 +392,16 @@ void KafkaConsumer2::commit(const TopicPartitionOffset & topic_partition_offset)
                 topic_partition_offset.topic,
                 topic_partition_offset.partition_id);
         }
-        catch (const cppkafka::HandleException & e)
+        catch (const Kafka::Exception & e)
         {
-            // If there were actually no offsets to commit, return. Retrying won't solve anything here. Furthermore, we
-            // don't consider failing to commit as an error, because Kafka is not the primary store for committed
-            // offsets.
-            if (e.get_error() == RD_KAFKA_RESP_ERR__NO_OFFSET)
-                committed = true;
-            else
-                LOG_ERROR(log, "Exception during attempt to commit to Kafka: {}", e.what());
+            /// Failing to commit is not an error: Kafka is not the primary store of committed
+            /// offsets, it only matters when a table is dropped and recreated.
+            LOG_ERROR(log, "Exception during attempt to commit to Kafka: {}", e.message());
         }
     }
 
     if (!committed)
     {
-        // The failure is not the biggest issue, it only counts when a table is dropped and recreated, otherwise the offsets are taken from keeper.
         ProfileEvents::increment(ProfileEvents::KafkaCommitFailures);
         LOG_ERROR(log, "All commit attempts failed");
     }
@@ -359,29 +411,54 @@ void KafkaConsumer2::commit(const TopicPartitionOffset & topic_partition_offset)
     }
 }
 
-KafkaConsumer2::TopicPartitionOffsets KafkaConsumer2::getAllTopicPartitionOffsets() const
+KafkaConsumer2::TopicPartitionOffsets KafkaConsumer2::getAllTopicPartitionOffsets()
 {
-    std::unordered_set<String> topics_set;
-    topics_set.insert(topics.begin(), topics.end());
+    chassert(client);
     TopicPartitionOffsets topic_partition_offsets;
 
-    try
+    for (const auto & topic : topics)
     {
-        auto metadata = consumer->get_metadata(true, GET_KAFKA_METADATA_TIMEOUT_MS);
-        for (const auto & topic_metadata : metadata.get_topics())
+        try
         {
-            if (!topics_set.contains(topic_metadata.get_name()))
-                continue;
-
-            for (const auto & partition_metadata : topic_metadata.get_partitions())
+            /// A part of the reading, as the poll itself: see `consume`.
+            const Kafka::Net::InterruptionScope interruption(stopped);
+            const auto metadata = client->getMetadata({topic}, GET_KAFKA_METADATA_TIMEOUT);
+            for (const auto & topic_metadata : metadata.topics)
             {
-                topic_partition_offsets.emplace_back(
-                    TopicPartitionOffset{{topic_metadata.get_name(), static_cast<int32_t>(partition_metadata.get_id())}, INVALID_OFFSET});
+                for (const auto & partition_metadata : topic_metadata.partitions)
+                {
+                    topic_partition_offsets.emplace_back(
+                        TopicPartitionOffset{{topic_metadata.name, partition_metadata.partition}, INVALID_OFFSET});
+                }
             }
+            if (unknown_topics.erase(topic))
+                LOG_INFO(log, "Topic {} has partitions to read again", topic);
         }
-    } catch (const cppkafka::HandleException & e)
-    {
-        LOG_ERROR(log, "Exception during get topic partitions from Kafka: {}", e.what());
+        catch (const Kafka::Exception & e)
+        {
+            /// A topic that the brokers do not know has no partitions to read. The other topics of
+            /// the table are read without it, like it was with librdkafka.
+            if (e.getKind() == Kafka::ErrorKind::Broker && e.getBrokerCode() == Kafka::BrokerError::UNKNOWN_TOPIC_OR_PARTITION)
+            {
+                if (unknown_topics.insert(topic).second)
+                    LOG_WARNING(log, "Topic {} has no partitions to read: {}", topic, e.message());
+                continue;
+            }
+
+            /// Not an error: the consumer is being stopped, or the query that reads from it is cancelled.
+            if (e.getKind() == Kafka::ErrorKind::Wakeup)
+            {
+                topic_partition_offsets.clear();
+                break;
+            }
+
+            if (isTransient(e))
+                LOG_WARNING(log, "Exception during getting topic partitions from Kafka: {}", e.message());
+            else
+                LOG_ERROR(log, "Exception during getting topic partitions from Kafka: {}", e.message());
+            topic_partition_offsets.clear();
+            break;
+        }
     }
 
     return topic_partition_offsets;
@@ -389,34 +466,18 @@ KafkaConsumer2::TopicPartitionOffsets KafkaConsumer2::getAllTopicPartitionOffset
 
 KafkaConsumer2::Stat KafkaConsumer2::getStat() const
 {
-    CurrentOffsetsMap current_offsets;
-    cppkafka::TopicPartitionList cppkafka_offsets;
-    std::string consumer_id{};
-
-    if (consumer)
-    {
-        const auto cpp_assignments = consumer->get_assignment();
-        cppkafka_offsets = consumer->get_offsets_position(cpp_assignments);
-        consumer_id = consumer->get_member_id();
-    }
-
-    for (const auto & tpoffset : cppkafka_offsets)
-        current_offsets.emplace(TopicPartition{tpoffset.get_topic(), tpoffset.get_partition()}, tpoffset.get_offset());
-
     return {
-        .current_offsets = std::move(current_offsets),
-        .consumer_id = std::move(consumer_id),
-        .rdkafka_stat = std::invoke(
+        .current_offsets = std::invoke(
             [&]()
             {
-                std::lock_guard<std::mutex> lock(rdkafka_stat_mutex);
-                return rdkafka_stat;
+                std::lock_guard lock(offsets_snapshot_mutex);
+                return offsets_snapshot;
             }),
         .num_messages_read = num_messages_read.load(),
         .exceptions_buffer = std::invoke(
             [&]()
             {
-                std::lock_guard<std::mutex> lock(exception_mutex);
+                std::lock_guard lock(exception_mutex);
                 return exceptions_buffer;
             }),
     };
@@ -425,6 +486,8 @@ KafkaConsumer2::Stat KafkaConsumer2::getStat() const
 void KafkaConsumer2::setExceptionInfo(const std::string & text, bool with_stacktrace)
 {
     std::string enriched_text = text;
+    /// `DB::Exception` masks credentials in its message, but the text can be of another exception.
+    maskSecretsInText(enriched_text);
 
     if (with_stacktrace)
     {
@@ -441,27 +504,15 @@ ReadBufferPtr KafkaConsumer2::getNextMessage()
 {
     while (current != messages.end())
     {
-        const auto * data = current->get_payload().get_data();
-        size_t size = current->get_payload().get_size();
+        const auto & value = current->value;
         ++current;
 
-        // `data` can be nullptr on case of the Kafka message has empty payload
-        if (data && size >= skip_bytes)
-            return std::make_shared<ReadBufferFromMemory>(data + skip_bytes, size - skip_bytes);
+        /// Kafka messages can have an absent (null) payload.
+        if (value && value->size() >= skip_bytes)
+            return std::make_shared<ReadBufferFromMemory>(value->data() + skip_bytes, value->size() - skip_bytes);
     }
 
     return nullptr;
-}
-
-void KafkaConsumer2::filterMessageErrors()
-{
-    chassert(current == messages.begin());
-
-    StorageKafkaUtils::eraseMessageErrors(
-        messages,
-        log,
-        [this](const cppkafka::Error & err) { IKafkaExceptionInfoSink::setExceptionInfo(err, /* with_stacktrace = */ true); });
-    current = messages.begin();
 }
 
 void KafkaConsumer2::resetIfStopped()
@@ -472,6 +523,7 @@ void KafkaConsumer2::resetIfStopped()
         /// Discard the interrupted batch; a later batch must not continue from its middle.
         messages.clear();
         current = messages.end();
+        poll_continues = false;
     }
 }
 

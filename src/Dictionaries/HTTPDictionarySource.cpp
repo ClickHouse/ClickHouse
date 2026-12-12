@@ -1,5 +1,4 @@
 #include <Dictionaries/HTTPDictionarySource.h>
-#include <Common/maskSensitiveQueryParameters.h>
 #include <Common/maskURIPassword.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Core/ServerSettings.h>
@@ -39,24 +38,13 @@ namespace Setting
 
 static const UInt64 max_block_size = 8192;
 
-/// Hides the credentials a url can carry: the `user:password@` userinfo and sensitive query parameters
-/// (`access_token`, `sig`, ...). Returns whether anything was masked.
-static bool maskURLCredentials(String & url)
-{
-    bool masked = maskURIPassword(&url, URI_AUTHORITY_TERMINATORS);
-    String without_parameters = maskSensitiveQueryParametersInURI(url);
-    masked |= without_parameters != url;
-    url = std::move(without_parameters);
-    return masked;
-}
-
-/// The same for a url given as an SQL string literal in a dictionary `SOURCE`, keeping its quotes.
+/// `maskURICredentials` for a url given as an SQL string literal in a dictionary `SOURCE`, keeping its quotes.
 static bool maskQuotedURLCredentials(String & literal)
 {
     if (literal.size() < 2 || literal.front() != '\'' || literal.back() != '\'')
-        return maskURLCredentials(literal);
+        return maskURICredentials(literal);
     String url = literal.substr(1, literal.size() - 2);
-    if (!maskURLCredentials(url))
+    if (!maskURICredentials(url))
         return false;
     literal = "'" + url + "'";
     return true;
@@ -190,7 +178,7 @@ BlockIO HTTPDictionarySource::loadUpdatedAll()
     Poco::URI uri(configuration.url);
     getUpdateFieldAndDate(uri);
     String masked_uri = uri.toString();
-    maskURLCredentials(masked_uri);
+    maskURICredentials(masked_uri);
     LOG_TRACE(log, "loadUpdatedAll {}", masked_uri);
 
     auto buf = BuilderRWBufferFromHTTP(uri)
@@ -296,7 +284,7 @@ std::string HTTPDictionarySource::toString() const
 {
     /// Shown in `system.dictionaries` and in the logs.
     String uri = Poco::URI(configuration.url).toString();
-    maskURLCredentials(uri);
+    maskURICredentials(uri);
     return uri;
 }
 
@@ -325,19 +313,11 @@ void registerDictionarySourceHTTP(DictionarySourceFactory & factory)
         auto named_collection = created_from_ddl ? tryGetNamedCollectionWithOverrides(config, settings_config_prefix, global_context) : nullptr;
         if (named_collection)
         {
-            /// Headers in config file will have structure "headers.header.name" and "headers.header.value".
-            /// But Poco::AbstractConfiguration converts them into "header", "header[1]", "header[2]".
-            static const std::vector<std::shared_ptr<re2::RE2>> optional_regex_keys // STYLE_CHECK_ALLOW_STD_CONTAINERS
-            {
-                std::make_shared<re2::RE2>(R"(headers.header\[[0-9]*\].name)"),
-                std::make_shared<re2::RE2>(R"(headers.header\[[0-9]*\].value)"),
-            };
-
             validateNamedCollection(
                 *named_collection,
                 /* required_keys */ {},
                 /* optional_keys */ optional_configuration_keys,
-                optional_regex_keys);
+                isNamedCollectionHeaderKey);
 
             url = named_collection->getOrDefault<String>("url", "");
             endpoint = named_collection->getOrDefault<String>("endpoint", "");
@@ -421,6 +401,7 @@ void registerDictionarySourceHTTP(DictionarySourceFactory & factory)
                 {"url", maskQuotedURLCredentials},
                 {"endpoint", maskQuotedURLCredentials},
             },
+            .is_secret_source_key = isNamedCollectionHeaderValueKey,
         },
         Documentation{
         .description = R"DOCS_MD(
