@@ -3865,7 +3865,7 @@ static const ORC::Type * findHintedSubcolumnORCType(
     if (orc_type->getKind() != ORC::STRUCT)
         return nullptr;
     /// A field with a dot in its name can be the one that the subpath selects, which the hint can not name. As the selector
-    /// does, a case-folded name is matched only if no name matches exactly.
+    /// does, the first field that matches exactly is taken, and a case-folded name is matched only if no name matches exactly.
     for (bool fold : {false, true})
     {
         bool matched = false;
@@ -3878,6 +3878,8 @@ static const ORC::Type * findHintedSubcolumnORCType(
                 if (field_name.contains('.'))
                     return nullptr;
                 matched = true;
+                if (!fold)
+                    break;
             }
         }
         if (matched || !ignore_case)
