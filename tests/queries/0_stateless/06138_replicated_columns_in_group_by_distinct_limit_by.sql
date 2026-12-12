@@ -60,6 +60,14 @@ SELECT s, count(), min(n), max(toString(x)) FROM v_scattered GROUP BY s ORDER BY
 SELECT s, count(), min(n), uniqExact(a) FROM v_scattered GROUP BY s ORDER BY s LIMIT 3;
 SELECT count(), sum(c) FROM (SELECT s, count() AS c FROM v_scattered GROUP BY s) SETTINGS group_by_two_level_threshold = 1, max_bytes_before_external_group_by = 1, max_bytes_ratio_before_external_group_by = 0;
 SELECT count(), sum(c) FROM (SELECT s, n, count() AS c FROM v_scattered GROUP BY s, n) SETTINGS enable_adaptive_aggregator = 0;
+-- Without a `LIMIT` the keys are not ranked, and the key of the rows that refer to one row of the left table is looked up once.
+SELECT count(), sum(c), sum(sx), sum(mx), sum(cityHash64(s)) FROM (SELECT s, count() AS c, sum(x) AS sx, max(x) AS mx FROM v_runs GROUP BY s) SETTINGS log_comment = '06138_group_by_aggregates';
+SELECT count(), sum(c), sum(sx), sum(cityHash64(s, n)) FROM (SELECT s, n, count() AS c, sum(x) AS sx FROM v_scattered GROUP BY s, n);
+SELECT count(), sum(c), sum(cityHash64(s)) FROM (SELECT s, count() AS c FROM v_runs GROUP BY s) SETTINGS log_comment = '06138_group_by_count';
+SELECT count(), sum(c), sum(sx) FROM (SELECT s, 'constant' AS k, count() AS c, sum(x) AS sx FROM v_runs GROUP BY s, k);
+SELECT count(), sum(c), sum(u) FROM (SELECT a, count() AS c, uniqExact(x) AS u FROM v_scattered GROUP BY a);
+SELECT count(), sum(c), sum(sx) FROM (SELECT s, n, count() AS c, sum(x) AS sx FROM v_scattered GROUP BY s, n) SETTINGS enable_adaptive_aggregator = 0;
+SELECT count(), sum(c), sum(sx) FROM (SELECT s, n, count() AS c, sum(x) AS sx FROM v_scattered GROUP BY s, n) SETTINGS compile_aggregate_expressions = 1, min_count_to_compile_aggregate_expression = 0;
 
 SELECT '-- DISTINCT';
 SELECT count(), sum(cityHash64(s)) FROM (SELECT DISTINCT s FROM v_runs) SETTINGS log_comment = '06138_distinct';
@@ -117,7 +125,7 @@ SELECT
     sum(ProfileEvents['ReplicatedColumnsRepeatedRowsSkipped']) > 0 AS skipped
 FROM system.query_log
 WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND log_comment IN (
-        '06138_group_by_keys', '06138_distinct', '06138_distinct_in_memory', '06138_limit_by', '06138_limit_by_in_memory', '06138_functions', '06138_uniq_exact', '06138_no_repetition')
+        '06138_group_by_keys', '06138_group_by_aggregates', '06138_group_by_count', '06138_distinct', '06138_distinct_in_memory', '06138_limit_by', '06138_limit_by_in_memory', '06138_functions', '06138_uniq_exact', '06138_no_repetition')
 GROUP BY log_comment
 ORDER BY log_comment;
 
