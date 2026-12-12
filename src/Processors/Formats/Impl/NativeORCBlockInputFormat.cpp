@@ -4090,8 +4090,7 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                                 own_reads.push_back(i);
                         }
 
-                        /// No subcolumn extracted from the shared read needs a field that the hint of a struct does not name if the
-                        /// hint names every subcolumn and no other spelling of the column is extracted from it.
+                        /// The shared read can skip unhinted fields if every subcolumn is hinted and no other spelling reads it.
                         bool other_spelling = false;
                         for (const auto & name_and_type : header.getNamesAndTypesList())
                         {
