@@ -3377,10 +3377,6 @@ size_t StorageMergeTree::clearOldPartsFromFilesystem(bool force, bool with_pause
 
     clearPartsFromFilesystemAndRollbackIfError(parts_to_remove, "old");
 
-    /// This is needed to close files to avoid they reside on disk after being deleted.
-    /// NOTE: we can drop files from cache more selectively but this is good enough.
-    getContext()->clearMMappedFileCache();
-
     return parts_to_remove.size();
 }
 
