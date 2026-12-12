@@ -197,6 +197,7 @@ public:
     bool isSpatialPredicate() const override { return function->isSpatialPredicate(); }
     bool isBooleanValued() const override { return function->isBooleanValued(); }
     bool isExpensive() const override { return function->isExpensive(); }
+    void updateHash(SipHash & hash) const override { function->updateHash(hash); }
 
     String getName() const override { return function->getName(); }
     void checkAccessOnBuild() const override { function->checkAccessOnBuild(); }
