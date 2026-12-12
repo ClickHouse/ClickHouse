@@ -41,6 +41,7 @@ namespace
             case StoreMethod::SINGLE_SCALAR:
             case StoreMethod::SCALAR_GRID:
             case StoreMethod::VECTOR_GRID:
+            case StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS:
             {
                 expression.start_time += offset_value;
                 expression.end_time += offset_value;
@@ -48,6 +49,7 @@ namespace
             }
 
             case StoreMethod::SAMPLES:
+            case StoreMethod::SAMPLES_WITH_HISTOGRAMS:
             case StoreMethod::TIMESTAMP_AND_VALUE:
             {
                 /// Can't get in here because these store methods are used only for range vectors, and they are returned above as is.
@@ -96,6 +98,7 @@ namespace
             case StoreMethod::SINGLE_SCALAR:
             case StoreMethod::SCALAR_GRID:
             case StoreMethod::VECTOR_GRID:
+            case StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS:
             {
                 /// The `Offset` node is in a step-invariant subtree, evaluated at its first step only, so its range is a single step too.
                 expression.start_time = node_range.start_time;
@@ -105,6 +108,7 @@ namespace
             }
 
             case StoreMethod::SAMPLES:
+            case StoreMethod::SAMPLES_WITH_HISTOGRAMS:
             case StoreMethod::TIMESTAMP_AND_VALUE:
             {
                 /// Can't get in here because these store methods are used only for range vectors, and they are returned above as is.

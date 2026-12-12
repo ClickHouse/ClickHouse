@@ -1174,9 +1174,9 @@ A row of a float-only series has an empty `histograms` array, a row of a histogr
 The Prometheus remote-read protocol returns both kinds of samples; a histogram with the counter reset hint `reset` is returned with
 an unknown hint, as Prometheus itself returns the first sample of a chunk, so the reader detects the reset from the data instead of
 trusting the hint; the first histogram of a series in the response, whose predecessor isn't in it, gets an unknown hint too
-unless it is a gauge. PromQL queries evaluate the float samples only until the functions
-support native histograms: the histogram samples of the selected series are ignored, only their timestamps are read to find the
-rows with samples in the queried range.
+unless it is a gauge. Of the PromQL functions only `histogram_count`, `histogram_sum` and `histogram_avg` evaluate the histogram
+samples, for a selector given to them directly; every other function and operator evaluates the float samples only: the histogram
+samples of the selected series are ignored, only their timestamps are read to find the rows with samples in the queried range.
 
 Counter reset hints are maintained in two places with one set of rules. On insert, after sorting and deduplication, the hint of every
 histogram sample but the first one of each row of the samples tables is detected from the data against its predecessor, whatever

@@ -130,7 +130,9 @@ SQLQueryPiece applySimpleFunction(
             }
 
             case StoreMethod::CONST_STRING:
+            case StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS:
             case StoreMethod::SAMPLES:
+            case StoreMethod::SAMPLES_WITH_HISTOGRAMS:
             case StoreMethod::TIMESTAMP_AND_VALUE:
             {
                 throw Exception(ErrorCodes::LOGICAL_ERROR,

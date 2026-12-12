@@ -37,6 +37,9 @@ struct ConverterContext
     const DataTypePtr result_histogram_type;
     const DataTypePtr result_histograms_type;
 
+    /// Whether the TimeSeries table stores native histogram samples (a table of a version not before TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS).
+    const bool table_has_histograms;
+
     ConverterContext(std::shared_ptr<const PrometheusQueryTree> promql_tree_,
                      const PrometheusQueryEvaluationSettings & settings_,
                      const ColumnsDescription & result_columns_description);

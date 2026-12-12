@@ -5,6 +5,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 
 #include <fmt/format.h>
@@ -218,6 +219,12 @@ const DataTypePtr & getPayloadTupleType()
         }
         return make_intrusive<DataTypeTuple>(std::move(element_types), std::move(element_names));
     }();
+    return type;
+}
+
+const DataTypePtr & getHistogramGridType()
+{
+    static const DataTypePtr type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeNullable>(getPayloadTupleType()));
     return type;
 }
 

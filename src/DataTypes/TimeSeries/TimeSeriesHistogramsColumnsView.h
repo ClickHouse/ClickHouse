@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
@@ -168,9 +169,32 @@ private:
 };
 
 
+/// The payload view of the elements of a histogram grid (see `TimeSeriesHistogramsColumns::getHistogramGridType`), one row per grid
+/// point: over `Nullable(Tuple(<payload>))`, NULL where no histogram is at the point. A grid element has no timestamp: its grid point
+/// implies it. The constructor throws ILLEGAL_COLUMN unless the nested column is a tuple of the payload elements.
+template <bool is_const>
+class TimeSeriesHistogramGridColumnsViewImpl : public TimeSeriesHistogramPayloadColumnsViewImpl<is_const>
+{
+public:
+    using Base = TimeSeriesHistogramPayloadColumnsViewImpl<is_const>;
+
+    template <typename T>
+    using Ref = typename Base::template Ref<T>;
+
+    explicit TimeSeriesHistogramGridColumnsViewImpl(Ref<ColumnNullable> elements);
+
+    /// 1 where the grid point has no histogram; the payload of such a row is a default one.
+    Ref<ColumnUInt8> null_map;
+
+    [[nodiscard]] bool isNullAt(size_t row) const { return null_map.getData()[row] != 0; }
+};
+
+
 using TimeSeriesHistogramPayloadColumnsView = TimeSeriesHistogramPayloadColumnsViewImpl<true>;
 using TimeSeriesHistogramPayloadColumnsMutableView = TimeSeriesHistogramPayloadColumnsViewImpl<false>;
 using TimeSeriesHistogramsColumnsView = TimeSeriesHistogramsColumnsViewImpl<true>;
 using TimeSeriesHistogramsColumnsMutableView = TimeSeriesHistogramsColumnsViewImpl<false>;
+using TimeSeriesHistogramGridColumnsView = TimeSeriesHistogramGridColumnsViewImpl<true>;
+using TimeSeriesHistogramGridColumnsMutableView = TimeSeriesHistogramGridColumnsViewImpl<false>;
 
 }

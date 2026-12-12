@@ -39,6 +39,7 @@ ConverterContext::ConverterContext(std::shared_ptr<const PrometheusQueryTree> pr
     , result_value_type(tryGetColumnType(result_columns_description, ColumnNames::Value))
     , result_histogram_type(tryGetColumnType(result_columns_description, ColumnNames::Histogram))
     , result_histograms_type(tryGetColumnType(result_columns_description, ColumnNames::Histograms))
+    , table_has_histograms(settings_.time_series_version >= TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS)
 {
     /// The result scale is the scale of the table but not less than 3, see getPromQLResultTimestampScale().
     const UInt32 min_result_timestamp_scale = getPromQLResultTimestampScale(settings_.table_timestamp_type);

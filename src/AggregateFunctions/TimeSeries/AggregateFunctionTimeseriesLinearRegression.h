@@ -53,11 +53,6 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
             return "timeSeriesLinearRegressionToGrid";
     }
 
-    static Strings getResultTupleElementNames() requires (return_kind == TimeseriesLinearRegressionReturnKind::InterceptAndSlope)
-    {
-        return {"intercept", "slope"};
-    }
-
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
     /// Per-bucket regression data, kept as numerically stable centered moments (Welford's algorithm with Chan's
@@ -220,6 +215,8 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
 
     /// The bucket stores raw samples; the aggregator's `add(const Samples &)` preaggregates them into a `Summary`.
     using Bucket = Samples;
+
+    using GridBucketHistograms = void;
 
     static constexpr UInt16 FORMAT_VERSION = 4;
 

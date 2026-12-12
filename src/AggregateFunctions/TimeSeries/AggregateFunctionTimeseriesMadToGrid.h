@@ -38,6 +38,8 @@ struct AggregateFunctionTimeseriesMadToGridTraits
     /// The bucket stores raw samples: the timestamps are needed to collapse duplicate timestamps into one sample.
     using Bucket = Samples;
 
+    using GridBucketHistograms = void;
+
     /// The sorted values of the window, so the median is read from them without sorting.
     using Summary = AggregateFunctionTimeseriesSortedValues<ValueType>;
 

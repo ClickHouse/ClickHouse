@@ -39,6 +39,8 @@ struct AggregateFunctionTimeseriesQuantileToGridTraits
     /// The bucket stores raw samples: the timestamps are needed to collapse duplicate timestamps into one sample.
     using Bucket = Samples;
 
+    using GridBucketHistograms = void;
+
     /// The sorted values of the window, so every quantile is read from them without sorting.
     using Summary = AggregateFunctionTimeseriesSortedValues<ValueType>;
 
@@ -126,9 +128,6 @@ public:
 
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesQuantileToGrid, Traits>;
     using Base::Base;
-
-    /// The quantile level `phi` is one more argument after the samples, kept in the state.
-    static constexpr size_t num_extra_arguments = 1;
 
     struct State : Base::State
     {

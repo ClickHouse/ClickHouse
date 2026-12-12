@@ -79,6 +79,9 @@ SELECT timeSeriesDoubleExponentialSmoothingToGrid(start_ts, end_ts, step_seconds
         {
             assertTimeseriesParametersCount(name, parameters, 4, "start_timestamp, end_timestamp, step, window");
 
+            /// The smoothing factor and the trend factor are two more arguments after the samples, kept in the state.
+            constexpr size_t num_extra_arguments = 2;
+
             auto make_function = [&]<typename TimestampType, typename ValueType>(DateTime64 start, DateTime64 end, Decimal64 step, Decimal64 window, UInt32 grid_scale, UInt32 column_timestamp_scale) -> AggregateFunctionPtr
             {
                 /// The factors follow the samples: each is a number for the whole grid, or an array with a number for each grid point.
@@ -87,11 +90,10 @@ SELECT timeSeriesDoubleExponentialSmoothingToGrid(start_ts, end_ts, step_seconds
                 AggregateFunctionTimeseriesConstantArgument::checkType(Function::smoothing_factor_name, argument_types[argument_types.size() - 2]);
                 AggregateFunctionTimeseriesConstantArgument::checkType(Function::trend_factor_name, argument_types.back());
 
-                return std::make_shared<Function>(
-                    argument_types, parameters, start, end, step, window, grid_scale, column_timestamp_scale);
+                return std::make_shared<Function>(argument_types, parameters, Function::ResultWriter::createResultType(),
+                    num_extra_arguments, start, end, step, window, grid_scale, column_timestamp_scale);
             };
-            return createAggregateFunctionTimeseries(name, argument_types, parameters, settings, make_function,
-                AggregateFunctionTimeseriesDoubleExponentialSmoothingToGrid<DateTime64, Float64>::num_extra_arguments);
+            return createAggregateFunctionTimeseries(name, argument_types, parameters, settings, make_function, num_extra_arguments);
         },
         documentation});
 }

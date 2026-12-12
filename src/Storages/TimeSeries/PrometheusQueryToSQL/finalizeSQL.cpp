@@ -98,7 +98,9 @@ namespace
 
             case StoreMethod::CONST_STRING:
             case StoreMethod::VECTOR_GRID:
+            case StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS:
             case StoreMethod::SAMPLES:
+            case StoreMethod::SAMPLES_WITH_HISTOGRAMS:
             case StoreMethod::TIMESTAMP_AND_VALUE:
             {
                 /// Can't get in here because these store methods are incompatible with ResultType::SCALAR.
@@ -266,7 +268,9 @@ namespace
             }
 
             case StoreMethod::CONST_STRING:
+            case StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS:
             case StoreMethod::SAMPLES:
+            case StoreMethod::SAMPLES_WITH_HISTOGRAMS:
             case StoreMethod::TIMESTAMP_AND_VALUE:
             {
                 /// Can't get in here because these store methods are incompatible with ResultType::INSTANT_VECTOR.
@@ -503,8 +507,11 @@ namespace
             }
 
             case StoreMethod::CONST_STRING:
+            case StoreMethod::SAMPLES_WITH_HISTOGRAMS:
+            case StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS:
             {
-                /// Can't get in here because this store method are incompatible with ResultType::RANGE_VECTOR.
+                /// Can't get in here: CONST_STRING is incompatible with ResultType::RANGE_VECTOR, and the converter requests histograms
+                /// only for selectors consumed by the functions over histograms, never for the root (see selectorRequestsHistograms).
                 throwUnexpectedStoreMethod(result, context);
             }
         }

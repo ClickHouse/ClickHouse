@@ -145,6 +145,8 @@ struct AggregateFunctionTimeseriesFirstToGridTraits
     /// The summary itself, see above.
     using Bucket = Summary;
 
+    using GridBucketHistograms = void;
+
     static constexpr UInt16 FORMAT_VERSION = 1;
 };
 

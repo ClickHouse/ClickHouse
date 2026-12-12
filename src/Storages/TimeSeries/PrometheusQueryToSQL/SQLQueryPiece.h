@@ -45,6 +45,17 @@ enum class StoreMethod
     /// Can be used with types ResultType::INSTANT_VECTOR, ResultType::RANGE_VECTOR.
     VECTOR_GRID,
 
+    /// A VECTOR_GRID (`group`, `values`) with a third column `histograms` (Array(Nullable(Tuple(is_float Bool, ...)))): per grid
+    /// point the stored payload (see TimeSeriesHistogramsColumns::getHistogramGridType), or NULL. One kind at most is present per grid
+    /// point. The aggregate function writes a winning stale histogram as NULL, as a stale float value becomes NULL (see
+    /// fromSelector.cpp). An empty array means its kind is present at no grid point and stays empty under `offset` and `@`; a non-empty
+    /// one has one element per grid point, at least one of them not NULL. The generated SQL tests emptiness and reads the elements of
+    /// the histograms (see applyNativeHistogramFunction).
+    /// Produced by an instant selector whose consumers handle histograms (see selectorRequestsHistograms) through
+    /// `timeSeriesLastToGrid(samples, histograms)`; consumed by `histogram_count`, `histogram_sum` and `histogram_avg`.
+    /// Can be used only with type ResultType::INSTANT_VECTOR.
+    VECTOR_GRID_WITH_HISTOGRAMS,
+
     /// The two store methods below hold the samples read from the TimeSeries table by a selector, not aligned to the time grid.
     /// The layout follows the samples table of the TimeSeries table (see fromRangeSelector()).
     /// The samples keep the types they have in the table because raw data can be big: the aggregate functions accept
@@ -59,6 +70,18 @@ enum class StoreMethod
     /// A row usually holds one time bucket of the samples table.
     /// SAMPLES is produced by selectors over a table storing buckets of samples.
     SAMPLES,
+
+    /// SAMPLES with the native histogram samples of the same rows in a third column:
+    /// - `histograms` (Array(Tuple(timestamp, is_float, ..., custom_values)): the histogram samples of the time series sorted by timestamp,
+    ///   the tuples of the `histograms` column of the TimeSeries table (see TimeSeriesHistogramsColumns), `timestamp` of the same type
+    ///   as in `samples`).
+    /// SAMPLES_WITH_HISTOGRAMS is produced by selectors over a table storing native histograms (a table of a version not before
+    /// TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS) when the consumers of the selector handle histograms (see
+    /// selectorRequestsHistograms); only `last_over_time` of an instant selector consumes it, producing VECTOR_GRID_WITH_HISTOGRAMS.
+    /// Both histogram store methods are transitional: they mark the pieces carrying histograms while only some consumers handle
+    /// them and while reading the `histograms` column of a float-only series isn't free. Once neither holds, every selector of
+    /// such a table returns both columns, VECTOR_GRID carries them, and these two values go away.
+    SAMPLES_WITH_HISTOGRAMS,
 
     /// Data are stored in three columns, one sample per row:
     /// - `group` (UInt64),
@@ -90,10 +113,10 @@ struct SQLQueryPiece
     bool single_metric_name = false;
 
     /// `start_time`, `end_time`, `step` are used only if `store_method` is one of
-    /// [CONST_SCALAR, CONST_STRING, SCALAR_GRID, VECTOR_GRID].
+    /// [CONST_SCALAR, CONST_STRING, SCALAR_GRID, VECTOR_GRID, VECTOR_GRID_WITH_HISTOGRAMS].
     /// They use the scale `ConverterContext::result_timestamp_scale`.
     /// If `store_method` is CONST_STRING then `start_time` is always equal to `end_time`.
-    /// If `store_method` is SAMPLES or TIMESTAMP_AND_VALUE then these fields are not used.
+    /// If `store_method` is SAMPLES, SAMPLES_WITH_HISTOGRAMS or TIMESTAMP_AND_VALUE then these fields are not used.
     TimestampType start_time = {};
     TimestampType end_time = {};
     DurationType step = {};
@@ -104,13 +127,15 @@ struct SQLQueryPiece
     /// `string_value` is used only if `store_method` is CONST_STRING.
     String string_value;
 
-    /// `select_query` is used only if `store_method` is one of [SINGLE_SCALAR, SCALAR_GRID, VECTOR_GRID, SAMPLES, TIMESTAMP_AND_VALUE].
+    /// `select_query` is used only if `store_method` is one of [SINGLE_SCALAR, SCALAR_GRID, VECTOR_GRID, VECTOR_GRID_WITH_HISTOGRAMS,
+    /// SAMPLES, SAMPLES_WITH_HISTOGRAMS, TIMESTAMP_AND_VALUE].
     /// If `store_method` is SINGLE_SCALAR then the SELECT query outputs one column `value` (Float64) with a single row.
     /// If `store_method` is SCALAR_GRID then the SELECT query outputs one column `values` (Array(Float64)) with a single row.
-    /// If `store_method` is VECTOR_GRID then the SELECT query outputs two columns `group` (UInt64), `values` (Array(Nullable(Float64))).
-    /// If `store_method` is SAMPLES then the SELECT query outputs two columns `group` (UInt64), `samples`.
+    /// If `store_method` is VECTOR_GRID then the SELECT query outputs two columns `group` (UInt64), `values` (Array(Nullable(Float64)));
+    /// VECTOR_GRID_WITH_HISTOGRAMS adds the column `histograms`.
+    /// If `store_method` is SAMPLES then the SELECT query outputs two columns `group` (UInt64), `samples`; SAMPLES_WITH_HISTOGRAMS adds `histograms`.
     /// If `store_method` is TIMESTAMP_AND_VALUE then the SELECT query outputs three columns `group` (UInt64), `timestamp`, `value`
-    /// (see the comments for these store methods for the types of `samples`, `timestamp` and `value`).
+    /// (see the comments for these store methods for the types of the columns).
     /// If `store_method` is CONST_SCALAR or CONST_STRING then the SELECT query is not used.
     ASTPtr select_query;
 };

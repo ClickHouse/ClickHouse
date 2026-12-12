@@ -1,0 +1,40 @@
+-- the result type
+Tuple(`values` Array(Nullable(Float64)), histograms Array(Nullable(Tuple(is_float Bool, counter_reset_hint Enum8(\'unknown\' = 0, \'reset\' = 1, \'not_reset\' = 2, \'gauge\' = 3), schema Int8, zero_threshold Float64, sum Float64, count_int Int64, zero_count_int Int64, count_float Float64, zero_count_float Float64, positive_int Array(Tuple(index Int32, count Int64)), negative_int Array(Tuple(index Int32, count Int64)), positive_float Array(Tuple(index Int32, count Float64)), negative_float Array(Tuple(index Int32, count Float64)), custom_values Array(Float64)))))
+-- the grid 100, 110, 120, 130 with the window 15: values and (count_int, sum) of the histograms
+1	[]	[(1,1.5),(1,1.5),(2,3.5),(2,3.5)]
+2	[1,1,2,2]	[]
+3	[1,NULL,2,NULL]	[(NULL,NULL),(3,0.5),(NULL,NULL),(4,0.75)]
+4	[7,7,NULL,NULL]	[]
+5	[1,NULL,NULL,NULL]	[(NULL,NULL),(1,1),(2,2),(2,2)]
+6	[]	[(7,7),(7,7),(NULL,NULL),(NULL,NULL)]
+7	[]	[(0,2.5),(0,2.5),(NULL,NULL),(NULL,NULL)]
+8	[]	[]
+9	[1,NULL,NULL,NULL]	[]
+10	[]	[(NULL,NULL),(5,5),(5,5),(NULL,NULL)]
+11	[NULL,4,4,NULL]	[]
+12	[NULL,nan,nan,NULL]	[(6,6),(NULL,NULL),(NULL,NULL),(NULL,NULL)]
+-- the payload is copied as stored, without `timestamp`
+[(true,'unknown',0,0,2.5,0,0,2.5,0,[],[],[(0,2.5)],[],[])]
+[(false,'unknown',0,0,0.5,3,0,0,0,[(0,3)],[],[],[],[])]
+-- a window ending before the samples
+[]	[]
+-- Float32 values keep their type, as without histograms
+Array(Nullable(Float32))	[1,1,2,2]
+-- the states are serialized between the shards
+3	[1,NULL,2,NULL]	[(NULL,NULL),(3,0.5),(NULL,NULL),(4,0.75)]
+5	[1,NULL,NULL,NULL]	[(NULL,NULL),(1,1),(2,2),(2,2)]
+6	[]	[(7,7),(7,7),(NULL,NULL),(NULL,NULL)]
+9	[1,NULL,NULL,NULL]	[]
+12	[NULL,nan,nan,NULL]	[(6,6),(NULL,NULL),(NULL,NULL),(NULL,NULL)]
+-- the argument types are checked: the timestamps of both arrays must have the same type, the histograms must have the stored shape
+-- several histograms per bucket: the newest of a bucket wins, whatever the order of the samples in the row and across the rows
+13	[NULL,5,NULL,NULL]	[(99,99),(NULL,NULL),(119,119),(129,129)]
+14	[]	[(7,7),(7,7),(NULL,NULL),(NULL,NULL)]
+15	[]	[(NULL,NULL),(104,104),(NULL,NULL),(NULL,NULL)]
+-- the same through the serialized states
+13	[NULL,5,NULL,NULL]	[(99,99),(NULL,NULL),(119,119),(129,129)]
+14	[]	[(7,7),(7,7),(NULL,NULL),(NULL,NULL)]
+15	[]	[(NULL,NULL),(104,104),(NULL,NULL),(NULL,NULL)]
+-- over the columns of timeSeriesSelector: the rows of the buckets of a series are merged
+2
+[1,NULL,2,NULL]	[(NULL,NULL),(3,0.5),(NULL,NULL),(4,0.75)]

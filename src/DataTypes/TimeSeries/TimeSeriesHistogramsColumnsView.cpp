@@ -69,6 +69,39 @@ namespace
     template <typename Tuple>
     TupleSource(Tuple &) -> TupleSource<Tuple>;
 
+    /// A tuple of the payload elements only (see `TimeSeriesHistogramsColumns::getPayloadTupleType`), e.g. the nested column of the
+    /// elements of a histogram grid; `Tuple` is `const ColumnTuple` or `ColumnTuple`.
+    template <typename Tuple>
+    struct PayloadTupleSource
+    {
+        Tuple & tuple;
+
+        explicit PayloadTupleSource(Tuple & tuple_) : tuple(tuple_)
+        {
+            const size_t expected_size = Registry::getPayloadElements().size();
+            if (tuple.tupleSize() != expected_size)
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "A tuple of histogram payloads must have {} elements, got {}: {}",
+                    expected_size, tuple.tupleSize(), tuple.getName());
+        }
+
+        [[nodiscard]] auto & element(Element element) const { return tuple.getColumn(Registry::getPayloadTuplePosition(element)); }
+    };
+
+    template <typename Tuple>
+    PayloadTupleSource(Tuple &) -> PayloadTupleSource<Tuple>;
+
+    /// The nested tuple of the elements of a histogram grid; `Nullable` is `const ColumnNullable` or `ColumnNullable`.
+    template <typename Nullable>
+    auto & getGridTuple(Nullable & elements)
+    {
+        using Tuple = std::conditional_t<std::is_const_v<Nullable>, const ColumnTuple, ColumnTuple>;
+        auto * tuple = typeid_cast<Tuple *>(&elements.getNestedColumn());
+        if (!tuple)
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "The elements of a histogram grid must have type Nullable(Tuple(...)), got {}",
+                elements.getName());
+        return *tuple;
+    }
+
     /// The tuples of an array of tuples of the stored shape.
     struct ArraySource
     {
@@ -290,9 +323,19 @@ TimeSeriesHistogramsColumnsViewImpl<is_const>::getColumnsInStoredOrder() const
 }
 
 
+template <bool is_const>
+TimeSeriesHistogramGridColumnsViewImpl<is_const>::TimeSeriesHistogramGridColumnsViewImpl(Ref<ColumnNullable> elements)
+    : Base(typename Base::FromSource{}, PayloadTupleSource{getGridTuple(elements)})
+    , null_map(elements.getNullMapColumn())
+{
+}
+
+
 template class TimeSeriesHistogramPayloadColumnsViewImpl<true>;
 template class TimeSeriesHistogramPayloadColumnsViewImpl<false>;
 template class TimeSeriesHistogramsColumnsViewImpl<true>;
 template class TimeSeriesHistogramsColumnsViewImpl<false>;
+template class TimeSeriesHistogramGridColumnsViewImpl<true>;
+template class TimeSeriesHistogramGridColumnsViewImpl<false>;
 
 }

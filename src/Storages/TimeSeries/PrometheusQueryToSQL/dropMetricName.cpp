@@ -131,10 +131,14 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
             return std::move(query_piece);
         }
 
+        case StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS:
         case StoreMethod::SAMPLES:
+        case StoreMethod::SAMPLES_WITH_HISTOGRAMS:
         case StoreMethod::TIMESTAMP_AND_VALUE:
         {
-            /// dropMetricName() must not be called with StoreMethod::SAMPLES or StoreMethod::TIMESTAMP_AND_VALUE.
+            /// dropMetricName() must not be called with the store methods of the raw samples. A grid with histograms isn't expected
+            /// either: the converter routes it only into the functions over histograms (see selectorRequestsHistograms),
+            /// which drop the metric name from the float grid they produce.
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                             "Cannot drop the metric name from the result of expression {} because of its store method {}",
                             getPromQLText(query_piece, context), query_piece.store_method);

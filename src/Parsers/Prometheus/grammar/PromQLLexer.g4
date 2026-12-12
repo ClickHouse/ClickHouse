@@ -156,6 +156,7 @@ FUNCTION options {
     | 'deriv'
     | 'exp'
     | 'floor'
+    | 'histogram_avg'
     | 'histogram_count'
     | 'histogram_sum'
     | 'histogram_fraction'

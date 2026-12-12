@@ -157,10 +157,42 @@ namespace
                 return compareFloatArrays(View::floatsAt(lhs_view.custom_values, lhs), View::floatsAt(rhs_view.custom_values, rhs));
         }
     }
+
+    /// Whether `element` can tell apart two samples of the flavour `is_float_sample`: the flavour itself can't, nor can
+    /// the elements of the other flavour, which are not validated.
+    bool shouldCompare(Element element, bool is_float_sample)
+    {
+        switch (element)
+        {
+            case Element::IsFloat:
+                return false;
+            case Element::CounterResetHint:
+            case Element::Schema:
+            case Element::ZeroThreshold:
+            case Element::Sum:
+            case Element::CustomValues:
+                return true;
+            case Element::CountInt:
+            case Element::ZeroCountInt:
+            case Element::PositiveInt:
+            case Element::NegativeInt:
+                return !is_float_sample;
+            case Element::CountFloat:
+            case Element::ZeroCountFloat:
+            case Element::PositiveFloat:
+            case Element::NegativeFloat:
+                return is_float_sample;
+        }
+    }
 }
 
 namespace TimeSeriesDuplicateTimestampRule
 {
+bool histogramSampleWins(const View & kept_view, size_t kept, const View & candidate_view, size_t candidate)
+{
+    return compareHistogramSamples(candidate_view, candidate, kept_view, kept) > 0;
+}
+
 int compareHistogramSamples(const View & view, size_t lhs, size_t rhs)
 {
     return compareHistogramSamples(view, lhs, view, rhs);
@@ -178,9 +210,18 @@ int compareHistogramSamples(const View & lhs_view, size_t lhs, const View & rhs_
     if (const int by_sum = compareFloatsAt(lhs_view.sum, lhs, rhs_view.sum, rhs))
         return by_sum;
 
+    if (const int by_flavour = compareIntegersAt(lhs_view.is_float, lhs, rhs_view.is_float, rhs))
+        return by_flavour;
+
+    /// Both candidates are of the same flavour at this point.
+    const bool is_float = lhs_view.isFloatAt(lhs);
+
     /// The remaining elements in the stored order. The counts and the sum are equal or were decided above.
     for (const auto element : TimeSeriesHistogramsColumns::getPayloadElements())
     {
+        if (!shouldCompare(element, is_float))
+            continue;
+
         if (const int result = compareByElement(element, lhs_view, lhs, rhs_view, rhs))
             return result;
     }

@@ -85,6 +85,8 @@ struct AggregateFunctionTimeseriesCountTraits
 
     using Bucket = Samples;
 
+    using GridBucketHistograms = void;
+
     static constexpr UInt16 FORMAT_VERSION = 2;
 };
 

@@ -5,6 +5,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <Parsers/Prometheus/parseTimeSeriesTypes.h>
@@ -184,6 +185,35 @@ std::pair<DataTypePtr, DataTypePtr> getTimeseriesTimestampAndValueTypes(const st
     }
 
     return {sample_types[0], sample_types[1]};
+}
+
+
+ResolvedTimeseriesArguments resolveTimeseriesArguments(const std::string & name, const DataTypes & argument_types)
+{
+    const auto * array_type = (argument_types.size() == 2) ? typeid_cast<const DataTypeArray *>(argument_types[1].get()) : nullptr;
+    const auto * tuple_type = array_type ? typeid_cast<const DataTypeTuple *>(array_type->getNestedType().get()) : nullptr;
+    const bool with_histograms = tuple_type && (tuple_type->getElements().size() > 2);
+
+    if (!with_histograms)
+    {
+        const auto [timestamp_type, value_type] = getTimeseriesTimestampAndValueTypes(name, argument_types, /* num_extra_arguments = */ 0);
+        return {timestamp_type, value_type, false};
+    }
+
+    /// The samples are the single array of tuples; the histograms are the one extra argument after them.
+    const auto [timestamp_type, value_type]
+        = getTimeseriesTimestampAndValueTypes(name, argument_types, ResolvedTimeseriesArguments::NUM_HISTOGRAMS_ARGUMENTS);
+
+    const DataTypePtr histograms_timestamp_type = TimeSeriesHistogramsColumns::tryGetTimestampType(argument_types[1]);
+    if (!histograms_timestamp_type)
+        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Aggregate function {} expected histograms of type {}, got {}",
+            name, TimeSeriesHistogramsColumns::makeHistogramsArrayType(timestamp_type)->getName(), argument_types[1]->getName());
+
+    if (!timestamp_type->equals(*histograms_timestamp_type))
+        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Aggregate function {} expected histograms with timestamp type {}, got {}",
+            name, timestamp_type->getName(), histograms_timestamp_type->getName());
+
+    return {timestamp_type, value_type, true};
 }
 
 }
