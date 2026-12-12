@@ -748,8 +748,16 @@ def main():
     # whichever file `users.d` happens to load second.
     # The plan-based job keeps its own profile: it covers the plan-based implementation, and its blacklist would
     # only tolerate failures with `--autopr`.
+    # The flaky check keeps the plain profile for every commit. The tests that are unstable with parallel replicas
+    # fail with the plain profile: the automatic mode leaves most queries of a test on one replica. A check that
+    # took the automatic mode for every second commit would pass such a test or not depending on the commit hash.
     autopr_mode_note = ""
-    if is_parallel_replicas and not is_plan_based_parallel_replicas and parallel_replicas_job_runs_autopr(info.sha):
+    if (
+        is_parallel_replicas
+        and not is_plan_based_parallel_replicas
+        and not is_flaky_check
+        and parallel_replicas_job_runs_autopr(info.sha)
+    ):
         config_installs_args = config_installs_args.replace(OPTIONS_TO_INSTALL_ARGUMENTS["ParallelReplicas"], AUTOPR_ARGUMENT)
         runner_options += f" {AUTOPR_ARGUMENT}"
         # The loop above has already announced the plain option as enabled; say that it is gone.
