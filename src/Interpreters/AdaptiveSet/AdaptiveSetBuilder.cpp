@@ -56,7 +56,10 @@ namespace
 /// hold their chunks, and one thread fills the set from them (see `AdaptiveSetBuilder`, phase `Held`). The
 /// bound counts bytes, not rows, because rows of different keys are very different work: 1 MiB holds
 /// 262,144 `UInt32` keys or about 35,000 strings of 22 bytes. It is a constant rather than the cache size, so
-/// that the same data takes the same path on every machine.
+/// that the same data takes the same path on every machine. A chunk counts the memory that its columns
+/// allocate, which is what holding it keeps: a column can have room for far more rows than it has, as the
+/// first column that `FilterTransform` filters, which keeps the room of the whole block. Such chunks end the
+/// phase soon, and the fingerprints of their keys can still fill a small set.
 constexpr size_t small_set_max_key_bytes = 1 << 20;
 
 /// A held chunk counts this many bytes besides its key columns, for the objects of the chunk and of its
@@ -100,9 +103,10 @@ public:
     {
     }
 
-    void consume(size_t stream_index, Chunk chunk) override
+    void consumeImpl(size_t stream_index, Chunk chunk) override
     {
-        const size_t key_bytes = addKeyBytes(chunk.bytes() + (chunk.getNumRows() ? held_chunk_overhead_bytes : 0));
+        const size_t chunk_bytes = chunk.allocatedBytes() + (chunk.getNumRows() ? held_chunk_overhead_bytes : 0);
+        const size_t key_bytes = received_key_bytes.fetch_add(chunk_bytes, std::memory_order_relaxed) + chunk_bytes;
 
         Stream & stream = streams[stream_index];
         std::lock_guard lock(stream.mutex);
@@ -134,7 +138,7 @@ public:
     std::unique_ptr<IFormBuild> chooseFormBuild() override
     {
         /// The bytes only grow, so when they are within the bound every stream still holds its chunks.
-        if (total_key_bytes.load(std::memory_order_relaxed) <= small_set_max_key_bytes)
+        if (received_key_bytes.load(std::memory_order_relaxed) <= small_set_max_key_bytes)
             return createSmallSetBuildFromChunks();
 
         routeHeldStreams();
@@ -287,7 +291,7 @@ private:
     }
 
     /// Routes the chunks of the streams that finished while the set could still be small. They take at most
-    /// `small_set_max_key_bytes` together, because `total_key_bytes` counted all of them.
+    /// `small_set_max_key_bytes` together, because `received_key_bytes` counted all of them.
     void routeHeldStreams()
     {
         for (auto & stream : streams)
@@ -570,6 +574,10 @@ private:
     }
 
     VectorWithMemoryTracking<Stream> streams;
+
+    /// The bytes of the chunks that the streams received, as the phase `Held` counts them (see
+    /// `small_set_max_key_bytes`).
+    std::atomic<size_t> received_key_bytes{0};
 
     /// The bytes of the fingerprints that the streams buffer, for the spill decisions.
     std::atomic<size_t> buffered_bytes{0};
