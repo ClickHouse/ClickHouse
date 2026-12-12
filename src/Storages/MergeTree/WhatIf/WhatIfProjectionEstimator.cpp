@@ -320,6 +320,14 @@ void setStoredBytes(ProjectionPartData & out, const Block & block)
     }
 }
 
+/// the codec that a projection part inherits from its parent part, the format depends on it: e.g. a `Parquet` part cannot be encrypted
+/// the writer chooses the codec anew when the codec of the parent part is approximate, as the current settings do here,
+/// see `MergeTreeDataWriter::writeProjectionPartImpl`
+CompressionCodecPtr inheritedProjectionCodec(const IMergeTreeDataPart & parent_part)
+{
+    return parent_part.default_codec_is_approximate ? nullptr : parent_part.default_codec;
+}
+
 /// the whole part, or a sample of its granules
 MarkRanges marksToScan(const DataPartPtr & part, size_t sample_step)
 {
@@ -654,8 +662,8 @@ String buildProjectionPart(
             /// the part does not record the settings of its insert, so the format of each block of the insert is possible
             const auto & merge_tree = read_step->getMergeTreeData();
             const auto [shared_bytes, owned_bytes] = calculatedBlockBytes(merged);
-            out.both_formats = merge_tree.choosePartFormat(shared_bytes, merged.rows(), part->info.level, &projection).part_type
-                != merge_tree.choosePartFormat(owned_bytes, merged.rows(), part->info.level, &projection).part_type;
+            out.both_formats = merge_tree.choosePartFormat(shared_bytes, merged.rows(), part->info.level, &projection, inheritedProjectionCodec(*part)).part_type
+                != merge_tree.choosePartFormat(owned_bytes, merged.rows(), part->info.level, &projection, inheritedProjectionCodec(*part)).part_type;
         }
         add(out, key_columns, std::move(merged), merged_part);
     }
@@ -924,8 +932,11 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
         return std::pair{std::move(layouts), primary};
     };
 
-    const auto part_type
-        = merge_tree.choosePartFormat(whole_part.formatBytes(), whole_part.rows, parent_part->info.level, &projection).part_type;
+    const auto inherited_codec = inheritedProjectionCodec(*parent_part);
+    const auto part_type = merge_tree
+                               .choosePartFormat(
+                                   whole_part.formatBytes(), whole_part.rows, parent_part->info.level, &projection, inherited_codec)
+                               .part_type;
     auto [layouts, primary] = layouts_of(part_type);
     if (data.both_formats)
         std::ranges::move(
@@ -937,7 +948,10 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
     if (materialized_part)
     {
         const auto materialized_type
-            = merge_tree.choosePartFormat(data.materialized->format_bytes, whole_part.rows, parent_part->info.level, &projection).part_type;
+            = merge_tree
+                  .choosePartFormat(
+                      data.materialized->format_bytes, whole_part.rows, parent_part->info.level, &projection, inherited_codec)
+                  .part_type;
         layouts.push_back(simulateWriterMarks(
             materialized_type == MergeTreeDataPartType::Parquet ? *materialized_part_stored : *materialized_part,
             materialized_type,
