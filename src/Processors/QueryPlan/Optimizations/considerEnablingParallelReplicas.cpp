@@ -9,6 +9,7 @@
 #include <Core/Joins.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <AggregateFunctions/IAggregateFunction.h>
 #include <Analyzer/Utils.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/TableJoin.h>
@@ -38,7 +39,9 @@
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
+#include <algorithm>
 #include <limits>
+#include <cmath>
 #include <map>
 #include <optional>
 #include <set>
@@ -1480,10 +1483,47 @@ static bool decideAtBoundary(
                 || typeid_cast<const NegativeLimitStep *>(boundary_step)
                 || (boundary_sorting_step && boundary_sorting_step->getLimit() != 0)
                 || (boundary_aggregating_step && boundary_aggregating_step->getParams().top_k.has_value());
-            const size_t output_replicas_divisor = output_is_replicated ? 1 : num_replicas;
+            double output_replicas_divisor = output_is_replicated ? 1.0 : static_cast<double>(num_replicas);
+            /// The replicas of an `Aggregating` divide the output only if no group has rows on two of them: a replica
+            /// sends every group it has a row of. Rows next to each other are read by one replica, so what counts is the
+            /// number of blocks of 8192 rows a group has rows in. With these blocks spread over the replicas at random,
+            /// a replica has none of the `n` blocks of a group with probability `(1 - 1 / num_replicas)^n`. Taking every
+            /// group for the average one gives the most groups for the same blocks, and blocks that are read by one
+            /// replica only take groups away, so this does not underestimate what a replica sends.
+            const bool estimate_groups_per_replica = optimization_settings.automatic_parallel_replicas_estimate_groups_per_replica
+                && boundary_aggregating_step && !output_is_replicated && stats->aggregation_output_rows && stats->output_bytes
+                && stats->aggregation_input_rows >= stats->aggregation_output_rows;
+            double blocks_with_group = 0;
+            if (estimate_groups_per_replica)
+            {
+                const double rows_in_group
+                    = static_cast<double>(stats->aggregation_input_rows) / static_cast<double>(stats->aggregation_output_rows);
+                blocks_with_group = rows_in_group;
+                if (stats->aggregation_sampled_rows)
+                    blocks_with_group *= static_cast<double>(stats->aggregation_sampled_groups)
+                        / static_cast<double>(stats->aggregation_sampled_rows);
+                /// A read in order can merge parts before the aggregation, which then sees the rows of a group from
+                /// several parts as one block, while a replica reads a group from a part whatever replica reads it from
+                /// another.
+                blocks_with_group
+                    *= static_cast<double>(source_reading_step->getPartsMergedByReadInOrder(analysis->parts_with_ranges));
+                blocks_with_group = std::clamp(blocks_with_group, 1.0, rows_in_group);
+                const double groups_share = 1.0 - std::pow(1.0 - 1.0 / static_cast<double>(num_replicas), blocks_with_group);
+
+                /// A state that holds the values of its group, like the one of `groupArray`, is as big as the rows a
+                /// replica has of the group, so the replicas divide such states between them whatever groups they send.
+                const bool states_grow_with_rows = std::ranges::any_of(
+                    boundary_aggregating_step->getParams().aggregates,
+                    [](const auto & aggregate)
+                    { return !aggregate.function->hasTrivialDestructor() || aggregate.function->allocatesMemoryInArena(); });
+                const double state_bytes = static_cast<double>(std::min(stats->aggregation_state_bytes, stats->output_bytes));
+                const double replica_output_bytes = (static_cast<double>(stats->output_bytes) - state_bytes) * groups_share
+                    + state_bytes * (states_grow_with_rows ? 1.0 / static_cast<double>(num_replicas) : groups_share);
+                output_replicas_divisor = static_cast<double>(stats->output_bytes) / replica_output_bytes;
+            }
             const auto local_plan_cost_estimation = stats->input_bytes / max_threads;
-            const auto replicas_plan_cost_estimation
-                = stats->input_bytes / (max_threads * num_replicas) + stats->output_bytes / output_replicas_divisor;
+            const auto replicas_plan_cost_estimation = stats->input_bytes / (max_threads * num_replicas)
+                + static_cast<size_t>(static_cast<double>(stats->output_bytes) / output_replicas_divisor);
             /// Winning on time is necessary but not sufficient. Only the coordinated read is split; every
             /// other read of the subtree runs on each replica in full, so the cluster does
             /// `num_replicas` times that work for no change in wall-clock time - the comparison above
@@ -1535,6 +1575,15 @@ static bool decideAtBoundary(
                 output_replicas_divisor,
                 local_plan_cost_estimation,
                 replicas_plan_cost_estimation);
+            if (estimate_groups_per_replica)
+                LOG_TRACE(
+                    getLogger("AutoParallelReplicas"),
+                    "The aggregation makes {} groups of {} rows, a group has rows in {} blocks: a replica is taken to send 1 / {} "
+                    "of the output",
+                    stats->aggregation_output_rows,
+                    stats->aggregation_input_rows,
+                    blocks_with_group,
+                    output_replicas_divisor);
             if (rejected_by_duplicated_reads)
             {
                 ProfileEvents::increment(ProfileEvents::AutoParallelReplicasRejectedByDuplicatedReads);
@@ -1681,6 +1730,7 @@ static bool decideAtBoundary(
             rows_to_read,
             optimization_settings.automatic_parallel_replicas_max_counted_ranges,
             undecided_query_key);
+        statistics_block->sample_aggregation_input = optimization_settings.automatic_parallel_replicas_estimate_groups_per_replica;
         auto updater = std::make_shared<RuntimeDataflowStatisticsCacheUpdater>(statistics_block);
 
         /// A replica whose partial aggregation uses memory-bound merging sorts its output by the group

@@ -37,7 +37,8 @@ AggregatingInOrderTransform::AggregatingInOrderTransform(
         std::make_unique<ManyAggregatedData>(1), 0,
         limit_hint_,
         limit_prefix_columns_,
-        std::move(dataflow_cache_updater_))
+        std::move(dataflow_cache_updater_),
+        /*record_output_statistics_=*/true)
 {
 }
 
@@ -49,7 +50,8 @@ AggregatingInOrderTransform::AggregatingInOrderTransform(
     ManyAggregatedDataPtr many_data_, size_t current_variant,
     size_t limit_hint_,
     size_t limit_prefix_columns_,
-    RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater_)
+    RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater_,
+    bool record_output_statistics_)
     : IProcessor({std::move(header)}, {params_->getCustomHeader(false)})
     , max_block_size(max_block_size_)
     , max_block_bytes(max_block_bytes_)
@@ -61,6 +63,7 @@ AggregatingInOrderTransform::AggregatingInOrderTransform(
     , variants(*many_data->variants[current_variant])
     , limit_hint(limit_hint_)
     , dataflow_cache_updater(std::move(dataflow_cache_updater_))
+    , record_output_statistics(record_output_statistics_)
 {
     /// We won't finalize states in order to merge same states (generated due to multi-thread execution) in AggregatingSortedTransform
     res_header = params->getCustomHeader(/* final_= */ false);
@@ -132,6 +135,15 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
         key_columns[i] = materialized_columns.back();
         if (group_by_key)
             key_columns_raw[i] = materialized_columns.back().get();
+    }
+
+    /// The rest of a chunk comes here again every time a block of the output fills. It was sampled with the chunk.
+    if (dataflow_cache_updater && !current_chunk_is_rest && dataflow_cache_updater->sampleAggregationInput())
+    {
+        ColumnRawPtrs keys;
+        for (const auto & column : key_columns)
+            keys.push_back(column.get());
+        dataflow_cache_updater->recordAggregationInputSample(keys, rows);
     }
 
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
@@ -281,6 +293,9 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
 
                 if (rows_before_aggregation)
                     rows_before_aggregation->add(key_end);
+                /// The rest of the chunk is consumed by another call.
+                if (dataflow_cache_updater)
+                    dataflow_cache_updater->recordAggregationInputRows(key_end);
                 return;
             }
 
@@ -297,6 +312,8 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
 
     if (rows_before_aggregation)
         rows_before_aggregation->add(rows);
+    if (dataflow_cache_updater)
+        dataflow_cache_updater->recordAggregationInputRows(rows);
 
     cur_block_bytes += current_memory_usage;
     block_end_reached = false;
@@ -311,6 +328,7 @@ void AggregatingInOrderTransform::finalizeCurrentChunk(Chunk chunk, size_t key_e
         source_column = source_column->cut(key_end, rows - key_end);
 
     current_chunk = Chunk(source_columns, rows - key_end);
+    current_chunk_is_rest = true;
     src_rows -= current_chunk.getNumRows();
 
     block_end_reached = true;
@@ -393,6 +411,7 @@ IProcessor::Status AggregatingInOrderTransform::prepare()
 
     chassert(!is_consume_finished);
     current_chunk = input.pull(true /* set_not_needed */);
+    current_chunk_is_rest = false;
     removeSpecialColumnRepresentations(current_chunk);
     return Status::Ready;
 }
@@ -435,7 +454,7 @@ void AggregatingInOrderTransform::generate()
     if (!to_push_chunk.getNumRows())
         return;
 
-    if (dataflow_cache_updater)
+    if (dataflow_cache_updater && record_output_statistics)
     {
         dataflow_cache_updater->recordAggregationKeySizes(
             to_push_chunk, params->aggregator.getKeysPositions(), params->aggregator.getKeyTypes());

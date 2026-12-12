@@ -10465,6 +10465,10 @@ For testing of the automatic parallel replicas cost model - ignore the two thres
 It does not change read task sizing, or suppress the recollection of statistics that have drifted.
 )", 0, \
         {"26.11", false, false, "New setting: for testing, ignore the reading-thread cap of the automatic parallel replicas cost model so that small reads are decided by the comparison rather than short-circuited by the cap."}) \
+    DECLARE(Bool, automatic_parallel_replicas_estimate_groups_per_replica, true, R"(
+If enabled, the cost model of automatic parallel replicas estimates how many of the groups of an aggregation every replica sends to the initiator from the number of blocks of the read that a group has rows in: a group with rows on several replicas is sent by each of them. If disabled, it takes it that the replicas divide the groups between them, which holds only when the rows of a group are read together.
+)", 0, \
+        {"26.12", false, true, "New setting"}) \
     DECLARE(NonZeroUInt64, max_parallel_replicas, 1000, R"(
 The maximum number of replicas for each shard when executing a query.
 

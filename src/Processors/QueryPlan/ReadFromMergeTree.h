@@ -486,6 +486,8 @@ public:
     /// pool at once (see `InOrderCoordinator::handleRequest`), so parts read together do not add to the number of
     /// tasks: a pool has them for as long as a part lasts. The parts of such a read are taken as equal.
     size_t getTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t streams, size_t replicas) const;
+    /// The most of the given parts that a read in order merges into one stream, 1 if every part gets its own.
+    size_t getPartsMergedByReadInOrder(const RangesInDataParts & parts_with_ranges) const;
 
     /// Adopt from another read of the same table, for the same query, everything that
     /// `optimizePrimaryKeyConditionAndLimit` and `applyFilters` would have produced. A plan optimized
@@ -1039,6 +1041,9 @@ private:
         const MergeTreeIndexBuildContextPtr & index_build_context,
         size_t num_streams,
         const Names & column_names);
+
+    /// Whether every stream of a read in order of this many parts merges its parts.
+    bool needPreliminaryMergeOfReadInOrder(size_t parts) const;
 
     Pipe spreadMarkRangesAmongStreamsWithOrder(
         RangesInDataParts && parts_with_ranges,

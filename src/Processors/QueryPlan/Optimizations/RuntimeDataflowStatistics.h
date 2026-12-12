@@ -45,6 +45,15 @@ struct RuntimeDataflowStatistics
     size_t duplicated_bytes = 0;
     size_t output_bytes = 0;
     size_t total_rows_to_read = 0;
+    /// The rows an aggregation at the boundary consumed and the groups it made of them, 0 if not known. They tell how
+    /// many of the groups every replica would send, see `considerEnablingParallelReplicas`.
+    size_t aggregation_input_rows = 0;
+    size_t aggregation_output_rows = 0;
+    /// The rows of the sampled chunks of that input and the groups in them, each counted once per block of 8192 rows.
+    size_t aggregation_sampled_rows = 0;
+    size_t aggregation_sampled_groups = 0;
+    /// The part of `output_bytes` that is aggregate function states.
+    size_t aggregation_state_bytes = 0;
 };
 
 inline RuntimeDataflowStatistics operator+(const RuntimeDataflowStatistics & lhs, const RuntimeDataflowStatistics & rhs)
@@ -54,6 +63,11 @@ inline RuntimeDataflowStatistics operator+(const RuntimeDataflowStatistics & lhs
         .duplicated_bytes = lhs.duplicated_bytes + rhs.duplicated_bytes,
         .output_bytes = lhs.output_bytes + rhs.output_bytes,
         .total_rows_to_read = lhs.total_rows_to_read + rhs.total_rows_to_read,
+        .aggregation_input_rows = lhs.aggregation_input_rows + rhs.aggregation_input_rows,
+        .aggregation_output_rows = lhs.aggregation_output_rows + rhs.aggregation_output_rows,
+        .aggregation_sampled_rows = lhs.aggregation_sampled_rows + rhs.aggregation_sampled_rows,
+        .aggregation_sampled_groups = lhs.aggregation_sampled_groups + rhs.aggregation_sampled_groups,
+        .aggregation_state_bytes = lhs.aggregation_state_bytes + rhs.aggregation_state_bytes,
     };
 }
 
@@ -194,6 +208,16 @@ struct RuntimeDataflowStatisticsBlock
     std::atomic_size_t duplicated_bytes_read{0};
     std::array<Statistics, MaxOutputType> output_bytes_statistics;
 
+    std::atomic_size_t aggregation_input_rows{0};
+    std::atomic_size_t aggregation_output_rows{0};
+    /// Set before the query runs. Without it `sampleAggregationInput` selects nothing.
+    bool sample_aggregation_input = true;
+    std::atomic_size_t aggregation_input_chunks{0};
+    std::atomic_size_t aggregation_sampled_rows{0};
+    std::atomic_size_t aggregation_sampled_groups{0};
+    /// Some of the groups were not counted, so their number is not known.
+    std::atomic_bool aggregation_output_rows_unknown{false};
+
 private:
     /// A sweep is freeing the ranges meanwhile, so the readers go on appending up to twice the limit rather than wait
     /// for it.
@@ -227,6 +251,19 @@ public:
     void recordOutputChunk(const Chunk & chunk, const Block & header);
 
     void recordAggregationStateSizes(AggregatedDataVariants & variant, ssize_t bucket);
+
+    void recordAggregationInputRows(size_t rows) { block->aggregation_input_rows.fetch_add(rows, std::memory_order_relaxed); }
+
+    /// Whether to pass the next chunk of the input of the aggregation to `recordAggregationInputSample`: counting the
+    /// groups of every chunk would cost too much.
+    bool sampleAggregationInput()
+    {
+        return block->sample_aggregation_input && block->aggregation_input_chunks.fetch_add(1, std::memory_order_relaxed) % 16 == 0;
+    }
+
+    /// Counts the groups in a chunk of the input of the aggregation, in blocks of 8192 rows. Rows of one block are read
+    /// together, so the number of blocks a group has rows in bounds the number of replicas that would send it.
+    void recordAggregationInputSample(const ColumnRawPtrs & key_columns, size_t rows);
 
     void recordAggregationKeySizes(const Chunk & chunk, const ColumnNumbers & keys_positions, const DataTypes & key_types);
 
