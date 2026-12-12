@@ -255,10 +255,8 @@ ContextMutablePtr ClickHouseDictionarySource::createQueryContext() const
 
         auto query_context = sql_security.getSQLSecurityOverriddenContext(context);
 
-        /// For a view, the changed settings of the incoming context are the ones of its invoker, who must not add filters
-        /// to the body of the view nor choose where its relative sources point, so `getSQLSecurityOverriddenContext` drops
-        /// `additional_table_filters`, `url_base` and `s3_base`. Here they are the settings of the dictionary, a part of its
-        /// definition like the `WHERE` of its source: put them back. A definer who is not allowed to change one makes the
+        /// `getSQLSecurityOverriddenContext` drops these as settings of an invoker, but here they are the dictionary's own,
+        /// a part of its definition like the `WHERE` of its source. A definer who is not allowed to change one makes the
         /// query fail: clamping it away would load other rows than the dictionary defines.
         const auto & settings_of_dictionary = context->getSettingsRef();
         for (const auto * name : {"additional_table_filters", "url_base", "s3_base"})
