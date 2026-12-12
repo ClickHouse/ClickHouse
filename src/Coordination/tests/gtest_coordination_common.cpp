@@ -5,6 +5,16 @@
 #include <Coordination/WriteBufferFromNuraftBuffer.h>
 #include <Coordination/KeeperStateMachine.h>
 
+#include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/Plain/MetadataStorageFromPlainObjectStorage.h>
+#include <Disks/DiskObjectStorage/Replication/ClusterConfiguration.h>
+#include <Disks/DiskObjectStorage/Replication/ObjectStorageRouter.h>
+
+#include <Common/tests/gtest_global_context.h>
+
+#include <Poco/AutoPtr.h>
+#include <Poco/Util/MapConfiguration.h>
+
 namespace DB::CoordinationSetting
 {
     extern const CoordinationSettingsBool use_lsmt_storage;
@@ -117,6 +127,31 @@ std::string uncommittedNodeData(DB::KeeperStorage & storage, std::string_view pa
     if (!storage.nodes_storage->getUncommittedNodeSimple(path, /*out_stats=*/nullptr, &data))
         data = "<NO NODE>";
     return data;
+}
+
+std::pair<std::shared_ptr<DB::DiskObjectStorage>, std::shared_ptr<TestLocalObjectStorage>> createLocalObjectStorageDisk(
+    const std::string & meta_path, const std::string & obj_path, bool plain_metadata, DB::DiskPtr meta_disk)
+{
+    auto obj_storage = std::make_shared<TestLocalObjectStorage>(
+        DB::LocalObjectStorageSettings("ObjectStorageDisk", obj_path, false));
+    std::unordered_map<DB::Location, DB::LocationInfo> cluster_locations = {{"main", {true, true, ""}}};
+    auto cluster = std::make_shared<DB::ClusterConfiguration>("ObjectStorageDisk", std::move(cluster_locations));
+    auto router = std::make_shared<DB::ObjectStorageRouter>(
+        std::unordered_map<DB::Location, DB::ObjectStoragePtr>{{"main", obj_storage}});
+    DB::MetadataStoragePtr metadata_storage;
+    if (plain_metadata)
+        metadata_storage = std::make_shared<DB::MetadataStorageFromPlainObjectStorage>(obj_storage, "", 0);
+    else
+        metadata_storage = std::make_shared<DB::MetadataStorageFromDisk>(
+            meta_disk ? meta_disk : std::make_shared<DB::DiskLocal>("ObjectStorageMetadataDisk", meta_path),
+            "",
+            obj_storage->createKeyGenerator(),
+            /*persist_removal_queue_=*/false,
+            /*removal_log_compaction_threshold_=*/static_cast<size_t>(0));
+    Poco::AutoPtr<Poco::Util::MapConfiguration> config_ptr(new Poco::Util::MapConfiguration);
+    getContext().context->setConfig(config_ptr);
+    auto disk = std::make_shared<DB::DiskObjectStorage>("ObjectStorageDisk", cluster, metadata_storage, router, /*wrapped_disk=*/nullptr, *config_ptr, "");
+    return {disk, obj_storage};
 }
 
 #endif
