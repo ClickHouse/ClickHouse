@@ -6,13 +6,13 @@
 #include <IO/ReadBuffer.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Common/PODArray.h>
+#include <Common/iota.h>
 #include <base/sort.h>
 #include <base/sanitizer_defs.h>
 
 #include <algorithm>
 #include <limits>
 #include <memory>
-#include <numeric>
 #include <queue>
 #include <span>
 #include <type_traits>
@@ -210,7 +210,7 @@ template <typename RunType>
 std::vector<std::vector<size_t>> splitIntoChains(std::span<const RunType> runs)
 {
     std::vector<size_t> order(runs.size());
-    std::iota(order.begin(), order.end(), 0);
+    iota(order.data(), order.size(), size_t{0});
     ::sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs) { return runs[lhs].first < runs[rhs].first; });
 
     /// The last key of a chain, with the index of the chain.
