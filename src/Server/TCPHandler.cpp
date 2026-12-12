@@ -1070,9 +1070,11 @@ void TCPHandler::runImpl()
                 sendLogs(*query_state);
                 sendEndOfStream(*query_state);
 
-                if (query_state->run_query_in_background && !query_state->read_all_data)
+                /// A detached query or an early-finished `input` (for example at `LIMIT`) leaves client `Data` packets unread.
+                if (!query_state->read_all_data
+                    && (query_state->run_query_in_background || query_state->need_receive_data_for_input))
                 {
-                    /// This is an early flush specifically for the detached-query path.
+                    /// This is an early flush specifically for the paths that drain the input.
                     /// `skipData` can block while waiting for the trailing client `Data` packet,
                     /// so `EndOfStream` must reach the client before entering it.
                     ///
@@ -1091,7 +1093,7 @@ void TCPHandler::runImpl()
                     catch (...)
                     {
                         query_state->cancelOut(out);
-                        tryLogCurrentException(log, "Can't skip excessive input packets after the end of a detached query. Close connection.");
+                        tryLogCurrentException(log, "Can't skip excessive input packets after the end of the query. Close connection.");
                         return;
                     }
                 }
@@ -1830,7 +1832,9 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
 
         std::lock_guard lock(*callback_mutex);
 
-        receivePacketsExpectCancel(state);
+        /// An early-finished `input` leaves `Data` packets, which are not `Cancel`. `runImpl` reads them after `EndOfStream`.
+        if (!state.need_receive_data_for_input || state.received_all_data_for_input)
+            receivePacketsExpectCancel(state);
 
         if (!discard_query_data)
         {
