@@ -40,11 +40,17 @@ private:
 /// The defaults are the ones of libhdfs3.
 struct ClientSettings
 {
-    /// `remote_host_filter` can be null if there is no configuration of the server, for example, in the tools.
-    ClientSettings(const Configuration & config, const RemoteHostFilter * remote_host_filter_);
+    /// `remote_host_filter_` can be null if there is no configuration of the server, for example, in the tools.
+    /// `namenode_host_` and `namenode_port_` are the host and the port of the URI of the client (the port is 0
+    /// for a nameservice), which is what `remote_url_allow_hosts` is asked about when a table or a disk is created.
+    ClientSettings(
+        const Configuration & config, const RemoteHostFilter * remote_host_filter_, const String & namenode_host_, UInt16 namenode_port_);
 
-    /// The addresses of the datanodes come from the namenode, and the client connects to them, so they are checked
-    /// with `remote_url_allow_hosts` the same as the address of the namenode. Throws `UNACCEPTABLE_URL`.
+    /// The addresses of the datanodes come from the namenode, and the client connects to them, so they are held to
+    /// `remote_url_allow_hosts` whenever the namenode is: if the list allows the namenode, it has to allow the datanode
+    /// as well, or `UNACCEPTABLE_URL` is thrown. If the list does not allow the namenode, the client is of a disk
+    /// that the server uses nevertheless (a disk of the server configuration, or a disk from before the list excluded it,
+    /// see `RemoteHostFilterCheck`), and the list is not applied to its datanodes either, so that its tables can be read.
     void checkDatanodeAddress(const String & host, UInt32 port) const;
 
     /// `hadoop.security.authentication`: `simple` or `kerberos`.
@@ -103,6 +109,8 @@ struct ClientSettings
 
     const Configuration config;
     const RemoteHostFilter * const remote_host_filter;
+    const String namenode_host;
+    const UInt16 namenode_port;
 };
 
 }

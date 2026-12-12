@@ -4,6 +4,7 @@
 #include <Common/RemoteHostFilter.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/String.h>
+#include <Poco/URI.h>
 #include <Poco/Util/XMLConfiguration.h>
 
 #include <boost/algorithm/string/split.hpp>
@@ -113,9 +114,12 @@ static T getPositive(const Configuration & config, const String & key, Int64 def
     return static_cast<T>(value);
 }
 
-ClientSettings::ClientSettings(const Configuration & config_, const RemoteHostFilter * remote_host_filter_)
+ClientSettings::ClientSettings(
+    const Configuration & config_, const RemoteHostFilter * remote_host_filter_, const String & namenode_host_, UInt16 namenode_port_)
     : config(config_)
     , remote_host_filter(remote_host_filter_)
+    , namenode_host(namenode_host_)
+    , namenode_port(namenode_port_)
 {
     const String authentication = config.getString("hadoop.security.authentication", "simple");
     if (Poco::icompare(authentication, "kerberos") == 0)
@@ -183,6 +187,16 @@ void ClientSettings::checkDatanodeAddress(const String & host, UInt32 port) cons
 {
     if (!remote_host_filter)
         return;
+
+    /// The same question as when a table or a disk with this URI is created. It is asked every time, and not once,
+    /// because the list can be changed while the client is in use.
+    Poco::URI namenode_uri;
+    namenode_uri.setScheme("hdfs");
+    namenode_uri.setHost(namenode_host);
+    namenode_uri.setPort(namenode_port);
+    if (!remote_host_filter->checkURL(namenode_uri, /* throw_on_error= */ false))
+        return;
+
     try
     {
         remote_host_filter->checkHostAndPort(host, std::to_string(port));

@@ -64,7 +64,7 @@ bool isErasureCoded(const std::optional<ErasureCodingPolicy> & policy)
 std::shared_ptr<Client> Client::create(
     const String & host, UInt16 port, Credentials credentials, const Configuration & configuration, const RemoteHostFilter * remote_host_filter)
 {
-    auto settings = std::make_shared<const ClientSettings>(configuration, remote_host_filter);
+    auto settings = std::make_shared<const ClientSettings>(configuration, remote_host_filter, host, port);
 
     VectorWithMemoryTracking<std::pair<String, UInt16>> namenodes;
     if (port != 0)

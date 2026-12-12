@@ -212,7 +212,8 @@ HDFS::ClientPtr createHDFSClient(const HDFSClientParameters & parameters)
     const auto & kerberos = parameters.kerberos;
     const auto & user = parameters.user;
 
-    const HDFS::ClientSettings settings(configuration);
+    /// Only for the settings of Kerberos: the client makes its own settings, with the filter of the hosts.
+    const HDFS::ClientSettings settings(configuration, /* remote_host_filter_= */ nullptr, parameters.host, parameters.port);
     HDFS::Credentials credentials;
     credentials.use_kerberos = settings.use_kerberos;
     credentials.kerberos_ticket_cache_path = settings.kerberos_ticket_cache_path;
@@ -241,8 +242,8 @@ HDFS::ClientPtr createHDFSClient(const HDFSClientParameters & parameters)
             credentials.user = user.empty() ? getProcessUserName() : user;
     }
 
-    /// The client connects to the datanodes that the namenode returns, and they are checked with `remote_url_allow_hosts`.
-    /// There is no global context without the server, for example, in the examples.
+    /// The client connects to the datanodes that the namenode returns, and they are checked with `remote_url_allow_hosts`,
+    /// see `HDFS::ClientSettings::checkDatanodeAddress`. There is no global context without the server, for example, in the examples.
     const auto global_context = Context::getGlobalContextInstance();
     const RemoteHostFilter * remote_host_filter = global_context ? &global_context->getRemoteHostFilter() : nullptr;
     return HDFS::Client::create(parameters.host, parameters.port, std::move(credentials), configuration, remote_host_filter);
