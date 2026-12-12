@@ -1554,7 +1554,7 @@ void fillClientConfig(
     {
         try
         {
-            Context::getGlobalContextInstance()->getRemoteHostFilter().checkHostAndPort(host, toString(port));
+            StorageKafkaUtils::checkBrokerAddress(Context::getGlobalContextInstance()->getRemoteHostFilter(), host, port);
         }
         catch (const Exception & e)
         {
