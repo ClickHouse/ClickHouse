@@ -20,6 +20,8 @@ enum MergeTreeSequentialSourceType
 /// Create stream for reading single part from MergeTree.
 /// If the part has lightweight delete mask then the deleted rows are filtered out.
 /// `allow_remote_fs_prefetch`: if false, the source does not prefetch at all.
+/// `one_granule_per_block`: if false, a block of a wide part takes the consecutive granules of a range while they fit
+/// into `merge_max_block_size` rows and `merge_max_block_size_bytes`, and it is at least one granule.
 Pipe createMergeTreeSequentialSource(
     MergeTreeSequentialSourceType type,
     const MergeTreeData & storage,
@@ -32,7 +34,8 @@ Pipe createMergeTreeSequentialSource(
     std::shared_ptr<std::atomic<size_t>> filtered_rows_count,
     bool apply_deleted_mask,
     bool read_with_direct_io,
-    bool allow_remote_fs_prefetch);
+    bool allow_remote_fs_prefetch,
+    bool one_granule_per_block);
 
 class QueryPlan;
 class QueryPipeline;
@@ -51,6 +54,7 @@ void createReadFromPartStep(
     std::optional<ActionsDAG> filter,
     bool read_with_direct_io,
     bool allow_remote_fs_prefetch,
+    bool one_granule_per_block,
     ContextPtr context,
     LoggerPtr log);
 
