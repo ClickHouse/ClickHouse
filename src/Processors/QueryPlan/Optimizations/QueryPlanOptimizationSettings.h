@@ -255,6 +255,7 @@ struct QueryPlanOptimizationSettings
     bool optimize_lazy_materialization_for_object_storage = false;
     bool optimize_lazy_materialization_for_file = false;
     bool lazy_materialization_for_join = false;
+    bool lazy_materialization_with_ties = false;
     size_t max_limit_for_lazy_materialization = 0;
 
     /// If lazy FINAL optimization for ReplacingMergeTree is enabled
