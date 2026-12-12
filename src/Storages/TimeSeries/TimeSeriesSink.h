@@ -73,8 +73,9 @@ private:
     void consumeMetricFamilies(const Block & block);
 
     /// Makes the tags block from the time series marked in `filter` (`num_time_series` of them): the `id` column calculated
-    /// by the id generator, the columns `metric_name` and the columns from the `tags_to_columns` setting, `tags`,
-    /// and `min_time`, `max_time` if the tags table stores them (tables of earlier versions).
+    /// by the id generator, the columns `metric_name` and the columns from the `tags_to_columns` setting (unless
+    /// `fill_columns_from_tags_after_deduplication` is set), `tags`, and `min_time`, `max_time` if the tags table stores them
+    /// (tables of earlier versions).
     Block makeTagsBlock(
         IColumn::FilterView filter,
         size_t num_time_series,
@@ -111,6 +112,13 @@ private:
 
     /// True when the resolved id-generator references the `all_tags` identifier.
     bool id_generator_uses_all_tags = false;
+
+    /// True when the id is calculated by the canonical expression from all the tags, so it identifies the whole row of the tags table.
+    bool id_identifies_tags_row = false;
+
+    /// True when the id-generator doesn't use the columns filled from the tags (`metric_name` and the columns from the
+    /// `tags_to_columns` setting): then they are filled only for the rows left after the deduplication.
+    bool fill_columns_from_tags_after_deduplication = false;
 
     /// Precomputed ExpressionActions for calculating the "id" column from a tags block.
     std::shared_ptr<ExpressionActions> calculate_id_actions;

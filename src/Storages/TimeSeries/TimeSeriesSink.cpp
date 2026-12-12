@@ -118,9 +118,12 @@ namespace
     {
         for (const auto & [tag_name, tag_value] : sorted_tags)
         {
-            auto it = columns_by_tag_name.find(tag_name);
-            if (it != columns_by_tag_name.end())
-                it->second->insertData(tag_value.data(), tag_value.size());
+            if (!columns_by_tag_name.empty())
+            {
+                auto it = columns_by_tag_name.find(tag_name);
+                if (it != columns_by_tag_name.end())
+                    it->second->insertData(tag_value.data(), tag_value.size());
+            }
 
             /// The "tags" column gets all the tags, including the metric name and the tags
             /// which are also stored in dedicated columns.
@@ -175,6 +178,69 @@ namespace
                 sorted_tags,
                 out_tags_names, out_tags_values, out_tags_offsets,
                 columns_by_tag_name);
+        }
+    }
+
+    /// The columns of the tags block filled from the tags: `metric_name` and the columns from the `tags_to_columns` setting.
+    struct ColumnsFromTags
+    {
+        std::vector<std::tuple<String, MutableColumnPtr, DataTypePtr>> columns;
+        std::unordered_map<std::string_view, IColumn *> columns_by_tag_name;
+    };
+
+    /// Creates empty columns filled from the tags, with the types from `tags_header`.
+    ColumnsFromTags createColumnsFromTags(const Block & tags_header, const Map & tags_to_columns, size_t num_rows)
+    {
+        ColumnsFromTags res;
+
+        auto add_tag_column = [&](std::string_view tag_name, const String & column_name)
+        {
+            auto type = tags_header.getByName(column_name).type;
+            auto column = type->createColumn();
+            column->reserve(num_rows);
+            res.columns_by_tag_name[tag_name] = column.get();
+            res.columns.emplace_back(column_name, std::move(column), std::move(type));
+        };
+
+        add_tag_column(TimeSeriesTagNames::MetricName, TimeSeriesColumnNames::MetricName);
+
+        for (const auto & tag_name_and_column_name : tags_to_columns)
+        {
+            const auto & tuple = tag_name_and_column_name.safeGet<Tuple>();
+            add_tag_column(tuple.at(0).safeGet<String>(), tuple.at(1).safeGet<String>());
+        }
+
+        return res;
+    }
+
+    /// Fills `columns_by_tag_name` from the column `tags`, whose maps are sorted already (see fillTagsColumns),
+    /// with the same values as insertSortedTagsToColumns.
+    void fillColumnsFromTagsColumn(const IColumn & tags_column, const std::unordered_map<std::string_view, IColumn *> & columns_by_tag_name)
+    {
+        const auto & tags_nested = assert_cast<const ColumnMap &>(tags_column).getNestedColumn();
+        const auto & tags_tuple = assert_cast<const ColumnTuple &>(tags_nested.getData());
+        const IColumn & tags_names = tags_tuple.getColumn(0);
+        const IColumn & tags_values = tags_tuple.getColumn(1);
+        ColumnArray::OffsetsView tags_offsets = tags_nested.getOffsets();
+
+        for (size_t row = 0; row != tags_offsets.size(); ++row)
+        {
+            const size_t tags_start = (row == 0) ? 0 : tags_offsets[row - 1];
+            for (size_t j = tags_start; j != tags_offsets[row]; ++j)
+            {
+                auto it = columns_by_tag_name.find(tags_names.getDataAt(j));
+                if (it != columns_by_tag_name.end())
+                {
+                    std::string_view tag_value = tags_values.getDataAt(j);
+                    it->second->insertData(tag_value.data(), tag_value.size());
+                }
+            }
+
+            for (IColumn * column : std::views::values(columns_by_tag_name))
+            {
+                if (column->size() <= row)
+                    column->insertDefault();
+            }
         }
     }
 
@@ -921,6 +987,7 @@ namespace
 
         VectorWithMemoryTracking<Int64> buckets_of_series;
         size_t num_rows = 0;
+        bool one_bucket_per_series = true;
         for (size_t i = 0; i < filter.size(); ++i)
         {
             if (!filter[i])
@@ -950,12 +1017,17 @@ namespace
                 bucket_column->insert(bucket_to_field(bucket));
             num_rows += buckets_of_series.size();
             replicate_offsets.push_back(num_rows);
+            one_bucket_per_series &= (buckets_of_series.size() == 1);
         }
         chassert(replicate_offsets.size() == tags_block.rows());
 
+        /// Usually each series has samples in one bucket only, then the rows are not copied.
         Block res;
         for (const auto & column : tags_block)
-            res.insert(ColumnWithTypeAndName{column.column->replicate(replicate_offsets), column.type, column.name});
+        {
+            auto res_column = one_bucket_per_series ? column.column : column.column->replicate(replicate_offsets);
+            res.insert(ColumnWithTypeAndName{std::move(res_column), column.type, column.name});
+        }
         res.insert(ColumnWithTypeAndName{std::move(bucket_column), timestamp_type, TimeSeriesColumnNames::Bucket});
         return res;
     }
@@ -1229,9 +1301,18 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
         id_generator = TimeSeriesIDGenerator::getDefault(id_type, time_series_storage.getStorageID());
     id_generator_uses_all_tags = TimeSeriesIDGenerator::usesAllTags(id_generator);
 
-    /// Build the tags header WITHOUT the "id" column (matches what consume() produces before ID calculation).
+    /// The canonical expression hashes all the tags, and the other columns of the tags table are filled from the tags,
+    /// so the id identifies the whole row and the deduplication cache compares the keys only. A 64-bit hash isn't trusted
+    /// with that: two series with the same such id must keep writing their own tags rows.
+    auto canonical_id_generator = TimeSeriesIDGenerator::tryGetDefault(id_type);
+    id_identifies_tags_row = canonical_id_generator && !settings.hasMinTimeAndMaxTimeInTagsTable()
+        && !WhichDataType(removeLowCardinality(id_type)).isUInt64()
+        && (id_generator->formatWithSecretsOneLine() == canonical_id_generator->formatWithSecretsOneLine());
+
+    /// Build the tags header WITHOUT the "id" column (the columns of the block the tags pipeline gets, besides "id" and "bucket").
     auto metric_name_type = tags_target_metadata->columns.get(TimeSeriesColumnNames::MetricName).type;
     tags_header_before_id.insert(ColumnWithTypeAndName{metric_name_type, TimeSeriesColumnNames::MetricName});
+    Names columns_from_tags{TimeSeriesColumnNames::MetricName};
 
     const Map & tags_to_columns = settings[TimeSeriesSetting::tags_to_columns];
     for (const auto & tag_name_and_column_name : tags_to_columns)
@@ -1240,6 +1321,7 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
         const auto & column_name = tuple.at(1).safeGet<String>();
         auto column_type = tags_target_metadata->columns.get(column_name).type;
         tags_header_before_id.insert(ColumnWithTypeAndName{column_type, column_name});
+        columns_from_tags.push_back(column_name);
     }
 
     auto tags_map_type = typeid_cast<boost::intrusive_ptr<const DataTypeMap>>(tags_target_metadata->columns.get(TimeSeriesColumnNames::Tags).type);
@@ -1293,6 +1375,15 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
         id_header.getNamesAndTypesList(),
         ColumnsDescription{id_column_description},
         getContext());
+
+    /// The columns filled from the tags are needed before the deduplication only if the id is calculated from them.
+    calculate_id_dag.removeUnusedActions(/* allow_remove_inputs = */ true);
+    const Names id_source_columns = calculate_id_dag.getRequiredColumnsNames();
+    fill_columns_from_tags_after_deduplication = std::ranges::none_of(columns_from_tags, [&](const String & column_name)
+    {
+        return std::ranges::find(id_source_columns, column_name) != id_source_columns.end();
+    });
+
     auto calculate_id_result_columns = calculate_id_dag.getResultColumns();
     calculate_id_actions = std::make_shared<ExpressionActions>(std::move(calculate_id_dag));
 
@@ -1401,28 +1492,11 @@ Block TimeSeriesSink::makeTagsBlock(
     IColumn::OffsetsView ts_offsets,
     const IColumn & ts_timestamps) const
 {
-    /// Build the columns for the tags block.
-    std::vector<std::tuple<String, MutableColumnPtr, DataTypePtr>> columns_by_tag_name_holder;
-    std::unordered_map<std::string_view, IColumn *> columns_by_tag_name;
-
-    auto add_tag_column = [&](std::string_view tag_name, const String & column_name)
-    {
-        auto type = tags_header_before_id.getByName(column_name).type;
-        auto column = type->createColumn();
-        column->reserve(num_time_series);
-        columns_by_tag_name[tag_name] = column.get();
-        columns_by_tag_name_holder.emplace_back(column_name, std::move(column), std::move(type));
-    };
-
-    add_tag_column(TimeSeriesTagNames::MetricName, TimeSeriesColumnNames::MetricName);
-
+    /// Build the columns for the tags block, the columns filled from the tags only if they're not filled after the deduplication.
     const auto & settings = *time_series_settings;
-    const Map & tags_to_columns = settings[TimeSeriesSetting::tags_to_columns];
-    for (const auto & tag_name_and_column_name : tags_to_columns)
-    {
-        const auto & tuple = tag_name_and_column_name.safeGet<Tuple>();
-        add_tag_column(tuple.at(0).safeGet<String>(), tuple.at(1).safeGet<String>());
-    }
+    ColumnsFromTags columns_from_tags;
+    if (!fill_columns_from_tags_after_deduplication)
+        columns_from_tags = createColumnsFromTags(tags_header_before_id, settings[TimeSeriesSetting::tags_to_columns], num_time_series);
 
     auto tags_map_type = typeid_cast<boost::intrusive_ptr<const DataTypeMap>>(tags_header_before_id.getByName(TimeSeriesColumnNames::Tags).type);
     auto new_tags_names = tags_map_type->getKeyType()->createColumn();
@@ -1437,7 +1511,7 @@ Block TimeSeriesSink::makeTagsBlock(
         metric_name_column,
         tags_offsets, tags_keys, tags_values,
         *new_tags_names, *new_tags_values, *new_tags_offsets,
-        columns_by_tag_name);
+        columns_from_tags.columns_by_tag_name);
 
     /// Fill min_time and max_time columns if the tags table stores them (tables of earlier versions).
     MutableColumnPtr min_time_column;
@@ -1455,7 +1529,7 @@ Block TimeSeriesSink::makeTagsBlock(
 
     /// Assemble the tags block.
     Block tags_block;
-    for (auto & [column_name, column, type] : columns_by_tag_name_holder)
+    for (auto & [column_name, column, type] : columns_from_tags.columns)
         tags_block.insert(ColumnWithTypeAndName{std::move(column), type, column_name});
 
     Columns new_tags_tuples_columns;
@@ -1578,12 +1652,25 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
         {
             /// A table with a row per time bucket identifies a row by the time series and the bucket.
             const size_t bucket_column_index = tags_block.getPositionByName(TimeSeriesColumnNames::Bucket);
-            tags_block = tags_deduplication_cache->filterOutWrittenRows(tags_block, std::pair{id_column_index, bucket_column_index}, pending_tags);
+            tags_block = tags_deduplication_cache->filterOutWrittenRows(
+                tags_block, std::pair{id_column_index, bucket_column_index}, pending_tags, /* filter = */ {}, id_identifies_tags_row);
         }
         else
         {
-            tags_block = tags_deduplication_cache->filterOutWrittenRows(tags_block, id_column_index, pending_tags);
+            tags_block = tags_deduplication_cache->filterOutWrittenRows(
+                tags_block, id_column_index, pending_tags, /* filter = */ {}, id_identifies_tags_row);
         }
+    }
+
+    /// The columns filled from the tags are added after the `id` column for the rows being written only.
+    if (fill_columns_from_tags_after_deduplication && tags_block.rows())
+    {
+        auto columns_from_tags = createColumnsFromTags(
+            tags_header_before_id, (*time_series_settings)[TimeSeriesSetting::tags_to_columns], tags_block.rows());
+        fillColumnsFromTagsColumn(*tags_block.getByName(TimeSeriesColumnNames::Tags).column, columns_from_tags.columns_by_tag_name);
+        size_t position = tags_block.getPositionByName(TimeSeriesColumnNames::ID) + 1;
+        for (auto & [column_name, column, type] : columns_from_tags.columns)
+            tags_block.insert(position++, ColumnWithTypeAndName{std::move(column), type, column_name});
     }
 
     /// Tags are pushed first so that if the samples insert fails,
