@@ -18,11 +18,10 @@ private:
     /// Cached `nested->supportsPooling`, so that the check is O(1) instead of a walk over the whole nested
     /// chain: `create` asks it of every level, which is quadratic in the depth for a deeply nested `Array`.
     bool nested_supports_pooling;
+    /// Whether the elements are empty tuples or tuples of them, which are serialized as no bytes.
+    bool elements_are_empty_tuples;
 
-    SerializationArray(const SerializationPtr & nested_, const DataTypePtr & nested_type_)
-        : nested(nested_), nested_type(nested_type_), nested_supports_pooling(nested->supportsPooling())
-    {
-    }
+    SerializationArray(const SerializationPtr & nested_, const DataTypePtr & nested_type_);
 
 public:
     static UInt128 getHash(const SerializationPtr & nested_);
