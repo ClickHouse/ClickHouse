@@ -1224,6 +1224,8 @@ struct HashMethodHashed
         size_t rows_end = 0;
         /// The number of rows of a run that match `last_row` one by one before its next rows are searched for.
         size_t scan_after = min_rows;
+        /// The rows a state that skips rows is never asked about, if known.
+        const UInt8 * skipped_rows = nullptr;
         bool enabled = false;
     };
     struct NoPreparedKeys {};
@@ -1239,9 +1241,8 @@ struct HashMethodHashed
         {
             prepared.rows_end = std::min(rows.end, key_columns.empty() ? 0 : key_columns[0]->size());
             prepared.enabled = !rows.skips_rows && prepared.rows_end >= rows.begin + PreparedKeys::min_rows;
-            /// A state that skips rows never scans: a scan would read rows that are never asked about.
             if (rows.skips_rows)
-                prepared.scan_after = std::numeric_limits<size_t>::max();
+                setSkippedRows(rows);
         }
     }
 
@@ -1321,7 +1322,15 @@ private:
 
     NO_INLINE void prepareRun(size_t row) requires (prepare_keys)
     {
-        const size_t end = key_slices.endOfEqualRows(row, std::min(prepared.rows_end, row + 1 + PreparedKeys::max_rows));
+        size_t end = std::min(prepared.rows_end, row + 1 + PreparedKeys::max_rows);
+        /// A state that skips rows scans no skipped row.
+        if (prepared.skipped_rows)
+        {
+            end = nextSkippedRow(row + 1, end);
+            if (end - row - 1 < prepared.scan_after)
+                end = row + 1;
+        }
+        end = key_slices.endOfEqualRows(row, end);
         prepared.begin = row + 1;
         prepared.size = end - prepared.begin;
         if (prepared.size)
@@ -1330,7 +1339,30 @@ private:
         if (prepared.size >= prepared.scan_after)
             prepared.scan_after = PreparedKeys::min_rows;
         else
+        {
             prepared.scan_after = std::min(2 * prepared.scan_after, PreparedKeys::max_rows);
+            /// A state that skips rows may look up no other row of this run, so count the next `scan_after` rows from this one.
+            last_row = row;
+        }
+    }
+
+    /// The first row in [begin, end) that a state that skips rows is not asked about, or `end`.
+    [[nodiscard]] size_t nextSkippedRow(size_t begin, size_t end) const requires (prepare_keys)
+    {
+        while (begin + 8 <= end && unalignedLoad<UInt64>(prepared.skipped_rows + begin) == 0)
+            begin += 8;
+        while (begin < end && !prepared.skipped_rows[begin])
+            ++begin;
+        return begin;
+    }
+
+    /// No scan without the skipped rows or byte-comparable keys; a block that skips no row scans like a state that skips none.
+    NO_INLINE void setSkippedRows(const RowRange & rows) requires (prepare_keys)
+    {
+        if (!rows.skipped_rows || !key_slices.isUsable())
+            prepared.scan_after = std::numeric_limits<size_t>::max();
+        else if (prepared.rows_end > rows.begin && !memoryIsZero(rows.skipped_rows, rows.begin, prepared.rows_end))
+            prepared.skipped_rows = rows.skipped_rows;
     }
 
     NO_INLINE void prepareKeys(size_t row) requires (prepare_keys)
