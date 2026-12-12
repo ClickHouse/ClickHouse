@@ -3405,10 +3405,11 @@ Determine which side of the join should be the build table (also called inner, t
 - 'true': Always swap tables (the left table is the build table).
 )", 0, \
         {"24.12", "false", "auto", "New setting. Right table was always chosen before."}) \
-DECLARE(UInt64, query_plan_optimize_join_order_limit, 10, R"(
+DECLARE(UInt64, query_plan_optimize_join_order_limit, 12, R"(
 Optimize the order of joins within the same subquery. Currently only supported for very limited cases.
 Value is the maximum number of tables to optimize.
 )", 0, \
+        {"26.12", 10, 12, "Reorder up to 12 tables of a join together, as many as the DPsub join order algorithm plans"}, \
         {"25.12", 1, 10, "Allow JOIN reordering with more tables by default"}, \
         {"25.9", 1, 1, "New setting"}) \
 DECLARE(UInt64, query_plan_optimize_join_order_max_searched_plans, 100000, R"(

@@ -26,7 +26,7 @@ In ClickHouse Cloud, the service-level `compatibility` value is fixed when the s
 | `use_statistics_for_part_pruning` | `1` | `0` | `0` |
 | `enable_join_transitive_predicates` | `1` | `0` | `0` |
 | `enable_join_runtime_filters` | `1` | `1` | `0` |
-| `query_plan_optimize_join_order_limit` | `10` | `10` | `1` |
+| `query_plan_optimize_join_order_limit` | `12` | `10` | `1` |
 
 The default of `auto_statistics_types` became non-empty in 26.4, and `allow_statistics` was turned on in 26.3. `use_statistics` stays on with every value of `compatibility`, which is why statistics are used once they are there.
 
