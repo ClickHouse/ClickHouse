@@ -1,0 +1,24 @@
+499999500000
+499999500000
+200000
+200000
+300000
+300000
+499999500000
+499999500000
+499999500000
+499999500000
+0
+0
+probe_asof_1	0
+probe_asof_2	1
+probe_having_1	0
+probe_having_2	1
+probe_reset_1	0
+probe_reset_2	1
+probe_reset_scalar_1	1
+probe_reset_scalar_2	1
+probe_where_plan_1	0
+probe_where_plan_2	1
+probe_where_query_1	0
+probe_where_query_2	1

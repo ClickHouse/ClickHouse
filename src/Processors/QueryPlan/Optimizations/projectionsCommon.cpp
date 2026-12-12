@@ -538,7 +538,7 @@ bool analyzeProjectionCandidate(
 
     /// Under `force_primary_key` a scan must be restricted by the primary key of whatever is read.
     /// Only check after filterPartsByProjection to still utilize parts pruning
-    if (context->getSettingsRef()[Setting::force_primary_key] && !projection_result_ptr->pk_condition_useful)
+    if (context->forcesPrimaryKey() && !projection_result_ptr->pk_condition_useful)
         return false;
 
     candidate.selected_parts = projection_result_ptr->selected_parts;
@@ -678,7 +678,7 @@ void filterPartsAndCollectProjectionCandidates(
     /// otherwise let a full-scan projection read in. Part-level pruning below stays: it only removes
     /// parent parts whose ranges are proven empty and reads nothing from the projection.
     bool projection_index_allowed
-        = !context->getSettingsRef()[Setting::force_primary_key] || projection_result_ptr->pk_condition_useful;
+        = !context->forcesPrimaryKey() || projection_result_ptr->pk_condition_useful;
 
     auto & desc = reading.getProjectionIndexReadDescription();
     bool in_use = false;
