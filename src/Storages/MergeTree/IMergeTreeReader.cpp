@@ -414,7 +414,7 @@ ColumnPtr IMergeTreeReader::evaluateFrozenDefaultExpression(
 
     /// The expression is analyzed against the columns of a block, and there must be at least one. The expression reads
     /// none, so the only column is a placeholder, whose single row is the row the expression is evaluated for.
-    auto placeholder_type = std::make_shared<DataTypeUInt8>();
+    auto placeholder_type = make_intrusive<DataTypeUInt8>();
     Block block{{placeholder_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst(), placeholder_type, column_name + "_placeholder"}};
 
     auto context = createContextForDefaultExpressions();
