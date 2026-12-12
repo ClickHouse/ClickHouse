@@ -519,19 +519,23 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     const bool stops_reading_early = reading_in_order
         || (limit_above_reading && analyzed_result && limit_above_reading < analyzed_result->selected_rows);
 
+    /// The set-building plan re-reads rows by address, which a table column `_part_offset` or `_part_starting_offset` hides.
+    const auto & columns = metadata_snapshot->getColumns();
+    const bool can_read_rows_again = !(columns.has("_part_offset") || columns.has("_part_starting_offset"));
+
     /// Split parts into non-intersecting (unique key ranges, no FINAL needed) and
     /// intersecting (overlapping, need FINAL). This avoids running the expensive
     /// aggregation-based FINAL on parts that have no duplicates.
     /// When all parts are non-intersecting, replaceNodeWithPlan is called inside
     /// and fully_replaced is set — in that case we're done.
     auto split_result = trySplitNonIntersectingParts(
-        reading_step, analyzed_result, filter_step, read_node, query_plan, /*allow_partial_split=*/ !stops_reading_early);
+        reading_step, analyzed_result, filter_step, read_node, query_plan, /*allow_partial_split=*/ !stops_reading_early && can_read_rows_again);
 
     if (split_result.fully_replaced)
         return;
 
     /// `trySplitNonIntersectingParts` can return before running these checks, e.g. for a `Nullable` key.
-    if (stops_reading_early || !reading_step->getIndexReadTasks().empty())
+    if (stops_reading_early || !can_read_rows_again || !reading_step->getIndexReadTasks().empty())
         return;
 
     const auto & context = reading_step->getContext();

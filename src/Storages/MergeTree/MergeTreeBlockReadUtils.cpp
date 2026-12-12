@@ -493,6 +493,7 @@ void addPatchPartsColumns(
 
     NameSet required_key_columns;
     result.patch_columns.resize(patch_parts.size());
+    const bool table_has_part_offset_column = storage_snapshot->metadata->getColumns().has("_part_offset");
 
     for (size_t i = 0; i < patch_parts.size(); ++i)
     {
@@ -524,7 +525,13 @@ void addPatchPartsColumns(
 
         auto patch_key_columns = getKeyColumnsRequiredForPatch(patch_parts[i]);
         patch_columns_to_read_set.insert(patch_key_columns.begin(), patch_key_columns.end());
-        required_key_columns.insert(patch_key_columns.begin(), patch_key_columns.end());
+
+        for (const auto & key_column_name : patch_key_columns)
+        {
+            /// The range reader supplies the row offsets when a column of the table hides `_part_offset`.
+            if (patch_parts[i].mode != PatchMode::Merge || key_column_name != "_part_offset" || !table_has_part_offset_column)
+                required_key_columns.insert(key_column_name);
+        }
 
         Names patch_columns_to_read_names(patch_columns_to_read_set.begin(), patch_columns_to_read_set.end());
 
