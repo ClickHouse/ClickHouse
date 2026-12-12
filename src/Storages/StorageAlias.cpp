@@ -2,6 +2,7 @@
 #include <Storages/AlterCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageTableProxy.h>
+#include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Context.h>
@@ -21,6 +22,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <Common/assert_cast.h>
+#include <base/scope_guard.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 #include <Databases/IDatabase.h>
@@ -405,6 +407,12 @@ SinkToStoragePtr StorageAlias::write(
     return std::make_shared<AliasSink>(*this, local_context, target_metadata, async_insert);
 }
 
+static void releaseAlterDiskRegistrationsOfTarget(const StoragePtr & target_storage)
+{
+    if (auto merge_tree = castStorage<MergeTreeData>(target_storage, DeferredTable::Load))
+        merge_tree->releaseAlterDiskRegistrations();
+}
+
 void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
     /// `InterpreterAlterQuery` checks the export grants (`SELECT` on the table and its row policy) on the name in the query,
@@ -422,7 +430,14 @@ void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextP
         }
     }
 
-    getTargetTable()->checkAlterIsPossible(commands, local_context);
+    /// The check of a `MergeTree` target may register a new custom disk for the `ALTER` (see `MergeTreeData::checkAlterEligibility`),
+    /// so check the access to the target before it, as `alter` does. `alter` checks the commands against the target again under its
+    /// alter lock, so the registration is not needed after this check: release it under the alter lock of the target, so that it
+    /// cannot release the registrations of a concurrent `ALTER` of the target itself.
+    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
+    auto target_alter_lock = target_storage->lockForAlter(local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
+    SCOPE_EXIT({ releaseAlterDiskRegistrationsOfTarget(target_storage); });
+    target_storage->checkAlterIsPossible(commands, local_context);
 }
 
 void StorageAlias::alter(
@@ -471,6 +486,10 @@ void StorageAlias::alter(
     AlterCommands commands = params;
     auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ true);
     commands.prepare(*target_metadata);
+    /// `InterpreterAlterQuery` releases the custom disk registrations kept for the `ALTER` only for the table it
+    /// alters, which is the alias here, so release those of the target. It is done here, under the alter lock of
+    /// the target, so that it cannot release the registrations of a concurrent `ALTER` of the target itself.
+    SCOPE_EXIT({ releaseAlterDiskRegistrationsOfTarget(target_storage); });
     target_storage->checkAlterIsPossible(commands, local_context);
     target_storage->alter(commands, local_context, target_alter_lock, target_ddl_guard);
 }

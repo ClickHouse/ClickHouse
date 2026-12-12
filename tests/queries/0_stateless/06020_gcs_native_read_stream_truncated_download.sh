@@ -109,7 +109,8 @@ ${CLICKHOUSE_CLIENT} -q "SET ${S};
 CREATE TABLE gcs_stream (x UInt64 CODEC(NONE)) ENGINE = MergeTree ORDER BY tuple()
 SETTINGS disk = disk(name = 'gcs_${CLICKHOUSE_DATABASE}', type = gcs,
     endpoint = 'http://127.0.0.1:${PORT}/bucket1/${CLICKHOUSE_DATABASE}/',
-    use_environment_credentials = 0, skip_access_check = 1, retry_attempts = 0), index_granularity = 8192,
+    use_environment_credentials = 0, skip_access_check = 1, retry_attempts = 0, wait_for_blob_removal = 1),
+    index_granularity = 8192,
     min_bytes_for_wide_part = 0, min_compress_block_size = 65536, max_compress_block_size = 65536;
 INSERT INTO gcs_stream SELECT number FROM numbers(65536);
 SELECT count() FROM gcs_stream WHERE x % 2 = 1 SETTINGS ${S};"
@@ -120,11 +121,11 @@ ${CLICKHOUSE_CURL} -s "http://127.0.0.1:${PORT}/truncate" > /dev/null
 # the truncated download must still fail it rather than answer out of a short object.
 ${CLICKHOUSE_CLIENT} -q "SELECT x FROM gcs_stream LIMIT 1 SETTINGS ${S};" 2>&1 | grep -o -m 1 GOOGLE_CLOUD_ERROR
 
-# Heal the API, then wait for the deferred blob removals of the drop (as 05345 does): CI sets
-# `disk_transaction_wait_for_blob_removal=false`, so the killer thread would outlive the fixture. The
-# database is dropped before the wait, not after it: the stress test may ignore the `DROP TABLE`, and
-# then the table and its blobs go with the database, so the wait must come last to cover them.
+# Heal the API, then drop the table and the database. CI sets `disk_transaction_wait_for_blob_removal=false`, so
+# the disk sets `wait_for_blob_removal`: a drop waits for the removal of its blobs, and no removal outlives the
+# fixture. The database is dropped too: the stress test may ignore the `DROP TABLE`, and then the table and its
+# blobs go with the database. `SYSTEM WAIT BLOBS CLEANUP` cannot be used here: the disk is unregistered together
+# with its last table.
 ${CLICKHOUSE_CURL} -s "http://127.0.0.1:${PORT}/normal" > /dev/null
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE gcs_stream SYNC;
-DROP DATABASE ${MEMORY_DATABASE} SYNC;
-SYSTEM WAIT BLOBS CLEANUP 'gcs_${CLICKHOUSE_DATABASE}';"
+DROP DATABASE ${MEMORY_DATABASE} SYNC;"

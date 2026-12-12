@@ -14,11 +14,11 @@ namespace ErrorCodes
     extern const int INVALID_SETTING_VALUE;
 }
 
-String getDiskName(ASTStorage & storage_def, ContextPtr context)
+std::pair<DiskPtr, CustomDiskRegistrationPtr> getLogFamilyDiskWithCustomDiskRegistration(const StorageFactory::Arguments & args)
 {
-    if (storage_def.settings)
+    if (args.storage_def->settings)
     {
-        SettingsChanges changes = storage_def.settings->changes;
+        SettingsChanges changes = args.storage_def->settings->changes;
 
         const auto disk_change
             = std::find_if(changes.begin(), changes.end(), [&](const SettingChange & change) { return change.name == "disk"; });
@@ -38,17 +38,16 @@ String getDiskName(ASTStorage & storage_def, ContextPtr context)
         if (disk_change != changes.end())
         {
             DiskFromAST::ensureDiskIsNotInline(disk_change->value);
-            return disk_change->value.safeGet<String>();
+            return args.getDiskWithCustomDiskRegistration(disk_change->value.safeGet<String>());
         }
 
+        /// The disk is taken from the policy itself, not looked up again by its name: a custom disk may be released
+        /// and created again with the same name in between, e.g. for `storage_policy = '__<disk>'`.
         if (storage_policy_change != changes.end())
-        {
-            auto policy = context->getStoragePolicy(storage_policy_change->value.safeGet<String>());
-            return policy->getDisks()[0]->getName();
-        }
+            return args.getFirstDiskOfStoragePolicyWithCustomDiskRegistration(storage_policy_change->value.safeGet<String>());
     }
 
-    return "default";
+    return args.getDiskWithCustomDiskRegistration("default");
 }
 
 bool StorageLogSettings::hasBuiltin(std::string_view name)

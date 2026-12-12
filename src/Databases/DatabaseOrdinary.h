@@ -2,12 +2,15 @@
 
 #include <Databases/DatabaseMetadataDiskSettings.h>
 #include <Databases/DatabaseOnDisk.h>
+#include <Disks/CustomDiskRegistration.h>
 #include <Storages/TableZnodeInfo.h>
 
 #include <Common/Stopwatch.h>
 
 namespace DB
 {
+
+class StorageTableProxy;
 
 /** Default engine of databases.
   * It stores tables list in filesystem using list of .sql files,
@@ -165,6 +168,31 @@ protected:
     /// metadata scan and consumed by `restoreMetadataAfterConvertingToReplicated` at table startup.
     std::unordered_map<String, ASTPtr> lazy_replicated_create_queries TSA_GUARDED_BY(mutex);
 
+    /// The registrations of the disks defined inline with `disk(...)` that the metadata scan created. They keep the
+    /// disks registered until the tables are loaded and acquire their own registrations, because a table may refer
+    /// by name to a disk that another table defines (e.g. `disk(type = cache, disk = '<name>')`).
+    /// Released when the database is started up or its loading is stopped.
+    CustomDiskRegistrations custom_disk_registrations_of_metadata_scan TSA_GUARDED_BY(mutex);
+
+    /// With `lazy_load_tables`, the stand-ins of the tables defining a disk inline with `disk(...)`, see
+    /// `loadLazyTablesDefiningDisks`. Not under `mutex`: a table is loaded while the database holds `mutex`, e.g. by
+    /// `RENAME TABLE` of an `Atomic` database, which asks the table for its data paths.
+    mutable std::mutex lazy_tables_defining_disks_mutex;
+    struct LazyTableDefiningDisks
+    {
+        std::weak_ptr<StorageTableProxy> table;
+        /// The CREATE query from the metadata, to find the names of the disks the table defines.
+        ASTPtr create_query;
+    };
+    std::vector<LazyTableDefiningDisks> lazy_tables_defining_disks TSA_GUARDED_BY(lazy_tables_defining_disks_mutex);
+
+public:
+    /// With `lazy_load_tables`, loads the tables defining the disks `missing_disks` inline with `disk(...)` that are not
+    /// loaded yet, together with the tables defining the disks those refer to by name. Called before a table referring by
+    /// name to disks that do not exist is loaded. Locks neither `mutex` nor a stand-in of a table that does not define a
+    /// disk, so a table loaded while they are held does not wait for them.
+    void loadLazyTablesDefiningDisks(const NameSet & missing_disks) const;
+
 private:
     bool shouldLazyLoad(const ASTCreateQuery & query, const QualifiedTableName & name, LoadingStrictnessLevel mode) const;
     void loadTableLazy(
@@ -175,12 +203,16 @@ private:
 
     void convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const QualifiedTableName & qualified_name, const String & file_name);
     void restoreMetadataAfterConvertingToReplicated(StoragePtr table, const QualifiedTableName & name);
+    void releaseCustomDiskRegistrationsOfMetadataScan();
     /// The flag lives in the table's data directory. Take the create query for a table that is not
     /// attached yet: the data path then comes from the UUID in the query, whereas the name overload
     /// resolves the path through the database's attached-table map.
     String getConvertToReplicatedFlagPath(const ASTCreateQuery & create_query);
     String getConvertToReplicatedFlagPath(const String & table_name);
-    StoragePolicyPtr getStoragePolicyFromCreateQuery(const ASTCreateQuery & create_query, bool create_custom_disk) const;
+    /// With `create_custom_disk`, `custom_disk_registration` receives the registration of the inline disk, which
+    /// keeps the disk registered while the returned policy is in use.
+    StoragePolicyPtr getStoragePolicyFromCreateQuery(
+        const ASTCreateQuery & create_query, bool create_custom_disk, CustomDiskRegistrationPtr & custom_disk_registration) const;
 };
 
 }

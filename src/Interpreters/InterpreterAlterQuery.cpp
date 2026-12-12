@@ -58,6 +58,7 @@
 
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
+#include <base/scope_guard.h>
 
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
@@ -562,13 +563,23 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
 #endif
 
             bool share_nested = true;
-            if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
+            auto merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load);
+            if (merge_tree)
                 share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 
             alter_commands->prepare(*metadata_snapshot, share_nested);
-            table->checkAlterIsPossible(*alter_commands, context);
-            context->onQueryExecutionStarted();
-            table->alter(*alter_commands, context, alter_lock, ddl_guard);
+            {
+                /// The custom disks kept registered for the duration of the `ALTER` are released when it is finished:
+                /// a new disk defined inline with `disk = disk(...)` that the failed `ALTER` did not take over, and
+                /// the disk of the replaced settings, which a rollback of the in-memory settings would need.
+                SCOPE_EXIT({
+                    if (merge_tree)
+                        merge_tree->releaseAlterDiskRegistrations();
+                });
+                table->checkAlterIsPossible(*alter_commands, context);
+                context->onQueryExecutionStarted();
+                table->alter(*alter_commands, context, alter_lock, ddl_guard);
+            }
             /// The following segments must see the metadata this ALTER committed.
             if (auto metadata_cache = context->getQueryMetadataCache())
                 metadata_cache->clear();

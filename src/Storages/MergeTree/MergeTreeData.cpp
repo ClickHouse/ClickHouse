@@ -7750,12 +7750,14 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     /// setting-dependent projection checks in `checkProperties` validate against what the table WILL
     /// have. This handles RESET SETTING correctly: a dropped override falls back to the default.
     MergeTreeSettingsPtr alter_effective_settings = getSettings();
+    CustomDiskRegistrationPtr new_disk_registration;
     if (new_metadata.hasSettingsChanges())
     {
         auto new_changes = new_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes;
         /// The settings constraints below compare the resolved `disk`, so it is resolved here. A changed
         /// `disk` is a fresh definition and is checked as one, before anything registers the disk unchecked.
-        MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
+        new_disk_registration
+            = MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
         auto copy = getDefaultSettings();
         copy->applyChanges(new_changes, local_context, /*is_loading_from_existing_metadata=*/true);
         if (auto runtime_overrides = getRuntimeSettingsOverrides())
@@ -8015,6 +8017,49 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             }
         }
     }
+
+    /// `changeSettings` resolves the new `disk` again, as an existing definition. Keep the disk checked
+    /// here registered until then, so that another query cannot define a disk with the same name and
+    /// other settings in between, which `changeSettings` would accept with only a warning. The same holds for
+    /// a changed `storage_policy` that names the implicit storage policy of a custom disk (`__<disk>`): without
+    /// the registration, that disk could be released, or released and defined again with other settings,
+    /// before `changeSettings` resolves the policy. Only an `ALTER` that changes one of these settings keeps a
+    /// registration, so the check of an `ALTER` that does not touch them never replaces the one kept here.
+    bool storage_policy_setting_changed = false;
+    if (new_metadata.hasSettingsChanges())
+    {
+        /// `getSettingsChanges` returns a clone, keep it alive while its changes are referenced.
+        const ASTPtr new_settings_ast = new_metadata.getSettingsChanges();
+        const auto & new_changes = new_settings_ast->as<const ASTSetQuery &>().changes;
+        if (const Field * new_policy = new_changes.tryGet("storage_policy"))
+        {
+            const ASTPtr old_settings_ast = old_metadata.hasSettingsChanges() ? old_metadata.getSettingsChanges() : nullptr;
+            const Field * old_policy = old_settings_ast
+                ? old_settings_ast->as<const ASTSetQuery &>().changes.tryGet("storage_policy")
+                : nullptr;
+            storage_policy_setting_changed = !old_policy || *old_policy != *new_policy;
+        }
+    }
+
+    if ((disk_setting_changed || storage_policy_setting_changed) && new_disk_registration)
+    {
+        std::lock_guard lock(pending_alter_disk_registration_mutex);
+        pending_alter_disk_registration = std::move(new_disk_registration);
+    }
+}
+
+void MergeTreeData::releaseAlterDiskRegistrations() const
+{
+    CustomDiskRegistrationPtr pending_registration;
+    CustomDiskRegistrationPtr previous_registration;
+    {
+        std::lock_guard lock(pending_alter_disk_registration_mutex);
+        pending_registration = std::move(pending_alter_disk_registration);
+        previous_registration = std::move(previous_custom_disk_registration);
+    }
+    /// The disks may be released here, outside of the mutex.
+    pending_registration.reset();
+    previous_registration.reset();
 }
 
 static bool hasTextIndexMaterialization(const MutationCommands & commands, StorageMetadataPtr metadata_snapshot)
@@ -8305,8 +8350,12 @@ bool MergeTreeData::containsTableDataOnNewDisk(const DiskPtr & disk) const
 
 void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const
 {
-    MergeTreeSettings::resolveDiskSetting(current_changes, local_context, /*is_loading_from_existing_metadata=*/true);
-    MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
+    /// The registrations keep the disks alive for as long as the checks below need them. A changed
+    /// `disk` is kept alive further, see `pending_alter_disk_registration`.
+    auto current_disk_registration
+        = MergeTreeSettings::resolveDiskSetting(current_changes, local_context, /*is_loading_from_existing_metadata=*/true);
+    auto checked_disk_registration
+        = MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
 
     bool found_disk_setting = false;
     bool found_storage_policy_setting = false;
@@ -8389,7 +8438,9 @@ void MergeTreeData::changeSettings(
         /// They go last, because the definition can repeat a setting and the last value wins.
         if (runtime_overrides)
             new_changes.insert(new_changes.end(), runtime_overrides->begin(), runtime_overrides->end());
-        MergeTreeSettings::resolveDiskSetting(new_changes, getContext(), /*is_loading_from_existing_metadata=*/true);
+        /// The registration keeps a newly defined disk alive, the table takes it over below.
+        auto disk_registration
+            = MergeTreeSettings::resolveDiskSetting(new_changes, getContext(), /*is_loading_from_existing_metadata=*/true);
 
         StoragePolicyPtr new_storage_policy = nullptr;
 
@@ -8455,6 +8506,18 @@ void MergeTreeData::changeSettings(
 
         storage_settings.set(std::move(copy));
         setFilenameRegexpForCachePrewarming(getSettings());
+        /// The registration of the old settings is not dropped here: it may be the last owner of a custom disk,
+        /// and the `ALTER` may still fail to commit the metadata and call `changeSettings` with the old settings
+        /// to roll back, which needs that disk. It is kept until `releaseAlterDiskRegistrations`, or until the
+        /// next call. The registrations replaced here are destroyed outside of the mutex.
+        CustomDiskRegistrationPtr replaced_pending_registration;
+        CustomDiskRegistrationPtr replaced_previous_registration;
+        {
+            std::lock_guard lock(pending_alter_disk_registration_mutex);
+            replaced_pending_registration = std::move(pending_alter_disk_registration);
+            replaced_previous_registration = std::exchange(previous_custom_disk_registration, std::move(custom_disk_registration));
+        }
+        custom_disk_registration = std::move(disk_registration);
 
         /// Route the new `StorageInMemoryMetadata` clone (and the deeper clone produced by
         /// `setInMemoryMetadata`) into the dedicated MergeTree arena.

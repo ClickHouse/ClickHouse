@@ -21,6 +21,7 @@
 #include <DataTypes/hasNullable.h>
 
 #include <Disks/IVolume.h>
+#include <Disks/StoragePolicy.h>
 
 #include <Storages/Distributed/DistributedSettings.h>
 #include <Storages/Distributed/DistributedSink.h>
@@ -653,6 +654,12 @@ StorageDistributed::StorageDistributed(
 
     if (!relative_data_path.empty())
     {
+        /// The single-disk storage policy implicitly created for a custom disk can be named directly. Keep the
+        /// disk registered for as long as the table uses the policy. The policy and the registration are looked
+        /// up together, so a table defining the disk cannot create the policy in between, and the policy is not
+        /// removed until the registration is gone.
+        if (storage_policy_name_.starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX))
+            custom_disk_registration = getContext()->getCustomDiskRegistrationOfStoragePolicy(storage_policy_name_);
         storage_policy = getContext()->getStoragePolicy(storage_policy_name_);
         data_volume = storage_policy->getVolume(0);
         if (storage_policy->getVolumes().size() > 1)
@@ -2657,10 +2664,18 @@ void registerStorageDistributed(StorageFactory & factory)
 
         const auto & sharding_key_ast = engine_args.size() >= 4 ? engine_args[3] : nullptr;
         String storage_policy = "default";
+        /// The implicit storage policy of a custom disk (`__<disk>`) is removed together with the disk when the last
+        /// registration of the disk is gone, and a disk with other settings may be created under the same name later.
+        /// Hold a registration from before the access checks of the policy until the table has taken its own, so that
+        /// the table binds to the same disk the checks examined.
+        CustomDiskRegistrationPtr storage_policy_registration;
         if (engine_args.size() >= 5)
         {
             engine_args[4] = evaluateConstantExpressionOrIdentifierAsLiteral(engine_args[4], local_context);
-            storage_policy = args.getStoragePolicy(checkAndGetLiteralArgument<String>(engine_args[4], "storage_policy"))->getName();
+            const auto storage_policy_name = checkAndGetLiteralArgument<String>(engine_args[4], "storage_policy");
+            if (storage_policy_name.starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX))
+                storage_policy_registration = context->getCustomDiskRegistrationOfStoragePolicy(storage_policy_name);
+            storage_policy = args.getStoragePolicy(storage_policy_name)->getName();
         }
 
         /// TODO: move some arguments from the arguments to the SETTINGS.

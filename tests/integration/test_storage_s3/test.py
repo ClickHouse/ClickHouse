@@ -1178,7 +1178,11 @@ def test_request_payer(started_cluster):
 
     # A restore into a disk with `request_payer` from a backup on the same endpoint that is not requester-pays:
     # the native copy is refused, so the disk's client uploads the object and checks it after the upload.
-    payer_disk = f"{disk}, request_payer = 'requester')"
+    # `DROP TABLE ... SYNC` does not wait for the removal of the blobs by default in the tests
+    # (`disk_transaction_wait_for_blob_removal` is disabled): the disk would remove them in background, with requests
+    # through the mock, and the mock would record them during `test_request_payer_does_not_send_endpoint_headers`.
+    # `SYSTEM WAIT BLOBS CLEANUP` cannot be used instead: the disk is unregistered together with the last table using it.
+    payer_disk = f"{disk}, request_payer = 'requester', wait_for_blob_removal = 1)"
     owner_backup = f"S3('{base}/owner_pays/{uuid.uuid4().hex}', {keys})"
     node.query(
         f"CREATE TABLE t_request_payer_src (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS disk = {payer_disk} AS SELECT number FROM numbers(100)"
@@ -1198,15 +1202,8 @@ def test_request_payer(started_cluster):
         )
         == "1\n"
     )
-    # `DROP TABLE ... SYNC` does not wait for the removal of the blobs (`disk_transaction_wait_for_blob_removal` is
-    # disabled in the tests): the disk removes them in background, with requests through the mock. Wait for them,
-    # otherwise the mock records them during `test_request_payer_does_not_send_endpoint_headers`.
-    disk_name = node.query(
-        "SELECT DISTINCT disk_name FROM system.parts WHERE table IN ('t_request_payer_src', 't_request_payer_restored')"
-    ).strip()
     node.query("DROP TABLE t_request_payer_src SYNC")
     node.query("DROP TABLE t_request_payer_restored SYNC")
-    node.query(f"SYSTEM WAIT BLOBS CLEANUP '{disk_name}'")
 
     # `<http_forbid_headers>` refuses the header before any request is sent.
     other = started_cluster.instances["s3_non_default"]
