@@ -173,13 +173,10 @@ struct FunctionConvertSettings
     }
 
     /// A value a nested JSON CAST writes as text must not depend on the user's presentation settings
-    /// (they would change the stored value and diverge from the parser route), so normalize them to
-    /// shortest-lossless float text and canonical Boolean tokens.
+    /// (they would change the stored value and diverge from the parser route).
     static FormatSettings normalizeNestedConversionFormatSettings(FormatSettings fs)
     {
-        fs.float_precision = 0;
-        fs.bool_true_representation = "true";
-        fs.bool_false_representation = "false";
+        fs.resetValueTextOutput();
         return fs;
     }
 
@@ -203,7 +200,7 @@ struct FunctionConvertSettings
         , input_format_ipv6_default_on_conversion_error(false)
         , check_conversion_from_numbers_to_enum(base.check_conversion_from_numbers_to_enum)
         , date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands(
-              base.date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands)
+              normalizeNestedConversionFormatSettings(base.format_settings).date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands)
         , cast_keep_nullable(cast_keep_nullable_)
         , json_use_optimized_type_conversion(base.json_use_optimized_type_conversion)
         , cast_string_to_date_time_mode(cast_string_to_date_time_mode_)
