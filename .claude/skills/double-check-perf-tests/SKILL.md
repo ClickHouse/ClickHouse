@@ -57,7 +57,8 @@ skill:
    warns when the choice was not unique.
 7. Downloads both binaries from `clickhouse-builds`:
    - Right: `PRs/<pr>/<sha>/pr/build_{amd,arm}_release/clickhouse`
-   - Left:  `REFs/master/<ref-sha>/masterci/build_{amd,arm}_release/clickhouse`
+   - Left:  `REFs/master/<ref-sha>/masterci/build_{amd,arm}_release_performance_reference/clickhouse`,
+     or `build_{amd,arm}_release` when MasterCI has none for that commit (same fallback as CI)
 8. Starts two local `clickhouse-server` processes (ports 9001 + 19001, the
    same ports `CHServer` uses in `ci/jobs/performance_tests.py`).
 9. Reruns **only** the affected query indices via
@@ -73,6 +74,11 @@ skill:
   Must match the layout of `ci/tmp/perf_wd/db0`. If omitted, the script
   probes `ci/tmp/perf_wd/db0`.
 - `--pr N`, `--reference-sha SHA`: override auto-detection.
+- `--reference-build auto|performance|official`: which master build is the
+  baseline. `auto` (default) takes the performance reference build and falls
+  back to the official one, as the CI does. The CI records only the reference
+  SHA, so if it fell back because the performance reference was not uploaded
+  yet, pass `official` to rerun against the same build.
 - `--runs N`: minimum measurements per query. Unset by default, as in CI —
   `perf.py`'s adaptive policy decides the counts from its `--min-runs` /
   `--tau` precision stop. Passing a value only widens that policy and
@@ -291,7 +297,7 @@ treated as CI noise.
   finished uploading), pass `--reference-sha` explicitly. The CI sets this
   field from `SELECT value FROM system.build_options WHERE name='GIT_HASH'`
   on the reference binary itself, so the resulting SHA is guaranteed to
-  match a buildable commit under `REFs/master/<sha>/masterci/build_*_release/`.
+  match a buildable commit under `REFs/master/<sha>/masterci/build_*_release*/`.
 - Datasets are intentionally not downloaded automatically — they are large
   and the user should opt in. Existing data is hardlinked into both server
   dirs via `cp -al` (same trick `performance_tests.py` uses), so disk usage
