@@ -785,7 +785,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     }
     if (which_type.isDate32() && which_from_type.isDateTime())
     {
-        const auto & time_zone = static_cast<const DataTypeDateTime &>(*from_type_hint).getTimeZone();
+        const auto & time_zone = strict ? DateLUT::instance() : static_cast<const DataTypeDateTime &>(*from_type_hint).getTimeZone();
         const auto day_num = time_zone.toDayNum(src.safeGet<UInt64>());
         if (strict && time_zone.fromDayNum(day_num) != static_cast<Int64>(src.safeGet<UInt64>()))
             return {};

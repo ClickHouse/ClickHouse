@@ -105,3 +105,5 @@ INSERT INTO t_day_zero_east SETTINGS input_format_values_deduce_templates_of_exp
 VALUES ([toDate32('1970-01-01')]);
 SELECT toUInt32(a[1]) FROM t_day_zero_east;
 DROP TABLE t_day_zero_east;
+SELECT [toDate32('2020-01-02')] = [toDateTime('2020-01-02 00:00:00', 'Asia/Tokyo')], [toDate32('2020-01-02')] IN [[toDateTime('2020-01-02 00:00:00', 'Asia/Tokyo')]] SETTINGS session_timezone = 'UTC';
+SELECT map('a', toDate32('2020-01-02')) = map('a', toDateTime('2020-01-02 00:00:00', 'Asia/Tokyo')), map('a', toDate32('2020-01-02')) IN (map('a', toDateTime('2020-01-02 00:00:00', 'Asia/Tokyo'))) SETTINGS session_timezone = 'UTC';
