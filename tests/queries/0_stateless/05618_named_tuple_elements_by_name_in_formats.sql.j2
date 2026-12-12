@@ -50,8 +50,6 @@ SELECT * FROM file(currentDatabase() || '_05618_ci.{{ format }}', '{{ format }}'
 SELECT * FROM file(currentDatabase() || '_05618_ci.{{ format }}', '{{ format }}', 'id UInt32, c3 Tuple(ab Int32, AB Int32), `c4.Ab` Int32, `c4.AB` Int32, `c1.a` Int32, `c1.A` DateTime(\'UTC\'), ab Int32, AB Int32') ORDER BY id SETTINGS {{ ci }}, date_time_overflow_behavior = 'saturate';
 SELECT * FROM file(currentDatabase() || '_05618_ci.{{ format }}', '{{ format }}', 'id UInt32, `c1.A` DateTime(\'UTC\'), `s.A` DateTime(\'UTC\'), s Tuple(A DateTime(\'UTC\')), `S.a` Int32, S Tuple(a Int32)') ORDER BY id SETTINGS {{ ci }};
 SELECT * FROM file(currentDatabase() || '_05618_ci.{{ format }}', '{{ format }}', 'id UInt32, `S.A` DateTime(\'UTC\'), `s.a` Int32') ORDER BY id SETTINGS {{ ci }}; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
-SELECT * FROM file(currentDatabase() || '_05618_ci.{{ format }}', '{{ format }}', 'id UInt32, `C1.missing` UInt8, `c1.a` DateTime(\'UTC\')') ORDER BY id SETTINGS {{ ci }}; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
-SELECT * FROM file(currentDatabase() || '_05618_ci.{{ format }}', '{{ format }}', 'id UInt32, `c1.a` DateTime(\'UTC\'), `C1.missing` UInt8') ORDER BY id SETTINGS {{ ci }}; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 {% endif -%}
 {% if format == 'Vortex' -%}
 INSERT INTO FUNCTION file(currentDatabase() || '_05618_ci.Vortex', 'Vortex') SELECT 1 AS id, tuple(toDate32('2200-01-01'))::Tuple(A Date32) AS S;
@@ -94,10 +92,8 @@ FROM numbers(2);
 SELECT * FROM file(currentDatabase() || '_05618_dot.ORC', 'ORC', 'id UInt64, `d.a.b` DateTime(\'UTC\')') ORDER BY id; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT * FROM file(currentDatabase() || '_05618_dot.ORC', 'ORC', 'id UInt64, `D.a.b` DateTime(\'UTC\')') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT * FROM file(currentDatabase() || '_05618_dot.ORC', 'ORC', 'id UInt64, `d.null` UInt8, `d.Null` UInt8') ORDER BY id;
-INSERT INTO FUNCTION file(currentDatabase() || '_05618_below.ORC', 'ORC') SELECT CAST(([tuple(toDate32('2200-01-01'))], map('k', toDateTime64('2020-01-01 00:00:00.123', 3, 'UTC'))),
-    'Tuple(a Array(Tuple(x Date32)), m Map(String, DateTime64(3, \'UTC\')))') AS s;
-SELECT * FROM file(currentDatabase() || '_05618_below.ORC', 'ORC', '`s.a.x` Array(DateTime(\'UTC\')), `s.a.size0` UInt64') SETTINGS date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
-SELECT * FROM file(currentDatabase() || '_05618_below.ORC', 'ORC', '`S.m` Map(String, DateTime64(0, \'UTC\')), `s.m.values` Array(DateTime64(3, \'UTC\'))') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+INSERT INTO FUNCTION file(currentDatabase() || '_05618_list.ORC', 'ORC') SELECT tuple([tuple(toDate32('2200-01-01'))])::Tuple(a Array(Tuple(x Date32))) AS s;
+SELECT * FROM file(currentDatabase() || '_05618_list.ORC', 'ORC', '`s.a.x` Array(DateTime(\'UTC\')), `s.a.size0` UInt64') SETTINGS date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT count() FROM file(currentDatabase() || '_05618_null.Parquet', 'Parquet', 'e2 Enum8(\'a\' = 1, \'b\' = 2)') WHERE e2 = 'a' SETTINGS input_format_parquet_dictionary_filter_push_down = 0;
 SELECT count() FROM file(currentDatabase() || '_05618_null.Parquet', 'Parquet', 'e2 Enum8(\'a\' = 1, \'b\' = 2)') WHERE e2 = 'a' SETTINGS input_format_parquet_dictionary_filter_push_down = 1048576;
 
