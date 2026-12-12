@@ -44,13 +44,16 @@ struct ColumnDistinctValues
 /// About three standard errors of `uniq_v2` statistics (`uniqCombined64` with 2^12 cells, 1.6% each).
 constexpr double DISTINCT_COUNT_SKETCH_ERROR = 0.05;
 
-/// A measured key count within the sketch error of the row count, or above it, is the row count: the key is unique.
+/// A sketch can underestimate the distinct count of a unique key. For a directly measured key, use the row count
+/// when the estimate is within the sketch error of the row count or exceeds it.
 inline UInt64 joinKeyDistinctValues(const ColumnStats & stats, std::optional<UInt64> rows)
 {
     if (stats.ndv_provenance.origin == ColumnStatsOrigin::MeasuredStatistics && rows && *rows > 0
         && static_cast<double>(stats.num_distinct_values) >= (1.0 - DISTINCT_COUNT_SKETCH_ERROR) * static_cast<double>(*rows))
     {
-        /// A computed bound such as `id % 96` on 100 rows must not round up to 100.
+        /// For `NDVBoundExpression`, keep the smaller of the expression's bound and the row count.
+        /// Even if all 100 unsigned IDs are unique, `id % 96` has only 96 possible values. Rounding up to 100
+        /// would treat the computed key as unique even though some rows must share a key.
         return stats.ndv_provenance.has(NDVBoundExpression) ? std::min(stats.num_distinct_values, *rows) : *rows;
     }
     return stats.num_distinct_values;
