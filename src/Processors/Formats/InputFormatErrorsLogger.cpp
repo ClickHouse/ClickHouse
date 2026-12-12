@@ -24,6 +24,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int DATABASE_ACCESS_DENIED;
 }
 
@@ -52,6 +53,15 @@ InputFormatErrorsLogger::InputFormatErrorsLogger(const ContextPtr & context) : m
             throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED,
                             "Cannot log errors in path `{}`, because it is not inside `{}`",
                             errors_file_path, user_files_path);
+
+        /// A context without a user has full access, so nothing could authorize writing this file.
+        if (!context->getUserID())
+            throw Exception(ErrorCodes::ACCESS_DENIED,
+                            "Cannot record input format errors into `{}` (input_format_record_errors_file_path): "
+                            "it can be done only on behalf of a user, and this data is read without one, as by streaming "
+                            "engines consuming in the background, by the sources of dictionaries and by queries replayed "
+                            "by ON CLUSTER",
+                            errors_file_path);
     }
     else
     {
