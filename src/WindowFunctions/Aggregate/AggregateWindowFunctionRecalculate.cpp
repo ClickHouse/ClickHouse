@@ -18,6 +18,8 @@ public:
     {
     }
 
+    bool recalculatesFrames() const override { return true; }
+
     void resetPartition() override
     {
         state.recreate();
@@ -39,13 +41,15 @@ public:
                 covered_end = frame_start;
             }
 
+            Int64 added_rows = 0;
             if (covered_end < frame_end)
             {
                 state.add(arguments, covered_end, frame_end);
+                added_rows = frame_end - covered_end;
                 covered_end = frame_end;
             }
 
-            state.insertResultInto(result);
+            state.insertResultInto(result, frame_end - frame_start, added_rows);
             for (Int64 row = from + 1; row < to; ++row)
                 result.insertRangeFrom(result, result.size() - 1, 1);
             from = to;

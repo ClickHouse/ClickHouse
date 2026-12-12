@@ -76,6 +76,7 @@
 #include <Processors/Executors/PushingAsyncPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryResultPreview.h>
 
 #if USE_SSL
 #    include <Poco/Net/SecureStreamSocket.h>
@@ -983,6 +984,10 @@ void TCPHandler::runImpl()
             if (client_tcp_protocol_version < DBMS_MIN_REVISION_WITH_OUT_OF_ORDER_BUCKETS_IN_AGGREGATION)
                 query_state->query_context->setSetting("enable_producing_buckets_out_of_order_in_aggregation", false);
 
+            /// An older client does not know the `PreviewData` packet type.
+            if (client_tcp_protocol_version < DBMS_MIN_REVISION_WITH_QUERY_RESULT_PREVIEWS)
+                query_state->query_context->setSetting("query_result_previews", false);
+
             /// If `collect_connection_metrics` was `false` after authentication, register the connection now.
             registerConnectionIfNeeded();
             /// Set the connection to idle in `system.connections` at each exit from this scope. This includes exceptions.
@@ -1745,7 +1750,11 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
     state.send_result_while_receiving_data_for_input = state.need_receive_data_for_input && !state.received_all_data_for_input;
 
     {
-        PullingAsyncPipelineExecutor executor(pipeline);
+        /// An older client does not know the `PreviewData` packet type. Previews stay dormant
+        /// unless the output format can deliver them, so this holds even if the query re-enables
+        /// `query_result_previews` in its own `SETTINGS` clause.
+        PullingAsyncPipelineExecutor executor(
+            pipeline, /*with_query_result_previews=*/ client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_QUERY_RESULT_PREVIEWS);
         pipeline.setConcurrencyControl(state.query_context->getSettingsRef()[Setting::use_concurrency_control]);
         CurrentMetrics::Increment query_thread_metric_increment{CurrentMetrics::QueryThread};
 
@@ -1758,7 +1767,10 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
                 {
                     if (!block.empty() && !state.io.null_format && !discard_query_data)
                     {
-                        sendData(state, block);
+                        if (block.info.is_preview)
+                            sendPreviewData(state, block);
+                        else
+                            sendData(state, block);
                         out->sync();
                     }
                     continue;
@@ -1805,7 +1817,10 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
                                 client_tcp_protocol_version,
                                 DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT);
 
-                        sendData(state, block);
+                        if (block.info.is_preview)
+                            sendPreviewData(state, block);
+                        else
+                            sendData(state, block);
                     }
 
                     out->sync();
@@ -2051,6 +2066,89 @@ void TCPHandler::sendExtremes(QueryState & state, const Block & extremes)
     if (state.maybe_compressed_out != out)
         state.maybe_compressed_out->next();
     out->finishChunk();
+}
+
+
+void TCPHandler::sendPreviewData(QueryState & state, const Block & block)
+{
+    /// The pipeline never produces preview blocks for clients that do not know the packet type:
+    /// `processOrdinaryQuery` does not enable query result previews in the executor for them.
+    chassert(client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_QUERY_RESULT_PREVIEWS);
+
+    if (state.query_result_previews_failed)
+        return;
+
+    initBlockOutput(state, block);
+
+    const size_t prev_bytes_written_out = out->count();
+    const size_t prev_bytes_written_compressed_out = state.maybe_compressed_out->count();
+
+    try
+    {
+        writeVarUInt(Protocol::Server::PreviewData, *out);
+        writeStringBinary("", *out);
+
+        state.block_out->write(block);
+        if (state.maybe_compressed_out != out)
+            state.maybe_compressed_out->next();
+        out->finishChunk();
+        /// The caller synchronizes `out` after the packet, the same way as for `Data` packets.
+    }
+    catch (const Exception & e)
+    {
+        /// Serialization of a preview can throw in the middle of the packet, the same way as for `Data` packets:
+        /// e.g. `NativeWriter` materializes constant columns, which can exceed the memory limit.
+        /// A preview is best-effort and must not fail the query, which would succeed without it: if the
+        /// unfinished packet is fully removed from the buffers, the preview is dropped and the next previews
+        /// are not sent, the same as the output formats do for HTTP (see `IOutputFormat::consumeQueryResultPreview`).
+        /// If a part of the packet was already flushed, the protocol cannot be kept consistent, and the error is rethrown.
+        const bool rolled_back = rollbackUnfinishedPacket(state, prev_bytes_written_out, prev_bytes_written_compressed_out);
+        if (!rolled_back || !canDropQueryResultPreviewOnError(e, state.stop_query))
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+            throw;
+        }
+
+        state.query_result_previews_failed = true;
+        LOG_DEBUG(log,
+            "Serialization of a query result preview failed, the preview is dropped and the next previews are not sent: {}",
+            e.message());
+    }
+    catch (...)
+    {
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+        rollbackUnfinishedPacket(state, prev_bytes_written_out, prev_bytes_written_compressed_out);
+        throw;
+    }
+}
+
+
+bool TCPHandler::rollbackUnfinishedPacket(QueryState & state, size_t prev_bytes_written_out, size_t prev_bytes_written_compressed_out)
+{
+    /// In case of unsuccessful write, if the buffer with written data was not flushed,
+    ///  we will rollback write to avoid breaking the protocol.
+    /// (otherwise the client will not be able to receive exception after unfinished data
+    ///  as it will expect the continuation of the data).
+    /// It looks like hangs on client side or a message like "Data compressed with different methods".
+
+    bool rolled_back = true;
+
+    if (state.compression == Protocol::Compression::Enable)
+    {
+        auto extra_bytes_written_compressed = state.maybe_compressed_out->count() - prev_bytes_written_compressed_out;
+        if (state.maybe_compressed_out->offset() >= extra_bytes_written_compressed)
+            state.maybe_compressed_out->position() -= extra_bytes_written_compressed;
+        else
+            rolled_back = false;
+    }
+
+    auto extra_bytes_written_out = out->count() - prev_bytes_written_out;
+    if (out->offset() >= extra_bytes_written_out)
+        out->position() -= extra_bytes_written_out;
+    else
+        rolled_back = false;
+
+    return rolled_back;
 }
 
 
@@ -3478,24 +3576,7 @@ void TCPHandler::sendData(QueryState & state, const Block & block)
     catch (...)
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
-
-        /// In case of unsuccessful write, if the buffer with written data was not flushed,
-        ///  we will rollback write to avoid breaking the protocol.
-        /// (otherwise the client will not be able to receive exception after unfinished data
-        ///  as it will expect the continuation of the data).
-        /// It looks like hangs on client side or a message like "Data compressed with different methods".
-
-        if (state.compression == Protocol::Compression::Enable)
-        {
-            auto extra_bytes_written_compressed = state.maybe_compressed_out->count() - prev_bytes_written_compressed_out;
-            if (state.maybe_compressed_out->offset() >= extra_bytes_written_compressed)
-                state.maybe_compressed_out->position() -= extra_bytes_written_compressed;
-        }
-
-        auto extra_bytes_written_out = out->count() - prev_bytes_written_out;
-        if (out->offset() >= extra_bytes_written_out)
-            out->position() -= extra_bytes_written_out;
-
+        rollbackUnfinishedPacket(state, prev_bytes_written_out, prev_bytes_written_compressed_out);
         throw;
     }
 }

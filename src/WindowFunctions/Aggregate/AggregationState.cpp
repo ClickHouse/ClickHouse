@@ -8,6 +8,8 @@
 #include <Common/Arena.h>
 #include <Common/Exception.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -20,6 +22,12 @@ namespace
 {
 
 constexpr size_t arena_replace_bytes = 16 << 20;
+
+/// The most units a single finalization is charged: at least 512 finalizations per cancellation check.
+/// The check reads the clock, so with a cheap finalization (e.g. `sum` over an unbounded preceding frame)
+/// a check every 64 rows was a measurable slowdown, while with a costly one (e.g. `quantileExact` over
+/// tens of thousands of rows) 512 finalizations still take a fraction of a second.
+constexpr Int64 max_finalization_units = CancellationBudget::units_per_check / 512;
 
 [[noreturn]] NO_INLINE void throwNotCreated()
 {
@@ -87,8 +95,19 @@ void AggregationState::merge(ConstAggregateDataPtr rhs)
     function->merge(place.data(), rhs, arena.get());
 }
 
-void AggregationState::insertResultInto(IColumn & result)
+void AggregationState::insertResultInto(IColumn & result, Int64 frame_rows, Int64 added_rows)
 {
+    /// Without this, a run of finalizations that add few rows each, such as the growing prefix of a moving frame
+    /// or an unbounded preceding frame, would not reach a cancellation check for a very long time. The charge is
+    /// capped, so that cheap finalizations of large frames (e.g. `sum`) do not check the time limit on every row.
+    /// The rows added for this finalization are not charged twice: with a state rebuilt from the whole frame on
+    /// each row (e.g. `count() OVER (ROWS BETWEEN 200 PRECEDING AND 200 FOLLOWING)`) that was a measurable slowdown.
+    const Int64 units = added_rows == 0
+        ? 1 + std::clamp<Int64>(frame_rows, 0, max_finalization_units)
+        : std::min<Int64>(frame_rows, max_finalization_units) - added_rows;
+    if (units > 0)
+        budget.chargeUnits(static_cast<size_t>(units));
+
     throwIfNot(created);
     if (is_state)
         function->insertMergeResultInto(place.data(), result, arena.get());
