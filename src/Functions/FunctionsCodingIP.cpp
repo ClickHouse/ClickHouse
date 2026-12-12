@@ -26,15 +26,8 @@
 #include <Common/formatIPv6.h>
 #include <Common/typeid_cast.h>
 
-#if defined(OS_WINDOWS)
-#include <Poco/UnWindows.h>
-#include <winsock2.h>
-#include <ws2tcpip.h> /// `inet_ntop`, `inet_pton`
-#else
 #include <arpa/inet.h>
-#endif
 #include <array>
-#include <optional>
 
 
 namespace DB
@@ -288,27 +281,24 @@ public:
     [[nodiscard]] String getSignatureString() const override
     {
         if constexpr (exception_mode == IPStringToNumExceptionMode::Null)
-            return "(MaybeNullable(StringOrFixedString | IsNothing)) -> Nullable(FixedString(16))";
+            return "(MaybeNullable(StringOrFixedString)) -> Nullable(FixedString(16))";
         else
             return
-                "(Nullable(StringOrFixedString | IsNothing)) -> Nullable(FixedString(16))"
+                "(Nullable(StringOrFixedString)) -> Nullable(FixedString(16))"
                 " OR (StringOrFixedString) -> FixedString(16)";
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const override
     {
-        if (arguments[0].type->onlyNull()) /// `Nullable(Nothing)`, e.g. `NULL` or `materialize(NULL)`.
-            return result_type->createColumnConstWithDefaultValue(input_rows_count)->convertToFullColumnIfConst();
-
         ColumnPtr column = arguments[0].column;
         ColumnPtr null_map_column;
-        std::optional<NullMapView> null_map;
+        const NullMap * null_map = nullptr;
         if (column->isNullable())
         {
             const auto * column_nullable = assert_cast<const ColumnNullable *>(column.get());
             column = column_nullable->getNestedColumnPtr();
             null_map_column = column_nullable->getNullMapColumnPtr();
-            null_map = column_nullable->getNullMapData();
+            null_map = &column_nullable->getNullMapData();
         }
 
         if constexpr (exception_mode == IPStringToNumExceptionMode::Throw)
@@ -348,7 +338,7 @@ private:
 
         if (const ColumnType * col = typeid_cast<const ColumnType *>(column.get()))
         {
-            typename ColumnType::ContainerView vec_in = col->getData();
+            const typename ColumnType::Container & vec_in = col->getData();
 
             auto col_res = ColumnString::create();
 
@@ -454,27 +444,24 @@ public:
     [[nodiscard]] String getSignatureString() const override
     {
         if constexpr (exception_mode == IPStringToNumExceptionMode::Null)
-            return "(MaybeNullable(String | IsNothing)) -> Nullable(UInt32)";
+            return "(MaybeNullable(String)) -> Nullable(UInt32)";
         else
             return
-                "(Nullable(String | IsNothing)) -> Nullable(UInt32)"
+                "(Nullable(String)) -> Nullable(UInt32)"
                 " OR (String) -> UInt32";
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const override
     {
-        if (arguments[0].type->onlyNull()) /// `Nullable(Nothing)`, e.g. `NULL` or `materialize(NULL)`.
-            return result_type->createColumnConstWithDefaultValue(input_rows_count)->convertToFullColumnIfConst();
-
         ColumnPtr column = arguments[0].column;
         ColumnPtr null_map_column;
-        std::optional<NullMapView> null_map;
+        const NullMap * null_map = nullptr;
         if (column->isNullable())
         {
             const auto * column_nullable = assert_cast<const ColumnNullable *>(column.get());
             column = column_nullable->getNestedColumnPtr();
             null_map_column = column_nullable->getNullMapColumnPtr();
-            null_map = column_nullable->getNullMapData();
+            null_map = &column_nullable->getNullMapData();
         }
 
         if constexpr (exception_mode == IPStringToNumExceptionMode::Throw)
@@ -627,7 +614,7 @@ public:
 
         if (const ColumnUInt64 * col = typeid_cast<const ColumnUInt64 *>(column.get()))
         {
-            ColumnUInt64::ContainerView vec_in = col->getData();
+            const ColumnUInt64::Container & vec_in = col->getData();
 
             auto col_res = ColumnString::create();
 
@@ -743,8 +730,8 @@ public:
             ColumnUInt64::Container & vec_res = col_res->getData();
             vec_res.resize(input_rows_count);
 
-            ColumnString::CharsView vec_src = col->getChars();
-            ColumnString::OffsetsView offsets_src = col->getOffsets();
+            const ColumnString::Chars & vec_src = col->getChars();
+            const ColumnString::Offsets & offsets_src = col->getOffsets();
             size_t prev_offset = 0;
 
             for (size_t i = 0; i < input_rows_count; ++i)
@@ -845,24 +832,15 @@ public:
         const auto * col_const_str_in = checkAndGetColumnConst<ColumnFixedString>(column_ip.get());
         const auto * col_str_in = checkAndGetColumn<ColumnFixedString>(column_ip.get());
 
-        /// Take the data pointers before the loop: a per-row call through `std::function` or to a member of the
-        /// column (checked by Clang CFI on every call) keeps the loop from being optimized.
-        const char * ip_data = nullptr;
-        size_t ip_step = 0;
+        std::function<const char *(size_t)> get_ip_data;
         if (col_const_ip_in)
-            ip_data = col_const_ip_in->getDataAt(0).data();
+            get_ip_data = [col_const_ip_in](size_t) { return col_const_ip_in->getDataAt(0).data(); };
         else if (col_const_str_in)
-            ip_data = col_const_str_in->getDataAt(0).data();
+            get_ip_data = [col_const_str_in](size_t) { return col_const_str_in->getDataAt(0).data(); };
         else if (col_ip_in)
-        {
-            ip_data = reinterpret_cast<const char *>(col_ip_in->getData().data());
-            ip_step = IPV6_BINARY_LENGTH;
-        }
+            get_ip_data = [col_ip_in](size_t i) { return reinterpret_cast<const char *>(&col_ip_in->getData()[i]); };
         else if (col_str_in)
-        {
-            ip_data = reinterpret_cast<const char *>(col_str_in->getChars().data());
-            ip_step = IPV6_BINARY_LENGTH;
-        }
+            get_ip_data = [col_str_in](size_t i) { return reinterpret_cast<const char *>(&col_str_in->getChars().data()[i * IPV6_BINARY_LENGTH]); };
         else
             throw Exception(
                 ErrorCodes::ILLEGAL_COLUMN,
@@ -881,21 +859,15 @@ public:
 
         static constexpr UInt8 max_cidr_mask = IPV6_BINARY_LENGTH * 8;
 
-        char * res_lower = reinterpret_cast<char *>(vec_res_lower_range.data());
-        char * res_upper = reinterpret_cast<char *>(vec_res_upper_range.data());
-        const UInt8 * cidr_data = col_const_cidr_in ? nullptr : col_cidr_in->getData().data();
-        const UInt8 const_cidr = col_const_cidr_in ? col_const_cidr_in->getValue<UInt8>() : 0;
-
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            UInt8 cidr = cidr_data ? cidr_data[i] : const_cidr;
+            UInt8 cidr = col_const_cidr_in
+                        ? col_const_cidr_in->getValue<UInt8>()
+                        : col_cidr_in->getData()[i];
+
             cidr = std::min(cidr, max_cidr_mask);
 
-            applyCIDRMask(
-                ip_data + i * ip_step,
-                res_lower + i * IPV6_BINARY_LENGTH,
-                res_upper + i * IPV6_BINARY_LENGTH,
-                cidr);
+            applyCIDRMask(get_ip_data(i), reinterpret_cast<char *>(&vec_res_lower_range[i]), reinterpret_cast<char *>(&vec_res_upper_range[i]), cidr);
         }
 
         return ColumnTuple::create(Columns{std::move(col_res_lower_range), std::move(col_res_upper_range)});
@@ -945,41 +917,18 @@ private:
         auto & vec_res_upper_range = col_res_upper_range->getData();
         vec_res_upper_range.resize(input_rows_count);
 
-        if ((!col_const_ip_in && !col_ip_in) || (!col_const_cidr_in && !col_cidr_in))
-            throw Exception(
-                ErrorCodes::ILLEGAL_COLUMN,
-                "Illegal columns {}, {} of arguments of function {}",
-                column_ip->getName(), column_cidr->getName(), getName()
-            );
-
-        /// Take the data pointers and constants before the loop and specialize it for each combination of constant
-        /// arguments: a per-row call to a member of the column (checked by Clang CFI on every call) keeps the loop
-        /// from being vectorized.
-        const ArgType * ip_data = col_const_ip_in ? nullptr : col_ip_in->getData().data();
-        const ArgType const_ip = col_const_ip_in ? col_const_ip_in->template getValue<ArgType>() : ArgType{};
-        const UInt8 * cidr_data = col_const_cidr_in ? nullptr : col_cidr_in->getData().data();
-        const UInt8 const_cidr = col_const_cidr_in ? col_const_cidr_in->getValue<UInt8>() : 0;
-        IPv4 * __restrict res_lower = vec_res_lower_range.data();
-        IPv4 * __restrict res_upper = vec_res_upper_range.data();
-
-        auto execute = [&]<bool ip_is_const, bool cidr_is_const>()
+        for (size_t i = 0; i < input_rows_count; ++i)
         {
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                const ArgType ip = ip_is_const ? const_ip : ip_data[i];
-                const UInt8 cidr = cidr_is_const ? const_cidr : cidr_data[i];
-                std::tie(res_lower[i], res_upper[i]) = applyCIDRMask(ip, cidr);
-            }
-        };
+            ArgType ip = col_const_ip_in
+                        ? col_const_ip_in->template getValue<ArgType>()
+                        : col_ip_in->getData()[i];
 
-        if (col_const_ip_in && col_const_cidr_in)
-            execute.template operator()<true, true>();
-        else if (col_const_ip_in)
-            execute.template operator()<true, false>();
-        else if (col_const_cidr_in)
-            execute.template operator()<false, true>();
-        else
-            execute.template operator()<false, false>();
+            UInt8 cidr = col_const_cidr_in
+                         ? col_const_cidr_in->getValue<UInt8>()
+                         : col_cidr_in->getData()[i];
+
+            std::tie(vec_res_lower_range[i], vec_res_upper_range[i]) = applyCIDRMask(ip, cidr);
+        }
 
         return ColumnTuple::create(Columns{std::move(col_res_lower_range), std::move(col_res_upper_range)});
     }
@@ -1060,8 +1009,8 @@ public:
         ColumnUInt8::Container & vec_res = col_res->getData();
         vec_res.resize(input_rows_count);
 
-        ColumnString::CharsView vec_src = input_column->getChars();
-        ColumnString::OffsetsView offsets_src = input_column->getOffsets();
+        const ColumnString::Chars & vec_src = input_column->getChars();
+        const ColumnString::Offsets & offsets_src = input_column->getOffsets();
         size_t prev_offset = 0;
         ColumnString::Offset result = 0;
 
@@ -1118,8 +1067,8 @@ public:
         ColumnUInt8::Container & vec_res = col_res->getData();
         vec_res.resize(input_rows_count);
 
-        ColumnString::CharsView vec_src = input_column->getChars();
-        ColumnString::OffsetsView offsets_src = input_column->getOffsets();
+        const ColumnString::Chars & vec_src = input_column->getChars();
+        const ColumnString::Offsets & offsets_src = input_column->getOffsets();
         ColumnString::Offset prev_offset = 0;
         char buffer[IPV6_BINARY_LENGTH];
 

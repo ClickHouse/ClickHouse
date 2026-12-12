@@ -111,7 +111,7 @@ parens
 // Timestamps and durations
 
 timestamp
-    : (ADD | SUB)? NUMBER
+    : NUMBER
     | START LEFT_PAREN RIGHT_PAREN
     | END LEFT_PAREN RIGHT_PAREN
     ;

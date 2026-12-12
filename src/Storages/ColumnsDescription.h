@@ -139,8 +139,7 @@ public:
     /// explicit copy / move. Copy discards the cache (it's reproducible); move steals it,
     /// because the cache content is consistent with the columns being transferred.
     ColumnsDescription(const ColumnsDescription & other) : IHints<>(other), columns(other.columns), subcolumns(other.subcolumns) {}
-    /// Not noexcept: moving a `boost::multi_index_container` allocates the header of the new container, which can throw.
-    ColumnsDescription(ColumnsDescription && other) /// NOLINT(hicpp-noexcept-move,performance-noexcept-move-constructor)
+    ColumnsDescription(ColumnsDescription && other) noexcept
         : columns(std::move(other.columns)), subcolumns(std::move(other.subcolumns)), get_cache(std::move(other.get_cache)) {}
     ColumnsDescription & operator=(const ColumnsDescription & other);
     ColumnsDescription & operator=(ColumnsDescription && other) noexcept;

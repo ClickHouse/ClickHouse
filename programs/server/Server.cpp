@@ -1,22 +1,20 @@
-#include <base/pathToString.h>
 #include <Server.h>
 #include <Common/CurrentThread.h>
 #include <Common/QueryScope.h>
 
 #include <memory>
 #include <Interpreters/ClientInfo.h>
-#if !defined(OS_WINDOWS)
 #include <sys/resource.h>
-#endif
 #include <sys/stat.h>
 #include <sys/types.h>
-#if !defined(OS_WINDOWS)
 #include <pwd.h>
-#endif
 #include <unistd.h>
+#include <Poco/Net/HTTPServer.h>
 #include <Poco/Net/NetException.h>
 #include <Poco/Util/HelpFormatter.h>
 #include <Poco/Util/LayeredConfiguration.h>
+#include <Poco/Util/MapConfiguration.h>
+#include <Poco/Util/SystemConfiguration.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/Environment.h>
 #include <Poco/Config.h>
@@ -28,7 +26,6 @@
 #include <Common/ErrorHandlers.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <base/getMemoryAmount.h>
-#include <base/getPageSize.h>
 #include <base/errnoToString.h>
 #include <base/coverage.h>
 #include <base/getFQDNOrHostName.h>
@@ -118,7 +115,6 @@
 #include <Storages/System/attachInformationSchemaTables.h>
 #include <Storages/Cache/registerRemoteFileMetadatas.h>
 #include <AggregateFunctions/registerAggregateFunctions.h>
-#include <WindowFunctions/registerWindowFunctions.h>
 #include <Functions/UserDefined/IUserDefinedSQLObjectsStorage.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/pointInPolygon.h>
@@ -143,6 +139,7 @@
 #include <Server/TCPServer.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/ThreadFuzzer.h>
+#include <Common/ThreadStackSize.h>
 #include <Common/getHashOfLoadedBinary.h>
 #include <Common/filesystemHelpers.h>
 #include <Compression/CompressionCodecEncrypted.h>
@@ -150,8 +147,6 @@
 #include <Server/CloudPlacementInfo.h>
 #include <Server/DistributedQuery/ExchangeConnections.h>
 #include <Server/DistributedQuery/ExchangeServer.h>
-#include <QueryPipeline/DistributedPlanExecutor.h>
-#include <QueryPipeline/DistributedQueryTemporaryFilesRemover.h>
 #include <Server/HTTP/HTTPServer.h>
 #include <Server/HTTP/HTTPServerConnectionFactory.h>
 #include <Server/StatelessWorker/StatelessWorkerEndpoint.h>
@@ -294,8 +289,6 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 disk_connections_rcvbuf;
     extern const ServerSettingsUInt64 disk_connections_sndbuf;
     extern const ServerSettingsUInt64 streaming_exchange_rcvbuf;
-    extern const ServerSettingsUInt64 distributed_query_temporary_files_remover_threads;
-    extern const ServerSettingsUInt64 distributed_query_temporary_files_remover_max_pending_files;
     extern const ServerSettingsUInt64 streaming_exchange_sndbuf;
     extern const ServerSettingsBool dns_allow_resolve_names_to_ipv4;
     extern const ServerSettingsBool dns_allow_resolve_names_to_ipv6;
@@ -363,9 +356,6 @@ namespace ServerSetting
     extern const ServerSettingsString unique_key_bitmap_cache_policy;
     extern const ServerSettingsUInt64 unique_key_bitmap_cache_size_bytes;
     extern const ServerSettingsDouble unique_key_bitmap_cache_size_ratio;
-    extern const ServerSettingsString unique_key_sst_reader_cache_policy;
-    extern const ServerSettingsUInt64 unique_key_sst_reader_cache_size_bytes;
-    extern const ServerSettingsDouble unique_key_sst_reader_cache_size_ratio;
     extern const ServerSettingsUInt64 max_fetch_partition_thread_pool_size;
     extern const ServerSettingsUInt64 max_active_parts_loading_thread_pool_size;
     extern const ServerSettingsUInt64 max_backups_io_thread_pool_free_size;
@@ -455,10 +445,6 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 total_memory_profiler_step;
     extern const ServerSettingsDouble total_memory_tracker_sample_probability;
     extern const ServerSettingsBool throw_on_unknown_workload;
-    extern const ServerSettingsBool workloads_respect_server_cpu_limit;
-    extern const ServerSettingsBool workloads_respect_server_memory_limit;
-    extern const ServerSettingsDouble workloads_server_memory_to_spill_ratio;
-    extern const ServerSettingsBool implicit_default_workload;
     extern const ServerSettingsBool cpu_slot_preemption;
     extern const ServerSettingsUInt64 cpu_slot_quantum_ns;
     extern const ServerSettingsUInt64 cpu_slot_preemption_timeout_ms;
@@ -477,7 +463,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 point_in_polygon_cache_size;
     extern const ServerSettingsBool dictionaries_lazy_load;
     extern const ServerSettingsBool wait_dictionaries_load_at_startup;
-    extern const ServerSettingsNonZeroUInt64 max_prefixes_deserialization_thread_pool_size;
+    extern const ServerSettingsUInt64 max_prefixes_deserialization_thread_pool_size;
     extern const ServerSettingsUInt64 max_prefixes_deserialization_thread_pool_free_size;
     extern const ServerSettingsUInt64 prefixes_deserialization_thread_pool_thread_pool_queue_size;
     extern const ServerSettingsUInt64 max_format_parsing_thread_pool_size;
@@ -486,8 +472,6 @@ namespace ServerSetting
     extern const ServerSettingsNonZeroUInt64 ai_function_max_thread_pool_size;
     extern const ServerSettingsUInt64 ai_function_max_thread_pool_free_size;
     extern const ServerSettingsUInt64 ai_function_thread_pool_queue_size;
-    extern const ServerSettingsUInt64 ai_call_result_cache_size;
-    extern const ServerSettingsUInt64 ai_call_result_cache_ttl;
     extern const ServerSettingsUInt64 page_cache_history_window_ms;
     extern const ServerSettingsString page_cache_policy;
     extern const ServerSettingsDouble page_cache_size_ratio;
@@ -559,10 +543,11 @@ namespace ServerSetting
     extern const ServerSettingsString distributed_ddl_replicas_path;
     extern const ServerSettingsInt32 distributed_ddl_pool_size;
     extern const ServerSettingsBool prometheus_keeper_metrics_only;
-    extern const ServerSettingsBool enable_iceberg_rest_catalog;
     extern const ServerSettingsBool startup_scripts_throw_on_error;
     extern const ServerSettingsUInt64 keeper_server_socket_receive_timeout_sec;
     extern const ServerSettingsUInt64 keeper_server_socket_send_timeout_sec;
+    extern const ServerSettingsString hdfs_libhdfs3_conf;
+    extern const ServerSettingsString config_file;
     extern const ServerSettingsString users_to_ignore_early_memory_limit_check;
 }
 
@@ -684,7 +669,7 @@ std::string getCanonicalPath(std::string && path, const std::string & base = {})
     if (path.empty())
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "path configuration parameter is empty");
     if (!base.empty() && fs::path(path).is_relative())
-        path = pathToGenericString(fs::weakly_canonical(fs::path(base) / path));
+        path = fs::weakly_canonical(fs::path(base) / path);
     if (path.back() != '/')
         path += '/';
     return std::move(path);
@@ -928,12 +913,7 @@ void Server::beforeStartingThreads()
     /// right after this, starts them again.
     Jemalloc::setBackgroundThreads(false);
 #endif
-    const std::string startup_directory = fs::current_path().string();
-    isolateFilesystem(
-        mode,
-        [&](bool with_supervisor)
-        { return collectFilesystemIsolationPaths(config(), config_path, original_working_directory, startup_directory, with_supervisor); },
-        getFilesystemIsolationPidFile(config(), config_path, original_working_directory, startup_directory));
+    isolateFilesystem(mode, [&] { return collectFilesystemIsolationPaths(config(), config_path, original_working_directory, fs::current_path().string()); });
 }
 
 void Server::uninitialize()
@@ -965,6 +945,13 @@ int Server::run()
 
 void Server::initialize(Poco::Util::Application & self)
 {
+    Poco::AutoPtr<Poco::Util::MapConfiguration> properties(new Poco::Util::MapConfiguration);
+    Poco::Util::AbstractConfiguration::Keys property_keys;
+    config().keys("application", property_keys);
+    for (const auto & key : property_keys)
+        properties->setString("application." + key, config().getRawString("application." + key));
+    application_properties = properties;
+
     ConfigProcessor::registerEmbeddedConfig("config.xml", std::string_view(reinterpret_cast<const char *>(resource_embedded_xml), std::size(resource_embedded_xml)));
     BaseDaemon::initialize(self);
     logger().information("starting up");
@@ -1191,15 +1178,6 @@ try
         std::thread::hardware_concurrency(),
         getNumberOfCPUCoresToUse() // on ARM processors it can show only enabled at current moment cores
     );
-
-#if USE_JEMALLOC
-    /// The two can differ: the jemalloc page size is fixed at build time.
-    LOG_INFO(
-        log,
-        "jemalloc page size: {}; OS page size: {}.",
-        ReadableSize(Jemalloc::getValue<size_t>("arenas.page")),
-        ReadableSize(getPageSize()));
-#endif
 
     /// Log the CPU instruction sets detected at runtime.
     String cpu_info;
@@ -1434,6 +1412,24 @@ try
 
     ProfileEvents::setUserPerCPUEnabled(server_settings[ServerSetting::user_profile_events_per_cpu]);
 
+#if USE_HDFS
+    /// This will point libhdfs3 to the right location for its config.
+    /// Note: this has to be done once at server initialization, because 'setenv' is not thread-safe.
+
+    String libhdfs3_conf = server_settings[ServerSetting::hdfs_libhdfs3_conf];
+    if (!libhdfs3_conf.empty())
+    {
+        if (std::filesystem::path{libhdfs3_conf}.is_relative() && !std::filesystem::exists(libhdfs3_conf))
+        {
+            const String config_path = server_settings[ServerSetting::config_file];
+            const auto config_dir = std::filesystem::path{config_path}.remove_filename();
+            if (std::filesystem::exists(config_dir / libhdfs3_conf))
+                libhdfs3_conf = std::filesystem::absolute(config_dir / libhdfs3_conf);
+        }
+        setenv("LIBHDFS3_CONF", libhdfs3_conf.c_str(), true /* overwrite */); // NOLINT
+    }
+#endif
+
     if (auto total_numa_memory = getNumaNodesTotalMemory(); total_numa_memory.has_value())
     {
         LOG_INFO(
@@ -1448,7 +1444,6 @@ try
     registerParsers();
     registerFunctions();
     registerAggregateFunctions();
-    registerWindowFunctions();
     registerTableFunctions();
     registerDatabases();
     registerStorages();
@@ -1541,9 +1536,7 @@ try
                 "(it was introduced in Linux 4.18), a seccomp profile may block the rseq system call, or the C library "
                 "did not register the rseq area");
 
-        Silk::initialize(
-            config().getUInt("silk.fiber_stack_size", Silk::DEFAULT_FIBER_STACK_SIZE),
-            Poco::Logger::parseLevel(server_settings[ServerSetting::logger_level]));
+        Silk::initializeFiberScheduler(config().getUInt("silk.fiber_stack_size", Silk::DEFAULT_FIBER_STACK_SIZE));
     }
 #endif
 
@@ -1576,6 +1569,21 @@ try
     total_memory_tracker.setJemallocFlushProfileOnMemoryExceeded(server_settings[ServerSetting::jemalloc_flush_profile_on_memory_exceeded]);
     total_memory_tracker.setJemallocFlushProfileOnMemoryExceededSeconds(server_settings[ServerSetting::jemalloc_flush_profile_on_memory_exceeded_interval]);
 
+    Poco::ThreadPool server_pool(
+        /* minCapacity */3,
+        /* maxCapacity */server_settings[ServerSetting::max_connections],
+        /* idleTime */60,
+        /* stackSize */DEFAULT_THREAD_STACK_SIZE ? static_cast<int>(DEFAULT_THREAD_STACK_SIZE) : POCO_THREAD_STACK_SIZE,
+        server_settings[ServerSetting::global_profiler_real_time_period_ns],
+        server_settings[ServerSetting::global_profiler_cpu_time_period_ns]);
+
+    std::unique_ptr<Poco::ThreadPool> introspection_server_pool;
+
+    std::mutex servers_lock;
+    std::vector<ProtocolServerAdapter> servers;
+    std::vector<ProtocolServerAdapter> servers_to_start_before_tables;
+    std::vector<ProtocolServerAdapter> introspection_servers;
+
     auto stop_silk_fiber_scheduler = [&]{
 #if USE_SILK
         if (server_settings[ServerSetting::enable_silk_runtime])
@@ -1597,15 +1605,6 @@ try
 
         stop_silk_fiber_scheduler();
     });
-
-    TCPServerThreadPool server_pool(server_settings[ServerSetting::max_connections]);
-
-    std::unique_ptr<TCPServerThreadPool> introspection_server_pool;
-
-    std::mutex servers_lock;
-    std::vector<ProtocolServerAdapter> servers;
-    std::vector<ProtocolServerAdapter> servers_to_start_before_tables;
-    std::vector<ProtocolServerAdapter> introspection_servers;
 
     if (page_cache_max_size != 0)
     {
@@ -1712,8 +1711,8 @@ try
 
         /// Stop accepting connections on the regular servers. In the normal shutdown path they are
         /// already stopped, but on startup failure some of them can still be running: the Prometheus
-        /// endpoint and the Iceberg REST catalog are started before tables are loaded. Otherwise
-        /// `server_pool.wait()` below would wait forever for their connections.
+        /// endpoint is started before tables are loaded. Otherwise `server_pool.joinAll()` below
+        /// would wait forever for their listener threads.
         {
             std::lock_guard lock(servers_lock);
             for (auto & server : servers)
@@ -1807,7 +1806,7 @@ try
         global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
 
         /// Wait server pool to avoid use-after-free of destroyed context in the handlers
-        server_pool.wait();
+        server_pool.joinAll();
 
         /** Explicitly destroy Context. It is more convenient than in destructor of Server, because logger is still available.
           * At this moment, no one could own shared part of Context.
@@ -1928,7 +1927,7 @@ try
 
     global_context->setPath(path_str);
 
-    StatusFile status{pathToGenericString(path / "status"), StatusFile::write_full_info};
+    StatusFile status{path / "status", StatusFile::write_full_info};
 
     ServerUUID::load(path / "uuid", log);
 
@@ -1955,8 +1954,8 @@ try
 
     Settings::checkNoSettingNamesAtTopLevel(config(), config_path);
     /// Validate the loaded XML config directly (not the layered config) so that command-line
-    /// options injected by `argsToConfig` (`--config-file`, `--daemon`, `-C`, ...) and the Poco-internal
-    /// layer (`application`) are not mistaken for unknown top-level config keys.
+    /// options injected by `argsToConfig` (`--config-file`, `--daemon`, `-C`, ...) and Poco-internal
+    /// layers (`system`, `application`) are not mistaken for unknown top-level config keys.
     /// The `skip_check_for_incorrect_settings` escape hatch is resolved from the layered `config()`,
     /// so it works when supplied from the command line as well as from the config file.
     ServerSettings::checkUnknownSettings(
@@ -1977,23 +1976,11 @@ try
     {
         if (filesystem_isolation->isolated)
         {
-            if (filesystem_isolation->created_pid_namespace)
-            {
-                LOG_INFO(
-                    log,
-                    "Isolated the filesystem of this process in new PID and mount namespaces. This process has the PID {} in its "
-                    "PID namespace and {} outside of it, and the supervisor outside, which owns the pid file, has the PID {}. "
-                    "Only these paths are visible: {}",
-                    getpid(),
-                    filesystem_isolation->serving_host_pid,
-                    filesystem_isolation->supervisor_pid,
-                    fmt::join(filesystem_isolation->visible_paths, ", "));
-            }
-            else
-                LOG_INFO(
-                    log,
-                    "Isolated the filesystem of this process in new user and mount namespaces. Only these paths are visible: {}",
-                    fmt::join(filesystem_isolation->visible_paths, ", "));
+            LOG_INFO(
+                log,
+                "Isolated the filesystem of this process{}. Only these paths are visible: {}",
+                filesystem_isolation->created_user_namespace ? " in a new user and mount namespace" : " in a new mount namespace",
+                fmt::join(filesystem_isolation->visible_paths, ", "));
             if (!filesystem_isolation->lost_capabilities.empty())
                 LOG_WARNING(
                     log,
@@ -2166,11 +2153,6 @@ try
     global_context->setRemoteHostFilter(config());
     global_context->setHTTPHeaderFilter(config());
 
-#if defined(OS_WINDOWS)
-    /// There is no equivalent limit to raise: Windows caps the number of *stdio streams*
-    /// (`_setmaxstdio`, and only for the CRT's own layer), not the number of open handles, which
-    /// is bounded by memory rather than by a per-process rlimit.
-#else
     /// Try to increase limit on number of open files.
     {
         rlimit rlim{};
@@ -2192,7 +2174,6 @@ try
                 LOG_DEBUG(log, "Set max number of file descriptors to {} (was {}).", rlim.rlim_cur, old);
         }
     }
-#endif
 
 #if defined(RLIMIT_NPROC)
     /// Try to increase limit on number of threads.
@@ -2249,7 +2230,7 @@ try
     {
         auto flags_path = path / "flags/";
         fs::create_directories(flags_path);
-        global_context->setFlagsPath(pathToGenericString(flags_path));
+        global_context->setFlagsPath(flags_path);
     }
 
     /** Directory with user provided files that are usable by 'file' table function.
@@ -2257,7 +2238,7 @@ try
     {
         const auto & user_files_path_setting = server_settings[ServerSetting::user_files_path];
         std::string user_files_path = user_files_path_setting.changed
-            ? getCanonicalPath(String(user_files_path_setting.value), path_str) : pathToGenericString(path / "user_files/");
+            ? getCanonicalPath(String(user_files_path_setting.value), path_str) : String(path / "user_files/");
         global_context->setUserFilesPath(user_files_path);
         fs::create_directories(user_files_path);
     }
@@ -2265,14 +2246,14 @@ try
     {
         const auto & user_scripts_path_setting = server_settings[ServerSetting::user_scripts_path];
         std::string user_scripts_path = user_scripts_path_setting.changed
-            ? getCanonicalPath(String(user_scripts_path_setting.value), path_str) : pathToGenericString(path / "user_scripts/");
+            ? getCanonicalPath(String(user_scripts_path_setting.value), path_str) : String(path / "user_scripts/");
         global_context->setUserScriptsPath(user_scripts_path);
     }
 
     {
         const auto & dynamic_udf_path_setting = server_settings[ServerSetting::dynamic_user_defined_executable_functions_path];
         std::string dynamic_udf_path = dynamic_udf_path_setting.changed
-            ? getCanonicalPath(String(dynamic_udf_path_setting.value), path_str) : pathToGenericString(path / "dynamic_user_defined_executable_functions/");
+            ? getCanonicalPath(String(dynamic_udf_path_setting.value), path_str) : String(path / "dynamic_user_defined_executable_functions/");
         global_context->setDynamicUserDefinedExecutableFunctionsPath(dynamic_udf_path);
         fs::create_directories(dynamic_udf_path);
     }
@@ -2281,8 +2262,8 @@ try
     {
         const auto & top_level_domains_path_setting = server_settings[ServerSetting::top_level_domains_path];
         std::string top_level_domains_path = top_level_domains_path_setting.changed
-            ? getCanonicalPath(String(top_level_domains_path_setting.value), path_str) : pathToGenericString(path / "top_level_domains/");
-        TLDListsHolder::getInstance().parseConfig(pathToGenericString(fs::path(top_level_domains_path) / ""), config());
+            ? getCanonicalPath(String(top_level_domains_path_setting.value), path_str) : String(path / "top_level_domains/");
+        TLDListsHolder::getInstance().parseConfig(fs::path(top_level_domains_path) / "", config());
     }
 
     {
@@ -2412,12 +2393,6 @@ try
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "ExchangeServer is not supported on this platform");
     #endif
 
-    DistributedQueryTemporaryFilesRemover::instance().start(
-        server_settings[ServerSetting::distributed_query_temporary_files_remover_threads],
-        server_settings[ServerSetting::distributed_query_temporary_files_remover_max_pending_files]);
-    /// Runs after the wait for the queries, so the remover gets the temporary files of all of them.
-    SCOPE_EXIT({ DistributedQueryTemporaryFilesRemover::instance().shutdown(std::chrono::seconds(10)); });
-
     /// Set up caches.
 
     JemallocCacheArena::setEnabled(server_settings[ServerSetting::use_separate_cache_arena]);
@@ -2473,17 +2448,6 @@ try
         LOG_INFO(log, "Lowered UNIQUE KEY delete-bitmap cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(unique_key_bitmap_cache_size));
     }
     global_context->setDeleteBitmapCache(unique_key_bitmap_cache_policy_name, unique_key_bitmap_cache_size, unique_key_bitmap_cache_size_ratio);
-
-    /// UNIQUE KEY SST reader cache. Zero size disables.
-    String unique_key_sst_reader_cache_policy_name = server_settings[ServerSetting::unique_key_sst_reader_cache_policy];
-    size_t unique_key_sst_reader_cache_size = server_settings[ServerSetting::unique_key_sst_reader_cache_size_bytes];
-    double unique_key_sst_reader_cache_size_ratio = server_settings[ServerSetting::unique_key_sst_reader_cache_size_ratio];
-    if (unique_key_sst_reader_cache_size > max_cache_size)
-    {
-        unique_key_sst_reader_cache_size = max_cache_size;
-        LOG_INFO(log, "Lowered UNIQUE KEY SST reader cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(unique_key_sst_reader_cache_size));
-    }
-    global_context->setUniqueKeySSTReaderCache(unique_key_sst_reader_cache_policy_name, unique_key_sst_reader_cache_size, unique_key_sst_reader_cache_size_ratio);
 
     String primary_index_cache_policy = server_settings[ServerSetting::primary_index_cache_policy];
     size_t primary_index_cache_size = server_settings[ServerSetting::primary_index_cache_size];
@@ -2648,14 +2612,6 @@ try
         LOG_INFO(log, "Lowered query condition cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(query_condition_cache_size));
     }
     global_context->setQueryConditionCache(query_condition_cache_policy, query_condition_cache_size, query_condition_cache_size_ratio);
-
-    size_t ai_call_result_cache_size = server_settings[ServerSetting::ai_call_result_cache_size];
-    if (ai_call_result_cache_size > max_cache_size)
-    {
-        ai_call_result_cache_size = max_cache_size;
-        LOG_INFO(log, "Lowered AI call result cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(ai_call_result_cache_size));
-    }
-    global_context->setAICallResultCache(ai_call_result_cache_size, server_settings[ServerSetting::ai_call_result_cache_ttl]);
 
     String encryption_header_cache_policy = server_settings[ServerSetting::encryption_header_cache_policy];
     size_t encryption_header_cache_size = server_settings[ServerSetting::encryption_header_cache_size];
@@ -2837,11 +2793,13 @@ try
                     incoming_server_settings[ServerSetting::reader_executor_memory_pressure_critical_level_pct]);
             }
 
-            /// The Prometheus check below, the reloaders and `latest_config` keep the configuration they are given, so it
-            /// must have the command line on top of the file.
+            /// The Prometheus check below, the reloaders and `latest_config` keep the configuration they are given, so it must have
+            /// the command line on top of the file and, like `config()`, resolve `${application.*}` and `${system.*}` references.
             Poco::AutoPtr<Poco::Util::LayeredConfiguration> file_and_command_line(new Poco::Util::LayeredConfiguration);
             file_and_command_line->add(loaded_config, PRIO_DEFAULT);
             argsToConfig(argv(), *file_and_command_line, PRIO_APPLICATION - 100);
+            file_and_command_line->add(application_properties, PRIO_APPLICATION, /* shared */ true);
+            file_and_command_line->add(new Poco::Util::SystemConfiguration, PRIO_SYSTEM, /* shared */ false);
             const ConfigurationPtr reload_config = file_and_command_line;
 
             /// Fail closed on a Prometheus constant label that collides with a label an endpoint writes
@@ -3201,40 +3159,7 @@ try
             }
 
             /// Load WORKLOADs and RESOURCEs.
-            std::exception_ptr workload_entities_exception;
-            try
-            {
-                global_context->getWorkloadEntityStoragePtr()->loadEntities(config());
-            }
-            catch (...)
-            {
-                if (initial_loading)
-                    throw;
-                workload_entities_exception = std::current_exception();
-            }
-
-            {
-                ImplicitWorkloadEntitiesConfig implicit_entities_config;
-                implicit_entities_config.respect_cpu_limit = new_server_settings[ServerSetting::workloads_respect_server_cpu_limit];
-                implicit_entities_config.respect_memory_limit = new_server_settings[ServerSetting::workloads_respect_server_memory_limit];
-                implicit_entities_config.implicit_default_workload = new_server_settings[ServerSetting::implicit_default_workload];
-                if (implicit_entities_config.respect_cpu_limit && concurrent_threads_soft_limit != UnlimitedSlots)
-                    implicit_entities_config.cpu_slots = static_cast<Int64>(concurrent_threads_soft_limit);
-                if (implicit_entities_config.respect_memory_limit && max_server_memory_usage != 0)
-                    implicit_entities_config.memory_bytes = static_cast<Int64>(max_server_memory_usage);
-                implicit_entities_config.memory_to_spill_ratio = new_server_settings[ServerSetting::workloads_server_memory_to_spill_ratio];
-                try
-                {
-                    global_context->getWorkloadEntityStoragePtr()->updateImplicitEntities(implicit_entities_config);
-                }
-                catch (...)
-                {
-                    if (initial_loading)
-                        throw;
-                    if (!workload_entities_exception)
-                        workload_entities_exception = std::current_exception();
-                }
-            }
+            global_context->getWorkloadEntityStoragePtr()->loadEntities(config());
 
             if (!initial_loading)
             {
@@ -3255,7 +3180,6 @@ try
             }
 
             global_context->updateStorageConfiguration(config());
-            resetObjectStorageForTemporaryFiles();
             global_context->updateInterserverCredentials(config());
 
             {
@@ -3274,7 +3198,6 @@ try
                 global_context->updateMarkCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateUniqueKeyIndexCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateDeleteBitmapCacheConfiguration(config(), max_cache_size_in_bytes);
-                global_context->updateUniqueKeySSTReaderCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updatePrimaryIndexCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateStatisticsCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateIndexUncompressedCacheConfiguration(config(), max_cache_size_in_bytes);
@@ -3286,7 +3209,6 @@ try
                 global_context->updateMMappedFileCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateQueryResultCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateQueryConditionCacheConfiguration(config(), max_cache_size_in_bytes);
-                global_context->updateAICallResultCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateEncryptionHeaderCacheConfiguration(config(), max_cache_size_in_bytes);
 #if USE_GPU
                 global_context->updateGPUKernelCacheConfiguration(new_server_settings);
@@ -3363,9 +3285,7 @@ try
             if (global_context->isServerCompletelyStarted())
                 CannotAllocateThreadFaultInjector::setFaultProbability(new_server_settings[ServerSetting::cannot_allocate_thread_fault_injection_probability]);
 
-#if !defined(OS_WINDOWS)
-            /// Update core dump size limit. Windows writes a minidump through Windows Error
-            /// Reporting instead, whose size is a policy setting rather than an rlimit.
+            /// Update core dump size limit.
             {
                 rlimit rlim{};
                 if (getrlimit(RLIMIT_CORE, &rlim) == 0)
@@ -3375,15 +3295,11 @@ try
                         LOG_WARNING(log, "Cannot set max size of core file to {}", rlim.rlim_cur);
                 }
             }
-#endif
 
             ProfileEvents::increment(ProfileEvents::MainConfigLoads);
 
             /// Must be the last.
             latest_config = reload_config;
-
-            if (workload_entities_exception)
-                std::rethrow_exception(workload_entities_exception);
         });
 
     const auto listen_hosts = getListenHosts(config());
@@ -3419,7 +3335,6 @@ try
             return global_context->getConfigRef();
         };
 
-        /// `updateServers` does not recreate Keeper listeners, so a config reload must not stop them.
         for (const auto & listen_host : listen_hosts)
         {
             /// TCP Keeper
@@ -3446,9 +3361,7 @@ try
                                 global_context->getSettingsRef()[Setting::send_timeout].totalSeconds(),
                                 false),
                             server_pool,
-                            socket,
-                            makeServerParams(server_settings)),
-                        /* supports_runtime_reconfiguration = */ false);
+                            socket));
                 });
 
             const char * secure_port_name = "keeper_server.tcp_port_secure";
@@ -3475,9 +3388,7 @@ try
                                 global_context->getSettingsRef()[Setting::send_timeout].totalSeconds(),
                                 true),
                             server_pool,
-                            socket,
-                            makeServerParams(server_settings)),
-                        /* supports_runtime_reconfiguration = */ false);
+                            socket));
 #else
                     UNUSED(port);
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL support for TCP protocol is disabled because Poco library was built without NetSSL support.");
@@ -3499,7 +3410,6 @@ try
                     Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
                     http_params->setTimeout(http_context->getReceiveTimeout());
                     http_params->setKeepAliveTimeout(keep_alive_timeout);
-                    http_params->setMaxQueued(server_settings[ServerSetting::listen_backlog]);
 
                     Poco::Net::ServerSocket socket;
                     auto address = socketBindListen(server_settings, socket, listen_host, port);
@@ -3515,8 +3425,7 @@ try
                             handler_factory,
                             server_pool,
                             socket,
-                            http_params),
-                        /* supports_runtime_reconfiguration = */ false);
+                            http_params));
                 });
             }
 
@@ -3538,7 +3447,6 @@ try
                     Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
                     http_params->setTimeout(http_context->getReceiveTimeout());
                     http_params->setKeepAliveTimeout(keep_alive_timeout);
-                    http_params->setMaxQueued(server_settings[ServerSetting::listen_backlog]);
 
                     Poco::Net::SecureServerSocket socket;
                     auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
@@ -3554,8 +3462,7 @@ try
                             handler_factory,
                             server_pool,
                             socket,
-                            http_params),
-                        /* supports_runtime_reconfiguration = */ false);
+                            http_params));
 #else
                     UNUSED(port);
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HTTPS control protocol is disabled because Poco library was built without NetSSL support.");
@@ -3617,10 +3524,14 @@ try
 #endif
 
     const auto & cache_disk_name = server_settings[ServerSetting::temporary_data_in_cache].value;
-    const auto & tmp_policy_name = server_settings[ServerSetting::tmp_policy].value;
 
     /// Storage with temporary data for processing of heavy queries.
-    if (!cache_disk_name.empty())
+    if (!server_settings[ServerSetting::tmp_policy].value.empty())
+    {
+        global_context->setTemporaryStoragePolicy(
+            server_settings[ServerSetting::tmp_policy], server_settings[ServerSetting::max_temporary_data_on_disk_size]);
+    }
+    else if (!cache_disk_name.empty())
     {
         /// When cache is used as a temporary data storage with load_metadata_asynchronously
         /// the cache might not be fully ready when setTemporaryStorageInCache() is called
@@ -3639,19 +3550,14 @@ try
                     cache_name);
             }
         }
-        /// With `tmp_policy`, the temporary data that the cache has no space for is written to the volume of the policy.
         global_context->setTemporaryStorageInCache(
-            cache_disk_name, server_settings[ServerSetting::max_temporary_data_on_disk_size], tmp_policy_name);
-    }
-    else if (!tmp_policy_name.empty())
-    {
-        global_context->setTemporaryStoragePolicy(tmp_policy_name, server_settings[ServerSetting::max_temporary_data_on_disk_size]);
+            server_settings[ServerSetting::temporary_data_in_cache], server_settings[ServerSetting::max_temporary_data_on_disk_size]);
     }
     else
     {
         const auto & tmp_path_setting = server_settings[ServerSetting::tmp_path];
         std::string temporary_path = tmp_path_setting.changed
-            ? getCanonicalPath(String(tmp_path_setting.value), path_str) : pathToGenericString(path / "tmp/");
+            ? getCanonicalPath(String(tmp_path_setting.value), path_str) : String(path / "tmp/");
         global_context->setTemporaryStoragePath(temporary_path, server_settings[ServerSetting::max_temporary_data_on_disk_size]);
     }
 
@@ -3751,12 +3657,12 @@ try
     const auto & format_schema_path_setting = server_settings[ServerSetting::format_schema_path];
     fs::path format_schema_path(format_schema_path_setting.changed
         ? fs::path(getCanonicalPath(String(format_schema_path_setting.value), path_str)) : path / "format_schemas/");
-    global_context->setFormatSchemaPath(pathToGenericString(format_schema_path));
+    global_context->setFormatSchemaPath(format_schema_path);
     fs::create_directories(format_schema_path);
 
     /// Set the path for google proto files
     if (server_settings[ServerSetting::google_protos_path].changed)
-        global_context->setGoogleProtosPath(pathToGenericString(fs::weakly_canonical(server_settings[ServerSetting::google_protos_path].value)));
+        global_context->setGoogleProtosPath(fs::weakly_canonical(server_settings[ServerSetting::google_protos_path].value));
 
     /// Set path for filesystem caches
     {
@@ -3824,23 +3730,6 @@ try
             ServerType(ServerType::Type::PROMETHEUS));
     }
 
-    /// Start the Iceberg REST catalog before loading tables, like Prometheus above: it needs no tables, but a refreshable view
-    /// or a startup script can query a `DataLakeCatalog` database that points to it before the regular servers start.
-    if (config().has("iceberg_rest_catalog") && server_settings[ServerSetting::enable_iceberg_rest_catalog])
-    {
-        std::lock_guard lock(servers_lock);
-        createServers(
-            config(),
-            server_settings,
-            listen_hosts,
-            listen_try,
-            server_pool,
-            *async_metrics,
-            servers,
-            /* start_servers= */ true,
-            ServerType(ServerType::Type::ICEBERG_REST_CATALOG));
-    }
-
     LOG_INFO(log, "Loading metadata from {}", path_str);
 
     LoadTaskPtrs load_system_metadata_tasks;
@@ -3897,10 +3786,16 @@ try
             }
 
             LOG_INFO(log, "Closed connections to introspection servers.");
-            introspection_server_pool->wait();
+            introspection_server_pool->joinAll();
         });
 
-        introspection_server_pool = std::make_unique<TCPServerThreadPool>(server_settings[ServerSetting::max_connections]);
+        introspection_server_pool = std::make_unique<Poco::ThreadPool>(
+            /* minCapacity */ 1,
+            /* maxCapacity */ server_settings[ServerSetting::max_connections],
+            /* idleTime */ 60,
+            /* stackSize */ DEFAULT_THREAD_STACK_SIZE ? static_cast<int>(DEFAULT_THREAD_STACK_SIZE) : POCO_THREAD_STACK_SIZE,
+            server_settings[ServerSetting::global_profiler_real_time_period_ns],
+            server_settings[ServerSetting::global_profiler_cpu_time_period_ns]);
 
         std::lock_guard lock(servers_lock);
         createServers(
@@ -4707,7 +4602,7 @@ void Server::createServers(
     const ServerSettings & server_settings,
     const Strings & listen_hosts,
     bool listen_try,
-    TCPServerThreadPool & server_pool,
+    Poco::ThreadPool & server_pool,
     AsynchronousMetrics & async_metrics,
     std::vector<ProtocolServerAdapter> & servers,
     bool start_servers,
@@ -5186,7 +5081,7 @@ void Server::createInterserverServers(
     const ServerSettings & server_settings,
     const Strings & interserver_listen_hosts,
     bool listen_try,
-    TCPServerThreadPool & server_pool,
+    Poco::ThreadPool & server_pool,
     AsynchronousMetrics & async_metrics,
     std::vector<ProtocolServerAdapter> & servers,
     bool start_servers,
@@ -5274,7 +5169,7 @@ void Server::stopServers(
 void Server::updateServers(
     Poco::Util::AbstractConfiguration & config,
     const ServerSettings & server_settings,
-    TCPServerThreadPool & server_pool,
+    Poco::ThreadPool & server_pool,
     AsynchronousMetrics & async_metrics,
     std::vector<ProtocolServerAdapter> & servers,
     std::vector<ProtocolServerAdapter> & servers_to_start_before_tables)
@@ -5320,7 +5215,6 @@ void Server::updateServers(
         {
             std::string port_name = server->getPortName();
             bool has_host = false;
-            bool has_explicit_host = false;
             bool is_http = false;
             bool is_non_keeper_prometheus = false;
             bool is_prometheus = false;
@@ -5330,8 +5224,7 @@ void Server::updateServers(
             if (port_name.starts_with("protocols."))
             {
                 std::string protocol = port_name.substr(0, port_name.find_last_of('.'));
-                has_explicit_host = config.has(protocol + ".host");
-                has_host = has_explicit_host && config.getString(protocol + ".host") == server->getListenHost();
+                has_host = config.has(protocol + ".host");
 
                 /// Whether any handler in the `impl` chain actually consumes the default session
                 /// user, so that a `default_session_user` change does not restart listeners that
@@ -5426,13 +5319,12 @@ void Server::updateServers(
                 is_non_keeper_prometheus = is_prometheus && !server_settings[ServerSetting::prometheus_keeper_metrics_only];
             }
 
-            if (!has_explicit_host)
+            if (!has_host)
             {
                 const auto & server_listen_hosts =
 #if USE_GRPC || USE_ARROWFLIGHT
                     (port_name == "grpc_port" || port_name == "arrowflight_port") ? grpc_listen_hosts :
 #endif
-                    (port_name == "interserver_http_port" || port_name == "interserver_https_port") ? interserver_listen_hosts :
                     listen_hosts;
                 has_host = std::find(server_listen_hosts.begin(), server_listen_hosts.end(), server->getListenHost()) != server_listen_hosts.end();
             }

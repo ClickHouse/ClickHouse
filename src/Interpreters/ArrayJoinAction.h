@@ -3,7 +3,6 @@
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Common/PODArray.h>
-#include <Common/PaddedSpan.h>
 
 #include <map>
 
@@ -72,7 +71,7 @@ private:
     Block nextWithElementFilter();
 
     void initAnyArray();
-    [[nodiscard]] PaddedSpan<const UInt64> anyOffsets() const;
+    [[nodiscard]] const PaddedPODArray<UInt64> & anyOffsets() const;
     [[nodiscard]] ColumnPtr cutAnyArray(size_t start, size_t length) const;
     /// Window of the joined column `name` as a full ColumnArray, padded for aligned LEFT ARRAY JOIN.
     [[nodiscard]] ColumnPtr cutArrayJoinColumn(const String & name, const ColumnPtr & column, const ColumnPtr & cut_any_col, size_t window_rows) const;

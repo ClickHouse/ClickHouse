@@ -1,12 +1,9 @@
 #include <Storages/MergeTree/WhatIf/WhatIfEstimator.h>
 
 #include <Access/Common/AccessFlags.h>
-#include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
-#include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
-#include <Analyzer/traverseQueryTree.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -18,7 +15,6 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
-#include <Processors/QueryPlan/ReadFromRecursiveCTEStep.h>
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageProxy.h>
@@ -48,7 +44,6 @@ namespace Setting
     extern const SettingsBool use_skip_indexes_for_disjunctions;
     extern const SettingsString ignore_data_skipping_indexes;
     extern const SettingsString force_data_skipping_indexes;
-    extern const SettingsBool rewrite_in_to_join;
 }
 
 namespace ErrorCodes
@@ -61,13 +56,12 @@ namespace ErrorCodes
 namespace
 {
 
-template <typename Step>
-void collectReadSteps(const QueryPlan::Node * node, std::vector<Step *> & steps, bool skip_sets)
+void collectReadSteps(const QueryPlan::Node * node, std::vector<ReadFromMergeTree *> & steps, bool skip_sets)
 {
     if (!node || (skip_sets && typeid_cast<const CreatingSetStep *>(node->step.get())))
         return;
 
-    if (auto * read_step = dynamic_cast<Step *>(node->step.get()))
+    if (auto * read_step = dynamic_cast<ReadFromMergeTree *>(node->step.get()))
         steps.push_back(read_step);
 
     /// before optimization, the plans of the sets are inside `DelayedCreatingSetsStep`
@@ -123,28 +117,6 @@ std::shared_ptr<MergeTreeData> tryResolveSingleMergeTree(const QueryTreeNodePtr 
             return nullptr;
         result = std::move(data);
     }
-    return result;
-}
-
-/// the baseline counts the marks after the skip indexes of the table, so its reads do not defer them to the data read
-ContextMutablePtr withSkipIndexesInIndexAnalysis(const ContextPtr & context)
-{
-    auto result = Context::createCopy(context);
-    result->setSetting("use_skip_indexes_on_data_read", false);
-    return result;
-}
-
-/// the planner takes the settings of a read from the context of its query node
-QueryTreeNodePtr withSkipIndexesInIndexAnalysis(const QueryTreeNodePtr & query_tree)
-{
-    auto result = query_tree->clone();
-    traverseQueryTree(result, [](const auto &, const auto &) { return true; }, [](const QueryTreeNodePtr & node)
-    {
-        if (auto * query_node = node->as<QueryNode>())
-            query_node->getMutableContext() = withSkipIndexesInIndexAnalysis(query_node->getContext());
-        else if (auto * union_node = node->as<UnionNode>())
-            union_node->getMutableContext() = withSkipIndexesInIndexAnalysis(union_node->getContext());
-    });
     return result;
 }
 
@@ -210,11 +182,12 @@ void stripWhatIfControlledSettings(IAST * node, std::vector<String> & removed_fo
                         removed_force.push_back(change.value.template safeGet<String>());
                         return true;
                     }
-                    /// keep the estimate local
+                    /// keep the estimate local, use_skip_indexes_on_data_read: avoid over-reporting marks
                     return change.name == "force_optimize_projection_name"
                         || change.name == "preferred_optimize_projection_name"
                         || change.name == "enable_parallel_replicas"
-                        || change.name == "allow_experimental_parallel_reading_from_replicas";
+                        || change.name == "allow_experimental_parallel_reading_from_replicas"
+                        || change.name == "use_skip_indexes_on_data_read";
                 });
         }
     }
@@ -373,6 +346,7 @@ WhatIfResult estimateHypotheticalObjects(
     /// Lock down inner `SETTINGS` so baseline stays deterministic
     auto local_context = Context::createCopy(context);
     local_context->setSetting("enable_parallel_replicas", Field{UInt64{0}});
+    local_context->setSetting("use_skip_indexes_on_data_read", Field{UInt64{0}});
     /// Grab the forced index names, drop them for baseline planning, re-check them at the end
     local_context->resetSettingsToDefaultValue(
         {"force_data_skipping_indices",
@@ -395,10 +369,10 @@ WhatIfResult estimateHypotheticalObjects(
     ContextPtr plan_context = local_context;
 
     /// every plan of the statement starts from this analysis, so all see the same constants, `randConstant` too
-    const auto analyzed_query = InterpreterSelectQueryAnalyzer(select_query_copy, local_context, query_options).getQueryTree();
+    QueryTreeNodePtr analyzed_query;
     {
-        InterpreterSelectQueryAnalyzer interpreter(
-            withSkipIndexesInIndexAnalysis(analyzed_query), withSkipIndexesInIndexAnalysis(local_context), query_options);
+        InterpreterSelectQueryAnalyzer interpreter(select_query_copy, local_context, query_options);
+        analyzed_query = interpreter.getQueryTree()->clone();
         interpreter.applyDistributedPlanFallbackIfNeeded();
         plan_context = interpreter.getContext();
         plan = std::move(interpreter).extractQueryPlan();
@@ -412,13 +386,6 @@ WhatIfResult estimateHypotheticalObjects(
 
     if (read_steps.empty())
     {
-        /// a recursive CTE plans its reads at execution, so a plan with no read step does not show that the query reads no parts
-        std::vector<ReadFromRecursiveCTEStep *> recursive_cte_steps;
-        collectReadSteps(plan.getRootNode(), recursive_cte_steps, /* skip_sets */ false);
-        if (!recursive_cte_steps.empty())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "EXPLAIN WHATIF does not support a recursive CTE in a query whose plan reads no MergeTree family table");
-
         const auto & store = local_context->getHypotheticalObjectStore();
         if (const auto mt = tryResolveSingleMergeTree(analyzed_query))
         {
@@ -459,12 +426,8 @@ WhatIfResult estimateHypotheticalObjects(
 
     if (read_steps.size() > 1)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "EXPLAIN WHATIF currently supports only single-table queries (found {} read steps){}",
-            read_steps.size(),
-            plan_context->getSettingsRef()[Setting::rewrite_in_to_join]
-                ? ". With `rewrite_in_to_join`, an `IN (subquery)` reads its subquery under a join; "
-                  "set `rewrite_in_to_join = 0` to estimate the query with sets"
-                : "");
+            "EXPLAIN WHATIF currently supports only single-table queries (found {} read steps)",
+            read_steps.size());
 
     auto * read_step = read_steps[0];
     const auto & data = read_step->getMergeTreeData();
@@ -636,8 +599,7 @@ WhatIfResult estimateHypotheticalObjects(
 
     auto weigh = [&](const HypotheticalProjectionPtr & hypothetical)
     {
-        /// the optimizer weighs the projection with the settings of the query, not with the ones of the baseline
-        InterpreterSelectQueryAnalyzer interpreter(analyzed_query->clone(), local_context, query_options);
+        InterpreterSelectQueryAnalyzer interpreter(analyzed_query->clone(), plan_context, query_options);
         interpreter.applyDistributedPlanFallbackIfNeeded();
         auto weigh_context = interpreter.getContext();
         auto weigh_plan = std::move(interpreter).extractQueryPlan();

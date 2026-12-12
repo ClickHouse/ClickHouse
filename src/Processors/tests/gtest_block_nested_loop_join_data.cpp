@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <numeric>
 #include <thread>
 #include <vector>
 
@@ -17,7 +18,6 @@
 #include <Processors/Transforms/BlockNestedLoopJoinTransform.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
-#include <Common/iota.h>
 
 #include <Poco/TemporaryFile.h>
 
@@ -360,7 +360,7 @@ TEST(BlockNestedLoopJoinData, ConcurrentClaimsGiveEveryBuildRowToOneProbeStream)
     std::sort(claimed.begin(), claimed.end());
 
     std::vector<size_t> expected(num_rows);
-    iota(expected.data(), expected.size(), size_t{0});
+    std::iota(expected.begin(), expected.end(), 0);
     /// Exactly one thread takes each row, and a taken row counts as matched from then on.
     EXPECT_EQ(claimed, expected);
     for (size_t row = 0; row < num_rows; ++row)
@@ -454,7 +454,7 @@ TEST(BlockNestedLoopJoinData, BlocksTooLargeToMaterializeAreSliced)
     /// Comfortably more than the store keeps one block under.
     const size_t num_rows = 4 * 1024 * 1024 / sizeof(UInt64);
     std::vector<UInt64> values(num_rows);
-    iota(values.data(), values.size(), UInt64{0});
+    std::iota(values.begin(), values.end(), 0);
 
     /// A store that may compress or spill keeps its blocks small, since a block is what a reader
     /// materializes at once and holds; the rows and their order are unaffected.
@@ -621,7 +621,7 @@ TEST(BlockNestedLoopJoinData, ConcurrentSpillingGivesEveryBuildStreamItsOwnFile)
     /// Every row comes back whichever file it went to, and the blocks are handed out in an order that
     /// reads each of the files forward - over and over, as one probe chunk after another does.
     std::vector<UInt64> expected(num_blocks);
-    iota(expected.data(), expected.size(), UInt64{0});
+    std::iota(expected.begin(), expected.end(), 0);
 
     BuildSideBlockReader reader(data);
     for (size_t pass = 0; pass < 3; ++pass)

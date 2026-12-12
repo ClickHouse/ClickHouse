@@ -9,6 +9,7 @@
 #include <Core/DecimalFunctions.h>
 #include <Columns/ColumnVector.h>
 #include <Common/intExp10.h>
+#include <base/preciseExp10.h>
 #include <Interpreters/castColumn.h>
 #include <Functions/IFunction.h>
 #include <Common/intExp.h>
@@ -20,7 +21,6 @@
 #include <type_traits>
 #include <array>
 #include <base/sort.h>
-#include <base/sanitizer_defs.h>
 #include <algorithm>
 
 
@@ -30,6 +30,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int ILLEGAL_COLUMN;
     extern const int BAD_ARGUMENTS;
 }
@@ -280,54 +281,30 @@ struct FloatRoundingComputation
 };
 
 
-/// `hi + lo` approximates `10^n * 2^-192` within a relative 2^-104, with `|lo| <= ulp(hi) / 2`.
-struct ScaledExp10
-{
-    Float64 hi;
-    Float64 lo;
-};
-
-inline constexpr int max_scaled_exp10 = 338;
-
-const ScaledExp10 & scaledExp10(int n);
-
 /// Rounding with `|N| > 19`, where `10^N` is not exact in the argument type or out of its range. Computed in `Float64`.
 template <RoundingMode rounding_mode, ScaleMode scale_mode>
 struct FloatRoundingLargeScale
 {
     static constexpr int max_exp10 = 308;
-    /// From `|x * 10^N| >= 2^53` on, the neighbours of `x` are at least 10^-N away, so `x` is a grid value.
-    static constexpr Float64 integer_limit = 0x1p53;
-    static constexpr Float64 shift_up = 0x1p192;
-    static constexpr Float64 shift_down = 0x1p-192;
+    /// From 2^52 on every `Float64` is an integer, so rounding returns it unchanged.
+    static constexpr Float64 integer_limit = 4503599627370496.0;
 
     struct Scales
     {
         int digits;
-        Float64 hi;
-        Float64 lo;
+        Float64 scale;
+        Float64 extra_scale;
     };
 
-    /// `hi + lo` approximates `10^digits`, times 2^-192 for a positive `N`.
+    /// 10^digits = scale * extra_scale, with scale <= 10^308.
     static Scales prepare(int digits)
     {
-        if constexpr (scale_mode == ScaleMode::Positive)
-        {
-            if (digits > max_scaled_exp10)
-                return {digits, 0, 0};
-            const auto & power = scaledExp10(digits);
-            return {digits, power.hi, power.lo};
-        }
-        else
-        {
-            if (digits > max_exp10)
-                return {digits, 0, 0};
-            const auto & power = scaledExp10(digits);
-            return {digits, power.hi * shift_up, power.lo * shift_up};
-        }
+        if (digits <= max_exp10)
+            return {digits, preciseExp10(digits), 1.0};
+        return {digits, preciseExp10(max_exp10), preciseExp10(digits - max_exp10)};
     }
 
-    /// Rounding `x * 10^N` to nearest may reach an integer from the wrong side of `x`.
+    /// An inexact `10^N` may move the result to the wrong side of `x`.
     static Float64 clampToDirection(Float64 res, Float64 x)
     {
         if constexpr (rounding_mode == RoundingMode::Floor)
@@ -340,88 +317,14 @@ struct FloatRoundingLargeScale
             return res;
     }
 
-    static Float64 divide(Float64 a, Float64 hi, Float64 lo)
-    {
-        const Float64 quotient = a / hi;
-        return quotient + (std::fma(-quotient, hi, a) - quotient * lo) / hi;
-    }
-
-    /// `k * 10^-N`.
-    static Float64 unscale(Float64 k, const Scales & scales)
-    {
-        if constexpr (scale_mode == ScaleMode::Positive)
-        {
-            const Float64 res = divide(k, scales.hi, scales.lo) * shift_down;
-            /// Shifting a result at or below `DBL_MIN` down can round it a second time.
-            if (std::abs(res) <= std::numeric_limits<Float64>::min())
-                return divide(k * shift_down, scales.hi, scales.lo);
-            return res;
-        }
-        else
-            return std::fma(k, scales.hi, k * scales.lo);
-    }
-
-    /// Rounds `value + residual` to an integer, with `|residual| <= ulp(value) / 2`.
-    template <RoundingMode mode>
-    static Float64 roundSum(Float64 value, Float64 residual)
-    {
-        const Float64 res = roundWithMode(value, mode);
-        if constexpr (mode == RoundingMode::Round)
-        {
-            if (value - res == 0.5 && residual > 0)
-                return res + 1;
-            if (value - res == -0.5 && residual < 0)
-                return res - 1;
-        }
-        else if (res == value)
-        {
-            if ((mode == RoundingMode::Floor || (mode == RoundingMode::Trunc && value > 0)) && residual < 0)
-                return res - 1;
-            if ((mode == RoundingMode::Ceil || (mode == RoundingMode::Trunc && value < 0)) && residual > 0)
-                return res + 1;
-        }
-        return res;
-    }
-
-    /// `round` rounds `x * 10^N` as a `Float64`, so a decimal tie like `round(4.5e-20, 20)` goes to even.
-    static Float64 roundToInteger(Float64 scaled, Float64 residual)
-    {
-        if constexpr (rounding_mode == RoundingMode::Round)
-            return roundWithMode(scaled, RoundingMode::Round);
-        else
-            return roundSum<rounding_mode>(scaled, residual);
-    }
-
-    /// Returns `x` itself when it is the nearest `Float64` to `k * 10^-N`, with `k` the nearest integer to `scaled + residual`.
-    static Float64 roundScaled(Float64 x, Float64 scaled, Float64 residual, Float64 rounded, const Scales & scales)
-    {
-        /// Below 2^50, `round` already returns a grid value unchanged.
-        if (rounding_mode != RoundingMode::Round || std::abs(scaled) >= 0x1p50)
-        {
-            const Float64 nearest = roundSum<RoundingMode::Round>(scaled, residual);
-            if (rounded != nearest && unscale(nearest, scales) == x)
-                return x;
-        }
-        return std::copysign(clampToDirection(unscale(rounded, scales), x), x);
-    }
-
     static Float64 compute(Float64 x, const Scales & scales)
     {
         if constexpr (scale_mode == ScaleMode::Positive)
         {
-            /// Even subnormal neighbours of `x` are more than 10^-digits apart.
-            if (scales.digits > max_scaled_exp10)
-                return x;
-
-            const Float64 shifted = x * shift_up;
-            const Float64 product = shifted * scales.hi;
-            const Float64 error = std::fma(shifted, scales.hi, -product) + shifted * scales.lo;
-            const Float64 scaled = product + error;
+            const Float64 scaled = x * scales.extra_scale * scales.scale;
             if (!(std::abs(scaled) < integer_limit))
                 return x;
-
-            const Float64 residual = error - (scaled - product);
-            return roundScaled(x, scaled, residual, roundToInteger(scaled, residual), scales);
+            return clampToDirection(roundWithMode(scaled, rounding_mode) / scales.scale / scales.extra_scale, x);
         }
         else
         {
@@ -443,20 +346,17 @@ struct FloatRoundingLargeScale
                 return std::copysign(0.0, x);
             }
 
-            const Float64 approx = x / scales.hi;
-            const Float64 error = (std::fma(-approx, scales.hi, x) - approx * scales.lo) / scales.hi;
-            const Float64 quotient = approx + error;
+            const Float64 quotient = x / scales.scale;
             if (!(std::abs(quotient) < integer_limit))
                 return x;
 
-            const Float64 residual = error - (quotient - approx);
-            Float64 res = roundToInteger(quotient, residual);
+            Float64 res = roundWithMode(quotient, rounding_mode);
             /// `x / scale` underflows to zero for a tiny nonzero `x`.
             if constexpr (rounding_mode == RoundingMode::Ceil)
                 res = (quotient == 0 && x > 0) ? 1 : res;
             else if constexpr (rounding_mode == RoundingMode::Floor)
                 res = (quotient == 0 && x < 0) ? -1 : res;
-            return roundScaled(x, quotient, residual, res, scales);
+            return clampToDirection(res * scales.scale, x);
         }
     }
 };
@@ -473,13 +373,12 @@ private:
     using Op = FloatRoundingComputation<T, rounding_mode, scale_mode>;
     using LargeScaleOp = FloatRoundingLargeScale<rounding_mode, scale_mode>;
     using Container = typename ColumnVector<T>::Container;
-    using ContainerView = typename ColumnVector<T>::ContainerView;
 
     /// `intExp10` is exact up to 10^19.
     static constexpr int max_exact_digits = std::numeric_limits<UInt64>::digits10;
 
 public:
-    static NO_INLINE void apply(ContainerView in, int digits, Container & out)
+    static NO_INLINE void apply(const Container & in, int digits, Container & out)
     {
         const size_t size = in.size();
         const T * __restrict p_in = in.data();
@@ -522,19 +421,16 @@ struct IntegerRoundingImpl
 private:
     using Op = IntegerRoundingComputation<T, rounding_mode, scale_mode, tie_breaking_mode>;
     using Container = typename ColumnVector<T>::Container;
-    using ContainerView = typename ColumnVector<T>::ContainerView;
 
-    /// 10^digits for digits <= digits10 of T. The `intExp10OfSize` tables end at 10^76 (at 10^153 for the 512-bit
-    /// integers), `UInt256` also holds 10^77 (and `UInt512` holds 10^154).
+    /// 10^digits for digits <= digits10 of T. The `intExp10OfSize` tables end at 10^76, `UInt256` also holds 10^77.
     static T exactIntExp10(int digits) requires is_big_int_v<T>
     {
-        constexpr int table_max = sizeof(T) > sizeof(UInt256) ? 153 : 76;
-        if (digits > table_max)
-            return T(intExp10OfSize<T>(table_max)) * 10;
+        if (digits > 76)
+            return T(intExp10OfSize<T>(76)) * 10;
         return intExp10OfSize<T>(digits);
     }
 
-    static NO_INLINE void applyRuntimeScale(ContainerView in, T scale, Container & out)
+    static NO_INLINE void applyRuntimeScale(const Container & in, T scale, Container & out)
     {
         for (size_t i = 0; i < in.size(); ++i)
             Op::compute(&in[i], scale, &out[i]);
@@ -542,7 +438,7 @@ private:
 
 public:
     template <size_t scale>
-    static NO_INLINE void applyImpl(ContainerView in, Container & out)
+    static NO_INLINE void applyImpl(const Container & in, Container & out)
     {
         const T * end_in = in.data() + in.size();
 
@@ -573,7 +469,7 @@ public:
         }
     }
 
-    static NO_INLINE void apply(ContainerView in, int digits, Container & out)
+    static NO_INLINE void apply(const Container & in, int digits, Container & out)
     {
         if constexpr (scale_mode != ScaleMode::Negative)
         {
@@ -654,11 +550,9 @@ private:
     using NativeType = typename T::NativeType;
     using Op = IntegerRoundingComputation<NativeType, rounding_mode, ScaleMode::Negative, tie_breaking_mode>;
     using Container = typename ColumnDecimal<T>::Container;
-    using ContainerView = typename ColumnDecimal<T>::ContainerView;
 
 public:
-    NO_SANITIZE_UNSIGNED_OVERFLOW
-    static NO_INLINE void apply(ContainerView in, UInt32 in_scale, Container & out, Scale scale_arg)
+    static NO_INLINE void apply(const Container & in, UInt32 in_scale, Container & out, Scale scale_arg)
     {
         const Int32 digits = static_cast<Int32>(in_scale) - scale_arg;
         if (digits <= 0)
@@ -689,7 +583,6 @@ public:
         }
     }
 
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     static void applyOne(NativeType in, UInt32 in_scale, NativeType& out, Scale scale_arg)
     {
         const Int32 digits = static_cast<Int32>(in_scale) - scale_arg;
@@ -709,17 +602,22 @@ public:
     }
 };
 
-/// The scale argument can have any integer type. Only these functions depend on it: they check the values and return
-/// them as `Scale`, so the code that selects the processing algorithm is not compiled for every type of the scale.
+/// Select the appropriate processing algorithm depending on the scale.
+template <typename ScaleType>
+inline void validateScale(ScaleType scale)
+{
+    if (accurate::greaterOp(scale, std::numeric_limits<Scale>::max()) || accurate::lessOp(scale, std::numeric_limits<Scale>::min()))
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Scale argument for rounding function is too large");
+}
 
-/// Whether the scale argument can have this type.
-bool isRoundingScaleType(TypeIndex type_index);
+template <typename ScaleType>
+inline Scale getScaleArg(const ColumnConst* scale_col)
+{
+    ScaleType scale = scale_col->getValue<ScaleType>();
+    validateScale(scale);
 
-/// The scale from a constant column.
-Scale getRoundingScale(const ColumnConst & scale_column);
-
-/// The scales of all rows of a column that is not constant.
-void getRoundingScales(const IColumn & scale_column, PaddedPODArray<Scale> & scales);
+    return static_cast<Scale>(scale);
+}
 
 /// Generic dispatcher
 template <typename T, RoundingMode rounding_mode, TieBreakingMode tie_breaking_mode>
@@ -730,6 +628,7 @@ struct Dispatcher
         FloatRoundingImpl<T, rounding_mode, scale_mode>,
         IntegerRoundingImpl<T, rounding_mode, scale_mode, tie_breaking_mode>>;
 
+    template <typename ScaleType>
     static ColumnPtr apply(const IColumn * value_col, const IColumn * scale_col = nullptr)
     {
         // Non-const value argument:
@@ -746,7 +645,7 @@ struct Dispatcher
                 // Const scale argument:
                 if (scale_col == nullptr || isColumnConst(*scale_col))
                 {
-                    const int scale_arg = (scale_col == nullptr) ? 0 : getRoundingScale(assert_cast<const ColumnConst &>(*scale_col));
+                    auto scale_arg = (scale_col == nullptr) ? 0 : getScaleArg<ScaleType>(checkAndGetColumnConst<ColumnVector<ScaleType>>(scale_col));
                     if (scale_arg == 0)
                         FunctionRoundingImpl<ScaleMode::Zero>::apply(value_col_typed->getData(), 0, vec_res);
                     else if (scale_arg > 0)
@@ -755,17 +654,16 @@ struct Dispatcher
                         FunctionRoundingImpl<ScaleMode::Negative>::apply(value_col_typed->getData(), -scale_arg, vec_res);
                 }
                 /// Non-const scale argument:
-                else
+                else if (const auto * scale_col_typed = checkAndGetColumn<ColumnVector<ScaleType>>(scale_col))
                 {
-                    PaddedPODArray<Scale> scales;
-                    getRoundingScales(*scale_col, scales);
-
                     const auto & value_data = value_col_typed->getData();
+                    const auto & scale_data = scale_col_typed->getData();
                     const size_t rows = value_data.size();
 
                     for (size_t i = 0; i < rows; ++i)
                     {
-                        const Scale raw_scale = scales[i];
+                        validateScale(scale_data[i]);
+                        Scale raw_scale = static_cast<Scale>(scale_data[i]);
 
                         if (raw_scale == 0)
                             FunctionRoundingImpl<ScaleMode::Zero>::applyOne(value_data[i], 0, vec_res[i]);
@@ -783,7 +681,7 @@ struct Dispatcher
         if (value_col_typed_const)
         {
             auto value_col_full = value_col_typed_const->convertToFullColumn();
-            return apply(value_col_full.get(), scale_col);
+            return apply<ScaleType>(value_col_full.get(), scale_col);
         }
         return nullptr;
     }
@@ -794,13 +692,14 @@ template <is_decimal T, RoundingMode rounding_mode, TieBreakingMode tie_breaking
 struct Dispatcher<T, rounding_mode, tie_breaking_mode>
 {
 public:
+    template <typename ScaleType>
     static ColumnPtr apply(const IColumn * value_col, const IColumn * scale_col = nullptr)
     {
         // Non-const value argument:
         const auto * value_col_typed = checkAndGetColumn<ColumnDecimal<T>>(value_col);
         if (value_col_typed)
         {
-            typename ColumnDecimal<T>::ContainerView vec_src = value_col_typed->getData();
+            const typename ColumnDecimal<T>::Container & vec_src = value_col_typed->getData();
 
             auto col_res = ColumnDecimal<T>::create(vec_src.size(), value_col_typed->getScale());
             auto & vec_res = col_res->getData();
@@ -811,21 +710,22 @@ public:
                 /// Const scale argument:
                 if (scale_col == nullptr || isColumnConst(*scale_col))
                 {
-                    const Scale scale_arg = scale_col == nullptr ? Scale(0) : getRoundingScale(assert_cast<const ColumnConst &>(*scale_col));
-                    DecimalRoundingImpl<T, rounding_mode, tie_breaking_mode>::apply(vec_src, value_col_typed->getScale(), vec_res, scale_arg);
+                    auto scale_arg = scale_col == nullptr ? 0 : getScaleArg<ScaleType>(checkAndGetColumnConst<ColumnVector<ScaleType>>(scale_col));
+                    DecimalRoundingImpl<T, rounding_mode, tie_breaking_mode>::apply(vec_src, value_col_typed->getScale(), vec_res, static_cast<Scale>(scale_arg));
                 }
                 /// Non-const scale argument:
-                else
+                else if (const auto * scale_col_typed = checkAndGetColumn<ColumnVector<ScaleType>>(scale_col))
                 {
-                    PaddedPODArray<Scale> scales;
-                    getRoundingScales(*scale_col, scales);
-
+                    const auto & scale = scale_col_typed->getData();
                     const size_t rows = vec_src.size();
 
                     for (size_t i = 0; i < rows; ++i)
                     {
+                        validateScale(scale[i]);
+                        Scale raw_scale = static_cast<Scale>(scale[i]);
+
                         DecimalRoundingImpl<T, rounding_mode, tie_breaking_mode>::applyOne(value_col_typed->getElement(i), value_col_typed->getScale(),
-                            reinterpret_cast<typename ColumnDecimal<T>::NativeT&>(col_res->getElement(i)), scales[i]);
+                            reinterpret_cast<typename ColumnDecimal<T>::NativeT&>(col_res->getElement(i)), raw_scale);
                     }
                 }
             }
@@ -837,7 +737,7 @@ public:
         if (value_col_typed_const)
         {
             auto value_col_full = value_col_typed_const->convertToFullColumn();
-            return apply(value_col_full.get(), scale_col);
+            return apply<ScaleType>(value_col_full.get(), scale_col);
         }
         return nullptr;
     }
@@ -855,16 +755,7 @@ public:
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
-    {
-        return arguments.size() > 1 && !arguments[1].is_const;
-    }
-    /// A row whose result is NULL, or an unused dictionary entry of a `LowCardinality` argument, may hold a scale that
-    /// is out of range, and `executeImpl` would throw for it
-    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
-    {
-        return arguments.size() < 2 || isColumnConst(*arguments[1].column);
-    }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
     [[nodiscard]] String getSignatureString() const override
@@ -876,21 +767,31 @@ public:
     {
         const ColumnWithTypeAndName & value_arg = arguments[0];
 
-        const IColumn * scale_column = nullptr;
-        if (arguments.size() > 1)
-        {
-            if (!isRoundingScaleType(arguments[1].type->getTypeId()))
-                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Scale argument for rounding functions must have integer type");
-            scale_column = arguments[1].column.get();
-        }
-
         ColumnPtr res;
         auto call_data = [&](const auto & types) -> bool
         {
             using Types = std::decay_t<decltype(types)>;
             using DataType = typename Types::RightType;
 
-            res = Dispatcher<DataType, rounding_mode, tie_breaking_mode>::apply(value_arg.column.get(), scale_column);
+            if (arguments.size() > 1)
+            {
+                const ColumnWithTypeAndName & scale_column = arguments[1];
+
+                auto call_scale = [&](const auto & scaleTypes) -> bool
+                {
+                    using ScaleTypes = std::decay_t<decltype(scaleTypes)>;
+                    using ScaleType = typename ScaleTypes::RightType;
+
+                    res = Dispatcher<DataType, rounding_mode, tie_breaking_mode>::template apply<ScaleType>(value_arg.column.get(), scale_column.column.get());
+                    return true;
+                };
+
+                TypeIndex right_index = scale_column.type->getTypeId();
+                if (!callOnBasicType<void, true, false, false, false>(right_index, call_scale))
+                    throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Scale argument for rounding functions must have integer type");
+                return true;
+            }
+            res = Dispatcher<DataType, rounding_mode, tie_breaking_mode>::template apply<int>(value_arg.column.get());
             return true;
         };
 
@@ -997,8 +898,7 @@ public:
             && !executeDecimal<Decimal32>(in, out, boundaries)
             && !executeDecimal<Decimal64>(in, out, boundaries)
             && !executeDecimal<Decimal128>(in, out, boundaries)
-            && !executeDecimal<Decimal256>(in, out, boundaries)
-            && !executeDecimal<Decimal512>(in, out, boundaries))
+            && !executeDecimal<Decimal256>(in, out, boundaries))
         {
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of first argument of function {}", in->getName(), getName());
         }
@@ -1032,7 +932,7 @@ private:
     }
 
     template <typename Container>
-    void NO_INLINE executeImplNumToNum(PaddedSpan<const typename Container::value_type> src, Container & dst, const Array & boundaries) const
+    void NO_INLINE executeImplNumToNum(const Container & src, Container & dst, const Array & boundaries) const
     {
         using ValueType = typename Container::value_type;
         VectorWithMemoryTracking<ValueType> boundary_values;

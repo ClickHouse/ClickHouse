@@ -49,8 +49,8 @@ The following settings can be configured by sub-tags:
 {/* SQL
 WITH settings AS (
   SELECT arrayJoin([
-    ('allow_concurrent_backups', 'Bool','Determines whether multiple backup operations can run concurrently on the same host.', 'false'),
-    ('allow_concurrent_restores', 'Bool', 'Determines whether multiple restore operations can run concurrently on the same host.', 'false'),
+    ('allow_concurrent_backups', 'Bool','Determines whether multiple backup operations can run concurrently on the same host.', 'true'),
+    ('allow_concurrent_restores', 'Bool', 'Determines whether multiple restore operations can run concurrently on the same host.', 'true'),
     ('allowed_disk', 'String', 'Disk to backup to when using `File()`. This setting must be set in order to use `File`.', ''),
     ('allowed_path', 'String', 'Path to backup to when using `File()`. This setting must be set in order to use `File`.', ''),
     ('attempts_to_collect_metadata_before_sleep', 'UInt', 'Number of attempts to collect metadata before sleeping in case of inconsistency after comparing collected metadata.', '2'),
@@ -70,8 +70,8 @@ SELECT concat('`', t.1, '`') AS Setting, t.2 AS Type, t.3 AS Description, concat
 */}
 | Setting | Type | Description | Default |
 |:-|:-|:-|:-|
-| `allow_concurrent_backups` | Bool | Determines whether multiple backup operations can run concurrently on the same host. | `false` |
-| `allow_concurrent_restores` | Bool | Determines whether multiple restore operations can run concurrently on the same host. | `false` |
+| `allow_concurrent_backups` | Bool | Determines whether multiple backup operations can run concurrently on the same host. | `true` |
+| `allow_concurrent_restores` | Bool | Determines whether multiple restore operations can run concurrently on the same host. | `true` |
 | `allowed_disk` | String | Disk to backup to when using `File()`. This setting must be set in order to use `File`. | `` |
 | `allowed_path` | String | Path to backup to when using `File()`. This setting must be set in order to use `File`. | `` |
 | `attempts_to_collect_metadata_before_sleep` | UInt | Number of attempts to collect metadata before sleeping in case of inconsistency after comparing collected metadata. | `2` |
@@ -272,12 +272,12 @@ Also, users can add nonce that must be 12 bytes long (by default encryption and 
 </encryption_codecs>
 ```
 
-Or it can be set in hex, as 24 hex digits:
+Or it can be set in hex:
 
 ```xml
 <encryption_codecs>
     <aes_128_gcm_siv>
-        <nonce_hex>abcdefabcdefabcdefabcdef</nonce_hex>
+        <nonce_hex>abcdefabcdef</nonce_hex>
     </aes_128_gcm_siv>
 </encryption_codecs>
 ```
@@ -1852,7 +1852,6 @@ Settings for optional improvements in the access control system.
 
 | Setting                                         | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Default |
 |-------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
-| `dictionaries_without_credentials_use_sql_security` | Sets whether a dictionary with the [ClickHouse source](/reference/statements/create/dictionary/sources/clickhouse) of the same server and without `user` and `password` reads the source with the privileges set by its `SQL SECURITY` clause (by default, the privileges of the user who created the dictionary), instead of authenticating as the `default` user with an empty password. A dictionary from a configuration file then reads the source without a user. Does not affect the dictionaries created before it was enabled. Enable it after all the servers of a cluster are upgraded: a server version that does not support the clause cannot parse the definition of a dictionary that has it. | `false` |
 | `enable_read_write_grants` | Enables separation of `READ` and `WRITE` privileges for external data sources such as `S3`, `HDFS`, `Kafka`, and others. Available starting with version 25.7. When set to `true`, you can grant `READ` and `WRITE` separately for sources instead of a single grant covering both. | `false` |
 | `on_cluster_queries_require_cluster_grant` | Sets whether `ON CLUSTER` queries require the `CLUSTER` grant.                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `true`  |
 | `readonly_restricts_set_role` | Sets whether the `SET ROLE` and `SET DEFAULT ROLE` statements are refused when the session or the query is readonly. When `false`, `readonly` does not restrict `SET ROLE`, nor `SET DEFAULT ROLE ... TO CURRENT_USER`. The `role` HTTP query parameter is not affected. | `false` |

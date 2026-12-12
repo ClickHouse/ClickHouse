@@ -22,8 +22,6 @@
 /// Include this last — see the reason inside
 #include <AggregateFunctions/AggregateFunctionGroupNumericIndexedVectorData.h>
 
-#include <optional>
-
 namespace DB
 {
 
@@ -91,7 +89,7 @@ public:
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            size_t from = is_column_const ? 0 : (i == 0 ? 0 : offsets[static_cast<ssize_t>(i) - 1]);
+            size_t from = is_column_const ? 0 : (i == 0 ? 0 : offsets[i - 1]);
             size_t to = is_column_const ? offsets[0] : offsets[i];
             col_to->insertDefault();
             auto res = reinterpret_cast<AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> *>(col_to->getData()[i]);
@@ -236,13 +234,13 @@ public:
         else
         {
             auto value_column = castColumn(arguments[1], std::make_shared<DataTypeNumber<typename VectorImpl::ValueType>>());
-            std::optional<PaddedSpan<const typename VectorImpl::ValueType>> second_column_ptr;
+            const PaddedPODArray<typename VectorImpl::ValueType> * second_column_ptr = nullptr;
             if (is_column_const[1])
-                second_column_ptr = typeid_cast<const ColumnVector<typename VectorImpl::ValueType> &>(
+                second_column_ptr = &typeid_cast<const ColumnVector<typename VectorImpl::ValueType> &>(
                                          typeid_cast<const ColumnConst &>(*value_column.get()).getDataColumn())
                                          .getData();
             else
-                second_column_ptr = typeid_cast<const ColumnVector<typename VectorImpl::ValueType> &>(*value_column.get()).getData();
+                second_column_ptr = &typeid_cast<const ColumnVector<typename VectorImpl::ValueType> &>(*value_column.get()).getData();
 
             return executeBSIDataWithScalar<VectorImpl>(
                 first_column_ptr, is_column_const[0], second_column_ptr, is_column_const[1], input_rows_count);
@@ -282,7 +280,7 @@ private:
         auto col_to = ColumnAggregateFunction::create(first_column_ptr->getAggregateFunction());
         col_to->reserve(input_rows_count);
 
-        PaddedSpan<const AggregateDataPtr> first_container = first_column_ptr->getData();
+        const PaddedPODArray<AggregateDataPtr> & first_container = first_column_ptr->getData();
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -304,14 +302,14 @@ private:
     ColumnPtr executeBSIDataWithScalar(
         const ColumnAggregateFunction * first_column_ptr,
         bool is_first_column_const,
-        std::optional<PaddedSpan<const typename VectorImpl::ValueType>> second_column_ptr,
+        const PaddedPODArray<typename VectorImpl::ValueType> * second_column_ptr,
         bool is_second_column_const,
         size_t input_rows_count) const
     {
         auto col_to = ColumnAggregateFunction::create(first_column_ptr->getAggregateFunction());
         col_to->reserve(input_rows_count);
 
-        PaddedSpan<const AggregateDataPtr> first_container = first_column_ptr->getData();
+        const PaddedPODArray<AggregateDataPtr> & first_container = first_column_ptr->getData();
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -433,7 +431,7 @@ public:
                 typeid_cast<const ColumnConst *>(arguments[0].column.get())->getDataColumnPtr().get());
         else
             column_ptr = typeid_cast<const ColumnAggregateFunction *>(arguments[0].column.get());
-        PaddedSpan<const AggregateDataPtr> container = column_ptr->getData();
+        const PaddedPODArray<AggregateDataPtr> & container = column_ptr->getData();
 
         auto col_to = ColumnVector<ToType>::create(input_rows_count);
         typename ColumnVector<ToType>::Container & vec_to = col_to->getData();
@@ -549,17 +547,17 @@ public:
                 typeid_cast<const ColumnConst *>(arguments[0].column.get())->getDataColumnPtr().get());
         else
             column_ptr = typeid_cast<const ColumnAggregateFunction *>(arguments[0].column.get());
-        PaddedSpan<const AggregateDataPtr> container = column_ptr->getData();
+        const PaddedPODArray<AggregateDataPtr> & container = column_ptr->getData();
 
         /// Second argument
         auto uint64_column = castColumn(arguments[1], std::make_shared<DataTypeUInt64>());
         const IColumn * second_column_ptr = uint64_column.get();
 
-        std::optional<PaddedSpan<const UInt64>> container1;
+        const PaddedPODArray<UInt64> * container1 = nullptr;
         if (is_column_const[1])
-            container1 = typeid_cast<const ColumnUInt64 &>(typeid_cast<const ColumnConst &>(*second_column_ptr).getDataColumn()).getData();
+            container1 = &typeid_cast<const ColumnUInt64 &>(typeid_cast<const ColumnConst &>(*second_column_ptr).getDataColumn()).getData();
         else
-            container1 = typeid_cast<const ColumnUInt64 &>(*second_column_ptr).getData();
+            container1 = &typeid_cast<const ColumnUInt64 &>(*second_column_ptr).getData();
 
         auto col_to = ColumnVector<typename VectorImpl::ValueType>::create(input_rows_count);
         typename ColumnVector<typename VectorImpl::ValueType>::Container & vec_to = col_to->getData();
@@ -637,7 +635,7 @@ public:
                 typeid_cast<const ColumnConst *>(arguments[0].column.get())->getDataColumnPtr().get());
         else
             column_ptr = typeid_cast<const ColumnAggregateFunction *>(arguments[0].column.get());
-        PaddedSpan<const AggregateDataPtr> container = column_ptr->getData();
+        const PaddedPODArray<AggregateDataPtr> & container = column_ptr->getData();
 
         auto col_to = ColumnString::create();
 
@@ -728,7 +726,7 @@ public:
                 typeid_cast<const ColumnConst *>(arguments[0].column.get())->getDataColumnPtr().get());
         else
             column_ptr = typeid_cast<const ColumnAggregateFunction *>(arguments[0].column.get());
-        PaddedSpan<const AggregateDataPtr> container = column_ptr->getData();
+        const PaddedPODArray<AggregateDataPtr> & container = column_ptr->getData();
 
         const auto & result_type_map = static_cast<const DataTypeMap &>(*result_type);
         const DataTypePtr & key_type = result_type_map.getKeyType();

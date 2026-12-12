@@ -4,7 +4,6 @@
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
@@ -12,7 +11,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Formats/FormatSettings.h>
 
 #include <Interpreters/Set.h>
@@ -23,7 +21,6 @@
 #include <Common/Exception.h>
 
 #include <algorithm>
-#include <limits>
 
 namespace DB
 {
@@ -137,7 +134,7 @@ bool nativeBatchApplicable(const DataTypePtr & source_type, const DataTypePtr & 
 
 /// Build an `IColumn::filter` (1 = keep) that drops the NULL rows of `null_map` (keeps row `i` where
 /// `null_map[i] == 0`); `kept` receives the number of kept rows.
-IColumn::Filter keepNotNullFilter(NullMapView null_map, size_t & kept)
+IColumn::Filter keepNotNullFilter(const NullMap & null_map, size_t & kept)
 {
     IColumn::Filter filter(null_map.size());
     kept = 0;
@@ -152,10 +149,9 @@ IColumn::Filter keepNotNullFilter(NullMapView null_map, size_t & kept)
 /// Fast path for a single native-number key whose members are separate size-1 columns (e.g. a `Tuple`
 /// collection): gather them into one column, cast once, and drop the not-representable rows with a
 /// single `IColumn::filter`. Returns nullopt (caller uses the per-member loop) unless the target and
-/// every member are plain native numbers and the members share one type or are integers that `UInt64`
-/// or `Int64` holds exactly, so no reordering or behavior change can leak in. For an `Array` collection
-/// the elements are already contiguous, so `build_from_array` converts the data column directly and
-/// never reaches here.
+/// every member share a plain native-number type, so no reordering or behavior change can leak in. For
+/// an `Array` collection the elements are already contiguous, so `build_from_array` converts the data
+/// column directly and never reaches here.
 std::optional<ColumnPtr> tryConvertNativeNumberMembersBatch(const SetMembers & members, const DataTypePtr & lhs_type)
 {
     if (!isNativeNumber(lhs_type) || isBool(lhs_type))
@@ -164,50 +160,17 @@ std::optional<ColumnPtr> tryConvertNativeNumberMembersBatch(const SetMembers & m
     if (members.empty())
         return ColumnPtr(lhs_type->createColumn());
 
-    DataTypePtr source_type = members.front().type;
-    bool same_type = true;
-    bool all_unsigned = true;
-    bool all_fit_int64 = true;
+    const DataTypePtr & source_type = members.front().type;
     for (const auto & member : members)
-    {
-        if (!nativeBatchApplicable(member.type, lhs_type))
+        if (!nativeBatchApplicable(member.type, lhs_type) || !member.type->equals(*source_type))
             return std::nullopt;
-        WhichDataType which(member.type);
-        same_type = same_type && member.type->equals(*source_type);
-        all_unsigned = all_unsigned && which.isNativeUInt();
-        all_fit_int64 = all_fit_int64 && (which.isNativeInt() || (which.isNativeUInt() && !which.isUInt64()));
-    }
 
-    MutableColumnPtr gathered;
-    if (same_type)
-    {
-        /// Gather the size-1 member columns into one column of the (homogeneous) source type. This is a
-        /// plain copy - no conversion - so the single accurate cast carries all the per-element cost.
-        gathered = source_type->createColumn();
-        gathered->reserve(members.size());
-        for (const auto & member : members)
-            gathered->insertRangeFrom(*member.column, 0, 1);
-    }
-    else if (all_unsigned)
-    {
-        auto column = ColumnUInt64::create();
-        column->reserve(members.size());
-        for (const auto & member : members)
-            column->insertValue(member.column->getUInt(0));
-        gathered = std::move(column);
-        source_type = std::make_shared<DataTypeUInt64>();
-    }
-    else if (all_fit_int64)
-    {
-        auto column = ColumnInt64::create();
-        column->reserve(members.size());
-        for (const auto & member : members)
-            column->insertValue(member.column->getInt(0));
-        gathered = std::move(column);
-        source_type = std::make_shared<DataTypeInt64>();
-    }
-    else
-        return std::nullopt;
+    /// Gather the size-1 member columns into one column of the (homogeneous) source type. This is a
+    /// plain copy - no conversion - so the single accurate cast carries all the per-element cost.
+    MutableColumnPtr gathered = source_type->createColumn();
+    gathered->reserve(members.size());
+    for (const auto & member : members)
+        gathered->insertRangeFrom(*member.column, 0, 1);
 
     ColumnPtr casted = castColumnAccurateOrNull({std::move(gathered), source_type, ""}, lhs_type);
     casted = casted->convertToFullColumnIfConst();
@@ -331,7 +294,7 @@ ColumnsWithTypeAndName createBlockFromCollection(
         }
 
         /// Generic single-key column (all cases except `Nullable(Tuple(...))`, e.g. T / Nullable(T) / Tuple() / Tuple(T))
-        /// Fast path: native-number members -> one batch cast + a single filter.
+        /// Fast path: all members share one native-number type -> one batch cast + a single filter.
         if (auto fast = tryConvertNativeNumberMembersBatch(members, lhs_type))
         {
             ColumnsWithTypeAndName res(1);
@@ -446,12 +409,12 @@ SetMembers membersFromArray(const ColumnPtr & rhs_column, const DataTypePtr & ar
 ///   - otherwise -> insert the converted value.
 ColumnPtr buildSingleNativeKey(
     const ColumnPtr & source, const DataTypePtr & source_type, const DataTypePtr & lhs_type,
-    std::optional<NullMapView> element_null, bool transform_null_in)
+    const NullMap * element_null, bool transform_null_in)
 {
     ColumnPtr casted = castColumnAccurateOrNull({source, removeNullable(source_type), ""}, removeNullable(lhs_type));
     casted = casted->convertToFullColumnIfConst();
     const auto & casted_nullable = assert_cast<const ColumnNullable &>(*casted);
-    NullMapView casted_null = casted_nullable.getNullMapData();
+    const NullMap & casted_null = casted_nullable.getNullMapData();
 
     const size_t n = source->size();
     const bool lhs_nullable = lhs_type->isNullable();
@@ -494,7 +457,7 @@ ColumnPtr buildSingleNativeKey(
 /// `transform_null_in` never keeps a NULL). This matches the general per-element multi-key loop exactly,
 /// but converts each key column as a whole instead of cutting per element.
 ColumnsWithTypeAndName buildNativeKeysBatch(
-    const Columns & sources, const DataTypes & source_types, const DataTypes & target_types, std::optional<NullMapView> element_null)
+    const Columns & sources, const DataTypes & source_types, const DataTypes & target_types, const NullMap * element_null)
 {
     const size_t k = sources.size();
     const size_t n = sources.empty() ? 0 : sources[0]->size();
@@ -558,10 +521,10 @@ std::optional<ColumnsWithTypeAndName> tryBuildFromNativeArray(
 
         /// Unwrap a `Nullable` element type into the inner native column + the element null-map.
         ColumnPtr source = data;
-        std::optional<NullMapView> element_null;
+        const NullMap * element_null = nullptr;
         if (const auto * nullable = typeid_cast<const ColumnNullable *>(data.get()))
         {
-            element_null = nullable->getNullMapData();
+            element_null = &nullable->getNullMapData();
             source = nullable->getNestedColumnPtr();
         }
 
@@ -571,7 +534,7 @@ std::optional<ColumnsWithTypeAndName> tryBuildFromNativeArray(
     {
         Columns sources;
         DataTypes source_types;
-        std::optional<NullMapView> element_null;
+        const NullMap * element_null = nullptr;
         /// Multi-column key: the elements must be tuples of matching arity, all key columns native.
         DataTypePtr inner = nested_type;
         if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(inner.get()))
@@ -590,7 +553,7 @@ std::optional<ColumnsWithTypeAndName> tryBuildFromNativeArray(
         const IColumn * data_col = data.get();
         if (const auto * nullable = typeid_cast<const ColumnNullable *>(data_col))
         {
-            element_null = nullable->getNullMapData();
+            element_null = &nullable->getNullMapData();
             data_col = &nullable->getNestedColumn();
         }
         const auto & tuple_column = assert_cast<const ColumnTuple &>(*data_col);
@@ -880,89 +843,6 @@ ColumnsWithTypeAndName getSetElementsForConstantValue(
         "Unsupported types for IN. First argument type {}. Second argument type {}",
         lhs_expression_type->getName(),
         rhs_type->getName());
-}
-
-std::optional<ColumnsWithTypeAndName> tryGetSetElementsForTupleOfPlainValues(
-    const DataTypePtr & lhs_expression_type, const Tuple & rhs_elements, GetSetElementParams params)
-{
-    /// A scalar key reads the tuple as a set of members (`build_from_tuple`), converted to the key type without `LowCardinality`.
-    DataTypePtr lhs_type = lhs_expression_type;
-    if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(lhs_type.get()))
-        lhs_type = low_cardinality_type->getDictionaryType();
-
-    if (rhs_elements.empty())
-        return std::nullopt;
-
-    if (rhs_elements.front().getType() == Field::Types::String)
-    {
-        /// A `String` member converts to a `String` key unchanged.
-        if (!isString(lhs_type) || lhs_type->hasCustomName())
-            return std::nullopt;
-
-        size_t total_size = 0;
-        for (const auto & element : rhs_elements)
-        {
-            if (element.getType() != Field::Types::String)
-                return std::nullopt;
-            total_size += element.safeGet<String>().size();
-        }
-
-        auto column = ColumnString::create();
-        column->getOffsets().reserve(rhs_elements.size());
-        column->getChars().reserve(total_size);
-        for (const auto & element : rhs_elements)
-        {
-            const auto & value = element.safeGet<String>();
-            column->insertData(value.data(), value.size());
-        }
-
-        return ColumnsWithTypeAndName{{std::move(column), lhs_type, ""}};
-    }
-
-    /// Integer members hold the same values as `UInt64` (or `Int64` if one is an `Int64` and all fit), so one accurate
-    /// cast keeps exactly the members the per-member conversion keeps, as `tryConvertNativeNumberMembersBatch` does.
-    bool has_int64 = false;
-    for (const auto & element : rhs_elements)
-    {
-        if (element.getType() == Field::Types::Int64)
-            has_int64 = true;
-        else if (element.getType() != Field::Types::UInt64)
-            return std::nullopt;
-    }
-
-    DataTypePtr source_type = has_int64 ? DataTypePtr(std::make_shared<DataTypeInt64>()) : DataTypePtr(std::make_shared<DataTypeUInt64>());
-    if (!nativeBatchApplicable(source_type, lhs_type))
-        return std::nullopt;
-
-    ColumnPtr gathered;
-    if (!has_int64)
-    {
-        auto column = ColumnUInt64::create();
-        auto & data = column->getData();
-        data.reserve(rhs_elements.size());
-        for (const auto & element : rhs_elements)
-            data.push_back(element.safeGet<UInt64>());
-        gathered = std::move(column);
-    }
-    else
-    {
-        auto column = ColumnInt64::create();
-        auto & data = column->getData();
-        data.reserve(rhs_elements.size());
-        for (const auto & element : rhs_elements)
-        {
-            if (element.getType() == Field::Types::Int64)
-                data.push_back(element.safeGet<Int64>());
-            else if (element.safeGet<UInt64>() <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
-                data.push_back(static_cast<Int64>(element.safeGet<UInt64>()));
-            else
-                return std::nullopt;
-        }
-        gathered = std::move(column);
-    }
-
-    return ColumnsWithTypeAndName{
-        {buildSingleNativeKey(gathered, source_type, lhs_type, /*element_null=*/std::nullopt, params.transform_null_in), lhs_type, ""}};
 }
 
 }

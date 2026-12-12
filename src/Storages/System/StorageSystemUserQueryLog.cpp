@@ -272,12 +272,6 @@ void ReadFromUserQueryLog::initializePipeline(QueryPipelineBuilder & pipeline, c
     settings_changes.removeSetting("additional_result_filter");
     inner_context->applySettingsChanges(settings_changes);
 
-    /// This context has full access, but a query sent to another server runs there as the user,
-    /// who may have no access to `system.query_log`. So, as for the body of a `SQL SECURITY NONE` view,
-    /// only plan-based parallel replicas are allowed: the plan is built here, and the replicas execute it as is.
-    inner_context->setSQLSecurityOverriddenBody(true);
-    inner_context->restrictParallelReplicasInSQLSecurityOverriddenBody();
-
     String select_columns;
     for (const auto & name : requiredSourceColumns())
     {

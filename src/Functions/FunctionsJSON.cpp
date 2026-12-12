@@ -1,7 +1,6 @@
 #include <type_traits>
 
 #include <base/range.h>
-#include <base/sanitizer_defs.h>
 
 #include <Formats/JSONExtractTree.h>
 #include <Formats/FormatFactory.h>
@@ -81,12 +80,6 @@ concept Reservable = requires (T t)
 };
 
 template <typename T>
-concept ParsableInPlace = requires (T t, typename T::Element & element)
-{
-    t.parse(std::string_view{}, size_t{0}, element);
-};
-
-template <typename T>
 concept Preparable = requires (T t)
 {
     t.prepare(
@@ -139,8 +132,8 @@ public:
             if (!col_json_string)
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {}", arg_json->getName());
 
-            ColumnString::CharsView chars = col_json_string->getChars();
-            ColumnString::OffsetsView offsets = col_json_string->getOffsets();
+            const ColumnString::Chars & chars = col_json_string->getChars();
+            const ColumnString::Offsets & offsets = col_json_string->getOffsets();
 
             size_t num_index_arguments = Impl<JSONParser>::getNumberOfIndexArguments(arguments);
             VectorWithMemoryTracking<Move> moves = prepareMoves(Name::name, arguments, 1, num_index_arguments);
@@ -176,12 +169,8 @@ public:
             {
                 if (!col_json_const)
                 {
-                    std::string_view json{reinterpret_cast<const char *>(&chars[offsets[static_cast<ssize_t>(i) - 1]]), offsets[i] - offsets[static_cast<ssize_t>(i) - 1]};
-                    /// The bytes of the next rows serve as padding, so only the last rows are copied.
-                    if constexpr (ParsableInPlace<JSONParser>)
-                        document_ok = parser.parse(json, chars.size() - offsets[i], document);
-                    else
-                        document_ok = parser.parse(json, document);
+                    std::string_view json{reinterpret_cast<const char *>(&chars[offsets[i - 1]]), offsets[i] - offsets[i - 1]};
+                    document_ok = parser.parse(json, document);
                 }
 
                 bool added_to_column = false;
@@ -489,7 +478,6 @@ private:
     }
 
     template <typename JSONParser>
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     static bool moveToElementByIndex(typename JSONParser::Element & element, Int64 index, std::string_view & out_key)
     {
         if (element.isArray())
@@ -547,12 +535,12 @@ private:
         return object.findCaseInsensitive(key, element);
     }
 
-    static size_t calculateMaxSize(ColumnString::OffsetsView offsets)
+    static size_t calculateMaxSize(const ColumnString::Offsets & offsets)
     {
         size_t max_size = 0;
         for (size_t i = 0; i < offsets.size(); ++i)
         {
-            size_t size = offsets[i] - offsets[static_cast<ssize_t>(i) - 1];
+            size_t size = offsets[i] - offsets[i - 1];
             max_size = std::max(max_size, size);
         }
         if (max_size)
@@ -599,7 +587,7 @@ constexpr bool functionIgnoresAllowSimdjson()
 /// meaningful: `nullIf(x, x)` keeps `x`, and a null key is an empty string, which is a valid key in JSON.
 static ColumnPtr replaceNullRowsWithDefaults(const ColumnPtr & result, const ColumnsWithTypeAndName & args, size_t input_rows_count)
 {
-    VectorWithMemoryTracking<NullMapView> null_maps;
+    VectorWithMemoryTracking<const NullMap *> null_maps;
     for (const auto & arg : args)
     {
         /// A constant argument can be left wrapped in `ColumnConst` when other arguments are not constant.
@@ -614,14 +602,14 @@ static ColumnPtr replaceNullRowsWithDefaults(const ColumnPtr & result, const Col
             }
         }
         else if (const auto * nullable = typeid_cast<const ColumnNullable *>(arg.column.get()))
-            null_maps.push_back(nullable->getNullMapData());
+            null_maps.push_back(&nullable->getNullMapData());
     }
 
     auto is_null_row = [&](size_t row)
     {
-        for (auto null_map : null_maps)
+        for (const auto * null_map : null_maps)
         {
-            if (null_map[row])
+            if ((*null_map)[row])
                 return true;
         }
         return false;

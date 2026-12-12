@@ -141,8 +141,7 @@ namespace Net
         /// Returns the port number of the target HTTP server.
 
         std::string getResolvedAddress() const;
-        /// Returns the host:port of the last connect attempt (the proxy when one is used),
-        /// or the target host:port before the first connect.
+        /// Returns the resolved host name and port of the target HTTP server.
 
         void setProxy(
             const std::string & host,
@@ -411,7 +410,6 @@ namespace Net
         int write(const char * buffer, std::streamsize length);
         /// Tries to re-connect if keep-alive is on.
 
-        std::string originScheme() const;
         virtual std::string proxyRequestPrefix() const;
         /// Returns the prefix prepended to the URI for proxy requests
         /// (e.g., "http://myhost.com").
@@ -427,12 +425,12 @@ namespace Net
         /// Sets the proxy credentials (Proxy-Authorization header), if
         /// proxy username and password have been set.
 
-        StreamSocket proxyConnect(const SocketAddress * resolvedProxyAddress = nullptr);
-        /// Sends a CONNECT request to the proxy server (using `resolvedProxyAddress`
-        /// when given) and returns a StreamSocket for the resulting connection.
+        StreamSocket proxyConnect();
+        /// Sends a CONNECT request to the proxy server and returns
+        /// a StreamSocket for the resulting connection.
 
         void proxyTunnel();
-        /// Calls `proxyConnect` and attaches the resulting StreamSocket
+        /// Calls proxyConnect() and attaches the resulting StreamSocket
         /// to the HTTPClientSession.
 
         void setLastRequest(Poco::Timestamp time);
@@ -449,7 +447,6 @@ namespace Net
     private:
         std::string _host;
         std::string _resolved_host;
-        std::string _connect_address;
         Poco::UInt16 _port;
         ProxyConfig _proxyConfig;
         Poco::Timespan _keepAliveTimeout;
@@ -487,8 +484,6 @@ namespace Net
 
     inline std::string HTTPClientSession::getResolvedAddress() const
     {
-        if (!_connect_address.empty())
-            return _connect_address;
         return (_resolved_host.empty() ? _host : _resolved_host) + ':' + std::to_string(_port);
     }
 

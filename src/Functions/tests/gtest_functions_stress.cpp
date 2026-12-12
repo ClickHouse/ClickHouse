@@ -31,7 +31,6 @@
 #include <Common/tests/gtest_global_register.h>
 #include <Common/thread_local_rng.h>
 #include <Common/ThreadStatus.h>
-#include <Common/iota.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -289,6 +288,7 @@ const std::unordered_set<int> late_typecheck_errors = {
 
 const std::unordered_set<std::string_view> excluded_functions = {
     /// Avoid depending on environment (e.g. current query, configuration, settings).
+    "synonyms",
     "aiGenerate",
     "aiClassify",
     "aiFilter",
@@ -361,7 +361,6 @@ const std::unordered_set<std::string_view> excluded_functions = {
     /// Avoid aggregate functions (for no strong reason).
     "initializeAggregation",
     "finalizeAggregation",
-    "intersectAggregations",
     "arrayReduce",
     "arrayReduceInRanges",
 
@@ -1003,6 +1002,9 @@ String reportResults(const std::vector<FunctionStats> & function_stats, size_t s
             function_lists["no valid overload found"].push_back(name);
         else if (stats.get(S_EXEC_ROW_OK) == 0)
             function_lists["no successful execution"].push_back(name);
+
+        //if (stats.get(S_NONDEFAULT_NULL) != 0)
+        //    function_lists["nondefault values behind NULLs"].push_back(name);
 
         by_time_max.emplace_back(stats.get(S_TIME_MAX_NS), name);
         by_time_total.emplace_back(stats.get(S_TIME_TOTAL_NS), name);
@@ -2077,7 +2079,7 @@ struct FunctionsStressTestThread
     static void getPermutationToSortColumn(const DataTypePtr & type, const ColumnPtr & col, IColumnPermutation & perm, EqualRanges & equal_ranges, FunctionStats & stats, const Operation & operation)
     {
         perm.resize(col->size());
-        iota(perm.data(), perm.size(), size_t{0});
+        std::iota(perm.begin(), perm.end(), 0);
         EqualRanges nontrivial_equal_ranges {{0, col->size()}};
         col->updatePermutation(
             IColumn::PermutationSortDirection::Ascending, IColumn::PermutationSortStability::Unstable,

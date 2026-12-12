@@ -12,8 +12,6 @@
 #include <Interpreters/Context.h>
 #include <Common/assert_cast.h>
 
-#include <optional>
-
 namespace DB
 {
 namespace Setting
@@ -53,7 +51,7 @@ private:
     /// It is possible to track value from previous columns, to calculate continuously across all columns. Not implemented.
 
     template <typename Src, typename Dst>
-    static NO_SANITIZE_UNDEFINED void process(PaddedSpan<const Src> src, PaddedPODArray<Dst> & dst, std::optional<NullMapView> null_map)
+    static NO_SANITIZE_UNDEFINED void process(const PaddedPODArray<Src> & src, PaddedPODArray<Dst> & dst, const NullMap * null_map)
     {
         size_t size = src.size();
         dst.resize(size);
@@ -137,8 +135,6 @@ private:
             f(UInt128());
         else if (which.isUInt256())
             f(UInt256());
-        else if (which.isUInt512())
-            f(UInt512());
         else if (which.isInt8())
             f(Int8());
         else if (which.isInt16())
@@ -151,8 +147,6 @@ private:
             f(Int128());
         else if (which.isInt256())
             f(Int256());
-        else if (which.isInt512())
-            f(Int512());
         else if (which.isFloat32())
             f(Float32());
         else if (which.isFloat64())
@@ -252,12 +246,12 @@ public:
         auto res_column = removeNullable(result_type)->createColumn();
         const auto * src_column = src.column.get();
         ColumnPtr null_map_column = nullptr;
-        std::optional<NullMapView> null_map;
+        const NullMap * null_map = nullptr;
         if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(src_column))
         {
             src_column = &nullable_column->getNestedColumn();
             null_map_column = nullable_column->getNullMapColumnPtr();
-            null_map = nullable_column->getNullMapData();
+            null_map = &nullable_column->getNullMapData();
         }
 
         dispatchForSourceType(*removeNullable(src.type), [&](auto field_type_tag)

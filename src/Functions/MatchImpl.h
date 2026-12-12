@@ -129,38 +129,13 @@ struct MatchImpl
         }
     }
 
-    /// Whether the first rows that have `substring` hold under 5% of their bytes: RE2 on just those rows then beats bit streams.
-    static bool isRareInRows(
-        std::string_view substring, ColumnString::CharsView haystack_data, ColumnString::OffsetsView haystack_offsets, size_t input_rows_count)
-    {
-        /// A shorter substring is in too many rows to be worth it.
-        if (substring.size() < 3)
-            return false;
-        const size_t sample_rows = std::min<size_t>(input_rows_count, 8192);
-        const UInt8 * const begin = haystack_data.data();
-        const UInt8 * const end = begin + haystack_offsets[sample_rows - 1];
-        VolnitskyUTF8 searcher(substring.data(), substring.size(), end - begin);
-        size_t bytes_with_substring = 0;
-        size_t row = 0;
-        const UInt8 * pos = begin;
-        while (pos < end && end != (pos = searcher.search(pos, end - pos)))
-        {
-            while (begin + haystack_offsets[row] <= pos)
-                ++row;
-            bytes_with_substring += haystack_offsets[row] - (row ? haystack_offsets[row - 1] : 0);
-            pos = begin + haystack_offsets[row];
-            ++row;
-        }
-        return bytes_with_substring * 20 < static_cast<size_t>(end - begin);
-    }
-
 #ifndef NDEBUG
     /// Assert that the JIT-compiled matcher agrees with RE2 for every row. Debug builds only.
     static void verifyMatchAgainstRE2(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const String & needle,
-        PaddedSpan<const UInt8> res,
+        const PaddedPODArray<UInt8> & res,
         size_t input_rows_count)
     {
         const auto regexp = OptimizedRegularExpression(Regexps::createRegexp<is_like, is_similar_to, /*no_capture*/ true, case_insensitive>(needle));
@@ -181,15 +156,14 @@ struct MatchImpl
 #endif
 
     static void vectorConstant(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const String & needle,
         [[maybe_unused]] const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,
         size_t input_rows_count,
-        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max(),
-        bool regexp_jit_bitstream = false)
+        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max())
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
         chassert(!res_null);
@@ -223,40 +197,19 @@ struct MatchImpl
         {
             if (regexp_jit_min_count != std::numeric_limits<size_t>::max())
             {
-                /// Matches all rows in one pass over the column, see `Common/RegexpJIT/BitstreamProgram.h`.
-                RegexpBitstreamMatcher bitstream_matcher;
-                if (regexp_jit_bitstream)
-                    bitstream_matcher = getRegexpBitstreamMatcher(needle, case_insensitive, /* dot_all */ true, regexp_jit_min_count);
-                if (bitstream_matcher && isRareInRows(bitstream_matcher.required_substring, haystack_data, haystack_offsets, input_rows_count))
-                    bitstream_matcher = {};
-                auto match_bitstream = [&]
-                {
-                    matchRegexpBitstream(bitstream_matcher, haystack_data.data(), haystack_offsets.data(), input_rows_count, res.data(), negate);
-#ifndef NDEBUG
-                    verifyMatchAgainstRE2(haystack_data, haystack_offsets, needle, res, input_rows_count);
-#endif
-                };
-                /// After `^`, the matcher below stops at the first failing byte; bit streams read every byte.
-                if (bitstream_matcher && !bitstream_matcher.anchored_start)
-                {
-                    match_bitstream();
-                    return;
-                }
-
                 /// `match`/`extract` build RE2 with `RE_DOT_NL` (see `Regexps::createRegexp`), so `.` matches newline.
                 if (auto matcher = getRegexpJITMatcher(needle, case_insensitive, /* dot_all */ true, regexp_jit_min_count))
                 {
                     /// Allocated once per call (not per row); reused for every row below.
                     VectorWithMemoryTracking<const uint8_t *> capture_starts(matcher.num_captures);
                     VectorWithMemoryTracking<const uint8_t *> capture_ends(matcher.num_captures);
-                    RegexpJITSearcher jit_searcher(matcher, haystack_data.data(), haystack_data.size());
 
                     size_t prev_offset = 0;
                     for (size_t i = 0; i < input_rows_count; ++i)
                     {
                         const auto * str_begin = reinterpret_cast<const uint8_t *>(haystack_data.data() + prev_offset);
                         const auto * str_end = reinterpret_cast<const uint8_t *>(haystack_data.data() + haystack_offsets[i]);
-                        const bool matched = jit_searcher.search(str_begin, str_end, str_begin, capture_starts.data(), capture_ends.data());
+                        const bool matched = callJITFunction(matcher.func, str_begin, str_end, str_begin, capture_starts.data(), capture_ends.data()) == 1;
                         res[i] = negate ^ matched;
                         prev_offset = haystack_offsets[i];
                     }
@@ -264,12 +217,6 @@ struct MatchImpl
 #ifndef NDEBUG
                     verifyMatchAgainstRE2(haystack_data, haystack_offsets, needle, res, input_rows_count);
 #endif
-                    return;
-                }
-
-                if (bitstream_matcher)
-                {
-                    match_bitstream();
                     return;
                 }
             }
@@ -381,14 +328,14 @@ struct MatchImpl
                     }
                     else if (isAnchoredLiteralMatchKind(match_kind))
                     {
-                        const UInt8 * const row_begin = begin + haystack_offsets[static_cast<ssize_t>(i) - 1];
+                        const UInt8 * const row_begin = begin + haystack_offsets[i - 1];
 
                         res[i] = negate ^ impl::matchesAnchoredLiteral(match_kind, required_substring, row_begin, row_end, pos);
                     }
                     else
                     {
-                        const char * str_data = reinterpret_cast<const char *>(&haystack_data[haystack_offsets[static_cast<ssize_t>(i) - 1]]);
-                        size_t str_size = haystack_offsets[i] - haystack_offsets[static_cast<ssize_t>(i) - 1];
+                        const char * str_data = reinterpret_cast<const char *>(&haystack_data[haystack_offsets[i - 1]]);
+                        size_t str_size = haystack_offsets[i] - haystack_offsets[i - 1];
 
                         /** Even in the case of `required_substring_is_prefix` use UNANCHORED check for regexp,
                           *  so that it can match when `required_substring` occurs into the string several times,
@@ -422,7 +369,7 @@ struct MatchImpl
 
     /// Very carefully crafted copy-paste.
     static void vectorFixedConstant(
-        ColumnString::CharsView haystack,
+        const ColumnString::Chars & haystack,
         size_t N,
         const String & needle,
         PaddedPODArray<UInt8> & res,
@@ -667,10 +614,10 @@ struct MatchImpl
     }
 
     static void vectorVector(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
-        ColumnString::CharsView needle_data,
-        ColumnString::OffsetsView needle_offset,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
+        const ColumnString::Chars & needle_data,
+        const ColumnString::Offsets & needle_offset,
         [[maybe_unused]] const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,
@@ -711,10 +658,10 @@ struct MatchImpl
     }
 
     static void vectorFixedVector(
-        ColumnString::CharsView haystack,
+        const ColumnString::Chars & haystack,
         size_t N,
-        ColumnString::CharsView needle_data,
-        ColumnString::OffsetsView needle_offset,
+        const ColumnString::Chars & needle_data,
+        const ColumnString::Offsets & needle_offset,
         [[maybe_unused]] const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,
@@ -756,8 +703,8 @@ struct MatchImpl
 
     static void constantVector(
         const String & haystack,
-        ColumnString::CharsView needle_data,
-        ColumnString::OffsetsView needle_offsets,
+        const ColumnString::Chars & needle_data,
+        const ColumnString::Offsets & needle_offsets,
         [[maybe_unused]] const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,

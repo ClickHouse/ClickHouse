@@ -18,7 +18,6 @@
 #include <Common/assert_cast.h>
 
 #include <algorithm>
-#include <optional>
 
 
 namespace DB
@@ -74,7 +73,7 @@ public:
         {
             ColumnPtr full;
             const IColumn * values = nullptr;
-            std::optional<NullMapView> nulls;
+            const NullMap * nulls = nullptr;
         };
         std::array<Operand, 3> operands;
         for (size_t i = 0; i < operands.size(); ++i)
@@ -83,7 +82,7 @@ public:
             operands[i].values = operands[i].full.get();
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(operands[i].values))
             {
-                operands[i].nulls = nullable->getNullMapData();
+                operands[i].nulls = &nullable->getNullMapData();
                 operands[i].values = &nullable->getNestedColumn();
             }
         }

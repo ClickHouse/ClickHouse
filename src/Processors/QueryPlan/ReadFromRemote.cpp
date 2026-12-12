@@ -77,7 +77,6 @@ namespace Setting
     extern const SettingsUInt64 max_replica_delay_for_distributed_queries;
     extern const SettingsMaxThreads max_threads;
     extern const SettingsBool parallel_replicas_filter_pushdown;
-    extern const SettingsBool parallel_replicas_allow_in_with_subquery;
 }
 
 namespace ErrorCodes
@@ -169,7 +168,6 @@ static void enforceAggregationInOrder(
     QueryProcessingStage::Enum stage,
     const ClusterProxy::SelectStreamFactory::Shards * shards,
     const SortDescription & sort_description,
-    bool use_explicit_sorting,
     Context & context)
 {
     if (stage != QueryProcessingStage::WithMergeableState)
@@ -178,8 +176,7 @@ static void enforceAggregationInOrder(
             "Cannot enforce aggregation in order for ReadFromRemote step up to stage {}",
             QueryProcessingStage::toString(stage));
 
-    /// An explicitly sorted local plan is ordered by the keys ascending; only a shard that sorts explicitly too matches it.
-    context.setSetting("optimize_aggregation_in_order", !use_explicit_sorting);
+    context.setSetting("optimize_aggregation_in_order", true);
     context.setSetting("force_aggregation_in_order", true);
 
     if (!shards)
@@ -247,9 +244,9 @@ void ReadFromRemote::enableMemoryBoundMerging()
     DB::enableMemoryBoundMerging(stage, &shards, *context);
 }
 
-void ReadFromRemote::enforceAggregationInOrder(const SortDescription & sort_description, bool use_explicit_sorting)
+void ReadFromRemote::enforceAggregationInOrder(const SortDescription & sort_description)
 {
-    DB::enforceAggregationInOrder(stage, &shards, sort_description, use_explicit_sorting, *context);
+    DB::enforceAggregationInOrder(stage, &shards, sort_description, *context);
 }
 
 static ASTSelectQuery & getSelectQuery(ASTPtr ast)
@@ -268,8 +265,7 @@ ASTPtr tryBuildAdditionalFilterAST(
     const UnorderedMapWithMemoryTracking<std::string, QueryTreeNodePtr> & execution_name_to_projection_query_tree,
     Tables * external_tables,
     ContextMutablePtr & context,
-    VectorWithMemoryTracking<const ActionsDAG::Node *> * dropped_conjuncts,
-    bool convert_sets_from_subqueries)
+    VectorWithMemoryTracking<const ActionsDAG::Node *> * dropped_conjuncts)
 {
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, ASTPtr> node_to_ast;
 
@@ -357,12 +353,7 @@ ASTPtr tryBuildAdditionalFilterAST(
         {
             const auto & data_column = node->column->getDataColumnPtr();
             if (const auto * col_set = typeid_cast<const ColumnSet *>(data_column.get()))
-            {
-                if (convert_sets_from_subqueries || !typeid_cast<const FutureSetFromSubquery *>(col_set->getData().get()))
-                    node_to_ast[node] = col_set->getData()->getSourceAST();
-                else
-                    node_to_ast[node] = nullptr;
-            }
+                node_to_ast[node] = col_set->getData()->getSourceAST();
 
             stack.pop();
             continue;
@@ -506,11 +497,8 @@ ASTPtr tryBuildAdditionalFilterAST(
                         /// This should happen because filter expression on initiator needs the set as well,
                         /// and it should be built before sending the external tables.
 
-                        /// The subquery is printed from the resolved query tree: read its table names as written.
                         auto header = InterpreterSelectQueryAnalyzer::getSampleBlock(
-                            source_ast,
-                            context,
-                            SelectQueryOptions().positionalArgumentsAlreadyResolved().allowCompoundTableIdentifierQualification(false));
+                            source_ast, context, SelectQueryOptions().positionalArgumentsAlreadyResolved());
                         /// The subquery may produce columns with duplicate names
                         /// (e.g. `(x, y) GLOBAL IN (SELECT number, number FROM ...)`).
                         /// `ColumnsDescription` prohibits duplicate column names, so deduplicate
@@ -559,7 +547,6 @@ static bool addFilters(
     const QueryTreeNodePtr & query_tree,
     const PlannerContextPtr & planner_context,
     const ActionsDAG & pushed_down_filters,
-    bool to_parallel_replicas,
     VectorWithMemoryTracking<const ActionsDAG::Node *> * dropped_conjuncts = nullptr)
 {
     if (!query_tree || !planner_context)
@@ -568,9 +555,6 @@ static bool addFilters(
     const auto & settings = rewrite_context->getSettingsRef();
     if (!settings[Setting::allow_push_predicate_ast_for_distributed_subqueries])
         return false;
-
-    /// A replica plans an IN with a subquery without parallel replicas if the setting forbids it, reading the whole table.
-    const bool convert_sets_from_subqueries = !to_parallel_replicas || settings[Setting::parallel_replicas_allow_in_with_subquery];
 
     const auto * query_node = query_tree->as<QueryNode>();
     if (!query_node)
@@ -588,8 +572,7 @@ static bool addFilters(
         execution_name_to_projection_query_tree[calculateActionNodeName(node, *planner_context)] = node;
 
     ASTPtr predicate = tryBuildAdditionalFilterAST(
-        pushed_down_filters, projection_names, execution_name_to_projection_query_tree, external_tables, context, dropped_conjuncts,
-        convert_sets_from_subqueries);
+        pushed_down_filters, projection_names, execution_name_to_projection_query_tree, external_tables, context, dropped_conjuncts);
     if (!predicate)
         return false;
 
@@ -673,7 +656,7 @@ ActionsDAG::NodeRawConstPtrs conjunctsLeftOutOfRemoteQuery(
     ContextMutablePtr no_context;
     VectorWithMemoryTracking<const ActionsDAG::Node *> dropped;
     if (!query_ast || !dag
-        || !addFilters(nullptr, no_context, rewrite_context, query_ast->clone(), query_tree, planner_context, *dag, true, &dropped))
+        || !addFilters(nullptr, no_context, rewrite_context, query_ast->clone(), query_tree, planner_context, *dag, &dropped))
         return atoms;
 
     auto copied_atoms = ActionsDAG::extractConjunctionAtoms(dag->getOutputs().front());
@@ -760,7 +743,7 @@ void ReadFromRemote::addLazyPipe(
     if (filter_actions_dag)
     {
         remote_query = shard.query->clone();
-        addFilters(&external_tables, context, context, remote_query, shard.query_tree, shard.planner_context, *filter_actions_dag, false);
+        addFilters(&external_tables, context, context, remote_query, shard.query_tree, shard.planner_context, *filter_actions_dag);
     }
 
     auto lazily_create_stream = [
@@ -985,7 +968,7 @@ void ReadFromRemote::addPipe(
     else
     {
         if (filter_actions_dag)
-            addFilters(&external_tables, context, context, shard.query, shard.query_tree, shard.planner_context, *filter_actions_dag, false);
+            addFilters(&external_tables, context, context, shard.query, shard.query_tree, shard.planner_context, *filter_actions_dag);
 
         const String query_string = formattedAST(shard.query);
         auto stage_to_use = shard.query_plan ? QueryProcessingStage::QueryPlan : stage;
@@ -1043,8 +1026,7 @@ Pipes ReadFromRemote::addPipes(
     for (const auto & shard : used_shards)
     {
         const size_t parallel_marshalling_threads
-            = context->getSettingsRef()[Setting::max_threads] / used_shards.size()
-            + (context->getSettingsRef()[Setting::max_threads] % used_shards.size() != 0);
+            = (context->getSettingsRef()[Setting::max_threads] + used_shards.size() - 1) / used_shards.size();
         if (shard.lazy)
             addLazyPipe(pipes, shard, out_header, parallel_marshalling_threads, tracker);
         else
@@ -1253,9 +1235,9 @@ void ReadFromParallelRemoteReplicasStep::enableMemoryBoundMerging()
     DB::enableMemoryBoundMerging(stage, nullptr, *context);
 }
 
-void ReadFromParallelRemoteReplicasStep::enforceAggregationInOrder(const SortDescription & sort_description, bool use_explicit_sorting)
+void ReadFromParallelRemoteReplicasStep::enforceAggregationInOrder(const SortDescription & sort_description)
 {
-    DB::enforceAggregationInOrder(stage, nullptr, sort_description, use_explicit_sorting, *context);
+    DB::enforceAggregationInOrder(stage, nullptr, sort_description, *context);
 }
 
 void ReadFromParallelRemoteReplicasStep::enableGroupByTopK(size_t top_k_limit)
@@ -1269,7 +1251,7 @@ void ReadFromParallelRemoteReplicasStep::initializePipeline(QueryPipelineBuilder
     /// same context. Not when the replicas are sent a plan: this text is then only the fallback for a
     /// replica too old to receive it, and a condition read out of it could order that replica's read.
     if (filter_actions_dag && !query_plan && filter_rewrite_context->getSettingsRef()[Setting::parallel_replicas_filter_pushdown])
-        addFilters(&external_tables, context, filter_rewrite_context, query_ast, query_tree, planner_context, *filter_actions_dag, true);
+        addFilters(&external_tables, context, filter_rewrite_context, query_ast, query_tree, planner_context, *filter_actions_dag);
 
     Pipes pipes = addPipes(query_ast, output_header);
 
@@ -1315,8 +1297,7 @@ Pipes ReadFromParallelRemoteReplicasStep::addPipes(ASTPtr ast, const SharedHeade
             pools_to_use[i]->getAddress());
 
         const size_t parallel_marshalling_threads
-            = context->getSettingsRef()[Setting::max_threads] / pools_to_use.size()
-            + (context->getSettingsRef()[Setting::max_threads] % pools_to_use.size() != 0);
+            = (context->getSettingsRef()[Setting::max_threads] + pools_to_use.size() - 1) / pools_to_use.size();
         Pipe pipe = createPipeForSingeReplica(pools_to_use[i], ast, replica_info, out_header, parallel_marshalling_threads);
         remote_sources.emplace(replica_info.number_of_current_replica, pipe.getProcessors().front());
         pipes.emplace_back(std::move(pipe));

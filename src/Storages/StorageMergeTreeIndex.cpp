@@ -22,7 +22,6 @@
 #include <Common/HashTable/HashSet.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/escapeForFileName.h>
-#include <Common/iota.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -162,7 +161,7 @@ protected:
                 auto & data = assert_cast<ColumnUInt64 &>(*column).getData();
 
                 data.resize(num_rows);
-                iota(data.data(), data.size(), UInt64{0});
+                std::iota(data.begin(), data.end(), 0);
 
                 result_columns[pos] = std::move(column);
             }

@@ -66,7 +66,7 @@ ColumnPtr readArrayColumn(const String & offsets_data, const String & elements_d
     return column;
 }
 
-ColumnArray::OffsetsView offsetValues(const IColumn & column)
+const ColumnArray::Offsets & offsetValues(const IColumn & column)
 {
     return assert_cast<const ColumnArray::ColumnOffsets &>(column).getData();
 }

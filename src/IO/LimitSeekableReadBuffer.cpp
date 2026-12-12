@@ -76,9 +76,6 @@ bool LimitSeekableReadBuffer::nextImpl()
     setWorkingBuffer(in->buffer().subrange(begin, end), ptr - begin);
     chassert(position() == ptr && available());
 
-    /// `next` sets the position from it after `nextImpl`: without it, the position is at the beginning of the working buffer.
-    nextimpl_working_buffer_offset = ptr - begin;
-
     return true;
 }
 

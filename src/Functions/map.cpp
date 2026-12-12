@@ -20,8 +20,6 @@
 #include <Common/HashTable/HashSet.h>
 #include <Common/assert_cast.h>
 
-#include <optional>
-
 
 namespace DB
 {
@@ -77,20 +75,9 @@ public:
         return 0;
     }
 
-    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override
     {
-        if (!allow_lossy_numeric_supertype)
-            return true;
-
-        /// The lossy numeric supertype can cast different arguments to the same value.
-        DataTypes keys;
-        DataTypes values;
-        for (size_t i = 0; i + 1 < arguments.size(); i += 2)
-        {
-            keys.push_back(arguments[i].type);
-            values.push_back(arguments[i + 1].type);
-        }
-        return !usesLossyNumericSupertype(keys) && !usesLossyNumericSupertype(values);
+        return true;
     }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
@@ -297,8 +284,8 @@ public:
         {
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(data_keys.get()))
             {
-                auto null_map = nullable->getNullMapData();
-                if (!memoryIsZero(null_map.data(), 0, null_map.size()))
+                const auto * null_map = &nullable->getNullMapData();
+                if (null_map && !memoryIsZero(null_map->data(), 0, null_map->size()))
                     throw Exception(
                         ErrorCodes::BAD_ARGUMENTS, "The nested column of first argument in function {} must not contain NULLs", getName());
 
@@ -377,7 +364,7 @@ public:
         auto result_keys = keys_data_left.cloneEmpty();
         auto result_values = values_data_left.cloneEmpty();
 
-        size_t size_to_reserve = keys_data_left.size();
+        size_t size_to_reserve = keys_data_right.size() + (keys_data_left.size() - keys_data_right.size());
 
         result_keys->reserve(size_to_reserve);
         result_values->reserve(size_to_reserve);
@@ -397,10 +384,10 @@ public:
         IColumn::Offset current_offset = 0;
         for (size_t row_idx = 0; row_idx < input_rows_count; ++row_idx)
         {
-            size_t left_from = is_left_const ? 0 : offsets_left[static_cast<ssize_t>(row_idx) - 1];
+            size_t left_from = is_left_const ? 0 : offsets_left[row_idx - 1];
             size_t left_to = is_left_const ? offsets_left[0] : offsets_left[row_idx];
 
-            size_t right_from = is_right_const ? 0 : offsets_right[static_cast<ssize_t>(row_idx) - 1];
+            size_t right_from = is_right_const ? 0 : offsets_right[row_idx - 1];
             size_t right_to = is_right_const ? offsets_right[0] : offsets_right[row_idx];
 
             auto execute_row = [&](const auto & set)
@@ -510,7 +497,7 @@ public:
         for (size_t row = 0; row < input_rows_count; ++row)
         {
             UInt8 found = 0;
-            for (size_t i = offsets[static_cast<ssize_t>(row) - 1]; !found && i < offsets[row]; ++i)
+            for (size_t i = offsets[row - 1]; !found && i < offsets[row]; ++i)
                 found = static_cast<UInt8>(key_matches[i] && value_matches[i]);
             result_data[row] = found;
         }
@@ -524,7 +511,7 @@ private:
 
     struct NullCheck
     {
-        std::optional<NullMapView> nulls;
+        const NullMap * nulls = nullptr;
         bool always = false;
 
         [[nodiscard]] bool isNullAt(size_t row) const { return always || (nulls && (*nulls)[row]); }
@@ -533,11 +520,11 @@ private:
     static NullCheck makeNullCheck(const DataTypePtr & type, const IColumn & column)
     {
         if (isAlwaysNullOrEmpty(type))
-            return {.nulls = std::nullopt, .always = true};
+            return {.nulls = nullptr, .always = true};
 
         /// A constant keeps its null bit inside the `ColumnConst`, out of reach of a null map.
         if (isColumnConst(column))
-            return {.nulls = std::nullopt, .always = column.onlyNull()};
+            return {.nulls = nullptr, .always = column.onlyNull()};
 
         return {.nulls = getNullMap(column), .always = false};
     }
@@ -559,7 +546,7 @@ private:
         const ColumnPtr & elements_argument,
         const DataTypePtr & element_type_argument,
         const ColumnWithTypeAndName & needle_argument,
-        IColumn::OffsetsView offsets,
+        const IColumn::Offsets & offsets,
         size_t num_entries) const
     {
         if (num_entries == 0)
@@ -581,7 +568,7 @@ private:
         const auto needle_nulls = makeNullCheck(needle_type, *needle);
 
         ColumnPtr equals_result;
-        std::optional<PaddedSpan<const UInt8>> equals_data;
+        const PaddedPODArray<UInt8> * equals_data = nullptr;
 
         /// `=` yields `NULL` against a `NULL` operand, so it says nothing when one side is all `NULL`.
         if (!element_nulls.always && !needle_nulls.always)
@@ -592,7 +579,7 @@ private:
                 ->convertToFullColumnIfConst();
 
             const auto * nullable_result = checkAndGetColumn<ColumnNullable>(equals_result.get());
-            equals_data = assert_cast<const ColumnUInt8 &>(
+            equals_data = &assert_cast<const ColumnUInt8 &>(
                 nullable_result ? nullable_result->getNestedColumn() : *equals_result).getData();
         }
 
@@ -612,11 +599,10 @@ private:
         return matches;
     }
 
-    static std::optional<NullMapView> getNullMap(const IColumn & column)
+    static const NullMap * getNullMap(const IColumn & column)
     {
-        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&column))
-            return nullable->getNullMapData();
-        return std::nullopt;
+        const auto * nullable = checkAndGetColumn<ColumnNullable>(&column);
+        return nullable ? &nullable->getNullMapData() : nullptr;
     }
 
     FunctionOverloadResolverPtr function_equals;

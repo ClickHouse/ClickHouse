@@ -1,4 +1,3 @@
-#include <optional>
 #include <string_view>
 
 #include <Columns/ColumnArray.h>
@@ -54,7 +53,7 @@ void validateArguments(
         func,
         arguments,
         {
-            {"dictionary_name", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
+            {"dictionary_name", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isColumnConst, "const String"},
             {"input_text", input_validator, nullptr, input_description},
         });
 }
@@ -193,11 +192,11 @@ public:
 
         const auto * input_nullable = checkAndGetColumn<ColumnNullable>(arguments[1].column.get());
         ColumnsWithTypeAndName effective_arguments = arguments;
-        std::optional<NullMapView> null_map;
+        const NullMap * null_map = nullptr;
         if (input_nullable)
         {
             effective_arguments[1].column = input_nullable->getNestedColumnPtr();
-            null_map = input_nullable->getNullMapData();
+            null_map = &input_nullable->getNullMapData();
         }
 
         executeNaiveBayes(
@@ -252,11 +251,11 @@ public:
 
         const auto * input_nullable = checkAndGetColumn<ColumnNullable>(arguments[1].column.get());
         ColumnsWithTypeAndName effective_arguments = arguments;
-        std::optional<NullMapView> null_map;
+        const NullMap * null_map = nullptr;
         if (input_nullable)
         {
             effective_arguments[1].column = input_nullable->getNestedColumnPtr();
-            null_map = input_nullable->getNullMapData();
+            null_map = &input_nullable->getNullMapData();
         }
 
         executeNaiveBayes(
@@ -329,11 +328,11 @@ public:
 
         const auto * input_nullable = checkAndGetColumn<ColumnNullable>(arguments[1].column.get());
         ColumnsWithTypeAndName effective_arguments = arguments;
-        std::optional<NullMapView> null_map;
+        const NullMap * null_map = nullptr;
         if (input_nullable)
         {
             effective_arguments[1].column = input_nullable->getNestedColumnPtr();
-            null_map = input_nullable->getNullMapData();
+            null_map = &input_nullable->getNullMapData();
         }
 
         executeNaiveBayes(

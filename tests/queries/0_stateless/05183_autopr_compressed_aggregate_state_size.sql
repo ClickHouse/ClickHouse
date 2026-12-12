@@ -14,9 +14,6 @@ SET use_query_condition_cache=0;
 -- so the states are estimated off one hash table.
 SET max_threads=4;
 SET group_by_two_level_threshold=0, group_by_two_level_threshold_bytes=0;
--- The adaptive aggregator also takes an aggregation with both two-level thresholds at 0, and it records its
--- output in its own way, so it is off.
-SET enable_adaptive_aggregator=0;
 
 DROP TABLE IF EXISTS asz_t;
 
@@ -45,7 +42,7 @@ SYSTEM FLUSH LOGS query_log;
 WITH stats AS (
     SELECT log_comment AS lc, ProfileEvents['RuntimeDataflowStatisticsOutputBytes'] AS output_bytes
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES')
+    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES')
       AND (current_database = currentDatabase()) AND (log_comment LIKE 'asz_%') AND (type = 'QueryFinish')
 )
 SELECT format('identical={} varied={}', identical, varied)

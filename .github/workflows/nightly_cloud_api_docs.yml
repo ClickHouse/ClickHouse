@@ -3,7 +3,7 @@
 name: NightlyCloudAPIDocs
 on:
   schedule:
-    - cron: 0 14 * * *
+    - cron: 13 7 * * *
   workflow_dispatch:
 
 concurrency:

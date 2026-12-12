@@ -1,6 +1,6 @@
 ---
 description: 'Установка ClickHouse'
-keywords: ['clickhouse', 'install', 'начало работы', 'быстрый старт', 'kubernetes']
+keywords: ['clickhouse', 'install', 'начало работы', 'быстрый старт']
 sidebarTitle: 'Установка'
 slug: /install
 title: 'Инструкция по установке'
@@ -31,9 +31,8 @@ doc_type: 'guide'
 </div>
 
 Если вы предпочитаете самостоятельное управление, выберите один из вариантов ClickHouse с открытым исходным кодом ниже.
-Используйте скрипт быстрой установки или CLI `clickhousectl` для локального развертывания, установите
-ClickHouse Server из пакетов или бинарных файлов для развертывания в продакшне либо запустите его
-в Kubernetes с помощью официального ClickHouse Operator.
+Используйте скрипт быстрой установки или CLI `clickhousectl` для локального развертывания либо установите
+ClickHouse Server из пакетов или бинарных файлов для развертывания в продакшне.
 
 <h3 className="install-group-heading">Локальная разработка</h3>
 
@@ -68,21 +67,4 @@ ClickHouse Server из пакетов или бинарных файлов дл�
   <Card title="NixOS" icon="/images/install/nixos.svg" href="/ru/get-started/setup/self-managed/nixos" />
 
   <Card title="Другие дистрибутивы Linux" icon="/images/install/linux.svg" href="/ru/get-started/setup/self-managed/other-linux" />
-</Columns>
-
-<h3 className="install-group-heading">Kubernetes</h3>
-
-<p className="install-group-description">
-  Запустите кластеры ClickHouse и ClickHouse Keeper в Kubernetes с помощью
-  официального ClickHouse Operator.
-</p>
-
-<Columns cols={4}>
-  <Card title="ClickHouse Operator" icon="/images/kubernetes-logo.svg" href="/ru/products/kubernetes-operator/overview" />
-
-  <Card title="Helm" icon="box-archive" href="/ru/products/kubernetes-operator/install/helm" />
-
-  <Card title="kubectl" icon="terminal" href="/ru/products/kubernetes-operator/install/kubectl" />
-
-  <Card title="OLM" icon="layer-group" href="/ru/products/kubernetes-operator/install/olm" />
 </Columns>

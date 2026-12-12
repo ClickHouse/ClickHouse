@@ -14,7 +14,7 @@ ${CLICKHOUSE_CLIENT} -q '
 '
 
 ${CLICKHOUSE_CLIENT} -q "INSERT INTO ttl_empty_parts SELECT 0, toDate('2005-01-01') + number from numbers(500);"
-${CLICKHOUSE_CLIENT} -q "INSERT INTO ttl_empty_parts SELECT 1, toDate('2100-01-01') + number from numbers(500);"
+${CLICKHOUSE_CLIENT} -q "INSERT INTO ttl_empty_parts SELECT 1, toDate('2050-01-01') + number from numbers(500);"
 
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM ttl_empty_parts;"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.parts WHERE table = 'ttl_empty_parts' AND database = currentDatabase() AND active;"

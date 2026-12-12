@@ -13,7 +13,6 @@
 #include <Columns/ColumnNullable.h>
 #include <Common/assert_cast.h>
 #include <memory>
-#include <optional>
 
 namespace DB
 {
@@ -102,9 +101,7 @@ public:
         const IColumn * source_tuple_column
             = source_nullable_column ? &source_nullable_column->getNestedColumn() : arguments[0].column.get();
         const auto * source_tuple_column_concrete = assert_cast<const ColumnTuple *>(source_tuple_column);
-        std::optional<NullMapView> source_null_map;
-        if (source_nullable_column)
-            source_null_map = source_nullable_column->getNullMapData();
+        const NullMap * source_null_map = source_nullable_column ? &source_nullable_column->getNullMapData() : nullptr;
 
         const auto & result_tuple_type
             = assert_cast<const DataTypeTuple &>(*assert_cast<const DataTypeArray &>(*result_type).getNestedType());

@@ -2,7 +2,6 @@
 #include <Databases/DataLake/DataLakeConstants.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Storages/ObjectStorage/Utils.h>
-#include <Common/ObjectStorageKey.h>
 #include <Common/Exception.h>
 #include <Common/Hex.h>
 #include <Common/StringUtils.h>
@@ -10,6 +9,7 @@
 #include <Poco/String.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <iterator>
 #include <set>
 #include <tuple>
@@ -36,22 +36,6 @@ namespace DB::FailPoints
 
 namespace DataLake
 {
-
-namespace
-{
-
-/// The locations below are URIs, not filesystem paths, so they are joined in string space:
-/// `std::filesystem::path::operator/` appends `\` on Windows, and the narrow `path` constructor
-/// would decode a non-ASCII segment through the active code page on the way in.
-using DB::appendObjectStorageKeySegment;
-
-/// How the `std::filesystem` version spelled "and make sure this ends with a separator": `/ ""`.
-std::string withTrailingSlash(const std::string & location)
-{
-    return appendObjectStorageKeySegment(location, "");
-}
-
-}
 
 StorageType parseStorageTypeFromLocation(const std::string & location)
 {
@@ -226,7 +210,7 @@ std::string TableMetadata::getLocation() const
     if (path.empty())
         return location_without_path;
 
-    return appendObjectStorageKeySegment(location_without_path, path);
+    return (std::filesystem::path(location_without_path) / path).string();
 }
 
 std::string TableMetadata::getLocationWithEndpoint(const std::string & endpoint_, DB::S3UriStyle uri_style) const
@@ -255,8 +239,8 @@ std::string TableMetadata::constructLocation(const std::string & endpoint_, DB::
         std::vector<std::string> endpoint_path_segments;
         Poco::URI(location, /* enable_url_encoding */ false).getPathSegments(endpoint_path_segments);
         if (!force_add_bucket && std::ranges::contains(endpoint_path_segments, bucket))
-            return withTrailingSlash(appendObjectStorageKeySegment(location, path));
-        return withTrailingSlash(appendObjectStorageKeySegment(appendObjectStorageKeySegment(location, bucket), path));
+            return std::filesystem::path(location) / path / "";
+        return std::filesystem::path(location) / bucket / path / "";
     }
 
     if (uri_style == DB::S3UriStyle::VIRTUAL_HOSTED)
@@ -271,7 +255,7 @@ std::string TableMetadata::constructLocation(const std::string & endpoint_, DB::
         std::string vhosted_base = endpoint_uri.toString();
         if (vhosted_base.ends_with('/'))
             vhosted_base.pop_back();
-        return withTrailingSlash(appendObjectStorageKeySegment(vhosted_base, path));
+        return std::filesystem::path(vhosted_base) / path / "";
     }
 
     if (uri_style == DB::S3UriStyle::PATH)
@@ -286,8 +270,8 @@ std::string TableMetadata::constructLocation(const std::string & endpoint_, DB::
     }
 
     if (!force_add_bucket && location.ends_with(bucket))
-        return withTrailingSlash(appendObjectStorageKeySegment(location, path));
-    return withTrailingSlash(appendObjectStorageKeySegment(appendObjectStorageKeySegment(location, bucket), path));
+        return std::filesystem::path(location) / path / "";
+    return std::filesystem::path(location) / bucket / path / "";
 }
 
 void TableMetadata::setEndpoint(const std::string & endpoint_)
@@ -401,17 +385,12 @@ std::string TableMetadata::getMetadataLocation(const std::string & iceberg_metad
     std::string metadata_location = iceberg_metadata_file_location;
     if (!metadata_location.empty())
     {
-        /// The metadata location never contains the endpoint, so compare it with the table location without the endpoint.
-        /// `getLocation` puts the endpoint in front ("http://host:port/bucket/path/") and does not repeat the bucket when the
-        /// endpoint already names it ("http://host:port/bucket"), so removing the endpoint from it does not always leave
-        /// "bucket/path/".
-        std::string data_location = (!endpoint.empty() && azure_account_with_suffix.empty())
-            ? withTrailingSlash(appendObjectStorageKeySegment(location_without_path, path))
-            : getLocation();
+        std::string data_location = getLocation();
 
         // Use the actual storage type prefix (e.g., s3://, file://, etc.)
         removeStorageScheme(metadata_location, storage_type_str);
-        removeStorageScheme(data_location, storage_type_str);
+        if (!removeStorageScheme(data_location, storage_type_str) && !endpoint.empty() && data_location.starts_with(endpoint))
+            data_location = data_location.substr(endpoint.size());
 
         if (metadata_location.starts_with(data_location))
         {

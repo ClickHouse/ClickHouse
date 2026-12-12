@@ -4,7 +4,6 @@
 #include <Core/Block_fwd.h>
 #include <Core/StreamingHandleErrorMode.h>
 #include <Core/Types.h>
-#include <Formats/FormatSettings.h>
 #include <Storages/IStorage.h>
 #include <Storages/Kafka/IKafkaExceptionInfoSink.h>
 #include <Storages/Kafka/KafkaConsumer2.h>
@@ -17,7 +16,16 @@
 
 #include <atomic>
 #include <filesystem>
+#include <list>
 #include <mutex>
+#include <rdkafka.h>
+
+namespace cppkafka
+{
+
+class Configuration;
+
+}
 
 namespace DB
 {
@@ -27,6 +35,9 @@ namespace AWSMSKIAMAuth { struct OAuthBearerTokenRefreshContext; }
 struct KafkaSettings;
 class Kafka2Source;
 class ReadFromStorageKafka2;
+template <typename TStorageKafka>
+struct KafkaInterceptors;
+class ThreadStatus;
 
 /// Implements a Kafka queue table engine that can be used as a persistent queue / buffer,
 /// or as a basic building block for creating pipelines with a continuous insertion / ETL.
@@ -45,8 +56,8 @@ class ReadFromStorageKafka2;
 /// behind.
 ///
 /// To not complicate things too much, the current implementation makes sure to fetch
-/// messages only from a single topic-partition on a single thread at a time (one
-/// positioned reader per topic-partition). By pulling from multiple topic-partitions
+/// messages only from a single topic-partition on a single thread at a time by
+/// manipulating the queues of librdkafka. By pulling from multiple topic-partitions
 /// the order of messages are not guaranteed, therefore they would have different
 /// hashes for deduplication.
 ///
@@ -54,6 +65,8 @@ class ReadFromStorageKafka2;
 /// read offset is `n`, then we save the offset `n + 1`, same as Kafka does.
 class StorageKafka2 final : public IStreamingStorage, WithContext
 {
+    using KafkaInterceptors = KafkaInterceptors<StorageKafka2>;
+    friend KafkaInterceptors;
     friend class Kafka2Source;
     friend class ReadFromStorageKafka2;
 
@@ -71,10 +84,8 @@ public:
         ContextPtr context_,
         const ColumnsDescription & columns_,
         const String & comment,
-        const ASTPtr & sql_security_,
         std::unique_ptr<KafkaSettings> kafka_settings_,
-        const String & collection_name_,
-        bool schema_from_named_collection_);
+        const String & collection_name_);
 
     ~StorageKafka2() override;
 
@@ -86,14 +97,8 @@ public:
 
     void startup() override;
     void shutdown(bool is_drop) override;
-    /// Stops consuming but keeps `shutdown_called` unset, so inserts into the table still publish.
-    void stopBackgroundWrites() override;
-    bool hasBackgroundWrites() const override { return true; }
 
     void drop() override;
-
-    void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
-    void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & alter_lock_holder, DDLGuardPtr & ddl_guard) override;
 
     void read(
         QueryPlan & query_plan,
@@ -179,19 +184,17 @@ private:
     mutable std::mutex oauth_context_mutex;
     std::shared_ptr<AWSMSKIAMAuth::OAuthBearerTokenRefreshContext> oauth_context TSA_GUARDED_BY(oauth_context_mutex);
 
-    /// Whether a consumer of this replica holds its temporary lock, see `KeeperHandlingConsumer::lockTemporaryLocksLocked`.
-    /// Declared before `consumers`, because the lock infos of the consumers reset it when they are destroyed.
-    std::atomic<bool> replica_holds_tmp_lock{false};
     std::mutex consumers_mutex;
     std::condition_variable cv;
     std::vector<KeeperHandlingConsumerPtr> consumers TSA_GUARDED_BY(consumers_mutex);
 
     std::vector<std::shared_ptr<TaskContext>> tasks;
     bool thread_per_consumer = false;
+    /// For memory accounting in the librdkafka threads.
+    std::mutex thread_statuses_mutex;
+    std::list<std::shared_ptr<ThreadStatus>> thread_statuses;
     /// If named_collection is specified.
     String collection_name;
-    /// The schema in use comes from the named collection, so the consumer does not use the definer.
-    const bool schema_from_named_collection;
 
     void scheduleStreamingTasksImpl() override;
 
@@ -207,8 +210,6 @@ private:
     // Handling replica activation.
     std::atomic<bool> is_active = false;
     zkutil::EphemeralNodeHolderPtr replica_is_active_node;
-    /// Shutdown, preparing for it and `DROP` can run `partialShutdown` concurrently.
-    std::mutex partial_shutdown_mutex;
     BackgroundSchedulePoolTaskHolder activating_task;
     String active_node_identifier;
     UInt64 consecutive_activate_failures = 0;
@@ -221,9 +222,12 @@ private:
 
     void assertActive() const;
     KafkaConsumer2Ptr createKafkaConsumer(size_t consumer_number);
-    /// The configuration for one consumer slot (table settings merged
-    /// with the global kafka properties of the server configuration).
-    KafkaConsumer2::Configuration getConsumerConfiguration(size_t consumer_number);
+    // Returns full consumer related configuration, also the configuration
+    // contains global kafka properties.
+    cppkafka::Configuration getConsumerConfiguration(size_t consumer_number, IKafkaExceptionInfoSinkPtr exception_sink);
+    // Returns full producer related configuration, also the configuration
+    // contains global kafka properties.
+    cppkafka::Configuration getProducerConfiguration();
 
     void threadFunc(size_t idx);
 
@@ -244,7 +248,7 @@ private:
     /// KeeperHandlingConsumer has to be acquired before polling it
     KeeperHandlingConsumerPtr acquireConsumer(size_t idx);
     void releaseConsumer(KeeperHandlingConsumerPtr && consumer_ptr);
-    void closeConsumers();
+    void cleanConsumers();
 
     std::optional<size_t> streamFromConsumer(KeeperHandlingConsumer & consumer_info, const Stopwatch & watch, UInt64 cycle_epoch);
 
@@ -257,12 +261,7 @@ private:
     void dropReplica();
 
     std::optional<BlocksAndGuard>
-    pollConsumer(
-        KeeperHandlingConsumer & consumer,
-        const Stopwatch & watch,
-        const ContextPtr & modified_context,
-        size_t poll_max_block_size = 0,
-        const std::optional<FormatSettings> & format_settings = {});
+    pollConsumer(KeeperHandlingConsumer & consumer, const Stopwatch & watch, const ContextPtr & modified_context, size_t poll_max_block_size = 0);
 
     void setZooKeeper();
     zkutil::ZooKeeperPtr tryGetZooKeeper() const;

@@ -1,6 +1,5 @@
 import os
 import threading
-import uuid
 
 import pytest
 
@@ -12,20 +11,17 @@ cluster = ClickHouseCluster(__file__)
 
 # Local-storage nodes in a cluster (with Keeper for the distributed DDL queue).
 # Used for local persistence, config-handler priority, PROTOCOL scoping and ON CLUSTER.
-# All four nodes share the `backups` disk, as the hosts of `BACKUP ... ON CLUSTER` have to.
 local1 = cluster.add_instance(
     "local1",
-    main_configs=["configs/config.d/handlers_local.xml", "configs/config.d/backups_disk.xml"],
+    main_configs=["configs/config.d/handlers_local.xml"],
     user_configs=["configs/users.d/users.xml"],
-    external_dirs=["/backups/"],
     with_zookeeper=True,
     stay_alive=True,
 )
 local2 = cluster.add_instance(
     "local2",
-    main_configs=["configs/config.d/handlers_local.xml", "configs/config.d/backups_disk.xml"],
+    main_configs=["configs/config.d/handlers_local.xml"],
     user_configs=["configs/users.d/users.xml"],
-    external_dirs=["/backups/"],
     with_zookeeper=True,
     stay_alive=True,
 )
@@ -33,17 +29,15 @@ local2 = cluster.add_instance(
 # Keeper-storage nodes, used to verify that handlers are replicated automatically.
 replica1 = cluster.add_instance(
     "replica1",
-    main_configs=["configs/config.d/handlers_keeper.xml", "configs/config.d/backups_disk.xml"],
+    main_configs=["configs/config.d/handlers_keeper.xml"],
     user_configs=["configs/users.d/users.xml"],
-    external_dirs=["/backups/"],
     with_zookeeper=True,
     stay_alive=True,
 )
 replica2 = cluster.add_instance(
     "replica2",
-    main_configs=["configs/config.d/handlers_keeper.xml", "configs/config.d/backups_disk.xml"],
+    main_configs=["configs/config.d/handlers_keeper.xml"],
     user_configs=["configs/users.d/users.xml"],
-    external_dirs=["/backups/"],
     with_zookeeper=True,
     stay_alive=True,
 )
@@ -390,180 +384,3 @@ def test_reload_never_installs_mixed_handler_snapshot(started_cluster):
     for n in (replica1, replica2):
         n.query("DROP HANDLER IF EXISTS swap_a")
         n.query("DROP HANDLER IF EXISTS swap_b")
-
-
-def test_sql_security_definer_survives_restart(started_cluster):
-    # The DEFINER / SQL SECURITY clause is stored with the handler, and after a restart the definer is registered
-    # again when the handlers are loaded, so the definer cannot be dropped even before the first request.
-    for node in (local1, replica1):
-        node.query("DROP HANDLER IF EXISTS definer_h")
-        node.query("DROP USER IF EXISTS definer_u, caller_u")
-        node.query("DROP TABLE IF EXISTS definer_t SYNC")
-        node.query("CREATE TABLE definer_t (x UInt8) ENGINE = MergeTree ORDER BY x")
-        node.query("INSERT INTO definer_t VALUES (7)")
-        node.query("CREATE USER definer_u, caller_u")
-        node.query("GRANT SELECT ON default.definer_t TO definer_u")
-        node.query(
-            "CREATE HANDLER definer_h URL '/definer_h' DEFINER = definer_u SQL SECURITY DEFINER AS SELECT x FROM definer_t FORMAT TSV"
-        )
-
-        node.restart_clickhouse()
-
-        assert "HAVE_DEPENDENT_OBJECTS" in node.query_and_get_error("DROP USER definer_u")
-        create_query = node.query("SELECT create_query FROM system.handlers WHERE name = 'definer_h'")
-        assert "DEFINER = definer_u SQL SECURITY DEFINER AS SELECT x FROM default.definer_t" in create_query, create_query
-        # The query runs as the definer, the requesting user has no grants.
-        response = node.exec_in_container(
-            ["bash", "-c", "curl -s -u caller_u: http://127.0.0.1:8123/definer_h"], user="root"
-        )
-        assert response.strip() == "7", response
-
-        node.query("DROP HANDLER definer_h")
-        node.query("DROP USER definer_u, caller_u")
-        node.query("DROP TABLE definer_t SYNC")
-
-
-def test_keeper_storage_creator_access(started_cluster):
-    # A handler whose query the creator cannot run is rejected before anything is written to Keeper.
-    replica1.query("DROP USER IF EXISTS limited_u")
-    replica1.query("DROP TABLE IF EXISTS limited_t SYNC")
-    replica1.query("CREATE TABLE limited_t (x UInt8) ENGINE = MergeTree ORDER BY x")
-    replica1.query("CREATE USER limited_u")
-    replica1.query("GRANT CREATE HANDLER ON *.* TO limited_u")
-
-    zk = started_cluster.get_kazoo_client("zoo1")
-    children_before = sorted(zk.get_children("/clickhouse/handlers"))
-    error = replica1.query_and_get_error(
-        "CREATE HANDLER limited_h URL '/limited_h' AS SELECT * FROM default.limited_t", user="limited_u"
-    )
-    assert "ACCESS_DENIED" in error, error
-    assert sorted(zk.get_children("/clickhouse/handlers")) == children_before
-
-    replica1.query("DROP USER limited_u")
-    replica1.query("DROP TABLE limited_t SYNC")
-
-
-def test_keeper_storage_definer_of_handler_from_another_replica(started_cluster):
-    # A handler created on another replica registers its definer on this one.
-    for n in (replica1, replica2):
-        n.query("DROP HANDLER IF EXISTS remote_definer_h")
-        n.query("DROP USER IF EXISTS remote_definer_u")
-        n.query("CREATE USER remote_definer_u")
-
-    replica1.query(
-        "CREATE HANDLER remote_definer_h URL '/remote_definer_h' DEFINER = remote_definer_u SQL SECURITY DEFINER AS SELECT 1 FORMAT TSV"
-    )
-    replica2.query_with_retry(
-        "SELECT count() FROM system.handlers WHERE name = 'remote_definer_h'",
-        check_callback=lambda res: res.strip() == "1",
-        retry_count=30,
-        sleep_time=0.5,
-    )
-    assert "HAVE_DEPENDENT_OBJECTS" in replica2.query_and_get_error("DROP USER remote_definer_u")
-
-    replica1.query("DROP HANDLER remote_definer_h")
-    for n in (replica1, replica2):
-        n.query_with_retry(
-            "SELECT count() FROM system.handlers WHERE name = 'remote_definer_h'",
-            check_callback=lambda res: res.strip() == "0",
-            retry_count=30,
-            sleep_time=0.5,
-        )
-        n.query("DROP USER remote_definer_u")
-
-
-def test_keeper_storage_backup_restore_on_cluster(started_cluster):
-    # With Keeper storage the handlers are shared by the replicas: `BACKUP ... ON CLUSTER` writes the same handlers for
-    # every replica, and `RESTORE ... ON CLUSTER` restores them through one replica, the other picks them up from Keeper.
-    names = ("backup_h1", "backup_h2")
-    backup_name = f"Disk('backups', 'handlers_{uuid.uuid4().hex}')"
-
-    def drop_handlers():
-        for name in names:
-            replica2.query(f"DROP HANDLER IF EXISTS {name}")
-        wait_for_handlers(0)
-
-    def wait_for_handlers(expected_count):
-        for node in (replica1, replica2):
-            node.query_with_retry(
-                "SELECT count() FROM system.handlers WHERE name IN ('backup_h1', 'backup_h2')",
-                check_callback=lambda res: res.strip() == str(expected_count),
-                retry_count=30,
-                sleep_time=1,
-            )
-
-    def check_handlers_restored():
-        wait_for_handlers(2)
-        for node in (replica1, replica2):
-            assert http_get(node, "backup_h1") == "one"
-            assert http_get(node, "backup_h2") == "two"
-
-    drop_handlers()
-    replica1.query("CREATE HANDLER backup_h1 URL '/backup_h1' AS SELECT 'one' FORMAT TSV")
-    replica2.query("CREATE HANDLER backup_h2 URL '/backup_h2' AS SELECT 'two' FORMAT TSV")
-
-    replica1.query(f"BACKUP TABLE system.handlers ON CLUSTER rc TO {backup_name}")
-
-    # The part of the backup of each replica holds both handlers, whichever replica has written them.
-    for replica_num in (1, 2):
-        drop_handlers()
-        replica1.query(
-            f"RESTORE TABLE system.handlers FROM {backup_name} SETTINGS replica_num_in_backup = {replica_num}"
-        )
-        check_handlers_restored()
-
-    drop_handlers()
-    replica2.query(f"RESTORE TABLE system.handlers ON CLUSTER rc FROM {backup_name}")
-    check_handlers_restored()
-
-    drop_handlers()
-
-
-def test_restore_local_storage_backup_into_keeper_storage(started_cluster):
-    # A backup taken ON CLUSTER from hosts with local storage holds the handlers of every host in the part of that host.
-    # Restored ON CLUSTER into Keeper storage, which the hosts share, the handlers of all the parts are restored,
-    # whichever replica restores them.
-    names = ("xs_only1", "xs_only2", "xs_both", "xs_conflict")
-    backup_name = f"Disk('backups', 'handlers_{uuid.uuid4().hex}')"
-    conflict_backup_name = f"Disk('backups', 'handlers_{uuid.uuid4().hex}')"
-
-    def drop_handlers(nodes):
-        for node in nodes:
-            for name in names:
-                node.query(f"DROP HANDLER IF EXISTS {name}")
-
-    def restored_handlers(node):
-        return node.query(
-            "SELECT name FROM system.handlers WHERE name LIKE 'xs\\_%' ORDER BY name"
-        ).split()
-
-    drop_handlers((local1, local2, replica1))
-    try:
-        local1.query("CREATE HANDLER xs_only1 URL '/xs_only1' AS SELECT 'one' FORMAT TSV")
-        local2.query("CREATE HANDLER xs_only2 URL '/xs_only2' AS SELECT 'two' FORMAT TSV")
-        local1.query("CREATE HANDLER xs_both ON CLUSTER lc URL '/xs_both' AS SELECT 'both' FORMAT TSV")
-        local1.query(f"BACKUP TABLE system.handlers ON CLUSTER lc TO {backup_name}")
-
-        replica1.query(f"RESTORE TABLE system.handlers ON CLUSTER rc FROM {backup_name}")
-        for node in (replica1, replica2):
-            node.query_with_retry(
-                "SELECT count() FROM system.handlers WHERE name LIKE 'xs\\_%'",
-                check_callback=lambda res: res.strip() == "3",
-                retry_count=30,
-                sleep_time=1,
-            )
-            assert restored_handlers(node) == ["xs_both", "xs_only1", "xs_only2"]
-            assert http_get(node, "xs_only1") == "one"
-            assert http_get(node, "xs_only2") == "two"
-            assert http_get(node, "xs_both") == "both"
-
-        # The same handler with different definitions on the two hosts cannot be restored into one storage.
-        local1.query("CREATE HANDLER xs_conflict URL '/xs_conflict' AS SELECT 'first' FORMAT TSV")
-        local2.query("CREATE HANDLER xs_conflict URL '/xs_conflict' AS SELECT 'second' FORMAT TSV")
-        local1.query(f"BACKUP TABLE system.handlers ON CLUSTER lc TO {conflict_backup_name}")
-        assert "different definitions of the handler `xs_conflict`" in replica1.query_and_get_error(
-            f"RESTORE TABLE system.handlers ON CLUSTER rc FROM {conflict_backup_name}"
-        )
-        assert "xs_conflict" not in restored_handlers(replica1)
-    finally:
-        drop_handlers((local1, local2, replica1))

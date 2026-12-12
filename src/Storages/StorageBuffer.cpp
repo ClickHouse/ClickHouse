@@ -37,6 +37,7 @@
 #include <Processors/Transforms/ReverseTransform.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/StorageAlias.h>
@@ -53,7 +54,7 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/MemoryTracker.h>
-#include <Common/ServerOwnedMemory.h>
+#include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ThreadPool.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
@@ -103,6 +104,7 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+    extern const int ILLEGAL_COLUMN;
     extern const int NOT_IMPLEMENTED;
     extern const int LOGICAL_ERROR;
     extern const int INFINITE_LOOP;
@@ -638,8 +640,6 @@ void StorageBuffer::read(
         buffers_select_query_options.is_local_plan_for_distributed_query = true;
         buffers_select_query_options.view_source_in_subqueries
             = query_info.planner_context && query_info.planner_context->isViewSourceInSubqueries();
-        /// The query is printed from the resolved query tree: read its table names as written.
-        buffers_select_query_options.allowCompoundTableIdentifierQualification(false);
 
         /// Column kinds must match this table, so the query below requests only the columns the buffers provide.
         auto storage = std::make_shared<StorageValues>(
@@ -793,7 +793,7 @@ static void appendBlock(LoggerPtr log, const Block & from, Block & to)
     size_t mutated_columns = 0;
     try
     {
-        ServerOwnedMemoryScope temporarily_disable_memory_tracker;
+        MemoryTrackerBlockerInThread temporarily_disable_memory_tracker;
 
         for (size_t column_no = 0, columns = to.columns(); column_no < columns; ++column_no)
         {
@@ -834,8 +834,7 @@ static void appendBlock(LoggerPtr log, const Block & from, Block & to)
             }
         }
         CurrentMetrics::add(CurrentMetrics::StorageBufferRows, rows);
-        /// `bytes` can decrease: an empty LowCardinality column that adopts a shared dictionary stops counting its own.
-        CurrentMetrics::add(CurrentMetrics::StorageBufferBytes, static_cast<Int64>(to.bytes()) - static_cast<Int64>(old_bytes));
+        CurrentMetrics::add(CurrentMetrics::StorageBufferBytes, to.bytes() - old_bytes);
     }
     catch (...)
     {
@@ -1004,12 +1003,7 @@ private:
         appendBlock(storage.log, sorted_block, buffer.data);
 
         storage.total_writes.rows += (buffer.data.rows() - old_rows);
-        /// The allocation can shrink after sorting.
-        size_t new_bytes = buffer.data.allocatedBytes();
-        if (new_bytes >= old_bytes)
-            storage.total_writes.bytes += new_bytes - old_bytes;
-        else
-            storage.total_writes.bytes -= old_bytes - new_bytes;
+        storage.total_writes.bytes += (buffer.data.allocatedBytes() - old_bytes);
     }
 };
 
@@ -1033,15 +1027,13 @@ void StorageBuffer::startup()
 
 size_t StorageBuffer::flushBufferedRowsBeforeShutdown()
 {
-    /// Sequential and without the threshold check: this runs at shutdown, before any database
+    /// Sequential and without the threshold check: this runs once per shutdown, before any database
     /// is gone, and every buffer that holds anything has to move now. The destination may be another
     /// `Buffer` that is drained by a later pass of the caller's loop.
     size_t buffers_flushed = 0;
     for (auto & buffer : buffers)
     {
-        /// An empty buffer does not count, otherwise the caller would never see a pass that moves nothing.
-        auto lock = buffer.lockForReading();
-        if (buffer.data.rows() && flushBuffer(buffer, /*check_thresholds=*/ false, /*locked=*/ true))
+        if (flushBuffer(buffer, /*check_thresholds=*/ false, /*locked=*/ false))
             ++buffers_flushed;
     }
     return buffers_flushed;
@@ -1359,7 +1351,7 @@ void StorageBuffer::writeBlockToDestination(const Block & block, StoragePtr tabl
     }
     auto destination_metadata_snapshot = table->getInMemoryMetadataPtr(getContext(), false);
 
-    ServerOwnedMemoryScope temporarily_disable_memory_tracker;
+    MemoryTrackerBlockerInThread temporarily_disable_memory_tracker;
 
     auto insert = make_intrusive<ASTInsertQuery>();
     insert->table_id = destination_id;
@@ -1517,6 +1509,10 @@ void StorageBuffer::checkAlterIsPossible(const AlterCommands & commands, Context
             && command.type != AlterCommand::Type::COMMENT_TABLE)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Alter of type '{}' is not supported by storage {}",
                 command.type, getName());
+
+        if (!command.ignore && tryExtractQuantizedCodecParams(command.codec))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't support the Quantized codec of column {}",
+                getName(), backQuote(command.column_name));
 
         if (command.type == AlterCommand::Type::DROP_COLUMN && !command.clear)
         {
@@ -1696,6 +1692,9 @@ void registerStorageBuffer(StorageFactory & factory)
             columns = destination_metadata->getColumns();
             columns.clearColumnTTLs();
         }
+
+        if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
+            checkNoQuantizedCodec(columns.getAll(), args.engine_name);
 
         return std::make_shared<StorageBuffer>(
             args.table_id,

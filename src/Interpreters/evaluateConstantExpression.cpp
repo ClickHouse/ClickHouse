@@ -637,7 +637,7 @@ namespace
             ColumnPtr column;
             /// Owns `null_map` when the elements were cast to a `Nullable` type.
             ColumnPtr cast_column = nullptr;
-            std::optional<NullMapView> null_map;
+            const NullMap * null_map = nullptr;
         };
         std::vector<Component> components;
 
@@ -656,7 +656,7 @@ namespace
                 column = ColumnTuple::create(std::move(elements));
                 type = std::make_shared<DataTypeTuple>(std::move(types));
             }
-            components.push_back({node, std::move(column), nullptr, std::nullopt});
+            components.push_back({node, std::move(column), nullptr, nullptr});
             types = {std::move(type)};
         }
         else if (key->type == ActionsDAG::ActionType::FUNCTION
@@ -672,7 +672,7 @@ namespace
             {
                 if (const auto * component_node = findMatch(key->children[i], matches))
                 {
-                    components.push_back({component_node, elements[i], nullptr, std::nullopt});
+                    components.push_back({component_node, elements[i], nullptr, nullptr});
                     component_types.push_back(types[i]);
                 }
             }
@@ -689,14 +689,6 @@ namespace
         if (num_rows > max_elements)
             return {};
 
-        /// A `Set` matches a floating-point zero with the zero of the other sign (and with the values of other types
-        /// that convert to it, like `'-0'`), but the elements hold only one of them, so a sign-sensitive expression
-        /// of the key (such as a sharding key) evaluated on the elements does not describe all the matching rows.
-        for (const auto & component : components)
-            for (size_t row = 0; row < num_rows; ++row)
-                if (anyFieldSatisfies((*component.column)[row], isFloatZeroField))
-                    return {};
-
         for (size_t i = 0; i < components.size(); ++i)
         {
             auto & component = components[i];
@@ -707,7 +699,7 @@ namespace
             if (!component.cast_column)
                 return {};
             const auto & col_nullable = assert_cast<const ColumnNullable &>(*component.cast_column);
-            component.null_map = col_nullable.getNullMapData();
+            component.null_map = &col_nullable.getNullMapData();
             component.column = col_nullable.getNestedColumnPtr();
         }
 

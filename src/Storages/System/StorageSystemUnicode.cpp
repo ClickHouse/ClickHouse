@@ -375,14 +375,15 @@ void StorageSystemUnicode::fillData(
         res_columns[column_index++] = IColumn::mutate(std::move(filtered_block.getByPosition(0).column));
     }
 
-    ColumnInt32::ContainerView filtered_code_points
-        = assert_cast<const ColumnInt32 &>(*filtered_block.getByPosition(1).column).getData();
+    const ColumnInt32::Container * filtered_code_points_ptr
+        = &assert_cast<const ColumnInt32 &>(*filtered_block.getByPosition(1).column).getData();
     if (columns_mask[mask_index++])
     {
         res_columns[column_index] = IColumn::mutate(std::move(filtered_block.getByPosition(1).column));
-        filtered_code_points = assert_cast<const ColumnInt32 &>(*res_columns[column_index]).getData();
+        filtered_code_points_ptr = &assert_cast<const ColumnInt32 &>(*res_columns[column_index]).getData();
         ++column_index;
     }
+    const ColumnInt32::Container & filtered_code_points = *filtered_code_points_ptr;
 
     // First, process U+XXXX notation for all code points
     if (columns_mask[mask_index++])

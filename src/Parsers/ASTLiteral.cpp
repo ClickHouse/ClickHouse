@@ -4,7 +4,6 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/FieldVisitorHash.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTFormatting.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -298,141 +297,12 @@ public:
     }
 };
 
-/// Like `FieldVisitorToString`, but for Transact-SQL (Microsoft SQL Server).
-///
-/// A boolean is 1 or 0, because there are no boolean literals.
-///
-/// In a string literal only ' is escaped, as ''; there are no escape sequences. A literal without the `N`
-/// prefix is converted to the code page of the database, which replaces the characters that the code page
-/// does not have, so a string with non-ASCII bytes is written as a Unicode literal N'...'. An ASCII string
-/// is written without the prefix: comparing a `varchar` column with a Unicode literal converts the column,
-/// which may keep SQL Server from using an index.
-///
-/// Two things cannot be written: a NUL byte, and a backslash right before a line break - SQL Server takes
-/// it for a continuation of the literal on the next line and removes both.
-class FieldVisitorToStringMSSQL : public FieldVisitorToStringForDialect<FieldVisitorToStringMSSQL>
-{
-public:
-    static constexpr const char * dialect_name = "SQL Server";
-
-    using FieldVisitorToStringForDialect<FieldVisitorToStringMSSQL>::operator();
-
-    String operator() (const bool & x) const
-    {
-        return x ? "1" : "0";
-    }
-
-    String operator() (const String & x) const
-    {
-        /// Predicates with such literals are normally not pushed down (`isCompatible` rejects them), so
-        /// reaching here means we are about to emit a literal that SQL Server reads as another string:
-        /// fail explicitly rather than silently produce wrong results.
-        if (x.contains('\0') || x.contains("\\\n") || x.contains("\\\r"))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Cannot push down a predicate to SQL Server: a string literal contains a NUL byte or a backslash "
-                "before a line break, which cannot be represented in a string literal of SQL Server");
-
-        const bool is_ascii = std::ranges::all_of(x, [](char c) { return static_cast<unsigned char>(c) < 0x80; });
-
-        WriteBufferFromOwnString wb;
-        if (!is_ascii)
-            writeChar('N', wb);
-
-        writeChar('\'', wb);
-        for (char c : x)
-        {
-            if (c == '\'')
-                writeChar('\'', wb);
-            writeChar(c, wb);
-        }
-        writeChar('\'', wb);
-        return wb.str();
-    }
-};
-
-namespace
-{
-
-/// Writes the same text as FieldVisitorToString. If an array, tuple or map followed by `suffix` does not fit
-/// on the current line, its elements start on new lines (see ASTFormatting.h).
-void formatWrappedField(
-    const Field & value, WriteBuffer & ostr, IAST::FormatState & state, IAST::FormatStateStacked frame, std::string_view suffix = {})
-{
-    const FieldVector * elements = nullptr;
-    std::string_view open = "[";
-    char close = ']';
-    switch (value.getType())
-    {
-        case Field::Types::Array:
-            elements = &value.safeGet<Array>();
-            break;
-        case Field::Types::Map:
-            elements = &value.safeGet<Map>();
-            break;
-        case Field::Types::Tuple:
-            elements = &value.safeGet<Tuple>();
-            /// A tuple of one element needs the explicit function, otherwise it is parsed back as a plain value.
-            open = elements->size() > 1 ? "(" : "tuple(";
-            close = ')';
-            break;
-        default:
-            break;
-    }
-
-    String text = applyVisitor(FieldVisitorToString(), value);
-    if (!elements || elements->empty() || !shouldWrapAST(ostr, state, frame, [&] { return text + String(suffix); }))
-    {
-        ostr << text;
-        return;
-    }
-
-    checkStackSize();
-    const bool pack = std::ranges::none_of(*elements, [](const Field & element)
-    {
-        const auto type = element.getType();
-        return type == Field::Types::Array || type == Field::Types::Tuple || type == Field::Types::Map;
-    });
-    ++frame.indent;
-    ostr << open;
-    writeASTNewLine(ostr, frame.indent);
-    for (size_t i = 0; i < elements->size(); ++i)
-    {
-        if (i != 0)
-        {
-            ostr << ',';
-            String next_item = pack ? applyVisitor(FieldVisitorToString(), (*elements)[i]) : "";
-            if (pack && i + 1 < elements->size())
-                next_item += ',';
-            writeASTListSpace(ostr, state, frame.indent, /*wrap=*/ true, next_item);
-        }
-        formatWrappedField((*elements)[i], ostr, state, frame);
-    }
-    writeASTNewLine(ostr, frame.indent - 1);
-    ostr << close;
-}
-
-}
-
-void ASTLiteral::formatImplWithoutAlias(
-    WriteBuffer & ostr, const FormatSettings & settings, IAST::FormatState & state, IAST::FormatStateStacked frame) const
+void ASTLiteral::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSettings & settings, IAST::FormatState &, IAST::FormatStateStacked) const
 {
     if (settings.literal_escaping_style == LiteralEscapingStyle::Regular)
-    {
-        /// The alias is written right after the literal, so it has to fit on the line too.
-        String alias_text;
-        if (state.formatting && !alias.empty())
-        {
-            WriteBufferFromOwnString out;
-            out << " AS ";
-            settings.writeIdentifier(out, alias, /*ambiguous=*/false);
-            alias_text = std::move(out.str());
-        }
-        formatWrappedField(value, ostr, state, frame, alias_text);
-    }
+        ostr << applyVisitor(FieldVisitorToString(), value);
     else if (settings.literal_escaping_style == LiteralEscapingStyle::PostgreSQL)
         ostr << applyVisitor(FieldVisitorToStringPostgreSQL(), value);
-    else if (settings.literal_escaping_style == LiteralEscapingStyle::MSSQL)
-        ostr << applyVisitor(FieldVisitorToStringMSSQL(), value);
     else
         ostr << applyVisitor(FieldVisitorToStringSQLite(), value);
 }

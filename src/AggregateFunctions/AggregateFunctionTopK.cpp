@@ -20,7 +20,6 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/KeyHolderHelpers.h>
-#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -143,7 +142,7 @@ public:
         auto & set = this->data(place).value;
         ensureCapacity(set);
 
-        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
 
         if (if_argument_pos >= 0)
         {
@@ -183,7 +182,7 @@ public:
         auto & set = this->data(place).value;
         ensureCapacity(set);
 
-        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
 
         if (if_argument_pos >= 0)
         {
@@ -219,7 +218,7 @@ public:
         auto & set = this->data(place).value;
         ensureCapacity(set);
 
-        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
         if constexpr (is_weighted)
             set.insert(data[0], length * columns[1]->getUInt(0));
         else
@@ -600,8 +599,7 @@ AggregateFunctionPtr createAggregateFunctionTopK(const std::string & name, const
 
         if (!is_approx_top_k || params.size() == 1)
         {
-            /// Bounded right below; the product only wraps once an operand is already out of range.
-            reserved = common::mulIgnoreOverflow(threshold, load_factor);
+            reserved = threshold * load_factor;
         }
 
         if (reserved > DB::TOP_K_MAX_SIZE || load_factor > DB::TOP_K_MAX_SIZE || threshold > DB::TOP_K_MAX_SIZE)

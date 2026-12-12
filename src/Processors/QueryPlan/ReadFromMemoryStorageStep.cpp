@@ -44,6 +44,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -51,7 +52,6 @@
 #include <fmt/ranges.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/iota.h>
 
 namespace DB
 {
@@ -384,7 +384,7 @@ protected:
             {
                 num_rows = src.rows();
                 auto global_row_index = ColumnUInt64::create(num_rows);
-                iota(global_row_index->getData().data(), global_row_index->getData().size(), (*block_start_rows)[current_index]);
+                std::iota(global_row_index->getData().begin(), global_row_index->getData().end(), (*block_start_rows)[current_index]);
                 columns.push_back(std::move(global_row_index));
             }
 
@@ -604,7 +604,7 @@ private:
 
                     if (combined_mask.empty())
                     {
-                        combined_mask.assign(filter_description.data->begin(), filter_description.data->end());
+                        combined_mask.assign(*filter_description.data);
                     }
                     else
                     {
@@ -838,14 +838,14 @@ public:
         return Status::Finished;
     }
 
-    void updatePipeline(PipelineUpdate & update) override
+    PipelineUpdate updatePipeline() override
     {
         const auto rows = std::move(lazy_materializing_rows);
         lazy_materializing_rows.reset();
 
         VectorWithMemoryTracking<MemoryLazyBlockRows> block_rows = groupRowsByBlock(rows->rows);
 
-        auto & sources = update.to_add;
+        Processors sources;
         const size_t num_sources = std::min(std::max<size_t>(num_streams, 1), block_rows.size());
         for (size_t i = 0; i < num_sources; ++i)
         {
@@ -856,19 +856,20 @@ public:
             auto source = std::make_shared<LazyReadFromMemoryBlocksSource>(
                 outputs.front().getSharedHeader(), columns, data, std::move(source_block_rows), nested_arrays);
 
-            sources.push_back(source);
             auto & source_output = source->getOutputs().front();
             inputs.emplace_back(source_output.getHeader(), this);
             connect(source_output, inputs.back());
             /// All at once, so that the sources run in parallel.
             inputs.back().setNeeded();
+            sources.push_back(std::move(source));
         }
 
         current_input = inputs.begin();
+        return PipelineUpdate{.to_add = std::move(sources), .to_remove = {}};
     }
 
 private:
-    VectorWithMemoryTracking<MemoryLazyBlockRows> groupRowsByBlock(PaddedSpan<const UInt64> rows) const
+    VectorWithMemoryTracking<MemoryLazyBlockRows> groupRowsByBlock(const PaddedPODArray<UInt64> & rows) const
     {
         VectorWithMemoryTracking<MemoryLazyBlockRows> res;
         if (rows.empty())

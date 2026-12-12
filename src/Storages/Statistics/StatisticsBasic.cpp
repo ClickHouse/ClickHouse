@@ -1,9 +1,7 @@
 #include <Storages/Statistics/StatisticsBasic.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnFixedString.h>
-#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
@@ -16,7 +14,6 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Common/FieldVisitorWriteBinary.h>
-#include <Common/assert_cast.h>
 #include <Common/FieldVisitorToString.h>
 
 #include <mutex>
@@ -28,7 +25,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int ILLEGAL_STATISTICS;
     extern const int LOGICAL_ERROR;
 }
 
@@ -50,48 +46,25 @@ enum BasicFeatureMask : UInt8
     ExactSum = 1u << 3,
 };
 
-std::optional<NullMapView> tryGetNullMap(const IColumn & column)
+const NullMap * tryGetNullMap(const IColumn & column)
 {
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
-        return nullable->getNullMapData();
-    return std::nullopt;
+        return &nullable->getNullMapData();
+    return nullptr;
 }
 
-/// Sum byte lengths of *non-NULL* values in `column`. `Const`, `Sparse` and `LowCardinality` columns are not
-/// expanded: a block may repeat large values many times.
+/// Sum byte lengths of *non-NULL* values in `column`. `LowCardinality` is expanded before
+/// reading the null map so that `LowCardinality(Nullable(...))` rows are excluded correctly
+/// (the null map lives on the inner `Nullable`, not the outer LC).
 UInt64 sumNonNullStringBytes(const ColumnPtr & column)
 {
-    if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
-        return sumNonNullStringBytes(column_const->getDataColumnPtr()) * column_const->size();
+    auto full = column
+        ->convertToFullColumnIfConst()
+        ->convertToFullColumnIfSparse()
+        ->convertToFullColumnIfLowCardinality();
+    const NullMap * null_map = tryGetNullMap(*full);
 
-    if (const auto * sparse = typeid_cast<const ColumnSparse *>(column.get()))
-    {
-        /// The values start with the default, which stands for every default row.
-        const auto & sparse_values = sparse->getValuesPtr();
-        const UInt64 default_bytes = sumNonNullStringBytes(sparse_values->cut(0, 1));
-        return sumNonNullStringBytes(sparse_values) - default_bytes + default_bytes * sparse->getNumberOfDefaultRows();
-    }
-
-    if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(column.get()))
-    {
-        /// NULL rows of `LowCardinality(Nullable(...))` point to the NULL position of the dictionary.
-        const auto & dictionary = low_cardinality->getDictionary();
-        const auto & dictionary_values = *dictionary.getNestedNotNullableColumn();
-        const std::optional<size_t> null_index
-            = dictionary.nestedColumnIsNullable() ? std::optional<size_t>(dictionary.getNullValueIndex()) : std::nullopt;
-        UInt64 bytes = 0;
-        for (size_t i = 0; i < low_cardinality->size(); ++i)
-        {
-            const size_t index = low_cardinality->getIndexAt(i);
-            if (index != null_index)
-                bytes += dictionary_values.byteSizeAt(index);
-        }
-        return bytes;
-    }
-
-    std::optional<NullMapView> null_map = tryGetNullMap(*column);
-
-    ColumnPtr values = column;
+    ColumnPtr values = full;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(values.get()))
         values = nullable->getNestedColumnPtr();
 
@@ -110,7 +83,7 @@ UInt64 sumNonNullStringBytes(const ColumnPtr & column)
         const auto & offsets = s->getOffsets();
         UInt64 bytes = 0;
         for (size_t i = 0; i < column_size; ++i)
-            bytes += (offsets[i] - offsets[static_cast<ssize_t>(i) - 1] + sizeof(ColumnString::Offset)) * !(*null_map)[i];
+            bytes += (offsets[i] - offsets[i - 1] + sizeof(ColumnString::Offset)) * !(*null_map)[i];
         return bytes;
     }
     return 0;
@@ -222,25 +195,9 @@ void StatisticsBasic::build(const ColumnPtr & column)
 
     if (sum)
     {
-        /// The function sums the type without `Nullable`, so a `Nullable` column is fed as its nested column and
-        /// null map. A `Sparse` column of a `Nullable` type has NULL as its default, so only its values after the
-        /// default at index 0 are summed, and none of them is NULL.
         auto values = column->convertToFullColumnIfConst();
         const IColumn * values_ptr = values.get();
-        const auto * sparse = typeid_cast<const ColumnSparse *>(values_ptr);
-        if (is_nullable && sparse)
-        {
-            const auto & nullable_values = assert_cast<const ColumnNullable &>(sparse->getValuesColumn());
-            const IColumn * nested_ptr = &nullable_values.getNestedColumn();
-            sum->function.function->addBatchSinglePlace(1, nullable_values.size(), sum->state, &nested_ptr, nullptr);
-        }
-        else if (const auto * nullable = typeid_cast<const ColumnNullable *>(values_ptr))
-        {
-            const IColumn * nested_ptr = &nullable->getNestedColumn();
-            sum->function.function->addBatchSinglePlaceNotNull(
-                0, column_size, sum->state, &nested_ptr, nullable->getNullMapData().data(), nullptr);
-        }
-        else if (sparse)
+        if (typeid_cast<const ColumnSparse *>(values_ptr))
             sum->function.function->addBatchSparseSinglePlace(0, column_size, sum->state, &values_ptr, nullptr);
         else
             sum->function.function->addBatchSinglePlace(0, column_size, sum->state, &values_ptr, nullptr);
@@ -302,7 +259,7 @@ void StatisticsBasic::build(UInt64 rows, const Field & min_value, const Field & 
     sum.reset();
 }
 
-void StatisticsBasic::serialize(WriteBuffer & buf, StatisticsFileVersion version)
+void StatisticsBasic::serialize(WriteBuffer & buf)
 {
     /// Bounds and NULL counts read back would be taken to cover every row.
     if (!min_max_covers_all_values)
@@ -325,15 +282,8 @@ void StatisticsBasic::serialize(WriteBuffer & buf, StatisticsFileVersion version
 
     if (tracks_numeric)
     {
-        if (version >= StatisticsFileVersion::V5)
-        {
-            StatisticsUtils::serializeBounds(min, max, *data_type, buf);
-        }
-        else
-        {
-            writeFieldBinary(min, buf);
-            writeFieldBinary(max, buf);
-        }
+        writeFieldBinary(min, buf);
+        writeFieldBinary(max, buf);
     }
     if (tracks_string)
         writeIntBinary(string_total_bytes, buf);
@@ -343,16 +293,11 @@ void StatisticsBasic::serialize(WriteBuffer & buf, StatisticsFileVersion version
         sum->function.function->serialize(sum->state, buf);
 }
 
-std::optional<UInt64> StatisticsBasic::getSerializedSize(StatisticsFileVersion version) const
+std::optional<UInt64> StatisticsBasic::getSerializedSize() const
 {
     UInt64 size = sizeof(row_count) + sizeof(UInt8);
     if (tracks_numeric)
-    {
-        if (version >= StatisticsFileVersion::V5)
-            size += StatisticsUtils::getSerializedBoundsSize(min, max, *data_type);
-        else
-            size += getFieldBinarySize(min) + getFieldBinarySize(max);
-    }
+        size += getFieldBinarySize(min) + getFieldBinarySize(max);
     if (tracks_string)
         size += sizeof(string_total_bytes);
     if (has_default_count)
@@ -362,7 +307,7 @@ std::optional<UInt64> StatisticsBasic::getSerializedSize(StatisticsFileVersion v
     return size;
 }
 
-void StatisticsBasic::deserialize(ReadBuffer & buf, StatisticsFileVersion version)
+void StatisticsBasic::deserialize(ReadBuffer & buf, StatisticsFileVersion /*version*/)
 {
     readIntBinary(row_count, buf);
 
@@ -371,27 +316,8 @@ void StatisticsBasic::deserialize(ReadBuffer & buf, StatisticsFileVersion versio
 
     if (mask & BasicFeatureMask::NumericMinMax)
     {
-        if (version < StatisticsFileVersion::V5)
-        {
-            min = readFieldBinary(buf);
-            max = readFieldBinary(buf);
-            /// The bounds of the `Field` encoding have to be written again with the serialization of the column type.
-            if (tracks_numeric && (!StatisticsUtils::isBoundOfType(min, *data_type) || !StatisticsUtils::isBoundOfType(max, *data_type)))
-                is_unusable = true;
-        }
-        else if (tracks_numeric)
-        {
-            StatisticsUtils::deserializeBounds(min, max, *data_type, buf);
-        }
-        else
-        {
-            /// Only the types that track the bounds write them, and they are read with the type.
-            throw Exception(
-                ErrorCodes::ILLEGAL_STATISTICS,
-                "Basic statistics of type {} have bounds. The statistics file may be corrupted. "
-                "Please run `ALTER TABLE [db.]table MATERIALIZE STATISTICS ALL` to regenerate the statistics.",
-                data_type->getName());
-        }
+        min = readFieldBinary(buf);
+        max = readFieldBinary(buf);
     }
 
     if (mask & BasicFeatureMask::StringLengthSum)

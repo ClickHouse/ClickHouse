@@ -2,7 +2,6 @@
 
 #include <Parsers/IParserBase.h>
 #include <Parsers/ExpressionElementParsers.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -14,7 +13,7 @@ class ParserParallelWithQuery : public IParserBase
 {
 public:
     ParserParallelWithQuery(IParser & subquery_parser_, ASTPtr first_subquery_);
-    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
 
 protected:
     [[nodiscard]] const char * getName() const override { return "ParallelWithClause"; }

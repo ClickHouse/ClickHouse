@@ -68,7 +68,7 @@ void doGatherRows(const RowDataStore::RowLayout & layout, size_t row_length, con
 }
 
 /// Reads the rows of `row_store` back into columns through the join's gather kernels.
-MutableColumns doScatterRows(const RowDataStore & row_store, const RowDataStore::RowLayout & layout, size_t row_length, PaddedSpan<const UInt64> words)
+MutableColumns doScatterRows(const RowDataStore & row_store, const RowDataStore::RowLayout & layout, size_t row_length, const PaddedPODArray<UInt64> & words)
 {
     MutableColumns columns(layout.size());
     for (size_t i = 0; i < layout.size(); ++i)
@@ -222,9 +222,6 @@ std::shared_ptr<RowDataStore> RowDataStore::create(const RowLayoutPtr & layout, 
         materialized_columns.push_back(col->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality());
 
     auto row_store = std::make_shared<RowDataStore>(layout);
-    row_store->field_byte_sizes.reserve(materialized_columns.size());
-    for (const auto & col : materialized_columns)
-        row_store->field_byte_sizes.push_back(col->byteSize());
     if (!materialized_columns.empty() && !materialized_columns[0]->empty())
         row_store->gatherRows(materialized_columns, 0, materialized_columns[0]->size());
     return row_store;
@@ -269,7 +266,7 @@ MutableColumns RowDataStore::scatterRows(size_t start, size_t length) const
     return doScatterRows(*this, *layout, row_length, words);
 }
 
-MutableColumns RowDataStore::scatterRows(PaddedSpan<const UInt64> row_nums) const
+MutableColumns RowDataStore::scatterRows(const PaddedPODArray<UInt64> & row_nums) const
 {
     PaddedPODArray<UInt64> words(row_nums.size());
     for (size_t i = 0; i < row_nums.size(); ++i)

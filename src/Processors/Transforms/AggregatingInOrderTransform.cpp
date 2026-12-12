@@ -4,13 +4,11 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Core/SortCursor.h>
 #include <Columns/ColumnAggregateFunction.h>
-#include <Columns/replaceNegativeZeros.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
 #include <Common/formatReadable.h>
 #include <Common/MemoryTracker.h>
-#include <Common/ThreadStatus.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/sortBlock.h>
 #include <base/range.h>
@@ -100,10 +98,10 @@ AggregatingInOrderTransform::~AggregatingInOrderTransform() = default;
 
 static Int64 getCurrentMemoryUsage()
 {
-    if (!current_thread)
-        return 0;
-
-    return current_thread->memory_tracker.get() + current_thread->untracked_memory.load();
+    Int64 current_memory_usage = 0;
+    if (auto * memory_tracker = CurrentThread::getMemoryTracker())
+        current_memory_usage = memory_tracker->get();
+    return current_memory_usage;
 }
 
 void AggregatingInOrderTransform::consume(Chunk chunk)
@@ -134,11 +132,6 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
         if (group_by_key)
             key_columns_raw[i] = materialized_columns.back().get();
     }
-
-    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-    /// Only the hashed keys are replaced; `key_columns` keep the original values for finding the sorted ranges.
-    if (group_by_key)
-        replaceNegativeZeros(key_columns_raw, materialized_columns);
 
     Aggregator::NestedColumnsHolder nested_columns_holder;
     Aggregator::AggregateFunctionInstructions aggregate_function_instructions;
@@ -176,15 +169,14 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
 
     Int64 current_memory_usage = 0;
 
-    Aggregator::AggregateColumnsConstData aggregate_columns_data;
+    Aggregator::AggregateColumnsConstData aggregate_columns_data(params->params.aggregates_size);
     if (params->params.only_merge)
     {
-        aggregate_columns_data.reserve(params->params.aggregates_size);
-        for (size_t i = 0; i < columns.size(); ++i)
+        for (size_t i = 0, j = 0; i < columns.size(); ++i)
         {
             if (!aggregates_mask[i])
                 continue;
-            aggregate_columns_data.push_back(typeid_cast<const ColumnAggregateFunction &>(*columns[i]).getData());
+            aggregate_columns_data[j++] = &typeid_cast<const ColumnAggregateFunction &>(*columns[i]).getData();
         }
     }
 

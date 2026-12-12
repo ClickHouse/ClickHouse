@@ -397,12 +397,11 @@ TEST(RuntimeFilterSerialization, OnlyATransportedPartialBoundsTheKeyBytes)
         if (transported)
             filter.boundExactSetByKeyBytes();
         filter.insert(makeColumn(0, 2000));
-        return filter;
+        return serializeToString(filter);
     };
-    /// A local filter keeps the buffer bound, so it changes to a bloom filter. It is never serialized.
-    EXPECT_EQ(make(/*transported=*/false).describe().kind, RuntimeFilterKind::BloomFilter);
-    auto transported_filter = make(/*transported=*/true);
-    EXPECT_FALSE(isBloomState(serializeToString(transported_filter)));
+    /// A local filter keeps the buffer bound, so it changes to a bloom filter.
+    EXPECT_TRUE(isBloomState(make(/*transported=*/false)));
+    EXPECT_FALSE(isBloomState(make(/*transported=*/true)));
 }
 
 TEST(RuntimeFilterSerialization, ShortStringKeysStayExactUpToTheRaisedRowBound)
