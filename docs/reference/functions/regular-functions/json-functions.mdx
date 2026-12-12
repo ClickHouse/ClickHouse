@@ -12,6 +12,11 @@ There are two sets of functions to parse JSON:
 - [`simpleJSON*` (`visitParam*`)](#simplejson-visitparam-functions) which is made for parsing a limited subset of JSON extremely fast.
 - [`JSONExtract*`](#jsonextract-functions) which is made for parsing ordinary JSON.
 
+<Note>
+For a column of the [`JSON`](/reference/data-types/newjson) data type, read paths with subcolumns, such as `json.a.b`, instead of the functions that parse JSON text.
+A subcolumn can be read without reading the whole column.
+</Note>
+
 ### simpleJSON (visitParam) functions {#simplejson-visitparam-functions}
 
 ClickHouse has special functions for working with simplified JSON. All these JSON functions are based on strong assumptions about what the JSON can be. They try to do as little as possible to get the job done as quickly as possible.
