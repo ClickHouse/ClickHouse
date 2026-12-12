@@ -526,14 +526,15 @@ REGISTER_FUNCTION(Array)
     FunctionDocumentation::Description description = R"(
 Creates an array from the function arguments.
 
-The arguments can be constants or columns and must have types that share a common supertype.
+The arguments can be constants or columns. If their types have no common supertype, the result is an array of `Variant` when
+`use_variant_as_common_type` is enabled (the default), and an exception is thrown otherwise.
 Without arguments it returns an empty array of type `Array(Nothing)`. To create an empty array of another type, use the `emptyArray*` functions.
 
 Use the `[ ]` operator for the same functionality.
     )";
     FunctionDocumentation::Syntax syntax = "array([x1, x2, ..., xN])";
     FunctionDocumentation::Arguments arguments = {
-        {"x1", "Value of any type T. If only this argument is provided, the array will be of type T."},
+        {"x1", "Value of any type T. If only this argument is provided, the array will be of type `Array(T)`."},
         {"[, x2, ..., xN]", "Additional N values sharing a common supertype with `x1`"},
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns an array, where 'T' is the smallest common type out of the passed arguments.", {"Array(T)"}};
