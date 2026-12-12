@@ -7,9 +7,13 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/IColumn.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/assert_cast.h>
+#include <Common/typeid_cast.h>
+#include <Core/Settings.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -17,7 +21,10 @@
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/IFunction.h>
 #include <Functions/ComparisonNames.h>
+#include <Functions/DateTimeTransforms.h>
 #include <IO/WriteHelpers.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Functions/FunctionsLogical.h>
 
@@ -33,6 +40,11 @@ namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int FAULT_INJECTED;
+}
+
+namespace DB::Setting
+{
+    extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
 }
 
 namespace DB::FailPoints
@@ -80,37 +92,77 @@ namespace
         return nullable->getNestedType();
     }
 
-    /// Kernel visitor for `left OP right` over two expression IDs:
-    /// `visit_predicate_eq`, `_ne`, `_lt`, `_le`, `_gt`, `_ge`.
-    using ComparisonVisitor = uintptr_t (*)(::KernelExpressionVisitorState *, uintptr_t, uintptr_t);
-
-    struct ComparisonVisitors
+    enum class ComparisonOperator : uint8_t
     {
-        ComparisonVisitor direct;
-        /// Reads the comparison with its operands swapped (`literal OP column`).
-        ComparisonVisitor mirrored;
-
-        [[nodiscard]] ComparisonVisitor forOperands(bool swapped) const
-        {
-            return swapped ? mirrored : direct;
-        }
+        Equals,
+        NotEquals,
+        Less,
+        LessOrEquals,
+        Greater,
+        GreaterOrEquals,
     };
 
-    std::optional<ComparisonVisitors> getComparisonVisitors(const String & name)
+    std::optional<ComparisonOperator> parseComparisonOperator(const String & name)
     {
         if (name == DB::NameEquals::name)
-            return ComparisonVisitors{&::visit_predicate_eq, &::visit_predicate_eq};
+            return ComparisonOperator::Equals;
         if (name == DB::NameNotEquals::name)
-            return ComparisonVisitors{&::visit_predicate_ne, &::visit_predicate_ne};
+            return ComparisonOperator::NotEquals;
         if (name == DB::NameLess::name)
-            return ComparisonVisitors{&::visit_predicate_lt, &::visit_predicate_gt};
+            return ComparisonOperator::Less;
         if (name == DB::NameLessOrEquals::name)
-            return ComparisonVisitors{&::visit_predicate_le, &::visit_predicate_ge};
+            return ComparisonOperator::LessOrEquals;
         if (name == DB::NameGreater::name)
-            return ComparisonVisitors{&::visit_predicate_gt, &::visit_predicate_lt};
+            return ComparisonOperator::Greater;
         if (name == DB::NameGreaterOrEquals::name)
-            return ComparisonVisitors{&::visit_predicate_ge, &::visit_predicate_le};
+            return ComparisonOperator::GreaterOrEquals;
         return std::nullopt;
+    }
+
+    /// The operator of `column OP literal` for the comparison `literal OP column`.
+    ComparisonOperator mirror(ComparisonOperator op)
+    {
+        switch (op)
+        {
+            case ComparisonOperator::Equals: return ComparisonOperator::Equals;
+            case ComparisonOperator::NotEquals: return ComparisonOperator::NotEquals;
+            case ComparisonOperator::Less: return ComparisonOperator::Greater;
+            case ComparisonOperator::LessOrEquals: return ComparisonOperator::GreaterOrEquals;
+            case ComparisonOperator::Greater: return ComparisonOperator::Less;
+            case ComparisonOperator::GreaterOrEquals: return ComparisonOperator::LessOrEquals;
+        }
+        UNREACHABLE();
+    }
+
+    bool holds(ComparisonOperator op, Int64 left, Int64 right)
+    {
+        switch (op)
+        {
+            case ComparisonOperator::Equals: return left == right;
+            case ComparisonOperator::NotEquals: return left != right;
+            case ComparisonOperator::Less: return left < right;
+            case ComparisonOperator::LessOrEquals: return left <= right;
+            case ComparisonOperator::Greater: return left > right;
+            case ComparisonOperator::GreaterOrEquals: return left >= right;
+        }
+        UNREACHABLE();
+    }
+
+    /// Kernel visitor for `left OP right` over two expression IDs.
+    using ComparisonVisitor = uintptr_t (*)(::KernelExpressionVisitorState *, uintptr_t, uintptr_t);
+
+    ComparisonVisitor getComparisonVisitor(ComparisonOperator op)
+    {
+        switch (op)
+        {
+            case ComparisonOperator::Equals: return &::visit_predicate_eq;
+            case ComparisonOperator::NotEquals: return &::visit_predicate_ne;
+            case ComparisonOperator::Less: return &::visit_predicate_lt;
+            case ComparisonOperator::LessOrEquals: return &::visit_predicate_le;
+            case ComparisonOperator::Greater: return &::visit_predicate_gt;
+            case ComparisonOperator::GreaterOrEquals: return &::visit_predicate_ge;
+        }
+        UNREACHABLE();
     }
 
     struct DateComparison
@@ -125,7 +177,7 @@ namespace
     /// Converts the literal and selects its visitor; returns nullopt when translation is unsafe.
     std::optional<DateComparison> matchDateComparison(
         const DB::ActionsDAG::Node * node,
-        const ComparisonVisitors & visitors,
+        ComparisonOperator op,
         const DB::FormatSettings & format_settings)
     {
         const auto * conversion = node->children[0];
@@ -175,7 +227,124 @@ namespace
             column,
             static_cast<Int32>(value.safeGet<Int32>()),
             result_type->getTypeId() == DB::TypeIndex::Date,
-            visitors.forOperands(swapped)};
+            getComparisonVisitor(swapped ? mirror(op) : op)};
+    }
+
+    /// Scale of the `DateTime64` that a Delta `timestamp` / `timestamp_ntz` is read as: microseconds.
+    constexpr UInt32 DELTA_TIMESTAMP_SCALE = 6;
+
+    /// The microseconds strictly between which a literal is translated. On these bounds and beyond them the values read
+    /// can differ from the statistics, so a comparison there is left untranslated:
+    /// - with `date_time_overflow_behavior = 'saturate'`, the reader clamps a timestamp to the range of `DateTime64(6)`;
+    /// - before the epoch, a value finer than microseconds (`INT96`, `TIMESTAMP(NANOS)`) is read rounded towards zero,
+    ///   that is up, by more than the millisecond that delta-kernel allows for the truncated statistics.
+    /// Either keeps the order of a value with a literal strictly between the bounds.
+    constexpr Int64 TIMESTAMP_LITERAL_MIN = 0;
+    const Int64 TIMESTAMP_LITERAL_MAX = DB::maxTicksForDateTime64(DB::DecimalUtils::scaleMultiplier<Int64>(DELTA_TIMESTAMP_SCALE));
+
+    /// Converts the literal compared with a `DateTime64(6)` column to microseconds as the comparison does: a string is
+    /// parsed as the column type, a `Date`, `Date32`, `DateTime` or a coarser `DateTime64` is cast to it. A finer
+    /// `DateTime64` makes the comparison scale the column up, which can overflow, so it stays untranslated.
+    std::optional<Int64> convertTimestampLiteral(
+        const DB::DataTypePtr & column_type,
+        const DB::ActionsDAG::Node & literal,
+        const DB::ContextPtr & context)
+    {
+        const auto field = literal.column->getField();
+        if (field.isNull())
+            return std::nullopt;
+
+        const auto literal_type = getTypeOrNestedType(&literal);
+        const DB::WhichDataType which(literal_type);
+        if (which.isStringOrFixedString())
+        {
+            /// The settings `FunctionComparison` parses a constant string with, see `ComparisonParams`.
+            auto format_settings = DB::getFormatSettings(context);
+            format_settings.date_time_input_format = context->getSettingsRef()[DB::Setting::cast_string_to_date_time_mode];
+            const auto value = DB::tryConvertFieldToType(field, *column_type, literal_type.get(), format_settings);
+            if (value.isNull())
+                return std::nullopt;
+            return value.safeGet<DB::DecimalField<DB::DateTime64>>().getValue().value;
+        }
+
+        const auto * date_time64 = typeid_cast<const DB::DataTypeDateTime64 *>(literal_type.get());
+        if ((date_time64 && date_time64->getScale() <= DELTA_TIMESTAMP_SCALE) || which.isDateTime() || which.isDate() || which.isDate32())
+        {
+            const auto converted = DB::castColumn({literal_type->createColumnConst(1, field), literal_type, ""}, column_type);
+            return (*converted)[0].safeGet<DB::DecimalField<DB::DateTime64>>().getValue().value;
+        }
+
+        return std::nullopt;
+    }
+
+    /// Whether the comparison `node` of a `DateTime64(6)` column with a literal agrees with `column OP micros` at
+    /// `micros - 1`, `micros` and `micros + 1`. A comparison monotonic in the column that agrees at these points selects
+    /// the same values. The comparison itself decides: it was built with the settings of its query, which
+    /// `convertTimestampLiteral` may not see (e.g. a subquery that reads the table with its own settings).
+    bool agreesWithComparison(const DB::ActionsDAG::Node & node, bool swapped, ComparisonOperator op, Int64 micros)
+    {
+        const size_t column_index = swapped ? 1 : 0;
+        const auto * column = node.children[column_index];
+        const auto * literal = node.children[1 - column_index];
+
+        const std::array values = {micros - 1, micros, micros + 1};
+        auto points = column->result_type->createColumn();
+        for (Int64 value : values)
+            points->insert(DB::DecimalField<DB::DateTime64>(value, DELTA_TIMESTAMP_SCALE));
+
+        DB::ColumnsWithTypeAndName arguments(2);
+        arguments[column_index] = {std::move(points), column->result_type, column->result_name};
+        arguments[1 - column_index] = {literal->column->cloneResized(values.size()), literal->result_type, literal->result_name};
+
+        auto result = node.function_base->execute(arguments, node.result_type, values.size(), /* dry_run = */ false);
+        result = result->convertToFullColumnIfConst();
+        const auto * nullable = typeid_cast<const DB::ColumnNullable *>(result.get());
+        const auto & matches = nullable ? nullable->getNestedColumn() : *result;
+        for (size_t i = 0; i < values.size(); ++i)
+            if ((nullable && nullable->isNullAt(i)) || matches.getBool(i) != holds(op, values[i], micros))
+                return false;
+        return true;
+    }
+
+    struct TimestampComparison
+    {
+        Int64 micros;
+        ComparisonVisitor visitor;
+    };
+
+    /// Matches a comparison of a column backed by a Delta `timestamp` / `timestamp_ntz` with a literal, as a comparison
+    /// of the microseconds of the files with `micros`. Returns nullopt when that would not select the same rows.
+    std::optional<TimestampComparison> matchTimestampComparison(
+        const DB::ActionsDAG::Node & node,
+        const DB::ActionsDAG::Node & column,
+        const DB::ActionsDAG::Node & literal,
+        const DeltaTimestampColumn & delta_column,
+        ComparisonOperator op,
+        const DB::ContextPtr & context)
+    {
+        if (!context)
+            return std::nullopt;
+
+        /// A column declared with another type is read with a conversion that the statistics do not have.
+        const auto column_type = getTypeOrNestedType(&column);
+        const auto * date_time64 = typeid_cast<const DB::DataTypeDateTime64 *>(column_type.get());
+        if (!date_time64 || date_time64->getScale() != DELTA_TIMESTAMP_SCALE)
+            return std::nullopt;
+
+        /// The statistics leave out NULLs, which a column declared not `Nullable` reads as the default value.
+        if (delta_column.nullable && !column.result_type->isNullable())
+            return std::nullopt;
+
+        const auto micros = convertTimestampLiteral(column_type, literal, context);
+        if (!micros || *micros <= TIMESTAMP_LITERAL_MIN || *micros >= TIMESTAMP_LITERAL_MAX)
+            return std::nullopt;
+
+        const bool swapped = node.children[1] == &column;
+        const auto column_op = swapped ? mirror(op) : op;
+        if (!agreesWithComparison(node, swapped, column_op, *micros))
+            return std::nullopt;
+
+        return TimestampComparison{*micros, getComparisonVisitor(column_op)};
     }
 
     /// Registers the column `name` in the kernel expression. The name is split at dots into the parts of a nested
@@ -203,9 +372,10 @@ std::shared_ptr<EnginePredicate> getEnginePredicate(
     const DB::ActionsDAG & filter,
     std::exception_ptr & exception,
     DB::ContextPtr context,
-    const DB::NamesAndTypesList & table_schema)
+    const DB::NamesAndTypesList & table_schema,
+    DeltaTimestampColumns timestamp_columns)
 {
-    return std::make_unique<EnginePredicate>(filter, exception, context, table_schema);
+    return std::make_unique<EnginePredicate>(filter, exception, context, table_schema, std::move(timestamp_columns));
 }
 
 bool EnginePredicate::canReferenceColumn(const std::string & name) const
@@ -655,7 +825,7 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
                     return ::visit_predicate_not(iterator_data.state, column);
                 }
             }
-            else if (auto visitors = getComparisonVisitors(func_name))
+            else if (auto op = parseComparisonOperator(func_name))
             {
                 if (node->children.size() != 2)
                 {
@@ -697,6 +867,22 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
                 {
                     if (!iterator_data.predicate.canReferenceColumn(column_node->result_name))
                         return VISITOR_FAILED_OR_UNSUPPORTED;
+
+                    /// A Delta timestamp column never takes the non-accurate cast below,
+                    /// which would truncate a literal finer than microseconds.
+                    if (const auto * delta_column = iterator_data.predicate.getTimestampColumn(column_node->result_name))
+                    {
+                        const auto comparison = matchTimestampComparison(
+                            *node, *column_node, *literal_node, *delta_column, *op, iterator_data.predicate.getContext());
+                        if (!comparison)
+                            return VISITOR_FAILED_OR_UNSUPPORTED;
+
+                        uintptr_t column = visitColumn(iterator_data.state, column_node->result_name);
+                        uintptr_t constant = delta_column->kind == DeltaTimestampKind::TimestampNtz
+                            ? ::visit_expression_literal_timestamp_ntz(iterator_data.state, comparison->micros)
+                            : ::visit_expression_literal_timestamp(iterator_data.state, comparison->micros);
+                        return comparison->visitor(iterator_data.state, column, constant);
+                    }
 
                     /// If literal node has a different type from column's,
                     /// cast it to column's type.
@@ -745,12 +931,12 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
                         return VISITOR_FAILED_OR_UNSUPPORTED;
                     }
 
-                    auto visitor = visitors->forOperands(isConstNode(node->children[0]));
+                    auto visitor = getComparisonVisitor(isConstNode(node->children[0]) ? mirror(*op) : *op);
                     return visitor(iterator_data.state, column, constant);
                 }
 
                 if (auto comparison = matchDateComparison(
-                        node, *visitors, iterator_data.predicate.getFormatSettings());
+                        node, *op, iterator_data.predicate.getFormatSettings());
                     comparison && iterator_data.predicate.canReferenceColumn(comparison->column->result_name))
                     return visitComparisonOverDateConversion(iterator_data, *comparison);
             }
