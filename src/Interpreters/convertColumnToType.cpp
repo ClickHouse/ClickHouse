@@ -7,8 +7,12 @@
 #include <Columns/ColumnVector.h>
 #include <Core/AccurateComparison.h>
 #include <Core/callOnTypeIndex.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnDynamic.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnVariant.h>
@@ -126,6 +130,85 @@ std::optional<ColumnPtr> tryConvertNumericColumnNative(
 bool containsBool(const IDataType & type)
 {
     return anyInTypeTree(type, [](const IDataType & t) { return t.getName() == "Bool" || isDynamic(t) || isObject(t); });
+}
+
+/// Whether a `Bool` leaf of the column may hold a raw byte other than 0 or 1 (e.g. from `reinterpret`),
+/// which only the `Field` path normalizes. Walks the column together with its type, so the active
+/// alternatives of `Variant` and `Dynamic` values are visited with their own types. Answers `true` when
+/// it cannot tell: for the shared variant of `Dynamic` (binary-serialized values), for `JSON`, and for
+/// any column layout it does not recognize.
+bool mayHoldRawBool(const IColumn & column, const IDataType & type)
+{
+    if (!containsBool(type))
+        return false;
+
+    if (type.getName() == "Bool")
+    {
+        const auto * bool_column = typeid_cast<const ColumnUInt8 *>(&column);
+        if (!bool_column)
+            return true;
+        for (const auto value : bool_column->getData())
+            if (value > 1)
+                return true;
+        return false;
+    }
+
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
+    {
+        const auto * nullable_column = typeid_cast<const ColumnNullable *>(&column);
+        return !nullable_column || mayHoldRawBool(nullable_column->getNestedColumn(), *nullable_type->getNestedType());
+    }
+
+    if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(&type))
+    {
+        const auto * low_cardinality_column = typeid_cast<const ColumnLowCardinality *>(&column);
+        return !low_cardinality_column
+            || mayHoldRawBool(*low_cardinality_column->getDictionary().getNestedColumn(), *low_cardinality_type->getDictionaryType());
+    }
+
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
+    {
+        const auto * array_column = typeid_cast<const ColumnArray *>(&column);
+        return !array_column || mayHoldRawBool(array_column->getData(), *array_type->getNestedType());
+    }
+
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(&type))
+    {
+        const auto * map_column = typeid_cast<const ColumnMap *>(&column);
+        return !map_column || mayHoldRawBool(map_column->getNestedColumn(), *map_type->getNestedType());
+    }
+
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
+    {
+        const auto * tuple_column = typeid_cast<const ColumnTuple *>(&column);
+        if (!tuple_column || tuple_column->tupleSize() != tuple_type->getElements().size())
+            return true;
+        for (size_t i = 0; i < tuple_column->tupleSize(); ++i)
+            if (mayHoldRawBool(tuple_column->getColumn(i), *tuple_type->getElement(i)))
+                return true;
+        return false;
+    }
+
+    if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(&type))
+    {
+        const auto * variant_column = typeid_cast<const ColumnVariant *>(&column);
+        if (!variant_column || variant_column->getNumVariants() != variant_type->getVariants().size())
+            return true;
+        for (size_t i = 0; i < variant_column->getNumVariants(); ++i)
+            if (mayHoldRawBool(variant_column->getVariantByGlobalDiscriminator(i), *variant_type->getVariant(i)))
+                return true;
+        return false;
+    }
+
+    if (isDynamic(type))
+    {
+        const auto * dynamic_column = typeid_cast<const ColumnDynamic *>(&column);
+        if (!dynamic_column || !dynamic_column->getSharedVariant().empty())
+            return true;
+        return mayHoldRawBool(dynamic_column->getVariantColumn(), *dynamic_column->getVariantInfo().variant_type);
+    }
+
+    return true;
 }
 
 /// Faithful column-native `X -> Decimal` conversion. Reuses the exact public primitives that
@@ -474,10 +557,12 @@ ColumnPtr convertColumnToTypeOrNull(
     /// custom names to match too, comparing the full names so every nesting level is covered. And a
     /// `Bool` column is a plain `ColumnUInt8` that may hold a raw byte such as 2 (e.g. from
     /// `reinterpret`), which the `Field` path below normalizes to `true` through `retagBoolInField`
-    /// (and which `strict` rejects for a `Bool` target) - so a type containing `Bool` is never returned
-    /// untouched, not even for `Bool -> Bool`; `CAST` likewise treats `Bool -> Bool` as
-    /// `UInt8 -> Bool` normalization rather than identity.
-    if (from->equals(*to) && from->getName() == to->getName() && !containsBool(*from))
+    /// (and which `strict` rejects for a `Bool` target) - so a value with such a byte in any `Bool` leaf
+    /// is never returned untouched, not even for `Bool -> Bool`; `CAST` likewise treats `Bool -> Bool`
+    /// as `UInt8 -> Bool` normalization rather than identity. Without such a byte the `Field` path
+    /// would not change the value, apart from losing the nested discriminators, e.g. for
+    /// `Tuple(Array(Variant(UUID, UUID2)), Bool)`, so the value is returned untouched then.
+    if (from->equals(*to) && from->getName() == to->getName() && !mayHoldRawBool(unwrapped, *from))
         return full;
 
     if (auto native = tryConvertNumericColumnNative(unwrapped, from, to, strict, convert_inexact_floats))
