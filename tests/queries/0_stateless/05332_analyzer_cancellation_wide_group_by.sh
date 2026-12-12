@@ -17,7 +17,7 @@ QUERY_ID="${CLICKHOUSE_DATABASE}_wide_group_by_$(random_str 10)"
 echo "CREATE TABLE wide ($COLS) ENGINE = Memory" | $CLICKHOUSE_CLIENT
 
 echo "SELECT $SUMS FROM (SELECT * FROM wide) FORMAT Null
-    SETTINGS optimize_syntax_fuse_functions = 1, max_execution_time = 1, timeout_overflow_mode = 'throw', log_queries = 1" \
+    SETTINGS optimize_syntax_fuse_functions = 1, max_execution_time = 1, timeout_overflow_mode = 'throw', log_queries = 1, optimize_flatten_redundant_subqueries = 0" \
     | $CLICKHOUSE_CLIENT --query_id "$QUERY_ID" 2>&1 | grep -o -m1 TIMEOUT_EXCEEDED
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"

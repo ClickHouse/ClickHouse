@@ -1,6 +1,8 @@
 -- { echo }
 
 SET optimize_syntax_fuse_functions = 1;
+-- Keep the subqueries: flattened, `count(b)` may be rewritten to read the subcolumn `b.null` depending on `optimize_functions_to_subcolumns`.
+SET optimize_flatten_redundant_subqueries = 0;
 SET allow_suspicious_low_cardinality_types=1;
 
 DROP TABLE IF EXISTS test;
@@ -39,3 +41,4 @@ SELECT sum(b), count(b), sum(a), count(a) FROM (SELECT a, b FROM test);
 
 EXPLAIN SYNTAX run_query_tree_passes=1
 SELECT sum(a), count(a) FROM ( SELECT CAST(materialize(1), 'LowCardinality(Nullable(Int32))') AS a) t;
+SET optimize_flatten_redundant_subqueries = 1;
