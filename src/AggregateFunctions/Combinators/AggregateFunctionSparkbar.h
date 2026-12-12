@@ -98,7 +98,7 @@ private:
     /// or its result is NaN or not positive.
     template <typename T>
     void computeLevels(
-        const typename ColumnVectorOrDecimal<T>::Container & data,
+        const typename ColumnVectorOrDecimal<T>::ContainerView data,
         const PaddedPODArray<UInt8> & skip,
         PaddedPODArray<UInt8> & levels) const
     {
@@ -358,7 +358,7 @@ public:
         Key key_multiplier_,
         const DataTypes & arguments,
         const Array & params)
-        : IAggregateFunctionHelper<AggregateFunctionSparkbar<Key>>{arguments, params, std::make_shared<DataTypeString>()}
+        : IAggregateFunctionHelper<AggregateFunctionSparkbar<Key>>{arguments, params, make_intrusive<DataTypeString>()}
         , nested_function{nested_function_}
         , width{width_}
         , begin_x{begin_x_}
@@ -559,7 +559,7 @@ public:
         const IColumn * data_col = result_col.get();
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(data_col))
         {
-            const NullMap & null_map = nullable->getNullMapData();
+            const NullMapView null_map = nullable->getNullMapData();
             for (size_t i = 0; i < width; ++i)
                 skip[i] |= null_map[i];
             data_col = &nullable->getNestedColumn();
