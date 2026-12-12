@@ -22,6 +22,7 @@
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/Serializations/SerializationQBit.h>
 
@@ -780,7 +781,7 @@ const IDataType * unknownElementSourceHint(const IDataType * from_type_hint, boo
 {
     if (strict || !convert_inexact_floats || !from_type_hint)
         return nullptr;
-    static const DataTypePtr unknown_element_type = std::make_shared<DataTypeDynamic>();
+    static const DataTypePtr unknown_element_type = DataTypeFactory::instance().get("Dynamic");
     return unknown_element_type.get();
 }
 
