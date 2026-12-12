@@ -4,6 +4,7 @@
 #include <Analyzer/Resolve/IdentifierLookup.h>
 
 #include <Core/Joins.h>
+#include <Core/Names.h>
 
 #include <Interpreters/Context_fwd.h>
 
@@ -174,6 +175,12 @@ public:
         const StorageID & storage_id,
         const StorageSnapshotPtr & storage_snapshot,
         const ContextPtr & context);
+
+    /// The names among `column_names` the user may see in the table, as `system.columns` shows them: `SELECT` or
+    /// `SHOW COLUMNS` on the column, and for an `Alias` also `SHOW COLUMNS` through its chain, or a column or subcolumn
+    /// the user can read through it. `storage` may be null (no `Alias` check).
+    static NameSet filterVisibleColumns(
+        const StoragePtr & storage, const StorageID & storage_id, const Names & column_names, const ContextPtr & context);
 
     /// Suggest a same/similar-named table when a table identifier cannot be resolved,
     /// possibly in another database (e.g. `system.functions` for a bare `functions`).
