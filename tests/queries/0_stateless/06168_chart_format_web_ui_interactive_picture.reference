@@ -1,0 +1,23 @@
+line: the page builds it
+lines with a title: the page builds it
+line over time: the page builds it
+points: the page builds it
+many points: the page builds it
+bars of categories: the page builds it
+bars of numbers: the page builds it
+bars of series: the page builds it
+heatmap: the page builds it
+heatmap of a value: the page builds it
+heatmap of two series: the page builds it
+heatmap stripe: the page builds it
+heatmap of rows: the page builds it
+what the page knows and no chart has: nothing
+the properties that the page knows and no chart has: nothing
+--- the page builds the picture of an SVG response, and shows an image only if it is not built
+const picture = is_vector ? buildSVGPicture(new TextDecoder().decode(bytes)) : null;
+--- the built picture takes the whole width and keeps its proportions as well
+svg.style.height = 'auto';
+svg.style.width = '100%';
+--- the colors of the dark theme of the picture follow the theme of the page
+this._vectorImageRoot.adoptedStyleSheets = is_dark ? this._vectorImageStyleSheets : this._vectorImageStyleSheets.slice(0, 1);
+1
