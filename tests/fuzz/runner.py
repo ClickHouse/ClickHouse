@@ -43,6 +43,9 @@ UBSAN_REPORTS_FILE = "ubsan_reports.tsv"
 UBSAN_RUNTIME_ERROR = re.compile(r"^(\S+:\d+:\d+): runtime error: (.*)$")
 UBSAN_SUMMARY = re.compile(r"^SUMMARY: UndefinedBehaviorSanitizer: (\S+)")
 UBSAN_FATAL_TEST_UNIT = re.compile(r"^artifact_prefix=.*; Test unit written to .*/crash-")
+# A report of another sanitizer or of libFuzzer itself (ASan, MSan, LSan, deadly signal, timeout, OOM): the input saved
+# after it is its finding, not one of the UBSan reports printed before it.
+OTHER_ERROR_REPORT = re.compile(r"^==\d+==\s*ERROR: (?!UndefinedBehaviorSanitizer)")
 
 # The fuzzer output is only useful if somebody can read it. Keep the whole file
 # when the run produced findings, otherwise keep the head and the tail so that a
@@ -131,6 +134,9 @@ def collect_ubsan_reports(output_log: Path, reports_path: Path):
                 add(last_report, -1)
                 last_report = (last_report[0], last_report[1], match.group(1))
                 add(last_report, 1)
+                continue
+            if OTHER_ERROR_REPORT.match(line):
+                last_report = None
                 continue
             # The report that stopped the fuzzer is followed by the input that libFuzzer saved; it is a finding of the run.
             if UBSAN_FATAL_TEST_UNIT.match(line) and last_report:
