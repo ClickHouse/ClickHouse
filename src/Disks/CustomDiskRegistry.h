@@ -106,6 +106,12 @@ public:
     void rememberDefinitionLoadedFromExistingMetadata(UInt128 settings_hash);
     bool isDefinitionLoadedFromExistingMetadata(UInt128 settings_hash) const;
 
+    /// A disk definition whose disk this server has built already. A short `ATTACH` that builds the disk of such a
+    /// definition again (its disk was released by `DETACH`) is exempt from the checks of a new disk, as the disk would
+    /// have been reused if it was still registered. The first build of a definition by a short `ATTACH` is checked.
+    void rememberBuiltDefinition(UInt128 settings_hash);
+    bool isBuiltDefinition(UInt128 settings_hash) const;
+
     /// Waits for the scheduled shutdowns and shuts down the disks still waiting for their references to
     /// go away. The disks released after that are shut down in place.
     void shutdown();
@@ -140,6 +146,7 @@ private:
     /// the same definition appears before that.
     std::map<String, DiskPtr> lingering_disks TSA_GUARDED_BY(mutex);
     std::set<UInt128> definitions_loaded_from_existing_metadata TSA_GUARDED_BY(mutex);
+    std::set<UInt128> built_definitions TSA_GUARDED_BY(mutex);
     /// The disks passed to `release`, see `getRetiringDisks`. A disk is destroyed only after it is shut
     /// down, so it is retiring while its pointer has not expired.
     std::multimap<String, std::weak_ptr<IDisk>> retiring_disks TSA_GUARDED_BY(mutex);

@@ -2170,6 +2170,9 @@ public:
     /// See `CustomDiskRegistry::rememberDefinitionLoadedFromExistingMetadata`.
     void rememberCustomDiskLoadedFromExistingMetadata(UInt128 settings_hash) const;
     bool isCustomDiskLoadedFromExistingMetadata(UInt128 settings_hash) const;
+    /// See `CustomDiskRegistry::rememberBuiltDefinition`.
+    void rememberCustomDiskBuilt(UInt128 settings_hash) const;
+    bool isCustomDiskBuilt(UInt128 settings_hash) const;
     /// A registration for a custom disk that already exists, or nullptr if `name` is not one.
     /// Throws if the disk is being unregistered, see `CustomDiskRegistry::tryGet`.
     CustomDiskRegistrationPtr tryGetCustomDiskRegistration(const String & name) const;

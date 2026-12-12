@@ -213,6 +213,18 @@ bool CustomDiskRegistry::isDefinitionLoadedFromExistingMetadata(UInt128 settings
     return definitions_loaded_from_existing_metadata.contains(settings_hash);
 }
 
+void CustomDiskRegistry::rememberBuiltDefinition(UInt128 settings_hash)
+{
+    std::lock_guard lock(mutex);
+    built_definitions.insert(settings_hash);
+}
+
+bool CustomDiskRegistry::isBuiltDefinition(UInt128 settings_hash) const
+{
+    std::lock_guard lock(mutex);
+    return built_definitions.contains(settings_hash);
+}
+
 void CustomDiskRegistry::scheduleShutdown(PendingShutdown pending)
 {
     chassert(pending.disk_to_shutdown.size() == 1);

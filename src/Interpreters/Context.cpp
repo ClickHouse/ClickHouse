@@ -9140,6 +9140,16 @@ bool Context::isCustomDiskLoadedFromExistingMetadata(UInt128 settings_hash) cons
     return shared->custom_disk_registry.isDefinitionLoadedFromExistingMetadata(settings_hash);
 }
 
+void Context::rememberCustomDiskBuilt(UInt128 settings_hash) const
+{
+    shared->custom_disk_registry.rememberBuiltDefinition(settings_hash);
+}
+
+bool Context::isCustomDiskBuilt(UInt128 settings_hash) const
+{
+    return shared->custom_disk_registry.isBuiltDefinition(settings_hash);
+}
+
 CustomDiskRegistrationPtr Context::tryGetCustomDiskRegistration(const String & name) const
 {
     std::lock_guard lock(shared->storage_policies_mutex);
