@@ -9,7 +9,6 @@
 #include <Formats/verbosePrintString.h>
 #include <Formats/registerWithNamesAndTypes.h>
 #include <Formats/FormatFactory.h>
-#include <Formats/RowSegmentation.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <Processors/Formats/Impl/CSVRowInputFormat.h>
@@ -845,7 +844,6 @@ std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memor
     if (max_rows && (max_rows < min_rows))
         max_rows = min_rows;
 
-    RowSkipper row_skipper;
     while (loadAtPosition(in, memory, pos) && need_more_data)
     {
         if (quotes)
@@ -866,8 +864,6 @@ std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memor
         }
         else
         {
-            row_skipper.skip<'"', '\r'>(in, memory, pos, number_of_rows, min_bytes, min_rows, max_rows);
-
             pos = find_first_symbols<'"', '\r', '\n'>(pos, in.buffer().end());
             if (pos > in.buffer().end())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in buffer is out of bounds. There must be a bug.");
