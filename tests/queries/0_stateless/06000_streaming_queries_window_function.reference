@@ -1,0 +1,39 @@
+QUERY id: 0
+  PROJECTION COLUMNS
+    windowStart() Date
+    windowEnd() Date
+    count() UInt64
+  PROJECTION
+    LIST id: 1, nodes: 3
+      FUNCTION id: 2, function_name: windowStart, function_type: ordinary, result_type: Date
+      FUNCTION id: 3, function_name: windowEnd, function_type: ordinary, result_type: Date
+      FUNCTION id: 4, function_name: count, function_type: aggregate, result_type: UInt64
+  JOIN TREE
+    TABLE id: 5, alias: __table1, table_name: default.t_streaming_window_function, final: 0, stream
+QUERY id: 0
+  PROJECTION COLUMNS
+    windowStart() DateTime
+    windowEnd() DateTime
+    count() UInt64
+  PROJECTION
+    LIST id: 1, nodes: 3
+      FUNCTION id: 2, function_name: windowStart, function_type: ordinary, result_type: DateTime
+      FUNCTION id: 3, function_name: windowEnd, function_type: ordinary, result_type: DateTime
+      FUNCTION id: 4, function_name: count, function_type: aggregate, result_type: UInt64
+  JOIN TREE
+    TABLE id: 5, alias: __table1, table_name: default.t_streaming_window_function, final: 0, stream
+QUERY id: 0
+  PROJECTION COLUMNS
+    windowStart() DateTime64(6)
+    windowEnd() DateTime64(6)
+    count() UInt64
+  PROJECTION
+    LIST id: 1, nodes: 3
+      FUNCTION id: 2, function_name: windowStart, function_type: ordinary, result_type: DateTime64(6)
+      FUNCTION id: 3, function_name: windowEnd, function_type: ordinary, result_type: DateTime64(6)
+      FUNCTION id: 4, function_name: count, function_type: aggregate, result_type: UInt64
+  JOIN TREE
+    TABLE id: 5, alias: __table1, table_name: default.t_streaming_window_function, final: 0, stream
+1	10
+2	20
+3	30

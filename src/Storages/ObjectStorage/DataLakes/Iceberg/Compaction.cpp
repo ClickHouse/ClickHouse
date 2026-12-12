@@ -186,7 +186,7 @@ static bool isCurrentManifestListAboveThreshold(
         const auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
         if (snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id) == current_snapshot_id)
         {
-            current_manifest_list_path = snapshot->getValue<String>(Iceberg::f_manifest_list);
+            current_manifest_list_path = getManifestListPathForWrite(snapshot);
             break;
         }
     }
@@ -276,6 +276,11 @@ static Plan getPlan(
     std::unordered_map<Int64, std::unordered_set<String>> snapshot_id_to_live_files;
     for (const auto & snapshot : snapshots_info)
     {
+        if (snapshot.manifest_list_path.empty())
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Writing to an Iceberg table is not supported when its snapshot {} lists its manifests in '{}' instead of a manifest list",
+                snapshot.snapshot_id, Iceberg::f_manifests);
         auto manifest_list = getManifestList(object_storage, persistent_table_components, context, snapshot.manifest_list_path, log);
         plan.replaced_files.insert(resolver.resolve(snapshot.manifest_list_path));
         for (const auto & manifest_file : manifest_list)
@@ -287,7 +292,13 @@ static Plan getPlan(
             if (!plan.manifest_file_lineage.contains(manifest_file.manifest_file_path))
                 plan.manifest_file_lineage[manifest_file.manifest_file_path] = {manifest_file.added_snapshot_id};
             auto files_handle = getManifestFileEntriesHandle(
-                object_storage, persistent_table_components, context, log, manifest_file, static_cast<Int32>(current_schema_id));
+                object_storage,
+                persistent_table_components,
+                context,
+                log,
+                manifest_file,
+                static_cast<Int32>(current_schema_id),
+                initial_metadata_object->getValue<Int32>(Iceberg::f_format_version));
 
             ManifestFilePlan * new_data_manifest = nullptr;
             if (data_manifest_indexes.emplace(manifest_file.manifest_file_path, plan.data_manifests.size()).second)
@@ -600,7 +611,7 @@ static bool writeConsolidatedManifestFile(
             const auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
             if (snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id) == current_snapshot_id)
             {
-                current_manifest_list_path = snapshot->getValue<String>(Iceberg::f_manifest_list);
+                current_manifest_list_path = getManifestListPathForWrite(snapshot);
                 break;
             }
         }
