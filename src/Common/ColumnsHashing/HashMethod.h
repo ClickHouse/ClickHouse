@@ -4,10 +4,12 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
+#include <Common/memcpySmall.h>
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <limits>
+#include <numeric>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnString.h>
@@ -388,7 +390,7 @@ protected:
     friend class columns_hashing_impl::HashMethodBase<Self, Value, Mapped, use_cache, false, false>;
 };
 
-/// For the case of fixed-width keys and one non-nullable `String` key, stored as a
+/// For the case of fixed-width keys and one `String` key, stored as a
 /// `KeysAndPackedString<Keys>`: the fixed-width values packed into `Keys` longest first, and the string as a
 /// packed reference. Like `HashMethodPackedString`, it reads the key in place and persists the string only
 /// when the key is inserted. It keeps no consecutive-keys cache, because `KeysAndPackedStringHashTable`
@@ -401,8 +403,12 @@ protected:
 /// The key and its hash are the same as from a `String` column, so shards that store the column as `String`
 /// and as `LowCardinality(String)` number the two-level buckets alike, which the merge of a distributed query
 /// over both needs. A `LowCardinality` fixed-width key column is materialized, as the packing reads the
-/// values in place. A state of a sub-range of the block materializes only its rows. Aggregation in order
-/// builds such a state for every run of equal sorting key values, so its work stays proportional to the run.
+/// values in place. A state of a sub-range of the block materializes only its rows, or, for a short one,
+/// reads the column at the row's position in its dictionary. Aggregation in order builds such a state for
+/// every run of equal sorting key values, so its work stays proportional to the run.
+/// A nullable key adds a byte of null flags after the fixed-width values (see `KeysAndPackedString`).
+/// `Nullable(String)` and `LowCardinality(Nullable(String))` build the same key, so shards that store the
+/// column either way bucket alike.
 template <typename Value, typename Mapped, typename Keys, bool for_sub_range = false>
 struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBase<
                                            HashMethodKeysAndPackedString<Value, Mapped, Keys, for_sub_range>,
@@ -437,10 +443,16 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
         }
     };
 
+    /// The null maps of the fixed-width key columns, indexed as `fixed_columns`.
+    using NullMaps = std::array<const UInt8 *, keys_and_packed_string_max_keys_with_null_flags>;
+
     /// The fixed-width key columns and the sizes of their values (1, 2, 4, 8 or 16 bytes), in the order of
-    /// the key columns. A `LowCardinality` column is replaced by its copy materialized into
+    /// the key's bytes: longest first, and columns of one size in the order of the keys (see
+    /// `packedFixedKeysOrder`). A `LowCardinality` column is replaced by its copy materialized into
     /// `materialized_columns`, except in a state of a sub-range, which packs a copy of its rows (see
-    /// `packCopyOfSubRange`).
+    /// `packCopyOfSubRange`), or, for a short one, by the values of its dictionary, which the state reads at
+    /// the rows' positions (see `fixed_low_cardinality`). With null flags, a `Nullable` column is replaced by
+    /// its nested column, and its null map goes to `fixed_null_maps`.
     ColumnRawPtrs fixed_columns;
     Sizes fixed_sizes;
     Columns materialized_columns;
@@ -451,8 +463,7 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
 
     /// The fixed-width values of the block, packed longest first (see `packFixedBatch`). A state built for a
     /// sub-range of the block holds those of the sub-range, from row `prepared_keys_begin` on. It holds none
-    /// for a sub-range shorter than `min_rows_to_batch_pack_sub_range` without a `LowCardinality` fixed-width
-    /// key, whose rows it packs one by one.
+    /// for a sub-range shorter than `min_rows_to_batch_pack_sub_range`, whose rows it packs one by one.
     PaddedPODArray<Keys> prepared_keys;
     size_t prepared_keys_begin = 0;
 
@@ -463,6 +474,35 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
 
     /// A `LowCardinality(String)` key column, whose rows are positions in its dictionary.
     const ColumnLowCardinality * low_cardinality_strings = nullptr;
+
+    /// The null map of a `Nullable(String)` key; the NULL of `LowCardinality(Nullable(String))` is dictionary
+    /// entry 0. Any non-zero byte of a null map is a NULL, here and in `fixed_null_maps`: `if(c, NULL, x)`
+    /// with a `UInt8` condition takes `c` as the null map.
+    const UInt8 * string_null_map = nullptr;
+
+    /// The block row held by row 0 of the `String` buffers: not 0 only for a sub-range read from a copy.
+    size_t string_rows_begin = 0;
+
+    /// `string_null_map` when a short sub-range reads the strings in place, so that `stringOfRow` reads the
+    /// strings under NULL as empty ones. Null otherwise.
+    const UInt8 * blanking_null_map = nullptr;
+
+    /// The `LowCardinality` fixed-width key columns (null for the others), with bit `j` set if the dictionary
+    /// of column `j` is nullable. A state of a short sub-range reads their rows as positions in the
+    /// dictionary values that `fixed_columns` holds.
+    std::array<const ColumnLowCardinality *, sizeof(Keys)> fixed_low_cardinality{};
+    UInt16 nullable_dictionaries = 0;
+    bool reads_dictionary_positions = false;
+
+    /// Whether a key is nullable, so that the keys carry a byte of null flags at `null_flags_offset` (see
+    /// `KeysAndPackedString`): bit `j` for fixed-width column `j`, and `string_null_flag` for the string,
+    /// which is 0 when the string key is not nullable.
+    bool has_null_flags = false;
+    size_t null_flags_offset = 0;
+    UInt8 string_null_flag = 0;
+
+    /// The null maps of the nullable fixed-width key columns (null for the others), set with null flags only.
+    NullMaps fixed_null_maps{};
 
     /// The content hashes of the dictionary entries that rows have asked for, so that the rows of one entry
     /// hash its string once. 0 marks an entry not hashed yet, so a string whose hash is 0 is hashed for each
@@ -482,70 +522,34 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
         const size_t block_rows = key_columns[0]->size();
         const size_t rows_end = std::min(rows.end, block_rows);
         const bool sub_range = for_sub_range && (rows.begin != 0 || rows_end < block_rows);
+        const bool batch_packs_sub_range = rows_end > rows.begin && rows_end - rows.begin >= min_rows_to_batch_pack_sub_range;
 
-        bool has_low_cardinality_fixed_key = false;
-        for (size_t i = 0; i < key_columns.size(); ++i)
-        {
-            const IColumn * column = key_columns[i];
-            const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(column);
-            if (key_sizes[i] == 0)
-            {
-                if (low_cardinality)
-                {
-                    low_cardinality_strings = low_cardinality;
-                    column = low_cardinality->getDictionary().getNestedNotNullableColumn().get();
-                    if (column->size() <= rows_end - rows.begin)
-                        entry_hashes.resize_fill(column->size(), 0);
-                }
-                const auto & column_string = assert_cast<const ColumnString &>(*column);
-                string_offsets = column_string.getOffsets().data();
-                string_chars = column_string.getChars().data();
-            }
-            else
-            {
-                has_low_cardinality_fixed_key |= low_cardinality != nullptr;
-                fixed_columns.push_back(column);
-                fixed_sizes.push_back(key_sizes[i]);
-            }
-        }
+        const bool has_low_cardinality_fixed_key = initFixedKeys(key_columns, key_sizes);
+        const IColumn & string_column = *key_columns[std::ranges::find(key_sizes, 0) - key_sizes.begin()];
+        initStringKey(string_column, rows.begin, rows_end, sub_range, batch_packs_sub_range);
+        if (has_null_flags)
+            null_flags_offset = std::accumulate(fixed_sizes.begin(), fixed_sizes.end(), size_t{0});
         chassert(fixed_columns.size() + 1 == key_columns.size());
+        chassert(!has_null_flags
+            || (key_columns.size() <= keys_and_packed_string_max_keys_with_null_flags && null_flags_offset < sizeof(Keys)));
 
-        if (has_low_cardinality_fixed_key && !sub_range)
-            materializeLowCardinalityColumns();
-
-        if (has_low_cardinality_fixed_key && sub_range)
-        {
-            packCopyOfSubRange(rows.begin, rows_end);
-        }
-        else if (fixed_columns.size() == 1 && fixed_sizes[0] == sizeof(Keys))
-        {
-            column_keys = reinterpret_cast<const Keys *>(
-                static_cast<const ColumnFixedSizeHelper *>(fixed_columns[0])->getRawDataBegin<sizeof(Keys)>());
-        }
-        else if (!sub_range)
-        {
-            packFixedBatch(fixed_columns.size(), fixed_columns, fixed_sizes, prepared_keys);
-        }
-        else if (rows_end > rows.begin && rows_end - rows.begin >= min_rows_to_batch_pack_sub_range)
-        {
-            prepared_keys_begin = rows.begin;
-            packFixedBatchRange(fixed_columns.size(), fixed_columns, fixed_sizes, prepared_keys, rows.begin, rows_end);
-        }
+        prepareFixedKeys(rows.begin, rows_end, sub_range, batch_packs_sub_range, has_low_cardinality_fixed_key);
     }
 
     /// Returns the packed fixed-width values of the row and its string, in the padded buffers of the `String`
-    /// column or of the dictionary, without hashing or persisting the key. The view remains valid for this
-    /// block and permits reads up to 15 bytes past its end.
+    /// column, of the dictionary or of the state's copy of the strings (see `initStringKey`), without hashing
+    /// or persisting the key. The view remains valid while the state lives and permits reads up to 15 bytes
+    /// past its end.
     [[nodiscard]] ALWAYS_INLINE std::pair<Keys, std::string_view> getKeyParts(ssize_t row) const
     {
-        return {getFixedKeys(row), stringAt(stringPositionOf(row))};
+        return {getFixedKeys(row), stringOfRow(row, stringPositionOf(row))};
     }
 
     ALWAYS_INLINE ArenaKeysAndPackedStringHolder<Keys> getKeyHolder(ssize_t row, Arena & pool) const
     {
         const Keys keys = getFixedKeys(row);
         const ssize_t position = stringPositionOf(row);
-        const std::string_view str = stringAt(position);
+        const std::string_view str = stringOfRow(row, position);
         if (!entry_hashes.empty())
         {
             /// The content hash of the entry, computed for the first row with it, continues with the
@@ -590,13 +594,166 @@ protected:
     friend class columns_hashing_impl::HashMethodBase<Self, Value, Mapped, false, false, false>;
 
 private:
+    /// Collects the fixed-width key columns in the order of the key's bytes (see `fixed_columns`): each
+    /// column moves before the columns of smaller values, so columns of one size keep the order of the keys.
+    /// Keys in this order already take one pass, because aggregation in order builds a state for every run of
+    /// rows. Returns whether one of the columns is `LowCardinality`.
+    bool initFixedKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes)
+    {
+        fixed_columns.reserve(key_columns.size());
+        fixed_sizes.reserve(key_columns.size());
+        for (size_t i = 0; i < key_columns.size(); ++i)
+        {
+            if (key_sizes[i] == 0)
+                continue;
+            fixed_columns.push_back(key_columns[i]);
+            fixed_sizes.push_back(key_sizes[i]);
+            for (size_t j = fixed_columns.size() - 1; j > 0 && fixed_sizes[j - 1] < fixed_sizes[j]; --j)
+            {
+                std::swap(fixed_columns[j - 1], fixed_columns[j]);
+                std::swap(fixed_sizes[j - 1], fixed_sizes[j]);
+            }
+        }
+
+        bool has_low_cardinality = false;
+        for (size_t j = 0; j < fixed_columns.size(); ++j)
+        {
+            if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(fixed_columns[j]))
+            {
+                has_low_cardinality = true;
+                chassert(j < fixed_low_cardinality.size());
+                fixed_low_cardinality[j] = low_cardinality;
+                if (low_cardinality->getDictionary().nestedColumnIsNullable())
+                {
+                    has_null_flags = true;
+                    nullable_dictionaries |= static_cast<UInt16>(1u << j);
+                }
+            }
+            else
+            {
+                has_null_flags |= fixed_columns[j]->isNullable();
+            }
+        }
+        return has_low_cardinality;
+    }
+
+    /// Sets up the reading of the `String` key column of rows [rows_begin, rows_end): the buffers of its
+    /// strings, or of its dictionary, and its NULLs, whose flag follows those of the fixed-width keys. A
+    /// `Nullable(String)` column can hold any string under a NULL, while the key needs an empty one there: a
+    /// short sub-range reads such strings as empty ones (see `blanking_null_map`), and the other states read
+    /// a copy with empty strings under NULL when the rows hold such strings.
+    void initStringKey(const IColumn & key_column, size_t rows_begin, size_t rows_end, bool sub_range, bool batch_packs_sub_range)
+    {
+        const IColumn * column = &key_column;
+        if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(column))
+        {
+            low_cardinality_strings = low_cardinality;
+            if (low_cardinality->getDictionary().nestedColumnIsNullable())
+                string_null_flag = static_cast<UInt8>(1u << fixed_columns.size());
+            column = low_cardinality->getDictionary().getNestedNotNullableColumn().get();
+            if (column->size() <= rows_end - rows_begin)
+                entry_hashes.resize_fill(column->size(), 0);
+        }
+        else if (const auto * nullable = typeid_cast<const ColumnNullable *>(column))
+        {
+            string_null_flag = static_cast<UInt8>(1u << fixed_columns.size());
+            string_null_map = nullable->getNullMapData().data();
+            column = &nullable->getNestedColumn();
+            const auto & strings = assert_cast<const ColumnString &>(*column);
+            if (sub_range && !batch_packs_sub_range)
+            {
+                blanking_null_map = string_null_map;
+            }
+            else if (hasStringUnderNull(string_null_map, strings.getOffsets().data(), rows_begin, rows_end))
+            {
+                string_rows_begin = sub_range ? rows_begin : 0;
+                materialized_columns.push_back(
+                    copyWithEmptyNulls(strings, string_null_map, string_rows_begin, sub_range ? rows_end : strings.size()));
+                column = materialized_columns.back().get();
+            }
+        }
+        has_null_flags |= string_null_flag != 0;
+
+        const auto & column_string = assert_cast<const ColumnString &>(*column);
+        string_offsets = column_string.getOffsets().data();
+        string_chars = column_string.getChars().data();
+    }
+
+    /// Prepares the fixed-width values of the rows [rows_begin, rows_end) in one of these ways:
+    /// - in place, when the only fixed-width column has values as wide as `Keys` (see `column_keys`);
+    /// - packed for the whole block into `prepared_keys`, with the `LowCardinality` columns materialized;
+    /// - packed for a sub-range of at least `min_rows_to_batch_pack_sub_range` rows, from a copy of its rows
+    ///   when a column is `LowCardinality` (see `packCopyOfSubRange`);
+    /// - for a shorter sub-range, packed row by row (see `packFixedKeys`), reading a `LowCardinality` column
+    ///   at the row's position in its dictionary.
+    void prepareFixedKeys(
+        size_t rows_begin, size_t rows_end, bool sub_range, bool batch_packs_sub_range, bool has_low_cardinality_fixed_key)
+    {
+        if (has_low_cardinality_fixed_key)
+        {
+            if (!sub_range)
+            {
+                materializeLowCardinalityColumns();
+            }
+            else if (batch_packs_sub_range)
+            {
+                packCopyOfSubRange(rows_begin, rows_end);
+                return;
+            }
+            else
+            {
+                replaceLowCardinalityColumnsWithDictionaries();
+            }
+        }
+
+        if (has_null_flags)
+        {
+            for (size_t j = 0; j < fixed_columns.size(); ++j)
+            {
+                if (const auto * nullable = typeid_cast<const ColumnNullable *>(fixed_columns[j]))
+                {
+                    fixed_null_maps[j] = nullable->getNullMapData().data();
+                    fixed_columns[j] = &nullable->getNestedColumn();
+                }
+            }
+        }
+
+        if (!reads_dictionary_positions && fixed_columns.size() == 1 && fixed_sizes[0] == sizeof(Keys))
+        {
+            column_keys = reinterpret_cast<const Keys *>(
+                static_cast<const ColumnFixedSizeHelper *>(fixed_columns[0])->getRawDataBegin<sizeof(Keys)>());
+        }
+        else if (!sub_range)
+        {
+            packFixedBatch(fixed_columns.size(), fixed_columns, fixed_sizes, prepared_keys);
+            if (has_null_flags)
+                setNullFlags(fixed_null_maps, 0);
+        }
+        else if (batch_packs_sub_range)
+        {
+            prepared_keys_begin = rows_begin;
+            packFixedBatchRange(fixed_columns.size(), fixed_columns, fixed_sizes, prepared_keys, rows_begin, rows_end);
+            if (has_null_flags)
+            {
+                NullMaps null_maps = fixed_null_maps;
+                for (const UInt8 *& null_map : null_maps)
+                    if (null_map)
+                        null_map += rows_begin;
+                setNullFlags(null_maps, rows_begin);
+            }
+        }
+    }
+
     /// The position of the string of the row in the buffers that `stringAt` reads: the row itself for a
     /// `String` key column, its dictionary entry for a `LowCardinality(String)` one.
     [[nodiscard]] ALWAYS_INLINE ssize_t stringPositionOf(ssize_t row) const
     {
         if (low_cardinality_strings)
             return static_cast<ssize_t>(low_cardinality_strings->getIndexAt(static_cast<size_t>(row)));
-        return row;
+        if constexpr (for_sub_range)
+            return row - static_cast<ssize_t>(string_rows_begin);
+        else
+            return row;
     }
 
     /// The string of row `i` of the `String` column, or of entry `i` of the dictionary, in its padded
@@ -605,6 +762,133 @@ private:
     {
         const char * data = reinterpret_cast<const char *>(string_chars + string_offsets[i - 1]);
         return {data, string_offsets[i] - string_offsets[i - 1]};
+    }
+
+    /// The string of the row, at `position` in the buffers that `stringAt` reads: an empty one at a NULL.
+    [[nodiscard]] ALWAYS_INLINE std::string_view stringOfRow(ssize_t row, ssize_t position) const
+    {
+        const std::string_view str = stringAt(position);
+        if constexpr (for_sub_range)
+        {
+            if (blanking_null_map && blanking_null_map[row])
+                return str.substr(0, 0);
+        }
+        return str;
+    }
+
+    /// Whether a row of [begin, end) holds a non-empty string under a NULL.
+    static bool hasStringUnderNull(const UInt8 * null_map, const IColumn::Offset * offsets, ssize_t begin, ssize_t end)
+    {
+        UInt8 found = 0;
+        for (ssize_t i = begin; i < end; ++i)
+            found |= static_cast<UInt8>(null_map[i] != 0) & static_cast<UInt8>(offsets[i] != offsets[i - 1]);
+        return found;
+    }
+
+    /// Copies rows [begin, end) of `strings` with an empty string under each NULL of `null_map`, which is
+    /// indexed by the rows of `strings`. The copy takes exactly the bytes of the strings that it keeps.
+    static ColumnPtr copyWithEmptyNulls(const ColumnString & strings, const UInt8 * null_map, ssize_t begin, ssize_t end)
+    {
+        const IColumn::Offset * src_offsets = strings.getOffsets().data();
+        const UInt8 * src_chars = strings.getChars().data();
+        auto copy = ColumnString::create();
+        auto & offsets = copy->getOffsets();
+        auto & chars = copy->getChars();
+        offsets.resize(end - begin);
+        size_t retained = 0;
+        for (ssize_t i = begin; i < end; ++i)
+            retained += null_map[i] ? 0 : src_offsets[i] - src_offsets[i - 1];
+        chars.resize_exact(retained);
+        size_t pos = 0;
+        for (ssize_t i = begin; i < end; ++i)
+        {
+            const size_t start = src_offsets[i - 1];
+            const size_t size = null_map[i] ? 0 : src_offsets[i] - start;
+            memcpySmallAllowReadWriteOverflow15(chars.data() + pos, src_chars + start, size);
+            pos += size;
+            offsets[i - begin] = pos;
+        }
+        return copy;
+    }
+
+    /// The keys whose bytes `offset` to `offset + size` are set, and the others zero.
+    [[nodiscard]] static Keys bytesMask(size_t offset, size_t size)
+    {
+        Keys mask{};
+        memset(reinterpret_cast<char *>(&mask) + offset, 0xFF, size);
+        return mask;
+    }
+
+    /// The keys whose byte of null flags is `flag`, and the other bytes zero.
+    [[nodiscard]] Keys nullFlag(UInt8 flag) const
+    {
+        Keys keys{};
+        reinterpret_cast<char *>(&keys)[null_flags_offset] = static_cast<char>(flag);
+        return keys;
+    }
+
+    /// Zeroes `value_mask` and sets `flag` in the keys whose element of `null_map` is not zero.
+    static void NO_SANITIZE_UNSIGNED_OVERFLOW
+    setNullFlag(Keys * __restrict keys, size_t size, const UInt8 * __restrict null_map, Keys value_mask, Keys flag)
+    {
+        if (memoryIsZero(null_map, 0, size))
+            return;
+        for (size_t i = 0; i < size; ++i)
+        {
+            const Keys is_null = Keys(0) - Keys(static_cast<UInt8>(null_map[i] != 0));
+            keys[i] = (keys[i] & ~(value_mask & is_null)) | (flag & is_null);
+        }
+    }
+
+    /// Position 0 of a nullable dictionary is the NULL.
+    template <typename Position>
+    static void NO_SANITIZE_UNSIGNED_OVERFLOW
+    setNullFlagOfPositions(Keys * __restrict keys, size_t size, const Position * __restrict positions, Keys flag)
+    {
+        for (size_t i = 0; i < size; ++i)
+            keys[i] |= flag & (Keys(0) - Keys(static_cast<UInt8>(positions[i] == 0)));
+    }
+
+    /// Sets the null flags in `prepared_keys`. `null_maps[j]` (null when fixed-width column `j` is not
+    /// nullable) and `prepared_keys` start at row `begin`.
+    void setNullFlags(const NullMaps & null_maps, size_t begin)
+    {
+        Keys * keys = prepared_keys.data();
+        const size_t size = prepared_keys.size();
+        size_t offset = 0;
+        for (size_t j = 0; j < fixed_columns.size(); ++j)
+        {
+            if (null_maps[j])
+                setNullFlag(keys, size, null_maps[j], bytesMask(offset, fixed_sizes[j]), nullFlag(static_cast<UInt8>(1u << j)));
+            offset += fixed_sizes[j];
+        }
+
+        const Keys string_flag = nullFlag(string_null_flag);
+        if (string_null_map)
+        {
+            setNullFlag(keys, size, string_null_map + begin, Keys{}, string_flag);
+        }
+        else if (string_null_flag)
+        {
+            const IColumn & positions = low_cardinality_strings->getIndexes();
+            switch (low_cardinality_strings->getSizeOfIndexType())
+            {
+                case sizeof(UInt8):
+                    setNullFlagOfPositions(keys, size, assert_cast<const ColumnUInt8 &>(positions).getData().data() + begin, string_flag);
+                    break;
+                case sizeof(UInt16):
+                    setNullFlagOfPositions(keys, size, assert_cast<const ColumnUInt16 &>(positions).getData().data() + begin, string_flag);
+                    break;
+                case sizeof(UInt32):
+                    setNullFlagOfPositions(keys, size, assert_cast<const ColumnUInt32 &>(positions).getData().data() + begin, string_flag);
+                    break;
+                case sizeof(UInt64):
+                    setNullFlagOfPositions(keys, size, assert_cast<const ColumnUInt64 &>(positions).getData().data() + begin, string_flag);
+                    break;
+                default:
+                    throwUnexpectedLowCardinalityIndexType(low_cardinality_strings->getSizeOfIndexType());
+            }
+        }
     }
 
     /// Replaces the `LowCardinality` fixed-width key columns with copies materialized into
@@ -621,6 +905,44 @@ private:
         }
     }
 
+    /// For a state of a short sub-range: replaces the `LowCardinality` fixed-width key columns with the
+    /// values of their dictionaries, which `packFixedKeysAtDictionaryPositions` reads at the rows' positions.
+    void replaceLowCardinalityColumnsWithDictionaries()
+    {
+        reads_dictionary_positions = true;
+        for (size_t j = 0; j < fixed_columns.size(); ++j)
+            if (fixed_low_cardinality[j])
+                fixed_columns[j] = fixed_low_cardinality[j]->getDictionary().getNestedNotNullableColumn().get();
+    }
+
+    /// Packs the fixed-width values of the row, reading a `LowCardinality` column at the row's position in
+    /// its dictionary. Position 0 of a nullable dictionary is the NULL: zero bytes and its null flag.
+    [[nodiscard]] NO_INLINE Keys packFixedKeysAtDictionaryPositions(ssize_t row) const
+    {
+        Keys keys{};
+        auto * bytes = reinterpret_cast<char *>(&keys);
+        size_t offset = 0;
+        for (size_t j = 0; j < fixed_columns.size(); ++j)
+        {
+            const size_t size = fixed_sizes[j];
+            size_t position = static_cast<size_t>(row);
+            if (fixed_low_cardinality[j])
+            {
+                position = fixed_low_cardinality[j]->getIndexAt(position);
+                if (position == 0 && ((nullable_dictionaries >> j) & 1u))
+                {
+                    bytes[null_flags_offset] |= static_cast<char>(1u << j);
+                    offset += size;
+                    continue;
+                }
+            }
+            const char * values = static_cast<const ColumnFixedSizeHelper *>(fixed_columns[j])->getRawDataBegin<1>();
+            memcpy(bytes + offset, values + position * size, size);
+            offset += size;
+        }
+        return keys;
+    }
+
     /// Packs the fixed-width values of rows [begin, end) into `prepared_keys`, for a state of a sub-range
     /// with a `LowCardinality` fixed-width key. It packs a copy of these rows only, with the
     /// `LowCardinality` columns materialized, as the packing reads the values in place.
@@ -628,13 +950,22 @@ private:
     {
         Columns copies;
         ColumnRawPtrs copied_columns;
-        for (const IColumn * column : fixed_columns)
+        NullMaps copied_null_maps{};
+        for (size_t j = 0; j < fixed_columns.size(); ++j)
         {
-            copies.push_back(column->cut(begin, end - begin)->convertToFullColumnIfLowCardinality());
-            copied_columns.push_back(copies.back().get());
+            copies.push_back(fixed_columns[j]->cut(begin, end - begin)->convertToFullColumnIfLowCardinality());
+            const IColumn * copy = copies.back().get();
+            if (const auto * nullable = typeid_cast<const ColumnNullable *>(copy))
+            {
+                copied_null_maps[j] = nullable->getNullMapData().data();
+                copy = &nullable->getNestedColumn();
+            }
+            copied_columns.push_back(copy);
         }
         prepared_keys_begin = begin;
         packFixedBatch(copied_columns.size(), copied_columns, fixed_sizes, prepared_keys);
+        if (has_null_flags)
+            setNullFlags(copied_null_maps, begin);
     }
 
     /// The packed fixed-width values of the row.
@@ -652,11 +983,28 @@ private:
             return prepared_keys[row];
     }
 
-    /// Packs the fixed-width values of a row of a short sub-range, which has no prepared values. Out of line,
-    /// so the accessors stay small enough to inline into the per-row loops.
+    /// Packs the fixed-width values and the null flags of a row of a short sub-range, which has no prepared
+    /// values. Out of line, so the accessors stay small enough to inline into the per-row loops.
     [[nodiscard]] NO_INLINE Keys packFixedKeys(ssize_t row) const
     {
-        return packFixedLongestFirst<Keys>(row, fixed_columns.size(), fixed_columns, fixed_sizes);
+        Keys keys = reads_dictionary_positions ? packFixedKeysAtDictionaryPositions(row)
+                                               : packFixedLongestFirst<Keys>(row, fixed_columns.size(), fixed_columns, fixed_sizes);
+        if (!has_null_flags)
+            return keys;
+        auto * bytes = reinterpret_cast<char *>(&keys);
+        size_t offset = 0;
+        for (size_t j = 0; j < fixed_columns.size(); ++j)
+        {
+            if (fixed_null_maps[j] && fixed_null_maps[j][row])
+            {
+                memset(bytes + offset, 0, fixed_sizes[j]);
+                bytes[null_flags_offset] |= static_cast<char>(1u << j);
+            }
+            offset += fixed_sizes[j];
+        }
+        if (string_null_flag && (string_null_map ? string_null_map[row] : low_cardinality_strings->getIndexAt(row) == 0))
+            bytes[null_flags_offset] |= static_cast<char>(string_null_flag);
+        return keys;
     }
 };
 

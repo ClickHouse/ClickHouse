@@ -96,6 +96,7 @@ MergingAggregatedTransform::MergingAggregatedTransform(
                 params.serialize_string_with_zero_byte,
                 params.enable_packed_string_keys,
                 params.enable_fixed_and_packed_string_keys);
+            set_params.enable_nullable_fixed_and_packed_string_keys = params.enable_nullable_fixed_and_packed_string_keys;
 
             auto transform_params = std::make_shared<AggregatingTransformParams>(std::make_shared<const Block>(reordering.updateHeader(in_header)), std::move(set_params), final);
 

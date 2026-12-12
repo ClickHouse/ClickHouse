@@ -191,7 +191,11 @@ struct AggregationMethodPackedString
     }
 };
 
-/// For the case of fixed-width keys and one non-nullable `String` key, stored as `KeysAndPackedString`.
+/// For the case of fixed-width keys and one `String` key, stored as `KeysAndPackedString`. Unlike `keys128`
+/// and `nullable_keys128`, one method serves keys with and without nullable columns: a key without them is
+/// the same key with every null flag clear, so the family needs no second set of instantiations. Where the
+/// method alone does not tell, the caller passes whether a key is nullable (see
+/// `AggregatedDataVariants::serializedMethodOfKeysAndPackedString` and `stagedFixedKeyBytes`).
 template <typename TData>
 struct AggregationMethodKeysAndPackedString
 {

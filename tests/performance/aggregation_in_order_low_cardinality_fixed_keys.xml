@@ -1,0 +1,19 @@
+<test>
+    <!-- Aggregation in order with runs of one row builds a hash method state for every row; here with a `LowCardinality`
+         fixed-width key next to a `String` key. -->
+    <settings>
+        <allow_suspicious_low_cardinality_types>1</allow_suspicious_low_cardinality_types>
+        <optimize_aggregation_in_order>1</optimize_aggregation_in_order>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <create_query>CREATE TABLE agg_in_order_lc_fixed_keys (k UInt32, kf LowCardinality(FixedString(2)), kl LowCardinality(Nullable(UInt32)), ku LowCardinality(UInt32), s String, sn Nullable(String)) ENGINE = MergeTree ORDER BY k</create_query>
+    <fill_query>INSERT INTO agg_in_order_lc_fixed_keys SELECT number, toFixedString(toString(number % 9), 2), if(number % 3 = 0, NULL, number % 7), number % 7, toString(number % 13), if(number % 4 = 0, NULL, toString(number % 13)) FROM numbers(1000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE agg_in_order_lc_fixed_keys FINAL</fill_query>
+
+    <query>SELECT k, kf, sn, count() FROM agg_in_order_lc_fixed_keys GROUP BY k, kf, sn FORMAT Null</query>
+    <query>SELECT k, kl, sn, count() FROM agg_in_order_lc_fixed_keys GROUP BY k, kl, sn FORMAT Null</query>
+    <query>SELECT k, ku, s, count() FROM agg_in_order_lc_fixed_keys GROUP BY k, ku, s FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS agg_in_order_lc_fixed_keys</drop_query>
+</test>

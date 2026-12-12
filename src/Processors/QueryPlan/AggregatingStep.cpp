@@ -81,6 +81,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsBool serialize_string_in_memory_with_zero_byte;
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
+    extern const QueryPlanSerializationSettingsBool enable_nullable_fixed_and_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool use_aggregation_memory_tracker;
 }
 
@@ -126,18 +127,22 @@ static ITransformingStep::Traits getTraits(bool should_produce_results_in_order_
 }
 
 /// Whether `AggregatedDataVariants::chooseMethod` picks a method that `is_method` accepts for `keys`.
-/// A key that is not in `header` counts as a match: its type, and with it the method, is unknown.
+/// `is_method` gets the method and whether one of the keys is nullable. A key that is not in `header` counts
+/// as a match: its type, and with it the method, is unknown.
 template <typename IsMethod>
 static bool keysCanChooseMethod(const Block & header, const Names & keys, IsMethod && is_method)
 {
+    bool has_nullable_key = false;
     for (const auto & key : keys)
     {
-        if (!header.has(key))
+        const auto * column = header.findByName(key);
+        if (!column)
             return true;
+        has_nullable_key |= isNullableOrLowCardinalityNullable(column->type);
     }
 
     Sizes key_sizes;
-    return is_method(AggregatedDataVariants::chooseMethod(header, keys, key_sizes));
+    return is_method(AggregatedDataVariants::chooseMethod(header, keys, key_sizes), has_nullable_key);
 }
 
 template <typename IsMethod>
@@ -163,13 +168,28 @@ bool aggregationCanUsePackedStringKeys(const Block & header, const Names & keys,
         header,
         keys,
         grouping_sets_params,
-        [](AggregatedDataVariants::Type type) { return type == AggregatedDataVariants::Type::key_packed_string; });
+        [](AggregatedDataVariants::Type type, bool) { return type == AggregatedDataVariants::Type::key_packed_string; });
 }
 
 bool aggregationCanUseFixedAndPackedStringKeys(
     const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params)
 {
-    return aggregationCanChooseMethod(header, keys, grouping_sets_params, AggregatedDataVariants::isKeysAndPackedString);
+    return aggregationCanChooseMethod(
+        header,
+        keys,
+        grouping_sets_params,
+        [](AggregatedDataVariants::Type type, bool) { return AggregatedDataVariants::isKeysAndPackedString(type); });
+}
+
+bool aggregationCanUseFixedAndPackedStringKeysWithNullableKey(
+    const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params)
+{
+    return aggregationCanChooseMethod(
+        header,
+        keys,
+        grouping_sets_params,
+        [](AggregatedDataVariants::Type type, bool has_nullable_key)
+        { return has_nullable_key && AggregatedDataVariants::isKeysAndPackedString(type); });
 }
 
 bool isSortKeyPassThrough(const ActionsDAG & dag, const String & name)
@@ -1474,6 +1494,13 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
             || params.group_by_two_level_threshold != 0 || params.group_by_two_level_threshold_bytes != 0)
         && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, grouping_sets_params))
         settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation] = true;
+
+    /// The same for nullable keys, which the plan default `false` keeps on `nullable_prealloc_serialized`.
+    if (params.enable_fixed_and_packed_string_keys && params.enable_nullable_fixed_and_packed_string_keys
+        && (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_FIXED_AND_PACKED_STRING_KEYS_SETTING
+            || params.group_by_two_level_threshold != 0 || params.group_by_two_level_threshold_bytes != 0)
+        && aggregationCanUseFixedAndPackedStringKeysWithNullableKey(*input_headers.front(), params.keys, grouping_sets_params))
+        settings[QueryPlanSerializationSetting::enable_nullable_fixed_and_packed_string_keys_in_aggregation] = true;
 }
 
 void AggregatingStep::serialize(Serialization & ctx) const
@@ -1791,6 +1818,8 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
             : bool(ctx.context->getSettingsRef()[Setting::use_aggregation_memory_tracker])};
 
     params.top_k = std::move(top_k);
+    params.enable_nullable_fixed_and_packed_string_keys
+        = ctx.settings[QueryPlanSerializationSetting::enable_nullable_fixed_and_packed_string_keys_in_aggregation];
 
     auto aggregating_step = std::make_unique<AggregatingStep>(
         ctx.input_headers.front(),

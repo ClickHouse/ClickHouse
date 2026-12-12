@@ -299,11 +299,17 @@ public:
         /// that is why it also matters for merge-only aggregators (`convertBlockToTwoLevel`).
         bool enable_packed_string_keys = true;
 
-        /// Use the `KeysAndPackedStringHashTable`-based hash tables for fixed-width keys and one non-nullable
-        /// `String` key (`keys32_packed_string`, `keys64_packed_string`, `keys128_packed_string`); if false, fall
-        /// back to `prealloc_serialized`. As for `enable_packed_string_keys`, the methods hash keys differently,
-        /// so all participants of a distributed query must agree on this value.
+        /// Use the `KeysAndPackedStringHashTable`-based hash tables for fixed-width keys and one `String` key
+        /// (`keys32_packed_string`, `keys64_packed_string`, `keys128_packed_string`); if false, fall back to
+        /// a serialized method (see `AggregatedDataVariants::serializedMethodOfKeysAndPackedString`). As for
+        /// `enable_packed_string_keys`, the methods hash keys differently, so all participants of a
+        /// distributed query must agree on this value.
         bool enable_fixed_and_packed_string_keys = true;
+
+        /// Whether these methods take nullable keys; nullable keys that they do not take fall back as above.
+        /// False only for a deserialized step whose plan lacks
+        /// `enable_nullable_fixed_and_packed_string_keys_in_aggregation`.
+        bool enable_nullable_fixed_and_packed_string_keys = true;
 
         /// Set for aggregation in order (`AggregatingInOrderTransform`). In that mode a fresh
         /// aggregation-method state is constructed for every contiguous run of equal order-key
@@ -842,6 +848,10 @@ private:
     const ColumnNumbersList aggregates_positions;
     /// Types of key columns from the input header.
     const DataTypes key_types;
+    /// Whether a key column is nullable, also as `LowCardinality(Nullable)`. The methods of fixed-width keys
+    /// and one `String` key serve nullable and other keys alike, so their serialized replacement and the
+    /// width of their staged keys depend on it.
+    const bool has_nullable_keys;
     /// Types of aggregate function states (DataTypeAggregateFunction), one per aggregate.
     const DataTypes aggregate_state_types;
     Params params;

@@ -44,9 +44,10 @@ namespace ErrorCodes
 
 namespace
 {
-    /// Whether `State` reads the bytes of its keys in place, from the block's padded column buffers, which
-    /// hold them for the whole block: the bytes of a string key by `getKeyBytes`, and the packed values and
-    /// the string of a key of fixed-width values and a string by `getKeyParts`.
+    /// Whether `State` reads the bytes of its keys in place, from padded buffers that hold them while the
+    /// state lives (the block's columns, or a copy that the state owns): the bytes of a string key by
+    /// `getKeyBytes`, and the packed values and the string of a key of fixed-width values and a string by
+    /// `getKeyParts`.
     template <typename State>
     constexpr bool adaptive_state_reads_key_bytes_in_place = requires(const State & state) { state.getKeyBytes(size_t{}); }
         || requires(const State & state) { state.getKeyParts(size_t{}); };
@@ -1522,6 +1523,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         adaptive_argument_layout.get(),
         is_simple_count,
         adaptive_packed_key_bytes,
+        has_nullable_keys,
         [&]<typename Record>(const Record & format) ALWAYS_INLINE
         {
             const auto append = [&]<bool with_positions>(std::bool_constant<with_positions> positions) ALWAYS_INLINE
