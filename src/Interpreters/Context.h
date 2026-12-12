@@ -1026,6 +1026,8 @@ public:
     [[noreturn]]
 #endif
     void setTemporaryStorageInDistributedCache(size_t max_size);
+    /// Spilling to disk throws `NOT_IMPLEMENTED` with `reason`, for a process that has no temporary storage.
+    void setTemporaryStorageDisabled(const String & reason);
 
     /// The object storage for the temporary files of distributed queries, one for all queries. `creator` makes it
     /// on the first call and on the first call after a reset.
