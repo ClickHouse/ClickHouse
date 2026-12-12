@@ -218,7 +218,7 @@ void updateHashWithConstantIdentity(const IColumn & column, const IDataType & ty
         updateHashWithLambda(
             hash_state,
             function_expression->getCapture(),
-            function_expression->getAcionsDAG(),
+            function_expression->getActionsDAGForSemanticAnalysis(),
             /*build_independent=*/true,
             /*input_header=*/nullptr,
             /*with_variable_size_constant_values=*/false,
@@ -553,7 +553,7 @@ void ActionsDAG::Node::updateOwnHash(
         updateHashWithLambda(
             hash_state,
             function_capture->getCapture(),
-            function_capture->getAcionsDAG(),
+            function_capture->getActionsDAGForSemanticAnalysis(),
             build_independent,
             input_header,
             with_variable_size_constant_values,
@@ -571,7 +571,7 @@ void ActionsDAG::Node::updateOwnHash(
                 updateHashWithLambda(
                     hash_state,
                     function_expression->getCapture(),
-                    function_expression->getAcionsDAG(),
+                    function_expression->getActionsDAGForSemanticAnalysis(),
                     build_independent,
                     input_header,
                     with_variable_size_constant_values,
@@ -579,7 +579,6 @@ void ActionsDAG::Node::updateOwnHash(
         }
     }
 
-    hash_state.update(is_function_compiled);
     hash_state.update(is_deterministic_constant);
 
     if (column)
@@ -5284,7 +5283,7 @@ static void serializeConstant(
         /// way too. Without the header a capture of `__table1.id` and one of `__table2.id` normalize onto
         /// one name and two different higher-order filters share a statistics entry.
         serializeCapture(function_expression->getCapture(), out, registry.for_cache_key, input_header);
-        function_expression->getAcionsDAG().serialize(out, registry, input_header);
+        function_expression->getActionsDAGForSemanticAnalysis().serialize(out, registry, input_header);
 
         const auto & captured_columns = column_function->getCapturedColumns();
         writeVarUInt(captured_columns.size(), out);
@@ -5649,7 +5648,7 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
             if (function_capture)
             {
                 serializeCapture(function_capture->getCapture(), out, registry.for_cache_key, input_header);
-                function_capture->getAcionsDAG().serialize(out, registry, input_header);
+                function_capture->getActionsDAGForSemanticAnalysis().serialize(out, registry, input_header);
             }
         }
         else if (type == ActionType::ARRAY_JOIN)
