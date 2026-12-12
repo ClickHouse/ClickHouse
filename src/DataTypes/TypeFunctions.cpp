@@ -1403,7 +1403,6 @@ public:
 };
 
 /// `lessOrEquals(a, b)` over UInt64 constants: `1` if `a <= b`, otherwise `0`.
-/// Combined with `selectIf` to pick a result type from a captured size, e.g. for `bitCount` of `FixedString`.
 class TypeFunctionLessOrEquals : public ITypeFunction
 {
 public:

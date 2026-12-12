@@ -140,7 +140,6 @@ class FunctionUnaryArithmetic : public IFunction
     static constexpr bool is_bit_count = IsUnaryOperation<Op>::bit_count;
     static constexpr bool is_sign_function = IsUnaryOperation<Op>::sign;
 
-    /// The bit count of a FixedString(n) is at most 8 * n.
     static bool fixedStringBitCountFitsUInt16(size_t n) { return n * 8 <= std::numeric_limits<UInt16>::max(); }
     static_assert(MAX_FIXEDSTRING_SIZE * 8 <= std::numeric_limits<UInt32>::max());
 
