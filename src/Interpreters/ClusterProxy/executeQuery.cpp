@@ -10,6 +10,7 @@
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Core/QueryProcessingStage.h>
+#include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -127,6 +128,11 @@ namespace Setting
     extern const SettingsUInt64 distributed_group_by_top_k;
 }
 
+namespace ServerSetting
+{
+    extern const ServerSettingsBool require_cluster_secret_for_read_tasks;
+}
+
 namespace DistributedSetting
 {
     extern const DistributedSettingsBool skip_unavailable_shards;
@@ -135,6 +141,7 @@ namespace DistributedSetting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int TOO_LARGE_DISTRIBUTED_DEPTH;
     extern const int LOGICAL_ERROR;
     extern const int UNEXPECTED_CLUSTER;
@@ -882,10 +889,20 @@ static ContextMutablePtr updateContextForParallelReplicas(const LoggerPtr & logg
     return context_mutable;
 }
 
+void checkClusterCanSendReadTasks(const ContextPtr & context, const Cluster & cluster)
+{
+    if (cluster.getSecret().empty() && context->getServerSettings()[ServerSetting::require_cluster_secret_for_read_tasks])
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Cluster {} has no secret, but the server setting `require_cluster_secret_for_read_tasks` requires it for read tasks",
+            cluster.getName());
+}
+
 static std::pair<ClusterPtr, size_t> prepareClusterForParallelReplicas(const LoggerPtr & logger, const ContextPtr & context)
 {
     /// check cluster for parallel replicas
     auto not_optimized_cluster = context->getClusterForParallelReplicas();
+    checkClusterCanSendReadTasks(context, *not_optimized_cluster);
 
     const auto scope = getShardScopeForCluster(context, *not_optimized_cluster);
     const UInt64 shard_num = scope.kind == ShardScopeKind::Scoped ? scope.shard_num : 0;

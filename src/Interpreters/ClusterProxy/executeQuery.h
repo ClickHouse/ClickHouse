@@ -187,6 +187,10 @@ std::optional<LocalPlanParallelReplicasInfo> dropReadFromRemoteInPlan(QueryPlan 
 /// Execute a distributed query, creating a query plan, from which the query pipeline can be built.
 /// `stream_factory` object encapsulates the logic of creating plans for a different type of query
 /// (currently SELECT, DESCRIBE).
+/// With the server setting `require_cluster_secret_for_read_tasks`, the nodes take read tasks
+/// only from a server authenticated with the cluster secret, so the cluster must have one.
+void checkClusterCanSendReadTasks(const ContextPtr & context, const Cluster & cluster);
+
 void executeQuery(
     QueryPlan & query_plan,
     SharedHeader header,
