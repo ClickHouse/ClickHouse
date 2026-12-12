@@ -562,7 +562,8 @@ private:
                 address.compression,
                 address.secure,
                 address.bind_host,
-                address.priority));
+                address.priority,
+                address.send_client_certificate));
 
         const auto connection_pool = std::make_shared<ConnectionPoolWithFailover>(std::move(replica_pools), settings[Setting::load_balancing]);
         pools.emplace(std::pair{shard_num, database}, connection_pool);

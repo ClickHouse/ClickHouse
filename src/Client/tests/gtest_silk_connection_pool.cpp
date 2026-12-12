@@ -35,7 +35,7 @@ TEST_F(SilkConnectionPoolTest, ExhaustedPoolWakesWaitingFiber)
 {
     Silk::ConnectionPool pool(
         1, "localhost", 9000, "default", "default", "", "", "", "", "", "", "client",
-        Protocol::Compression::Disable, Protocol::Secure::Disable, "");
+        Protocol::Compression::Disable, Protocol::Secure::Disable, "", /* send_client_certificate_= */ true);
 
     const ConnectionTimeouts timeouts;
     const Settings settings;

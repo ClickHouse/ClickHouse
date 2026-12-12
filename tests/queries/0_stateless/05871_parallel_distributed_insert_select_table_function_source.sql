@@ -35,6 +35,15 @@ SELECT 'two shards';
 INSERT INTO FUNCTION remote('127.0.0.{1,2}', currentDatabase(), dst) SELECT number * 10 AS x FROM remote('127.0.0.{1,2}', numbers(10)) WHERE number % 2 = 0 SETTINGS parallel_distributed_insert_select = 2;
 SELECT arraySort(groupArray(x)) FROM dst;
 
+SELECT 'configured destination';
+-- An ad-hoc source with the same addresses as the configured cluster of the destination: the parallel path applies.
+TRUNCATE TABLE dst;
+SET allow_server_credentials_in_user_queries = 0;
+CREATE TABLE dst_dist (x UInt64) ENGINE = Distributed(test_cluster_two_shards, currentDatabase(), dst);
+INSERT INTO dst_dist SELECT number * 10 AS x FROM remote('127.0.0.{1,2}', numbers(10)) WHERE number % 2 = 0 SETTINGS parallel_distributed_insert_select = 2;
+SELECT arraySort(groupArray(x)) FROM dst;
+DROP TABLE dst_dist;
+
 DROP TABLE dst_remote;
 DROP TABLE src;
 DROP TABLE dst;

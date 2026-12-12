@@ -1130,6 +1130,7 @@ static DatabaseRemoteClusters buildClusters(
     const String & username,
     std::string_view password,
     bool secure,
+    bool send_client_certificate,
     bool limit_total_addresses,
     ContextPtr context)
 {
@@ -1182,7 +1183,8 @@ static DatabaseRemoteClusters buildClusters(
         /* bind_host = */ "",
         /* priority = */ Priority{1},
         /* cluster_name = */ "",
-        /* cluster_secret = */ ""};
+        /* cluster_secret = */ "",
+        send_client_certificate};
 
     auto all_replicas_cluster = std::make_shared<Cluster>(context->getSettingsRef(), names, params);
 
@@ -1218,7 +1220,8 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         String username = "default";
         SecretString password;
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context))
+        auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context);
+        if (named_collection)
         {
             validateNamedCollection<ValidateKeysMultiset<ExternalDatabaseEqualKeysSet>>(
                 *named_collection,
@@ -1262,7 +1265,13 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         /// A short `ATTACH DATABASE` reads the definition the server stored itself, like loading on startup.
         const bool is_stored_definition = args.isLoadingFromExistingMetadata() || args.create_query.attach_short_syntax;
         auto clusters = buildClusters(
-            addresses_expr, username, password, secure, /* limit_total_addresses = */ !is_stored_definition, args.context);
+            addresses_expr,
+            username,
+            password,
+            secure,
+            Cluster::canSendClientCertificateToHostsFromQuery(args.context, named_collection.get()),
+            /* limit_total_addresses = */ !is_stored_definition,
+            args.context);
 
         auto database = std::make_shared<DatabaseRemote>(
             args.context,

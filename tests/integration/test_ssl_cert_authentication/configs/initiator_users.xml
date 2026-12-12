@@ -1,0 +1,19 @@
+<clickhouse>
+    <profiles>
+        <!-- The profile of the global context (`system_profile`), with which a dictionary created with a DDL query is loaded. -->
+        <server_credentials>
+            <s3_allow_server_credentials_in_user_queries>1</s3_allow_server_credentials_in_user_queries>
+        </server_credentials>
+        <default>
+            <s3_allow_server_credentials_in_user_queries>0</s3_allow_server_credentials_in_user_queries>
+        </default>
+    </profiles>
+    <users>
+        <default>
+            <named_collection_control>1</named_collection_control>
+            <show_named_collections>1</show_named_collections>
+            <!-- Required to override a key of a named collection. -->
+            <show_named_collections_secrets>1</show_named_collections_secrets>
+        </default>
+    </users>
+</clickhouse>

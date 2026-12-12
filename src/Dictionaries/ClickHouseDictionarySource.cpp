@@ -9,6 +9,7 @@
 #include <Processors/Sources/RemoteSource.h>
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/Cluster.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/checkAndGetLiteralArgument.h>
@@ -72,7 +73,8 @@ namespace
             "ClickHouseDictionarySource",
             Protocol::Compression::Enable,
             configuration.secure ? Protocol::Secure::Enable : Protocol::Secure::Disable,
-            "" /* bind_host */));
+            "" /* bind_host */,
+            configuration.send_client_certificate));
 
         return std::make_shared<ConnectionPoolWithFailover>(pools, LoadBalancing::RANDOM);
     }
@@ -392,6 +394,8 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
 
         const auto endpoint = getClickHouseDictionarySourceEndpoint(config, settings_config_prefix, named_collection.get(), global_context);
         const auto sql_security = getSQLSecurityOfSource(config, config_prefix, global_context, created_from_ddl, endpoint);
+        const bool send_client_certificate = !created_from_ddl
+            || Cluster::canSendClientCertificateToHostsFromQuery(global_context, named_collection.get(), /* consult_setting= */ false);
 
         if (named_collection)
         {
@@ -412,6 +416,7 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
                 .port = endpoint.port,
                 .is_local = endpoint.is_local,
                 .secure = endpoint.secure,
+                .send_client_certificate = send_client_certificate,
                 .sql_security_type = sql_security.type,
                 .definer = sql_security.definer,
             });
@@ -435,6 +440,7 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
                 .port = endpoint.port,
                 .is_local = endpoint.is_local,
                 .secure = endpoint.secure,
+                .send_client_certificate = send_client_certificate,
                 .sql_security_type = sql_security.type,
                 .definer = sql_security.definer,
             });

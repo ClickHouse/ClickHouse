@@ -96,6 +96,7 @@ public:
         Protocol::Compression compression_,
         Protocol::Secure secure_,
         const String & bind_host_,
+        bool send_client_certificate_,
         Priority config_priority_ = Priority{1},
         Connection::SocketFactory socket_factory_ = &Connection::defaultSocketFactory)
         : IConnectionPool(host_, port_, default_database_, config_priority_)
@@ -111,6 +112,7 @@ public:
         , compression(compression_)
         , secure(secure_)
         , bind_host(bind_host_)
+        , send_client_certificate(send_client_certificate_)
         , socket_factory(std::move(socket_factory_))
     {
     }
@@ -156,7 +158,8 @@ protected:
 #if USE_JWT_CPP && USE_SSL
             /*jwt_provider*/ nullptr,
 #endif
-            socket_factory);
+            socket_factory,
+            send_client_certificate);
     }
 
 private:
@@ -174,6 +177,7 @@ private:
     Protocol::Compression compression; /// Whether to compress data when interacting with the server.
     Protocol::Secure secure;           /// Whether to encrypt data when interacting with the server.
     String bind_host;
+    bool send_client_certificate;
     Connection::SocketFactory socket_factory;
 };
 
@@ -203,6 +207,7 @@ public:
         Protocol::Secure secure;
         String bind_host;
         Priority priority;
+        bool send_client_certificate;
     };
 
     struct KeyHash
@@ -228,7 +233,8 @@ public:
         Protocol::Compression compression,
         Protocol::Secure secure,
         String bind_host,
-        Priority priority);
+        Priority priority,
+        bool send_client_certificate);
 private:
     mutable std::mutex mutex;
     using ConnectionPoolWeakPtr = std::weak_ptr<IConnectionPool>;
@@ -242,7 +248,8 @@ inline bool operator==(const ConnectionPoolFactory::Key & lhs, const ConnectionP
         && lhs.proto_send_chunked == rhs.proto_send_chunked && lhs.proto_recv_chunked == rhs.proto_recv_chunked
         && lhs.quota_key == rhs.quota_key
         && lhs.cluster == rhs.cluster && lhs.cluster_secret == rhs.cluster_secret && lhs.client_name == rhs.client_name
-        && lhs.compression == rhs.compression && lhs.secure == rhs.secure && lhs.bind_host == rhs.bind_host && lhs.priority == rhs.priority;
+        && lhs.compression == rhs.compression && lhs.secure == rhs.secure && lhs.bind_host == rhs.bind_host && lhs.priority == rhs.priority
+        && lhs.send_client_certificate == rhs.send_client_certificate;
 }
 
 }
