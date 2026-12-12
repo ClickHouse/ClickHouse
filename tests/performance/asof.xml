@@ -78,4 +78,19 @@
         ) AS visitors
         ON visitors.visitor_id = sessions.visitor_id AND visitors.starting_session_id &lt; sessions.id
     </query>
+
+    <!-- `ASOF JOIN` with a merge join, sharded by the equality key `sym`: by primary-key ranges, and by hash
+         when the inputs are not read in order. -->
+    <create_query>CREATE TABLE asof_fsm_fact (sym LowCardinality(String), ts DateTime64(3), val Float64) ENGINE = MergeTree ORDER BY (sym, ts)</create_query>
+    <create_query>CREATE TABLE asof_fsm_dim (sym LowCardinality(String), ts DateTime64(3), price Float64) ENGINE = MergeTree ORDER BY (sym, ts)</create_query>
+    <fill_query>INSERT INTO asof_fsm_fact SELECT concat('SYM', toString(number % 100)), toDateTime64('2026-01-01 00:00:00', 3) + toIntervalMillisecond(intDiv(number, 100) * 1000 + (cityHash64(number) % 1000)), (cityHash64(number, 1) % 100000) / 100. FROM numbers_mt(5000000)</fill_query>
+    <fill_query>INSERT INTO asof_fsm_dim SELECT concat('SYM', toString(number % 100)), toDateTime64('2026-01-01 00:00:00', 3) + toIntervalMillisecond(intDiv(number, 100) * 10000 + (cityHash64(number) % 10000)), (cityHash64(number, 2) % 100000) / 100. FROM numbers_mt(500000)</fill_query>
+    <fill_query>OPTIMIZE TABLE asof_fsm_fact FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE asof_fsm_dim FINAL</fill_query>
+
+    <query>SELECT sum(d.price) FROM asof_fsm_fact AS f ASOF JOIN asof_fsm_dim AS d ON f.sym = d.sym AND f.ts &gt;= d.ts FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
+    <query>SELECT sum(d.price) FROM asof_fsm_fact AS f ASOF JOIN asof_fsm_dim AS d ON f.sym = d.sym AND f.ts &gt;= d.ts FORMAT Null SETTINGS join_algorithm = 'parallel_full_sorting_merge', optimize_read_in_order = 0</query>
+
+    <drop_query>DROP TABLE IF EXISTS asof_fsm_fact</drop_query>
+    <drop_query>DROP TABLE IF EXISTS asof_fsm_dim</drop_query>
 </test>

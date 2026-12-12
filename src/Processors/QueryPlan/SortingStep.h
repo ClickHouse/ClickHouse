@@ -148,15 +148,16 @@ public:
 
     void convertToPartitionedFinishSorting() { type = Type::PartitionedFinishSorting; }
 
-    /// Switch to a full sort that scatters the input by the hash of the sort key into exactly
-    /// `partitions` independent partitions and sorts each partition separately, producing one sorted
+    /// Switch to a full sort that scatters the input by the hash of the first `partition_columns` columns of the
+    /// sort key into exactly `partitions` independent partitions and sorts each partition separately, producing one sorted
     /// stream per partition (no final merge). Unlike the partition-by-window-frame scatter, the partition
     /// count is fixed (not the pipeline's thread count), so both sides of a join scatter into the same
     /// number of shards regardless of how many streams each side reads. Used by
     /// `parallel_full_sorting_merge` to feed a hash-sharded merge join.
-    void convertToScatteredFullSort(size_t partitions)
+    void convertToScatteredFullSort(size_t partitions, size_t partition_columns)
     {
-        partition_by_description = result_description;
+        chassert(partition_columns > 0 && partition_columns <= result_description.size());
+        partition_by_description.assign(result_description.begin(), result_description.begin() + partition_columns);
         type = Type::Full;
         scatter_partitions = partitions;
     }
