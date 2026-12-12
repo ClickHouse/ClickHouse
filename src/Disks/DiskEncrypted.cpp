@@ -365,6 +365,9 @@ size_t DiskEncrypted::getEncryptedFileSize(size_t unencrypted_size) const
 
 void DiskEncrypted::truncateFile(const String & path, size_t size)
 {
+    /// The file is cut in place and keeps its header with its initialization vector. Rewriting the retained prefix
+    /// with a new initialization vector would replace the committed bytes, and on object storage that deletes
+    /// the blobs that concurrent readers of `Log` family tables may still be reading.
     auto wrapped_path = wrappedPath(path);
     delegate->truncateFile(wrapped_path, size ? (size + FileEncryption::Header::kSize) : 0);
 }
