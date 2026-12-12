@@ -113,8 +113,11 @@ IMergeTreeReader::IMergeTreeReader(
     columns_to_read.reserve(getColumns().size());
     serializations.reserve(getColumns().size());
 
+    requested_nested_leaf_dropped.reserve(getColumns().size());
+
     for (const auto & column : getColumns())
     {
+        requested_nested_leaf_dropped.push_back(alter_conversions && isNestedLeafDropped(column));
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
         auto & serialization = column_and_serialization_in_part.serialization;
@@ -237,7 +240,12 @@ bool IMergeTreeReader::isColumnDroppedByPendingMutation(size_t pos) const
     if (data_part_info_for_read->isProjectionPart())
         return false;
 
-    return alter_conversions && isColumnOrNestedLeafDropped(columns_to_read[pos]);
+    if (!alter_conversions)
+        return false;
+
+    /// The size subcolumn of a leaf (`n.d.size0`) is read from the shared sizes `n.size0`, so the column in the part
+    /// no longer names the leaf: the requested column is checked as well.
+    return isColumnOrNestedLeafDropped(columns_to_read[pos]) || requested_nested_leaf_dropped[pos];
 }
 
 bool IMergeTreeReader::isColumnOrNestedLeafDropped(const NameAndTypePair & column) const
@@ -264,15 +272,17 @@ bool IMergeTreeReader::isOnlyNestedLeafDroppedByPendingMutation(size_t pos) cons
 
     const auto & column = columns_to_read[pos];
     bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
-    if (alter_conversions->isColumnDropped(column.getNameInStorage(), share_nested) || !isNestedLeafDropped(column))
+    if (alter_conversions->isColumnDropped(column.getNameInStorage(), share_nested)
+        || !(isNestedLeafDropped(column) || requested_nested_leaf_dropped[pos]))
         return false;
 
     /// The shared sizes are kept for the siblings of the dropped leaf. The mutation removes them together with the last
-    /// member of the group, so when no member survives, they are stale too and the leaf is read as an ordinary dropped column.
+    /// array member of the group (a scalar member has no sizes), so when no array member survives, they are stale too
+    /// and the leaf is read as an ordinary dropped column.
     for (const auto & part_column : data_part_info_for_read->getColumns())
     {
         auto split = Nested::splitName(part_column.name);
-        if (!split.second.empty() && split.first == column.getNameInStorage()
+        if (!split.second.empty() && split.first == column.getNameInStorage() && isArray(part_column.type)
             && !alter_conversions->isColumnDropped(part_column.name, share_nested))
             return true;
     }

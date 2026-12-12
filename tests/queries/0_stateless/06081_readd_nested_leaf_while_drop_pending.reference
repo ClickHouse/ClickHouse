@@ -6,6 +6,13 @@ tuple, while the drop is pending	['a','b']	[('',[]),('',[])]
 tuple, no sibling is read	[('',[]),('',[])]
 tuple, after it materialized	['a','b']	[('',[]),('',[])]
 only leaf, while the drop is pending	[]
+only leaf, size subcolumn	0	0
+only leaf, length to subcolumn	0	0
+only leaf, empty to subcolumn	1
 only leaf, after it materialized	[]
+only leaf, size subcolumn after it materialized	0	0
 all leaves, while the drop is pending	[]	[]
 all leaves, after it materialized	[]	[]
+scalar sibling, while the drop is pending	[]
+scalar sibling, length to subcolumn	0
+scalar sibling, after it materialized	[]

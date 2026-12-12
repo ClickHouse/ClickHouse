@@ -58,11 +58,15 @@ ALTER TABLE t_readd_nested_only DROP COLUMN `n.d` SETTINGS mutations_sync = 0, a
 ALTER TABLE t_readd_nested_only ADD COLUMN `n.d` Array(String);
 
 SELECT 'only leaf, while the drop is pending', `n.d` FROM t_readd_nested_only;
+SELECT 'only leaf, size subcolumn', length(`n.d`), `n.d`.size0 FROM t_readd_nested_only SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT 'only leaf, length to subcolumn', length(`n.d`), `n.d`.size0 FROM t_readd_nested_only SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT 'only leaf, empty to subcolumn', count() FROM t_readd_nested_only WHERE empty(`n.d`) SETTINGS optimize_functions_to_subcolumns = 1;
 
 SYSTEM START MERGES t_readd_nested_only;
 ALTER TABLE t_readd_nested_only DELETE WHERE 0 SETTINGS mutations_sync = 2;
 
 SELECT 'only leaf, after it materialized', `n.d` FROM t_readd_nested_only;
+SELECT 'only leaf, size subcolumn after it materialized', length(`n.d`), `n.d`.size0 FROM t_readd_nested_only SETTINGS optimize_functions_to_subcolumns = 1;
 
 DROP TABLE t_readd_nested_only;
 
@@ -84,3 +88,24 @@ ALTER TABLE t_readd_nested_all DELETE WHERE 0 SETTINGS mutations_sync = 2;
 SELECT 'all leaves, after it materialized', `n.a`, `n.d` FROM t_readd_nested_all;
 
 DROP TABLE t_readd_nested_all;
+
+-- The only other member is a scalar: it has no array sizes, so the leaf is read as an ordinary dropped column.
+DROP TABLE IF EXISTS t_readd_nested_scalar;
+CREATE TABLE t_readd_nested_scalar (id UInt64, `n.a` String, `n.d` Array(String))
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO t_readd_nested_scalar VALUES (1, 'scalar', ['old1', 'old2']);
+
+SYSTEM STOP MERGES t_readd_nested_scalar;
+ALTER TABLE t_readd_nested_scalar DROP COLUMN `n.d` SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_readd_nested_scalar ADD COLUMN `n.d` Array(String);
+
+SELECT 'scalar sibling, while the drop is pending', `n.d` FROM t_readd_nested_scalar;
+SELECT 'scalar sibling, length to subcolumn', length(`n.d`) FROM t_readd_nested_scalar SETTINGS optimize_functions_to_subcolumns = 1;
+
+SYSTEM START MERGES t_readd_nested_scalar;
+ALTER TABLE t_readd_nested_scalar DELETE WHERE 0 SETTINGS mutations_sync = 2;
+
+SELECT 'scalar sibling, after it materialized', `n.d` FROM t_readd_nested_scalar;
+
+DROP TABLE t_readd_nested_scalar;

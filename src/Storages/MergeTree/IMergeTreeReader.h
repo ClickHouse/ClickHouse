@@ -202,6 +202,10 @@ protected:
     const ColumnsDescription & part_columns;
     /// Actual column names and types of columns in part, which may differ from table metadata.
     NamesAndTypes columns_to_read;
+
+    /// For each column of `columns_to_read`: the requested column names a `Nested` leaf dropped by a pending mutation.
+    /// It differs from the column in the part for the size subcolumn of a leaf (`n.d.size0` is read as `n.size0`).
+    std::vector<bool> requested_nested_leaf_dropped;
     /// Actual serialization of columns in part.
     Serializations serializations;
     SerializationByName serializations_of_full_columns;
