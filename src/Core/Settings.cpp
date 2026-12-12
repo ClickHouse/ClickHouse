@@ -5026,7 +5026,7 @@ Memory consumption is also restricted by the parameters [`max_memory_usage_for_u
 and [`max_server_memory_usage`](/reference/settings/server-settings/settings/max-server-memory-usage#max_server_memory_usage).
 )", 0) \
     DECLARE(UInt64, memory_overcommit_ratio_denominator, 1_GiB, R"(
-It represents the soft memory limit when the hard limit is reached on the global level.
+It represents the soft memory limit when the hard limit is reached on the user level.
 This value is used to compute the overcommit ratio for the query.
 Zero means skip the query.
 Read more about [memory overcommit](/concepts/features/configuration/settings/memory-overcommit).
@@ -5052,7 +5052,7 @@ SELECT getSetting('max_memory_usage_for_user');
 ```
 )", 0) \
     DECLARE(UInt64, memory_overcommit_ratio_denominator_for_user, 1_GiB, R"(
-It represents the soft memory limit when the hard limit is reached on the user level.
+It represents the soft memory limit when the hard limit is reached on the global level.
 This value is used to compute the overcommit ratio for the query.
 Zero means skip the query.
 Read more about [memory overcommit](/concepts/features/configuration/settings/memory-overcommit).
