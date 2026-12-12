@@ -854,7 +854,11 @@ if (USE_MUSL AND _interceptor_runtime)
             sed -e 's/.*/& __real_&/' names.txt > ${_musl_renames};\
             { echo '.section .rodata.musl_real_refs,\"a\"'; sed -e 's/.*/.quad __real_&/' names.txt; echo '.quad __real_sincos'; } > musl_real_refs.s;\
             ${CMAKE_C_COMPILER} --target=${CMAKE_C_COMPILER_TARGET} -c musl_real_refs.s -o ${_musl_real_refs}"
-        COMMAND ${CMAKE_OBJCOPY} --redefine-syms=${_musl_renames} $<TARGET_FILE:musl> ${_musl_intercepted}
+        # llvm-objcopy writes the members of a thin archive back to the files they point to, so it renames a regular copy.
+        COMMAND ${CMAKE_COMMAND} -E rm -f musl_regular.a
+        COMMAND ${CMAKE_AR} qcL musl_regular.a $<TARGET_FILE:musl>
+        COMMAND ${CMAKE_OBJCOPY} --redefine-syms=${_musl_renames} musl_regular.a ${_musl_intercepted}
+        COMMAND ${CMAKE_COMMAND} -E rm -f musl_regular.a
         DEPENDS musl ${_interceptor_runtime}
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         COMMENT "Renaming intercepted libc functions to __real_* in the musl archive"
