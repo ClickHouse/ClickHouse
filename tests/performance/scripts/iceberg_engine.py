@@ -356,13 +356,35 @@ SETTING_NAME = re.compile(r"\w+")
 
 CREATE_TABLE = re.compile(r"(?:CREATE (?:OR REPLACE )?(?:TEMPORARY )?|REPLACE )TABLE ")
 
+# A token of a statement as it is written in a test: a literal, a quoted
+# identifier, a comment, a parenthesis or a word.
+TOKEN = re.compile(r"'(?:[^'\\]|\\.|'')*'|`[^`]*`|\"(?:[^\"\\]|\\.)*\"|--[^\n]*|/\*.*?\*/|[()]|\w+", re.S)
+
+
+def _has_inline_rows(query):
+    """Whether a statement as written is an `INSERT` with its rows after it
+    (`VALUES ...`, `FORMAT <name> ...`). `clickhouse format` cannot print such a
+    statement: it keeps only the first line of the rows, or fails."""
+    depth = 0
+    for token in TOKEN.findall(query):
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+        elif depth == 0 and token.upper() == "SELECT":
+            return False
+        elif depth == 0 and token.upper() in ("VALUES", "FORMAT"):
+            return True
+    return False
+
 
 def _fills_table(query):
     """Whether a statement in the canonical one-line format runs a query that writes
-    rows into a table: an `INSERT`, or a `CREATE TABLE ... AS` with a query after
-    the `AS` (`AS SELECT`, `AS WITH`, `AS (SELECT ...)`), not a table or a table function."""
+    rows into a table: an `INSERT ... SELECT`, or a `CREATE TABLE ... AS` with a query
+    after the `AS` (`AS SELECT`, `AS WITH`, `AS (SELECT ...)`), not a table or a table function."""
     if query.startswith("INSERT INTO "):
-        return True
+        positions = [p for keyword in ("SELECT", "VALUES", "FORMAT") if (p := _find_keyword(query, keyword)) != -1]
+        return bool(positions) and query.startswith("SELECT", min(positions))
     if not CREATE_TABLE.match(query):
         return False
     position = _find_keyword(query, "AS")
@@ -379,8 +401,9 @@ def rewrite_setup_settings(query, binary):
     statements that do not write rows: they can store a query (a view, `MODIFY
     QUERY`, an SQL function), whose clauses belong to the queries that use it
     later, the measured ones too. A fill that reads through such a view or
-    function keeps the threads that the stored query sets."""
-    if not any(name in query for name in SETUP_SETTINGS):
+    function keeps the threads that the stored query sets. An `INSERT` with its
+    rows after it is returned as it is too: it has no query to run in threads."""
+    if not any(name in query for name in SETUP_SETTINGS) or _has_inline_rows(query):
         return query
     # `clickhouse format` prints a clause as `SETTINGS name = value, name = value`,
     # at any depth of the statement, and the clause of an `INSERT ... SELECT` twice.
