@@ -161,14 +161,15 @@ public:
         bool allow_compound_table_identifier_qualification,
         const StoragePtr & replaced_storage = nullptr);
 
-    /// True if the user may see at least one column of the table.
+    /// True if the user may see at least one column of the table and, for an `Alias`, of every table of its chain.
     static bool hasAccessToTableMetadata(
         const StoragePtr & storage,
         const StorageID & storage_id,
         const StorageSnapshotPtr & storage_snapshot,
         const ContextPtr & context);
 
-    /// Throw `ACCESS_DENIED` unless the user may see at least one column of the table.
+    /// Throw `ACCESS_DENIED` unless the user may see at least one column of the table and, for an `Alias`, of every
+    /// table of its chain.
     static void checkAccessToTableMetadata(
         const StoragePtr & storage,
         const StorageID & storage_id,
