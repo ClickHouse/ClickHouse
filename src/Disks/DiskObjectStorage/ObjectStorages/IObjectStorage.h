@@ -157,10 +157,9 @@ struct ObjectMetadata
     std::string etag;
     /// Whether `etag` is a strong content/version identifier, i.e. different content is
     /// guaranteed to produce a different `etag`. Real S3/Azure ETags and the sub-second
-    /// mtime token used for local files are strong. It is only safe to use `etag` as a
-    /// content-cache key (filesystem cache, page cache, Parquet metadata cache) when this
-    /// is true. HDFS can only derive a second-precision `(mtime, size)` token, which is
-    /// fine to expose via the `_etag` virtual column but is not strong: a same-second,
+    /// mtime token used for local files are strong. The generic content-cache token uses
+    /// `etag` only when this is true. HDFS can only derive a second-precision `(mtime, size)`
+    /// token, which is fine to expose via the `_etag` virtual column but is not strong: a same-second,
     /// same-size rewrite would collide and could serve stale cached data.
     bool etag_is_strong = true;
     /// Where `etag` is unique, when it is unique only within a namespace narrower than the object path: the native GCS
@@ -172,8 +171,10 @@ struct ObjectMetadata
 
     /// `etag` may be used as a content-cache key (filesystem cache, page cache, Parquet
     /// metadata cache) only when it is present and a strong content identifier. A weak
-    /// etag (e.g. the second-precision HDFS token) must never key a cache, otherwise a
-    /// same-second, same-size rewrite could serve stale data.
+    /// etag (e.g. the second-precision HDFS token) would collide on a same-second,
+    /// same-size rewrite. The opt-in HDFS filesystem cache uses a separate token, provided
+    /// files are immutable and namespace resolution stays stable. That exception does not
+    /// make `etag` strong or enable it for the page, `Parquet` metadata or distributed caches.
     [[nodiscard]] bool isEtagUsableAsCacheKey() const { return !etag.empty() && etag_is_strong; }
 
     [[nodiscard]] std::optional<String> getContentCacheToken() const
