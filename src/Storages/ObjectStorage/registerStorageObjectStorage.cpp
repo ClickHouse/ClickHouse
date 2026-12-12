@@ -796,6 +796,8 @@ CREATE TABLE my_s3_table(name String, value UInt32)
 ENGINE = S3('https://my-bucket.s3.amazonaws.com/data/*.csv', extra_credentials(role_arn = 'arn:aws:iam::111111111111:role/ClickHouseAccessRole-001', external_id = 'my-external-id'), 'CSV')
 ```
 
+ClickHouse sends the `AssumeRole` request to the STS endpoint of the region, `sts.<region>.amazonaws.com`. Since version 26.12, the `AWS_ENDPOINT_URL_STS` environment variable of the server replaces this endpoint, for example for an S3-compatible store that has its own STS endpoint.
+
 ## See also {#see-also}
 
 - [s3 table function](/reference/functions/table-functions/s3)

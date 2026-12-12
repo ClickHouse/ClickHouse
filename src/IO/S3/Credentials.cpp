@@ -1460,9 +1460,14 @@ AWSAssumeRoleClient::AWSAssumeRoleClient(
             /*doubleEncodeValue*/ false),
         std::make_shared<Aws::Client::S3ErrorMarshaller>())
 {
-    if (!sts_endpoint_override.empty())
+    /// Only the STS-specific variable: `AWS_ENDPOINT_URL` may point at an S3-compatible store.
+    Aws::String sts_endpoint(sts_endpoint_override);
+    if (sts_endpoint.empty())
+        sts_endpoint = Aws::Environment::GetEnv("AWS_ENDPOINT_URL_STS");
+
+    if (!sts_endpoint.empty())
     {
-        endpoint.SetURL(Aws::String(sts_endpoint_override));
+        endpoint.SetURL(sts_endpoint);
         return;
     }
 
