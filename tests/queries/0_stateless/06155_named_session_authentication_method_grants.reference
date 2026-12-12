@@ -11,3 +11,7 @@ UNKNOWN_TABLE
 UNKNOWN_TABLE
 -- The session of the full credential still has the temporary table
 CANARY
+-- A method with a different GRANTS clause gets its own session
+CANARY
+-- The token does not see the temporary table of a method with a different GRANTS clause
+UNKNOWN_TABLE

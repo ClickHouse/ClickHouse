@@ -36,7 +36,7 @@ trap cleanup EXIT
 cleanup
 admin "CREATE TABLE protected (secret String) ENGINE = Memory"
 admin "INSERT INTO protected VALUES ('CANARY')"
-admin "CREATE USER ${user} IDENTIFIED WITH plaintext_password BY 'full_password', plaintext_password BY 'token_password' GRANTS (USAGE ON *.*), plaintext_password BY 'second_token_password' GRANTS (USAGE ON *.*)"
+admin "CREATE USER ${user} IDENTIFIED WITH plaintext_password BY 'full_password', plaintext_password BY 'token_password' GRANTS (USAGE ON *.*), plaintext_password BY 'second_token_password' GRANTS (USAGE ON *.*), plaintext_password BY 'reader_password' GRANTS (SELECT ON ${CLICKHOUSE_DATABASE}.protected, CREATE TEMPORARY TABLE ON *.*)"
 admin "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.protected TO ${user}"
 admin "GRANT CREATE TEMPORARY TABLE ON *.* TO ${user}"
 
@@ -59,3 +59,10 @@ login second_token_password 1 "SELECT secret FROM temp_secret" | grep -m1 -o -E 
 
 echo "-- The session of the full credential still has the temporary table"
 login full_password 1 "SELECT secret FROM temp_secret"
+
+echo "-- A method with a different GRANTS clause gets its own session"
+login reader_password 0 "CREATE TEMPORARY TABLE temp_reader ENGINE = Memory AS SELECT * FROM protected"
+login reader_password 1 "SELECT secret FROM temp_reader"
+
+echo "-- The token does not see the temporary table of a method with a different GRANTS clause"
+login token_password 1 "SELECT secret FROM temp_reader" | grep -m1 -o -E "UNKNOWN_TABLE|SESSION_NOT_FOUND|CANARY" | head -n 1
