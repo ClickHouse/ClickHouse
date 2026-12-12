@@ -453,6 +453,9 @@ protected:
     using InteractiveCancelCallback = std::function<bool()>;
     ResetOnCopy<InteractiveCancelCallback> interactive_cancel_callback; /// Callback for usage in interactive sessions with CompletedPipelineExecutor
 
+    using ConnectionAliveCheckCallback = std::function<bool()>;
+    ConnectionAliveCheckCallback connection_alive_check; /// For admission queue wait
+
     using ClientConnectedCallback = std::function<bool()>;
     ResetOnCopy<ClientConnectedCallback> client_connected_callback; /// Returns false once the client has disconnected.
 
@@ -1148,6 +1151,7 @@ public:
     /// Only the query slot is released, not the memory reservation: pipeline threads still hold raw
     /// pointers to it, so it is released later by `BlockIO::onFinish` after the pipeline is finalized.
     void releaseQuerySlot() const;
+    void releaseAdmissionSlot() const;
     String getMergeWorkload() const;
     void setMergeWorkload(const String & value);
     String getLicenseFile() const;
@@ -1727,6 +1731,9 @@ public:
 
     void setInteractiveCancelCallback(InteractiveCancelCallback && callback) { interactive_cancel_callback = callback; }
     InteractiveCancelCallback getInteractiveCancelCallback() const { return interactive_cancel_callback.get(); }
+
+    void setConnectionAliveCheck(ConnectionAliveCheckCallback && callback) { connection_alive_check = std::move(callback); }
+    ConnectionAliveCheckCallback getConnectionAliveCheck() const { return connection_alive_check; }
 
     void setClientConnectedCallback(ClientConnectedCallback && callback) { client_connected_callback = callback; }
     ClientConnectedCallback getClientConnectedCallback() const { return client_connected_callback.get(); }

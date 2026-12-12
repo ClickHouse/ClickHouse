@@ -6,6 +6,12 @@
 
 #include <Common/Socket.h>
 
+#if !defined(OS_WINDOWS)
+#include <Common/ErrnoException.h>
+#include <poll.h>
+#include <cerrno>
+#endif
+
 #if USE_SSL
 #include <Poco/Net/SecureStreamSocketImpl.h>
 #include <openssl/ssl.h>
@@ -14,6 +20,47 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int CANNOT_POLL;
+}
+
+namespace
+{
+
+/// Whether the transport reports a hangup, regardless of unread bytes still queued in front of it:
+/// the peer has shut down its sending side (`POLLRDHUP`, Linux; only with `PeerHalfClose::Disconnected`),
+/// or the connection is hung up or broken.
+bool hasTransportHangup(Socket socket, PeerHalfClose half_close)
+{
+    if (!socket.isValid())
+        return true;
+#if defined(OS_WINDOWS)
+    /// There is no `POLLRDHUP` on Windows: only a hung up or broken connection is detected.
+    (void)half_close;
+    return (socket.poll(Socket::None, 0) & Socket::Error) != 0;
+#else
+    decltype(pollfd::events) hangup_events = POLLHUP | POLLERR | POLLNVAL;
+#if defined(POLLRDHUP)
+    if (half_close == PeerHalfClose::Disconnected)
+        hangup_events |= POLLRDHUP;
+#else
+    (void)half_close;
+#endif
+    pollfd pfd{.fd = socket.handle, .events = hangup_events, .revents = 0};
+    int res = 0;
+    do
+        res = ::poll(&pfd, 1, 0);
+    while (res < 0 && errno == EINTR);
+
+    if (res < 0)
+        throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot poll socket {}", socket.handle);
+    return (pfd.revents & hangup_events) != 0;
+#endif
+}
+
+}
 
 SocketState getSocketState(Socket socket)
 {
@@ -111,6 +158,12 @@ SocketState getSocketState(const Poco::Net::StreamSocket & socket)
 #if USE_SSL
     if (auto * secure = dynamic_cast<Poco::Net::SecureStreamSocketImpl *>(socket.impl()))
     {
+        /// Another thread may use the same connection at the same time (e.g. the HTTP progress
+        /// callback runs on pipeline threads while the response is written), and an `SSL` object
+        /// must not be used concurrently. Hold the socket's own SSL lock for the whole probe,
+        /// including the blocking-mode changes, as `sendBytes` and `receiveBytes` do.
+        auto ssl_lock = secure->lockSSL();
+
         /// A connected secure socket has a live `SSL` object; the null case (handshake not yet
         /// performed) has no TLS state to inspect, so fall back to the raw file-descriptor check.
         if (auto * ssl = secure->ssl())
@@ -127,21 +180,34 @@ SocketState getSocketState(const Poco::Net::StreamSocket & socket)
     return getSocketState(Socket(socket.impl()->sockfd()));
 }
 
-bool isSocketPeerClosed(Socket socket)
+namespace
 {
-    return getSocketState(socket) == SocketState::Closed;
+
+/// Unread bytes do not prove that the peer is still there: a client may send more data (e.g. the
+/// external tables of a native query that is still waiting for admission) and close the connection,
+/// and the bytes stay in front of the FIN until they are read.
+bool isClosedState(SocketState state, Socket socket, PeerHalfClose half_close)
+{
+    return state == SocketState::Closed || (state == SocketState::DataPending && hasTransportHangup(socket, half_close));
 }
 
-bool isSocketPeerClosed(const Poco::Net::StreamSocket & socket)
+}
+
+bool isSocketPeerClosed(Socket socket, PeerHalfClose half_close)
 {
-    return getSocketState(socket) == SocketState::Closed;
+    return isClosedState(getSocketState(socket), socket, half_close);
+}
+
+bool isSocketPeerClosed(const Poco::Net::StreamSocket & socket, PeerHalfClose half_close)
+{
+    return isClosedState(getSocketState(socket), Socket(socket.impl()->sockfd()), half_close);
 }
 
 #if USE_SSL
 
 bool isSSLPeerClosed(ssl_st * ssl)
 {
-    return getSSLSocketState(ssl) == SocketState::Closed;
+    return isClosedState(getSSLSocketState(ssl), Socket(static_cast<Socket::Handle>(SSL_get_fd(ssl))), PeerHalfClose::Disconnected);
 }
 
 #endif
