@@ -1121,6 +1121,23 @@ static const JoinNode * findLateralJoinWithRightSideContaining(const IQueryTreeN
     return nullptr;
 }
 
+/// How `qualifierBindsToJoinSubtree` reads the leading parts of an identifier.
+enum class QualifierBinding : UInt8
+{
+    /// The first part is an alias, or the first parts are a table name or a materialized CTE name.
+    TableName,
+    /// `db.table`; an expression needs a part left for the column.
+    DatabaseAndTableName,
+    /// `db.table` with or without a column part; only to retry a side that `TableName` pruned.
+    DatabaseAndTableNameRescue,
+};
+
+static bool qualifierBindsToJoinSubtree(
+    const TableExpressionNodePtr & join_tree_node,
+    const IdentifierLookup & identifier_lookup,
+    const IdentifierResolveScope & scope,
+    QualifierBinding binding);
+
 /** SQL says an alias replaces the name of the table it stands for, so `t.x` does not refer to `t AS c`.
   * ClickHouse accepts both spellings, which is harmless while the name means nothing else in the query.
   * Inside a subquery it is not: an enclosing query that selects from `t` gives `t.x` a second reading,
@@ -1430,6 +1447,12 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
               */
             const bool prefer_left_table = outer_scope->joins_count == 1
                 && outer_scope->context->getSettingsRef()[Setting::single_join_prefer_left_table];
+            const bool prefer_alias_over_subcolumn
+                = outer_scope->context->getSettingsRef()[Setting::analyzer_compatibility_prefer_alias_over_subcolumn];
+
+            /// The lookup of the identifier in the enclosing query, which reads it as an expression.
+            IdentifierLookup outer_expression_lookup{identifier, IdentifierLookupContext::EXPRESSION};
+            outer_expression_lookup.initial_scope = identifier_lookup.initial_scope ? identifier_lookup.initial_scope : &scope;
 
             /// The reading of a subtree of the join tree, and the table expression whose column binds the identifier
             /// there, if it is known and the identifier names the column of that table expression by its whole name.
@@ -1509,8 +1532,38 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
 
                 if (const auto * join_node = node->as<JoinNode>())
                 {
-                    auto left = join_tree_reading(join_node->getLeftTableExpressionNode());
-                    auto right = join_tree_reading(join_node->getRightTableExpressionNode());
+                    /** With `analyzer_compatibility_prefer_alias_over_subcolumn`, `tryResolveIdentifierFromJoin` restricts
+                      * a compound identifier to the side whose alias or table name its first part is, and tries the other
+                      * side only by a `database.table` reading when the restricted side does not resolve it. The probe
+                      * prunes the sides the same way, or a column of the pruned side could decide the reading, e.g. the
+                      * left side with `single_join_prefer_left_table`, while the lookup reads the other side.
+                      * The enclosing query reads the qualifier as an expression, so the pruning is decided for an
+                      * expression lookup even when the qualifier belongs to a matcher here.
+                      */
+                    const auto left_node = join_node->getLeftTableExpressionNodeTyped();
+                    const auto right_node = join_node->getRightTableExpressionNodeTyped();
+                    bool binds_left = true;
+                    bool binds_right = true;
+                    if (prefer_alias_over_subcolumn && identifier.getPartsSize() > 1)
+                    {
+                        binds_left = qualifierBindsToJoinSubtree(left_node, outer_expression_lookup, *outer_scope, QualifierBinding::TableName);
+                        binds_right = qualifierBindsToJoinSubtree(right_node, outer_expression_lookup, *outer_scope, QualifierBinding::TableName);
+                    }
+
+                    JoinTreeBinding left;
+                    JoinTreeBinding right;
+                    if (binds_left || !binds_right)
+                        left = join_tree_reading(left_node);
+                    if (!binds_left || binds_right)
+                        right = join_tree_reading(right_node);
+
+                    if (binds_left != binds_right && left.reading == JoinTreeReading::ABSENT && right.reading == JoinTreeReading::ABSENT)
+                    {
+                        if (binds_left && qualifierBindsToJoinSubtree(right_node, outer_expression_lookup, *outer_scope, QualifierBinding::DatabaseAndTableNameRescue))
+                            right = join_tree_reading(right_node);
+                        else if (binds_right && qualifierBindsToJoinSubtree(left_node, outer_expression_lookup, *outer_scope, QualifierBinding::DatabaseAndTableNameRescue))
+                            left = join_tree_reading(left_node);
+                    }
 
                     bool left_wins = prefer_left_table || sides_are_equated_inner_join_keys(*join_node, left, right);
                     if (join_node->isUsingJoinExpression())
@@ -1603,8 +1656,6 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                   * names another column then, which an equal table expression does not bind the same way, so that
                   * reading has no source.
                   */
-                const bool prefer_alias_over_subcolumn
-                    = outer_scope->context->getSettingsRef()[Setting::analyzer_compatibility_prefer_alias_over_subcolumn];
                 const bool allow_table_paths = outer_scope->context->getSettingsRef()[Setting::enable_table_namespaces];
 
                 /** The numbers of leading parts of the identifier that address the table expression in the enclosing query,
@@ -3056,16 +3107,6 @@ void SemiAntiJoinSideChecker::throwIfTableAccessDenied(
         scope_node.formatASTForErrorMessage());
 }
 
-/// How `qualifierBindsToJoinSubtree` reads the leading parts of an identifier.
-enum class QualifierBinding : UInt8
-{
-    /// The first part is an alias, or the first parts are a table name or a materialized CTE name.
-    TableName,
-    /// `db.table`; an expression needs a part left for the column.
-    DatabaseAndTableName,
-    /// `db.table` with or without a column part; only to retry a side that `TableName` pruned.
-    DatabaseAndTableNameRescue,
-};
 
 /// Whether the leading parts of the identifier name a table expression of the subtree, read as `binding` says.
 /// The database-qualified readings are weaker and must not compete with a successful alias / table-name resolution.
