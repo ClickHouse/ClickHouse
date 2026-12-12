@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -282,7 +283,8 @@ public:
     /// `SplitBlock` ignores `bloom_filter_hash_functions_`: it sets `SplitBlockBloomFilter::BITS_PER_KEY` bits per key.
     ApproximateSetRuntimeFilter(UInt64 bytes_limit_, UInt64 bloom_filter_hash_functions_, Layout layout = Layout::SplitBlock);
 
-    void insert(ColumnPtr values, size_t first_row = 0);
+    /// Takes the keys of the rows from `first_row` on, at most `max_rows` of them.
+    void insert(ColumnPtr values, size_t first_row = 0, size_t max_rows = std::numeric_limits<size_t>::max());
     /// Sets `rows_passed` to the number of rows that passed the filter: the bloom probe counts the
     /// matches while filling the mask, so the caller must not rescan the mask to collect stats.
     ColumnPtr find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const;
@@ -312,7 +314,7 @@ public:
     static ApproximateSetRuntimeFilter deserialize(ReadBuffer & in, const RuntimeFilterGeometry & geometry);
 
 private:
-    void insertIntoBloomFilter(const ColumnPtr & values, size_t first_row);
+    void insertIntoBloomFilter(const ColumnPtr & values, size_t first_row, size_t max_rows);
 
     std::variant<SplitBlockBloomFilter, BloomFilter> bloom_filter;
 };
@@ -454,7 +456,7 @@ private:
     void switchToDenseBitset(Filter & filter, const ColumnPtr & block, size_t first_row);
     ApproximateSetRuntimeFilter * switchToApproximateFilter(Filter & filter, const ColumnPtr & block = nullptr, size_t first_row = 0);
 
-    /// Inserts `values` in parts and checks `bloom_filter_saturation` in between.
+    /// Inserts `values`, giving the rows to the Bloom filter in parts, and checks `bloom_filter_saturation` in between.
     void insertUntilBloomFilterSaturated(const ColumnPtr & values);
 
     /// Disables approximate filter if it is likely to have bad selectivity.
