@@ -563,6 +563,35 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> findReorderableS
     return res;
 }
 
+UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ExpressionActions::findLazyExecutedNodesThatCannotBeExecutedOnMoreRows(
+    const ActionsDAG & actions_dag, const ExpressionActionsSettings & settings)
+{
+    std::unordered_map<const ActionsDAG::Node *, size_t> short_circuit_eager_arguments;
+    auto lazy_executed_nodes = processShortCircuitFunctions(
+        actions_dag,
+        settings.short_circuit_function_evaluation,
+        settings.short_circuit_function_evaluation_reorder_arguments,
+        short_circuit_eager_arguments);
+
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> res;
+    if (lazy_executed_nodes.empty())
+        return res;
+
+    std::unordered_map<const ActionsDAG::Node *, bool> cache;
+    for (const auto & node : actions_dag.getNodes())
+    {
+        /// The column of a lazily executed function is passed through aliases as is.
+        const auto * function = &node;
+        while (function->type == ActionsDAG::ActionType::ALIAS)
+            function = function->children.front();
+
+        if (lazy_executed_nodes.contains(function) && !canBeExecutedOnMoreRows(function, lazy_executed_nodes, cache))
+            res.insert(&node);
+    }
+
+    return res;
+}
+
 void ExpressionActions::linearizeActions(
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & reorderable_short_circuit_arguments,

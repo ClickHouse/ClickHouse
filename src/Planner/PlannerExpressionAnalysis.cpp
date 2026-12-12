@@ -745,7 +745,7 @@ PlannerExpressionsAnalysisResult buildExpressionAnalysisResult(const QueryTreeNo
 {
     auto & query_node = query_tree->as<QueryNode &>();
 
-    ActionsChain actions_chain;
+    ActionsChain actions_chain(ExpressionActionsSettings(planner_context->getQueryContext()));
 
     ColumnsWithTypeAndName current_output_columns = join_tree_input_columns;
 
