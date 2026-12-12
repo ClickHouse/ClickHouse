@@ -218,14 +218,15 @@ void writeQueryConditionCachePayloadFrame(WriteBuffer & out, const std::vector<Q
         writeStringBinary(entry.part_name, payload);
         writeVarUInt(entry.condition_hash, payload);
         writeStringBinary(entry.condition, payload);
+        /// The mark count precedes the ranges, so the reader checks each range before it keeps it.
+        writeVarUInt(entry.marks_count, payload);
+        writeBinary(entry.has_final_mark, payload);
         writeVarUInt(entry.unmatched_marks.size(), payload);
         for (const auto & range : entry.unmatched_marks)
         {
             writeVarUInt(range.begin, payload);
             writeVarUInt(range.end, payload);
         }
-        writeVarUInt(entry.marks_count, payload);
-        writeBinary(entry.has_final_mark, payload);
     }
     payload.finalize();
     writeTaskStatusPayloadFrame(out, TASK_STATUS_PAYLOAD_QUERY_CONDITION_CACHE, payload.stringView());
@@ -244,14 +245,6 @@ std::vector<QueryConditionCacheDelta::Entry> readQueryConditionCachePayload(Read
         readStringBinary(entry.part_name, in);
         readVarUInt(entry.condition_hash, in);
         readStringBinary(entry.condition, in);
-        size_t num_ranges = 0;
-        readVarUInt(num_ranges, in);
-        for (size_t j = 0; j < num_ranges; ++j)
-        {
-            auto & range = entry.unmatched_marks.emplace_back();
-            readVarUInt(range.begin, in);
-            readVarUInt(range.end, in);
-        }
         readVarUInt(entry.marks_count, in);
         readBinary(entry.has_final_mark, in);
 
@@ -259,12 +252,23 @@ std::vector<QueryConditionCacheDelta::Entry> readQueryConditionCachePayload(Read
         if (entry.has_final_mark && entry.marks_count == 0)
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "Query condition cache entry for part {} has a final mark but no marks", entry.part_name);
-        for (const auto & range : entry.unmatched_marks)
+
+        /// Disjoint ranges are never more than the marks.
+        size_t num_ranges = 0;
+        readVarUInt(num_ranges, in);
+        if (num_ranges > entry.marks_count)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Query condition cache entry for part {} has {} mark ranges for {} marks", entry.part_name, num_ranges, entry.marks_count);
+        for (size_t j = 0; j < num_ranges; ++j)
         {
+            MarkRange range{};
+            readVarUInt(range.begin, in);
+            readVarUInt(range.end, in);
             if (range.begin > range.end || range.end > entry.marks_count)
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "Query condition cache entry for part {} has mark range [{}, {}) outside of {} marks",
                     entry.part_name, range.begin, range.end, entry.marks_count);
+            entry.unmatched_marks.push_back(range);
         }
     }
     return entries;

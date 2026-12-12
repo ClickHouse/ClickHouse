@@ -268,7 +268,8 @@ TEST(TaskStatusSerialization, QueryConditionCachePayloadRejectsInconsistentMarks
     for (const auto & bad : {
              make_entry({}, 0, true),         /// final mark without marks
              make_entry({{0, 11}}, 10, false), /// range past the last mark
-             make_entry({reversed}, 10, false)}) /// reversed range
+             make_entry({reversed}, 10, false), /// reversed range
+             make_entry({{0, 0}, {0, 0}, {0, 0}}, 2, false)}) /// more ranges than marks
     {
         auto in = makeStatus();
         in.query_condition_cache_entries.push_back(bad);
