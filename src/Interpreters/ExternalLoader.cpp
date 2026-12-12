@@ -456,6 +456,8 @@ public:
     /// Sets new configurations for all the objects.
     void setConfiguration(const std::function<ObjectConfigsPtr()> & read_configs)
     {
+        /// Objects removed from the configuration are destroyed after `mutex` and `config_mutex` are unlocked.
+        std::vector<LoadablePtr> removed_objects;
         std::lock_guard config_lock{config_mutex};
         auto new_configs = read_configs();
 
@@ -531,6 +533,7 @@ public:
                 if (info.loaded() || info.isLoading())
                     LOG_TRACE(log, "Unloading '{}' because its configuration has been removed or detached", name);
                 cancelLoading(info);
+                removed_objects.push_back(std::move(info.object));
                 infos.erase(it);
             }
         }
@@ -704,16 +707,21 @@ public:
 
     bool unload(const String & name)
     {
+        LoadablePtr object; /// Destroyed after `mutex` is unlocked.
         std::lock_guard lock{mutex};
         Info * info = getInfo(name);
+        if (info)
+            object = info->object;
         return unload(info);
     }
 
     void unloadAll()
     {
+        std::vector<LoadablePtr> objects; /// Destroyed after `mutex` is unlocked.
         std::lock_guard lock{mutex};
         for (auto & [_, info] : infos)
         {
+            objects.push_back(info.object);
             unload(&info);
         }
     }
@@ -1173,9 +1181,17 @@ private:
             {
                 LoadingGuardForAsyncLoad lock(async, mutex);
                 saveResultOfLoadingSingleObject(name, loading_id, info->object, new_object, new_exception, info->error_count, lock);
-                finishLoadingSingleObject(name, loading_id, lock);
             }
             event.notify_all();
+
+            /// Destroy the previous version or a discarded result before this thread is reported as finished,
+            /// because startLoading() joins finished threads with `mutex` locked.
+            info.reset();
+            previous_version_as_base_for_loading.reset();
+            new_object.reset();
+
+            LoadingGuardForAsyncLoad lock(async, mutex);
+            finishLoadingSingleObject(name, loading_id, lock);
         }
         catch (...)
         {
