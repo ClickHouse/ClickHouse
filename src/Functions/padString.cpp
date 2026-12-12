@@ -214,7 +214,7 @@ namespace
 
     private:
         template <typename SourceStrings>
-        void executeForSource(SourceStrings && strings, const ColumnPtr & column_length, const String & pad_string, StringSink & res_sink) const
+        ALWAYS_INLINE void executeForSource(SourceStrings && strings, const ColumnPtr & column_length, const String & pad_string, StringSink & res_sink) const
         {
             const auto & chars = strings.getElements();
             bool is_actually_utf8 = is_utf8
