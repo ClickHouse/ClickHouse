@@ -1,0 +1,180 @@
+Export the CFI type test constants (size, bit mask, inline bits) as absolute symbols on AArch64 ELF too, as
+LowerTypeTests does on x86-64 ELF, so that they are not in the ThinLTO summary that lld hashes into the cache key of
+every module that checks the type. The alignment stays in the summary: AArch64 has no relocation for a rotate amount.
+The AArch64 backend materializes such a symbol with MOVZ/MOVK, which the linker resolves in a position-independent
+executable too. GlobalISel and FastISel, which select `optnone` functions, leave such a symbol to SelectionDAG.
+-mllvm -lowertypetests-aarch64-absolute-constants=0 restores the stock code.
+Carried until LLVM has an equivalent upstream, which also needs the AArch64 checks of
+llvm/test/Transforms/LowerTypeTests/{export-allones,export-bytearray,export-inline,import}.ll updated.
+
+diff --git a/llvm/lib/Target/AArch64/AArch64FastISel.cpp b/llvm/lib/Target/AArch64/AArch64FastISel.cpp
+index caa0983..a7b50a7 100644
+--- a/llvm/lib/Target/AArch64/AArch64FastISel.cpp
++++ b/llvm/lib/Target/AArch64/AArch64FastISel.cpp
+@@ -439,6 +439,10 @@ Register AArch64FastISel::materializeGV(const GlobalValue *GV) {
+   if (GV->isThreadLocal())
+     return Register();
+ 
++  // Can't handle !absolute_symbol references yet.
++  if (GV->isAbsoluteSymbolRef())
++    return Register();
++
+   // MachO still uses GOT for large code-model accesses, but ELF requires
+   // movz/movk sequences, which FastISel doesn't handle yet.
+   if (!Subtarget->useSmallAddressing() && !Subtarget->isTargetMachO())
+diff --git a/llvm/lib/Target/AArch64/AArch64ISelLowering.cpp b/llvm/lib/Target/AArch64/AArch64ISelLowering.cpp
+index 8198a05..ac13f3e 100644
+--- a/llvm/lib/Target/AArch64/AArch64ISelLowering.cpp
++++ b/llvm/lib/Target/AArch64/AArch64ISelLowering.cpp
+@@ -60,6 +60,7 @@
+ #include "llvm/CodeGen/ValueTypes.h"
+ #include "llvm/CodeGenTypes/MachineValueType.h"
+ #include "llvm/IR/Attributes.h"
++#include "llvm/IR/ConstantRange.h"
+ #include "llvm/IR/Constants.h"
+ #include "llvm/IR/DataLayout.h"
+ #include "llvm/IR/DebugLoc.h"
+@@ -11188,6 +11189,35 @@ SDValue AArch64TargetLowering::LowerGlobalAddress(SDValue Op,
+                                                   SelectionDAG &DAG) const {
+   GlobalAddressSDNode *GN = cast<GlobalAddressSDNode>(Op);
+   const GlobalValue *GV = GN->getGlobal();
++
++  // An absolute symbol is a value, not an address, so neither ADRP nor the GOT
++  // applies: materialize it with MOVZ/MOVK, as few as its range allows.
++  if (std::optional<ConstantRange> CR = GV->getAbsoluteSymbolRange();
++      CR && Subtarget->isTargetELF()) {
++    SDLoc DL(GN);
++    EVT PtrVT = getPointerTy(DAG.getDataLayout());
++    auto Sym = [&](unsigned Flags) {
++      return DAG.getTargetGlobalAddress(GV, DL, PtrVT, GN->getOffset(), Flags);
++    };
++    auto Shift = [&](unsigned Amount) {
++      return DAG.getTargetConstant(Amount, DL, MVT::i32);
++    };
++    if (CR->getUnsignedMax().ult(1ULL << 16))
++      return SDValue(DAG.getMachineNode(AArch64::MOVZXi, DL, PtrVT,
++                                        Sym(AArch64II::MO_G0), Shift(0)),
++                     0);
++    if (CR->getUnsignedMax().ult(1ULL << 32)) {
++      SDValue Hi(DAG.getMachineNode(AArch64::MOVZXi, DL, PtrVT,
++                                    Sym(AArch64II::MO_G1), Shift(16)),
++                 0);
++      return SDValue(DAG.getMachineNode(AArch64::MOVKXi, DL, PtrVT, Hi,
++                                        Sym(AArch64II::MO_G0 | AArch64II::MO_NC),
++                                        Shift(0)),
++                     0);
++    }
++    return getAddrLarge(GN, DAG);
++  }
++
+   unsigned OpFlags = Subtarget->ClassifyGlobalReference(GV, getTargetMachine());
+ 
+   if (OpFlags != AArch64II::MO_NO_FLAG)
+diff --git a/llvm/lib/Target/AArch64/GISel/AArch64InstructionSelector.cpp b/llvm/lib/Target/AArch64/GISel/AArch64InstructionSelector.cpp
+index 7fa788e..db86992 100644
+--- a/llvm/lib/Target/AArch64/GISel/AArch64InstructionSelector.cpp
++++ b/llvm/lib/Target/AArch64/GISel/AArch64InstructionSelector.cpp
+@@ -2921,6 +2921,8 @@ bool AArch64InstructionSelector::select(MachineInstr &I) {
+           return false;
+         return selectTLSGlobalValue(I, MRI);
+       }
++      if (GV->isAbsoluteSymbolRef())
++        return false;
+       OpFlags = STI.ClassifyGlobalReference(GV, TM);
+     }
+ 
+diff --git a/llvm/lib/Target/AArch64/GISel/AArch64LegalizerInfo.cpp b/llvm/lib/Target/AArch64/GISel/AArch64LegalizerInfo.cpp
+index b076f38..f6e1248 100644
+--- a/llvm/lib/Target/AArch64/GISel/AArch64LegalizerInfo.cpp
++++ b/llvm/lib/Target/AArch64/GISel/AArch64LegalizerInfo.cpp
+@@ -1730,6 +1730,10 @@ bool AArch64LegalizerInfo::legalizeSmallCMGlobalValue(
+   if (GV->isThreadLocal())
+     return true; // Don't want to modify TLS vars.
+ 
++  // An absolute symbol is a value, not an address: leave it to SelectionDAG.
++  if (GV->isAbsoluteSymbolRef())
++    return false;
++
+   auto &TM = ST->getTargetLowering()->getTargetMachine();
+   unsigned OpFlags = ST->ClassifyGlobalReference(GV, TM);
+ 
+diff --git a/llvm/lib/Transforms/IPO/LowerTypeTests.cpp b/llvm/lib/Transforms/IPO/LowerTypeTests.cpp
+index 7c045c9..c05773f 100644
+--- a/llvm/lib/Transforms/IPO/LowerTypeTests.cpp
++++ b/llvm/lib/Transforms/IPO/LowerTypeTests.cpp
+@@ -100,6 +100,11 @@ STATISTIC(NumByteArraysCreated, "Number of byte arrays created");
+ STATISTIC(NumTypeTestCallsLowered, "Number of type test calls lowered");
+ STATISTIC(NumTypeIdDisjointSets, "Number of disjoint sets of type identifiers");
+ 
++static cl::opt<bool> ClAArch64AbsoluteConstants(
++    "lowertypetests-aarch64-absolute-constants", cl::Hidden, cl::init(true),
++    cl::desc("Export type test constants as absolute symbols on AArch64 ELF, "
++             "as on x86, instead of in the summary"));
++
+ static cl::opt<bool> AvoidReuse(
+     "lowertypetests-avoid-reuse",
+     cl::desc("Try to avoid reuse of byte array addresses using aliases"),
+@@ -498,6 +503,7 @@ class LowerTypeTestsModule {
+   bool CrossDsoCfi = M.getModuleFlag("Cross-DSO CFI") != nullptr;
+ 
+   bool shouldExportConstantsAsAbsoluteSymbols();
++  bool shouldExportConstantAsAbsoluteSymbol(StringRef Name);
+   uint8_t *exportTypeId(StringRef TypeId, const TypeIdLowering &TIL);
+   TypeIdLowering importTypeId(StringRef TypeId);
+   void importTypeTest(CallInst *CI);
+@@ -891,10 +897,20 @@ void LowerTypeTestsModule::buildBitSetsFromGlobalVariables(
+ }
+ 
+ bool LowerTypeTestsModule::shouldExportConstantsAsAbsoluteSymbols() {
+-  return (Arch == Triple::x86 || Arch == Triple::x86_64) &&
++  return (Arch == Triple::x86 || Arch == Triple::x86_64 ||
++          (ClAArch64AbsoluteConstants &&
++           (Arch == Triple::aarch64 || Arch == Triple::aarch64_be))) &&
+          ObjectFormat == Triple::ELF;
+ }
+ 
++bool LowerTypeTestsModule::shouldExportConstantAsAbsoluteSymbol(
++    StringRef Name) {
++  // AArch64 has no relocation for the rotate amount of ROR.
++  return shouldExportConstantsAsAbsoluteSymbols() &&
++         !(Name == "align" &&
++           (Arch == Triple::aarch64 || Arch == Triple::aarch64_be));
++}
++
+ /// Export the given type identifier so that ThinLTO backends may import it.
+ /// Type identifiers are exported by adding coarse-grained information about how
+ /// to test the type identifier to the summary, and creating symbols in the
+@@ -917,7 +933,7 @@ uint8_t *LowerTypeTestsModule::exportTypeId(StringRef TypeId,
+   };
+ 
+   auto ExportConstant = [&](StringRef Name, uint64_t &Storage, Constant *C) {
+-    if (shouldExportConstantsAsAbsoluteSymbols())
++    if (shouldExportConstantAsAbsoluteSymbol(Name))
+       ExportGlobal(Name, ConstantExpr::getIntToPtr(C, PtrTy));
+     else
+       Storage = cast<ConstantInt>(C)->getZExtValue();
+@@ -935,8 +951,14 @@ uint8_t *LowerTypeTestsModule::exportTypeId(StringRef TypeId,
+     uint64_t BitSize = cast<ConstantInt>(TIL.SizeM1)->getZExtValue() + 1;
+     if (TIL.TheKind == TypeTestResolution::Inline)
+       TTRes.SizeM1BitWidth = (BitSize <= 32) ? 5 : 6;
++    else if (BitSize <= 128)
++      TTRes.SizeM1BitWidth = 7;
++    else if (BitSize <= 65536 && shouldExportConstantsAsAbsoluteSymbols() &&
++             (Arch == Triple::aarch64 || Arch == Triple::aarch64_be))
++      // A 16-bit absolute symbol takes one MOVZ on AArch64.
++      TTRes.SizeM1BitWidth = 16;
+     else
+-      TTRes.SizeM1BitWidth = (BitSize <= 128) ? 7 : 32;
++      TTRes.SizeM1BitWidth = 32;
+   }
+ 
+   if (TIL.TheKind == TypeTestResolution::ByteArray) {
+@@ -974,7 +996,7 @@ LowerTypeTestsModule::importTypeId(StringRef TypeId) {
+ 
+   auto ImportConstant = [&](StringRef Name, uint64_t Const, unsigned AbsWidth,
+                             Type *Ty) {
+-    if (!shouldExportConstantsAsAbsoluteSymbols()) {
++    if (!shouldExportConstantAsAbsoluteSymbol(Name)) {
+       Constant *C =
+           ConstantInt::get(isa<IntegerType>(Ty) ? Ty : Int64Ty, Const);
+       if (!isa<IntegerType>(Ty))
