@@ -2,14 +2,14 @@
 slug: /clickstack/observability/faq
 title: 'Preguntas frecuentes sobre ClickHouse Observability'
 sidebarTitle: 'Preguntas frecuentes'
-description: 'Preguntas frecuentes sobre ClickHouse Observability totalmente gestionado y autogestionado, la recopilación de datos, las alertas, los dashboards y el descubrimiento de métricas.'
+description: 'Preguntas frecuentes sobre ClickHouse Observability totalmente gestionado y autogestionado, la recopilación de datos, la facturación, las alertas, los paneles de control y el descubrimiento de métricas.'
 doc_type: 'guide'
-keywords: ['ClickHouse Observability', 'preguntas frecuentes', 'alertas', 'dashboards', 'desgloses', 'descubrimiento de métricas']
+keywords: ['ClickHouse Observability', 'preguntas frecuentes', 'facturación', 'precios', 'alertas', 'paneles de control', 'desgloses', 'descubrimiento de métricas']
 ---
 
 import { BetaBadge } from "/snippets/es/components/BetaBadge/BetaBadge.jsx";
 
-En esta página se explican los modos totalmente gestionado y autogestionado de ClickHouse Observability, y se responden preguntas frecuentes sobre la recopilación de datos, las alertas, los dashboards y el descubrimiento de métricas.
+En esta página se explican los modos totalmente gestionado y autogestionado de ClickHouse Observability, y se responden preguntas frecuentes sobre la recopilación de datos, la facturación, las alertas, los paneles de control y el descubrimiento de métricas.
 
 ## Implementación y recopilación de datos {#data-collection}
 
@@ -41,6 +41,12 @@ En esta página se explican los modos totalmente gestionado y autogestionado de 
   Siga el formato de endpoint que requiera la herramienta que utilice. Los [datos de ejemplo y demos](/es/clickstack/observability/example-datasets) incluyen ejemplos de configuración para cada herramienta.
 </Accordion>
 
+<Accordion title="¿Cómo se factura ClickHouse Observability?">
+  **Totalmente gestionado:** Usted paga por la telemetría que envía, no por la capacidad de cómputo ni el almacenamiento. Los logs y las trazas se facturan según su volumen sin comprimir, y las métricas, según el número de puntos de datos y no por serie temporal. Durante la beta pública, los datos se conservan durante 30 días. Para conocer las tarifas vigentes, consulte [precios de ClickHouse](https://clickhouse.com/pricing).
+
+  **Autogestionado:** Usted paga por la capacidad de cómputo y el almacenamiento de su servicio de ClickHouse Cloud. Los precios son los mismos que los de Managed ClickStack, el nombre anterior de esta opción. Consulte [precios de ClickHouse Cloud](/es/products/cloud/reference/billing/billing-overview).
+</Accordion>
+
 ## Alertas {#alerting}
 
 <Accordion title="¿Qué tipos de alertas admite ClickHouse Observability?">
@@ -58,27 +64,27 @@ En esta página se explican los modos totalmente gestionado y autogestionado de 
   Para los cálculos que requieren SQL, utilice una [alerta de gráfico basada en SQL](/es/clickstack/observability/features/alerts#sql-based-alerts). Las alertas SQL admiten gráficos de línea, de Barra Apilada y de Número. Guarde el dashboard para activar la alerta.
 </Accordion>
 
-## Dashboards y desgloses {#dashboards-and-drill-downs}
+## Paneles de control y desgloses {#dashboards-and-drill-downs}
 
 <Accordion title="¿Se incluyen dashboards prediseñados?">
-  Sí. Abra **Dashboards** para encontrar los dashboards predefinidos **Services**, **Kubernetes** y **LLM**. Estos dashboards muestran datos cuando se está ingestando la telemetría correspondiente y el intervalo de tiempo seleccionado incluye esos datos.
+  Sí. Abra **Paneles de control** para encontrar los paneles de control predefinidos **Services**, **Kubernetes** y **LLM**. Estos paneles de control muestran datos cuando se está ingestando la telemetría correspondiente y el intervalo de tiempo seleccionado incluye esos datos.
 
-  También puede crear dashboards personalizados a partir de los logs, trazas y métricas que haya ingerido. Consulte [Dashboards](/es/clickstack/observability/features/dashboards/overview) para saber cómo crear gráficos y organizarlos en dashboards.
+  También puede crear paneles de control personalizados a partir de los logs, trazas y métricas que haya ingerido. Consulte [Paneles de control](/es/clickstack/observability/features/dashboards/overview) para saber cómo crear gráficos y organizarlos en paneles de control.
 </Accordion>
 
 <Accordion title="¿ClickHouse Observability admite dashboards parametrizados o variables del panel?">
-  Sí, ClickHouse Observability admite dashboards parametrizados mediante filtros personalizados y variables, que se pueblan con datos consultados desde ClickHouse. Estos filtros le permiten acotar dinámicamente algunos o todos los paneles de un cuadro de mando a un valor específico (por ejemplo, un nombre de servicio, un entorno o un host).
+  Sí, ClickHouse Observability admite paneles de control parametrizados mediante filtros personalizados y variables, que se pueblan con datos consultados desde ClickHouse. Estos filtros le permiten acotar dinámicamente algunos o todos los bloques de un panel de control a un valor específico (por ejemplo, un nombre de servicio, un entorno o un host).
 
-  Para obtener más información sobre cómo crear dashboards y aplicar filtros, consulte [Dashboards](/es/clickstack/observability/features/dashboards/overview).
+  Para obtener más información sobre cómo crear paneles de control y aplicar filtros, consulte [Paneles de control](/es/clickstack/observability/features/dashboards/overview).
 </Accordion>
 
 <Accordion title="¿Qué opciones de desglose hay disponibles?">
   ClickHouse Observability admite los siguientes flujos de trabajo de desglose:
 
-  * [Filtrado a nivel de dashboard](/es/clickstack/observability/features/dashboards/overview#filter-dashboards): los filtros Lucene o SQL a nivel de dashboard se aplican a los paneles del cuadro de mando que tienen habilitada la opción **Apply filters**. También puede ajustar el intervalo de tiempo del dashboard.
-  * Filtros personalizados de dashboard: los dashboards personalizados admiten controles de filtro explícitos que se rellenan con valores de sus datos, lo que permite a los usuarios acotar los paneles del cuadro de mando afectados sin tener que escribir consultas manualmente.
-  * Ver eventos con un clic: al hacer clic en los datos de un panel del cuadro de mando y seleccionar **View Events**, se abre la página [Búsqueda](/es/clickstack/observability/features/search) con los filtros correspondientes para los datos de logs y de trazas.
-  * [Desgloses al hacer clic en una fila de tabla](/es/clickstack/observability/features/dashboards/row-click-drilldowns): un panel de tabla del cuadro de mando puede configurarse para que, al hacer clic en una fila, se abra la página Búsqueda u otro dashboard y los valores de la fila se trasladen como filtros. Esto permite flujos de trabajo de varios niveles, como un inventario de servicios desde el que se accede al dashboard de detalle de cada servicio.
+  * [Filtrado a nivel de panel de control](/es/clickstack/observability/features/dashboards/overview#filter-dashboards): los filtros Lucene o SQL y los ajustes del intervalo de tiempo aplicados a nivel de panel de control se propagan a los bloques creados con el creador de gráficos. Los bloques de SQL sin procesar solo los aplican mediante [parámetros de consulta](/es/clickstack/observability/features/dashboards/sql-visualizations#query-parameters) y [macros](/es/clickstack/observability/features/dashboards/sql-visualizations#macros), mientras que los bloques de PromQL aplican el intervalo de tiempo, pero no los filtros Lucene o SQL.
+  * Filtros personalizados de panel de control: los paneles de control personalizados admiten controles de filtro explícitos que se rellenan con valores de sus datos, lo que permite a los usuarios acotar los bloques del panel de control afectados sin tener que escribir consultas manualmente.
+  * Ver eventos con un clic: al hacer clic en los datos de un bloque del panel de control y seleccionar **View Events**, se abre la página [Búsqueda](/es/clickstack/observability/features/search) con los filtros correspondientes para los datos de logs y de trazas.
+  * [Desgloses al hacer clic en una fila de tabla](/es/clickstack/observability/features/dashboards/row-click-drilldowns): un bloque de tabla del panel de control puede configurarse para que, al hacer clic en una fila, se abra la página Búsqueda u otro panel de control y los valores de la fila se trasladen como filtros. Esto permite flujos de trabajo de varios niveles, como un inventario de servicios desde el que se accede al panel de control de detalle de cada servicio.
 
   <Note>
     Use [Búsqueda](/es/clickstack/observability/features/search) para inspeccionar logs y trazas individuales. Use el Explorador de Gráficos para explorar métricas.

@@ -619,17 +619,19 @@ ALWAYS_INLINE inline unsigned __int128 divmod_1e18(unsigned __int128 n, uint64_t
     return q;
 }
 
-/// Divide a 256-bit value by 10^18 in place and return the remainder, one limb at a time from the
+/// Divide a 256-bit or a 512-bit value by 10^18 in place and return the remainder, one limb at a time from the
 /// most significant one down. `wide::integer` divides bit by bit, which is ~70 times slower.
 /// The quotient of every step fits into a limb because the previous remainder is below 10^18.
-ALWAYS_INLINE inline uint64_t divmod_1e18(UInt256 & value)
+template <size_t Bits>
+ALWAYS_INLINE inline uint64_t divmod_1e18(wide::integer<Bits, unsigned> & value)
 {
+    using Integer = wide::integer<Bits, unsigned>;
     uint64_t remainder = 0;
-    for (unsigned i = 4; i > 0; --i)
+    for (unsigned i = Bits / 64; i > 0; --i)
     {
         unsigned __int128 current
-            = (static_cast<unsigned __int128>(remainder) << 64) | value.items[UInt256::_impl::little(i - 1)];
-        value.items[UInt256::_impl::little(i - 1)] = static_cast<uint64_t>(divmod_1e18(current, remainder));
+            = (static_cast<unsigned __int128>(remainder) << 64) | value.items[Integer::_impl::little(i - 1)];
+        value.items[Integer::_impl::little(i - 1)] = static_cast<uint64_t>(divmod_1e18(current, remainder));
     }
     return remainder;
 }
@@ -1005,6 +1007,37 @@ ALWAYS_INLINE inline char * writeSIntText(const T & x, char * pos)
         return writeUIntText(UnsignedT(value), pos);
     }
 }
+
+/// The 512-bit integers are rarely used, so their writers are small rather than fast: they call the writer
+/// of the 256-bit integers instead of having it inlined, and there is one copy of them.
+/// Groups of 18 digits are split off from the low end until the rest fits into 256 bits. Every division
+/// by 10^18 removes almost 60 bits, so five of them bring any 512-bit value below 2^256.
+NO_INLINE char * writeUInt512Text(UInt512 x, char * p)
+{
+    uint64_t groups[5];
+    size_t num_groups = 0;
+
+    while (x.items[UInt512::_impl::little(7)] || x.items[UInt512::_impl::little(6)]
+        || x.items[UInt512::_impl::little(5)] || x.items[UInt512::_impl::little(4)])
+    {
+        groups[num_groups] = divmod_1e18(x);
+        ++num_groups;
+    }
+
+    p = itoa(
+        UInt256{x.items[UInt512::_impl::little(0)], x.items[UInt512::_impl::little(1)],
+                x.items[UInt512::_impl::little(2)], x.items[UInt512::_impl::little(3)]},
+        p);
+
+    while (num_groups)
+    {
+        --num_groups;
+        writeFixedDigits(groups[num_groups], 18, p);
+        p += 18;
+    }
+
+    return p;
+}
 }
 
 using itoa_impl::byteShift;
@@ -1053,9 +1086,24 @@ char * itoa(const Int256 & i, char * p)
     return writeSIntText(i, p);
 }
 
+char * itoa(const UInt512 & i, char * p)
+{
+    return writeUInt512Text(i, p);
+}
+
+char * itoa(const Int512 & i, char * p)
+{
+    /// The negation is done on the unsigned value, so that the minimal number, which has no positive
+    /// counterpart, gives its absolute value 2^511 as well.
+    if (i < 0)
+        return writeUInt512Text(-static_cast<UInt512>(i), writeLeadingMinus(p));
+
+    return writeUInt512Text(static_cast<UInt512>(i), p);
+}
+
 char * writeFixedDigits(UInt64 value, UInt32 width, char * p)
 {
-    chassert(width <= std::numeric_limits<UInt256>::digits10);
+    chassert(width <= std::numeric_limits<UInt512>::digits10);
 #if defined(__x86_64__)
     if (has_avx512_ifma && width >= 1 && width <= 19)
         return avx512ifma::fixedDigits(p, value, width);
@@ -1143,6 +1191,42 @@ char * writeFixedDigits(const UInt256 & value, UInt32 width, char * p)
     }
 
     return writeFixedDigitsAbove128(value, width, p);
+}
+
+char * writeFixedDigits(const UInt512 & value, UInt32 width, char * p)
+{
+    char * const end = p + width;
+    UInt512 rest = value;
+
+    const auto fits_into_256_bits = [&]
+    {
+        return rest.items[UInt512::_impl::little(7)] == 0 && rest.items[UInt512::_impl::little(6)] == 0
+            && rest.items[UInt512::_impl::little(5)] == 0 && rest.items[UInt512::_impl::little(4)] == 0;
+    };
+
+    /// Groups of 18 digits are split off from the low end while the rest does not fit into 256 bits.
+    while (width > 18 && !fits_into_256_bits())
+    {
+        uint64_t block = divmod_1e18(rest);
+        writeFixedDigits(block, 18, p + width - 18);
+        width -= 18;
+    }
+
+    if (fits_into_256_bits())
+    {
+        writeFixedDigits(
+            UInt256{rest.items[UInt512::_impl::little(0)], rest.items[UInt512::_impl::little(1)],
+                    rest.items[UInt512::_impl::little(2)], rest.items[UInt512::_impl::little(3)]},
+            width, p);
+    }
+    else
+    {
+        /// At most 18 digits are left, and they are the remainder of one more division.
+        uint64_t block = divmod_1e18(rest);
+        writeFixedDigits(block, width, p);
+    }
+
+    return end;
 }
 
 void setUseAVX512ItoaForTests([[maybe_unused]] bool value)
