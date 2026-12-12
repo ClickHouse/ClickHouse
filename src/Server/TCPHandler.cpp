@@ -3059,6 +3059,9 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         && explicitGroupByOverflowModeIsLost(passed_settings, state->query_context->getSettingsRef()))
         state->query_context->setSetting("group_by_overflow_mode", passed_settings.get("group_by_overflow_mode"));
 
+    if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
+        keepParallelReplicasSlice(passed_settings, *state->query_context);
+
     /// Sets the default database if it wasn't set earlier for the session context. This runs after
     /// the passed settings are applied, so the database explicitly carried by the query packet wins
     /// over a `database` setting that may have arrived with the passed settings; `setCurrentDatabase`

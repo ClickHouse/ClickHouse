@@ -216,8 +216,11 @@ void MultiplexedConnections::sendQuery(
     if (num_replicas > 1)
     {
         if (enable_offset_parallel_processing)
+        {
             /// Use multiple replicas for parallel query processing.
             modified_settings[Setting::parallel_replicas_count] = num_replicas;
+            markParallelReplicasSliceSettingsChanged(modified_settings);
+        }
 
         for (size_t i = 0; i < num_replicas; ++i)
         {
