@@ -28,11 +28,13 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
+#include <Storages/NamedCollectionsHelpers.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageDictionary.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageTimeSeries.h>
@@ -42,6 +44,7 @@
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ErrnoException.h>
+#include <Common/FailPoint.h>
 #include <Common/assert_cast.h>
 #include <Common/computeMaxTableNameLength.h>
 #include <Common/escapeForFileName.h>
@@ -89,6 +92,15 @@ namespace ErrorCodes
     extern const int TOO_MANY_TABLES;
     extern const int BAD_ARGUMENTS;
     extern const int SUPPORT_IS_DISABLED;
+    extern const int FAULT_INJECTED;
+}
+
+namespace FailPoints
+{
+    extern const char database_remove_detached_permanently_flag_fail[];
+    extern const char database_attach_table_fail_after_removing_detached_permanently_flag[];
+    extern const char database_rename_table_fail_before_create_in_destination[];
+    extern const char database_rename_table_fail_before_removing_source_metadata[];
 }
 
 
@@ -136,8 +148,14 @@ std::pair<String, StoragePtr> createTableFromAST(
 
         /// Re-establish the named collection dependency (if any) that `CREATE TABLE ... AS f(...)`
         /// registered, so that `DROP NAMED COLLECTION` stays blocked after a server restart.
+        /// The table function looked the collection up without registering a dependency, so a concurrent
+        /// `DROP NAMED COLLECTION` may have removed it since then: re-check its existence atomically with
+        /// the registration, like `CREATE TABLE ... AS f(...)` does. Otherwise the table would be attached
+        /// with a stored definition that references a collection which no longer exists.
         if (const auto collection_name = table_function->getUsedNamedCollectionName(); !collection_name.empty())
-            NamedCollectionFactory::instance().addDependency(collection_name, storage->getStorageID());
+            NamedCollectionFactory::instance().getAndAddDependency(collection_name, /*throw_unknown_collection=*/ true, storage->getStorageID());
+        if (const auto * table_function_node = table_function_ast->as<ASTFunction>())
+            addNestedTableFunctionNamedCollectionDependencies(table_function_node->arguments, storage->getStorageID());
 
         return {ast_create_query.getTable(), storage};
     }
@@ -287,8 +305,28 @@ void DatabaseOnDisk::createTable(
     {
         /// Metadata already exists, table was detached
         chassert(db_disk->existsFileOrDirectory(getObjectMetadataPath(table_name)));
+        /// Allocated before the flag is removed, so that recording them on the failure path below cannot throw.
+        auto prepared_detached_dependencies = NamedCollectionFactory::instance().prepareDetachedDependenciesOf(table->getStorageID());
         removeDetachedPermanentlyFlag(local_context, table_name, table_metadata_path, true);
-        attachTable(local_context, table_name, table, getTableDataPath(create));
+        try
+        {
+            fiu_do_on(FailPoints::database_attach_table_fail_after_removing_detached_permanently_flag,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault: failed to attach the table after removing the permanent-detach flag");
+            });
+            attachTable(local_context, table_name, table, getTableDataPath(create));
+        }
+        catch (...)
+        {
+            /// The table is left detached, but its metadata is not marked as permanently detached any more,
+            /// so the next server start attaches it. A permanently detached table records no named collection
+            /// dependencies, and the ones registered by this query are removed when the query fails, so keep
+            /// them as the dependencies of a detached table: otherwise `DROP NAMED COLLECTION` succeeds and
+            /// the server cannot load the metadata at startup.
+            NamedCollectionFactory::instance().commitDetachedDependencies(prepared_detached_dependencies);
+            NamedCollectionFactory::instance().markDependenciesDetached(table->getStorageID());
+            throw;
+        }
         return;
     }
 
@@ -339,6 +377,10 @@ void DatabaseOnDisk::removeDetachedPermanentlyFlag(ContextPtr, const String & ta
     try
     {
         fs::path detached_permanently_flag(table_metadata_path + detached_suffix);
+        fiu_do_on(FailPoints::database_remove_detached_permanently_flag_fail,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault: failed to remove the permanent-detach flag");
+        });
         db_disk->removeFileIfExists(pathToGenericString(detached_permanently_flag));
     }
     catch (Exception & e)
@@ -571,6 +613,35 @@ void DatabaseOnDisk::renameTable(
 
     table_lock = table->lockExclusively(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
+    /// A dictionary that was never loaded has no named collection dependencies registered, so the
+    /// failure paths below would have nothing to keep protected for the surviving source metadata.
+    if (const auto * dictionary_storage = typeid_cast<const StorageDictionary *>(table.get()))
+        dictionary_storage->addNamedCollectionDependencies();
+
+    /// The source metadata survives a failure after the table is published in the destination (see below),
+    /// and the next server start attaches it, so the entries that protect it are allocated in advance,
+    /// while a failure still leaves the table attached: recording them on the failure paths below cannot
+    /// throw then.
+    auto prepared_detached_dependencies = NamedCollectionFactory::instance().prepareDetachedDependenciesOf(table->getStorageID());
+
+    /// The identity of the table in the destination: the move into `Atomic` assigns a fresh UUID, the move
+    /// out of it drops the UUID. The entries of the table are re-keyed to it after the table is published
+    /// there, when a failure can no longer be undone, so the re-keyed entries are allocated in advance too.
+    const UUID new_uuid = from_ordinary_to_atomic ? UUIDHelpers::generateV4() : UUIDHelpers::Nil;
+    const StorageID source_table_id(getDatabaseName(), table_name, table->getStorageID().uuid);
+    const StorageID destination_table_id(
+        to_database.getDatabaseName(),
+        to_table_name,
+        from_atomic_to_ordinary ? UUIDHelpers::Nil : (from_ordinary_to_atomic ? new_uuid : source_table_id.uuid));
+    /// A dictionary defined in the configuration files with the same qualified name as a table without a UUID
+    /// records its entries exactly like the table: the ones of the collections that only the dictionary uses
+    /// stay under the old name, where `DROP NAMED COLLECTION` checks them against its definition.
+    const auto dictionary_collections = source_table_id.hasUUID()
+        ? std::vector<String>{}
+        : getCollectionsOfSameNameConfigDictionary(local_context, *this, source_table_id.database_name, source_table_id.table_name);
+    auto prepared_rekey = NamedCollectionFactory::instance().prepareRekeyDependencies(
+        source_table_id, destination_table_id, dictionary_collections);
+
     detachTable(local_context, table_name);
 
     UUID prev_uuid = UUIDHelpers::Nil;
@@ -583,7 +654,7 @@ void DatabaseOnDisk::renameTable(
         create.setDatabase(to_database.getDatabaseName());
         create.setTable(to_table_name);
         if (from_ordinary_to_atomic)
-            create.uuid = UUIDHelpers::generateV4();
+            create.uuid = new_uuid;
         if (from_atomic_to_ordinary)
             std::swap(create.uuid, prev_uuid);
 
@@ -602,6 +673,9 @@ void DatabaseOnDisk::renameTable(
 
         /// Notify the table that it is renamed. It will move data to new path (if it stores data on disk) and update StorageID
         table->rename(to_database.getTableDataPath(create), StorageID(create));
+        chassert(table->getStorageID().database_name == destination_table_id.database_name
+            && table->getStorageID().table_name == destination_table_id.table_name
+            && table->getStorageID().uuid == destination_table_id.uuid);
     }
     catch (const Exception &)
     {
@@ -625,9 +699,59 @@ void DatabaseOnDisk::renameTable(
     }
 
     /// Now table data are moved to new database, so we must add metadata and attach table to new database
-    to_database.createTable(local_context, to_table_name, table, attach_query);
+    try
+    {
+        fiu_do_on(FailPoints::database_rename_table_fail_before_create_in_destination,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault: failed to create the table in the destination database");
+        });
+        to_database.createTable(local_context, to_table_name, table, attach_query);
+    }
+    catch (...)
+    {
+        /// `createTable` can publish the table and its metadata in the destination and throw afterwards
+        /// (e.g. from `removeDetachedPermanentlyFlag`). The table then lives under its destination identity,
+        /// which neither the re-keying below nor the rename interpreter applies to the named collection
+        /// dependencies, while the source metadata file is left behind as well. Move the entries to the
+        /// published table and keep the source metadata protected like the one of a detached table:
+        /// otherwise `DROP NAMED COLLECTION` takes the entries for leftovers and drops a collection that
+        /// both definitions still reference.
+        /// If the destination did not publish the table (e.g. writing its metadata failed), the table is
+        /// left detached and its source metadata survives, so it is attached from there at the next start:
+        /// keep the collections it references protected like the ones of a detached table.
+        NamedCollectionFactory::instance().commitDetachedDependencies(prepared_detached_dependencies);
+        if (to_database.tryGetTable(to_table_name, local_context) == table)
+            NamedCollectionFactory::instance().commitDependencyReplacement(prepared_rekey);
+        else
+            NamedCollectionFactory::instance().markDependenciesDetached(source_table_id);
+        throw;
+    }
 
-    db_disk->removeFileIfExists(table_metadata_path);
+    try
+    {
+        fiu_do_on(FailPoints::database_rename_table_fail_before_removing_source_metadata,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault: failed to remove the source metadata of the renamed table");
+        });
+        db_disk->removeFileIfExists(table_metadata_path);
+    }
+    catch (...)
+    {
+        /// The table is published in the destination, but the source metadata survives as well: move the
+        /// entries to the published table and keep the source metadata protected, like above.
+        NamedCollectionFactory::instance().commitDetachedDependencies(prepared_detached_dependencies);
+        NamedCollectionFactory::instance().commitDependencyReplacement(prepared_rekey);
+        throw;
+    }
+
+    /// A move between an `Ordinary` and an `Atomic` database changes the identity the named collection
+    /// dependencies of the table are keyed by: the move into `Atomic` assigns a fresh UUID, the move out
+    /// of it drops the UUID. The rename interpreter only knows the names, so re-key the entries here,
+    /// where both identities are known - otherwise a later `DETACH` of the moved table finds no
+    /// dependency and `DROP NAMED COLLECTION` is allowed while the metadata still references it.
+    /// The commit does not throw: the table is published and its source metadata is gone already.
+    if (from_ordinary_to_atomic || from_atomic_to_ordinary)
+        NamedCollectionFactory::instance().commitDependencyReplacement(prepared_rekey);
 
     if (from_atomic_to_ordinary)
     {

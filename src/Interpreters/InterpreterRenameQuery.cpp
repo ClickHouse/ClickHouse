@@ -2,9 +2,12 @@
 #include <Databases/IDatabase.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterRenameQuery.h>
 #include <Storages/IStorage.h>
+#include <Storages/NamedCollectionsHelpers.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/QueryLog.h>
@@ -182,8 +185,26 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             return database->tryEnqueueReplicatedDDL(query_ptr->clone(), getContext(), {}, std::move(ddl_guards[from]));
         }
 
+        /// Whether the tables are identified by UUIDs, taken before the rename: see `NamedCollectionFactory::renameDependencies`.
+        const bool from_table_has_uuid = database->tryGetTableUUID(elem.from_table_name) != UUIDHelpers::Nil;
+        const bool to_table_has_uuid = exchange_tables
+            && database_catalog.getDatabase(elem.to_database_name)->tryGetTableUUID(elem.to_table_name) != UUIDHelpers::Nil;
+        const auto from_dictionary_collections = from_table_has_uuid
+            ? std::vector<String>{}
+            : getCollectionsOfSameNameConfigDictionary(getContext(), *database, elem.from_database_name, elem.from_table_name);
+        const auto to_dictionary_collections = !exchange_tables || to_table_has_uuid
+            ? std::vector<String>{}
+            : getCollectionsOfSameNameConfigDictionary(
+                getContext(), *database_catalog.getDatabase(elem.to_database_name), elem.to_database_name, elem.to_table_name);
+
         StorageID from_table_id{elem.from_database_name, elem.from_table_name};
         StorageID to_table_id{elem.to_database_name, elem.to_table_name};
+        /// Allocated before the rename is published and before the dependency graph is changed below, see
+        /// `NamedCollectionFactory::PreparedDependencyReplacement`. The `DDLGuard`s of both names are held
+        /// from here to the commit.
+        auto prepared_named_collection_dependencies = NamedCollectionFactory::instance().prepareRenameDependencies(
+            from_table_id, to_table_id, exchange_tables, from_table_has_uuid, to_table_has_uuid,
+            from_dictionary_collections, to_dictionary_collections);
         std::vector<StorageID> from_ref_dependencies;
         std::vector<StorageID> from_loading_dependencies;
         std::vector<StorageID> from_mv_dependencies;
@@ -222,6 +243,13 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
                 exchange_tables,
                 rename.dictionary);
 
+            /// Right after the rename is published, before the steps below that can throw: the table is
+            /// already under its new name, and the catch below restores only the dependency graph, so an
+            /// exception in between would leave the entries of a table without a UUID under the old name,
+            /// where the stale-entry cleanup of `DROP NAMED COLLECTION` prunes them as a failed create.
+            /// The commit does not throw: the new entries were allocated before the rename.
+            NamedCollectionFactory::instance().commitDependencyReplacement(prepared_named_collection_dependencies);
+
             DatabaseCatalog::instance().addDependencies(to_table_id, from_ref_dependencies, from_loading_dependencies, from_mv_dependencies);
             if (!to_ref_dependencies.empty() || !to_loading_dependencies.empty() || !to_mv_dependencies.empty())
                 DatabaseCatalog::instance().addDependencies(from_table_id, to_ref_dependencies, to_loading_dependencies, to_mv_dependencies);
@@ -230,10 +258,6 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             /// A plain `RENAME` re-keys them (needed for a move across databases, see `01155_rename_move_materialized_view`).
             if (!exchange_tables)
                 DatabaseCatalog::instance().addSourceViewDependencies(to_table_id, from_dependent_views);
-
-            NamedCollectionFactory::instance().renameDependencies(from_table_id, to_table_id);
-            if (exchange_tables)
-                NamedCollectionFactory::instance().renameDependencies(to_table_id, from_table_id);
 
             /// The name -> storage mapping just changed. Drop the affected names from this query's
             /// per-query storage cache so the query's own subsequent lookups resolve to the current
@@ -290,7 +314,30 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery &, const 
         /// Views from the same database are checked too: their stored query keeps the old database name.
         StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*db, old_name, getContext(), /*is_drop_database*/ false);
 
-        db->renameDatabase(getContext(), new_name);
+        /// The entries under the new name are allocated before the rename: recording them after it could
+        /// fail when the rename is already published, leaving the entries under the old name behind.
+        auto prepared_dependencies = NamedCollectionFactory::instance().prepareDatabaseRenameDependencies(old_name, new_name);
+
+        try
+        {
+            db->renameDatabase(getContext(), new_name);
+        }
+        catch (...)
+        {
+            /// `renameDatabase` can throw after the database was already published under the new name
+            /// (`DatabaseAtomic` moves the directory of table symlinks after updating the catalog). The
+            /// dependencies have to follow the published identity then, for the same reason as below.
+            if (db->getDatabaseName() == new_name)
+                NamedCollectionFactory::instance().commitDatabaseRenameDependencies(prepared_dependencies);
+            throw;
+        }
+        /// The `CREATE DATABASE` metadata of an engine that uses a named collection - `MaterializedPostgreSQL`,
+        /// for one - is rewritten under the new name and keeps referencing the collection, so the
+        /// dependency of the database itself has to follow the rename. Otherwise the entry of the old
+        /// name is taken for the leftover of a failed `CREATE DATABASE` and pruned, and dropping the
+        /// collection breaks the next `ATTACH DATABASE`. The entries of the tables of the database, both
+        /// attached and detached, follow it too: their metadata moves along with the database.
+        NamedCollectionFactory::instance().commitDatabaseRenameDependencies(prepared_dependencies);
     }
 
     return {};

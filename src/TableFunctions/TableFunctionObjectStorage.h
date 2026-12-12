@@ -57,7 +57,8 @@ public:
     {
         auto configuration_to_initialize = getConfiguration(context);
         configuration_to_initialize->arguments_from_stored_definition = arguments_from_stored_definition;
-        StorageObjectStorageConfiguration::initialize(*configuration_to_initialize, args, context, true);
+        StorageObjectStorageConfiguration::initialize(
+            *configuration_to_initialize, args, context, true, nullptr, getUsedNamedCollectionNameForUpdate());
     }
 
     static void updateStructureAndFormatArgumentsIfNeeded(

@@ -828,11 +828,13 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::processNamedCollectionResult
 
 StoragePostgreSQL::Configuration StoragePostgreSQL::getConfiguration(
     ASTs engine_args, ContextPtr context, PostgreSQLSettings * storage_settings,
-    const RemoteDescriptionCaller & caller, const StorageID * table_id, const ASTSetQuery * settings)
+    const RemoteDescriptionCaller & caller, const StorageID * table_id, const ASTSetQuery * settings,
+    String * used_named_collection_name)
 {
     StoragePostgreSQL::Configuration configuration;
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
-            engine_args, context, /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr, table_id, settings))
+            engine_args, context, /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr, table_id, settings,
+            used_named_collection_name))
     {
         configuration = StoragePostgreSQL::processNamedCollectionResult(
             *named_collection, storage_settings, context, caller, /*require_table=*/ true);
@@ -950,6 +952,7 @@ void registerStoragePostgreSQL(StorageFactory & factory)
     {
         .supports_settings = true,
         .supports_schema_inference = true,
+        .supports_named_collections = true,
         .source_access_type = AccessTypeObjects::Source::POSTGRES,
         .named_collection_argument = true,
         .has_builtin_setting_fn = PostgreSQLSettings::hasBuiltin,

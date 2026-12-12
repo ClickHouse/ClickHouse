@@ -449,6 +449,7 @@ void registerStorageKafka(StorageFactory & factory)
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .supports_sql_security = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::KAFKA,
             .named_collection_argument = true,
             .has_builtin_setting_fn = KafkaSettings::hasBuiltin,
