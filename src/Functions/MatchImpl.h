@@ -15,6 +15,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/Regexps.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/JIT/CompileRegexp.h>
 
 namespace DB
@@ -772,6 +773,9 @@ struct MatchImpl
         if (input_rows_count == 0)
             return;
 
+        const std::function<void()> check_cancellation = makeCancellationCheck(name);
+        CancellationBudget budget(check_cancellation);
+
         const char * const haystack_data = haystack.data();
         const size_t haystack_length = haystack.size();
 
@@ -783,6 +787,8 @@ struct MatchImpl
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
+            budget.charge(haystack_length);
+
             const std::string_view needle(
                 reinterpret_cast<const char *>(&needle_data[prev_needle_offset]),
                 needle_offsets[i] - prev_needle_offset);
