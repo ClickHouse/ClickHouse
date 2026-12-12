@@ -258,7 +258,7 @@ std::unique_ptr<ReadFromMergeTree> deserializeRead(const String & bytes, const T
 struct FixedParameterLookup : IParameterLookup
 {
     explicit FixedParameterLookup(String blob_) : blob(std::move(blob_)) {}
-    Field getParameter(const String &) const override { return Field(blob); }
+    [[nodiscard]] Field getParameter(const String &) const override { return Field(blob); }
     String blob;
 };
 
