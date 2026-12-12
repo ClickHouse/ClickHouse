@@ -808,8 +808,10 @@ void AlterCommand::apply(
     const MergeTreeSettings * settings_defaults) const
 {
     /// Helper function for column existence check with IF EXISTS
-    auto should_skip_column_operation = [&](const String & name) -> bool {
-        return if_exists && !metadata.columns.has(name);
+    auto should_skip_column_operation = [&](const String & name) -> bool
+    {
+        return if_exists && !metadata.columns.has(name)
+            && (type != DROP_COLUMN || !share_nested_offsets || !metadata.columns.hasNested(name));
     };
 
     /// validate() screens these column names too, but against a model that tracks only ADD/DROP/MODIFY/RENAME
@@ -2625,6 +2627,9 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             }
             else if (all_columns.has(command.column_name) || (share_nested && all_columns.hasNested(command.column_name)))
             {
+                const auto affected_column_names = getColumnNamesAffectedByDrop(all_columns, command.column_name, share_nested);
+                const NameSet dropped_column_names(affected_column_names.begin(), affected_column_names.end());
+
                 if (!command.clear) /// CLEAR column is Ok even if there are dependencies.
                 {
                     /// Check if we are going to DROP a column that some other columns depend on.
@@ -2639,6 +2644,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         auto fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
                         for (const ColumnDescription & column : all_columns)
                         {
+                            /// Columns removed by this same group drop will not survive with a dangling default.
+                            if (dropped_column_names.contains(column.name))
+                                continue;
+
                             if (const auto & default_expression = column.default_desc.expression)
                             {
                                 auto expression = buildQueryTree(default_expression->clone(), execution_context);
@@ -2652,7 +2661,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                                     for (const auto & selected_column : table_expression->getSelectedColumnsNames())
                                     {
                                         auto column_name_and_type = all_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, selected_column);
-                                        if (column_name_and_type && column_name_and_type->getNameInStorage() == command.column_name)
+                                        if (column_name_and_type && dropped_column_names.contains(column_name_and_type->getNameInStorage()))
                                             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot drop column {}, because column {} depends on it", backQuote(command.column_name), backQuote(column.name));
                                     }
                                 }
@@ -3000,6 +3009,22 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
     }
 
     return result;
+}
+
+Names getColumnNamesAffectedByDrop(const ColumnsDescription & columns, const String & column_name, bool share_nested_offsets)
+{
+    if (columns.has(column_name))
+        return {column_name};
+
+    if (share_nested_offsets && columns.hasNested(column_name))
+    {
+        Names nested_column_names;
+        for (const auto & nested_column : columns.getNested(column_name))
+            nested_column_names.push_back(nested_column.name);
+        return nested_column_names;
+    }
+
+    return {};
 }
 
 }
