@@ -48,6 +48,7 @@ namespace FailPoints
     extern const char plain_object_storage_fail_after_copy_on_file_move[];
     extern const char plain_object_storage_pause_on_file_copy[];
     extern const char plain_object_storage_pause_before_unlink_file_finalize[];
+    extern const char plain_object_storage_pause_after_unlink_file_blob_removal[];
     extern const char plain_object_storage_pause_before_remove_recursive_finalize[];
     extern const char plain_object_storage_pause_before_remove_recursive_metadata[];
     extern const char plain_object_storage_fail_on_finalize[];
@@ -700,6 +701,7 @@ void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::execute()
 
     remove_attempted = true;
     object_storage->removeObjectIfExists(StoredObject(remote_source_path));
+    FailPointInjection::pauseFailPoint(FailPoints::plain_object_storage_pause_after_unlink_file_blob_removal);
 
     fs_tree->removeFile(pathToGenericString(path));
 }

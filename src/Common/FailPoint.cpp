@@ -299,6 +299,7 @@ namespace DB
     REGULAR(plain_object_storage_write_fail_on_directory_create) \
     REGULAR(plain_object_storage_write_fail_on_directory_move) \
     PAUSEABLE(plain_object_storage_pause_before_unlink_file_finalize) \
+    PAUSEABLE_ONCE(plain_object_storage_pause_after_unlink_file_blob_removal) \
     PAUSEABLE(plain_object_storage_pause_before_remove_recursive_finalize) \
     PAUSEABLE(plain_object_storage_pause_before_remove_recursive_metadata) \
     REGULAR(plain_object_storage_fail_on_finalize) \

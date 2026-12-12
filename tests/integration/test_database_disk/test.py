@@ -1,4 +1,5 @@
 import os
+import uuid
 
 import pytest
 
@@ -18,6 +19,8 @@ node_pr = cluster.add_instance(
     "node_pr",
     with_remote_database_disk=True,
     stay_alive=True,
+    with_zookeeper=True,
+    keeper_required_feature_flags=["multi_read", "create_if_not_exists"],
 )
 
 
@@ -186,3 +189,60 @@ def test_copy_of_temporary_table_under_unrelated_name(started_cluster):
         f"Metadata file {tmp_path} refers to the same table (UUID {tmp_uuid}) as {db_dir}/u.sql"
     )
     node_pr.query(f"DROP DATABASE {db} SYNC")
+
+
+def test_drop_database_replica_with_tables_during_drop_database(started_cluster):
+    # `SYSTEM DROP DATABASE REPLICA ... FROM ZKPATH ... WITH TABLES` reads the metadata files of all databases.
+    # A database whose file is being removed must not fail it, even while the disk still lists the file after
+    # its blob is deleted.
+    fp = "plain_object_storage_pause_after_unlink_file_blob_removal"
+    suffix = uuid.uuid4().hex[:8]
+    rdb = f"rdb_{suffix}"
+    dropped = f"dropped_during_scan_{suffix}"
+    zk_path = f"/test_drop_database_replica_with_tables_during_drop_database/{suffix}"
+    node_pr.query(f"CREATE DATABASE {rdb} ENGINE = Replicated('{zk_path}', 's1', 'r1')")
+    node_pr.query(f"CREATE TABLE {rdb}.t (x UInt64) ENGINE = Memory")
+    # A replica of the database on another server, which has gone away.
+    zk = started_cluster.get_kazoo_client("zoo1")
+    zk.create(
+        f"{zk_path}/replicas/s1|r2",
+        b"gone:9000:00000000-0000-0000-0000-000000000000",
+    )
+    zk.stop()
+    node_pr.query(f"CREATE DATABASE {dropped}")
+    # Creates the system log tables, whose metadata writes would wait for the paused `DROP`.
+    node_pr.query("SYSTEM FLUSH LOGS")
+    try:
+        node_pr.query(f"SYSTEM ENABLE FAILPOINT {fp}")
+        drop = node_pr.get_query_request(f"DROP DATABASE {dropped} SYNC")
+        node_pr.query(f"SYSTEM WAIT FAILPOINT {fp} PAUSE")
+        # The blob of the file is deleted, the removal of the file is not published yet.
+        assert node_pr.contains_in_log(
+            rf"Writing Delete operation for blob .*/{dropped}\.sql$"
+        )
+        scan = node_pr.get_query_request(
+            f"SYSTEM DROP DATABASE REPLICA 'r2' FROM SHARD 's1' FROM ZKPATH '{zk_path}' WITH TABLES"
+        )
+        node_pr.wait_for_log_line(
+            rf"Caught exception while reading S3 object.*/{dropped}\.sql, Version"
+        )
+        # The scan waits for the DROP instead of failing.
+        assert (
+            node_pr.query(
+                "SELECT count() FROM system.processes "
+                f"WHERE query LIKE 'SYSTEM DROP DATABASE REPLICA%{suffix}%'"
+            )
+            == "1\n"
+        )
+        node_pr.query(f"SYSTEM DISABLE FAILPOINT {fp}")
+        assert drop.get_answer_and_error() == ("", "")
+        assert scan.get_answer_and_error() == ("", "")
+    finally:
+        node_pr.query(f"SYSTEM DISABLE FAILPOINT {fp}")
+    assert (
+        node_pr.query(
+            f"SELECT name FROM system.zookeeper WHERE path = '{zk_path}/replicas'"
+        )
+        == "s1|r1\n"
+    )
+    node_pr.query(f"DROP DATABASE {rdb} SYNC")
