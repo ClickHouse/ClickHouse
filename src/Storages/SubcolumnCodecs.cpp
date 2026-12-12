@@ -1,5 +1,6 @@
 #include <Storages/SubcolumnCodecs.h>
 
+#include <Compression/CompressionCodecFirstApplicable.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/ICompressionCodec.h>
 #include <Core/Names.h>
@@ -122,6 +123,31 @@ ISerialization::SubstreamPath getSubstreamPathWithoutBuckets(const ISerializatio
     return path_without_buckets;
 }
 
+bool isEncrypting(const ASTPtr & codec)
+{
+    return CompressionCodecFactory::instance().get(codec, nullptr, nullptr, /*only_generic=*/ true)->isEncryption();
+}
+
+/// `FirstApplicable` selects an alternative for the type of each stream, so for a part that keeps the values in another
+/// type, the alternatives are selected for the declared type: an encrypting one if any stream of that type gets one.
+ASTPtr selectForDeclaredType(const ASTPtr & codec, const DataTypePtr & declared_type)
+{
+    if (!declared_type || !CompressionCodecFirstApplicable::isInChain(codec))
+        return codec->clone();
+
+    ASTPtr selected;
+    ISerialization::StreamCallback callback = [&](const auto & substream_path)
+    {
+        if (!ISerialization::isSpecialCompressionAllowed(substream_path))
+            return;
+        ASTPtr resolved = CompressionCodecFirstApplicable::resolveInChain(codec, substream_path.back().data.type.get());
+        if (!selected || (!isEncrypting(selected) && isEncrypting(resolved)))
+            selected = resolved;
+    };
+    declared_type->getDefaultSerialization()->enumerateStreams(callback, declared_type);
+    return selected ? selected : codec->clone();
+}
+
 }
 
 void validateColumnCodecs(ColumnDescription & column, const CodecValidationSettings & validation_settings)
@@ -229,9 +255,9 @@ ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substr
             return codec;
     }
 
-    /// No declared subcolumn covers this stream, and a column with subcolumn codecs has no column codec,
-    /// so the stream uses the default codec of the part.
-    return nullptr;
+    /// No declared subcolumn covers this stream. A table column with subcolumn codecs has no column codec, so the stream
+    /// uses the default codec of the part; a column of a patch or a projection part can have both, see `copyColumnCodecs`.
+    return column.codec;
 }
 
 void copyColumnCodecs(ColumnsDescription & part_columns, const ColumnsDescription & table_columns,
@@ -248,20 +274,29 @@ void copyColumnCodecs(ColumnsDescription & part_columns, const ColumnsDescriptio
         if (!table_column || (!table_column->codec && table_column->subcolumn_codecs.empty()))
             continue;
 
-        ASTPtr codec = table_column->codec ? table_column->codec->clone() : nullptr;
-        SubcolumnCodecsDescription subcolumn_codecs = table_column->subcolumn_codecs;
-
-        /// A type change can rename a tuple element that the part keeps under its old name: the codec of the
-        /// declared subcolumn then covers the whole column, so that the streams of the old element get it.
+        /// A type change leaves a patch part with the values of the old type.
         const DataTypePtr part_type = part_columns.get(name).type;
+
+        ASTPtr codec;
+        if (table_column->codec)
+            codec = part_type->equals(*table_column->type) ? table_column->codec->clone()
+                                                           : selectForDeclaredType(table_column->codec, table_column->type);
+
+        SubcolumnCodecsDescription subcolumn_codecs;
         for (const auto & [subcolumn_name, subcolumn_codec] : table_column->subcolumn_codecs)
         {
-            if (!part_type->hasSubcolumn(subcolumn_name))
-            {
-                codec = subcolumn_codec->clone();
-                subcolumn_codecs.clear();
-                break;
-            }
+            const DataTypePtr declared_type = table_column->type->tryGetSubcolumnType(subcolumn_name);
+            const DataTypePtr part_subcolumn_type = part_type->tryGetSubcolumnType(subcolumn_name);
+            ASTPtr part_codec = part_subcolumn_type && declared_type && part_subcolumn_type->equals(*declared_type)
+                ? subcolumn_codec->clone()
+                : selectForDeclaredType(subcolumn_codec, declared_type);
+
+            if (part_subcolumn_type)
+                subcolumn_codecs.set(subcolumn_name, std::move(part_codec));
+            /// A type change can rename a tuple element that the part keeps under its old name: the streams that no
+            /// declaration covers get the codec of the renamed element, an encrypting one if several are renamed.
+            else if (!codec || (!isEncrypting(codec) && isEncrypting(part_codec)))
+                codec = std::move(part_codec);
         }
 
         part_columns.modify(name, [&](ColumnDescription & column)
