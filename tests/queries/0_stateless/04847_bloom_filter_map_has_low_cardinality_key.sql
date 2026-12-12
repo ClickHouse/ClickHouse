@@ -31,6 +31,11 @@ SELECT (SELECT count() FROM k_has_lc WHERE has(m, 'X')) = (SELECT count() FROM o
 SELECT id FROM k_has_lc WHERE has(m, toFixedString('K1', 3)) ORDER BY id;
 SELECT id FROM k_has_lc WHERE mapContainsKey(m, toFixedString('K1', 3)) ORDER BY id;
 
+-- A `Nullable` constant is cast to the supertype before comparing, which strips the padding.
+SELECT (SELECT count() FROM k_has_lc WHERE has(m, CAST(toFixedString('K1', 3), 'Nullable(FixedString(3))'))) = (SELECT count() FROM o_has_lc WHERE has(m, CAST(toFixedString('K1', 3), 'Nullable(FixedString(3))')));
+SELECT (SELECT count() FROM k_has_lc WHERE has(m, CAST(toFixedString('K1', 3), 'LowCardinality(Nullable(FixedString(3)))'))) = (SELECT count() FROM o_has_lc WHERE has(m, CAST(toFixedString('K1', 3), 'LowCardinality(Nullable(FixedString(3)))')));
+SELECT id FROM k_has_lc WHERE has(m, CAST(toFixedString('K1', 3), 'Nullable(FixedString(3))')) ORDER BY id;
+
 -- The index must still prune: more than zero and fewer than all granules are selected.
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM k_has_lc WHERE has(m, toFixedString('K1', 3))) WHERE explain LIKE '%Granules: %/%' AND toUInt64OrZero(extract(explain, 'Granules: (\d+)/')) > 0 AND toUInt64OrZero(extract(explain, 'Granules: (\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \d+/(\d+)'));
 

@@ -824,6 +824,19 @@ void fillJSONPathBloomPredicate(
 
 }
 
+/// `tryGetConstant` strips `Nullable` from a constant that is not NULL, but the array-search functions
+/// compare a `Nullable` constant differently from a plain one, so the index must see the type.
+static void restoreNullableOfConstant(
+    const String & function_name, const RPNBuilderTreeNode & constant_node, const Field & value, DataTypePtr & type)
+{
+    if (function_name != "has" && function_name != "indexOf" && function_name != "mapContains"
+        && function_name != "mapContainsKey" && function_name != "mapContainsValue")
+        return;
+
+    if (type && !value.isNull() && isNullableOrLowCardinalityNullable(constant_node.getDAGNode()->result_type))
+        type = makeNullable(type);
+}
+
 bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNode & node, RPNElement & out, const RPNBuilderTreeNode * parent)
 {
     if (!node.isFunction())
@@ -918,12 +931,14 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
 
         if (rhs_argument.tryGetConstant(const_value, const_type))
         {
+            restoreNullableOfConstant(function_name, rhs_argument, const_value, const_type);
             if (traverseTreeEquals(function_name, lhs_argument, const_type, const_value, out, parent))
                 return true;
         }
         else if (lhs_argument.tryGetConstant(const_value, const_type) &&
             (function_name == "equals" || function_name == "has" || function_name == "hasAny"))
         {
+            restoreNullableOfConstant(function_name, lhs_argument, const_value, const_type);
             if (traverseTreeEquals(function_name, rhs_argument, const_type, const_value, out, parent))
                 return true;
         }
@@ -1280,9 +1295,9 @@ static bool searchFunctionCoercesConstant(const DataTypePtr & value_type, const 
 /// Convert a constant for hashing against the elements of an indexed array column, the way the
 /// functions built on arrayIndex.h (`has`, `indexOf`, `mapContainsKey`, `mapContainsValue`,
 /// `mapContains`, and `has` over a `Map`) compare it. Over a plain `String` element they compare
-/// the constant's raw padded bytes (arrayIndex.h `executeString`), so the padded form is the value
-/// to hash. The test must read the type before `getPrimitiveType` strips `LowCardinality`, whose
-/// elements do coerce.
+/// a non-`Nullable` constant's raw padded bytes (arrayIndex.h `executeString`), so the padded form
+/// is the value to hash. The test must read the type before `getPrimitiveType` strips
+/// `LowCardinality`, whose elements do coerce.
 /// Over `Enum` values a `String` or `FixedString` constant is compared by the name of the enum value,
 /// after the cast of both arguments to their common type `String`, which strips the padding of a
 /// `FixedString` (arrayIndex.h `executeGeneric`, hasAllAny.h). Do the same, and return the value of the
@@ -1308,7 +1323,11 @@ static Field convertConstantForArrayIndexFunction(
     if (auto enum_value = tryConvertEnumNameConstant(value_field, value_type, actual_type))
         return std::move(*enum_value);
 
-    if (WhichDataType(removeNullable(nested_type)).isString() || !searchFunctionCoercesConstant(value_type, actual_type))
+    /// A `Nullable` constant goes to `executeGeneric` instead, whose CAST strips the padding.
+    const bool compares_padded_bytes = WhichDataType(removeNullable(nested_type)).isString()
+        && !(value_type && isNullableOrLowCardinalityNullable(value_type));
+
+    if (compares_padded_bytes || !searchFunctionCoercesConstant(value_type, actual_type))
         return convertFieldToType(value_field, *actual_type, value_type.get());
 
     return coerceStringFieldLikeSearchFunction(value_field, value_type, actual_type, /*cast_to_supertype=*/ !nested_type->lowCardinality());
