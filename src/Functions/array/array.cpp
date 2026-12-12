@@ -526,8 +526,7 @@ REGISTER_FUNCTION(Array)
     FunctionDocumentation::Description description = R"(
 Creates an array from the function arguments.
 
-The arguments can be constants or columns. If their types have no common supertype, the result is an array of `Variant` when
-`use_variant_as_common_type` is enabled (the default), and an exception is thrown otherwise.
+The arguments can be constants or columns. If their types have no common supertype, the result is an array of `Variant` when `use_variant_as_common_type` is enabled (the default), and an exception is thrown otherwise.
 Without arguments it returns an empty array of type `Array(Nothing)`. To create an empty array of another type, use the `emptyArray*` functions.
 
 Use the `[ ]` operator for the same functionality.
