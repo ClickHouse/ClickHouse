@@ -15,13 +15,14 @@
 namespace DB::QueryPlanOptimizations
 {
 
-void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
+FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack)
 {
+    FiltersAndLimitOfSource result;
     const auto & frame = stack.back();
 
-    auto * source_step_with_filter = dynamic_cast<SourceStepWithFilterBase *>(frame.node->step.get());
+    const auto * source_step_with_filter = dynamic_cast<const SourceStepWithFilterBase *>(frame.node->step.get());
     if (!source_step_with_filter)
-        return;
+        return result;
 
     /// Collect ExpressionStep DAGs encountered while walking up the plan.
     /// When a filter references columns produced by expressions (e.g., ALIAS
@@ -49,11 +50,11 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
     /// The index must not skip the rows that a stateful function sees before a filter or in the filter's own expression.
     bool has_stateful_below = hasRowDependentFilters(*source_step_with_filter);
     if (storage_row_level_filter && !has_stateful_below)
-        source_step_with_filter->addFilter(storage_row_level_filter->actions.clone(), storage_row_level_filter->column_name);
+        result.filters.emplace_back(storage_row_level_filter->actions.clone(), storage_row_level_filter->column_name);
     if (storage_prewhere_info)
     {
         if (!has_stateful_below)
-            source_step_with_filter->addFilter(storage_prewhere_info->prewhere_actions.clone(), storage_prewhere_info->prewhere_column_name);
+            result.filters.emplace_back(storage_prewhere_info->prewhere_actions.clone(), storage_prewhere_info->prewhere_column_name);
         /// Prewhere and filters may also compute columns that the steps above refer to.
         expression_dags.push_back(&storage_prewhere_info->prewhere_actions);
     }
@@ -64,7 +65,7 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
         {
             if (has_stateful_below || hasRowDependentFunctions(filter_step->getExpression()))
                 break;
-            source_step_with_filter->addFilter(compose(filter_step->getExpression().clone()), filter_step->getFilterColumnName());
+            result.filters.emplace_back(compose(filter_step->getExpression().clone()), filter_step->getFilterColumnName());
             expression_dags.push_back(&filter_step->getExpression());
         }
         else if (auto * limit_step = typeid_cast<LimitStep *>(iter->node->step.get()))
@@ -72,13 +73,10 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
             /// A LIMIT above an ARRAY JOIN says nothing about the source row count.
             if (array_join_dags.empty())
             {
-                if (auto rows_to_read = limit_step->getLimitWithOffset())
-                    source_step_with_filter->setLimit(*rows_to_read);
+                result.limit = limit_step->getLimitWithOffset();
 
                 /// `LIMIT 0` takes no row unless it reads till end, for totals or `exact_rows_before_limit`.
-                if (limit_step->getLimitWithOffset() == 0 && !limit_step->alwaysReadTillEnd())
-                    if (auto * read_from_merge_tree = typeid_cast<ReadFromMergeTree *>(source_step_with_filter))
-                        read_from_merge_tree->setNoRowsNeeded();
+                result.no_rows_needed = limit_step->getLimitWithOffset() == 0 && !limit_step->alwaysReadTillEnd();
             }
             break;
         }
@@ -111,7 +109,7 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
             {
                 if (has_stateful_below || hasRowDependentFunctions(*element_filter))
                     break;
-                source_step_with_filter->addFilter(compose(element_filter->clone()), array_join_step->getElementFilterColumnName());
+                result.filters.emplace_back(compose(element_filter->clone()), array_join_step->getElementFilterColumnName());
             }
         }
         else if (auto * object_filter_step = typeid_cast<ObjectFilterStep *>(iter->node->step.get()))
@@ -119,13 +117,31 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
             /// Not composed, so above an ARRAY JOIN its names would mean the elements.
             if (!array_join_dags.empty() || has_stateful_below || hasRowDependentFunctions(object_filter_step->getExpression()))
                 break;
-            source_step_with_filter->addFilter(object_filter_step->getExpression().clone(), object_filter_step->getFilterColumnName());
+            result.filters.emplace_back(object_filter_step->getExpression().clone(), object_filter_step->getFilterColumnName());
         }
         else
         {
             break;
         }
     }
+
+    return result;
+}
+
+void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
+{
+    auto * source_step_with_filter = dynamic_cast<SourceStepWithFilterBase *>(stack.back().node->step.get());
+    if (!source_step_with_filter)
+        return;
+
+    auto collected = collectFiltersAndLimitOfSource(stack);
+    for (auto & filter : collected.filters)
+        source_step_with_filter->addFilter(std::move(filter.dag), std::move(filter.column_name));
+    if (collected.limit)
+        source_step_with_filter->setLimit(*collected.limit);
+    if (collected.no_rows_needed)
+        if (auto * read_from_merge_tree = typeid_cast<ReadFromMergeTree *>(source_step_with_filter))
+            read_from_merge_tree->setNoRowsNeeded();
 
     source_step_with_filter->applyFilters();
 }
