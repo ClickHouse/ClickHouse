@@ -4,6 +4,7 @@
 
 #include <Common/JemallocCacheAllocator.h>
 #include <Common/JemallocCacheArena.h>
+#include <Common/Allocator.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/Exception.h>
 #include <Common/formatReadable.h>
@@ -12,8 +13,6 @@
 
 #include <algorithm>
 #include <cstring>
-
-static constexpr size_t MALLOC_MIN_ALIGNMENT = alignof(std::max_align_t);
 
 namespace DB
 {

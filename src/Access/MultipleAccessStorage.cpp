@@ -21,11 +21,6 @@ namespace ErrorCodes
     extern const int AUTHENTICATION_FAILED;
 }
 
-using Storage = IAccessStorage;
-using StoragePtr = std::shared_ptr<Storage>;
-using ConstStoragePtr = std::shared_ptr<const Storage>;
-using Storages = std::vector<StoragePtr>;
-
 
 MultipleAccessStorage::MultipleAccessStorage(const String & storage_name_)
     : IAccessStorage(storage_name_)
@@ -96,12 +91,12 @@ void MultipleAccessStorage::removeAllStorages()
     }
 }
 
-std::vector<StoragePtr> MultipleAccessStorage::getStorages()
+std::vector<MultipleAccessStorage::StoragePtr> MultipleAccessStorage::getStorages()
 {
     return *getStoragesPtr();
 }
 
-std::vector<ConstStoragePtr> MultipleAccessStorage::getStorages() const
+std::vector<MultipleAccessStorage::ConstStoragePtr> MultipleAccessStorage::getStorages() const
 {
     auto storages = getStoragesInternal();
     std::vector<ConstStoragePtr> res;
@@ -110,12 +105,12 @@ std::vector<ConstStoragePtr> MultipleAccessStorage::getStorages() const
     return res;
 }
 
-std::shared_ptr<const Storages> MultipleAccessStorage::getStoragesPtr()
+std::shared_ptr<const MultipleAccessStorage::Storages> MultipleAccessStorage::getStoragesPtr()
 {
     return getStoragesInternal();
 }
 
-std::shared_ptr<const Storages> MultipleAccessStorage::getStoragesInternal() const
+std::shared_ptr<const MultipleAccessStorage::Storages> MultipleAccessStorage::getStoragesInternal() const
 {
     std::lock_guard lock{mutex};
     return nested_storages;
@@ -158,7 +153,7 @@ bool MultipleAccessStorage::exists(const UUID & id) const
 }
 
 
-StoragePtr MultipleAccessStorage::findStorage(const UUID & id)
+MultipleAccessStorage::StoragePtr MultipleAccessStorage::findStorage(const UUID & id)
 {
     StoragePtr from_cache;
     {
@@ -183,13 +178,13 @@ StoragePtr MultipleAccessStorage::findStorage(const UUID & id)
 }
 
 
-ConstStoragePtr MultipleAccessStorage::findStorage(const UUID & id) const
+MultipleAccessStorage::ConstStoragePtr MultipleAccessStorage::findStorage(const UUID & id) const
 {
     return const_cast<MultipleAccessStorage *>(this)->findStorage(id);
 }
 
 
-StoragePtr MultipleAccessStorage::getStorage(const UUID & id)
+MultipleAccessStorage::StoragePtr MultipleAccessStorage::getStorage(const UUID & id)
 {
     auto storage = findStorage(id);
     if (storage)
@@ -198,12 +193,12 @@ StoragePtr MultipleAccessStorage::getStorage(const UUID & id)
 }
 
 
-ConstStoragePtr MultipleAccessStorage::getStorage(const UUID & id) const
+MultipleAccessStorage::ConstStoragePtr MultipleAccessStorage::getStorage(const UUID & id) const
 {
     return const_cast<MultipleAccessStorage *>(this)->getStorage(id);
 }
 
-StoragePtr MultipleAccessStorage::findStorageByName(const String & storage_name)
+MultipleAccessStorage::StoragePtr MultipleAccessStorage::findStorageByName(const String & storage_name)
 {
     auto storages = getStoragesInternal();
     for (const auto & storage : *storages)
@@ -216,13 +211,13 @@ StoragePtr MultipleAccessStorage::findStorageByName(const String & storage_name)
 }
 
 
-ConstStoragePtr MultipleAccessStorage::findStorageByName(const String & storage_name) const
+MultipleAccessStorage::ConstStoragePtr MultipleAccessStorage::findStorageByName(const String & storage_name) const
 {
     return const_cast<MultipleAccessStorage *>(this)->findStorageByName(storage_name);
 }
 
 
-StoragePtr MultipleAccessStorage::getStorageByName(const String & storage_name)
+MultipleAccessStorage::StoragePtr MultipleAccessStorage::getStorageByName(const String & storage_name)
 {
     auto storage = findStorageByName(storage_name);
     if (storage)
@@ -232,12 +227,12 @@ StoragePtr MultipleAccessStorage::getStorageByName(const String & storage_name)
 }
 
 
-ConstStoragePtr MultipleAccessStorage::getStorageByName(const String & storage_name) const
+MultipleAccessStorage::ConstStoragePtr MultipleAccessStorage::getStorageByName(const String & storage_name) const
 {
     return const_cast<MultipleAccessStorage *>(this)->getStorageByName(storage_name);
 }
 
-StoragePtr MultipleAccessStorage::findExcludingStorage(AccessEntityType type, const String & name, DB::MultipleAccessStorage::StoragePtr exclude) const
+MultipleAccessStorage::StoragePtr MultipleAccessStorage::findExcludingStorage(AccessEntityType type, const String & name, DB::MultipleAccessStorage::StoragePtr exclude) const
 {
     auto storages = getStoragesInternal();
     for (const auto & storage : *storages)
@@ -447,7 +442,7 @@ bool MultipleAccessStorage::insertImpl(const UUID & id, const AccessEntityPtr & 
 }
 
 
-StoragePtr MultipleAccessStorage::getStorageForInsertion(const AccessEntityPtr & entity) const
+MultipleAccessStorage::StoragePtr MultipleAccessStorage::getStorageForInsertion(const AccessEntityPtr & entity) const
 {
     auto storages = getStoragesInternal();
     for (const auto & storage : *storages)

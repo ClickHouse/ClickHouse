@@ -159,7 +159,7 @@ void * allocateImpl(size_t bytes, size_t alignment) noexcept
         flags |= MALLOCX_ALIGN(alignment);
     return je_mallocx(bytes, flags);
 #else
-    return alignment > alignof(std::max_align_t) ? Memory::newNoExcept(bytes, std::align_val_t(alignment)) : Memory::newNoExcept(bytes);
+    return alignment > alignof(std::max_align_t) ? ::Memory::newNoExcept(bytes, std::align_val_t(alignment)) : ::Memory::newNoExcept(bytes);
 #endif
 }
 
@@ -168,7 +168,7 @@ void * allocateImpl(size_t bytes, size_t alignment) noexcept
 void * JemallocNoDumpArenas::allocate(size_t bytes, size_t alignment)
 {
     AllocationTrace trace;
-    size_t actual_size = alignment > alignof(std::max_align_t) ? Memory::trackMemory(bytes, trace, std::align_val_t(alignment)) : Memory::trackMemory(bytes, trace);
+    size_t actual_size = alignment > alignof(std::max_align_t) ? ::Memory::trackMemory(bytes, trace, std::align_val_t(alignment)) : ::Memory::trackMemory(bytes, trace);
     void * ptr = allocateImpl(bytes, alignment);
     if (!ptr) [[unlikely]]
     {
@@ -182,7 +182,7 @@ void * JemallocNoDumpArenas::allocate(size_t bytes, size_t alignment)
 void * JemallocNoDumpArenas::allocate(size_t bytes, size_t alignment, std::nothrow_t) noexcept
 {
     AllocationTrace trace;
-    size_t actual_size = alignment > alignof(std::max_align_t) ? Memory::trackMemoryFromC(bytes, trace, std::align_val_t(alignment)) : Memory::trackMemoryFromC(bytes, trace);
+    size_t actual_size = alignment > alignof(std::max_align_t) ? ::Memory::trackMemoryFromC(bytes, trace, std::align_val_t(alignment)) : ::Memory::trackMemoryFromC(bytes, trace);
     void * ptr = allocateImpl(bytes, alignment);
     if (!ptr) [[unlikely]]
     {
@@ -199,13 +199,13 @@ void JemallocNoDumpArenas::deallocate(void * ptr) noexcept
         return;
 
     AllocationTrace trace;
-    size_t actual_size = Memory::untrackMemory(ptr, trace);
+    size_t actual_size = ::Memory::untrackMemory(ptr, trace);
     trace.onFree(ptr, actual_size);
 
 #if USE_JEMALLOC && defined(OS_LINUX)
     je_dallocx(ptr, dealloc_flags);
 #else
-    Memory::deleteImpl(ptr);
+    ::Memory::deleteImpl(ptr);
 #endif
 }
 

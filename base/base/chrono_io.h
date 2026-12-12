@@ -70,3 +70,15 @@ struct fmt::formatter<std::chrono::duration<Rep, Period>> : fmt::formatter<std::
         return fmt::formatter<std::string>::format(::to_string(duration), ctx);
     }
 };
+
+/// More specialized than both the formatter above and `formatter<sys_time<Duration>, Char>` of `fmt/chrono.h`
+/// (which `fmt/ostream.h` includes), so that the choice is not ambiguous when both are reachable.
+template <typename Duration>
+struct fmt::formatter<std::chrono::time_point<std::chrono::system_clock, Duration>, char> : fmt::formatter<std::string>
+{
+    template <typename FormatCtx>
+    auto format(const std::chrono::time_point<std::chrono::system_clock, Duration> & tp, FormatCtx & ctx) const
+    {
+        return fmt::formatter<std::string>::format(::to_string(tp), ctx);
+    }
+};
