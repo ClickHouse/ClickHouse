@@ -89,14 +89,14 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     INSERT INTO FUNCTION kdb('$DIR/failed_db', 't') PARTITION BY int SELECT 1 AS int, [toLowCardinality('a')] AS syms;
     SELECT * FROM kdb('$DIR/failed_db', 't');
 
-    SELECT '--- A file that cannot be created';
+    SELECT '--- A partition that cannot be created';
     INSERT INTO FUNCTION kdb('$DIR/gap_db', 't') PARTITION BY date SELECT toDate32('2024-01-02') AS date, [1] AS arr;
 "
 # A directory in place of the file of a column, in a partition that the table does not have yet.
-# The file of the lists of the column is created before that is found out, and it is removed then.
+# A table is created in a directory that has nothing, so nothing is added to this one.
 mkdir -p "$DIR/gap_db/2024.01.01/t/arr"
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
-    INSERT INTO FUNCTION kdb('$DIR/gap_db', 't') PARTITION BY date SELECT toDate32('2024-01-01') AS date, [2] AS arr; -- { serverError CANNOT_CREATE_FILE }
+    INSERT INTO FUNCTION kdb('$DIR/gap_db', 't') PARTITION BY date SELECT toDate32('2024-01-01') AS date, [2] AS arr; -- { serverError BAD_ARGUMENTS }
 "
 ls -A "$DIR/gap_db/2024.01.01/t" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $/\n/'
 

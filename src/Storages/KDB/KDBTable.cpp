@@ -372,6 +372,9 @@ FlatTable readFlatTable(const String & path, const std::function<FlatColumnReque
         for (size_t i = 0; i < table.names->symbols.size(); ++i)
         {
             String name(table.names->symbols[i]);
+            /// The names are not names of files here, so any name will do, but a column has to have one.
+            if (name.empty())
+                throw Exception(ErrorCodes::INCORRECT_DATA, "The table in the file {} has a column with an empty name", path);
             if (!unique_names.insert(name).second)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "The table in the file {} has the column {} twice", path, name);
 

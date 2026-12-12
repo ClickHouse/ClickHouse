@@ -1,0 +1,38 @@
+--- Strings that are values of the types of the columns
+1	10	2024-01-01	[1]
+2	12	2024-01-02	[5,6]
+3	13	2024-01-03	[7]
+--- Strings that are not
+3
+--- A null is written with NULL
+1	10	2024-01-01	[1]
+2	12	2024-01-02	[5,6]
+3	13	2024-01-03	[7]
+4	\N	\N	[NULL,9]
+--- A null in a column of another type that is not Nullable: the default value of that type
+1	10	2024-01-01	['1']	0	0
+2	12	2024-01-02	['5','6']	0	0
+3	13	2024-01-03	['7']	0	0
+4			['','9']	1	1
+1	10	2024-01-01	['1']
+2	12	2024-01-02	['5','6']
+3	13	2024-01-03	['7']
+4	0	1970-01-01	['','9']
+1	10	2024-01-01 00:00:00	[1]
+2	12	2024-01-02 00:00:00	[5,6]
+3	13	2024-01-03 00:00:00	[7]
+4		1970-01-01 00:00:00	[0,9]
+--- In a column of the type of the table: the default value of this type, as before
+1	10	2024-01-01	[1]
+2	12	2024-01-02	[5,6]
+3	13	2024-01-03	[7]
+4	0	1970-01-01	[0,9]
+--- In a column of a type that holds NULL: NULL
+1	10	2024-01-01	['1']
+2	12	2024-01-02	['5','6']
+3	13	2024-01-03	['7']
+4	\N	\N	[NULL,'9']
+1	10	0	Int32	2024-01-01	0	Date32	[1]
+2	12	0	Int32	2024-01-02	0	Date32	[5,6]
+3	13	0	Int32	2024-01-03	0	Date32	[7]
+4	\N	1	None	\N	1	None	[NULL,9]

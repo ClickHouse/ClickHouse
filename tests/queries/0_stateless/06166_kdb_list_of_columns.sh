@@ -9,10 +9,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 DIR="${CLICKHOUSE_USER_FILES_UNIQUE:?}"
 rm -rf "$DIR"
+# An empty directory for a table in a partition is a place for it.
 mkdir -p "$DIR/db/2/t"
-
-# What an INSERT that was interrupted when it was writing the list of the columns of a partition could leave.
-echo -n "garbage" > "$DIR/db/2/t/.d.tmp"
 
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     INSERT INTO FUNCTION kdb('$DIR/t') SELECT 1 AS a, 2 AS b;

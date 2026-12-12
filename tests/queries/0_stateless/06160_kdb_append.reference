@@ -19,7 +19,7 @@ Nothing is left of a table that was not created
 Nothing is left
 ['a']	b
 1	['a']
---- A file that cannot be created
+--- A partition that cannot be created
 arr
 4
 --- The columns of a table are found by their names

@@ -81,8 +81,10 @@ private:
     std::unique_ptr<ColumnFiles> appendColumn(
         const String & column_path, const ColumnWithTypeAndName & column, UInt64 old_rows, bool is_new_table);
 
+    /// `like` is the file of the column in the latest partition of the table, if the column is created for a new partition:
+    /// the new file refers to the same list of symbols and is in the same format.
     std::unique_ptr<ColumnFiles> createColumn(
-        const String & column_path, const ColumnKind & kind, const ColumnWithTypeAndName & column, bool replace);
+        const String & column_path, const ColumnKind & kind, const ColumnWithTypeAndName & column, bool replace, const ColumnFileInfo * like);
 
     void appendValuesColumn(ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column);
     void appendEnumColumn(ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column);
@@ -94,6 +96,8 @@ private:
 
     /// What a column that a new directory gets is written as.
     ColumnKind getKindForNewColumn(const ColumnWithTypeAndName & column);
+    /// The file of the column in the latest partition, if its format tells something for a new one. Otherwise nullptr.
+    const ColumnFileInfo * getFormatForNewColumn(const String & name);
 
     /// Loads the columns of the last of the partitions where the table is, if it is in some.
     void loadColumnsOfExistingPartitions();
@@ -119,6 +123,8 @@ private:
     /// The columns of the existing partitions and what they hold: the new partitions get the same.
     Names existing_names;
     UnorderedMapWithMemoryTracking<String, ColumnKind> existing_kinds;
+    /// The files of the columns of the latest partition that are enumerations or are in a format of kdb+ before 3.6.
+    UnorderedMapWithMemoryTracking<String, ColumnFileInfo> existing_formats;
     bool existing_columns_loaded = false;
 
     UnorderedMapWithMemoryTracking<String, std::unique_ptr<SymbolsFileWriter>> symbols_files;

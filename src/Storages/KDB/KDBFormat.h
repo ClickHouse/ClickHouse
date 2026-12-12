@@ -61,6 +61,10 @@ String makeValuesFileHeader(UInt8 type, UInt64 rows);
 String makeEnumFileHeader(const String & domain, UInt64 rows);
 String makeAnyMapFileHeader(UInt64 rows);
 String makeAnyMapArenaHeader();
+/// The headers of the formats of kdb+ before 3.6, for the new partitions of a table that is in these formats:
+/// an enumeration with indices of 4 bytes, and a column of lists of values of `type` (see `ColumnLayout::Nested`).
+String makeOldEnumFileHeader(const String & domain, UInt64 rows);
+String makeNestedFileHeader(UInt8 type, UInt64 rows);
 
 
 /// A serialized object.

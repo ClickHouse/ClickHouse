@@ -12,6 +12,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
 
@@ -314,6 +315,25 @@ String makeAnyMapFileHeader(UInt64 rows)
 String makeAnyMapArenaHeader()
 {
     return makeFilePage(0, TypeCode::Byte, 0, {});
+}
+
+String makeOldEnumFileHeader(const String & domain, UInt64 rows)
+{
+    /// The name comes from the header of a file in this format, so it fits.
+    if (domain.empty() || domain.size() > max_old_enum_domain_length)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The name of the list of symbols '{}' does not fit into the header of an enumeration in the format of kdb+ before 3.6", domain);
+
+    String header(file_header_size + 8, '\0');
+    header[0] = static_cast<char>(0xFE);
+    memcpy(header.data() + 1, domain.data(), domain.size());
+    unalignedStoreLittleEndian<UInt64>(header.data() + file_header_size, rows);
+    return header;
+}
+
+String makeNestedFileHeader(UInt8 type, UInt64 rows)
+{
+    return makeValuesFileHeader(static_cast<UInt8>(TypeCode::AnyMap + type), rows);
 }
 
 

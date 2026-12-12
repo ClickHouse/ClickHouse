@@ -15,6 +15,7 @@
 #include <base/pathToString.h>
 #include <base/unaligned.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <limits>
 
@@ -797,6 +798,29 @@ ColumnPtr tryGetMapOfOrdinaryNulls(const IColumn & column)
     return res;
 }
 
+/// Puts `default_value` into the rows of the column where `null_map` is set.
+ColumnPtr replaceNullsWithDefault(const ColumnPtr & column, NullMapView null_map, const Field & default_value)
+{
+    size_t rows = column->size();
+    if (std::find_if(null_map.begin(), null_map.end(), [](UInt8 is_null) { return is_null != 0; }) == null_map.end())
+        return column;
+
+    MutableColumnPtr res = column->cloneEmpty();
+    res->reserve(rows);
+    for (size_t begin = 0; begin < rows;)
+    {
+        size_t end = begin + 1;
+        while (end < rows && null_map[end] == null_map[begin])
+            ++end;
+        if (null_map[begin])
+            res->insertMany(default_value, end - begin);
+        else
+            res->insertRangeFrom(*column, begin, end - begin);
+        begin = end;
+    }
+    return res;
+}
+
 /// `strings_are_symbols` tells what the strings are, if `from` has strings. A string that is not a symbol is never a null.
 ColumnPtr convertColumnImpl(const ColumnPtr & column, const DataTypePtr & from, const DataTypePtr & to, bool strings_are_symbols)
 {
@@ -816,10 +840,20 @@ ColumnPtr convertColumnImpl(const ColumnPtr & column, const DataTypePtr & from, 
 
     if (const auto * from_nullable = typeid_cast<const DataTypeNullable *>(from.get()))
     {
-        /// The values in place of nulls are already the default ones.
-        if (!to->isNullable() && !to->isLowCardinalityNullable())
-            return convertColumnImpl(
-                assert_cast<const ColumnNullable &>(*column).getNestedColumnPtr(), from_nullable->getNestedType(), to, strings_are_symbols);
+        /// A `Variant` holds NULL without being `Nullable`: it gets NULL from the conversion below.
+        bool to_can_be_null = to->isNullable() || to->isLowCardinalityNullable() || isVariant(to);
+        if (!to_can_be_null)
+        {
+            const auto & nullable = assert_cast<const ColumnNullable &>(*column);
+            const DataTypePtr & nested_type = from_nullable->getNestedType();
+            ColumnPtr converted = convertColumnImpl(nullable.getNestedColumnPtr(), nested_type, to, strings_are_symbols);
+            /// The values in place of nulls are the default ones of the type that is read.
+            if (nested_type->equals(*to))
+                return converted;
+            /// A null is the default value of the type of the column, not what the default value of another type is converted to:
+            /// an empty string and not a zero that is written as a string.
+            return replaceNullsWithDefault(converted, nullable.getNullMapData(), to->getDefault());
+        }
     }
 
     const auto * from_array = typeid_cast<const DataTypeArray *>(from.get());

@@ -96,14 +96,18 @@ ColumnPtr castForWrite(const ColumnWithTypeAndName & column, const ColumnKind & 
 {
     DataTypePtr to = getWriteDataType(kind);
 
-    /// An integer that does not fit into the type of kdb+ is an error: it must not become another number.
     DataTypePtr from_values = column.type;
     while (const auto * array = typeid_cast<const DataTypeArray *>(from_values.get()))
         from_values = array->getNestedType();
-    bool both_integers = isInteger(removeLowCardinalityAndNullable(from_values)) && kind.type != TypeCode::Symbol
-        && isInteger(getValueDataType(kind.type));
+    from_values = removeLowCardinalityAndNullable(from_values);
 
-    ColumnPtr res = both_integers ? castColumnAccurate(column, to) : castColumn(column, to);
+    /// An integer that does not fit into the type of kdb+ is an error: it must not become another number.
+    bool both_integers = isInteger(from_values) && kind.type != TypeCode::Symbol && isInteger(getValueDataType(kind.type));
+    /// A string that is not a value of the type of kdb+ is an error as well. The usual conversion of a string
+    /// to a type that can be NULL gives NULL for such a string, and it would be written as a null of kdb+.
+    bool from_strings = isStringOrFixedString(from_values);
+
+    ColumnPtr res = (both_integers || from_strings) ? castColumnAccurate(column, to) : castColumn(column, to);
     return res->convertToFullColumnIfConst();
 }
 
@@ -118,14 +122,25 @@ String serializeUInt64(UInt64 value)
 /// and sets the number of rows in the header, if the header has it.
 void prepareHeaderForAppend(FileWriter & writer, const ColumnFileInfo & info, UInt64 new_rows)
 {
+    UInt64 end_of_rows = info.data_offset + info.rows * info.item_size;
     if (info.attribute == Attribute::Unique || info.attribute == Attribute::Parted || info.attribute == Attribute::Grouped)
     {
-        writer.removeIndex(info.data_offset + info.rows * info.item_size, info.attribute_offset);
+        writer.removeIndex(end_of_rows, info.attribute_offset);
     }
-    else if (info.attribute != Attribute::None)
+    else
     {
-        char no_attribute = 0;
-        writer.overwrite(info.attribute_offset, &no_attribute, 1);
+        /// The rows go to the end of the file, so the file has to end where its last row ends:
+        /// after a part of a row, the new rows would be read from a wrong place.
+        if (writer.size() != end_of_rows)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Cannot append to the file {}: it has {} bytes after its last row, and a row takes {} bytes",
+                writer.getPath(), writer.size() - end_of_rows, static_cast<UInt32>(info.item_size));
+
+        if (info.attribute != Attribute::None)
+        {
+            char no_attribute = 0;
+            writer.overwrite(info.attribute_offset, &no_attribute, 1);
+        }
     }
 
     /// The formats of kdb+ before 3.6 rely on the number of rows in the header.
@@ -275,6 +290,51 @@ private:
     VectorWithMemoryTracking<std::string_view> names;
     PODArray<UInt64> positions;
 };
+
+/// The lists of the rows of a column in the format of kdb+ before 3.6: the values of all lists, and for every row,
+/// the number of the values up to the end of its list. `last_end` is where the lists that the column already has end.
+/// `lists` has the type of `getWriteDataType` for `kind`.
+void serializeNestedLists(const ColumnKind & kind, const IColumn & lists, UInt64 last_end, PODArray<char> & values, PODArray<char> & ends)
+{
+    size_t rows = lists.size();
+    ends.resize(rows * 8);
+
+    if (kind.type == TypeCode::Char)
+    {
+        const auto & nullable = assert_cast<const ColumnNullable &>(lists);
+        UInt64 end = last_end;
+        for (size_t i = 0; i < rows; ++i)
+        {
+            if (!nullable.isNullAt(i))
+            {
+                std::string_view value = nullable.getNestedColumn().getDataAt(i);
+                values.insert(value.data(), value.data() + value.size());
+                end += value.size();
+            }
+            unalignedStoreLittleEndian<UInt64>(ends.data() + i * 8, end);
+        }
+        return;
+    }
+
+    const auto & array = assert_cast<const ColumnArray &>(lists);
+    const auto & nullable = assert_cast<const ColumnNullable &>(array.getData());
+    serializeValues(kind.type, nullable.getNestedColumn(), nullable.getNullMapData().data(), 0, nullable.size(), values);
+    const auto & offsets = array.getOffsets();
+    for (size_t i = 0; i < rows; ++i)
+        unalignedStoreLittleEndian<UInt64>(ends.data() + i * 8, last_end + offsets[i]);
+}
+
+/// A table is created in a directory that has nothing: the files of something else do not become a part of a table,
+/// and what an `INSERT` that was interrupted left is not completed with other rows.
+void checkDirectoryForNewTable(const String & table_path)
+{
+    fs::path directory = pathFromString(table_path);
+    std::error_code ec;
+    if (fs::exists(directory, ec) && (!fs::is_directory(directory, ec) || !fs::is_empty(directory, ec)))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Cannot create a kdb+ table in {}: it is not an empty directory, and it is not a table, because it does not have the file .d",
+            table_path);
+}
 
 void lockFile(int fd, const String & path)
 {
@@ -479,13 +539,21 @@ void TableWriter::loadColumnsOfExistingPartitions()
         return;
 
     /// The last partition tells the columns of the table, as it does for kdb+ and for the queries that read.
-    for (const auto & existing : readSplayedTableColumns(location.parts.back().path, location.root, domains))
+    const String & last_partition_path = location.parts.back().path;
+    for (const auto & existing : readSplayedTableColumns(last_partition_path, location.root, domains))
     {
         existing_names.push_back(existing.name);
         /// A column of lists that are all empty does not tell what its lists are made of.
         /// The type of the column to insert tells that for the new partition.
         if (existing.kind_is_told)
             existing_kinds.emplace(existing.name, existing.kind);
+
+        /// The name of the list of symbols is a part of the type of a column for kdb+, and a table in a format of kdb+ before 3.6
+        /// is read by the versions that do not know the newer formats, so a new partition gets what the table has.
+        FileReader reader(pathToString(pathFromString(last_partition_path) / existing.name));
+        ColumnFileInfo info = readColumnFileInfo(reader);
+        if (info.layout == ColumnLayout::Enum || info.layout == ColumnLayout::Nested)
+            existing_formats.emplace(existing.name, std::move(info));
     }
 }
 
@@ -513,6 +581,14 @@ ColumnKind TableWriter::getKindForNewColumn(const ColumnWithTypeAndName & column
     if (it != existing_kinds.end())
         return it->second;
     return getKindForDataType(column.type);
+}
+
+const ColumnFileInfo * TableWriter::getFormatForNewColumn(const String & name)
+{
+    loadColumnsOfExistingPartitions();
+
+    auto it = existing_formats.find(name);
+    return it == existing_formats.end() ? nullptr : &it->second;
 }
 
 void TableWriter::finish()
@@ -590,13 +666,16 @@ void TableWriter::write(const Block & block_)
         selector[i] = it->second;
     }
 
-    /// Checked before the rows of the block go anywhere: the values that cannot be partitions, and the columns of the new partitions.
+    /// Checked before the rows of the block go anywhere: the values that cannot be partitions,
+    /// the directories and the columns of the new partitions.
     bool has_new_partitions = false;
     for (Int64 value : distinct_values)
     {
         if (partition_paths.contains(value))
             continue;
-        partition_paths.emplace(value, getPathForNewPartition(location, value));
+        String partition_path = getPathForNewPartition(location, value);
+        checkDirectoryForNewTable(partition_path);
+        partition_paths.emplace(value, std::move(partition_path));
         has_new_partitions = true;
     }
     if (has_new_partitions)
@@ -631,6 +710,9 @@ void TableWriter::appendToSplayedTable(const String & table_path, const Block & 
     fs::path columns_file_path = directory / columns_file_name;
     fs::path temporary_columns_file_path = directory / temporary_columns_file_name;
     bool is_new_table = !fs::exists(columns_file_path);
+
+    if (is_new_table)
+        checkDirectoryForNewTable(table_path);
 
     Names names;
     UInt64 old_rows = 0;
@@ -682,12 +764,6 @@ void TableWriter::appendToSplayedTable(const String & table_path, const Block & 
         {
             /// The table appears when it has the list of its columns, and the list appears as a whole:
             /// a query that reads at this moment sees either no table or all of it. The file is closed before it gets its name.
-            /// A file with the temporary name can only be what an `INSERT` that was interrupted at this place left:
-            /// the files of the columns were created here, so nothing else is creating this table.
-            {
-                std::error_code ec;
-                fs::remove(temporary_columns_file_path, ec);
-            }
             columns_file = std::make_unique<FileWriter>(pathToString(temporary_columns_file_path), CompressionParams());
             String content = serializeSymbolsFile(names);
             columns_file->append(content.data(), content.size());
@@ -724,7 +800,7 @@ std::unique_ptr<ColumnFiles> TableWriter::appendColumn(
     const String & column_path, const ColumnWithTypeAndName & column, UInt64 old_rows, bool is_new_table)
 {
     if (is_new_table)
-        return createColumn(column_path, getKindForNewColumn(column), column, false);
+        return createColumn(column_path, getKindForNewColumn(column), column, false, getFormatForNewColumn(column.name));
 
     ColumnFileInfo info;
     {
@@ -739,7 +815,7 @@ std::unique_ptr<ColumnFiles> TableWriter::appendColumn(
         if (reader.rows() || old_rows)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Cannot append to the column {}: it is stored as a serialized object, which cannot be appended to", column_path);
-        return createColumn(column_path, getKindForNewColumn(column), column, true);
+        return createColumn(column_path, getKindForNewColumn(column), column, true, nullptr);
     }
 
     if (info.rows != old_rows)
@@ -769,17 +845,33 @@ std::unique_ptr<ColumnFiles> TableWriter::appendColumn(
 }
 
 std::unique_ptr<ColumnFiles> TableWriter::createColumn(
-    const String & column_path, const ColumnKind & kind, const ColumnWithTypeAndName & column, bool replace)
+    const String & column_path, const ColumnKind & kind, const ColumnWithTypeAndName & column, bool replace, const ColumnFileInfo * like)
 {
     auto files = std::make_unique<ColumnFiles>();
     size_t rows = column.column->size();
 
+    /// Rows cannot be appended to a compressed file in a format of kdb+ before 3.6 (see `prepareHeaderForAppend`),
+    /// so such a file is not created either: the next rows of the same `INSERT` could not be written to it.
+    auto check_old_format_is_not_compressed = [&]
+    {
+        if (compression.algorithm != CompressionAlgorithm::None)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Cannot create the compressed column {}: the column is in a format of kdb+ before 3.6 in the latest partition of the table, "
+                "and rows cannot be appended to a compressed column in such a format. Insert without compression", column_path);
+    };
+
     if (kind.depth == 0 && kind.type == TypeCode::Symbol)
     {
+        bool like_enum = like && like->layout == ColumnLayout::Enum;
+        String domain = like_enum ? like->enum_domain : default_enum_domain;
+        size_t index_size = like_enum ? like->item_size : 8;
+        if (index_size != 8)
+            check_old_format_is_not_compressed();
+
         PODArray<char> data;
-        serializeEnum(column, default_enum_domain, 8, data);
+        serializeEnum(column, domain, index_size, data);
         auto & file = files->files.emplace_back(std::make_unique<FileWriter>(column_path, compression, replace));
-        String file_header = makeEnumFileHeader(default_enum_domain, rows);
+        String file_header = index_size == 8 ? makeEnumFileHeader(domain, rows) : makeOldEnumFileHeader(domain, rows);
         file->append(file_header.data(), file_header.size());
         file->append(data);
         return files;
@@ -799,9 +891,29 @@ std::unique_ptr<ColumnFiles> TableWriter::createColumn(
         return files;
     }
 
+    ColumnPtr lists = castForWrite(column, kind);
+
+    if (like && like->layout == ColumnLayout::Nested && kind == ColumnKind{like->type, 1})
+    {
+        /// The format of kdb+ before 3.6: see `appendNestedColumn`.
+        check_old_format_is_not_compressed();
+
+        PODArray<char> values;
+        PODArray<char> ends;
+        serializeNestedLists(kind, *lists, 0, values, ends);
+
+        auto & values_file = files->files.emplace_back(std::make_unique<FileWriter>(column_path + "#", compression));
+        values_file->append(values);
+
+        auto & file = files->files.emplace_back(std::make_unique<FileWriter>(column_path, compression, replace));
+        String file_header = makeNestedFileHeader(kind.type, rows);
+        file->append(file_header.data(), file_header.size());
+        file->append(ends);
+        return files;
+    }
+
     /// Lists: a reference per row in the file of the column, the objects in the file with `#` appended to the name,
     /// and their symbols, if they have symbols, in the file with `##` appended to the name.
-    ColumnPtr lists = castForWrite(column, kind);
     SymbolsFileWriter * symbols = kind.type == TypeCode::Symbol ? &getSymbolsFileWriter(column_path + "##") : nullptr;
 
     String arena_header = makeAnyMapArenaHeader();
@@ -840,6 +952,13 @@ void TableWriter::serializeEnum(const ColumnWithTypeAndName & column, const Stri
     /// The name of the file is taken from the header of a file, so it cannot be trusted.
     if (!isSafeFileName(domain_name))
         throw Exception(ErrorCodes::INCORRECT_DATA, "A column of a kdb+ table refers to a list of symbols with an incorrect name");
+
+    /// The list of symbols is a file in the directory of the database, where a table is a file or a directory with its name,
+    /// or such a directory in the partitions: a table with the name of the list could not be found after the list is created.
+    if (pathToString(pathFromString(location.path).filename()) == domain_name)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "A kdb+ table with a column of symbols cannot have the name '{}': it is the name of the list of the symbols, "
+            "which is a file in the directory {}", domain_name, location.root);
 
     size_t rows = column.column->size();
     ColumnPtr symbols_column = castForWrite(column, {TypeCode::Symbol, 0});
@@ -927,32 +1046,8 @@ void TableWriter::appendNestedColumn(
             column_path, values_file->size(), last_end, value_size);
 
     PODArray<char> values;
-    PODArray<char> ends(rows * 8);
-    UInt64 end = last_end;
-
-    if (kind.type == TypeCode::Char)
-    {
-        const auto & nullable = assert_cast<const ColumnNullable &>(*lists);
-        for (size_t i = 0; i < rows; ++i)
-        {
-            if (!nullable.isNullAt(i))
-            {
-                std::string_view value = nullable.getNestedColumn().getDataAt(i);
-                values.insert(value.data(), value.data() + value.size());
-                end += value.size();
-            }
-            unalignedStoreLittleEndian<UInt64>(ends.data() + i * 8, end);
-        }
-    }
-    else
-    {
-        const auto & array = assert_cast<const ColumnArray &>(*lists);
-        const auto & nullable = assert_cast<const ColumnNullable &>(array.getData());
-        serializeValues(kind.type, nullable.getNestedColumn(), nullable.getNullMapData().data(), 0, nullable.size(), values);
-        const auto & offsets = array.getOffsets();
-        for (size_t i = 0; i < rows; ++i)
-            unalignedStoreLittleEndian<UInt64>(ends.data() + i * 8, last_end + offsets[i]);
-    }
+    PODArray<char> ends;
+    serializeNestedLists(kind, *lists, last_end, values, ends);
 
     values_file->append(values);
     files.files.push_back(std::move(values_file));
