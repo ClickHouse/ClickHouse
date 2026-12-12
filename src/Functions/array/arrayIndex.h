@@ -1970,6 +1970,89 @@ private:
         return true;
     }
 
+    /// `has` and `indexOf` over a constant array, searched in windows of positions doubling in length
+    /// like executeErasedEqualityEarlyExit does, so a needle matching early costs about one comparison
+    /// instead of one per element. Every row shares the elements, so the rows still searched all take
+    /// the same window, which is copied as one contiguous range per row. Only taken when every subset
+    /// of the elements and of the needles peels the same way as all of them. Returns false when not
+    /// taken, or when a window cannot be compared; `result_data` must then be computed otherwise.
+    [[nodiscard]] bool searchConstArrayInWindows(
+        const ColumnPtr & elements,
+        const ColumnPtr & full_needle,
+        const DataTypePtr & element_type,
+        const DataTypePtr & needle_type,
+        size_t rows_per_batch,
+        typename ResultColumnType::Container & result_data) const
+    {
+        if (!hasOneFlatAlternative(*elements, element_type))
+            return false;
+
+        if (hasTypeErasingElement(*removeNullable(recursiveRemoveLowCardinality(needle_type)))
+            && !hasOneFlatAlternative(*full_needle, needle_type))
+            return false;
+
+        const size_t elements_count = elements->size();
+        const size_t rows = full_needle->size();
+        IColumn::Offsets window_offsets;
+
+        for (size_t first_row = 0; first_row < rows; first_row += rows_per_batch)
+        {
+            const size_t batch_rows = std::min(rows_per_batch, rows - first_row);
+            auto batch_needle = full_needle->cut(first_row, batch_rows);
+
+            /// The rows of the batch whose search goes on: a row leaves at its first match.
+            IColumn::Filter pending(batch_rows, 1);
+            size_t pending_rows = batch_rows;
+            for (size_t row = 0; row < batch_rows; ++row)
+                result_data[first_row + row] = 0;
+
+            for (size_t start = 0, length = 1; start < elements_count && pending_rows != 0; start += length, length *= 2)
+            {
+                const size_t window_size = std::min(length, elements_count - start);
+                auto window = elements->cut(start, window_size);
+
+                auto window_elements = window->cloneEmpty();
+                window_elements->reserve(window_size * pending_rows);
+                window_offsets.resize(pending_rows);
+                for (size_t i = 0; i < pending_rows; ++i)
+                {
+                    window_elements->insertRangeFrom(*window, 0, window_size);
+                    window_offsets[i] = (i + 1) * window_size;
+                }
+
+                auto pending_needle = pending_rows == batch_rows ? batch_needle : batch_needle->filter(pending, pending_rows);
+                auto matches = evaluateElementwiseEquality(
+                    {std::move(window_elements), element_type, "elements"},
+                    {pending_needle->replicate(window_offsets), needle_type, "needle"});
+                if (!matches)
+                    return false;
+
+                const auto & matches_data = (*matches)->getData();
+                size_t window_row = 0;
+                for (size_t row = 0; row < batch_rows; ++row)
+                {
+                    if (!pending[row])
+                        continue;
+
+                    const size_t window_begin = window_row * window_size;
+                    ++window_row;
+                    for (size_t j = 0; j < window_size; ++j)
+                    {
+                        if (!matches_data[window_begin + j])
+                            continue;
+
+                        ConcreteAction::apply(result_data[first_row + row], start + j);
+                        pending[row] = 0;
+                        --pending_rows;
+                        break;
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
     /// Pairs the needles against a constant array in batches, so the temporary stays proportional to a
     /// batch rather than to the row count. A batch whose needles cannot be compared as a whole is
     /// grouped on its own, keeping that bound for the declining case too.
@@ -1995,6 +2078,12 @@ private:
 
         auto col_result = ResultColumnType::create(rows);
         auto & result_data = col_result->getData();
+
+        if constexpr (!ConcreteAction::resume_execution)
+        {
+            if (searchConstArrayInWindows(elements, full_needle, element_type, needle_type, rows_per_batch, result_data))
+                return col_result;
+        }
 
         ColumnArray::Offsets batch_offsets;
         batch_offsets.reserve(rows_per_batch);
