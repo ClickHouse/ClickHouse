@@ -93,6 +93,10 @@ public:
         String current_user;
         String initial_user;
         String authenticated_user;
+        /// Host of `initial_address`, which a remote shard over an interserver secret authenticates the user against.
+        /// Empty unless the user is restricted to specific hosts, so that inserts from different clients still coalesce.
+        /// Part of the batching key.
+        String auth_initial_address;
         std::unique_ptr<Settings> settings;
 
         AsynchronousInsertQueueDataKind data_kind;
@@ -106,7 +110,8 @@ public:
             const String & initial_user_,
             const String & authenticated_user_,
             const Settings & settings_,
-            AsynchronousInsertQueueDataKind data_kind_);
+            AsynchronousInsertQueueDataKind data_kind_,
+            const String & auth_initial_address_ = {});
 
         InsertQuery(const InsertQuery & other);
         InsertQuery & operator=(const InsertQuery & other);
@@ -114,7 +119,7 @@ public:
         StorageID getStorageID() const;
 
     private:
-        auto toTupleCmp() const { return std::tie(data_kind, query_str_with_secrets, user_id, current_roles, current_user, initial_user, authenticated_user, setting_changes); }
+        auto toTupleCmp() const { return std::tie(data_kind, query_str_with_secrets, user_id, current_roles, current_user, initial_user, authenticated_user, auth_initial_address, setting_changes); }
 
         std::vector<SettingChange> setting_changes;
     };
