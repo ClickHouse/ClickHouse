@@ -180,6 +180,10 @@ if (TARGET ch_contrib::sz3)
     target_link_libraries (clickhouse_compression PUBLIC ch_contrib::sz3)
 endif()
 
+if (TARGET ch_contrib::misa77)
+    target_link_libraries (clickhouse_compression PRIVATE ch_contrib::misa77)
+endif()
+
 add_headers_and_sources(dbms Disks/IO)
 add_headers_and_sources(dbms Disks/DiskObjectStorage)
 add_headers_and_sources(dbms Disks/DiskObjectStorage/Replication)
@@ -451,6 +455,7 @@ add_object_library(clickhouse_interpreters_jit Interpreters/JIT)
 add_object_library(clickhouse_interpreters_wasm Interpreters/WebAssembly)
 add_object_library(clickhouse_interpreters_merge_tree_transaction Interpreters/MergeTreeTransaction)
 add_object_library(clickhouse_interpreters_streaming Interpreters/Streaming)
+add_object_library(clickhouse_interpreters_system_commands Interpreters/SystemCommands)
 add_object_library(clickhouse_columns Columns)
 add_object_library(clickhouse_storages Storages)
 
@@ -479,6 +484,7 @@ add_object_library(clickhouse_storages_time_series Storages/TimeSeries)
 add_object_library(clickhouse_storages_time_series_prometheus_query_to_sql Storages/TimeSeries/PrometheusQueryToSQL)
 add_object_library(clickhouse_storages_arrowflight Storages/ArrowFlight)
 add_object_library(clickhouse_client Client)
+add_object_library(clickhouse_client_line_editor Client/LineEditor)
 # Always compile this file with the highest possible level of optimizations, even in Debug builds.
 # https://github.com/ClickHouse/ClickHouse/issues/65745
 set_source_files_properties(Client/ClientApplicationBaseParser.cpp PROPERTIES COMPILE_FLAGS "-O3")
@@ -1058,6 +1064,7 @@ if (ENABLE_TESTS)
 
     # attach all dbms gtest sources
     grep_gtest_sources("${ClickHouse_SOURCE_DIR}/src" dbms_gtest_sources)
+    list(FILTER dbms_gtest_sources EXCLUDE REGEX "(^|/)gtest_wyrd[^/]*\\.cpp$")
     clickhouse_add_executable(unit_tests_dbms ${dbms_gtest_sources})
     add_dependencies (unit_tests_dbms clickhouse-microbenchmarks-objects)
 
@@ -1067,6 +1074,8 @@ if (ENABLE_TESTS)
         # gtest prints pointers in its assertion messages, so the ban on printing of pointers (see the root CMakeLists.txt) is lifted for tests.
         -UFMT_DISALLOW_POINTERS
         -U_LIBCPP_DISALLOW_PRINTING_POINTERS
+        # gtest prints std::chrono values with their operator<<, which LIBCXX_NO_TRANSITIVE_FORMAT_INCLUDE leaves to <format>.
+        -U_LIBCPP_NO_TRANSITIVE_FORMAT_INCLUDE
     )
 
     target_compile_definitions(unit_tests_dbms PRIVATE
@@ -1080,7 +1089,6 @@ if (ENABLE_TESTS)
         clickhouse_aggregate_functions
         clickhouse_parsers
         clickhouse_storages_system
-        clickhouse_wyrd
         dbms
         clickhouse_common_zookeeper_base
         clickhouse_common_config
@@ -1145,17 +1153,9 @@ if (ENABLE_TESTS)
 endif ()
 
 if (ENABLE_TESTS)
-    macro (grep_wyrd_gtest_sources BASE_DIR DST_VAR)
-        file(GLOB_RECURSE "${DST_VAR}" CONFIGURE_DEPENDS RELATIVE "${BASE_DIR}" "gtest_wyrd*.cpp")
-    endmacro()
+    get_property(wyrd_tests_sources GLOBAL PROPERTY CLICKHOUSE_WYRD_TESTS_SOURCES)
+    clickhouse_add_executable(unit_tests_wyrd ${wyrd_tests_sources})
 
-    # attach all wyrd gtest sources
-    grep_wyrd_gtest_sources("${ClickHouse_SOURCE_DIR}/src" wyrd_gtest_sources)
-    clickhouse_add_executable(unit_tests_wyrd ${wyrd_gtest_sources})
-
-    # `dbms` references symbols defined in `clickhouse_functions` and `clickhouse_storages_system`
-    # (e.g. `StorageSystemNumbers`, `clearPointInPolygonCache`). Builds without function and data
-    # sections (the coverage build) cannot drop these references, so the libraries must be linked.
     target_link_libraries(unit_tests_wyrd PRIVATE
         clickhouse_wyrd_enabled
         clickhouse_functions

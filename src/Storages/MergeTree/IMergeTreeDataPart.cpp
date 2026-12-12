@@ -233,16 +233,17 @@ Range MergeTreePartMinMaxIndex::readRange(const IDataType & type, ReadBuffer & i
 }
 
 MergeTreePartMinMaxIndex::WrittenFiles MergeTreePartMinMaxIndex::store(
-    StorageMetadataPtr metadata_snapshot, IDataPartStorage & part_storage, Checksums & out_checksums, const MergeTreeSettingsPtr & storage_settings) const
+    StorageMetadataPtr metadata_snapshot, IDataPartStorage & part_storage, Checksums & out_checksums, const MergeTreeSettingsPtr & storage_settings, const WriteSettings & settings) const
 {
-    return store(MergeTreeData::getMinMaxColumns(*metadata_snapshot, storage_settings), part_storage, out_checksums, storage_settings);
+    return store(MergeTreeData::getMinMaxColumns(*metadata_snapshot, storage_settings), part_storage, out_checksums, storage_settings, settings);
 }
 
 MergeTreePartMinMaxIndex::WrittenFiles MergeTreePartMinMaxIndex::store(
     const NamesAndTypesList & columns_to_write,
     IDataPartStorage & part_storage,
     Checksums & out_checksums,
-    const MergeTreeSettingsPtr & storage_settings) const
+    const MergeTreeSettingsPtr & storage_settings,
+    const WriteSettings & settings) const
 {
     if (!initialized)
         throw Exception(
@@ -290,7 +291,7 @@ MergeTreePartMinMaxIndex::WrittenFiles MergeTreePartMinMaxIndex::store(
             continue;
         }
 
-        auto out = part_storage.writeFile(file_name, 4096, {});
+        auto out = part_storage.writeFile(file_name, 4096, settings);
         HashingWriteBuffer out_hashing(*out);
         writeRange(hyperrectangle[i], *column_type, out_hashing);
         out_hashing.finalize();
@@ -788,19 +789,21 @@ void IMergeTreeDataPart::removeFromVectorIndexCache(VectorSimilarityIndexCache *
     vector_similarity_index_cache->removeEntriesFromCache(getPathForCacheKey());
 }
 
-void IMergeTreeDataPart::setIndex(Columns index_columns)
+void IMergeTreeDataPart::setIndex(Columns index_columns, bool server_owned)
 {
     std::scoped_lock lock(index_mutex);
     if (index)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The index of data part can be set only once");
 
-    /// The primary index lives for the part's whole lifetime, so build the `Index` object in the
-    /// dedicated arena and keep it off the query's memory tracker, like `setColumns` / `setMinMaxIndex`.
-    /// This covers every caller (insert / merge write finalize and the mutation path) in one place.
-    ServerOwnedMemoryScope not_charged_to_the_query;
-    ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
+    /// The index of a written part outlives the query: it is the server's on both sides and lives in the parts arena,
+    /// like the one `loadIndex` makes. Arena 0 is the default one.
+    std::optional<ServerOwnedMemoryScope> not_charged_to_the_query;
+    if (server_owned)
+        not_charged_to_the_query.emplace();
+    ScopedJemallocThreadArena mergetree_arena_scope(server_owned ? JemallocMergeTreeArena::getArenaIndex() : 0);
     optimizeIndexColumns(index_granularity->getMarksCount(), index_columns);
-    index = std::make_shared<Index>(std::move(index_columns));
+    /// A copy: the vector may be the caller's, the columns are the server's.
+    index = server_owned ? makeServerOwned<Index>(index_columns) : std::make_shared<Index>(std::move(index_columns));
 }
 
 void IMergeTreeDataPart::unloadIndex()

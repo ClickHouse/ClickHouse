@@ -2,7 +2,10 @@
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/SingleValueData.h>
+#include <AggregateFunctions/SingleValueDataTuple.h>
 #include <Columns/ColumnTuple.h>
+#include <Common/CacheLine.h>
+#include <Common/HashTable/Prefetching.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -10,6 +13,8 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
+
+#include <variant>
 
 
 namespace DB
@@ -39,10 +44,16 @@ public:
     ValueType & value() { return value_data; }
     [[nodiscard]] const ValueType & value() const { return value_data; }
 
-    AggregateFunctionArgMinMaxData() = default;
-    explicit AggregateFunctionArgMinMaxData(const DataTypePtr &) {}
+    /// A numeric result has no layout that the states share. An empty type keeps the hundreds of numeric
+    /// instantiations as they were: it takes no space in the function, and `allocatesMemoryInArena` stays a
+    /// constant for them.
+    using ResultLayout = std::monostate;
+    static ResultLayout createResultLayout(const DataTypePtr &) { return {}; }
 
-    static bool allocatesMemoryInArena(TypeIndex)
+    AggregateFunctionArgMinMaxData() = default;
+    AggregateFunctionArgMinMaxData(const DataTypePtr &, const ResultLayout &) {}
+
+    static bool allocatesMemoryInArena(TypeIndex, const ResultLayout &)
     {
         return ResultType::allocatesMemoryInArena() || ValueType::allocatesMemoryInArena();
     }
@@ -64,20 +75,31 @@ public:
     ValueType & value() { return value_data; }
     [[nodiscard]] const ValueType & value() const { return value_data; }
 
+    /// The layout of a `Tuple` result, which `SingleValueDataTuple` keeps, and null for a result type without
+    /// one (see `SingleValueTupleLayout::create`).
+    using ResultLayout = std::unique_ptr<const SingleValueTupleLayout>;
+    static ResultLayout createResultLayout(const DataTypePtr & result_type) { return SingleValueTupleLayout::create(result_type); }
+
     [[noreturn]] AggregateFunctionArgMinMaxDataGeneric() // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "AggregateFunctionArgMinMaxData initialized empty");
     }
 
-    explicit AggregateFunctionArgMinMaxDataGeneric(const DataTypePtr & result_type) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    /// The caller guarantees that `result_layout` outlives the state.
+    AggregateFunctionArgMinMaxDataGeneric(const DataTypePtr & result_type, const ResultLayout & result_layout) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
         : value_data()
     {
-        generateSingleValueFromType(result_type, result_data);
+        if (result_layout)
+            new (&result_data.memory) SingleValueDataTuple(*result_layout);
+        else
+            generateSingleValueFromType(result_type, result_data);
     }
 
-    static bool allocatesMemoryInArena(TypeIndex result_type_index)
+    static bool allocatesMemoryInArena(TypeIndex result_type_index, const ResultLayout & result_layout)
     {
-        return singleValueTypeAllocatesMemoryInArena(result_type_index) || ValueType::allocatesMemoryInArena();
+        const bool result_allocates
+            = result_layout ? SingleValueDataTuple::allocatesMemoryInArena() : singleValueTypeAllocatesMemoryInArena(result_type_index);
+        return result_allocates || ValueType::allocatesMemoryInArena();
     }
 
     ~AggregateFunctionArgMinMaxDataGeneric() { result().~SingleValueDataBase(); }
@@ -123,6 +145,23 @@ NO_INLINE void validateArgMinMaxValueType(const DataTypePtr & type_val, const St
         has_result);
 }
 
+/// Whether the result of `Data` has its type chosen at runtime, as in `AggregateFunctionArgMinMaxDataGeneric`.
+template <typename Data>
+constexpr bool has_runtime_result_type
+    = std::is_same_v<std::remove_cvref_t<decltype(std::declval<const Data &>().result())>, SingleValueDataBase>;
+
+/// Prefetches the cache lines that `[begin, begin + size)` intersects, at most `max_lines` of them.
+ALWAYS_INLINE inline void prefetchLines(const void * begin, size_t size, size_t max_lines)
+{
+    if (size == 0 || max_lines == 0)
+        return;
+    const uintptr_t first = reinterpret_cast<uintptr_t>(begin) / CH_CACHE_LINE_SIZE;
+    const uintptr_t last_in_range = (reinterpret_cast<uintptr_t>(begin) + size - 1) / CH_CACHE_LINE_SIZE;
+    const uintptr_t last = first + std::min<uintptr_t>(last_in_range - first, max_lines - 1);
+    for (uintptr_t line = first; line <= last; ++line)
+        prefetchAddress(reinterpret_cast<const void *>(line * CH_CACHE_LINE_SIZE));
+}
+
 /// Returns the first arg value found for the minimum/maximum value. Example: argMin(arg, value).
 /// When return_both is true, returns tuple (arg, value). Example: argAndMin(arg, value).
 template <typename Data, bool isMin>
@@ -137,6 +176,10 @@ private:
     const TypeIndex result_type_index;
     const bool return_both;
 
+    /// The layout of the result, which all states share (see `Data::ResultLayout`). It is empty for the
+    /// numeric data.
+    [[no_unique_address]] const typename Data::ResultLayout result_layout;
+
     using Base = IAggregateFunctionDataHelper<Data, AggregateFunctionArgMinMax<Data, isMin>>;
 
 public:
@@ -149,6 +192,7 @@ public:
         , serialization_val(this->argument_types[1]->getDefaultSerialization())
         , result_type_index(WhichDataType(this->argument_types[0]).idx)
         , return_both(return_both_)
+        , result_layout(Data::createResultLayout(this->argument_types[0]))
     {
         validateArgMinMaxValueType(type_val, getName());
     }
@@ -158,7 +202,7 @@ public:
         if (return_both_)
         {
             DataTypes types = {argument_types_[0], argument_types_[1]};
-            return std::make_shared<DataTypeTuple>(std::move(types));
+            return make_intrusive<DataTypeTuple>(std::move(types));
         }
         return argument_types_[0];
     }
@@ -171,12 +215,12 @@ public:
         normalized_argument_types.reserve(this->argument_types.size());
         for (const auto & arg : this->argument_types)
             normalized_argument_types.emplace_back(arg->getNormalizedType());
-        return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
+        return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
     }
 
     void create(AggregateDataPtr __restrict place) const override /// NOLINT
     {
-        new (place) Data(data_type_res);
+        new (place) Data(data_type_res, result_layout);
     }
 
     [[nodiscard]] String getName() const override
@@ -315,7 +359,7 @@ public:
 
     [[nodiscard]] bool allocatesMemoryInArena() const override
     {
-        return Data::allocatesMemoryInArena(result_type_index);
+        return Data::allocatesMemoryInArena(result_type_index, result_layout);
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
@@ -330,6 +374,72 @@ public:
         else
         {
             this->data(place).result().insertResultInto(to, data_type_res);
+        }
+    }
+
+    void insertResultIntoBatch(
+        size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset, IColumn & to, Arena * arena) const override
+    {
+        if constexpr (has_runtime_result_type<Data>)
+        {
+            if (result_type_index == TypeIndex::String)
+            {
+                insertStringResultsWithPrefetch<true>(row_begin, row_end, places, place_offset, to, arena);
+                return;
+            }
+        }
+        Base::insertResultIntoBatch(row_begin, row_end, places, place_offset, to, arena);
+    }
+
+    void insertResultIntoBatchWithoutDestroying(
+        size_t row_begin, size_t row_end, const AggregateDataPtr * places, size_t place_offset, IColumn & to, Arena * arena) const override
+    {
+        if constexpr (has_runtime_result_type<Data>)
+        {
+            if (result_type_index == TypeIndex::String)
+            {
+                insertStringResultsWithPrefetch<false>(row_begin, row_end, places, place_offset, to, arena);
+                return;
+            }
+        }
+        Base::insertResultIntoBatchWithoutDestroying(row_begin, row_end, places, place_offset, to, arena);
+    }
+
+private:
+    /// A state is prefetched this many places ahead, and a long `String` value once its state has arrived.
+    static constexpr size_t state_prefetch_distance = 32;
+    static constexpr size_t value_prefetch_distance = 16;
+    static constexpr size_t max_state_lines = sizeof(Data) / CH_CACHE_LINE_SIZE + 2;
+    static constexpr size_t max_value_lines = 4;
+
+    template <bool destroy>
+    void insertStringResultsWithPrefetch(
+        size_t row_begin, size_t row_end, const AggregateDataPtr * places, size_t place_offset, IColumn & to, Arena * arena) const
+    {
+        size_t i = row_begin;
+        try
+        {
+            for (; i < row_end; ++i)
+            {
+                if (i + state_prefetch_distance < row_end)
+                    prefetchLines(places[i + state_prefetch_distance] + place_offset, sizeof(Data), max_state_lines);
+                if (i + value_prefetch_distance < row_end)
+                {
+                    const std::string_view value = assert_cast<const SingleValueDataString &>(
+                        this->data(places[i + value_prefetch_distance] + place_offset).result()).getValueOutsideState();
+                    prefetchLines(value.data(), value.size(), max_value_lines);
+                }
+                insertResultInto(places[i] + place_offset, to, arena);
+                if constexpr (destroy)
+                    this->destroyUpToState(places[i] + place_offset);
+            }
+        }
+        catch (...)
+        {
+            if constexpr (destroy)
+                for (; i < row_end; ++i)
+                    this->destroy(places[i] + place_offset);
+            throw;
         }
     }
 };

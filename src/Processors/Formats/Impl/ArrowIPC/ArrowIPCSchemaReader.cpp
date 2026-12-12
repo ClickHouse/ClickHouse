@@ -51,9 +51,9 @@ DataTypePtr wrapNothingInNullable(const DataTypePtr & type)
     if (type->hasCustomName())
         return type;
     if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-        return std::make_shared<DataTypeArray>(wrapNothingInNullable(array->getNestedType()));
+        return make_intrusive<DataTypeArray>(wrapNothingInNullable(array->getNestedType()));
     if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
-        return std::make_shared<DataTypeMap>(map->getKeyType(), wrapNothingInNullable(map->getValueType()));
+        return make_intrusive<DataTypeMap>(map->getKeyType(), wrapNothingInNullable(map->getValueType()));
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
     {
         DataTypes elements;
@@ -61,8 +61,8 @@ DataTypePtr wrapNothingInNullable(const DataTypePtr & type)
         for (const auto & element : tuple->getElements())
             elements.push_back(wrapNothingInNullable(element));
         if (tuple->hasExplicitNames())
-            return std::make_shared<DataTypeTuple>(elements, tuple->getElementNames());
-        return std::make_shared<DataTypeTuple>(elements);
+            return make_intrusive<DataTypeTuple>(elements, tuple->getElementNames());
+        return make_intrusive<DataTypeTuple>(elements);
     }
     if (const auto * variant = typeid_cast<const DataTypeVariant *>(type.get()))
     {
@@ -71,7 +71,7 @@ DataTypePtr wrapNothingInNullable(const DataTypePtr & type)
         alternatives.reserve(variant->getVariants().size());
         for (const auto & alternative : variant->getVariants())
             alternatives.push_back(removeNullable(wrapNothingInNullable(alternative)));
-        return std::make_shared<DataTypeVariant>(alternatives);
+        return make_intrusive<DataTypeVariant>(alternatives);
     }
     return type;
 }
@@ -214,7 +214,7 @@ NamesAndTypesList ArrowIPC::inferColumns(const ArrowSchema & schema, const Forma
 
         /// A dictionary-encoded Arrow column is inferred as LowCardinality of its value type.
         if (field.dictionary && type->canBeInsideLowCardinality())
-            type = std::make_shared<DataTypeLowCardinality>(type);
+            type = make_intrusive<DataTypeLowCardinality>(type);
 
         /// `fieldToCHType` only applies the nullability mode to the top-level field; for `0`/`1` apply it
         /// recursively to nested types too, mirroring the library reader (which would otherwise infer a
