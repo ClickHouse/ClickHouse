@@ -6,6 +6,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/RemoteHostFilter.h>
