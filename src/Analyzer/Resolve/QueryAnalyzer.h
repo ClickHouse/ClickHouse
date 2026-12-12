@@ -203,9 +203,9 @@ private:
 
     static void expandGroupByAll(QueryNode & query_tree_node_typed);
 
-    void expandOrderByAll(QueryNode & query_tree_node_typed, const Settings & settings);
+    void expandOrderByAll(QueryNode & query_tree_node_typed, const QueryTreeNodes & projection_nodes, const Settings & settings);
 
-    void expandLimitByAll(QueryNode & query_tree_node_typed);
+    void expandLimitByAll(QueryNode & query_tree_node_typed, const QueryTreeNodes & projection_nodes);
 
     static std::optional<JoinTableSide> getColumnSideFromJoinTree(const QueryTreeNodePtr & resolved_identifier, const JoinNode & join_node);
 
@@ -333,6 +333,8 @@ private:
     ProjectionNames resolveSortNodeList(QueryTreeNodePtr & sort_node_list, IdentifierResolveScope & scope);
 
     void validateSortingKeyType(const DataTypePtr & sorting_key_type, const IdentifierResolveScope & scope) const;
+
+    QueryTreeNodes getProjectionNodesForPositionalArguments(QueryNode & query_node_typed, IdentifierResolveScope & scope);
 
     void resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types);
 

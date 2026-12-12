@@ -1394,7 +1394,7 @@ void QueryAnalyzer::expandGroupByAll(QueryNode & query_tree_node_typed)
     query_tree_node_typed.setIsGroupByAll(false);
 }
 
-void QueryAnalyzer::expandOrderByAll(QueryNode & query_tree_node_typed, const Settings & settings)
+void QueryAnalyzer::expandOrderByAll(QueryNode & query_tree_node_typed, const QueryTreeNodes & projection_nodes, const Settings & settings)
 {
     if (!settings[Setting::enable_order_by_all] || !query_tree_node_typed.isOrderByAll())
         return;
@@ -1403,7 +1403,6 @@ void QueryAnalyzer::expandOrderByAll(QueryNode & query_tree_node_typed, const Se
     if (!all_node)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Select analyze for not sort node.");
 
-    auto & projection_nodes = query_tree_node_typed.getProjection().getNodes();
     auto list_node = std::make_shared<ListNode>();
     list_node->getNodes().reserve(projection_nodes.size());
 
@@ -1437,7 +1436,7 @@ void QueryAnalyzer::expandOrderByAll(QueryNode & query_tree_node_typed, const Se
     query_tree_node_typed.setIsOrderByAll(false);
 }
 
-void QueryAnalyzer::expandLimitByAll(QueryNode & query_tree_node_typed)
+void QueryAnalyzer::expandLimitByAll(QueryNode & query_tree_node_typed, const QueryTreeNodes & projection_nodes)
 {
     if (!query_tree_node_typed.isLimitByAll())
         return;
@@ -1449,7 +1448,6 @@ void QueryAnalyzer::expandLimitByAll(QueryNode & query_tree_node_typed)
     }
 
     auto & limit_by_nodes = query_tree_node_typed.getLimitBy().getNodes();
-    auto & projection_nodes = query_tree_node_typed.getProjection().getNodes();
 
     limit_by_nodes.clear();
     limit_by_nodes.reserve(projection_nodes.size());
@@ -6557,6 +6555,32 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
         }
     }
 
+    /** A function producing a list of columns, as `untuple(tuple(a, b))`, creates its columns while it is resolved,
+      * so they are not compared with the GROUP BY keys above. Compare each of them, as the projection item
+      * it stands for without `untuple`, so that `GROUP BY tupleElement(tuple(a, b), '1')` (or `GROUP BY 1`) matches.
+      */
+    if (!in_aggregate_or_grouping_function_scope)
+    {
+        if (auto * list_node = node->as<ListNode>())
+        {
+            for (auto & element : list_node->getNodes())
+            {
+                for (const auto * scope_ptr = &scope; scope_ptr; scope_ptr = scope_ptr->parent_scope)
+                {
+                    if (const auto * group_by_key = scope_ptr->findNullableGroupByKey(element))
+                    {
+                        element = (element->getNodeType() == QueryTreeNodeType::CONSTANT ? element : *group_by_key)->clone();
+                        element->convertToNullable();
+                        break;
+                    }
+
+                    if (scope_ptr->scope_node->getNodeType() == QueryTreeNodeType::QUERY)
+                        break;
+                }
+            }
+        }
+    }
+
     if (!is_nullable_group_by_key_in_aggregate_function)
         resolved_expressions.emplace(node, result_projection_names);
 
@@ -7357,17 +7381,91 @@ void QueryAnalyzer::restoreNullableGroupByKeysInAggregateFunctionArgument(QueryT
     query_scope->aliases.node_to_remove_aliases.push_back(node);
 }
 
+/** The projection items that the positional arguments and `ALL` of GROUP BY, ORDER BY and LIMIT BY refer to.
+  *
+  * With `group_by_use_nulls` the projection is resolved after these clauses, so an item producing a list of columns,
+  * as `untuple(tuple(* APPLY toInt64))`, is still a single node, while the positions count each of its columns,
+  * as without the setting. Such an item is resolved in a copy, and its columns take its place.
+  */
+QueryTreeNodes QueryAnalyzer::getProjectionNodesForPositionalArguments(QueryNode & query_node_typed, IdentifierResolveScope & scope)
+{
+    const auto & projection_nodes = query_node_typed.getProjection().getNodes();
+    if (!scope.group_by_use_nulls)
+        return projection_nodes;
+
+    auto is_untuple = [](const QueryTreeNodePtr & node)
+    {
+        const auto * function_node = node->as<FunctionNode>();
+        return function_node && !function_node->isResolved() && function_node->getFunctionName() == "untuple";
+    };
+
+    if (!std::ranges::any_of(projection_nodes, is_untuple))
+        return projection_nodes;
+
+    QueryTreeNodes result;
+    result.reserve(projection_nodes.size());
+    for (const auto & projection_node : projection_nodes)
+    {
+        if (!is_untuple(projection_node))
+        {
+            result.push_back(projection_node);
+            continue;
+        }
+
+        auto node_copy = projection_node->clone();
+        if (!named_window_snapshots.empty())
+            copyNamedWindowSnapshots(projection_node, node_copy);
+
+        resolveExpressionNode(node_copy, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+
+        if (auto * list_node = node_copy->as<ListNode>())
+            result.insert(result.end(), list_node->getNodes().begin(), list_node->getNodes().end());
+        else
+            result.push_back(projection_node);
+    }
+
+    return result;
+}
+
+/// Whether `replaceNodesWithPositionalArguments` may replace a node of the list.
+static bool hasPositionalArgumentCandidates(const QueryTreeNodePtr & node_list)
+{
+    for (const auto & node : node_list->as<const ListNode &>().getNodes())
+    {
+        const auto * sort_node = node->as<SortNode>();
+        const auto & expression = sort_node ? sort_node->getExpression() : node;
+        if (expression->as<ConstantNode>())
+            return true;
+    }
+    return false;
+}
+
 /** Resolve GROUP BY clause.
   */
 void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types)
 {
     QueryTreeNodes nullable_group_by_keys;
 
+    bool has_positional_argument_candidates = false;
+    if (query_node_typed.isGroupByWithGroupingSets())
+    {
+        for (const auto & grouping_sets_keys_list_node : query_node_typed.getGroupBy().getNodes())
+            has_positional_argument_candidates |= hasPositionalArgumentCandidates(grouping_sets_keys_list_node);
+    }
+    else
+    {
+        has_positional_argument_candidates = hasPositionalArgumentCandidates(query_node_typed.getGroupByNode());
+    }
+
+    const QueryTreeNodes positional_projection_nodes = has_positional_argument_candidates
+        ? getProjectionNodesForPositionalArguments(query_node_typed, scope)
+        : query_node_typed.getProjection().getNodes();
+
     if (query_node_typed.isGroupByWithGroupingSets())
     {
         for (auto & grouping_sets_keys_list_node : query_node_typed.getGroupBy().getNodes())
         {
-            replaceNodesWithPositionalArguments(grouping_sets_keys_list_node, query_node_typed.getProjection().getNodes(), scope);
+            replaceNodesWithPositionalArguments(grouping_sets_keys_list_node, positional_projection_nodes, scope);
 
             resolveExpressionNodeList(grouping_sets_keys_list_node, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
 
@@ -7392,7 +7490,7 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
     }
     else
     {
-        replaceNodesWithPositionalArguments(query_node_typed.getGroupByNode(), query_node_typed.getProjection().getNodes(), scope);
+        replaceNodesWithPositionalArguments(query_node_typed.getGroupByNode(), positional_projection_nodes, scope);
 
         resolveExpressionNodeList(query_node_typed.getGroupByNode(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
 
@@ -11340,11 +11438,16 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
     if (query_node_typed.hasOrderBy())
     {
-        replaceNodesWithPositionalArguments(query_node_typed.getOrderByNode(), query_node_typed.getProjection().getNodes(), scope);
-
         const auto & settings = scope.context->getSettingsRef();
 
-        expandOrderByAll(query_node_typed, settings);
+        const QueryTreeNodes positional_projection_nodes
+            = (query_node_typed.isOrderByAll() || hasPositionalArgumentCandidates(query_node_typed.getOrderByNode()))
+            ? getProjectionNodesForPositionalArguments(query_node_typed, scope)
+            : query_node_typed.getProjection().getNodes();
+
+        replaceNodesWithPositionalArguments(query_node_typed.getOrderByNode(), positional_projection_nodes, scope);
+
+        expandOrderByAll(query_node_typed, positional_projection_nodes, settings);
         resolveSortNodeList(query_node_typed.getOrderByNode(), scope);
     }
 
@@ -11411,10 +11514,21 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     }
 
     if (query_node_typed.hasLimitBy())
-        replaceNodesWithPositionalArguments(query_node_typed.getLimitByNode(), query_node_typed.getProjection().getNodes(), scope);
+    {
+        const QueryTreeNodes positional_projection_nodes
+            = (query_node_typed.isLimitByAll() || hasPositionalArgumentCandidates(query_node_typed.getLimitByNode()))
+            ? getProjectionNodesForPositionalArguments(query_node_typed, scope)
+            : query_node_typed.getProjection().getNodes();
 
-    /// After the positional arguments: the projection expressions `ALL` expands to are not positions.
-    expandLimitByAll(query_node_typed);
+        replaceNodesWithPositionalArguments(query_node_typed.getLimitByNode(), positional_projection_nodes, scope);
+
+        /// After the positional arguments: the projection expressions `ALL` expands to are not positions.
+        expandLimitByAll(query_node_typed, positional_projection_nodes);
+    }
+    else
+    {
+        expandLimitByAll(query_node_typed, query_node_typed.getProjection().getNodes());
+    }
 
     if (query_node_typed.hasLimitBy())
         resolveExpressionNodeList(query_node_typed.getLimitByNode(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
