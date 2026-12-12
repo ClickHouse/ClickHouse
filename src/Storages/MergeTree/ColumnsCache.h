@@ -232,8 +232,10 @@ struct ColumnsCacheWeightFunction
         /// the part is gone the cache can be its only holder - so it has to be charged; several
         /// entries of the same column do share one dictionary object, and each of them is
         /// charged for it, which makes the accounting conservative (the cache holds less than
-        /// its limit) rather than unbounded.
-        return entry.column->allocatedBytes() + COLUMNS_CACHE_OVERHEAD;
+        /// its limit) rather than unbounded. The list of the runs of granules is memory of the
+        /// entry as well: for a stripe of many short runs of a narrow column it is not small
+        /// next to the column.
+        return entry.column->allocatedBytes() + entry.runs.capacity() * sizeof(ColumnsCacheEntry::Run) + COLUMNS_CACHE_OVERHEAD;
     }
 };
 

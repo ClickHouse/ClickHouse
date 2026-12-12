@@ -58,3 +58,21 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 ORDER BY event_time_microseconds;
 
 DROP TABLE t_columns_cache_runs;
+
+-- The list of the runs is memory of the entry, and is counted in its size. Here a granule is one row of an empty
+-- tuple, which takes no memory by itself: a stripe of 256 granules has 128 runs of one granule, 32 bytes each.
+DROP TABLE IF EXISTS t_columns_cache_runs_small;
+CREATE TABLE t_columns_cache_runs_small (k UInt64, skip UInt8, e Tuple(), INDEX idx_skip skip TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 1, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO t_columns_cache_runs_small SELECT number, number % 2, tuple() FROM numbers(512);
+OPTIMIZE TABLE t_columns_cache_runs_small FINAL;
+
+SELECT 'small', count() FROM t_columns_cache_runs_small WHERE skip = 0 AND NOT ignore(e) SETTINGS max_block_size = 1;
+
+SELECT 'small runs', count(), sum(rows), sum(bytes) >= count() * 32
+FROM system.columns_cache
+WHERE database = currentDatabase() AND table = 't_columns_cache_runs_small' AND column = 'e';
+
+DROP TABLE t_columns_cache_runs_small;

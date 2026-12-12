@@ -244,6 +244,12 @@ TEST(ColumnsCache, DisjointRunsOfStripeAreKept)
     EXPECT_EQ(entry->rows, 4 * ROWS_PER_MARK);
     ASSERT_EQ(entry->column->size(), 4 * ROWS_PER_MARK);
 
+    /// The list of the runs is memory of the entry: it is in its weight, and so in the size of the cache.
+    EXPECT_GE(entry->runs.capacity(), 2u);
+    EXPECT_EQ(ColumnsCacheWeightFunction{}(*entry),
+        entry->column->allocatedBytes() + entry->runs.capacity() * sizeof(ColumnsCacheEntry::Run) + ColumnsCacheWeightFunction::COLUMNS_CACHE_OVERHEAD);
+    EXPECT_EQ(cache.sizeInBytes(), ColumnsCacheWeightFunction{}(*entry));
+
     /// The rows of a run are found by their numbers in the part; rows of granules that are not held are not.
     EXPECT_EQ(entry->findRows(0, 2 * ROWS_PER_MARK), std::optional<size_t>(0));
     EXPECT_EQ(entry->findRows(6 * ROWS_PER_MARK, ROWS_PER_MARK), std::optional<size_t>(2 * ROWS_PER_MARK));
