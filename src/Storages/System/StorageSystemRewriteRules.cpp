@@ -23,8 +23,8 @@ ColumnsDescription StorageSystemRewriteRules::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "Name of the collection."},
-        {"rule", std::make_shared<DataTypeString>(), "Create rule query"},
+        {"name", make_intrusive<DataTypeString>(), "Name of the collection."},
+        {"rule", make_intrusive<DataTypeString>(), "Create rule query"},
     };
 }
 

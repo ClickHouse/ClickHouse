@@ -113,10 +113,10 @@ static ColumnsDescription getStructureOfRemoteTableInShard(
     /// Expect only needed columns from the result of DESC TABLE. NOTE 'comment' column is ignored for compatibility reasons.
     auto sample_block = std::make_shared<const Block>(Block
     {
-        { ColumnString::create(), std::make_shared<DataTypeString>(), "name" },
-        { ColumnString::create(), std::make_shared<DataTypeString>(), "type" },
-        { ColumnString::create(), std::make_shared<DataTypeString>(), "default_type" },
-        { ColumnString::create(), std::make_shared<DataTypeString>(), "default_expression" },
+        { ColumnString::create(), make_intrusive<DataTypeString>(), "name" },
+        { ColumnString::create(), make_intrusive<DataTypeString>(), "type" },
+        { ColumnString::create(), make_intrusive<DataTypeString>(), "default_type" },
+        { ColumnString::create(), make_intrusive<DataTypeString>(), "default_expression" },
     });
 
     /// Execute remote query without restrictions (because it's not real user query, but part of implementation)
