@@ -1,4 +1,7 @@
 #include <Storages/Kafka/StorageKafka.h>
+#include <Storages/Kafka/KafkaStreamSource.h>
+#include <Processors/QueryPlan/ReadFromPreparedSource.h>
+#include <Processors/Transforms/ReadToEndTransform.h>
 
 #include <Access/DefinerDependencies.h>
 #include <Databases/IDatabase.h>
@@ -278,8 +281,65 @@ void StorageKafka::read(
     size_t /* max_block_size */,
     size_t /* num_streams */)
 {
+    if (query_info.isStream())
+    {
+        readStream(query_plan, column_names, storage_snapshot, query_info, query_context);
+        return;
+    }
+
     query_plan.addStep(std::make_unique<ReadFromStorageKafka>(
         column_names, shared_from_this(), storage_snapshot, query_info, std::move(query_context)));
+}
+
+void StorageKafka::readStream(
+    QueryPlan & query_plan,
+    const Names & column_names,
+    const StorageSnapshotPtr & storage_snapshot,
+    const SelectQueryInfo & query_info,
+    ContextPtr query_context)
+{
+    if (shutdown_called)
+        throw Exception(ErrorCodes::ABORTED, "Table is detached");
+
+    const auto & stream_settings = *query_info.table_expression_modifiers->getStreamSettings();
+    if (stream_settings.watermark)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK is not supported for STREAM from a table with engine Kafka");
+
+    auto modified_context = Context::createCopy(query_context);
+    modified_context->applySettingsChanges(settings_adjustments);
+
+    auto consumer_configuration = getConsumerConfiguration(0);
+    KafkaStreamSource::Params params{
+        .client_configuration = std::move(consumer_configuration.client),
+        /// A fetch is for one partition, and a broker returns the smaller of the size for a partition
+        /// (`fetch.message.max.bytes`) and the size of a fetch (`fetch.max.bytes`).
+        .fetch_max_bytes = std::min(consumer_configuration.group.max_partition_fetch_bytes, consumer_configuration.group.fetch_max_bytes),
+        .fetch_min_bytes = consumer_configuration.group.fetch_min_bytes,
+        .fetch_max_wait = consumer_configuration.group.fetch_max_wait,
+        .topics = topics,
+        .format_name = format_name,
+        .handle_error_mode = getStreamingHandleErrorMode(),
+        .schema_registry_skip_bytes = getSchemaRegistrySkipBytes(),
+        .poll_max_batch_size = getPollMaxBatchSize(),
+        .poll_timeout_ms = getPollTimeoutMillisecond(),
+        .max_block_size = getMaxBlockSize(),
+        .storage_id = getStorageID(),
+    };
+
+    auto source = std::make_shared<KafkaStreamSource>(
+        std::move(params), storage_snapshot, modified_context, column_names, stream_settings, log);
+    source->setStorageLimits(query_info.storage_limits);
+
+    Pipe pipe(std::move(source));
+    /// An incremental refresh of a materialized view: the source reports the cursor only when it reaches the end.
+    if (auto streaming_cursor = modified_context->getStreamingCursor())
+        pipe.addSimpleTransform([&](const SharedHeader & header) { return std::make_shared<ReadToEndTransform>(header, streaming_cursor); });
+
+    /// `ReadFromStorageStep` keeps `query_info`, so `hasUnboundedStream` sees the `STREAM` modifier
+    /// and the planner builds the plan for an unbounded stream.
+    auto step = std::make_unique<ReadFromStorageStep>(std::move(pipe), shared_from_this(), modified_context, query_info);
+    step->setStepDescription("Read from Kafka STREAM");
+    query_plan.addStep(std::move(step));
 }
 
 
