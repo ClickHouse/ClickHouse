@@ -20,6 +20,7 @@
 #include <Analyzer/RecursiveCTE.h>
 #include <Analyzer/SetUtils.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
@@ -6333,6 +6334,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
     else if (query_node || union_node)
     {
         table_expression_data.column_names_and_types = query_node ? query_node->getProjectionColumns() : union_node->computeProjectionColumns();
+        validateStreamColumnNamesOfSubquery(table_expression_node, table_expression_data.column_names_and_types);
 
         /// Subquery / union projection lists are typically small; populate eagerly so the
         /// lazy populator is never installed. Emplacing the optional marks the map populated.

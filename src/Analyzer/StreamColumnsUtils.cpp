@@ -112,4 +112,21 @@ std::optional<NameAndTypePair> tryGetStreamColumnSource(const TableExpressionNod
             table_expression->formatASTForErrorMessage());
 }
 
+void validateStreamColumnNamesOfSubquery(const TableExpressionNodePtr & subquery_node, const NamesAndTypes & columns)
+{
+    for (const auto & column : columns)
+    {
+        if (!isStreamColumnName(column.name))
+            continue;
+
+        if (tryGetStreamColumnSource(subquery_node, StreamColumn::TimeAttribute))
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "Subquery {} reads a table as a stream with WATERMARK, so it cannot have a column named '{}': this is the name of a stream column",
+                subquery_node->formatASTForErrorMessage(),
+                column.name);
+
+        return;
+    }
+}
+
 }

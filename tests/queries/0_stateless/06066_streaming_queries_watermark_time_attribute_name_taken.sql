@@ -14,3 +14,19 @@ SELECT * FROM t_streaming_time_attribute_name_taken STREAM BOUNDED WATERMARK FOR
 
 -- Without WATERMARK the rows have no time, and the column is read as any other.
 SELECT * FROM t_streaming_time_attribute_name_taken STREAM BOUNDED;
+
+CREATE TABLE t_streaming_time_attribute_name_free (ts DateTime64(3), x UInt64)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO t_streaming_time_attribute_name_free VALUES ('2020-01-01 00:00:10.000', 1);
+
+-- A subquery that reads a stream with WATERMARK cannot have a column of that name either, wherever the name comes from.
+SELECT x, timeAttribute() FROM (SELECT DISTINCT x, ts + INTERVAL 100 SECOND AS __time_attribute FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts); -- { serverError ILLEGAL_STREAM }
+SELECT * FROM (SELECT x, ts AS __time_attribute FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts); -- { serverError ILLEGAL_STREAM }
+SELECT x, timeAttribute() FROM (SELECT DISTINCT a.x AS x, __time_attribute FROM t_streaming_time_attribute_name_free AS a STREAM BOUNDED WATERMARK FOR ts AS ts, t_streaming_time_attribute_name_taken AS b); -- { serverError ILLEGAL_STREAM }
+SELECT * FROM (SELECT x, __time_attribute FROM t_streaming_time_attribute_name_taken UNION ALL SELECT x, ts FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts); -- { serverError ILLEGAL_STREAM }
+
+-- Another name is free, and a subquery that reads a stream without WATERMARK has no stream columns.
+SELECT x, event_time FROM (SELECT x, ts AS event_time FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts);
+SELECT x, __time_attribute FROM (SELECT x, ts AS __time_attribute FROM t_streaming_time_attribute_name_free STREAM BOUNDED);
