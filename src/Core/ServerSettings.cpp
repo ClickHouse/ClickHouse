@@ -1444,7 +1444,7 @@ Defines behaviour on access to unknown WORKLOAD with query setting 'workload'.
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
     DECLARE(Bool, workloads_respect_server_cpu_limit, false, R"(
-When enabled, the server-wide CPU concurrency limit is applied through the workload scheduler. A CPU resource `__server_cpu__` (for `MASTER THREAD` and `WORKER THREAD`) is created implicitly if no resource is defined for either role, and the `max_concurrent_threads` of the root workload (the workload with an empty name) is derived from `concurrent_threads_soft_limit_num` and `concurrent_threads_soft_limit_ratio_to_cores`, so every workload shares one CPU-slot budget taken from those settings. CPU scheduling then goes through the workload scheduler instead of the built-in concurrency control.
+When enabled, the server-wide CPU concurrency limit is applied through the workload scheduler. A CPU resource `__server_cpu__` (`CONSUME CPU`) is created implicitly if no CPU resource is defined, and the `max_concurrent_threads` of the root workload (the workload with an empty name) is derived from `concurrent_threads_soft_limit_num` and `concurrent_threads_soft_limit_ratio_to_cores`, so every workload shares one CPU-slot budget taken from those settings. CPU scheduling then goes through the workload scheduler instead of the built-in concurrency control.
 
 Enable `implicit_default_workload` together with this setting (or define a `default` workload). Only queries classified into a workload are limited by this budget. Without a `default` workload, a query using the default `workload` setting value, and the background merges and mutations that use the default workload, are not CPU-limited at all: the built-in concurrency control (`concurrent_threads_soft_limit_num`) no longer applies to them either. With `throw_on_unknown_workload = 1`, such queries fail instead.
 
@@ -1503,7 +1503,7 @@ When enabled, a `default` workload is created implicitly if one is not defined e
 )", 0) \
     DECLARE(Bool, cpu_slot_preemption, true, R"(The setting is deprecated and has no effect: workload scheduling of CPU resources is always preemptive.)", SettingsTierType::OBSOLETE) \
     DECLARE(UInt64, cpu_slot_quantum_ns, 10000000, R"(
-It defines how many CPU nanoseconds a thread is allowed to consume after acquired a CPU slot and before it should request another CPU slot. Makes sense only if CPU resource is defined for MASTER THREAD or WORKER THREAD.
+It defines how many CPU nanoseconds a thread is allowed to consume after acquired a CPU slot and before it should request another CPU slot. Makes sense only if a CPU resource is defined.
 
 **Example**
 
@@ -1515,7 +1515,7 @@ It defines how many CPU nanoseconds a thread is allowed to consume after acquire
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
     DECLARE(Bool, cpu_slot_parking, true, R"(
-Defines whether a query thread releases (parks) its CPU slot while it is blocked on a non-CPU wait, such as some I/O operations or idling with no task available. A parked thread does not count against the CPU concurrency limit, so another thread can use the otherwise-idle CPU; the slot is re-acquired when the wait ends. Applies only when a single CPU resource defines both MASTER THREAD and WORKER THREAD; in other configurations it has no effect. Can be changed without a server restart.
+Defines whether a query thread releases (parks) its CPU slot while it is blocked on a non-CPU wait, such as some I/O operations or idling with no task available. A parked thread does not count against the CPU concurrency limit, so another thread can use the otherwise-idle CPU; the slot is re-acquired when the wait ends. Applies only if a CPU resource is defined. Can be changed without a server restart.
 
 **Example**
 
@@ -1527,7 +1527,7 @@ Defines whether a query thread releases (parks) its CPU slot while it is blocked
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
     DECLARE(UInt64, cpu_slot_preemption_timeout_ms, 1000, R"(
-It defines how many milliseconds could a worker thread wait during preemption, i.e. while waiting for another CPU slot to be granted. After this timeout, if thread was unable to acquire a new CPU slot it will exit and the query is scaled down to a lower number of concurrently executing threads dynamically. Note that master thread never downscaled, but could be preempted indefinitely. Makes sense only when CPU resource is defined for WORKER THREAD.
+It defines how many milliseconds could a worker thread wait during preemption, i.e. while waiting for another CPU slot to be granted. After this timeout, if thread was unable to acquire a new CPU slot it will exit and the query is scaled down to a lower number of concurrently executing threads dynamically. Note that master thread never downscaled, but could be preempted indefinitely. Makes sense only if a CPU resource is defined.
 
 **Example**
 

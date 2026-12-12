@@ -92,7 +92,7 @@ def assert_profile_event(node, query_id, profile_event, check):
 def test_create_workload():
     node.query(
         """
-        create resource cpu (master thread, worker thread);
+        create resource cpu (consume cpu);
         create workload all settings max_concurrent_threads=100;
         create workload admin in all settings priority=0;
         create workload production in all settings priority=1, weight=9;
@@ -164,7 +164,7 @@ def test_independent_pools(with_custom_config):
 
     node.query(
         """
-        create resource cpu (master thread, worker thread);
+        create resource cpu (consume cpu);
         create workload all;
         create workload production in all settings max_concurrent_threads=15;
         create workload development in all settings max_concurrent_threads=10;
@@ -380,7 +380,7 @@ def ensure_shares(minimum_runtime: float, assertions: list[tuple[str, float]]) -
 def test_threads_oversubscription():
     node.query(
         """
-        create resource cpu (master thread, worker thread);
+        create resource cpu (consume cpu);
         create workload all settings max_concurrent_threads=1;
         create workload production in all;
     """
@@ -417,7 +417,7 @@ def test_cpu_time_fairness(queries, threads, production_length, development_leng
     # This turns ON fair scheduling and we test should not be flaky.
     node.query(
         """
-        create resource cpu (master thread, worker thread);
+        create resource cpu (consume cpu);
         create workload all settings max_concurrent_threads=8, max_cpus=1;
         create workload production in all settings weight=3;
         create workload development in all;
@@ -503,7 +503,7 @@ def test_downscaling(with_custom_config):
 
     node.query(
         """
-        create resource cpu (master thread, worker thread);
+        create resource cpu (consume cpu);
         create workload all settings max_concurrent_threads=2;
         create workload development in all;
     """
@@ -535,7 +535,7 @@ def test_drop_workload_during_query():
     """
     node.query(
         """
-        create resource cpu (master thread, worker thread);
+        create resource cpu (consume cpu);
         create workload all;
         create workload production in all;
     """
@@ -579,7 +579,7 @@ def test_create_workload_under_load():
     """Test that creating a WORKLOAD while queries are running does not cause crashes or deadlocks."""
     node.query(
         """
-        create resource cpu (master thread, worker thread);
+        create resource cpu (consume cpu);
         create workload all settings max_concurrent_threads=3;
         create workload production in all settings weight=1;
         create workload development in all settings weight=1, max_cpus=1;
@@ -650,7 +650,7 @@ def test_worker_replaced_after_downscale(with_custom_config):
 
     node.query(
         """
-        create resource cpu (master thread, worker thread);
+        create resource cpu (consume cpu);
         create workload all settings max_concurrent_threads=4;
         create workload victim in all;
         create workload competitor in all;
@@ -709,3 +709,34 @@ def test_worker_replaced_after_downscale(with_custom_config):
             for thread in (victim, competitor):
                 if thread.ident is not None:
                     thread.join()
+
+
+def test_deprecated_worker_thread_resource():
+    # A resource with only the deprecated `WORKER THREAD` acts as `CONSUME CPU`: it schedules every
+    # thread of a query, the master thread too, so no slot is taken for free.
+    node.query(
+        """
+        create resource cpu (worker thread);
+        create workload all settings max_concurrent_threads=2;
+    """
+    )
+    assert (
+        node.query(
+            "select count() from system.warnings where message like '%deprecated `MASTER THREAD` / `WORKER THREAD` syntax: `cpu`%'"
+        )
+        == "1\n"
+    )
+
+    node.query(
+        "select count(*) from numbers_mt(10000000) settings max_threads=8, workload='all'",
+        query_id="test_deprecated_worker_thread",
+    )
+    node.query(
+        "select count(*) from numbers_mt(10000000) settings max_threads=8, workload='all', use_concurrency_control=0",
+        query_id="test_deprecated_worker_thread_no_cc",
+    )
+    node.query("SYSTEM FLUSH LOGS")
+    assert_profile_event(node, "test_deprecated_worker_thread", "ConcurrencyControlSlotsAcquired", lambda x: x >= 1)
+    assert_profile_event(node, "test_deprecated_worker_thread", "ConcurrencyControlSlotsAcquiredNonCompeting", lambda x: x == 0)
+    assert_profile_event(node, "test_deprecated_worker_thread_no_cc", "ConcurrencyControlSlotsAcquired", lambda x: x == 0)
+    assert_profile_event(node, "test_deprecated_worker_thread_no_cc", "ConcurrencyControlSlotsAcquiredNonCompeting", lambda x: x == 0)

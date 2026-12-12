@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-parallel
-# no-parallel: the server allows only one MASTER THREAD / WORKER THREAD resource at a time
+# no-parallel: the server allows only one CPU resource at a time
 
 # A processor can run a nested pipeline on a thread of the outer executor, which already runs on a CPU lease:
 # the writer of a materialized CTE, or `dictGet` on a `direct` dictionary. The nested executor must not take a CPU slot
@@ -20,7 +20,6 @@ cleanup()
     $CLICKHOUSE_CLIENT -q "DROP DICTIONARY IF EXISTS d" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP WORKLOAD IF EXISTS ${WORKLOAD}" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS ${RESOURCE}" 2>/dev/null
-    $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS ${RESOURCE}_worker" 2>/dev/null
 }
 trap cleanup EXIT
 
@@ -32,8 +31,7 @@ $CLICKHOUSE_CLIENT -m -q "
     CREATE DICTIONARY d (k UInt64, v UInt64) PRIMARY KEY k
         SOURCE(CLICKHOUSE(TABLE 'v' DB '${CLICKHOUSE_DATABASE}')) LAYOUT(DIRECT());
 
-    DROP RESOURCE IF EXISTS ${RESOURCE}_worker;
-    CREATE OR REPLACE RESOURCE ${RESOURCE} (MASTER THREAD, WORKER THREAD);
+    CREATE OR REPLACE RESOURCE ${RESOURCE} (CONSUME CPU);
     CREATE WORKLOAD ${WORKLOAD} SETTINGS max_concurrent_threads = 1;
 "
 
@@ -62,17 +60,4 @@ queries()
     run "dict_$1" "SELECT countIf(dictGet('d', 'v', number) != 0) FROM numbers(10)" 1
 }
 
-echo "A lease that can be parked"
-queries parkable
-
-# Separate resources for the master thread and for the worker threads make the leases not parkable.
-$CLICKHOUSE_CLIENT -m -q "
-    DROP WORKLOAD ${WORKLOAD};
-    DROP RESOURCE ${RESOURCE};
-    CREATE RESOURCE ${RESOURCE} (MASTER THREAD);
-    CREATE RESOURCE ${RESOURCE}_worker (WORKER THREAD);
-    CREATE WORKLOAD ${WORKLOAD} SETTINGS max_concurrent_threads = 1;
-"
-
-echo "A lease that cannot be parked"
-queries not_parkable
+queries one_slot

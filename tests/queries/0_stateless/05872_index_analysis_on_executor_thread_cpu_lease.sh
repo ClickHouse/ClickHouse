@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-parallel
-# no-parallel: the server allows only one MASTER THREAD / WORKER THREAD resource at a time
+# no-parallel: the server allows only one CPU resource at a time
 
 # `mergeTreeAnalyzeIndexes` analyzes indexes on a thread of the pipeline executor, which already runs on a CPU lease.
 # The analysis must not wait for one more CPU slot: in a workload with one slot it is the slot that this thread holds.
@@ -18,7 +18,6 @@ cleanup()
     $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id LIKE '${CLICKHOUSE_DATABASE}_analysis_%' FORMAT Null" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP WORKLOAD IF EXISTS ${WORKLOAD}" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS ${RESOURCE}" 2>/dev/null
-    $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS ${RESOURCE}_worker" 2>/dev/null
 }
 trap cleanup EXIT
 
@@ -34,8 +33,7 @@ $CLICKHOUSE_CLIENT -m -q "
     ALTER TABLE t ATTACH PARTITION tuple() FROM t;
     ALTER TABLE t ATTACH PARTITION tuple() FROM t;
 
-    DROP RESOURCE IF EXISTS ${RESOURCE}_worker;
-    CREATE OR REPLACE RESOURCE ${RESOURCE} (MASTER THREAD, WORKER THREAD);
+    CREATE OR REPLACE RESOURCE ${RESOURCE} (CONSUME CPU);
     CREATE WORKLOAD ${WORKLOAD} SETTINGS max_concurrent_threads = 1;
 "
 
@@ -49,17 +47,4 @@ analyze()
         || echo "The analysis has not finished"
 }
 
-echo "A lease that can be parked"
-analyze parkable
-
-# Separate resources for the master thread and for the worker threads make the leases not parkable.
-$CLICKHOUSE_CLIENT -m -q "
-    DROP WORKLOAD ${WORKLOAD};
-    DROP RESOURCE ${RESOURCE};
-    CREATE RESOURCE ${RESOURCE} (MASTER THREAD);
-    CREATE RESOURCE ${RESOURCE}_worker (WORKER THREAD);
-    CREATE WORKLOAD ${WORKLOAD} SETTINGS max_concurrent_threads = 1;
-"
-
-echo "A lease that cannot be parked"
-analyze not_parkable
+analyze one_slot
