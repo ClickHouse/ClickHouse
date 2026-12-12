@@ -8,6 +8,7 @@
 #include <Common/Geometry/Predicates.h>
 #include <Common/Geometry/TopologyScaling.h>
 #include <Common/Geometry/WideExponent.h>
+#include <Common/iota.h>
 
 #include <algorithm>
 #include <bit>
@@ -352,7 +353,7 @@ void addNormalizedPolygon(std::span<const Part> rings, NormalizeScratch & scratc
 
     Vector<size_t> & order = scratch.order;
     order.resize(rings.size() - 1);
-    std::iota(order.begin(), order.end(), size_t(1));
+    DB::iota(order.data(), order.size(), size_t(1));
     /// No two holes are equivalent here, so the result does not depend on how the sort is done.
     interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
     {
@@ -1031,7 +1032,7 @@ void normalize(const GeometryView & geometry, Geometry & result)
             /// Descending; the empty lines are the last, as they have the least number of points.
             Vector<size_t> & order = scratch.order;
             order.resize(lines.partCount());
-            std::iota(order.begin(), order.end(), size_t(0));
+            DB::iota(order.data(), order.size(), size_t(0));
             interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
             {
                 const int by_points = compareSequences(lines.part(a), lines.part(b));
@@ -1070,7 +1071,7 @@ void normalize(const GeometryView & geometry, Geometry & result)
 
             /// Descending; the empty polygons are the last.
             Vector<size_t> order(polygons.polygonCount());
-            std::iota(order.begin(), order.end(), size_t(0));
+            DB::iota(order.data(), order.size(), size_t(0));
             interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
             {
                 const int by_rings = comparePolygons(polygons, a, b);
