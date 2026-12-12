@@ -146,8 +146,15 @@ private:
     /// Splits the rows into runs and counts them; returns false when cancellation stopped the loop. With
     /// `checked_insertion`, looks keys up first and stops before the first new group that `can_insert`
     /// rejects. Stores the number of processed rows in `processed_rows`.
+    template <bool checked_insertion, bool prefetch, typename Method>
+    NO_INLINE bool consumeImpl(
+        Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
+        const InsertionCheck * can_insert, UInt64 & processed_rows);
+
+    /// Chooses the `consumeImpl` instantiation for a chunk: the unchecked loop prefetches the hash table once it
+    /// outgrows the L2 cache.
     template <bool checked_insertion, typename Method>
-    bool consumeImpl(
+    bool consume(
         Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
         const InsertionCheck * can_insert, UInt64 & processed_rows);
 
