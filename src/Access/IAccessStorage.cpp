@@ -51,12 +51,8 @@ namespace
         return "ID(" + toString(id) + ")";
     }
 
-    /// Tracks how deep we are inside `IAccessStorage::remove`. Concrete storages (e.g.
-    /// `DiskAccessStorage`) call `remove` on their internal in-memory cache, and
-    /// `MultipleAccessStorage::removeImpl` delegates to a sub-storage's `remove`. We
-    /// only want to cascade dependency cleanup once — at the outermost user-facing call —
-    /// otherwise an inner cascade can update the in-memory state without writing it to
-    /// disk, and the outer cascade then sees no work to do.
+    /// Tracks how deep we are inside `IAccessStorage::remove`: `MultipleAccessStorage::removeImpl` delegates to a
+    /// sub-storage's `remove`, and references to the removed entities must be removed once, at the outermost call.
     thread_local size_t remove_depth = 0;
 }
 

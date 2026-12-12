@@ -39,6 +39,10 @@ public:
     bool isEphemeral() const override { return true; }
 
 private:
+    /// Storages which keep their entities here call removeImpl(): unlike remove(), it keeps the references to the entity.
+    friend class DiskAccessStorage;
+    friend class ZooKeeperReplicator;
+
     std::optional<UUID> findImpl(AccessEntityType type, const String & name) const override;
     std::vector<UUID> findAllImpl(AccessEntityType type) const override;
     AccessEntityPtr readImpl(const UUID & id, bool throw_if_not_exists) const override;

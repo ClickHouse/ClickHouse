@@ -719,7 +719,7 @@ void ZooKeeperReplicator::setEntityNoLock(const UUID & id, const AccessEntityPtr
 void ZooKeeperReplicator::removeEntityNoLock(const UUID & id)
 {
     LOG_DEBUG(&Poco::Logger::get(storage_name), "Removing entity with id {}", toString(id));
-    memory_storage.remove(id, /* throw_if_not_exists= */ false);
+    memory_storage.removeImpl(id, /* throw_if_not_exists= */ false);
 }
 
 std::optional<UUID> ZooKeeperReplicator::findEntity(AccessEntityType type, const String & name) const
