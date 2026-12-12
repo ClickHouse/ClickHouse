@@ -618,6 +618,29 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     return which.isUInt256() ? nullptr : std::make_shared<DataTypeUInt256>();
 }
 
+/// The hint of a composite constant may be wrapped, e.g. `Nullable(Tuple(Enum8(...)))` from `toNullable(tuple(...))`.
+/// Look through the wrappers so that the element hints are still found.
+const IDataType * unwrapNullableAndLowCardinalityHint(const IDataType * hint)
+{
+    while (hint)
+    {
+        if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(hint))
+            hint = nullable_hint->getNestedType().get();
+        else if (const auto * low_cardinality_hint = typeid_cast<const DataTypeLowCardinality *>(hint))
+            hint = low_cardinality_hint->getDictionaryType().get();
+        else
+            break;
+    }
+    return hint;
+}
+
+/// `IDataType::equals` treats `UInt8` and `Bool` as the same type, but a `UInt8` value of 2 is not a valid `Bool`:
+/// it has to go through the conversion, which normalizes it to 1.
+bool hintIsSameType(const IDataType & hint, const IDataType & type)
+{
+    return hint.equals(type) && hint.hasCustomName() == type.hasCustomName();
+}
+
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
 {
     /// A non-Null constant of `Nullable(T)` / `LowCardinality(T)` is a plain value of `T`, and the caller only unwraps
@@ -640,7 +663,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             from_type_hint = unwrapped_hint;
     }
 
-    if (from_type_hint && from_type_hint->equals(type))
+    if (from_type_hint && hintIsSameType(*from_type_hint, type))
     {
         return src;
     }
@@ -741,12 +764,20 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     /// Conversion between Date and DateTime, Time and vice versa.
     if (which_type.isDate() && which_from_type.isDateTime())
     {
-        return static_cast<UInt16>(static_cast<const DataTypeDateTime &>(*from_type_hint).getTimeZone().toDayNum(src.safeGet<UInt64>()).toUnderType());
+        const auto & time_zone = static_cast<const DataTypeDateTime &>(*from_type_hint).getTimeZone();
+        const auto day_num = time_zone.toDayNum(src.safeGet<UInt64>());
+        /// Strict: a timestamp that is not a midnight is not equal to any `Date`.
+        if (strict && time_zone.fromDayNum(day_num) != static_cast<Int64>(src.safeGet<UInt64>()))
+            return {};
+        return static_cast<UInt16>(day_num.toUnderType());
     }
     if (which_type.isDate32() && which_from_type.isDateTime())
     {
-        return static_cast<Int32>(
-            static_cast<const DataTypeDateTime &>(*from_type_hint).getTimeZone().toDayNum(src.safeGet<UInt64>()).toUnderType());
+        const auto & time_zone = static_cast<const DataTypeDateTime &>(*from_type_hint).getTimeZone();
+        const auto day_num = time_zone.toDayNum(src.safeGet<UInt64>());
+        if (strict && time_zone.fromDayNum(day_num) != static_cast<Int64>(src.safeGet<UInt64>()))
+            return {};
+        return static_cast<Int32>(day_num.toUnderType());
     }
     if (which_type.isDateTime() && which_from_type.isDate())
     {
@@ -842,15 +873,23 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     /// As `DateTime` -> `Date` above, the day in the source time zone; a `DateTime64` also covers days a `Date` cannot hold.
     if (which_type.isDate() && which_from_type.isDateTime64())
     {
-        const Int64 day_num = static_cast<const DataTypeDateTime64 &>(*from_type_hint).getTimeZone().toDayNum(decimal64_to_seconds()).toUnderType();
-        if (strict && (day_num < 0 || day_num > DATE_LUT_MAX_DAY_NUM))
+        const auto & time_zone = static_cast<const DataTypeDateTime64 &>(*from_type_hint).getTimeZone();
+        const Int64 seconds = decimal64_to_seconds();
+        const Int64 day_num = time_zone.toDayNum(seconds).toUnderType();
+        if (strict
+            && (day_num < 0 || day_num > DATE_LUT_MAX_DAY_NUM || !decimal64_has_whole_seconds()
+                || time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day_num))) != seconds))
             return {};
         return static_cast<UInt16>(day_num);
     }
     if (which_type.isDate32() && which_from_type.isDateTime64())
     {
-        const Int64 day_num = static_cast<const DataTypeDateTime64 &>(*from_type_hint).getTimeZone().toDayNum(decimal64_to_seconds()).toUnderType();
-        if (strict && (day_num < DATE_LUT_MIN_EXTEND_DAY_NUM || day_num > DATE_LUT_MAX_EXTEND_DAY_NUM))
+        const auto & time_zone = static_cast<const DataTypeDateTime64 &>(*from_type_hint).getTimeZone();
+        const Int64 seconds = decimal64_to_seconds();
+        const Int64 day_num = time_zone.toDayNum(seconds).toUnderType();
+        if (strict
+            && (day_num < DATE_LUT_MIN_EXTEND_DAY_NUM || day_num > DATE_LUT_MAX_EXTEND_DAY_NUM || !decimal64_has_whole_seconds()
+                || time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day_num))) != seconds))
             return {};
         return static_cast<Int32>(day_num);
     }
@@ -1206,7 +1245,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             size_t src_arr_size = src_arr.size();
 
             const auto & element_type = *(type_array->getNestedType());
-            const auto * from_type_array = typeid_cast<const DataTypeArray *>(from_type_hint);
+            const auto * from_type_array = typeid_cast<const DataTypeArray *>(unwrapNullableAndLowCardinalityHint(from_type_hint));
             const IDataType * element_hint = from_type_array ? from_type_array->getNestedType().get() : nullptr;
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
@@ -1240,7 +1279,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                     dst_tuple_size,
                     src_tuple_size);
 
-            const auto * from_type_tuple = typeid_cast<const DataTypeTuple *>(from_type_hint);
+            const auto * from_type_tuple = typeid_cast<const DataTypeTuple *>(unwrapNullableAndLowCardinalityHint(from_type_hint));
             if (from_type_tuple && from_type_tuple->getElements().size() != src_tuple_size)
                 from_type_tuple = nullptr;
 
@@ -1426,7 +1465,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             const auto & key_type = *type_map->getKeyType();
             const auto & value_type = *type_map->getValueType();
 
-            const auto * from_type_map = typeid_cast<const DataTypeMap *>(from_type_hint);
+            const auto * from_type_map = typeid_cast<const DataTypeMap *>(unwrapNullableAndLowCardinalityHint(from_type_hint));
             const IDataType * key_hint = from_type_map ? from_type_map->getKeyType().get() : nullptr;
             const IDataType * value_hint = from_type_map ? from_type_map->getValueType().get() : nullptr;
 
@@ -1719,7 +1758,7 @@ Field convertFieldToType(const Field & from_value, const IDataType & to_type, co
     if (from_value.isNull())
         return from_value;
 
-    if (from_type_hint && from_type_hint->equals(to_type))
+    if (from_type_hint && hintIsSameType(*from_type_hint, to_type))
         return from_value;
 
     if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(&to_type))
@@ -1732,7 +1771,7 @@ Field convertFieldToType(const Field & from_value, const IDataType & to_type, co
         if (WhichDataType(nested_type).isNothing())
             return {};
 
-        if (from_type_hint && from_type_hint->equals(nested_type))
+        if (from_type_hint && hintIsSameType(*from_type_hint, nested_type))
             return from_value;
         return convertFieldToTypeImpl(from_value, nested_type, from_type_hint, format_settings, strict, convert_inexact_floats);
     }

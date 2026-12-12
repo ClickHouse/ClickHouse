@@ -26,3 +26,14 @@ WHERE s = tuple(CAST('a', 'Enum8(''z'' = 1, ''a'' = 2)')) AND s = tuple('z');
 -- A Date32 element outside the DateTime range does not match a wrapped timestamp.
 SELECT count() FROM values('a Array(DateTime(''UTC''))', [toDateTime(63104, 'UTC')])
 WHERE a IN [[toDate32('2106-02-08')]];
+
+-- A timestamp that is not a midnight is not equal to a Date, also inside a composite.
+SELECT [toDate('2020-01-01')] IN [[toDateTime('2020-01-01 01:00:00', 'UTC')]];
+
+-- A Bool element is normalized to 1 even when the source element is a UInt8.
+SELECT toUInt8(t.1), t.1 = true FROM values('t Tuple(Bool, UInt16)', (toUInt8(2), toUInt8(1)));
+
+-- A Nullable tuple inside an array keeps its Enum element hint.
+SELECT count() FROM values('s Array(Tuple(String))', [tuple('z')])
+WHERE s = [toNullable(tuple(CAST('z' AS Enum8('z' = 1))))] AND s = [tuple('z')]
+SETTINGS optimize_redundant_comparisons = 0;
