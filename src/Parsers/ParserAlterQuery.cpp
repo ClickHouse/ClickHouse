@@ -41,6 +41,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
 
     ParserKeyword s_modify_order_by(Keyword::MODIFY_ORDER_BY);
     ParserKeyword s_modify_sample_by(Keyword::MODIFY_SAMPLE_BY);
+    ParserKeyword s_modify_engine(Keyword::MODIFY_ENGINE);
     ParserKeyword s_materialize(Keyword::MATERIALIZE);
     ParserKeyword s_modify_ttl(Keyword::MODIFY_TTL);
     ParserKeyword s_materialize_ttl(Keyword::MATERIALIZE_TTL);
@@ -167,6 +168,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ASTPtr command_column;
     ASTPtr command_order_by;
     ASTPtr command_sample_by;
+    ASTPtr command_engine;
     ASTPtr command_index_decl;
     ASTPtr command_index;
     ASTPtr command_constraint_decl;
@@ -904,6 +906,17 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
 
                 command->type = ASTAlterCommand::MODIFY_SAMPLE_BY;
             }
+            else if (s_modify_engine.ignore(pos, expected))
+            {
+                /// MODIFY ENGINE = ReplacingMergeTree(...) — the '=' is optional, mirroring ENGINE in CREATE.
+                ParserToken s_eq(TokenType::Equals);
+                s_eq.ignore(pos, expected);
+
+                if (!ParserIdentifierWithOptionalParameters{}.parse(pos, command_engine, expected))
+                    return false;
+
+                command->type = ASTAlterCommand::MODIFY_ENGINE;
+            }
             else if (s_remove_sample_by.ignore(pos, expected))
             {
                 command->type = ASTAlterCommand::REMOVE_SAMPLE_BY;
@@ -1154,6 +1167,8 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
         command->order_by = command->children.emplace_back(std::move(command_order_by)).get();
     if (command_sample_by)
         command->sample_by = command->children.emplace_back(std::move(command_sample_by)).get();
+    if (command_engine)
+        command->engine = command->children.emplace_back(std::move(command_engine)).get();
     if (command_index_decl)
         command->index_decl = command->children.emplace_back(std::move(command_index_decl)).get();
     if (command_index)
@@ -1308,6 +1323,7 @@ Most `ALTER TABLE` queries modify table settings or data:
 | [UPDATE](/reference/statements/alter/update)                         |
 | [ORDER BY](/reference/statements/alter/order-by)                     |
 | [SAMPLE BY](/reference/statements/alter/sample-by)                   |
+| [ENGINE](/reference/statements/alter/engine)                         |
 | [INDEX](/reference/statements/alter/skipping-index)                  |
 | [PROJECTION](/reference/statements/alter/projection)                 |
 | [CONSTRAINT](/reference/statements/alter/constraint)                 |
@@ -2462,6 +2478,76 @@ ALTER TABLE [db.]table [ON CLUSTER cluster] UPDATE column1 = expr1 [, ...] [IN P
 )",
         .parent = "ALTER",
         .related = {"ALTER", "UPDATE", "ALTER TABLE ... DELETE", "ALTER TABLE ... APPLY PATCHES"},
+    };
+
+    documentation["ALTER TABLE ... MODIFY ENGINE"] =
+    {
+        .description = R"DOCS_MD(
+import { ExperimentalBadge } from "/snippets/components/ExperimentalBadge/ExperimentalBadge.jsx";
+
+<ExperimentalBadge/>
+
+```sql
+ALTER TABLE [db].name [ON CLUSTER cluster] MODIFY ENGINE = new_engine
+```
+
+Changes the engine of a [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree)-family table, for example a plain `MergeTree` table into a [`ReplacingMergeTree`](/reference/engines/table-engines/mergetree-family/replacingmergetree), [`SummingMergeTree`](/reference/engines/table-engines/mergetree-family/summingmergetree), [`AggregatingMergeTree`](/reference/engines/table-engines/mergetree-family/aggregatingmergetree), [`CollapsingMergeTree`](/reference/engines/table-engines/mergetree-family/collapsingmergetree), [`VersionedCollapsingMergeTree`](/reference/engines/table-engines/mergetree-family/versionedcollapsingmergetree), [`CoalescingMergeTree`](/reference/engines/table-engines/mergetree-family/coalescingmergetree) or [`GraphiteMergeTree`](/reference/engines/table-engines/mergetree-family/graphitemergetree).
+
+Only the merge semantics change. The columns, `ORDER BY`, `PARTITION BY`, `PRIMARY KEY`, `SAMPLE BY` and table settings are kept, and the setting `engine_was_modified`, described below, is added. Existing data is not rewritten.
+
+<Note>
+A part keeps its merge level, the one shown in `system.parts`. Normally, a part above level zero is known to be merged by the engine of the table, so `FINAL` and merges do not look for rows with equal sorting keys inside it. The parts that exist when the engine change takes effect were merged by the previous engine, so their levels are not trusted: `SELECT ... FINAL` and merges, including `OPTIMIZE TABLE ... FINAL`, process them like parts that were never merged, and collapse the rows with equal sorting keys that the previous engine left in one part. The table remembers the highest level of such parts in the file `engine_change.txt` of its data directory, and the parts merged by the new engine get higher levels. In a backup, such parts are stored with level zero. If the table is converted to a replicated one afterwards (`ATTACH TABLE ... AS REPLICATED` and `SYSTEM RESTORE REPLICA`), such parts are attached with level zero as well, and the parts merged by the new engine with level one: the names of the parts are the same on all replicas, and the other replicas know nothing about the previous engines of the table.
+
+Until the new engine merges the old parts, `FINAL` queries over them can be slower, because the optimizations for merged parts, such as `do_not_merge_across_partitions_select_final`, do not apply to them.
+</Note>
+
+<Note>
+`MODIFY ENGINE` adds the MergeTree setting `engine_was_modified` to the definition of the table, where `SHOW CREATE TABLE` shows it. It tells the server to take the file `engine_change.txt` into account, and it cannot be changed or removed with `MODIFY SETTING` or `RESET SETTING`.
+
+A server version that does not support `MODIFY ENGINE` does not know this setting and refuses to load the table. It is intended: such a version would trust the levels of the old parts and return rows that are not merged. So after `MODIFY ENGINE`, the server cannot be downgraded to such a version while the table exists. Do not remove the setting from the metadata of the table to make an older version load it.
+</Note>
+
+```sql
+-- Turn a MergeTree table into a ReplacingMergeTree
+ALTER TABLE my_table MODIFY ENGINE = ReplacingMergeTree;
+
+-- With a version column
+ALTER TABLE my_table MODIFY ENGINE = ReplacingMergeTree(version);
+```
+
+If the target engine requires a column that does not exist yet (the sign column for `CollapsingMergeTree` / `VersionedCollapsingMergeTree`, or the version column for `VersionedCollapsingMergeTree`), it can be added in the same statement, in a command placed before `MODIFY ENGINE`:
+
+```sql
+ALTER TABLE my_table
+    ADD COLUMN sign Int8 DEFAULT 1,
+    MODIFY ENGINE = CollapsingMergeTree(sign);
+```
+
+The new engine must use the same arguments that engine accepts in `CREATE TABLE` (for example, the sign column for `CollapsingMergeTree`, the optional version and `is_deleted` columns for `ReplacingMergeTree`, the columns to sum for `SummingMergeTree`). The required columns must exist after applying any column commands in the same `ALTER`, and have the types the engine expects.
+
+Because existing data is not rewritten, some targets that `CREATE TABLE` accepts are refused here, so that existing parts cannot be left unmergeable:
+
+- `GraphiteMergeTree` when the path or time column is nullable, when the path column is a `Tuple`, `Map`, `Variant`, `Dynamic`, `JSON`, `QBit` or an `Array` of variable-width elements, or when the time column is not an integer, `Enum`, `Date`, `Date32`, `DateTime` or `Time`. The rollup reads those columns with `getDataAt` and `getUInt`, which throw on a `NULL` or on an unsupported type.
+- `VersionedCollapsingMergeTree` when the version column is not already part of the sorting key, because the reload would append it to the key and existing parts are sorted by the narrower one.
+- Tables created with the old positional `MergeTree(date, [sample], key, granularity)` syntax, whose keys are engine arguments rather than separate clauses.
+
+`SummingMergeTree`, `AggregatingMergeTree` and `GraphiteMergeTree` do not support lightweight updates. So `MODIFY ENGINE` to one of them is refused while the table has patch parts that are not applied yet. Apply them first, for example with `ALTER TABLE ... APPLY PATCHES`.
+
+<Note>
+This feature is experimental. Enable it with the `allow_experimental_alter_modify_engine` [session setting](/reference/settings/session-settings/allow-experimental).
+
+It is only supported for non-replicated [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree)-family tables. The engine family is fixed: a non-replicated table cannot be turned into a `Replicated*MergeTree` (or vice versa) with this command.
+
+The new engine is written to the table's metadata and takes effect after the table is reloaded (for example with `DETACH TABLE` / `ATTACH TABLE`, or on the next server start).
+
+Until then the table still works as its old engine, so the guards the new engine has for its special columns (the sign, version and `is_deleted` columns) are not in effect yet. For this reason, commands that rewrite data are refused while the engine change is pending, and in the same `ALTER` as `MODIFY ENGINE`: mutations (`ALTER TABLE ... UPDATE` / `DELETE`), lightweight updates and deletes, and `ALTER` commands that modify data on disk, such as `CLEAR COLUMN`, `DROP COLUMN` or a `MODIFY COLUMN` that changes the type. Metadata-only commands, such as `ADD COLUMN` or `MODIFY SETTING`, are still allowed. For the same reason, `MODIFY ENGINE` itself is refused with `UNFINISHED` while a mutation of the table is not finished: wait for it, or cancel it with `KILL MUTATION`. It is also refused with `UNFINISHED` while a lightweight update or delete of the table is running: wait for it to finish. `INSERT` is not restricted, so the rows inserted before the reload must already be valid for the new engine.
+</Note>
+)DOCS_MD",
+        .syntax = R"(
+ALTER TABLE [db].name [ON CLUSTER cluster] MODIFY ENGINE = new_engine
+)",
+        .parent = "ALTER",
+        .related = {"ALTER", "CREATE TABLE", "ALTER TABLE ... MODIFY ORDER BY"},
     };
 
     documentation["ALTER TABLE ... MODIFY ORDER BY"] =

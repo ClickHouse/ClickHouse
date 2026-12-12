@@ -1506,7 +1506,7 @@ Pipe ReadFromMergeTree::readInOrder(
             index_build_context,
             lazy_materializing_rows);
 
-        processor->addPartLevelToChunk(isQueryWithFinal());
+        processor->addPartLevelToChunk(isQueryWithFinal(), data.getMaxActivePartLevelOfPreviousEngines());
 
         if (use_virtual_row_per_block)
             processor->setVirtualRowConversions(virtual_row_conversion, pk_header, read_type == ReadType::InReverseOrder);
@@ -3222,7 +3222,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
         /// can use parallel select on such parts.
         bool no_merging_final = do_not_merge_across_partitions_select_final &&
             std::distance(parts_to_merge_ranges[range_index], parts_to_merge_ranges[range_index + 1]) == 1 &&
-            parts_to_merge_ranges[range_index]->data_part->info.level > 0 &&
+            data.getLevelMergedByCurrentEngine(parts_to_merge_ranges[range_index]->data_part->info.level) > 0 &&
             !reader_settings.read_in_order &&
             !is_graphite;
 
@@ -3318,7 +3318,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
                     /// assumed to be a small fraction of the data.
                     size_t merged_parts_rows = 0;
                     for (const auto & part : new_parts)
-                        if (part.data_part->info.level > 0)
+                        if (data.getLevelMergedByCurrentEngine(part.data_part->info.level) > 0)
                             merged_parts_rows += part.getRowsCount();
 
                     const size_t max_collapsed_rows_per_key_in_merged_part

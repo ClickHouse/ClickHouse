@@ -299,6 +299,7 @@ namespace Setting
     extern const SettingsBool allow_drop_detached;
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool allow_non_metadata_alters;
+    extern const SettingsBool allow_experimental_alter_modify_engine;
     extern const SettingsBool allow_suspicious_indexes;
     extern const SettingsBool allow_suspicious_ttl_expressions;
     extern const SettingsBool allow_minmax_index_for_json;
@@ -357,6 +358,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool table_disk;
     extern const MergeTreeSettingsSeconds empty_parts_lifetime;
     extern const MergeTreeSettingsBool enable_mixed_granularity_parts;
+    extern const MergeTreeSettingsBool engine_was_modified;
     extern const MergeTreeSettingsBool escape_index_filenames;
     extern const MergeTreeSettingsBool fsync_after_insert;
     extern const MergeTreeSettingsBool fsync_part_directory;
@@ -472,6 +474,7 @@ namespace ErrorCodes
 {
     extern const int NO_SUCH_DATA_PART;
     extern const int NOT_IMPLEMENTED;
+    extern const int UNKNOWN_STORAGE;
     extern const int DIRECTORY_ALREADY_EXISTS;
     extern const int TOO_MANY_UNEXPECTED_DATA_PARTS;
     extern const int DUPLICATE_DATA_PART;
@@ -517,6 +520,7 @@ namespace ErrorCodes
     extern const int TOO_LARGE_LIGHTWEIGHT_UPDATES;
     extern const int FAULT_INJECTED;
     extern const int TABLE_IS_PERMANENTLY_READ_ONLY;
+    extern const int TABLE_IS_READ_ONLY;
     extern const int TABLE_SIZE_LIMIT_EXCEEDED;
     extern const int ILLEGAL_PROJECTION;
     extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
@@ -816,6 +820,180 @@ void MergeTreeData::initializeDirectoriesAndFormatVersion(const std::string & re
         if (min_format_version == MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING.toUnderType())
             throw Exception(ErrorCodes::METADATA_MISMATCH, "MergeTree data format version on disk doesn't support custom partitioning");
     }
+}
+
+std::optional<MergeTreeData::EngineChangeState> MergeTreeData::readEngineChangeState() const
+{
+    const auto path = pathToGenericString(fs::path(relative_data_path) / ENGINE_CHANGE_FILE_NAME);
+    std::optional<EngineChangeState> res;
+
+    for (const auto & disk : getDisks())
+    {
+        if (disk->isBroken())
+            continue;
+
+        auto buf = disk->readFileIfExists(path, getReadSettings());
+        if (!buf)
+            continue;
+
+        EngineChangeState state;
+        try
+        {
+            UInt32 file_format_version = 0;
+            assertString("format version: ", *buf);
+            readIntText(file_format_version, *buf);
+            if (file_format_version != 1)
+                throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown format version {}", file_format_version);
+            assertString("\nmax part level of previous engines: ", *buf);
+            readIntText(state.max_part_level_of_previous_engines, *buf);
+            assertString("\nactive parts have levels of previous engines: ", *buf);
+            readBoolText(state.active_parts_have_levels_of_previous_engines, *buf);
+            assertString("\npending: ", *buf);
+            readBoolText(state.pending, *buf);
+            assertString("\n", *buf);
+            assertEOF(*buf);
+        }
+        catch (Exception & e)
+        {
+            e.addMessage("While reading {}", fullPath(disk, path));
+            throw;
+        }
+
+        /// Every disk that accepts the file has a copy. The copies differ if writing them was interrupted,
+        /// or if a disk was not available at that time. Distrusting more levels than needed is always correct.
+        if (!res)
+        {
+            res = state;
+        }
+        else
+        {
+            res->max_part_level_of_previous_engines = std::max(res->max_part_level_of_previous_engines, state.max_part_level_of_previous_engines);
+            res->active_parts_have_levels_of_previous_engines |= state.active_parts_have_levels_of_previous_engines;
+            res->pending |= state.pending;
+        }
+    }
+
+    return res;
+}
+
+bool MergeTreeData::writeEngineChangeState(const EngineChangeState & state) const
+{
+    const auto path = pathToGenericString(fs::path(relative_data_path) / ENGINE_CHANGE_FILE_NAME);
+    const auto tmp_path = pathToGenericString(fs::path(relative_data_path) / (String("tmp_") + ENGINE_CHANGE_FILE_NAME));
+
+    /// To every disk, so that the loss of one of them does not make the levels of the old parts trusted again.
+    bool is_written = false;
+    for (const auto & disk : getDisks())
+    {
+        /// As for `format_version.txt`, a write-once disk is the same as a read-only one.
+        if (disk->isBroken() || disk->isReadOnly() || disk->isWriteOnce())
+            continue;
+
+        /// Replaced atomically: the table cannot be loaded with a file that is written partially.
+        {
+            auto buf = disk->writeFile(tmp_path, 256, WriteMode::Rewrite, getContext()->getWriteSettings());
+            writeString("format version: 1\nmax part level of previous engines: ", *buf);
+            writeIntText(state.max_part_level_of_previous_engines, *buf);
+            writeString("\nactive parts have levels of previous engines: ", *buf);
+            writeBoolText(state.active_parts_have_levels_of_previous_engines, *buf);
+            writeString("\npending: ", *buf);
+            writeBoolText(state.pending, *buf);
+            writeString("\n", *buf);
+            buf->finalize();
+            if (getContext()->getSettingsRef()[Setting::fsync_metadata])
+                buf->sync();
+        }
+        disk->replaceFile(tmp_path, path);
+        is_written = true;
+    }
+
+    return is_written;
+}
+
+void MergeTreeData::loadMaxPartLevelOfPreviousEngines(UInt32 max_part_level_on_disks, bool can_write)
+{
+    /// Without the file nothing is known about the parts that are found, so none of their levels is trusted.
+    /// It is so if the file is lost. A table that is created with the setting, for example by
+    /// `CREATE TABLE ... AS` or by `RESTORE`, has no file as well, but it has no parts yet.
+    auto state = readEngineChangeState();
+    if (!state)
+        state = EngineChangeState{.max_part_level_of_previous_engines = 0, .active_parts_have_levels_of_previous_engines = true, .pending = true};
+
+    if (state->pending)
+    {
+        UInt32 max_level = std::max(state->max_part_level_of_previous_engines, max_part_level_on_disks);
+
+        /// A detached part comes back with its level when it is attached.
+        for (const auto & detached_part : getDetachedParts())
+        {
+            /// The levels of the fake parts of dropped ranges are not levels of merges, and no level is above them.
+            if (detached_part.valid_name && !detached_part.isFakeDropRangePart())
+                max_level = std::max(max_level, detached_part.level);
+        }
+
+        state->max_part_level_of_previous_engines = max_level;
+        state->active_parts_have_levels_of_previous_engines = true;
+        state->pending = false;
+
+        /// Without the write the same is done on the next load. It gives the same value as long as
+        /// nothing is merged in between, which is so for a table that cannot be written to.
+        const bool is_stored = can_write && writeEngineChangeState(*state);
+
+        LOG_INFO(log,
+            "The table has the setting `engine_was_modified`. The parts with levels up to {} are taken as written "
+            "by the previous engines of the table, and their levels are not taken as a proof that their rows are merged{}",
+            max_level, is_stored ? "" : " (it is not stored, because the table cannot be written to)");
+    }
+
+    max_part_level_of_previous_engines = state->max_part_level_of_previous_engines;
+    max_active_part_level_of_previous_engines = state->active_parts_have_levels_of_previous_engines ? state->max_part_level_of_previous_engines : 0;
+}
+
+void MergeTreeData::storeNoActivePartsOfPreviousEngines() const
+{
+    /// Nothing is distrusted, so there is nothing to change. It is so for every table without the setting `engine_was_modified`.
+    if (max_active_part_level_of_previous_engines == 0)
+        return;
+
+    auto state = readEngineChangeState();
+
+    /// Without the file, or with a pending engine change, the next load distrusts the levels of all the parts it finds.
+    /// It is so only if the file could not be written when the table was loaded.
+    if (!state || state->pending)
+        return;
+
+    state->active_parts_have_levels_of_previous_engines = false;
+
+    /// If no disk can be written to, the levels stay distrusted. It costs only optimizations.
+    if (!writeEngineChangeState(*state))
+        LOG_WARNING(log,
+            "Cannot store that the active parts have no levels of the previous engines of the table: "
+            "none of the disks can be written to. The levels up to {} are not taken as a proof that the rows are merged",
+            max_active_part_level_of_previous_engines);
+}
+
+void MergeTreeData::storeEngineChange(bool merge_semantics_changed) const
+{
+    auto state = readEngineChangeState();
+
+    /// The levels are already distrusted on the next load, or nothing changes for them.
+    if (state && (state->pending || !merge_semantics_changed))
+        return;
+
+    /// Without the file, what this table knows about its previous engines is only in memory.
+    /// It is stored even if the merge semantics is the same: the table gets the setting `engine_was_modified`,
+    /// and a table with the setting and without the file trusts no levels.
+    if (!state)
+        state = EngineChangeState{
+            .max_part_level_of_previous_engines = max_part_level_of_previous_engines,
+            .active_parts_have_levels_of_previous_engines = max_active_part_level_of_previous_engines == max_part_level_of_previous_engines,
+            .pending = false};
+
+    state->pending = merge_semantics_changed;
+    if (!writeEngineChangeState(*state))
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "Cannot store the state of the engine change of table {}: none of its disks can be written to",
+            getStorageID().getNameForLogs());
 }
 
 namespace
@@ -2814,6 +2992,83 @@ static void checkDimensionsAreInSortingKey(const StorageInMemoryMetadata & metad
         boost::algorithm::join(offending_columns, ", "));
 }
 
+/// The configured path/time/value/version columns must exist and be readable by GraphiteRollupSortedAlgorithm
+/// at merge time. Called only from the MODIFY ENGINE paths: create-time GraphiteMergeTree keeps its historical
+/// "fail at merge" behavior.
+static void checkGraphiteSchema(const Graphite::Params & params, const StorageInMemoryMetadata & metadata)
+{
+    const auto & columns = metadata.getColumns();
+
+    auto require_column = [&](const String & column_name, const char * role) -> DataTypePtr
+    {
+        if (!columns.hasPhysical(column_name))
+            throw Exception(
+                ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
+                "The {} column '{}' required by GraphiteMergeTree does not exist in the table.",
+                role, column_name);
+        return columns.getPhysical(column_name).type;
+    };
+
+    auto path_type = require_column(params.path_column_name, "path");
+    auto time_type = require_column(params.time_column_name, "time");
+    auto value_type = require_column(params.value_column_name, "value");
+    require_column(params.version_column_name, "version");
+
+    /// The rollup reads the path with `getDataAt` and the time with `getUInt`; both throw on a NULL, so
+    /// one NULL row stops every merge and every FINAL read. The version column uses NULL-safe methods.
+    for (const auto & [role, column_name, type] : {std::tuple{"path", params.path_column_name, path_type},
+                                                   std::tuple{"time", params.time_column_name, time_type}})
+    {
+        if (isNullableOrLowCardinalityNullable(type))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The {} column '{}' of GraphiteMergeTree must not be nullable, got {}.",
+                role, column_name, type->getName());
+    }
+
+    /// The rollup reads the path with `IColumn::getDataAt`. An `Array` implements it only for
+    /// fixed-width elements, and a `LowCardinality` inside stays non-contiguous despite reporting a
+    /// fixed size, hence the `equals` term.
+    auto plain_path_type = recursiveRemoveLowCardinality(path_type);
+    WhichDataType which_path(plain_path_type);
+    bool readable_array = which_path.isArray() && plain_path_type->equals(*path_type)
+        && path_type->isValueUnambiguouslyRepresentedInContiguousMemoryRegion();
+    if ((which_path.isArray() && !readable_array) || which_path.isTuple() || which_path.isMap()
+        || which_path.isVariant() || which_path.isDynamic() || which_path.isObject() || which_path.isQBit())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The path column '{}' of GraphiteMergeTree must be a column the rollup can read as a "
+            "contiguous value, got {}.",
+            params.path_column_name, path_type->getName());
+
+    /// The rollup reads the time column with `IColumn::getUInt`, which only the integer-backed columns
+    /// implement.
+    WhichDataType which_time(recursiveRemoveLowCardinality(time_type));
+    /// `Time` is backed by ColumnVector<Int32> and reads fine; `Time64` is Decimal-backed and throws.
+    if (!which_time.isNativeInteger() && !which_time.isEnum() && !which_time.isDateOrDate32() && !which_time.isDateTime()
+        && !which_time.isTime())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The time column '{}' of GraphiteMergeTree must be an integer, `Enum`, `Date`, `Date32`, "
+            "`DateTime` or `Time` column, got {}.",
+            params.time_column_name, time_type->getName());
+
+    if (!WhichDataType(value_type).isFloat64())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Only `Float64` data type is allowed for the value column '{}' of GraphiteMergeTree, got {}.",
+            params.value_column_name, value_type->getName());
+}
+
+void MergeTreeData::MergingParams::setAllowTupleElementAggregationFromSettings(const MergeTreeSettings & settings)
+{
+    /// Only Summing / Aggregating / Coalescing understand the flag; for other modes it is forced off so
+    /// the default can be flipped on without affecting them. Keep this in sync with registerStorageMergeTree.
+    allow_tuple_element_aggregation
+        = (mode == MergingParams::Summing || mode == MergingParams::Aggregating || mode == MergingParams::Coalescing)
+        && settings[MergeTreeSetting::allow_tuple_element_aggregation];
+}
+
 void MergeTreeData::MergingParams::check(const MergeTreeSettings & settings, const StorageInMemoryMetadata & metadata, bool sanity_checks) const
 {
     const auto columns = metadata.getColumns().getAllPhysical();
@@ -3117,6 +3372,198 @@ String MergeTreeData::MergingParams::getModeName() const
         case VersionedCollapsing: return "VersionedCollapsing";
         case Coalescing:    return "Coalescing";
     }
+}
+
+namespace
+{
+    /// Get the list of column names: either a single identifier `c`, or a tuple `(c1, c2)`.
+    Names extractEngineColumnNames(const ASTPtr & node)
+    {
+        const auto * expr_func = node->as<ASTFunction>();
+        if (expr_func && expr_func->name == "tuple")
+        {
+            Names res;
+            for (const auto & elem : expr_func->children.at(0)->children)
+                res.push_back(getIdentifierName(elem));
+            return res;
+        }
+        return {getIdentifierName(node)};
+    }
+}
+
+MergeTreeData::MergingParams MergeTreeData::MergingParams::parseFromEngineAST(
+    const String & engine_name, const ASTPtr & arguments, ContextPtr context)
+{
+    /// Strip the optional "Replicated" prefix and the trailing "MergeTree": "ReplacingMergeTree" -> "Replacing".
+    std::string_view name_part = engine_name;
+    if (name_part.starts_with("Replicated"))
+        name_part.remove_prefix(strlen("Replicated"));
+    if (!name_part.ends_with("MergeTree"))
+        throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Engine {} is not a MergeTree-family engine", engine_name);
+    name_part.remove_suffix(strlen("MergeTree"));
+
+    MergingParams params;
+    params.mode = MergingParams::Ordinary;
+    if (name_part == "Collapsing")
+        params.mode = MergingParams::Collapsing;
+    else if (name_part == "Summing")
+        params.mode = MergingParams::Summing;
+    else if (name_part == "Aggregating")
+        params.mode = MergingParams::Aggregating;
+    else if (name_part == "Replacing")
+        params.mode = MergingParams::Replacing;
+    else if (name_part == "Coalescing")
+        params.mode = MergingParams::Coalescing;
+    else if (name_part == "Graphite")
+        params.mode = MergingParams::Graphite;
+    else if (name_part == "VersionedCollapsing")
+        params.mode = MergingParams::VersionedCollapsing;
+    else if (!name_part.empty())
+        throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Unknown storage {}", engine_name);
+
+    ASTs engine_args;
+    if (arguments)
+        engine_args = arguments->children;
+    size_t arg_cnt = engine_args.size();
+
+    /// Only the modern extended-syntax merge parameters are accepted here: the engine arguments
+    /// (if any) are exactly the merge parameter columns. Legacy positional date/sampling/granularity
+    /// and Replicated zookeeper_path/replica_name arguments are not supported by MODIFY ENGINE.
+    auto require_no_extra_args = [&](size_t expected)
+    {
+        if (arg_cnt != expected)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Engine {} expects {} argument(s) in ALTER ... MODIFY ENGINE, got {}", engine_name, expected, arg_cnt);
+    };
+
+    if (params.mode == MergingParams::Collapsing)
+    {
+        require_no_extra_args(1);
+        if (!tryGetIdentifierNameInto(engine_args[0], params.sign_column))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Sign column name must be an unquoted string");
+    }
+    else if (params.mode == MergingParams::Replacing)
+    {
+        if (arg_cnt > 2)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "ReplacingMergeTree accepts at most 2 arguments (version, is_deleted)");
+        if (arg_cnt == 2)
+        {
+            if (!tryGetIdentifierNameInto(engine_args[1], params.is_deleted_column))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "is_deleted column name must be an identifier");
+        }
+        if (arg_cnt >= 1)
+        {
+            if (!tryGetIdentifierNameInto(engine_args[0], params.version_column))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Version column name must be an identifier");
+        }
+    }
+    else if (params.mode == MergingParams::Summing || params.mode == MergingParams::Coalescing)
+    {
+        if (arg_cnt > 1)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} accepts at most one (columns to sum) argument", engine_name);
+        if (arg_cnt == 1)
+            params.columns_to_sum = extractEngineColumnNames(engine_args[0]);
+    }
+    else if (params.mode == MergingParams::Graphite)
+    {
+        require_no_extra_args(1);
+        const auto * ast = engine_args[0]->as<ASTLiteral>();
+        if (!ast || ast->value.getType() != Field::Types::String)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Last parameter of GraphiteMergeTree must be the name (in single quotes) of the element in the configuration file with the Graphite options");
+        setGraphitePatternsFromConfig(context, ast->value.safeGet<String>(), params.graphite_params);
+    }
+    else if (params.mode == MergingParams::VersionedCollapsing)
+    {
+        require_no_extra_args(2);
+        if (!tryGetIdentifierNameInto(engine_args[0], params.sign_column))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Sign column name must be an unquoted string");
+        if (!tryGetIdentifierNameInto(engine_args[1], params.version_column))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Version column name must be an unquoted string");
+    }
+    else
+    {
+        /// Ordinary or Aggregating: no merge-parameter arguments.
+        require_no_extra_args(0);
+    }
+
+    return params;
+}
+
+/// The next load rebuilds the sorting key from the declared ORDER BY plus only the target engine's own
+/// additional column (VersionedCollapsingMergeTree is the only one that has any), so validating a target
+/// against the live key would both credit a source-only column and reject it as an overlap.
+static StorageInMemoryMetadata metadataWithTargetSortingKey(
+    const StorageInMemoryMetadata & metadata, const MergeTreeData::MergingParams & params, ContextPtr local_context)
+{
+    StorageInMemoryMetadata result = metadata;
+    if (!metadata.sorting_key.definition_ast)
+        return result;
+
+    NamesAndTypesList additional_columns;
+    if (params.mode == MergeTreeData::MergingParams::VersionedCollapsing
+        && metadata.columns.hasPhysical(params.version_column))
+        additional_columns.emplace_back(params.version_column, metadata.columns.getPhysical(params.version_column).type);
+
+    /// `KeyDescription::operator=` refuses to assign a key without additional_columns over one that has
+    /// them, which is exactly this case when the source engine contributed one.
+    result.sorting_key.additional_columns.clear();
+    result.sorting_key = KeyDescription::getKeyFromAST(
+        metadata.sorting_key.definition_ast, metadata.columns, metadata.virtuals, local_context, additional_columns);
+    return result;
+}
+
+static bool modeSupportsPatchParts(MergeTreeData::MergingParams::Mode mode)
+{
+    using Params = MergeTreeData::MergingParams;
+    return mode != Params::Summing && mode != Params::Aggregating && mode != Params::Graphite;
+}
+
+void MergeTreeData::applyEngineModification(const ASTPtr & new_engine_ast, const StorageInMemoryMetadata & new_metadata, ContextPtr local_context)
+{
+    const auto * engine_func = new_engine_ast->as<ASTFunction>();
+    if (!engine_func)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "MODIFY ENGINE expects an engine function AST");
+
+    /// `new_metadata` is the metadata this same ALTER produced, so a column added before MODIFY ENGINE
+    /// in the same statement is visible. The live `merging_params` is deliberately left untouched: it is
+    /// read lock-free from hot paths, so the new mode applies on the next table load.
+    MergingParams new_params = MergingParams::parseFromEngineAST(engine_func->name, engine_func->arguments, local_context);
+    /// parseFromEngineAST takes no settings, so derive the flag from the (already changed) ones.
+    new_params.setAllowTupleElementAggregationFromSettings(*getSettings());
+    /// sanity_checks=true: MODIFY ENGINE picks an engine now, so this is create-time metadata rather than
+    /// the grandfathering of legacy on-disk metadata that ATTACH does.
+    auto metadata_for_engine = metadataWithTargetSortingKey(new_metadata, new_params, local_context);
+    new_params.check(*getSettings(), metadata_for_engine, /*sanity_checks=*/true);
+
+    /// MergingParams::check has no Graphite branch; the rollup algorithm needs these columns at merge time.
+    if (new_params.mode == MergingParams::Graphite)
+        checkGraphiteSchema(new_params.graphite_params, metadata_for_engine);
+
+    /// Without patch part support the target engine skips the guards that keep unapplied patches
+    /// applicable, for example on `DETACH PARTITION`.
+    if (!modeSupportsPatchParts(new_params.mode))
+    {
+        std::map<String, DataPartsVector> parts_by_partition;
+        for (const auto & part : getDataPartsVectorForInternalUsage())
+            parts_by_partition[part->info.getPartitionId()].push_back(part);
+
+        for (const auto & [partition_id, partition_parts] : parts_by_partition)
+            assertNoPatchesForParts(partition_parts, getPatchPartsVectorForPartition(partition_id), "MODIFY ENGINE = " + engine_func->name);
+    }
+
+    /// If the merge semantics changes, the parts that exist now, and the ones that this engine writes until
+    /// the table is loaded with the new one, are not merged the way the new engine merges, whatever their
+    /// levels are. It must be known on that load, so it is stored before the new engine gets into the
+    /// metadata of the table. It is not taken back if this ALTER fails later. The file is read only by a table
+    /// with the setting `engine_was_modified`, which gets into the metadata together with the new engine.
+    /// If the table already had the setting, its levels are distrusted for nothing, which costs only the
+    /// optimizations for merged parts until the parts are merged again.
+    storeEngineChange(/*merge_semantics_changed=*/ !merging_params.hasSameMergeSemantics(new_params));
+
+    LOG_INFO(log, "MODIFY ENGINE: merge semantics will change from {} to {} on next table load",
+        merging_params.getModeName().empty() ? "MergeTree" : merging_params.getModeName(),
+        new_params.getModeName().empty() ? "MergeTree" : new_params.getModeName());
 }
 
 Int64 MergeTreeData::getMaxBlockNumber() const
@@ -3970,6 +4417,21 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
 
     /// Check if the table is explicitly marked as readonly via the `table_readonly` setting.
     const bool is_table_readonly = (*settings)[MergeTreeSetting::table_readonly];
+
+    /// Only `ALTER TABLE ... MODIFY ENGINE` writes the file, and it sets the setting in the same definition
+    /// that gets the new engine. So the other tables do not ask their disks for the file.
+    if ((*settings)[MergeTreeSetting::engine_was_modified])
+    {
+        /// All the directories, not only the parts that become active: a part that is covered now
+        /// can be restored later, if the part that covers it turns out to be broken.
+        UInt32 max_part_level_on_disks = 0;
+        for (const auto * parts_by_disk : {&parts_to_load_by_disk, &unexpected_parts_to_load_by_disk})
+            for (const auto & disk_parts : *parts_by_disk)
+                for (const auto & part : disk_parts)
+                    max_part_level_on_disks = std::max(max_part_level_on_disks, part.info.level);
+
+        loadMaxPartLevelOfPreviousEngines(max_part_level_on_disks, /*can_write=*/ !is_table_readonly && !all_disks_are_readonly);
+    }
 
     PartLoadingTree::PartLoadingInfos parts_to_load;
     for (auto & disk_parts : parts_to_load_by_disk)
@@ -6291,6 +6753,10 @@ void MergeTreeData::dropAllData()
 
         LOG_INFO(log, "dropAllData: remove format_version.txt, detached, moving and write ahead logs");
         disk->removeFileIfExists(pathToGenericString(fs::path(relative_data_path) / FORMAT_VERSION_FILE_NAME));
+        /// Matters if the table directory is the root of the disk: it is kept, and the next table there
+        /// would take the levels of its parts for the levels of the parts of another engine.
+        disk->removeFileIfExists(pathToGenericString(fs::path(relative_data_path) / ENGINE_CHANGE_FILE_NAME));
+        disk->removeFileIfExists(pathToGenericString(fs::path(relative_data_path) / (String("tmp_") + ENGINE_CHANGE_FILE_NAME)));
 
         if ((*settings_ptr)[MergeTreeSetting::table_disk])
             removeOwnFilesInDiskRootOnDrop(disk);
@@ -6370,6 +6836,7 @@ void MergeTreeData::dropIfEmpty()
                 continue;
             /// Non recursive, exception is thrown if there are more files.
             disk->removeFileIfExists(pathToGenericString(fs::path(relative_data_path) / FORMAT_VERSION_FILE_NAME));
+            disk->removeFileIfExists(pathToGenericString(fs::path(relative_data_path) / ENGINE_CHANGE_FILE_NAME));
             disk->removeDirectory(pathToGenericString(fs::path(relative_data_path) / DETACHED_DIR_NAME));
             disk->removeDirectory(relative_data_path);
         }
@@ -6562,6 +7029,200 @@ void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, Context
         for (const auto & cmd : commands)
             if (std::ranges::contains(forbidden_commands, cmd.type))
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Schema-changing ALTER is rejected while a streaming query holds a subscription on this table.");
+    }
+
+    /// Engines to validate: the one this ALTER sets, plus any engine still pending from an earlier
+    /// reload-only MODIFY ENGINE. A pending engine is only in the persisted CREATE, so the live
+    /// `merging_params` guards below cannot see it and a later ALTER could otherwise invalidate it.
+    std::vector<ASTPtr> engines_to_validate;
+    bool has_modify_engine_command = false;
+    for (const auto & command : commands)
+    {
+        if (command.type != AlterCommand::MODIFY_ENGINE)
+            continue;
+
+        has_modify_engine_command = true;
+
+        if (!local_context->getSettingsRef()[Setting::allow_experimental_alter_modify_engine])
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "ALTER TABLE ... MODIFY ENGINE is experimental. Set `allow_experimental_alter_modify_engine = 1` to enable it.");
+
+        /// The coordinated cross-replica engine switch (writing the new merge mode through the
+        /// replicated metadata log) is not implemented yet; only non-replicated MergeTree is supported
+        /// for now. Reject on Replicated tables rather than silently leaving replicas inconsistent.
+        if (supportsReplication())
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "ALTER TABLE ... MODIFY ENGINE is not supported for Replicated*MergeTree tables yet");
+
+        /// The new semantics apply on the next table load, and a temporary table is never reloaded
+        /// (`DETACH` is refused for it and a restart drops it), so the change could only ever make the
+        /// reported definition disagree with the behavior.
+        if (getStorageID().database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "ALTER TABLE ... MODIFY ENGINE is not supported for temporary tables");
+
+        /// Old-syntax tables keep the keys and granularity as positional engine arguments, which replacing
+        /// the whole engine function would drop. Rejected, as MODIFY ORDER BY / TTL / SAMPLE BY do below.
+        if (!is_custom_partitioned)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "ALTER TABLE ... MODIFY ENGINE is not supported for tables created with the old syntax");
+
+        const auto * engine_ast = command.engine->as<ASTFunction>();
+        if (!engine_ast)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "MODIFY ENGINE expects an engine clause, for example `MODIFY ENGINE = ReplacingMergeTree(version)`");
+
+        /// Only changes within the MergeTree family are allowed, and only the merge semantics may change:
+        /// switching to/from Replicated, or to a non-MergeTree engine, is not supported.
+        const bool target_replicated = std::string_view(engine_ast->name).starts_with("Replicated");
+        if (target_replicated != supportsReplication())
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "MODIFY ENGINE cannot change replication: table engine is {}, requested {}", getName(), engine_ast->name);
+
+        /// In place, so the validation below, the CREATE query written by alterTable and the next table
+        /// load all read one literal rather than re-evaluating the expression in another context.
+        if (engine_ast->name == "GraphiteMergeTree" && engine_ast->arguments && engine_ast->arguments->children.size() == 1)
+        {
+            auto & config_name = engine_ast->arguments->children[0];
+            if (config_name->as<ASTFunction>())
+                config_name = make_intrusive<ASTLiteral>(evaluateConstantExpression(config_name, local_context).first);
+        }
+
+        engines_to_validate.push_back(command.engine);
+    }
+
+    /// Re-validate a pending engine against the post-ALTER columns and settings. The gates above were
+    /// already applied when that engine was set; this only protects metadata integrity.
+    if (!has_modify_engine_command)
+    {
+        auto current_metadata = getInMemoryMetadataPtr(local_context, false);
+        if (current_metadata->new_engine)
+            engines_to_validate.push_back(current_metadata->new_engine);
+    }
+
+    if (!engines_to_validate.empty())
+    {
+        /// Validate against the metadata and settings this ALTER produces, not the current ones, so this
+        /// check agrees with what registerStorageMergeTree sees on the next load.
+        auto current_metadata_handle = getInMemoryMetadataPtr(local_context, false);
+        StorageInMemoryMetadata metadata_for_check = *current_metadata_handle;
+        /// Replay with the table's own setting, as alter() does: under the default `true` an
+        /// `IF NOT EXISTS n` would be skipped for a table holding only `n.*`, and the engine would then
+        /// be rejected for a column this ALTER does add.
+        bool share_nested_offsets = (*getSettings())[MergeTreeSetting::share_nested_offsets];
+        /// Replay needs normalized columns: an implicit statistic collides with an explicit one of the same type.
+        removeImplicitStatistics(metadata_for_check.columns);
+        for (const auto & c : commands)
+        {
+            if (c.type != AlterCommand::MODIFY_ENGINE)
+                c.apply(metadata_for_check, local_context, share_nested_offsets);
+        }
+        /// From defaults plus the final settings_changes, as changeSettings and the next load do. A delta on
+        /// top of the current settings would keep the old value for RESET SETTING, which reload reverts.
+        auto settings_for_check = getDefaultSettings();
+        if (metadata_for_check.hasSettingsChanges())
+        {
+            const auto settings_changes_ast = metadata_for_check.getSettingsChanges();
+            settings_for_check->applyChanges(
+                settings_changes_ast->as<const ASTSetQuery &>().changes,
+                local_context,
+                /*is_loading_from_existing_metadata=*/true);
+        }
+
+        for (const auto & engine : engines_to_validate)
+        {
+            const auto * engine_ast = engine->as<ASTFunction>();
+            if (!engine_ast)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "MODIFY ENGINE expects an engine function AST");
+
+            /// Build the candidate MergingParams and validate it against the (possibly already altered)
+            /// columns. parseFromEngineAST throws for a non-MergeTree or unknown engine name.
+            MergingParams new_merging_params = MergingParams::parseFromEngineAST(engine_ast->name, engine_ast->arguments, local_context);
+            /// parseFromEngineAST takes no settings, so derive the flag from the post-ALTER ones.
+            new_merging_params.setAllowTupleElementAggregationFromSettings(*settings_for_check);
+            auto metadata_for_engine
+                = metadataWithTargetSortingKey(metadata_for_check, new_merging_params, local_context);
+
+            /// sanity_checks=true: MODIFY ENGINE picks an engine now, so this is create-time metadata rather
+            /// than the grandfathering of legacy on-disk metadata that ATTACH does.
+            new_merging_params.check(*settings_for_check, metadata_for_engine, /*sanity_checks=*/true);
+
+            /// MergingParams::check has no Graphite branch; validate the Graphite schema up front here too,
+            /// so a MODIFY ENGINE = GraphiteMergeTree with a missing or non-Float64 value column is rejected
+            /// before the metadata changes rather than at the first merge after the next load.
+            if (new_merging_params.mode == MergingParams::Graphite)
+                checkGraphiteSchema(new_merging_params.graphite_params, metadata_for_check);
+
+            /// VersionedCollapsing is the only mode whose reload appends the version column to the sorting
+            /// key, and existing parts are not rewritten, so merging them under the wider key would read
+            /// unsorted input. Appending is a no-op once the column is already there.
+            if (new_merging_params.mode == MergingParams::VersionedCollapsing)
+            {
+                const auto & sorting_key_columns = metadata_for_check.getSortingKeyColumns();
+                if (!std::ranges::contains(sorting_key_columns, new_merging_params.version_column))
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "MODIFY ENGINE to VersionedCollapsingMergeTree requires the version column '{}' to "
+                        "be part of the sorting key ({}), because that engine sorts by it and the existing "
+                        "parts are not rewritten. Add it with 'ALTER TABLE ... MODIFY ORDER BY' first, or "
+                        "create a new table with the desired engine and copy the data.",
+                        new_merging_params.version_column, fmt::join(sorting_key_columns, ", "));
+            }
+
+            /// The next load requires the primary key to be a prefix of the target sorting key.
+            const auto target_sorting_key_columns = metadata_for_engine.getSortingKeyColumns();
+            const auto primary_key_columns = metadata_for_engine.getPrimaryKeyColumns();
+            if (primary_key_columns.size() > target_sorting_key_columns.size()
+                || !std::equal(primary_key_columns.begin(), primary_key_columns.end(), target_sorting_key_columns.begin()))
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "MODIFY ENGINE to {}MergeTree requires the primary key ({}) to be a prefix of the sorting key "
+                    "that engine uses ({}). Add the missing columns to ORDER BY with 'ALTER TABLE ... MODIFY ORDER BY' first",
+                    new_merging_params.getModeName(),
+                    fmt::join(primary_key_columns, ", "),
+                    fmt::join(target_sorting_key_columns, ", "));
+
+            /// registerStorageMergeTree rejects a special-mode MergeTree with projections under
+            /// deduplicate_merge_projection_mode = throw; reject here too rather than on the next ATTACH.
+            if (new_merging_params.mode != MergingParams::Mode::Ordinary
+                && metadata_for_check.hasProjections()
+                && (*settings_for_check)[MergeTreeSetting::deduplicate_merge_projection_mode] == DeduplicateMergeProjectionMode::THROW)
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                    "MODIFY ENGINE to {}MergeTree is not supported with projections and "
+                    "deduplicate_merge_projection_mode = throw. "
+                    "Please set setting 'deduplicate_merge_projection_mode' to 'drop' or 'rebuild'",
+                    new_merging_params.getModeName());
+
+            /// registerStorageMergeTree checks these two only for a fresh definition, not on the next load.
+            if (new_merging_params.mode != MergingParams::Mode::Ordinary && metadata_for_check.hasUniqueKey())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "MODIFY ENGINE to {}MergeTree is not supported for a table with UNIQUE KEY, "
+                    "because UNIQUE KEY is only supported on the plain MergeTree engine",
+                    new_merging_params.getModeName());
+
+            if (metadata_for_check.secondary_indices.hasType("vector_similarity"))
+                checkVectorSimilarityIndexIsAllowed(new_merging_params, *settings_for_check);
+        }
+
+        /// The guards on the special columns of an engine (`CLEAR COLUMN sign`, `MODIFY COLUMN ver`, ...) read
+        /// the live `merging_params`, which stays the old engine until the next table load. So a command that
+        /// rewrites data is refused as a whole while an engine change is pending, or in the statement that
+        /// sets it: otherwise it could rewrite a column the target engine relies on.
+        auto mutation_commands = commands.getMutationCommands(
+            *current_metadata_handle,
+            local_context->getSettingsRef()[Setting::materialize_ttl_after_modify],
+            local_context,
+            /*with_alters=*/ false,
+            share_nested_offsets);
+        if (mutation_commands.hasNonEmptyMutationCommands())
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "The following alter commands: '{}' will modify data on disk, which is not supported {}. {}",
+                mutation_commands.ast()->formatForErrorMessage(),
+                has_modify_engine_command
+                    ? "in the same ALTER as MODIFY ENGINE"
+                    : "while an engine change from ALTER TABLE ... MODIFY ENGINE is pending",
+                has_modify_engine_command
+                    ? "Run them in a separate ALTER before MODIFY ENGINE"
+                    : "Reload the table (DETACH and ATTACH it, or restart the server) to apply the new engine first");
     }
 
     checkAlterEligibility(commands, local_context);
@@ -7943,11 +8604,20 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     }
 
     if (old_metadata.hasSettingsChanges())
+    {
+        auto current_changes = old_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes;
+
+        /// `MODIFY ENGINE` sets `engine_was_modified` itself, and it is the only command that is allowed to.
+        /// The other commands of this ALTER still cannot change it or remove it.
+        if (std::ranges::any_of(commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_ENGINE; }))
+            current_changes.setSetting("engine_was_modified", Field(UInt64(1)));
+
         checkSettingsChange(
-            old_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes,
+            current_changes,
             new_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes,
             local_context,
             disk_setting_changed);
+    }
 
     if (!dropped_columns.empty())
     {
@@ -8038,8 +8708,35 @@ static bool hasTextIndexMaterialization(const MutationCommands & commands, Stora
     return false;
 }
 
+bool MergeTreeData::hasPendingEngineModification() const
+{
+    auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    return metadata_snapshot->new_engine != nullptr;
+}
+
+void MergeTreeData::checkNoPendingEngineModificationForMutation(const MutationCommands & commands) const
+{
+    if (commands.hasNonEmptyMutationCommands() && hasPendingEngineModification())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Mutations are not supported while an engine change from ALTER TABLE ... MODIFY ENGINE is pending. "
+            "Reload the table (DETACH and ATTACH it, or restart the server) to apply the new engine first");
+}
+
+void MergeTreeData::checkNoPendingEngineModificationForLightweightUpdate() const
+{
+    /// As in `checkMutationIsPossible`: which columns the target engine lets an update change is known only after the reload.
+    if (hasPendingEngineModification())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Lightweight updates are not supported while an engine change from ALTER TABLE ... MODIFY ENGINE is pending. "
+            "Reload the table (DETACH and ATTACH it, or restart the server) to apply the new engine first");
+}
+
 void MergeTreeData::checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const
 {
+    /// The guards on the special columns of an engine (for example, `UPDATE sign = ...`) read the live
+    /// `merging_params`, which stays the old engine until the next table load. See `checkAlterIsPossible`.
+    checkNoPendingEngineModificationForMutation(commands);
+
     /// Every command that passes `hasNonEmptyMutationCommands` rewrites parts on disk.
     /// Callers that synthesize an ALTER on behalf of a lightweight write relax the setting
     /// on their own context copy, so provenance is decided there, not by command shape.
@@ -11224,6 +11921,9 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
     std::map<DiskPtr, std::shared_ptr<TemporaryFileOnDisk>> temp_dirs;
     TableLockHolder table_lock;
 
+    /// The backup has the definition of the table with the new engine, while the parts are written by the old one.
+    const bool has_pending_engine_modification = hasPendingEngineModification();
+
     for (const auto & part : data_parts)
     {
         /// Hard links is the default way to ensure that we'll be keeping access to the files of parts.
@@ -11326,6 +12026,27 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
                 wrapBackupEntriesWith(backup_entries_from_part, std::make_pair(storage_and_part, table_lock));
             else
                 wrapBackupEntriesWith(backup_entries_from_part, storage_and_part);
+        }
+
+        /// A restored part keeps its level, and the table it is restored into knows nothing about
+        /// `max_part_level_of_previous_engines` of this table. So a part whose level does not prove
+        /// that it is merged by the engine in the backup is stored there as a part of level zero.
+        if (part->info.level && (has_pending_engine_modification || !getLevelMergedByCurrentEngine(part->info.level)))
+        {
+            auto part_info_in_backup = part->info;
+            part_info_in_backup.level = 0;
+
+            const String old_prefix = joinBackupPath(data_path_in_backup, part->name) + "/";
+            const String new_prefix = joinBackupPath(data_path_in_backup, part->getNewName(part_info_in_backup)) + "/";
+
+            for (auto & [path_in_backup, _] : backup_entries_from_part)
+            {
+                if (!path_in_backup.starts_with(old_prefix))
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "Backup entry {} of part {} is expected to be inside {}", path_in_backup, part->name, old_prefix);
+
+                path_in_backup.replace(0, old_prefix.size(), new_prefix);
+            }
         }
 
         auto & part_backup_entries = res.emplace_back();
@@ -16085,7 +16806,7 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsPatchParts() con
         return std::unexpected(PreformattedMessage::create(
             "Lightweight updates are supported only for tables with custom partitioning"));
 
-    if (merging_params.mode == MergingParams::Summing || merging_params.mode == MergingParams::Aggregating || merging_params.mode == MergingParams::Graphite)
+    if (!modeSupportsPatchParts(merging_params.mode))
         return std::unexpected(PreformattedMessage::create(
             "Lightweight updates are not supported for tables with {}MergeTree engine", merging_params.getModeName()));
 
@@ -16191,6 +16912,8 @@ MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(cons
     auto it = std::ranges::find_if(commands, [](const auto & cmd) { return cmd.type != MutationCommand::UPDATE; });
     if (it != commands.end())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Got unexpected command with type {} in lightweight update", it->type);
+
+    checkNoPendingEngineModificationForLightweightUpdate();
 
     LOG_DEBUG(log, "Executing lightweight update with commands: {}", commands.ast(false)->formatForLogging());
 

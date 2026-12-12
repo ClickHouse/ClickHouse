@@ -29,7 +29,8 @@ void FutureMergedMutatedPart::assign(
         max_level = std::max(max_level, part->info.level);
     }
 
-    auto chosen_format = parts_.front()->storage.choosePartFormat(sum_bytes_uncompressed, sum_rows, max_level + 1, projection);
+    const auto & storage = parts_.front()->storage;
+    auto chosen_format = storage.choosePartFormat(sum_bytes_uncompressed, sum_rows, storage.getLevelForMergedPart(max_level), projection);
     future_part_type = std::min(future_part_type, chosen_format.part_type);
 
     /// The storage type needs no clamping to the sources: merges always rewrite the data, and a
@@ -74,7 +75,7 @@ void FutureMergedMutatedPart::assign(MergeTreeData::DataPartsVector parts_, Merg
     part_info.setPartitionId(parts.front()->info.getPartitionId());
     part_info.min_block = parts.front()->info.min_block;
     part_info.max_block = parts.back()->info.max_block;
-    part_info.level = max_level + 1;
+    part_info.level = parts.front()->storage.getLevelForMergedPart(max_level);
     part_info.mutation = max_mutation;
 
     updateName();

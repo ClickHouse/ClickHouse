@@ -392,7 +392,8 @@ try
     bool add_part_level = storage.merging_params.mode != MergeTreeData::MergingParams::Ordinary;
 
     if (add_part_level)
-        result.getChunkInfos().add(std::make_shared<MergeTreeReadInfo>(read_task_info->data_part_info->getPartInfo().level));
+        result.getChunkInfos().add(std::make_shared<MergeTreeReadInfo>(
+            storage.getLevelMergedByCurrentEngine(read_task_info->data_part_info->getPartInfo().level)));
 
     return result;
 }

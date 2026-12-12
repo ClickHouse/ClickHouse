@@ -2375,6 +2375,20 @@ leaf elements are aggregated independently. This setting is immutable
 and must be specified at table creation time.
 )", 0, \
         {"26.6", false, false, "New setting"}) \
+    DECLARE(Bool, engine_was_modified, false, R"(
+Set by `ALTER TABLE ... MODIFY ENGINE` in the definition of the table whose engine it changes.
+
+The data parts written by the previous engines of such a table are not merged the way its current engine
+merges, whatever their levels are. The table keeps the highest level of these parts in the file
+`engine_change.txt` of its data directory, and this setting tells that the file has to be taken into account
+when the table is loaded.
+
+A server version that does not know this setting refuses to load the table, because it would trust
+the levels of these parts, and `SELECT ... FINAL` and merges would leave the rows of these parts not merged.
+
+The setting cannot be changed with `ALTER TABLE ... MODIFY SETTING` or `RESET SETTING`.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting"}) \
     DECLARE(Bool, compatibility_allow_sampling_expression_not_in_primary_key, false, R"(
 Allow to create a table with sampling expression not in primary key. This is
 needed only to temporarily allow to run the server with wrong tables for
@@ -3955,6 +3969,7 @@ bool MergeTreeSettings::isReadonlySetting(const String & name)
         || name == "table_disk"
         || name == "allow_tuple_element_aggregation"
         || name == "share_nested_offsets"
+        || name == "engine_was_modified"
     ;
 }
 
