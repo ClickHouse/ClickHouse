@@ -469,6 +469,8 @@ String getNameForSubstreamPath(
             stream_name += ".paths_data";
         else if (it->type == SubstreamType::ObjectTypedSharedDataPathsMarks)
             stream_name += ".paths_marks";
+        else if (it->type == SubstreamType::ObjectTypedSharedDataPaths)
+            stream_name += ".paths";
         else if (it->type == SubstreamType::ObjectTypedSharedDataPath)
         {
             /// The path shares its files with every other SHARED path, so the element exists in cache keys only.

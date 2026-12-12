@@ -12,7 +12,8 @@ SHARED="JSON(SHARED a UInt64, SHARED b String, SHARED c Array(UInt8))"
 PLAIN="JSON(a UInt64, b String, c Array(UInt8))"
 ROW="concat('{\"a\":', toString(number * 10), ',\"b\":\"', repeat('x', number % 7), '\",\"c\":', toString(range(number % 4)), if(number % 2 = 0, concat(',\"d\":', toString(number)), ''), '}')"
 WIDE="min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 4, min_compress_block_size = 1, replace_long_file_name_to_hash = 0"
-COMPACT="min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, index_granularity = 4, replace_long_file_name_to_hash = 0"
+# The SHARED paths stored together in Compact parts too: the paths stored separately are covered by 06057.
+COMPACT="min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, index_granularity = 4, replace_long_file_name_to_hash = 0, max_shared_typed_paths_to_store_separately_in_compact_parts = 0"
 
 echo "-- the substreams and files of the typed shared data, no per-path stream"
 # On a case-insensitive filesystem (macOS) part files are named by hashes, so check only that each substream has its own file.

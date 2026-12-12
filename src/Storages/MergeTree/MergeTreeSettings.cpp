@@ -494,10 +494,18 @@ Smaller values reduce peak memory during merges of JSON columns with many unique
     DECLARE(MergeTreeObjectTypedSharedDataSerializationVersion, object_typed_shared_data_serialization_version, "v1", R"(
 Serialization version of the typed shared data inside JSON data type: the structure that stores the typed paths declared `SHARED` in a part together, in a constant number of files, instead of a separate set of files per path.
 
+Applies to Wide parts, and to Compact parts that do not store their `SHARED` paths separately (see `max_shared_typed_paths_to_store_separately_in_compact_parts`).
+
 Possible values:
 - `v1` - for each granule the data of every `SHARED` path in path order, with the start of every path's data recorded in a marks stream, so that a read of some paths decodes only them.
 )", 0, \
         {"26.11", "v1", "v1", "New setting"}) \
+    DECLARE(UInt64, max_shared_typed_paths_to_store_separately_in_compact_parts, 256, R"(
+In Compact parts, the typed paths declared `SHARED` in a JSON type are stored like ordinary typed paths, each in substreams of its own, if the type has at most this many of them; otherwise they are stored together as in Wide parts. A Compact part has a single data file, so separate substreams cost no files, but every substream adds marks and an entry to the list of the part's substreams. A narrow read then decompresses only its paths.
+
+`0` - the `SHARED` paths are always stored together. Parts that store them separately cannot be read by versions before 26.12.
+)", 0, \
+        {"26.12", 0, 256, "New setting. Compact parts store up to 256 SHARED typed paths of JSON separately; 0 keeps the previous layout, which older versions read"}) \
     DECLARE(MergeTreeDynamicSerializationVersion, dynamic_serialization_version, "v3", R"(
 Serialization version for Dynamic data type. Required for compatibility.
 

@@ -2138,7 +2138,9 @@ ALTER TABLE test MODIFY COLUMN json JSON(SHARED a UInt32, SHARED b.c Array(Strin
 
 With [Lazy Type Hints](#lazy-type-hints) enabled this is a metadata-only change, and existing parts keep their layout until they are merged; otherwise the parts are rewritten. Parts of both layouts are read together.
 
-The on-disk format of the typed shared data is versioned by the MergeTree setting `object_typed_shared_data_serialization_version`; `v1` is the only version so far.
+A Compact part has a single data file, so there the file count does not matter. A Compact part whose column has at most `max_shared_typed_paths_to_store_separately_in_compact_parts` (256 by default) `SHARED` paths stores each of them like a typed path of its own, and a read of one path decompresses only its data. Every path then adds marks and an entry to the part's list of substreams, which is why the number of paths is limited. With the setting at `0` the paths are stored together in Compact parts too, the layout versions before 26.12 read.
+
+The on-disk format of the typed shared data in other parts is versioned by the MergeTree setting `object_typed_shared_data_serialization_version`; `v1` is the only version so far.
 
 ## Controlling the number of dynamic paths inside JSON in MergeTree parts {#controlling-the-number-of-dynamic-paths}
 

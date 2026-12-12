@@ -335,6 +335,11 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
     {"max_row_mask_update_coalescing_commands", rowsRangeSetting},
     {"max_row_mask_update_coalescing_key_bytes", bytesRangeSetting},
     {"max_row_mask_update_coalescing_keys", rowsRangeSetting},
+    {"max_shared_typed_paths_to_store_separately_in_compact_parts",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 1024)); },
+         {"0", "1", "2", "8", "1024"},
+         false)},
     {"max_suspicious_broken_parts", highRangeSetting},
     {"max_suspicious_broken_parts_bytes", bytesRangeSetting},
     {"max_table_size_bytes_compressed", bytesRangeSetting},

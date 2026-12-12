@@ -263,6 +263,8 @@ public:
         double map_buckets_coefficient = 1.0;
         /// Minimum average map size to apply bucketing; if avg size is below this, a single bucket is used.
         size_t map_buckets_min_avg_size = 0;
+        /// In Compact parts, the SHARED typed paths of Object are stored separately if there are at most this many.
+        size_t max_shared_typed_paths_to_store_separately_in_compact_parts = 0;
         /// Type of MergeTree data part we serialize/deserialize data from if any.
         MergeTreeDataPartType data_part_type = MergeTreeDataPartType::Unknown;
 
@@ -362,6 +364,8 @@ public:
         /// Serialization version of the typed shared data of Object. 0 is reserved, so the field is not value-initialized.
         MergeTreeObjectTypedSharedDataSerializationVersion object_typed_shared_data_serialization_version
             = MergeTreeObjectTypedSharedDataSerializationVersion::V1;
+        /// In Compact parts, the SHARED typed paths of Object are stored separately if there are at most this many.
+        size_t max_shared_typed_paths_to_store_separately_in_compact_parts = 0;
 
         /// Type of MergeTree data part we serialize data from if any.
         /// Some serializations may differ from type part for more optimal deserialization.
