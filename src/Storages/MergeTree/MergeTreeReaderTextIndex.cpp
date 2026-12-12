@@ -531,7 +531,7 @@ void MergeTreeReaderTextIndex::prefetchPostings(size_t from_row)
 
                 /// The segments are in the order of rows: the first needed one is the first that reaches `from_row`.
                 const auto & ranges = token_info->ranges;
-                auto it = std::ranges::find_if(ranges, [&](const RowsRange & range) { return range.end >= from_row; });
+                const auto * it = std::ranges::find_if(ranges, [&](const RowsRange & range) { return range.end >= from_row; });
                 if (it == ranges.end())
                     continue;
 

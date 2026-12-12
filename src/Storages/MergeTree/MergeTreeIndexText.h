@@ -461,7 +461,7 @@ private:
     void prefetchPostings(
         std::vector<std::pair<std::string_view, TokenPostingsInfoPtr>> tokens, const MergeTreeIndexDeserializationState & state, size_t share = 1);
     /// Whether the postings of the token are read by `analyzePostings`.
-    bool needsPostingsRead(std::string_view token, const TokenPostingsInfo & token_info) const;
+    [[nodiscard]] bool needsPostingsRead(std::string_view token, const TokenPostingsInfo & token_info) const;
 
     bool is_empty = true;
     MergeTreeIndexTextParams params;
