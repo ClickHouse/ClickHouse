@@ -17,11 +17,12 @@ CREATE NAMED COLLECTION pg_plain AS host = '127.0.0.1', port = 1, database = 'db
 CREATE DATABASE d_true ENGINE = PostgreSQL(pg_true);
 CREATE DATABASE d_false ENGINE = PostgreSQL(pg_false);
 CREATE DATABASE d_one ENGINE = PostgreSQL(pg_one);
-CREATE DATABASE d_override ENGINE = PostgreSQL(pg_plain, use_table_cache = true);
+CREATE DATABASE d_override ENGINE = PostgreSQL(pg_plain, use_table_cache = 'true');
 CREATE DATABASE d_positional ENGINE = PostgreSQL('127.0.0.1:1', 'db', 'u', 'p', 'public', true);
 SELECT name, engine FROM system.databases WHERE name LIKE 'd\\_%' ORDER BY name;
 " 2>&1 | grep --text -F -v "ASan doesn't fully support makecontext/swapcontext functions"
 
+# An invalid value is still rejected. The message says `UInt64` for every boolean named-collection key.
 ${CLICKHOUSE_LOCAL} --query "
 CREATE NAMED COLLECTION pg_bad AS host = '127.0.0.1', port = 1, database = 'db', user = 'u', password = 'p', use_table_cache = 'maybe';
 CREATE DATABASE d_bad ENGINE = PostgreSQL(pg_bad);
