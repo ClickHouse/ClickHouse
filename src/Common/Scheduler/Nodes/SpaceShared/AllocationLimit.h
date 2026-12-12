@@ -16,14 +16,14 @@ public:
         ResourceCost soft_limit_ = default_max_allocated);
     ~AllocationLimit() override;
     void updateLimit(UInt64 new_max_allocated);
-    [[nodiscard]] ResourceCost getLimit() const;
+    ResourceCost getLimit() const;
     /// Sets the soft limit — the threshold above which the node asks reclaimable allocations to spill.
     /// Must run on the scheduler thread. A value >= `max_allocated` disables spilling (the default).
     void updateSoftLimit(ResourceCost new_soft_limit);
-    [[nodiscard]] ResourceCost getSoftLimit() const;
+    ResourceCost getSoftLimit() const;
 
     // ISchedulerNode
-    [[nodiscard]] std::string_view getTypeName() const override;
+    std::string_view getTypeName() const override;
     void attachChild(const std::shared_ptr<ISchedulerNode> & child_) override;
     void removeChild(ISchedulerNode * child_) override;
     ISchedulerNode * getChild(const String & child_name) override;
@@ -38,7 +38,6 @@ public:
 
 private:
     bool setIncrease(IncreaseRequest * new_increase, bool reapply_constraint);
-    void kill(IncreaseRequest & killer, ResourceAllocation & victim, const String & details);
     bool setDecrease(DecreaseRequest * new_decrease);
 
     /// Must run without a queue mutex held. Pending decreases defer evaluation until their approval.

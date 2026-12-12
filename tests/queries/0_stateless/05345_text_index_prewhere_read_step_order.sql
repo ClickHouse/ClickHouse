@@ -1,10 +1,6 @@
 -- Virtual columns of a text index are read right before the first PREWHERE step that uses them,
 -- so the index is read only for the granules that passed the preceding steps (including the TopK filter).
 -- Without that, the prewhere readers would read every selected row twice: once for `flag`/`ts`, once from the index.
--- The implicit minmax indices of add_minmax_index_for_numeric_columns would prune granules by `flag` before the PREWHERE readers, so the tables opt out.
-
--- Disable force_primary_key_reverse_order: the granules passed by the TopK filter follow the physical order of the rows, which depends on the sorting key direction
-SET force_primary_key_reverse_order = 0;
 
 SET enable_full_text_index = 1;
 SET use_skip_indexes = 1;
@@ -31,7 +27,7 @@ CREATE TABLE tab
     INDEX idx_t t TYPE text(tokenizer = splitByNonAlpha)
 )
 ENGINE = MergeTree ORDER BY id
-SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi', add_minmax_index_for_numeric_columns = 0;
+SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
 
 -- `flag` passes whole granules (every 10th one), `third` and `common` are in every granule,
 -- `ts` decreases, so the TopK threshold set by the first block rejects all later rows.
@@ -44,12 +40,10 @@ INSERT INTO tab SELECT
 FROM numbers(100000)
 SETTINGS max_insert_threads = 1, max_insert_block_size = 1000000, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0;
 
--- `enable_parallel_replicas = 0`: with parallel replicas another replica may do the read,
--- and its `ProfileEvents` never reach this query's `query_log` row.
-SELECT count(), sum(id) FROM tab PREWHERE flag = 1 AND hasToken(s, 'third') SETTINGS enable_parallel_replicas = 0, log_comment = 'read_order_flag_first';
-SELECT count(), sum(id) FROM tab PREWHERE hasToken(s, 'third') AND flag = 1 SETTINGS enable_parallel_replicas = 0, log_comment = 'read_order_index_first';
-SELECT count(), sum(id) FROM tab PREWHERE flag = 1 WHERE hasToken(s, 'third') SETTINGS optimize_move_to_prewhere = 0, enable_parallel_replicas = 0, log_comment = 'read_order_index_in_where';
-SELECT id FROM tab WHERE hasToken(s, 'third') ORDER BY ts DESC LIMIT 3 SETTINGS use_top_k_dynamic_filtering = 1, max_block_size = 1024, enable_parallel_replicas = 0, log_comment = 'read_order_top_k';
+SELECT count(), sum(id) FROM tab PREWHERE flag = 1 AND hasToken(s, 'third') SETTINGS log_comment = 'read_order_flag_first';
+SELECT count(), sum(id) FROM tab PREWHERE hasToken(s, 'third') AND flag = 1 SETTINGS log_comment = 'read_order_index_first';
+SELECT count(), sum(id) FROM tab PREWHERE flag = 1 WHERE hasToken(s, 'third') SETTINGS optimize_move_to_prewhere = 0, log_comment = 'read_order_index_in_where';
+SELECT id FROM tab WHERE hasToken(s, 'third') ORDER BY ts DESC LIMIT 3 SETTINGS use_top_k_dynamic_filtering = 1, max_block_size = 1024, log_comment = 'read_order_top_k';
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -77,7 +71,7 @@ CREATE TABLE tab_partial
     s String
 )
 ENGINE = MergeTree ORDER BY id
-SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi', add_minmax_index_for_numeric_columns = 0;
+SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
 
 INSERT INTO tab_partial SELECT number, intDiv(number, 128) % 10 = 0, concat('common', if(number % 3 = 0, ' third', '')) FROM numbers(10000);
 ALTER TABLE tab_partial ADD INDEX idx_s s TYPE text(tokenizer = splitByNonAlpha);

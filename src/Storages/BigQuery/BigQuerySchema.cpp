@@ -84,7 +84,7 @@ DataTypePtr computeClickHouseType(const BigQueryField & field)
         case BigQueryField::Type::JSON:
         case BigQueryField::Type::Interval:
         case BigQueryField::Type::Range:
-            base = make_intrusive<DataTypeString>();
+            base = std::make_shared<DataTypeString>();
             break;
         case BigQueryField::Type::Geography:
             /// A GEOGRAPHY value is returned as WKT and is parsed into the `Geometry` type, which is a
@@ -93,27 +93,27 @@ DataTypePtr computeClickHouseType(const BigQueryField & field)
             base = DataTypeFactory::instance().get("Geometry");
             break;
         case BigQueryField::Type::Integer:
-            base = make_intrusive<DataTypeInt64>();
+            base = std::make_shared<DataTypeInt64>();
             break;
         case BigQueryField::Type::Float:
-            base = make_intrusive<DataTypeFloat64>();
+            base = std::make_shared<DataTypeFloat64>();
             break;
         case BigQueryField::Type::Boolean:
             base = DataTypeFactory::instance().get("Bool");
             break;
         case BigQueryField::Type::Timestamp:
-            base = make_intrusive<DataTypeDateTime64>(BIGQUERY_SUBSECOND_SCALE, "UTC");
+            base = std::make_shared<DataTypeDateTime64>(BIGQUERY_SUBSECOND_SCALE, "UTC");
             break;
         case BigQueryField::Type::Date:
-            base = make_intrusive<DataTypeDate32>();
+            base = std::make_shared<DataTypeDate32>();
             break;
         case BigQueryField::Type::Time:
-            base = make_intrusive<DataTypeTime64>(BIGQUERY_SUBSECOND_SCALE);
+            base = std::make_shared<DataTypeTime64>(BIGQUERY_SUBSECOND_SCALE);
             break;
         case BigQueryField::Type::DateTime:
             /// DATETIME is a civil time without a time zone. UTC is specified explicitly so that
             /// the digits do not depend on the server time zone.
-            base = make_intrusive<DataTypeDateTime64>(BIGQUERY_SUBSECOND_SCALE, "UTC");
+            base = std::make_shared<DataTypeDateTime64>(BIGQUERY_SUBSECOND_SCALE, "UTC");
             break;
         case BigQueryField::Type::Numeric:
             base = createDecimal<DataTypeDecimal>(
@@ -136,7 +136,7 @@ DataTypePtr computeClickHouseType(const BigQueryField & field)
                 element_types.push_back(child.data_type);
                 element_names.push_back(child.name);
             }
-            base = make_intrusive<DataTypeTuple>(element_types, element_names);
+            base = std::make_shared<DataTypeTuple>(element_types, element_names);
             break;
         }
     }
@@ -150,14 +150,14 @@ DataTypePtr computeClickHouseType(const BigQueryField & field)
         /// `Array(T)` be declared explicitly. A `NULL` element in a response is treated as malformed input
         /// on read rather than baked into the schema. A `NULL` array and an empty array are
         /// indistinguishable in BigQuery and both map to an empty ClickHouse array.
-        return make_intrusive<DataTypeArray>(base);
+        return std::make_shared<DataTypeArray>(base);
     }
     /// A NULLABLE field is mapped to a Nullable type so a remote NULL is preserved instead of
     /// collapsing to a default. A NULLABLE RECORD becomes `Nullable(Tuple(...))`; persisting such a
     /// column with the `BigQuery` engine requires the `enable_nullable_tuple_type` setting, as for
     /// any `Nullable(Tuple)` column.
     if (!field.required && base->canBeInsideNullable())
-        return make_intrusive<DataTypeNullable>(base);
+        return std::make_shared<DataTypeNullable>(base);
     return base;
 }
 
@@ -192,17 +192,6 @@ BigQueryField parseField(const Poco::JSON::Object::Ptr & field_object)
         field.precision = field_object->get("precision").convert<UInt64>();
     if (field_object->has("scale"))
         field.scale = field_object->get("scale").convert<UInt64>();
-
-    if (field_object->has("collation"))
-        field.collation = field_object->getValue<String>("collation");
-
-    if (field.type == BigQueryField::Type::Range)
-    {
-        /// {"type": "RANGE", "rangeElementType": {"type": "DATE"}}
-        auto element_type = field_object->getObject("rangeElementType");
-        if (element_type && element_type->has("type"))
-            field.range_element_type = parseFieldType(element_type->getValue<String>("type"));
-    }
 
     if (field.type == BigQueryField::Type::Record)
     {
@@ -271,8 +260,7 @@ bool bigQueryFieldsIdentical(const BigQueryField & lhs, const BigQueryField & rh
     /// `has_default` is deliberately not compared either: a `defaultValueExpression` only affects fields
     /// a row omits, not how the written columns are encoded, so adding or dropping a default is not drift.
     if (lhs.name != rhs.name || lhs.type != rhs.type || lhs.repeated != rhs.repeated || lhs.required != rhs.required
-        || lhs.precision != rhs.precision || lhs.scale != rhs.scale || lhs.range_element_type != rhs.range_element_type
-        || lhs.children.size() != rhs.children.size())
+        || lhs.precision != rhs.precision || lhs.scale != rhs.scale || lhs.children.size() != rhs.children.size())
         return false;
 
     /// A RECORD's children are positional in the response, so their order matters as well.

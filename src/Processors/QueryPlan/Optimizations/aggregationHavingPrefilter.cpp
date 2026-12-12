@@ -6,8 +6,6 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Common/typeid_cast.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -67,10 +65,7 @@ const ActionsDAG::Node * unwrapAlias(const ActionsDAG::Node * node)
 }
 
 /// Each conjunct of an `and` is a necessary condition for the row to survive the filter.
-void collectConjuncts(
-    const ActionsDAG::Node * node,
-    VectorWithMemoryTracking<const ActionsDAG::Node *> & out,
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & expanded)
+void collectConjuncts(const ActionsDAG::Node * node, std::vector<const ActionsDAG::Node *> & out)
 {
     node = unwrapAlias(node);
     if (!node)
@@ -78,10 +73,8 @@ void collectConjuncts(
     if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base
         && node->function_base->getName() == "and")
     {
-        if (!expanded.insert(node).second)
-            return;
         for (const auto * child : node->children)
-            collectConjuncts(child, out, expanded);
+            collectConjuncts(child, out);
         return;
     }
     out.push_back(node);
@@ -134,9 +127,8 @@ size_t tryPushHavingPrefilterIntoAggregation(
     if (!filter_node)
         return 0;
 
-    VectorWithMemoryTracking<const ActionsDAG::Node *> conjuncts;
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> expanded;
-    collectConjuncts(filter_node, conjuncts, expanded);
+    std::vector<const ActionsDAG::Node *> conjuncts;
+    collectConjuncts(filter_node, conjuncts);
 
     for (const auto * conjunct : conjuncts)
     {

@@ -3,7 +3,6 @@
 #if USE_CAPNP
 
 #include <Columns/IColumn_fwd.h>
-#include <DataTypes/DataTypePtr_fwd.h>
 #include <Formats/FormatSettings.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -13,6 +12,7 @@ namespace DB
 {
 
 class IDataType;
+using DataTypePtr = std::shared_ptr<const IDataType>;
 using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 class CapnProtoSerializer

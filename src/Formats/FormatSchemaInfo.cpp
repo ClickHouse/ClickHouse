@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <filesystem>
 #include <Formats/FormatSchemaInfo.h>
 
@@ -24,7 +23,6 @@
 #include <Common/Logger.h>
 #include <Common/OpenSSLHelpers.h>
 #include <Common/SipHash.h>
-#include <Common/StringUtils.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
@@ -58,8 +56,7 @@ FormatSchemaInfo::FormatSchemaInfo(
     bool require_message,
     bool is_server,
     const String & format_schema_path,
-    bool generated_,
-    ContextPtr definer_context_)
+    bool generated_)
     : message_name(format_schema_message_name)
     , generated(generated_)
     , log(getLogger("FormatSchemaInfo"))
@@ -75,11 +72,10 @@ FormatSchemaInfo::FormatSchemaInfo(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "format_schema_message_name is specified {} when not required", message_name);
     }
 
-    /// Not cached in a static variable: it would keep the path of the first call for the lifetime of the process,
-    /// while `format_schema_path` is an argument and can differ between calls (e.g. between contexts).
     auto default_schema_directory = [&format_schema_path]()
     {
-        return pathToGenericString(fs::canonical(pathFromString(format_schema_path)) / "");
+        static const String str = fs::canonical(format_schema_path) / "";
+        return str;
     };
 
     if (format_schema_source == FormatSettings::FORMAT_SCHEMA_SOURCE_FILE)
@@ -96,7 +92,7 @@ FormatSchemaInfo::FormatSchemaInfo(
 
     if (format_schema_source == FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
     {
-        handleSchemaSourceQuery(format_schema, format, is_server, default_schema_directory(), definer_context_);
+        handleSchemaSourceQuery(format_schema, format, is_server, default_schema_directory());
         return;
     }
 
@@ -117,9 +113,7 @@ FormatSchemaInfo::FormatSchemaInfo(const FormatSettings & settings, const String
           format,
           require_message,
           settings.schema.is_server,
-          settings.schema.format_schema_path,
-          /*generated_=*/false,
-          settings.schema.definer_context)
+          settings.schema.format_schema_path)
 {
 }
 
@@ -135,15 +129,7 @@ void FormatSchemaInfo::handleSchemaFile(
 
 void FormatSchemaInfo::verifySchemaFileName(const String & format_schema, bool require_message, fs::path & path)
 {
-    size_t message_separator_search_from = 0;
-#if defined(OS_WINDOWS)
-    /// The colon of a drive designator (`C:/schemas/row.tpl`) belongs to the file name, it does not
-    /// separate a message name.
-    if (format_schema.size() >= 3 && isAlphaASCII(format_schema[0]) && format_schema[1] == ':'
-        && (format_schema[2] == '/' || format_schema[2] == '\\'))
-        message_separator_search_from = 2;
-#endif
-    size_t colon_pos = format_schema.find(':', message_separator_search_from);
+    size_t colon_pos = format_schema.find(':');
     String format_schema_file_name;
     String format_schema_message_name;
     if (colon_pos != String::npos)
@@ -169,14 +155,14 @@ void FormatSchemaInfo::verifySchemaFileName(const String & format_schema, bool r
         if (message_name.empty())
             message_name = format_schema_message_name;
 
-        path = pathFromString(format_schema_file_name);
-        String filename = pathToGenericString(path.has_filename() ? path.filename() : path.parent_path().filename());
+        path = fs::path(format_schema_file_name);
+        String filename = path.has_filename() ? path.filename() : path.parent_path().filename();
         if (filename.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid file name in 'format_schema' setting");
     }
     else
     {
-        path = pathFromString(format_schema_file_name);
+        path = fs::path(format_schema_file_name);
         if (!path.has_filename())
             path = path.parent_path() / "";
     }
@@ -186,8 +172,8 @@ void FormatSchemaInfo::handleSchemaContent(const String & content, const String 
 {
     String default_file_extension = getFormatSchemaDefaultFileExtension(format);
     auto file_name = generateSchemaFileName(content, default_file_extension);
-    auto cached_file_path = pathFromString(CACHE_DIR_NAME) / pathFromString(file_name);
-    auto file_path = pathFromString(format_schema_path) / cached_file_path;
+    auto cached_file_path = fs::path(CACHE_DIR_NAME) / file_name;
+    auto file_path = fs::path(format_schema_path) / cached_file_path;
     if (fs::exists(file_path))
     {
         LOG_DEBUG(log, "Cached file exists '{}', skip storing schema file", file_path.string());
@@ -200,21 +186,10 @@ void FormatSchemaInfo::handleSchemaContent(const String & content, const String 
 }
 
 void FormatSchemaInfo::handleSchemaSourceQuery(
-    const String & format_schema,
-    const String & format,
-    bool is_server,
-    const String & format_schema_path,
-    const ContextPtr & definer_context)
+    const String & format_schema, const String & format, bool is_server, const String & format_schema_path)
 {
-    ContextPtr query_context = CurrentThread::get().tryGetQueryContext();
+    auto query_context = CurrentThread::get().tryGetQueryContext();
     auto user_id = query_context ? query_context->getUserID() : std::nullopt;
-
-    /// A user running the query always runs the schema query as itself, never as a definer.
-    if (!user_id && definer_context)
-    {
-        query_context = definer_context;
-        user_id = definer_context->getUserID();
-    }
 
     /// The query comes from the user-controlled `format_schema` setting, and a context without a user
     /// has full access, so an unattributed execution would run an arbitrary SELECT with all privileges.
@@ -225,15 +200,14 @@ void FormatSchemaInfo::handleSchemaSourceQuery(
             ErrorCodes::ACCESS_DENIED,
             "The schema query of format_schema_source='query' can only be executed on behalf of a user, "
             "and the current context has none. This is the case in background tasks, such as streaming "
-            "engine consumers, and when INSERT data is parsed on the client side. A `Kafka` table can name "
-            "the user for its consumer with `DEFINER = ... SQL SECURITY DEFINER`");
+            "engine consumers, and when INSERT data is parsed on the client side");
 
     String default_file_extension = getFormatSchemaDefaultFileExtension(format);
     /// The query is access-checked only when it is actually executed, so an entry cached for one user
     /// must not be served to another one.
     auto file_name = generateSchemaFileName(format_schema, default_file_extension, toString(*user_id));
-    auto cached_file_path = pathFromString(CACHE_DIR_NAME) / pathFromString(file_name);
-    auto file_path = pathFromString(format_schema_path) / cached_file_path;
+    auto cached_file_path = fs::path(CACHE_DIR_NAME) / file_name;
+    auto file_path = fs::path(format_schema_path) / cached_file_path;
     if (fs::exists(file_path))
     {
         LOG_DEBUG(log, "Cached file exists '{}' for query '{}', skip querying schema", file_path.string(), format_schema);
@@ -316,12 +290,11 @@ void FormatSchemaInfo::storeSchemaOnDisk(const fs::path & file_path, const Strin
 
     /// The final file name is a hash of the schema source, so every writer of one schema targets
     /// the same path; a shared temporary name would let them overwrite and delete each other's files.
-    auto temp_path = file_path;
-    temp_path += "." + getRandomASCIIString(8) + ".tmp";
+    auto temp_path = fs::path(file_path.string() + "." + getRandomASCIIString(8) + ".tmp");
 
     try
     {
-        WriteBufferFromFile out(pathToGenericString(temp_path), content.size(), O_WRONLY | O_CREAT | O_EXCL);
+        WriteBufferFromFile out(temp_path, content.size(), O_WRONLY | O_CREAT | O_EXCL);
         writeString(content, out);
         out.next();
         out.sync();
@@ -343,19 +316,15 @@ void FormatSchemaInfo::processSchemaFile(
     fs::path path, const String & default_file_extension, bool is_server, const String & format_schema_path)
 {
     if (!path.has_extension() && !default_file_extension.empty())
-    {
-        path = path.parent_path() / path.stem();
-        path += '.';
-        path += default_file_extension;
-    }
+        path = path.parent_path() / (path.stem().string() + '.' + default_file_extension);
 
-    auto default_schema_directory_path = pathFromString(format_schema_path);
+    fs::path default_schema_directory_path(format_schema_path);
     if (path.is_absolute())
     {
         if (is_server)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Absolute path in the 'format_schema' setting is prohibited: {}", path.string());
-        schema_path = pathToGenericString(path.filename());
-        schema_directory = pathToGenericString(path.parent_path() / "");
+        schema_path = path.filename();
+        schema_directory = path.parent_path() / "";
     }
     else if (
         path.has_parent_path()
@@ -369,12 +338,12 @@ void FormatSchemaInfo::processSchemaFile(
                 path.string(),
                 format_schema_path);
         path = default_schema_directory_path / path;
-        schema_path = pathToGenericString(path.filename());
-        schema_directory = pathToGenericString(path.parent_path() / "");
+        schema_path = path.filename();
+        schema_directory = path.parent_path() / "";
     }
     else
     {
-        schema_path = pathToGenericString(path);
+        schema_path = path;
         schema_directory = format_schema_path;
     }
 }
@@ -415,12 +384,12 @@ MaybeAutogeneratedFormatSchemaInfo<SchemaGenerator>::MaybeAutogeneratedFormatSch
     }
 
     String schema_path;
-    auto default_schema_directory_path = fs::canonical(pathFromString(settings.schema.format_schema_path)) / "";
+    fs::path default_schema_directory_path(fs::canonical(settings.schema.format_schema_path) / "");
     fs::path path;
     if (!settings.schema.output_format_schema.empty())
     {
         schema_path = settings.schema.output_format_schema;
-        path = pathFromString(schema_path);
+        path = schema_path;
         if (path.is_absolute())
         {
             if (settings.schema.is_server)
@@ -446,8 +415,8 @@ MaybeAutogeneratedFormatSchemaInfo<SchemaGenerator>::MaybeAutogeneratedFormatSch
     {
         if (settings.schema.is_server)
         {
-            tmp_file_path = Poco::TemporaryFile::tempName(pathToGenericString(default_schema_directory_path)) + '.' + getFormatSchemaDefaultFileExtension(format);
-            schema_path = pathToGenericString(pathFromString(tmp_file_path).filename());
+            tmp_file_path = Poco::TemporaryFile::tempName(default_schema_directory_path.string()) + '.' + getFormatSchemaDefaultFileExtension(format);
+            schema_path = fs::path(tmp_file_path).filename();
         }
         else
         {
@@ -455,10 +424,10 @@ MaybeAutogeneratedFormatSchemaInfo<SchemaGenerator>::MaybeAutogeneratedFormatSch
             schema_path = tmp_file_path;
         }
 
-        path = pathFromString(tmp_file_path);
+        path = tmp_file_path;
     }
 
-    WriteBufferFromFile buf(pathToGenericString(path));
+    WriteBufferFromFile buf(path.string());
     SchemaGenerator::writeSchema(buf, "Message", header.getNamesAndTypesList(), with_envelope);
     buf.finalize();
 

@@ -1,23 +1,14 @@
-#include <Common/timespanFromSeconds.h>
 #include <Functions/FunctionBaseAI.h>
-#include <Functions/AI/AICallResultCache.h>
 
 #include <Access/Common/AccessType.h>
 #include <Access/ContextAccess.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Common/Exception.h>
-#include <Common/HashTable/HashMap.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
-#include <Common/MemoryTrackerUtils.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/ProfileEvents.h>
 #include <Common/RemoteHostFilter.h>
-#include <Common/ServerOwnedMemory.h>
-#include <Common/SipHash.h>
-#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
-#include <Common/memory.h>
 #include <Common/scope_guard_safe.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
@@ -42,8 +33,6 @@ namespace ProfileEvents
 {
     extern const Event AIRowsProcessed;
     extern const Event AIRowsSkipped;
-    extern const Event AICallResultCacheHits;
-    extern const Event AICallResultCacheMisses;
 }
 
 namespace DB
@@ -59,7 +48,6 @@ namespace Setting
     extern const SettingsBool ai_function_throw_on_error;
     extern const SettingsString ai_function_text_default_credentials;
     extern const SettingsBool ai_function_allow_insecure_endpoint;
-    extern const SettingsBool use_ai_call_result_cache;
 }
 
 namespace ServerSetting
@@ -294,7 +282,8 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "AI function requires credentials: pass 'credentials' in the parameter map or set the default-credentials setting");
 
-    const auto & collection = NamedCollectionFactory::instance().get(credentials, context);
+    context->checkAccess(AccessType::NAMED_COLLECTION, credentials);
+    const auto & collection = NamedCollectionFactory::instance().get(credentials);
     if (!context->getServerSettings()[ServerSetting::ai_function_allow_sql_named_collections]
         && collection->getSourceId() != NamedCollection::SourceId::CONFIG)
         throw Exception(ErrorCodes::ACCESS_DENIED,
@@ -305,7 +294,7 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
     params.collection.collection_name = credentials;
     params.collection.provider = collection->getOrDefault<String>("provider", "");
     params.collection.endpoint = collection->getOrDefault<String>("endpoint", "");
-    params.collection.api_key = collection->getOrDefault<SecretString>("api_key");
+    params.collection.api_key = collection->getOrDefault<String>("api_key", "");
     params.collection.api_version = collection->getOrDefault<String>("api_version", "");
 
     if (params.collection.provider.empty())
@@ -375,7 +364,8 @@ AIRequestPolicy FunctionBaseAI::makeRequestPolicy(const ContextPtr & context)
 
     AIRequestPolicy policy;
     policy.timeouts = ConnectionTimeouts::getHTTPTimeouts(settings, context->getServerSettings());
-    policy.timeouts.receive_timeout = timespanFromSeconds(settings[Setting::ai_function_request_timeout_sec].value);
+    policy.timeouts.receive_timeout
+        = Poco::Timespan(static_cast<int64_t>(settings[Setting::ai_function_request_timeout_sec].value) /*s*/, 0 /*us*/);
     policy.max_retries = settings[Setting::ai_function_max_retries].value;
     policy.retry_initial_delay_ms = settings[Setting::ai_function_retry_initial_delay_ms].value;
     policy.throw_on_error = settings[Setting::ai_function_throw_on_error].value;
@@ -434,93 +424,7 @@ AIParamSpecs FunctionBaseAI::embeddingParams()
     };
 }
 
-AICallResultCachePtr FunctionBaseAI::getResultCache(const ContextPtr & context)
-{
-    if (!context->getSettingsRef()[Setting::use_ai_call_result_cache])
-        return nullptr;
-    auto cache = context->getAICallResultCache();
-    if (!cache || cache->maxSizeInBytes() == 0)
-        return nullptr;
-    return cache;
-}
-
-namespace
-{
-
-void hashString(SipHash & hash, std::string_view str)
-{
-    hash.update(str.size());
-    hash.update(str);
-}
-
-}
-
-void FunctionBaseAI::AINamedCollectionConfig::updateHash(SipHash & hash) const
-{
-    hashString(hash, provider);
-    hashString(hash, endpoint);
-    hashString(hash, api_version);
-    /// Keys at the same endpoint can reach different accounts, deployments or policies, and a key that the provider
-    /// would reject must not get a response cached for another key. Only the hash keeps the key, not the key itself.
-    hashString(hash, api_key);
-}
-
-namespace
-{
-
-/// Hash of the parts of a request that are the same for every input of one AI function call. The user is part of
-/// it, so that a user never receives a response cached for a request of another user, and cannot tell from the
-/// cache counters or from the latency which requests other users sent.
-SipHash hashRequestPrefix(
-    const String & function_name,
-    const FunctionBaseAI::AINamedCollectionConfig & collection,
-    const String & model,
-    const std::optional<UUID> & user_id)
-{
-    SipHash hash;
-    hash.update(user_id.has_value());
-    if (user_id)
-        hash.update(user_id->toUnderType());
-    hashString(hash, function_name);
-    collection.updateHash(hash);
-    hashString(hash, model);
-    return hash;
-}
-
-/// Key of the request for `input` in the `AICallResultCache`.
-UInt128 resultCacheKey(const SipHash & request_prefix, std::string_view input)
-{
-    SipHash hash = request_prefix;
-    hashString(hash, input);
-    return hash.get128();
-}
-
-/// Bytes charged for the heap allocation of `str`, 0 when it is stored inline.
-size_t heapBytes(const String & str)
-{
-    return str.capacity() > String().capacity() ? ::Memory::getActualAllocationSize(str.capacity() + 1) : 0;
-}
-
-/// Stores a response the current query received in `cache`. The response becomes the server's: it no longer counts
-/// against the query and its user, and is released as the server's, not by the query that evicts it.
-std::shared_ptr<AICallResult> setInResultCache(
-    AICallResultCache & cache, const UInt128 & key, String text, VectorWithMemoryTracking<Float32> embedding)
-{
-    auto result = makeServerOwned<AICallResult>();
-    result->text = std::move(text);
-    result->embedding = std::move(embedding);
-
-    /// Outside the blocker, which would flush the memory the thread has not flushed yet to the global tracker only.
-    handOverCurrentQueryMemoryToServer(heapBytes(result->text) + result->embedding.capacity() * sizeof(Float32));
-
-    {
-        MemoryTrackerBlockerInThread not_charged_to_query_or_user;
-        cache.set(key, result);
-    }
-    return result;
-}
-
-void embedTextsWithoutCache(
+void FunctionBaseAI::embedTexts(
     const std::shared_ptr<IAIProvider> & provider,
     const String & model,
     UInt64 dimensions,
@@ -532,7 +436,7 @@ void embedTextsWithoutCache(
     size_t max_concurrent_requests,
     const AIRequestPolicy & policy,
     const AIQuotaTrackerPtr & quota,
-    FunctionBaseAI::EmbeddingResult & result)
+    EmbeddingResult & result)
 {
     result.embeddings.resize(inputs.size());
 
@@ -610,130 +514,6 @@ void embedTextsWithoutCache(
         }
     }
 }
-}
-
-void FunctionBaseAI::embedTexts(
-    const std::shared_ptr<IAIProvider> & provider,
-    const String & model,
-    UInt64 dimensions,
-    const String & function_name,
-    const String & query_id,
-    const String & initial_query_id,
-    const VectorWithMemoryTracking<std::string_view> & inputs,
-    size_t max_batch_size,
-    size_t max_concurrent_requests,
-    const AIRequestPolicy & policy,
-    const AIQuotaTrackerPtr & quota,
-    EmbeddingResult & result,
-    const AICallResultCachePtr & result_cache,
-    const AINamedCollectionConfig & collection,
-    const std::optional<UUID> & user_id)
-{
-    if (!result_cache)
-    {
-        embedTextsWithoutCache(
-            provider, model, dimensions, function_name, query_id, initial_query_id, inputs, max_batch_size, max_concurrent_requests,
-            policy, quota, result);
-        return;
-    }
-
-    UInt64 cache_hits = 0;
-    UInt64 cache_misses = 0;
-    SCOPE_EXIT({
-        ProfileEvents::increment(ProfileEvents::AICallResultCacheHits, cache_hits);
-        ProfileEvents::increment(ProfileEvents::AICallResultCacheMisses, cache_misses);
-    });
-
-    /// `aiEmbed` and `aiSimilarity` send the same request for a text, so they share its cached embedding.
-    SipHash request_prefix = hashRequestPrefix("embedding", collection, model, user_id);
-    request_prefix.update(dimensions);
-
-    result.embeddings.resize(inputs.size());
-
-    /// Only the distinct texts that are not in the cache are sent. `miss_of_input` maps an input to its
-    /// position in `misses`, or `no_miss` when the cache already had it.
-    static constexpr size_t no_miss = std::numeric_limits<size_t>::max();
-    VectorWithMemoryTracking<size_t> miss_of_input(inputs.size(), no_miss);
-    VectorWithMemoryTracking<std::string_view> misses;
-    VectorWithMemoryTracking<UInt128> miss_keys;
-    HashMap<UInt128, size_t, UInt128TrivialHash> miss_by_key;
-
-    for (size_t i = 0; i < inputs.size(); ++i)
-    {
-        const UInt128 key = resultCacheKey(request_prefix, inputs[i]);
-        if (auto cached = result_cache->getIfFresh(key))
-        {
-            result.embeddings[i] = cached->embedding;
-            ++result.texts_embedded;
-            ++cache_hits;
-            continue;
-        }
-
-        HashMap<UInt128, size_t, UInt128TrivialHash>::LookupResult it = nullptr;
-        bool inserted = false;
-        miss_by_key.emplace(key, it, inserted);
-        if (inserted)
-        {
-            it->getMapped() = misses.size();
-            misses.push_back(inputs[i]);
-            miss_keys.push_back(key);
-            ++cache_misses;
-        }
-        miss_of_input[i] = it->getMapped();
-    }
-
-    if (misses.empty())
-        return;
-
-    EmbeddingResult miss_result;
-    /// On a throw, keep the counts of the requests that completed visible to the caller, as without the cache.
-    bool counted = false;
-    SCOPE_EXIT({
-        if (!counted)
-        {
-            result.texts_embedded += miss_result.texts_embedded;
-            result.texts_skipped += miss_result.texts_skipped;
-        }
-    });
-
-    embedTextsWithoutCache(
-        provider, model, dimensions, function_name, query_id, initial_query_id, misses, max_batch_size, max_concurrent_requests,
-        policy, quota, miss_result);
-
-    counted = true;
-    /// The first input of each miss was counted as a miss above. A repeat of it in `inputs` is a hit when the
-    /// text was embedded, and a miss otherwise, since it got no embedding.
-    VectorWithMemoryTracking<UInt8> miss_seen(misses.size(), 0);
-    for (size_t i = 0; i < inputs.size(); ++i)
-    {
-        if (miss_of_input[i] == no_miss)
-            continue;
-
-        const size_t miss = miss_of_input[i];
-        const bool repeat = miss_seen[miss];
-        miss_seen[miss] = 1;
-
-        /// An empty embedding was not embedded (quota exhausted, or a failed request), and is not cached.
-        const auto & embedding = miss_result.embeddings[miss];
-        if (embedding.empty())
-        {
-            ++result.texts_skipped;
-            if (repeat)
-                ++cache_misses;
-            continue;
-        }
-        result.embeddings[i] = embedding;
-        ++result.texts_embedded;
-        if (repeat)
-            ++cache_hits;
-    }
-
-    for (size_t k = 0; k < misses.size(); ++k)
-    {
-        if (!miss_result.embeddings[k].empty())
-            setInResultCache(*result_cache, miss_keys[k], {}, std::move(miss_result.embeddings[k]));
-    }
-}
 
 ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
 {
@@ -779,35 +559,11 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
     const String query_id = getContext()->getCurrentQueryId();
     const String & initial_query_id = getContext()->getClientInfo().initial_query_id;
 
-    /// A non-zero `temperature` asks the model for a new sample with every request, so such requests are neither
-    /// answered from the cache nor stored in it.
-    auto result_cache = temperature > 0 ? nullptr : getResultCache(getContext());
-
-    /// The other arguments are constant, so the requests of this call differ only in the user message.
-    SipHash request_prefix;
-    if (result_cache)
-    {
-        request_prefix = hashRequestPrefix(getName(), params.collection, model, getContext()->getUserID());
-        request_prefix.update(temperature);
-        request_prefix.update(max_tokens);
-        hashString(request_prefix, system_prompt);
-        const bool has_response_format = static_cast<bool>(response_format);
-        request_prefix.update(has_response_format);
-        if (has_response_format)
-        {
-            std::ostringstream format_stream; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            response_format->stringify(format_stream);
-            hashString(request_prefix, format_stream.str());
-        }
-    }
-
     auto result_col = removeNullable(result_type)->createColumn();
     auto null_map_col = prompt_nullable ? ColumnUInt8::create(input_rows_count, static_cast<UInt8>(0)) : nullptr;
 
     UInt64 rows_processed = 0;
     UInt64 rows_skipped = 0;
-    UInt64 cache_hits = 0;
-    UInt64 cache_misses = 0;
 
     /// Increment ProfileEvents counters upon destruction, to avoid underreporting on error.
     /// The per-request counters (`AIAPICalls`, `AIInputTokens`, `AIOutputTokens`) are incremented by
@@ -815,8 +571,6 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
     SCOPE_EXIT({
         ProfileEvents::increment(ProfileEvents::AIRowsProcessed, rows_processed);
         ProfileEvents::increment(ProfileEvents::AIRowsSkipped, rows_skipped);
-        ProfileEvents::increment(ProfileEvents::AICallResultCacheHits, cache_hits);
-        ProfileEvents::increment(ProfileEvents::AICallResultCacheMisses, cache_misses);
     });
 
     const size_t concurrency = std::min<UInt64>(settings[Setting::ai_function_max_concurrent_requests_per_thread].value, input_rows_count);
@@ -828,14 +582,6 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
     VectorWithMemoryTracking<std::future<std::optional<AIResponse>>> wave;
     wave.reserve(concurrency);
 
-    /// Used only with `result_cache`, per row of the current wave: the key of its request, its response (found in
-    /// the cache, or received in this wave), and the row of this wave that sent the same request.
-    static constexpr size_t no_row = std::numeric_limits<size_t>::max();
-    VectorWithMemoryTracking<UInt128> wave_keys;
-    VectorWithMemoryTracking<std::shared_ptr<AICallResult>> wave_results;
-    VectorWithMemoryTracking<size_t> wave_same_as;
-    HashMap<UInt128, size_t, UInt128TrivialHash> wave_sent_keys;
-
     /// Wait for all waves to complete on error, so that API-call and request counts are recorded
     /// They were already dispatched and billed either way. A cancelled query does not wait.
     SCOPE_EXIT_SAFE({ drainRequests(wave, *quota_tracker); });
@@ -845,65 +591,19 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
         const size_t wave_end = std::min(wave_begin + concurrency, input_rows_count);
 
         wave.clear();
-        if (result_cache)
-        {
-            wave_keys.assign(wave_end - wave_begin, UInt128{});
-            wave_results.assign(wave_end - wave_begin, nullptr);
-            wave_same_as.assign(wave_end - wave_begin, no_row);
-            wave_sent_keys.clear();
-        }
-
         for (size_t row = wave_begin; row < wave_end; ++row)
         {
-            const size_t slot = row - wave_begin;
-
-            /// A NULL prompt produces NULL without a request, so the row's slot stays an empty future.
-            if (prompt_nullable && prompt_nullable->getNullMapData()[row])
+            /// A NULL prompt produces NULL, and once the quota is exhausted a row keeps its default
+            /// value. Neither issues a request, so the row's slot stays an empty future.
+            if ((prompt_nullable && prompt_nullable->getNullMapData()[row]) || quota_tracker->checkQuotas())
             {
                 wave.emplace_back();
                 continue;
             }
-
-            String user_message = sanitizeForModel(buildUserMessage(arguments, row));
-
-            /// A repeated request is not sent again: it takes the cached response, or the response of the row
-            /// of this wave that sent it. This does not count against the quota.
-            if (result_cache)
-            {
-                wave_keys[slot] = resultCacheKey(request_prefix, user_message);
-                wave_results[slot] = result_cache->getIfFresh(wave_keys[slot]);
-                if (wave_results[slot])
-                {
-                    ++cache_hits;
-                    wave.emplace_back();
-                    continue;
-                }
-
-                /// A duplicate of a request sent earlier in this wave: its response has not been received yet, so it is not
-                /// in the cache. This row takes that response when it arrives, and is counted then.
-                if (const auto * sent = wave_sent_keys.find(wave_keys[slot]))
-                {
-                    wave_same_as[slot] = sent->getMapped();
-                    wave.emplace_back();
-                    continue;
-                }
-
-                ++cache_misses;
-            }
-
-            /// Once the quota is exhausted a row keeps its default value without a request.
-            if (quota_tracker->checkQuotas())
-            {
-                wave.emplace_back();
-                continue;
-            }
-
-            if (result_cache)
-                wave_sent_keys[wave_keys[slot]] = slot;
 
             AIChatRequest ai_request;
             ai_request.system_prompt = system_prompt;
-            ai_request.user_message = std::move(user_message);
+            ai_request.user_message = sanitizeForModel(buildUserMessage(arguments, row));
             ai_request.response_format = response_format;
             ai_request.model = model;
             ai_request.temperature = temperature;
@@ -927,28 +627,6 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
                 continue;
             }
 
-            /// A repeated request, see above. When the row that sent it got no response, neither does this one,
-            /// and it counts as a miss.
-            if (result_cache && (wave_results[k] || wave_same_as[k] != no_row))
-            {
-                const bool repeat_in_wave = wave_same_as[k] != no_row;
-                const auto & cached = repeat_in_wave ? wave_results[wave_same_as[k]] : wave_results[k];
-                if (cached)
-                {
-                    insertProcessedResult(*result_col, postProcessResponse(arguments, cached->text));
-                    ++rows_processed;
-                    if (repeat_in_wave)
-                        ++cache_hits;
-                }
-                else
-                {
-                    result_col->insertDefault();
-                    ++rows_skipped;
-                    ++cache_misses;
-                }
-                continue;
-            }
-
             /// Nothing when no request was issued because the API-call quota was exhausted, or when
             /// the request failed and `ai_function_throw_on_error` is disabled; either way the row
             /// keeps its default value.
@@ -963,19 +641,8 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
                 continue;
             }
 
-            String & response = ai_response->result;
-            if (response_format) /// Some models output whitespace around a structured reply
-                response = String(trimWhitespace(response));
-            String processed = postProcessResponse(arguments, response);
-            insertProcessedResult(*result_col, processed);
+            insertProcessedResult(*result_col, postProcessResponse(ai_response->result));
             ++rows_processed;
-
-            if (result_cache)
-            {
-                /// The response is stored after the whitespace trimming above but before post-processing, which a cache
-                /// hit applies again.
-                wave_results[k] = setInResultCache(*result_cache, wave_keys[k], std::move(response), {});
-            }
         }
     }
 
