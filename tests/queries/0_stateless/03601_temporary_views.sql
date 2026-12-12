@@ -25,6 +25,8 @@ DROP TEMPORARY VIEW tview_basic ON CLUSTER test_shard_localhost; -- { serverErro
 
 DROP TEMPORARY TABLE IF EXISTS t_src ON CLUSTER test_shard_localhost; -- { serverError INCORRECT_QUERY }
 
+DETACH TEMPORARY TABLE t_src ON CLUSTER test_shard_localhost; -- { serverError INCORRECT_QUERY }
+
 SELECT count() FROM t_src;
 
 CREATE TEMPORARY VIEW tv_populate POPULATE AS SELECT 1; -- { clientError SYNTAX_ERROR }
