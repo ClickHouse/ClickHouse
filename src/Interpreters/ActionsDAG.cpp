@@ -157,12 +157,13 @@ void updateHashWithString(SipHash & hash_state, std::string_view value)
     hash_state.update(value);
 }
 
-/// A lambda's body is not in its name in build-independent mode, so hash the capture and the body, mirroring what
-/// `serialize` writes.
+/// A lambda's body is not in its name in build-independent mode, nor in a DAG built by `buildFilterActionsDAG`, so hash
+/// the capture and the body, mirroring what `serialize` writes.
 void updateHashWithLambda(
     SipHash & hash_state,
     const LambdaCapture & capture,
     const ActionsDAG & lambda_dag,
+    bool build_independent,
     const Block * input_header,
     bool with_variable_size_constant_values,
     bool for_autopr_plan_matching)
@@ -182,7 +183,7 @@ void updateHashWithLambda(
         updateHashWithString(hash_state, argument.type->getName());
     }
     lambda_dag.updateHash(
-        hash_state, /*build_independent=*/true, input_header, with_variable_size_constant_values, for_autopr_plan_matching);
+        hash_state, build_independent, input_header, with_variable_size_constant_values, for_autopr_plan_matching);
 }
 
 /// For matching the two plans of automatic parallel replicas (see `for_autopr_plan_matching` of `ActionsDAG::updateHash`):
@@ -218,6 +219,7 @@ void updateHashWithConstantIdentity(const IColumn & column, const IDataType & ty
             hash_state,
             function_expression->getCapture(),
             function_expression->getAcionsDAG(),
+            /*build_independent=*/true,
             /*input_header=*/nullptr,
             /*with_variable_size_constant_values=*/false,
             /*for_autopr_plan_matching=*/true);
@@ -541,40 +543,39 @@ void ActionsDAG::Node::updateOwnHash(
     if (function)
         updateHashWithString(hash_state, function->getName());
 
-    /// A lambda's body is not in this node: `function_base->getName()` is only `FunctionCapture`, and the
+    /// A lambda's body is not in this node: `function_base->getName()` is only its signature, and the
     /// composed `result_name` that does carry it - `arrayExists(lambda(tuple(v), greater(v, 5)), a)` -
-    /// is dropped in build-independent mode. Without this, `v -> v > 5` and `v -> v < 5` hash alike and
-    /// one predicate's statistics are served to the other. So hash the capture and the body, mirroring
-    /// what `serialize` writes. Only in build-independent mode: an exact hash still has the name, and
-    /// `optimizeJoin` reads exact hashes back for its own statistics.
-    if (build_independent)
-    {
-        if (const auto * function_capture = typeid_cast<const FunctionCapture *>(function_base.get()))
-            updateHashWithLambda(
-                hash_state,
-                function_capture->getCapture(),
-                function_capture->getAcionsDAG(),
-                input_header,
-                with_variable_size_constant_values,
-                for_autopr_plan_matching);
+    /// is dropped in build-independent mode and replaced by that signature in a DAG built by
+    /// `buildFilterActionsDAG`. Without this, `v -> v > 5` and `v -> v < 5` hash alike and one predicate's
+    /// statistics or query condition cache entry is served to the other. So hash the capture and the body,
+    /// mirroring what `serialize` writes.
+    if (const auto * function_capture = typeid_cast<const FunctionCapture *>(function_base.get()))
+        updateHashWithLambda(
+            hash_state,
+            function_capture->getCapture(),
+            function_capture->getAcionsDAG(),
+            build_independent,
+            input_header,
+            with_variable_size_constant_values,
+            for_autopr_plan_matching);
 
-        /// The same lambda can arrive as the value of a constant column instead of as the node's function.
-        if (column && result_type && WhichDataType(result_type).isFunction())
+    /// The same lambda can arrive as the value of a constant column instead of as the node's function.
+    if (column && result_type && WhichDataType(result_type).isFunction())
+    {
+        const IColumn * inner = column.get();
+        if (const auto * column_const = typeid_cast<const ColumnConst *>(inner))
+            inner = &column_const->getDataColumn();
+        if (const auto * column_function = typeid_cast<const ColumnFunction *>(inner))
         {
-            const IColumn * inner = column.get();
-            if (const auto * column_const = typeid_cast<const ColumnConst *>(inner))
-                inner = &column_const->getDataColumn();
-            if (const auto * column_function = typeid_cast<const ColumnFunction *>(inner))
-            {
-                if (const auto * function_expression = typeid_cast<const FunctionExpression *>(column_function->getFunction().get()))
-                    updateHashWithLambda(
-                        hash_state,
-                        function_expression->getCapture(),
-                        function_expression->getAcionsDAG(),
-                        input_header,
-                        with_variable_size_constant_values,
-                        for_autopr_plan_matching);
-            }
+            if (const auto * function_expression = typeid_cast<const FunctionExpression *>(column_function->getFunction().get()))
+                updateHashWithLambda(
+                    hash_state,
+                    function_expression->getCapture(),
+                    function_expression->getAcionsDAG(),
+                    build_independent,
+                    input_header,
+                    with_variable_size_constant_values,
+                    for_autopr_plan_matching);
         }
     }
 
@@ -908,7 +909,7 @@ static const ActionsDAG::Node & addCastImpl(
 {
     Field cast_type_constant_value(cast_type->getName());
 
-    auto type = std::make_shared<DataTypeString>();
+    auto type = make_intrusive<DataTypeString>();
     ColumnConstPtr column = type->createColumnConst(0, cast_type_constant_value);
     auto name = calculateConstantActionNodeName(cast_type_constant_value);
 
@@ -947,7 +948,7 @@ const ActionsDAG::Node & ActionsDAG::addBooleanCondition(const Node & node, cons
         {
             /// `and(x, true)` for an expression: the optimizer reads a condition through the functions
             /// it knows, and a `_CAST` around one hides it from selectivity estimation.
-            auto uint8_type = std::make_shared<DataTypeUInt8>();
+            auto uint8_type = make_intrusive<DataTypeUInt8>();
             const auto & true_node = addColumn(uint8_type->createColumnConst(0, 1), uint8_type, "true");
             FunctionOverloadResolverPtr func_builder_and
                 = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionAnd>());
@@ -961,7 +962,7 @@ const ActionsDAG::Node & ActionsDAG::addBooleanCondition(const Node & node, cons
         if (!context)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Context is required to convert a Nullable condition to {}", result_type->getName());
 
-        auto uint8_type = std::make_shared<DataTypeUInt8>();
+        auto uint8_type = make_intrusive<DataTypeUInt8>();
         const auto & false_node = addColumn(uint8_type->createColumnConst(0, 0), uint8_type, "false");
         res = &addFunction(FunctionFactory::instance().get("ifNull", context), {res, &false_node}, {});
     }
@@ -3042,7 +3043,7 @@ ActionsDAG ActionsDAG::makeConvertingActions(
         /// Add CAST function to convert into result type if needed.
         if (!res_elem.type->equals(*dst_node->result_type))
         {
-            auto string_type = std::make_shared<DataTypeString>();
+            auto string_type = make_intrusive<DataTypeString>();
             auto type_name = res_elem.type->getName();
             auto type_const = string_type->createColumnConst(0, type_name);
 
@@ -5078,7 +5079,7 @@ ActionsDAG ActionsDAG::restrictFilterDAGToInputsImpl(
     if (auto it = can_compute.find(filter_node); it == can_compute.end() || !it->second)
     {
         ActionsDAG all_true;
-        auto uint8_type = std::make_shared<DataTypeUInt8>();
+        auto uint8_type = make_intrusive<DataTypeUInt8>();
         all_true.outputs.push_back(&all_true.addColumn(uint8_type->createColumnConst(0, 1), uint8_type, "true"));
         return all_true;
     }
@@ -5845,11 +5846,11 @@ ActionsDAG ActionsDAG::deserialize(
 
                 auto lhs_type = node.result_type;
                 if (const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs_type.get()))
-                    lhs_type = std::make_shared<DataTypeTuple>(lhs_tuple->getElements());
+                    lhs_type = make_intrusive<DataTypeTuple>(lhs_tuple->getElements());
 
                 auto rhs_type = node.function_base->getResultType();
                 if (const auto * rhs_tuple = typeid_cast<const DataTypeTuple *>(rhs_type.get()))
-                    rhs_type = std::make_shared<DataTypeTuple>(rhs_tuple->getElements());
+                    rhs_type = make_intrusive<DataTypeTuple>(rhs_tuple->getElements());
 
                 if (!lhs_type->equals(*rhs_type))
                     throw Exception(ErrorCodes::INCORRECT_DATA,
