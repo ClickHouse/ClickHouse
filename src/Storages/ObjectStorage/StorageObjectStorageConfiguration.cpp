@@ -590,4 +590,24 @@ void StorageObjectStorageConfiguration::initializeFromParsedArguments(const Stor
     partition_strategy = parsed_arguments.partition_strategy;
     url_overridden_by_base_setting = parsed_arguments.url_overridden_by_base_setting;
 }
+
+void StorageObjectStorageConfiguration::setCatalogTableMetadata(CatalogTableMetadata metadata)
+{
+    std::lock_guard lock(catalog_table_metadata_mutex);
+    catalog_table_metadata = std::move(metadata);
+}
+
+std::optional<StorageObjectStorageConfiguration::CatalogTableMetadata>
+StorageObjectStorageConfiguration::takeCatalogTableMetadata(const String & metadata_file_path)
+{
+    CatalogTableMetadata result;
+    {
+        std::lock_guard lock(catalog_table_metadata_mutex);
+        result = std::exchange(catalog_table_metadata, {});
+    }
+    if (!result.metadata || metadata_file_path.empty() || result.metadata_file_path != metadata_file_path)
+        return std::nullopt;
+    return result;
+}
+
 }
