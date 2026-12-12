@@ -174,8 +174,12 @@ static void fillLiteralInfo(DataTypes & nested_types, LiteralInfo & info)
         WhichDataType type_info{nested_type};
         Field::Types::Which field_type = {};
 
+        if (isBool(nested_type))
+        {
+            field_type = Field::Types::Bool;
+        }
         /// Promote integers to 64 bit types
-        if (type_info.isNativeUInt())
+        else if (type_info.isNativeUInt())
         {
             nested_type = make_intrusive<DataTypeUInt64>();
             field_type = Field::Types::UInt64;
@@ -204,12 +208,6 @@ static void fillLiteralInfo(DataTypes & nested_types, LiteralInfo & info)
         else if (type_info.isMap())
         {
             field_type = Field::Types::Map;
-        }
-        else if (type_info.isUInt8())
-        {
-            /// Could be Bool - treat as UInt64 for templating
-            nested_type = make_intrusive<DataTypeUInt64>();
-            field_type = Field::Types::UInt64;
         }
         else
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected literal type inside Array: {}. It's a bug",
@@ -696,8 +694,10 @@ bool ConstantExpressionTemplate::parseLiteralAndAssertType(
                     nested_types[i] = nullable->getNestedType();
 
             WhichDataType nested_type_info(nested_types[i]);
+            bool is_bool = isBool(nested_types[i]);
             bool are_types_compatible =
-                (nested_type_info.isNativeUInt() && nested_field_type == Type::UInt64) ||
+                (is_bool && nested_field_type == Type::Bool) ||
+                (!is_bool && nested_type_info.isNativeUInt() && nested_field_type == Type::UInt64) ||
                 (nested_type_info.isNativeInt()  && nested_field_type == Type::Int64)  ||
                 (nested_type_info.isFloat64()    && nested_field_type == Type::Float64);
 
