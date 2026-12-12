@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <Interpreters/Context_fwd.h>
@@ -207,6 +208,18 @@ struct IdentifierResolveScope
       * This way the lookup uses exact comparison, including types.
       */
     QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> nullable_group_by_keys;
+
+    /// Shapes of `nullable_group_by_keys` that contain a lambda, with their key. Bottom-up resolution derives the lambda
+    /// argument types from Nullable arguments, so these are matched up to the types that depend on lambda arguments.
+    struct NullableGroupByKeyWithLambdas
+    {
+        QueryTreeNodePtr shape;
+        QueryTreeNodePtr key;
+        /// The lambda arguments of `shape` to the ones of `key` they are copied from. One lambda of `key` can have several
+        /// copies, and the source expressions of constants of `shape` refer to the lambdas of `key`.
+        std::unordered_map<const IQueryTreeNode *, const IQueryTreeNode *> key_lambda_arguments;
+    };
+    std::vector<NullableGroupByKeyWithLambdas> nullable_group_by_keys_with_lambdas;
 
     /// With `group_by_use_nulls`, the columns that `if`/`multiIf` GROUP BY keys may collapse to; used only for correlated references.
     QueryTreeNodePtrWithLocalHashIgnoreAliasesSet nullable_collapsed_group_by_key_columns;
