@@ -17,6 +17,13 @@ DROP TABLE IF EXISTS e_tz;
 DROP TABLE IF EXISTS e_tz_mm;
 DROP TABLE IF EXISTS e_xor;
 DROP TABLE IF EXISTS e_dyn;
+DROP TABLE IF EXISTS t_nk1;
+DROP TABLE IF EXISTS t_nk2;
+DROP TABLE IF EXISTS t_nkf1;
+DROP TABLE IF EXISTS t_nkf2;
+DROP TABLE IF EXISTS t_nku;
+DROP TABLE IF EXISTS t_nkd1;
+DROP TABLE IF EXISTS t_nkd2;
 
 CREATE TABLE t
 (
@@ -217,6 +224,42 @@ SETTINGS index_granularity = 1, index_granularity_bytes = 10485760;
 INSERT INTO e_dyn SELECT if(number < 4, 'x', toString(number)) FROM numbers(16);
 SELECT 'dynamic bloom_filter expr bare', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT d FROM e_dyn WHERE d = 'x') WHERE explain LIKE '%Parts: % | Granules: %';
 SELECT 'dynamic bloom_filter expr values', count() FROM e_dyn WHERE d = 'x';
+-- `f = 0/1` around a Nullable `f` made of JOIN keys of two tables loses the wrapper, and the key is a JOIN key.
+CREATE TABLE t_nk1 (a Nullable(Int32), c Nullable(Int32)) ENGINE = Memory;
+CREATE TABLE t_nk2 (b Nullable(Int32), d Nullable(Int32)) ENGINE = Memory;
+INSERT INTO t_nk1 VALUES (1, 1), (2, 2), (NULL, NULL);
+INSERT INTO t_nk2 VALUES (1, 1), (3, 3), (NULL, NULL);
+SELECT 'nullable join on = 1', countIf(explain ILIKE '%Type: inner%'), countIf(explain ILIKE '%Type: cross%') FROM (EXPLAIN PLAN SELECT count() FROM t_nk1 JOIN t_nk2 ON (t_nk1.a = t_nk2.b) = 1);
+SELECT 'nullable join on = true', countIf(explain ILIKE '%Type: inner%'), countIf(explain ILIKE '%Type: cross%') FROM (EXPLAIN PLAN SELECT count() FROM t_nk1 JOIN t_nk2 ON (t_nk1.a = t_nk2.b) = true);
+SELECT 'nullable join on two keys', countIf(explain ILIKE '%Type: inner%'), countIf(explain ILIKE '%Type: cross%') FROM (EXPLAIN PLAN SELECT count() FROM t_nk1 JOIN t_nk2 ON ((t_nk1.a = t_nk2.b) AND (t_nk1.c = t_nk2.d)) = 1);
+SELECT 'nullable comma where', countIf(explain ILIKE '%Type: inner%'), countIf(explain ILIKE '%Type: cross%') FROM (EXPLAIN PLAN SELECT count() FROM t_nk1, t_nk2 WHERE (t_nk1.a = t_nk2.b) = 1 SETTINGS cross_to_inner_join_rewrite = 1);
+SELECT 'nullable join values', (SELECT count() FROM t_nk1 JOIN t_nk2 ON (t_nk1.a = t_nk2.b) = 1), (SELECT count() FROM t_nk1, t_nk2 WHERE (t_nk1.a = t_nk2.b) = 1), (SELECT count() FROM t_nk1, t_nk2 WHERE (t_nk1.a = t_nk2.b) = 0);
+-- A Nullable `f` on one table keeps its wrapper in JOIN ON too.
+SELECT 'nullable join on one table', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_nk1 JOIN t_nk2 ON t_nk1.a = t_nk2.b AND (t_nk1.c = 1) = 1) WHERE explain LIKE '%function_name: equals%';
+SELECT 'nullable comma where = 0', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_nk1, t_nk2 WHERE (t_nk1.a = t_nk2.b) = 0) WHERE explain LIKE '%function_name: equals%';
+SELECT 'nullable join <=> values', countIf((t_nk1.a = t_nk2.b) <=> 1), countIf((t_nk1.a = t_nk2.b) <=> 0) FROM t_nk1, t_nk2;
+-- A predicate on one table in `f` keeps the wrapper: push-down would move it to direct read from the text index of `t`.
+SELECT 'nullable one-table predicate', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t, t_nk1 WHERE (NOT hasToken(t.ns, 'w4') AND t_nk1.a = 1) = 1) WHERE explain LIKE '%function_name: equals%';
+SELECT 'nullable one-table predicate direct read', count() FROM t, t_nk1 WHERE (NOT hasToken(t.ns, 'w4') AND t_nk1.a = 1) = 1
+    SETTINGS query_plan_direct_read_from_text_index = 1, optimize_move_to_prewhere = 0, query_plan_optimize_count_from_text_index = 0;
+-- A JOIN key on floats matches NaN to NaN, while `nan = nan` is false: `f` keeps the wrapper.
+CREATE TABLE t_nkf1 (x Nullable(Float64)) ENGINE = Memory;
+CREATE TABLE t_nkf2 (y Nullable(Float64)) ENGINE = Memory;
+INSERT INTO t_nkf1 VALUES (nan), (1), (NULL);
+INSERT INTO t_nkf2 VALUES (nan), (1), (NULL);
+SELECT 'nullable float join values', (SELECT count() FROM t_nkf1 JOIN t_nkf2 ON (t_nkf1.x = t_nkf2.y) = 1), (SELECT count() FROM t_nkf1, t_nkf2 WHERE (t_nkf1.x = t_nkf2.y) = 1);
+SELECT 'nullable join on or keys', countIf(explain ILIKE '%Type: inner%'), countIf(explain ILIKE '%Type: cross%') FROM (EXPLAIN PLAN SELECT count() FROM t_nk1 JOIN t_nk2 ON ((t_nk1.a = t_nk2.b) OR (t_nk1.c = t_nk2.d)) = 1);
+-- A key that is not a column keeps the wrapper, as does a pair of keys with no common type or with `Dynamic` inside.
+SELECT 'nullable stateful key', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_nk1 JOIN t_nk2 ON (t_nk1.a + rowNumberInAllBlocks() = t_nk2.b) = 1) WHERE explain LIKE '%function_name: equals%';
+SELECT 'nullable non-deterministic key', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_nk1 JOIN t_nk2 ON (t_nk1.a + rand() = t_nk2.b) = 1) WHERE explain LIKE '%function_name: equals%';
+SELECT 'nullable throwing key', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_nk1 JOIN t_nk2 ON ((t_nk1.a = t_nk2.b) OR (t_nk1.c = intDiv(t_nk2.d, t_nk2.b))) = 1) WHERE explain LIKE '%function_name: equals%';
+CREATE TABLE t_nku (u Nullable(UInt64)) ENGINE = Memory;
+SELECT 'nullable no common type', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_nk1 JOIN t_nku ON (t_nk1.a = t_nku.u) = 1) WHERE explain LIKE '%function_name: equals%';
+CREATE TABLE t_nkd1 (arr Array(Dynamic), a Nullable(Int32)) ENGINE = Memory;
+CREATE TABLE t_nkd2 (arr Array(Dynamic), b Nullable(Int32)) ENGINE = Memory;
+INSERT INTO t_nkd1 VALUES ([1], 1), ([2], NULL);
+INSERT INTO t_nkd2 VALUES ([1], 1), ([3], 3);
+SELECT 'nullable nested dynamic join values', count() FROM t_nkd1 JOIN t_nkd2 ON ((t_nkd1.arr = t_nkd2.arr) AND (t_nkd1.a = t_nkd2.b)) = 1;
 
 DROP TABLE t;
 DROP TABLE m;
@@ -231,3 +274,10 @@ DROP TABLE e_tz;
 DROP TABLE e_tz_mm;
 DROP TABLE e_xor;
 DROP TABLE e_dyn;
+DROP TABLE t_nk1;
+DROP TABLE t_nk2;
+DROP TABLE t_nkf1;
+DROP TABLE t_nkf2;
+DROP TABLE t_nku;
+DROP TABLE t_nkd1;
+DROP TABLE t_nkd2;
