@@ -261,7 +261,7 @@ TEST(TaskStatusSerialization, QueryConditionCachePayloadRejectsInconsistentMarks
     collectors.query_condition_cache = true;
 
     /// Not `MarkRange(5, 3)`: its constructor asserts the order, while the reader fills the fields directly.
-    MarkRange reversed;
+    MarkRange reversed{};
     reversed.begin = 5;
     reversed.end = 3;
 
