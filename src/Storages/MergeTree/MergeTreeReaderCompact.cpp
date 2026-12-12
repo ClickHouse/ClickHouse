@@ -10,6 +10,7 @@
 #include <Interpreters/Context.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
+#include <algorithm>
 #include <ranges>
 
 namespace ProfileEvents
@@ -659,9 +660,9 @@ void MergeTreeReaderCompact::startColumnsCacheRange(size_t from_mark, size_t end
     end_mark = std::max(from_mark, std::min(end_mark, data_part_info_for_read->getIndexGranularity().getMarksCount()));
 
     /// The granules that were copied but not written yet - the range ended or granules were
-    /// skipped inside a stripe - are written now.
+    /// skipped inside a stripe - are written now, unless the new range begins in their stripe.
     finishAllAccumulations();
-    flushPendingColumnsCacheWrites();
+    flushColumnsCacheWritesBefore(from_mark);
 
     /// The entries looked up for the current range cover [from_mark, end_mark) already: the reader
     /// re-enters the range after `PREWHERE` filtered granules out, see
@@ -911,8 +912,16 @@ size_t MergeTreeReaderCompact::readGranulesWithColumnsCache(
     if (end_mark >= range_end_mark)
         finishAllAccumulations();
 
-    flushPendingColumnsCacheWrites();
+    flushColumnsCacheWritesBefore(end_mark);
     return read_rows;
+}
+
+void MergeTreeReaderCompact::flushColumnsCacheWritesBefore(size_t upcoming_mark)
+{
+    const size_t stripe = stripes.stripeOf(upcoming_mark);
+    if (std::all_of(pending_entries.begin(), pending_entries.end(), [&](const auto & entry) { return entry->key.stripe == stripe; }))
+        return;
+    flushPendingColumnsCacheWrites();
 }
 
 void MergeTreeReaderCompact::accumulateGranuleForColumnsCache(

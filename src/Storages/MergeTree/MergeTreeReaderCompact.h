@@ -178,6 +178,11 @@ private:
     void finishAccumulation(size_t pos);
     void finishAllAccumulations();
 
+    /// Write the pending entries, unless every one of them is of the stripe of `upcoming_mark`, where the read goes on or
+    /// where its next range can begin, so that the runs of granules that the ranges of one read leave in a stripe are
+    /// written together: see `MergeTreeReaderWide::flushColumnsCacheWritesBefore`.
+    void flushColumnsCacheWritesBefore(size_t upcoming_mark);
+
     void readPrefix(
         const NameAndTypePair & name_and_type,
         const SerializationPtr & serialization,
