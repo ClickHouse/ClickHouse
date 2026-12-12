@@ -691,19 +691,28 @@ namespace
         return index;
     }
 
-    /// The generated partition key of a samples table with buckets of samples: one partition per month. `toDateTime` makes the key
-    /// work for any type of the timestamps, and the timezone is named because `toYYYYMM` counts from local midnight, so a change
-    /// of the server timezone would otherwise move the meaning of the partition values already written.
-    ASTPtr getDefaultSamplesPartitionKey()
+    /// The generated partition key of a samples table with buckets of samples, as the given version spells it: one partition per month.
+    /// `toDateTime` or `toDateTime64` makes the key work for any type of the timestamps, and the timezone is named because `toYYYYMM`
+    /// counts from local midnight, so a change of the server timezone would otherwise move the meaning of the partition values
+    /// already written. With end-inclusive buckets the column `bucket` is the end of a bucket, so the month is taken a second
+    /// earlier: a bucket ending at midnight of the first day of a month belongs to the previous month, as its samples do.
+    /// `toDateTime64` is used there because `toDateTime` wraps around for the timestamps before 1970 or after 2106.
+    ASTPtr getDefaultSamplesPartitionKey(UInt64 version)
     {
+        if (version >= TimeSeriesVersion::MIN_WITH_END_INCLUSIVE_BUCKETS)
+        {
+            return makeASTFunction("toYYYYMM", makeASTOperator("minus",
+                makeASTFunction("toDateTime64", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket), make_intrusive<ASTLiteral>(static_cast<UInt64>(0)), make_intrusive<ASTLiteral>(String{"UTC"})),
+                make_intrusive<ASTLiteral>(static_cast<UInt64>(1))));
+        }
         return makeASTFunction("toYYYYMM",
             makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket), make_intrusive<ASTLiteral>(String{"UTC"})));
     }
 
     /// The generated partition key of a tags table with a row per time bucket: one partition per month, as for the samples table.
-    ASTPtr getDefaultTagsPartitionKey()
+    ASTPtr getDefaultTagsPartitionKey(UInt64 version)
     {
-        return getDefaultSamplesPartitionKey();
+        return getDefaultSamplesPartitionKey(version);
     }
 
     /// The generated partition key of an inner recent samples table, as the given version spells it: 5-hour intervals
@@ -711,10 +720,16 @@ namespace
     /// `toDateTime` makes the key work for any type of the timestamps (e.g. a raw `UInt32`).
     /// `toStartOfInterval` counts hours from local midnight, so from `MIN_WITH_UTC_PARTITION_KEY` the
     /// timezone is named instead of being taken from the server.
+    /// With end-inclusive buckets the interval is taken a second before the end of the bucket, as for the samples table
+    /// (see getDefaultSamplesPartitionKey).
     ASTPtr getDefaultRecentSamplesPartitionKey(UInt64 version)
     {
         ASTPtr time;
-        if (version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES)
+        if (version >= TimeSeriesVersion::MIN_WITH_END_INCLUSIVE_BUCKETS)
+            time = makeASTOperator("minus",
+                makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket), make_intrusive<ASTLiteral>(String{"UTC"})),
+                make_intrusive<ASTLiteral>(static_cast<UInt64>(1)));
+        else if (version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES)
             time = makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket), make_intrusive<ASTLiteral>(String{"UTC"}));
         else if (version >= TimeSeriesVersion::MIN_WITH_UTC_PARTITION_KEY)
             time = makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp), make_intrusive<ASTLiteral>(String{"UTC"}));
@@ -1421,7 +1436,7 @@ namespace
                         const auto & partition_by = settings[TimeSeriesSetting::samples_partition_by].value;
                         String expected_partition_by = partition_by
                             ? partition_by->formatWithSecretsOneLine()
-                            : getDefaultSamplesPartitionKey()->formatWithSecretsOneLine();
+                            : getDefaultSamplesPartitionKey(settings[TimeSeriesSetting::version])->formatWithSecretsOneLine();
                         if (partitioning_equals(expected_partition_by))
                             inner_engine.reset(inner_engine.partition_by);
                     }
@@ -1486,7 +1501,7 @@ namespace
                     const auto & partition_by = settings[TimeSeriesSetting::tags_partition_by].value;
                     String expected_partition_by = partition_by
                         ? partition_by->formatWithSecretsOneLine()
-                        : getDefaultTagsPartitionKey()->formatWithSecretsOneLine();
+                        : getDefaultTagsPartitionKey(settings[TimeSeriesSetting::version])->formatWithSecretsOneLine();
                     if (partitioning_equals(expected_partition_by))
                         inner_engine.reset(inner_engine.partition_by);
                 }
@@ -2202,7 +2217,7 @@ namespace
                     else if (bucketed && !has_partition_by())
                     {
                         /// Otherwise a declared partition key is kept; if there is none, the default one (one partition per month) is used.
-                        set_partition_by(getDefaultSamplesPartitionKey());
+                        set_partition_by(getDefaultSamplesPartitionKey(settings[TimeSeriesSetting::version]));
                     }
                     break;
                 }
@@ -2288,7 +2303,7 @@ namespace
                 {
                     /// Otherwise a declared partition key is kept; if there is none, the default one is used. It is one partition per month,
                     /// as for the samples table: the tags of a month can be dropped together with its samples.
-                    set_partition_by(getDefaultTagsPartitionKey());
+                    set_partition_by(getDefaultTagsPartitionKey(settings[TimeSeriesSetting::version]));
                 }
                 break;
             }

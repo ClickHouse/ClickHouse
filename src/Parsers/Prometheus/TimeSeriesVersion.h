@@ -65,7 +65,9 @@ namespace DB
 ///       a bucket contains the timestamps in `(bucket - step, bucket]`, and the column `bucket` is the end of the bucket,
 ///       i.e. the timestamp rounded up to a multiple of the step. PromQL reads samples in ranges `(t - window, t]`, so such
 ///       a range with `t` and `window` aligned to the step covers whole buckets. The generated TTL of an inner
-///       "recent samples" table counts from the end of the bucket.
+///       "recent samples" table counts from the end of the bucket, and the default partition keys of the inner tables take
+///       the time one second before it: `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` for "samples" and "tags",
+///       `toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))` for "recent samples".
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
