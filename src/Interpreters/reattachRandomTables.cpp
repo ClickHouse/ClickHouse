@@ -18,6 +18,7 @@
 #include <Interpreters/ActionLocksManager.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/InterpreterDropQuery.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeQuery.h>
@@ -234,7 +235,7 @@ ContextMutablePtr createInternalContext(const ContextPtr & context, const Contex
     /// `detachLocked` does not wait: the caller waits for the detached table itself, after releasing the DDL guard.
     /// But `ATTACH` must wait: if the wait after `DETACH` was cancelled, the old instance can still be in use,
     /// and `ATTACH` without waiting would fail with `TABLE_ALREADY_EXISTS`, leaving the table detached.
-    /// The internal `ATTACH` has its own process list entry, so killing the outer query does not cancel this wait.
+    /// The internal queries have no process list entry, so killing the outer query does not cancel this wait.
     settings[Setting::database_atomic_wait_for_drop_and_detach_synchronously] = wait_for_detached_table;
     /// The deadline of the outer query must not cancel the internal queries: otherwise, when the outer query times out
     /// while waiting for the detached table, the `ATTACH` that brings the table back would time out as well,
@@ -247,7 +248,7 @@ ContextMutablePtr createInternalContext(const ContextPtr & context, const Contex
     return internal_context;
 }
 
-void attachInternal(const String & quoted_name, const ContextPtr & context, const ContextPtr & query_context)
+void attachInternal(const DatabasePtr & database, const String & table_name, const ContextPtr & context, const ContextPtr & query_context)
 {
     auto internal_context = createInternalContext(context, query_context, /* wait_for_detached_table= */ true);
 
@@ -255,7 +256,15 @@ void attachInternal(const String & quoted_name, const ContextPtr & context, cons
     /// its memory tracker, profile events and threads stay as without reattaching.
     ThreadGroupSwitcher thread_group_switcher(ThreadGroup::createForQuery(internal_context), ThreadName::REATTACH_TABLES, /* allow_existing_group= */ true);
 
-    auto io = executeQuery("ATTACH TABLE " + quoted_name, internal_context, QueryFlags{.internal = true}).second;
+    /// Like `detachLocked`, not through `executeQuery`: the internal query is neither logged nor checked as a query text.
+    auto attach = make_intrusive<ASTCreateQuery>();
+    attach->attach = true;
+    attach->setDatabase(database->getDatabaseName());
+    attach->setTable(table_name);
+
+    InterpreterCreateQuery interpreter(attach, internal_context);
+    interpreter.setInternal(true);
+    auto io = interpreter.execute();
     executeTrivialBlockIO(io, internal_context);
 }
 
@@ -376,7 +385,7 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
         /// A failed `ATTACH` after a successful `DETACH` is what we are looking for, so let it fail the query.
         try
         {
-            attachInternal(quoted_name, context, query_context);
+            attachInternal(database, table_name, context, query_context);
         }
         catch (Exception & e)
         {
