@@ -16,7 +16,7 @@ if {[info exists env(CLICKHOUSE_TMP)]} {
 }
 exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
 set history_file $CLICKHOUSE_TMP/$basename.history
-set user "user_06156_$env(CLICKHOUSE_DATABASE)"
+set user "user_06168_$env(CLICKHOUSE_DATABASE)"
 
 log_user 0
 set timeout 60
@@ -37,8 +37,8 @@ proc run_queries {options queries} {
 run_queries "" "DROP USER IF EXISTS $user; CREATE USER $user IDENTIFIED WITH no_password;"
 
 # The history of the user: a query of `kusto` without logged settings, and a query in ClickHouse SQL.
-run_queries "--user $user --dialect kusto --enable_kusto_dialect 1 --log_query_settings 0" {print "review_literal_06156"}
-run_queries "--user $user --dialect kusto --enable_kusto_dialect 1 --log_query_settings 0" {print "review_literal_06156"}
+run_queries "--user $user --dialect kusto --enable_kusto_dialect 1 --log_query_settings 0" {print "review_literal_06168"}
+run_queries "--user $user --dialect kusto --enable_kusto_dialect 1 --log_query_settings 0" {print "review_literal_06168"}
 run_queries "--user $user" "SELECT toTypeName(1) AS seeded_alias"
 run_queries "" "SYSTEM FLUSH LOGS query_log"
 
@@ -69,7 +69,7 @@ expect ":) "
 send -- "print "
 expect {
     -timeout 3
-    -re {review_literal_06156} { exit 1 }
+    -re {review_literal_06168} { exit 1 }
     timeout {}
 }
 send -- "\003"
