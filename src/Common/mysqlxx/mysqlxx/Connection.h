@@ -128,6 +128,26 @@ public:
     /// Skips the rows which were not read, so that the connection can run the next query.
     void skipResult() noexcept;
 
+    /** Low-level access to the protocol, for commands which are not queries, such as `COM_REGISTER_SLAVE` and
+      * `COM_BINLOG_DUMP_GTID` of the replication protocol.
+      *
+      * `sendCommand` sends a command packet and does not read the response.
+      * `readPacket` reads the next packet of the response and returns its payload, which stays valid until the next
+      * operation on the connection. A payload which was split into several packets (16 MiB and more) is returned as a whole.
+      * An error packet from the server and a network error are thrown as exceptions (`ConnectionLost` for the latter).
+      * The caller knows how many packets the response has: after any packet the connection accepts the next command,
+      * so the caller must read the response to its end before it sends another command or a query.
+      *
+      * The waits of `readPacket` are interrupted when the query of the current thread is cancelled
+      * (see `ThreadStatus::isQueryCanceled`), so that a thread which waits for the next event of a stream can be stopped.
+      */
+    void sendCommand(uint8_t command, std::string_view argument);
+    std::string_view readPacket();
+
+    /// Makes all waits of this connection interruptible in the same way, including the ones inside queries.
+    /// Without it only connecting, `ping` and `readPacket` are.
+    void setInterruptible();
+
 private:
     enum class State : uint8_t
     {
@@ -172,7 +192,6 @@ private:
     /// use `NO_BACKSLASH_ESCAPES`, as far as the session tells.
     void disableNoBackslashEscapes();
 
-    void sendCommand(uint8_t command, std::string_view argument);
     /// Reads a packet of the opening of a connection. `stage` is what the error says if the connection is lost.
     std::string_view readPacketWhileConnecting(const char * stage);
     /// Reads a packet of a response to a command. Throws if it is an error packet or if the connection is lost.
@@ -199,6 +218,8 @@ private:
     uint16_t server_status = 0;
     uint64_t insert_id = 0;
     DB::VectorWithMemoryTracking<Field> fields;
+    /// See `setInterruptible`.
+    bool is_interruptible = false;
 };
 
 

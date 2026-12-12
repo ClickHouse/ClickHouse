@@ -165,6 +165,10 @@
 #include <Storages/System/StorageSystemKafkaConsumers.h>
 #endif
 
+#if USE_MYSQL
+#include <Storages/System/StorageSystemMaterializedMySQL.h>
+#endif
+
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 #include <Storages/System/StorageSystemStackTrace.h>
 #endif
@@ -2339,6 +2343,62 @@ symbol:           _ZNSt3__113unordered_setINS_17basic_string_viewIcNS_11char_tra
 symbol_demangled: std::__1::unordered_set<std::__1::basic_string_view<char, std::__1::char_traits<char>>, std::__1::hash<std::__1::basic_string_view<char, std::__1::char_traits<char>>>, std::__1::equal_to<std::__1::basic_string_view<char, std::__1::char_traits<char>>>, std::__1::allocator<std::__1::basic_string_view<char, std::__1::char_traits<char>>>>::unordered_set(std::initializer_list<std::__1::basic_string_view<char, std::__1::char_traits<char>>>)
 address_begin:    219235584 -- 219.24 million
 address_end:      219235708 -- 219.24 million
+```
+)DOCS_MD");
+#endif
+#if USE_MYSQL
+    attach<StorageSystemMaterializedMySQLDatabases>(context, system_database, "materialized_mysql_databases", R"DOCS_MD(
+.description
+Contains the status of the replication of the databases with the [MaterializedMySQL](/reference/engines/database-engines/materialized-mysql) engine: one row for a database.
+
+The difference between the current time and `last_synchronized_time` shows for how long the database has not been able to apply the changes; `last_event_time` is the time of the last change which was applied, by the clock of the MySQL server.
+
+.examples
+```sql
+SELECT *
+FROM system.materialized_mysql_databases
+FORMAT Vertical
+```
+
+```text
+Row 1:
+──────
+database:               mysql
+status:                 Replicating
+mysql_host:             localhost
+mysql_port:             3306
+mysql_database:         db
+mysql_version:          8.0.46
+use_gtid:               1
+position:               5d0a2e1c-cd8b-11f0-9f0c-0242ac110004:1-1042
+last_event_time:        2026-12-01 12:00:03
+last_synchronized_time: 2026-12-01 12:00:04
+events_read:            5210
+bytes_read:             412033
+transactions:           1030
+rows_written:           2060
+ignored_statements:     0
+last_error:
+last_error_time:        1970-01-01 00:00:00
+```
+)DOCS_MD");
+    attach<StorageSystemMaterializedMySQLTables>(context, system_database, "materialized_mysql_tables", R"DOCS_MD(
+.description
+Contains the status of the replication of the tables of the databases with the [MaterializedMySQL](/reference/engines/database-engines/materialized-mysql) engine: one row for a table.
+
+A table whose `status` is `broken` does not receive the changes anymore, and `message` tells why; `SYSTEM RESTART REPLICA database.table` reads the table from MySQL again. A table whose `status` is `skipped` cannot be replicated, for example because it has no primary key.
+
+.examples
+```sql
+SELECT *
+FROM system.materialized_mysql_tables
+```
+
+```text
+┌─database─┬─table──┬─status──────┬─message───────────────────────────────────────────────────────────────────────────────────────┬─rows_written─┐
+│ mysql    │ events │ replicating │                                                                                               │         2060 │
+│ mysql    │ log    │ skipped     │ the table has neither a primary key nor a unique key whose columns are not nullable           │            0 │
+└──────────┴────────┴─────────────┴───────────────────────────────────────────────────────────────────────────────────────────────┴──────────────┘
 ```
 )DOCS_MD");
 #endif

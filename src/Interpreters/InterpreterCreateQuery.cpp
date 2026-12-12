@@ -147,6 +147,7 @@ namespace Setting
 {
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool enable_xgboost;
+    extern const SettingsBool enable_database_materialized_mysql;
     extern const SettingsBool enable_database_materialized_postgresql;
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool enable_subcolumn_codecs;
@@ -377,7 +378,9 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
 
     if (create.storage->engine->name == "Atomic"
         || create.storage->engine->name == "Replicated"
-        || create.storage->engine->name == "MaterializedPostgreSQL")
+        || create.storage->engine->name == "MaterializedPostgreSQL"
+        || create.storage->engine->name == "MaterializedMySQL"
+        || create.storage->engine->name == "MaterializeMySQL")
     {
         if (create.attach && create.uuid == UUIDHelpers::Nil)
             throw Exception(ErrorCodes::INCORRECT_QUERY, "UUID must be specified for ATTACH. "
@@ -407,15 +410,45 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
     const bool full_definition = create.attach && !create.attach_short_syntax && !is_metadata_replay;
     auto mode = getLoadingStrictnessLevel(create.attach, force_attach, has_force_restore_data_flag, /*secondary*/ false, full_definition, is_restore_from_backup);
 
+    /// `ATTACH DATABASE` with the definition of a database whose metadata does not exist makes a new database,
+    /// as `CREATE DATABASE` does: the settings which allow the experimental engines are for it too. A database
+    /// which exists is attached without them, also when the query has its definition, but only with the same engine
+    /// definition (the engine, its arguments and settings) as in its metadata: the database is made from the definition
+    /// of the query, not from the metadata.
+    bool need_write_metadata = !create.attach || !default_db_disk->existsFile(pathToGenericString(metadata_file_path));
+
+    auto is_allowed_without_setting = [&]
+    {
+        if (need_write_metadata)
+            return false;
+        if (create.attach_short_syntax)
+            return true;
+        auto stored_ast = DatabaseOnDisk::parseQueryFromMetadata(nullptr, getContext(), default_db_disk, pathToGenericString(metadata_file_path));
+        const auto * stored_create = stored_ast ? stored_ast->as<ASTCreateQuery>() : nullptr;
+        if (!stored_create || !stored_create->storage || !stored_create->storage->engine)
+            return false;
+        return stored_create->storage->formatIgnoringRedundantParentheses() == create.storage->formatIgnoringRedundantParentheses();
+    };
+
     if (create.storage->engine->name == "MaterializedPostgreSQL"
-        && !getContext()->getSettingsRef()[Setting::enable_database_materialized_postgresql] && !internal && isFreshDefinition(mode))
+        && !getContext()->getSettingsRef()[Setting::enable_database_materialized_postgresql] && !internal && isFreshDefinition(mode)
+        && !is_allowed_without_setting())
     {
         throw Exception(ErrorCodes::UNKNOWN_DATABASE_ENGINE,
                         "MaterializedPostgreSQL is an experimental database engine. "
                         "Enable setting `enable_database_materialized_postgresql` to use it");
     }
 
-    bool need_write_metadata = !create.attach || !default_db_disk->existsFile(pathToGenericString(metadata_file_path));
+    if ((create.storage->engine->name == "MaterializedMySQL" || create.storage->engine->name == "MaterializeMySQL")
+        && !getContext()->getSettingsRef()[Setting::enable_database_materialized_mysql] && !internal && isFreshDefinition(mode)
+        && !is_allowed_without_setting())
+    {
+        throw Exception(ErrorCodes::UNKNOWN_DATABASE_ENGINE,
+                        "MaterializedMySQL is an experimental database engine. "
+                        "Enable setting `enable_database_materialized_mysql` to use it "
+                        "(it is a setting of a query, of a session or of a user profile)");
+    }
+
     bool need_lock_uuid = internal || need_write_metadata;
 
     /// Lock uuid, so we will known it's already in use.
