@@ -61,6 +61,18 @@ ACCESS_DENIED
 0
 -- [on cluster, recursive CTE] a retry must still be ACCESS_DENIED, not TABLE_ALREADY_EXISTS:
 ACCESS_DENIED
+-- [on cluster, nested IN over a Set table] denied because of missing SELECT on t2 (referenced in a WHERE-IN subquery):
+ACCESS_DENIED
+-- [on cluster, nested IN over a Set table] the denied query must not leave an orphan table:
+0
+-- [on cluster, nested IN over a Set table] a retry must still be ACCESS_DENIED, not TABLE_ALREADY_EXISTS:
+ACCESS_DENIED
+-- [on cluster, IN inside a scalar subquery] denied because of missing SELECT on t2 (referenced in a WHERE-IN subquery):
+ACCESS_DENIED
+-- [on cluster, IN inside a scalar subquery] the denied query must not leave an orphan table:
+0
+-- [on cluster, IN inside a scalar subquery] a retry must still be ACCESS_DENIED, not TABLE_ALREADY_EXISTS:
+ACCESS_DENIED
 -- [on cluster] a temporary table of the session is refused, the hosts would read another table:
 temporary table of the session
 0
@@ -75,5 +87,7 @@ dst_src_oc	[1]
 dst_udf_oc	[1]
 dst_corr_oc	[1]
 dst_rec_oc	[1,2,3]
+dst_set_oc	[1]
+dst_scalar_oc	[1]
 -- [on cluster] a table function taking its structure from the destination still works:
 7

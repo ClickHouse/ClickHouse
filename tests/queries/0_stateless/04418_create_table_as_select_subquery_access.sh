@@ -46,6 +46,7 @@ ${CLICKHOUSE_CLIENT} --query "
 CREATE FUNCTION ${udf} AS (v) -> v IN (SELECT y FROM ${db}.t2 WHERE y < 2);
 GRANT CLUSTER ON *.* TO ${user};
 GRANT CREATE TEMPORARY TABLE ON *.* TO ${user};
+CREATE TABLE ${db}.s2 (y Int, z Int) ENGINE = Set; INSERT INTO ${db}.s2 VALUES (1, 10); GRANT SELECT(y) ON ${db}.s2 TO ${user};
 "
 
 # The denied table t2 is referenced only from a nested WHERE-IN subquery, never in a FROM position.
@@ -102,6 +103,8 @@ oc_source_query="CREATE TABLE ${db}.dst_src_oc ON CLUSTER test_shard_localhost (
 oc_udf_query="CREATE TABLE ${db}.dst_udf_oc ON CLUSTER test_shard_localhost ENGINE = Memory AS SELECT y FROM ${db}.t0 WHERE ${udf}(y)"
 oc_correlated_query="CREATE TABLE ${db}.dst_corr_oc ON CLUSTER test_shard_localhost (y Int) ENGINE = Memory AS SELECT y FROM ${db}.t0 WHERE EXISTS (SELECT 1 FROM ${db}.t2 WHERE t2.y = t0.y)"
 oc_recursive_query="CREATE TABLE ${db}.dst_rec_oc ON CLUSTER test_shard_localhost (n Int) ENGINE = Memory AS WITH RECURSIVE r AS (SELECT y AS n FROM ${db}.t2 WHERE y < 2 UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r"
+oc_set_query="CREATE TABLE ${db}.dst_set_oc ON CLUSTER test_shard_localhost (y Int) ENGINE = Memory AS SELECT y FROM ${db}.t0 WHERE y IN (SELECT y FROM ${db}.t1 WHERE (y, toInt32(10)) IN ${db}.s2)"
+oc_scalar_query="CREATE TABLE ${db}.dst_scalar_oc ON CLUSTER test_shard_localhost (c UInt64) ENGINE = Memory AS SELECT (SELECT count() FROM ${db}.t1 WHERE y IN (SELECT y FROM ${db}.t2 WHERE y < 2)) AS c"
 
 check_denied "on cluster, inferred columns" "${oc_inferred_query}" "dst_oc"
 check_denied "on cluster, explicit columns" "${oc_explicit_query}" "dst_explicit_oc"
@@ -110,6 +113,8 @@ check_denied "on cluster, explicit columns, t2 in FROM" "${oc_source_query}" "ds
 check_denied "on cluster, IN inside a SQL UDF" "${oc_udf_query}" "dst_udf_oc"
 check_denied "on cluster, correlated EXISTS" "${oc_correlated_query}" "dst_corr_oc"
 check_denied "on cluster, recursive CTE" "${oc_recursive_query}" "dst_rec_oc"
+check_denied "on cluster, nested IN over a Set table" "${oc_set_query}" "dst_set_oc"
+check_denied "on cluster, IN inside a scalar subquery" "${oc_scalar_query}" "dst_scalar_oc"
 
 echo "-- [on cluster] a temporary table of the session is refused, the hosts would read another table:"
 "${client[@]}" --query "CREATE TEMPORARY TABLE t2 (y Int, z Int); CREATE TABLE ${db}.dst_tmp_oc ON CLUSTER test_shard_localhost ENGINE = Memory AS SELECT y FROM t2" 2>&1 | grep -Fo "temporary table of the session" | uniq
@@ -117,16 +122,17 @@ ${CLICKHOUSE_CLIENT} --query "EXISTS TABLE dst_tmp_oc"
 
 echo "-- once column-level SELECT(y) on t2 is granted, both queries succeed and populate the table:"
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT(y) ON ${CLICKHOUSE_DATABASE}.t2 TO ${user}"
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT(z) ON ${db}.s2 TO ${user}"
 "${client[@]}" --query "${inferred_query}"
 ${CLICKHOUSE_CLIENT} --query "SELECT * FROM dst"
 "${client[@]}" --query "${explicit_query}"
 ${CLICKHOUSE_CLIENT} --query "SELECT * FROM dst_explicit"
 
 echo "-- [on cluster] the same, through every shape above:"
-for query in "${oc_inferred_query}" "${oc_explicit_query}" "${oc_from_query}" "${oc_source_query}" "${oc_udf_query}" "${oc_correlated_query}" "${oc_recursive_query}"; do
+for query in "${oc_inferred_query}" "${oc_explicit_query}" "${oc_from_query}" "${oc_source_query}" "${oc_udf_query}" "${oc_correlated_query}" "${oc_recursive_query}" "${oc_set_query}" "${oc_scalar_query}"; do
     "${client[@]}" --distributed_ddl_output_mode=none --query "${query}"
 done
-for table in dst_oc dst_explicit_oc dst_from_oc dst_src_oc dst_udf_oc dst_corr_oc dst_rec_oc; do
+for table in dst_oc dst_explicit_oc dst_from_oc dst_src_oc dst_udf_oc dst_corr_oc dst_rec_oc dst_set_oc dst_scalar_oc; do
     ${CLICKHOUSE_CLIENT} --query "SELECT '${table}', arraySort(groupArray(*)) FROM ${table}"
 done
 
@@ -135,10 +141,11 @@ ${CLICKHOUSE_CLIENT} --query "INSERT INTO FUNCTION file('${CLICKHOUSE_TEST_UNIQU
 ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none --query "CREATE TABLE ${db}.dst_file_oc ON CLUSTER test_shard_localhost (y Int32) ENGINE = Memory AS SELECT * FROM file('${CLICKHOUSE_TEST_UNIQUE_NAME}.bin', RowBinary)"
 ${CLICKHOUSE_CLIENT} --query "SELECT * FROM dst_file_oc"
 
-for table in dst_oc dst_explicit_oc dst_from_oc dst_src_oc dst_udf_oc dst_corr_oc dst_rec_oc dst_file_oc; do
+for table in dst_oc dst_explicit_oc dst_from_oc dst_src_oc dst_udf_oc dst_corr_oc dst_rec_oc dst_set_oc dst_scalar_oc dst_file_oc; do
     ${CLICKHOUSE_CLIENT} --query "DROP TABLE ${table}"
 done
 ${CLICKHOUSE_CLIENT} --query "DROP FUNCTION ${udf}"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE ${db}.s2"
 rm -f "${USER_FILES_PATH:?}/${CLICKHOUSE_TEST_UNIQUE_NAME}.bin"
 ${CLICKHOUSE_CLIENT} --query "
 DROP TABLE dst;

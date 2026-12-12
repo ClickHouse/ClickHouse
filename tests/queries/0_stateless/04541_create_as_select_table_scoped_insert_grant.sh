@@ -37,6 +37,7 @@ GRANT INSERT ON ${CLICKHOUSE_DATABASE}.dst TO ${granted};
 ${CLICKHOUSE_CLIENT} --query "
 GRANT CLUSTER ON *.* TO ${granted}, ${nogrant};
 GRANT INSERT ON ${CLICKHOUSE_DATABASE}.dst_oc TO ${granted};
+GRANT CREATE VIEW, INSERT ON ${CLICKHOUSE_DATABASE}.mv_oc TO ${granted};
 GRANT CREATE VIEW ON ${CLICKHOUSE_DATABASE}.* TO ${nogrant};
 "
 
@@ -62,6 +63,13 @@ if [ "${create_status}" -eq 0 ]; then echo "succeeded"; else echo "FAILED (exit 
 echo "-- [on cluster, table-scoped INSERT grant] and the table is populated:"
 ${CLICKHOUSE_CLIENT} --query "SELECT * FROM dst_oc ORDER BY x"
 
+echo "-- [on cluster, table-scoped INSERT grant] CREATE MATERIALIZED VIEW ... POPULATE into the granted view must succeed:"
+create_output=$("${granted_client[@]}" --distributed_ddl_output_mode=none --query "CREATE MATERIALIZED VIEW ${CLICKHOUSE_DATABASE}.mv_oc ON CLUSTER test_shard_localhost ENGINE = Memory POPULATE AS SELECT x FROM ${CLICKHOUSE_DATABASE}.src" 2>&1)
+create_status=$?
+if [ "${create_status}" -eq 0 ]; then echo "succeeded"; else echo "FAILED (exit ${create_status}): ${create_output}"; fi
+echo "-- [on cluster, table-scoped INSERT grant] and the view is populated:"
+${CLICKHOUSE_CLIENT} --query "SELECT * FROM mv_oc ORDER BY x"
+
 echo "-- [on cluster, no INSERT grant] CREATE ... AS SELECT must be denied:"
 "${nogrant_client[@]}" --query "CREATE TABLE ${CLICKHOUSE_DATABASE}.dst_denied_oc ON CLUSTER test_shard_localhost ENGINE = Memory AS SELECT x FROM ${CLICKHOUSE_DATABASE}.src" 2>&1 | grep -Fo "ACCESS_DENIED" | uniq
 echo "-- [on cluster, no INSERT grant] and the table is not created:"
@@ -73,6 +81,7 @@ echo "-- [on cluster, no INSERT grant] and the view is not created:"
 ${CLICKHOUSE_CLIENT} --query "EXISTS TABLE mv_denied_oc"
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS dst_oc"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS mv_oc"
 ${CLICKHOUSE_CLIENT} --query "
 DROP TABLE IF EXISTS dst;
 DROP TABLE src;

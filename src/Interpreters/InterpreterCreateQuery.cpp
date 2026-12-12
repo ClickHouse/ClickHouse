@@ -4642,14 +4642,18 @@ void checkAccessToReadsOfQueryTree(const QueryTreeNodePtr & query_tree, const Co
 
         if (const auto * function_node = node->as<FunctionNode>())
         {
-            /// `x IN table` reads the ordinary columns of the table, unless it is a `Set`.
+            /// `x IN table` reads the ordinary columns of the table; a `Set` gets the planner's own check.
             const auto & function_name = function_node->getFunctionName();
             const auto & arguments = function_node->getArguments().getNodes();
             if (isNameOfInFunction(function_name) && !function_name.ends_with("IgnoreSet") && arguments.size() >= 2)
-                if (const auto * table_node = arguments[1]->as<TableNode>();
-                    table_node && !castStorage<StorageSet>(table_node->getStorage(), DeferredTable::Load))
-                    for (const auto & column : table_node->getStorageSnapshot()->getColumns(GetColumnsOptions(GetColumnsOptions::Ordinary)))
-                        columns_by_table_expression[table_node].insert(column.name);
+                if (const auto * table_node = arguments[1]->as<TableNode>())
+                {
+                    if (auto storage_set = castStorage<StorageSet>(table_node->getStorage(), DeferredTable::Load))
+                        storage_set->checkNoRowPolicy(context);
+                    else
+                        for (const auto & column : table_node->getStorageSnapshot()->getColumns(GetColumnsOptions(GetColumnsOptions::Ordinary)))
+                            columns_by_table_expression[table_node].insert(column.name);
+                }
         }
 
         if (node->as<TableNode>())

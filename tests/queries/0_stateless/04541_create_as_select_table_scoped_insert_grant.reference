@@ -14,6 +14,12 @@ succeeded
 1
 2
 3
+-- [on cluster, table-scoped INSERT grant] CREATE MATERIALIZED VIEW ... POPULATE into the granted view must succeed:
+succeeded
+-- [on cluster, table-scoped INSERT grant] and the view is populated:
+1
+2
+3
 -- [on cluster, no INSERT grant] CREATE ... AS SELECT must be denied:
 ACCESS_DENIED
 -- [on cluster, no INSERT grant] and the table is not created:
