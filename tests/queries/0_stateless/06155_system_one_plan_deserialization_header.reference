@@ -1,0 +1,14 @@
+ReadFromSystemOne UInt8 executed 1
+ReadFromSystemOne Nullable(UInt64) INCORRECT_DATA
+ReadFromSystemOne Nullable(UInt8) INCORRECT_DATA
+ReadFromSystemOne Tuple(UInt8) INCORRECT_DATA
+ReadFromSystemOne two columns INCORRECT_DATA
+ReadFromSystemOne no columns INCORRECT_DATA
+ReadFromStorage UInt8 executed 1
+ReadFromStorage Nullable(UInt64) INCORRECT_DATA
+ReadFromStorage Nullable(UInt8) INCORRECT_DATA
+ReadFromStorage Tuple(UInt8) INCORRECT_DATA
+ReadFromStorage two columns INCORRECT_DATA
+ReadFromStorage no columns INCORRECT_DATA
+ReadFromStorage of another storage INCORRECT_DATA
+server alive	1
