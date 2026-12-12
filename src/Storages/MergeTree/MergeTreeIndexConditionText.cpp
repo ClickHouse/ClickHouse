@@ -255,6 +255,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     const ActionsDAG::Node * predicate,
     ContextPtr context_,
     const Block & index_sample_block,
+    ExpressionActionsPtr index_expression_,
     const std::optional<String> & normalized_index_column_name_,
     TokenizerPtr tokenizer_,
     MergeTreeIndexTextPreprocessorPtr preprocessor_,
@@ -265,6 +266,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     TextIndexAutomatonBudgetPtr automaton_budget_)
     : WithContext(context_)
     , header(index_sample_block)
+    , index_expression(std::move(index_expression_))
     , json_argument_types(std::move(json_argument_types_))
     , indexed_fixed_string_size(tryGetIndexedFixedStringSize(header))
     , normalized_index_column_name(normalized_index_column_name_)
@@ -803,6 +805,10 @@ bool MergeTreeIndexConditionText::hasSearchPatterns() const
 
 bool MergeTreeIndexConditionText::traverseAtomNode(const RPNBuilderTreeNode & node, RPNElement & out) const
 {
+    /// the condition finds the column of the index by name
+    if (hasKeyNameCollision(*node.getDAGNode(), index_expression->getActionsDAG(), getContext(), /*derived_names=*/ true))
+        return false;
+
     {
         Field const_value;
         DataTypePtr const_type;
