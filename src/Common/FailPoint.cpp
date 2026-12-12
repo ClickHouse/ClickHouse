@@ -225,6 +225,7 @@ namespace DB
     PAUSEABLE_ONCE(auto_parallel_replicas_pause_before_building_replicas_plan) \
     PAUSEABLE_ONCE(paimon_incremental_read_pause_before_is_active_remove) \
     PAUSEABLE(smt_create_table_pause_before_replicas_check) \
+    PAUSEABLE(mongo_pause_after_namespace_probe) \
     PAUSEABLE(storage_kafka_pause_heartbeat_of_first_consumer) \
     PAUSEABLE(dummy_pausable_failpoint) \
     PAUSEABLE_ONCE(paimon_incremental_read_pause_before_processing_lock) \

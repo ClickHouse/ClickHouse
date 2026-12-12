@@ -1,0 +1,41 @@
+-- one copy is fine
+ok
+ok
+ok
+-- the operands of an operator
+kept together
+(TOO_BIG_AST)
+-- the elements of an array
+kept together
+(TOO_BIG_AST)
+-- the branches of $switch
+kept together
+(TOO_BIG_AST)
+-- the fields of $project, $set and $replaceRoot
+kept together
+(TOO_BIG_AST)
+kept together
+(TOO_BIG_AST)
+kept together
+(TOO_BIG_AST)
+kept together
+(TOO_BIG_AST)
+-- the accumulators of $group
+kept together
+(TOO_BIG_AST)
+-- the computed fields of a find projection
+kept together
+(TOO_BIG_AST)
+-- the stages of a pipeline
+kept together
+(TOO_BIG_AST)
+kept together
+(TOO_BIG_AST)
+-- the conditions of a filter
+ok
+kept together
+(TOO_BIG_AST)
+kept together
+(TOO_BIG_AST)
+kept together
+(TOO_BIG_AST)
