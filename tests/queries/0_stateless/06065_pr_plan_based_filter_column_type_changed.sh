@@ -45,6 +45,9 @@ function run_query()
     # The replicas hold the plan of `b UInt32`, whose `b + 1` is `UInt64`, and deserialize it only after `b` became
     # `Int32`, whose `b + 1` is `Int64`.
     $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT tcp_handler_pause_before_query_plan_deserialization PAUSE"
+    # `ALTER` refuses to change the type of a column that a row policy mentions, so the policy goes first. The replicas
+    # still apply it: its filter is in the plan they hold.
+    $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS p_pr_filter_type_changed ON t_pr_filter_type_changed"
     $CLICKHOUSE_CLIENT -q "ALTER TABLE t_pr_filter_type_changed MODIFY COLUMN b Int32"
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT tcp_handler_pause_before_query_plan_deserialization"
 
@@ -57,6 +60,5 @@ run_query "PREWHERE b + 1 = 2"
 echo "row policy"
 $CLICKHOUSE_CLIENT -q "CREATE ROW POLICY p_pr_filter_type_changed ON t_pr_filter_type_changed USING b + 1 = 2 TO ALL"
 run_query ""
-$CLICKHOUSE_CLIENT -q "DROP ROW POLICY p_pr_filter_type_changed ON t_pr_filter_type_changed"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_pr_filter_type_changed"
