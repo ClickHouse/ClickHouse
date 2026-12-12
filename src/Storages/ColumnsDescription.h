@@ -192,8 +192,8 @@ public:
 
     using ColumnTTLs = std::unordered_map<String, ASTPtr>;
     ColumnTTLs getColumnTTLs() const;
-    /// Drops every column TTL, leaving the rest of each column as it is.
-    void clearColumnTTLs();
+    /// Only what a definition without a column list stores: names, types re-created from their names, and defaults.
+    ColumnsDescription cloneNamesTypesAndDefaults() const;
     /// Drops every column TTL and puts each column back through the checks that `add` runs.
     void resetColumnTTLs();
 

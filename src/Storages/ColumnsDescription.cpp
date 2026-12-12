@@ -1162,14 +1162,16 @@ ColumnsDescription::ColumnTTLs ColumnsDescription::getColumnTTLs() const
     return ret;
 }
 
-void ColumnsDescription::clearColumnTTLs()
+ColumnsDescription ColumnsDescription::cloneNamesTypesAndDefaults() const
 {
-    /// Deliberately not through `ColumnsDescription::modify`: that also rebuilds the column's
-    /// subcolumns, which `add` does not register for an ALIAS column.
-    for (auto it = columns.begin(); it != columns.end(); ++it)
-        if (it->ttl)
-            columns.modify(it, [](ColumnDescription & column) { column.ttl.reset(); });
-    invalidateGetCache();
+    ColumnsDescription res;
+    for (const auto & column : columns)
+    {
+        ColumnDescription copy(column.name, DataTypeFactory::instance().get(column.type->getName()));
+        copy.default_desc = column.default_desc;
+        res.add(std::move(copy));
+    }
+    return res;
 }
 
 void ColumnsDescription::resetColumnTTLs()
