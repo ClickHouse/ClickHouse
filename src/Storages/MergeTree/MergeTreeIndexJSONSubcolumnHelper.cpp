@@ -255,18 +255,23 @@ Field getMissingJSONPathValue(const RPNBuilderTreeNode & key_node)
     return key_expression_type->getDefault();
 }
 
+bool readsNestedNullMap(const RPNBuilderTreeNode & key_node)
+{
+    if (isNestedNullMapSubcolumn(key_node.getColumnName()))
+        return true;
+
+    auto function = key_node.toFunctionNodeOrNull();
+    return function && (function->getFunctionName() == "CAST" || function->getFunctionName() == "_CAST")
+        && function->getArgumentsSize() == 2 && isNestedNullMapSubcolumn(function->getArgumentAt(0).getColumnName());
+}
+
 bool isJSONPathFilterSafe(
     const RPNBuilderTreeNode & key_node,
     const Field & value_field,
     const DataTypePtr & value_type)
 {
     /// What a missing nested null map reads depends on a setting, so no granule can be skipped.
-    if (isNestedNullMapSubcolumn(key_node.getColumnName()))
-        return false;
-
-    auto function = key_node.toFunctionNodeOrNull();
-    if (function && (function->getFunctionName() == "CAST" || function->getFunctionName() == "_CAST")
-        && function->getArgumentsSize() == 2 && isNestedNullMapSubcolumn(function->getArgumentAt(0).getColumnName()))
+    if (readsNestedNullMap(key_node))
         return false;
 
     /// A missing path that reads NULL is always safe to skip.

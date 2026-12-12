@@ -1064,6 +1064,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
         if (!prepared_set)
             return false;
 
+        if (readsNestedNullMap(key_node))
+            return false;
+
         auto key_type = key_node.getDAGNode()->result_type;
 
         /// Check safety: if the value read for an absent path is not NULL and the set contains it,
