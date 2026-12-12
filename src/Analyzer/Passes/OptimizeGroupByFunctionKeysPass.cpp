@@ -409,7 +409,7 @@ public:
         replaceKeysCalculatedInSubquery(*query, getSettings());
 
         auto & group_by = query->getGroupBy().getNodes();
-        removeKeysThatAreFunctionsOfOtherKeys(group_by);
+        removeKeysThatAreFunctionsOfOtherKeys(group_by, {}, getGroupingFunctionArguments(*query));
     }
 };
 
