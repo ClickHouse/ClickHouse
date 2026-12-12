@@ -976,8 +976,9 @@ Since version 26.12, a filter that names only the blob path matches no blob.
 GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/mycontainer/data/.*') TO john
 ```
 
-A storage account URL or a container with a character other than an ASCII letter, a digit, `-`, `.`, `_`, `:` or `/`, or with a dot or empty segment, needs the grant on the whole source.
+A storage account URL or a container with a character other than an ASCII letter, a digit, `-`, `.`, `_`, `:`, `/` or `$`, or with a dot or empty segment, needs the grant on the whole source.
 So does a blob path with `\`, a dot segment or an empty segment.
+So does a data lake function over a `disk`, because the disk adds a key prefix that the URL does not name.
 
 <Warning>
 Source filter takes **regexp** as a parameter, so a grant

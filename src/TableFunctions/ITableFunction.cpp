@@ -344,7 +344,7 @@ String ITableFunction::getAzureURIForAccessCheck(const String & container_url, c
     if (scheme_end == String::npos)
         return {};
     const std::string_view path = std::string_view(prefix).substr(scheme_end + 3);
-    if (!std::ranges::all_of(path, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:/").contains(c); })
+    if (!std::ranges::all_of(path, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:/$").contains(c); })
         || hasDotSegment(path) || path.contains("//"))
         return {};
     /// A blob path is a name, used as written, but its dot and empty segments, and `\` as a separator, may be resolved on access.

@@ -101,7 +101,7 @@ public:
 
     Path getRawPath() const override { return blob_path; }
     void setRawPath(const Path & path) override { blob_path = path; }
-    /// The URL of the blob, so that a source grant filter also names the account and the container.
+    /// The URL of the blob, so that a source grant filter also names the account and the container; empty over a disk.
     String getRawURI() const override;
     String getURIForAccessCheck(const String & write_path) const override;
 

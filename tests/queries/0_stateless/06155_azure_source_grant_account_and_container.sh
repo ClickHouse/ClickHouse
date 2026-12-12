@@ -37,6 +37,7 @@ GRANT WRITE ON AZURE('$url/$container/$db/pct/%41/.*') TO $user;
 GRANT WRITE ON AZURE('$url/$container/$db/pw/[^1]*') TO $user;
 GRANT WRITE ON AZURE('$url/$container/$db/ren/a.csv') TO $user;
 GRANT READ ON AZURE('$db/old/.*') TO $user;
+GRANT READ ON AZURE('$url/[\$]logs/$db/.*') TO $user;
 "
 
 # Prints whether the query was refused for the named grant; any other outcome is "not denied".
@@ -65,6 +66,7 @@ echo "another account: $(check 'READ ON AZURE' "SELECT x FROM $(azure "http://lo
 echo "another account, write: $(check 'WRITE ON AZURE' "INSERT INTO FUNCTION $(azure "http://localhost:10000/otheraccount" otheraccount "$container" "$db/data/a.csv") SELECT 1")"
 echo "another path: $(check 'READ ON AZURE' "SELECT x FROM $(azure "$url" devstoreaccount1 "$container" "$db/other/a.csv")")"
 echo "a filter of the blob path alone: $(check 'READ ON AZURE' "SELECT x FROM $(azure "$url" devstoreaccount1 "$container" "$db/old/a.csv")")"
+echo "a system container: $(check 'READ ON AZURE' "SELECT x FROM $(azure "$url" devstoreaccount1 "\$logs" "$db/a.csv")")"
 
 ${CLICKHOUSE_CLIENT} --user "$user" -q "INSERT INTO FUNCTION $(azure "$url" devstoreaccount1 "$container" "$db/pct/%41/{_partition_id}.csv") PARTITION BY x SELECT number FROM numbers(2)"
 echo "partitions with an escape in the path: $(${CLICKHOUSE_CLIENT} -q "SELECT arraySort(groupArray(x)) FROM (SELECT x FROM $(azure "$url" devstoreaccount1 "$container" "$db/pct/%41/0.csv") UNION ALL SELECT x FROM $(azure "$url" devstoreaccount1 "$container" "$db/pct/%41/1.csv"))")"

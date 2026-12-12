@@ -165,4 +165,12 @@ TEST(URIForAccessCheck, AzureBackslash)
     EXPECT_EQ(DB::ITableFunction::getAzureURIForAccessCheck("http://localhost:10000/devstoreaccount1/cont", "data/x\\..\\..\\a.tsv"), "");
 }
 
+/// The system containers, e.g. `$logs`, can be named by a filter.
+TEST(URIForAccessCheck, AzureSystemContainer)
+{
+    EXPECT_EQ(
+        DB::ITableFunction::getAzureURIForAccessCheck("http://localhost:10000/devstoreaccount1/$logs", "a.tsv"),
+        "http://localhost:10000/devstoreaccount1/$logs/a.tsv");
+}
+
 #endif
