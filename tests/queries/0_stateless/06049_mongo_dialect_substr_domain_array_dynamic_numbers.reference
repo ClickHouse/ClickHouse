@@ -1,0 +1,19 @@
+-- $substr, $substrBytes and $substrCP
+
+
+
+bc
+cd
+cdef
+cdef
+cde
+bc
+-- numbers in an Array(Dynamic) field
+1
+1
+1
+2
+3
+1	[NULL,7,8]	['None','Int64','Int64']
+2	[NULL,2.5,7]	['None','Float64','Int64']
+3	[NULL,'7',7]	['None','String','Int64']

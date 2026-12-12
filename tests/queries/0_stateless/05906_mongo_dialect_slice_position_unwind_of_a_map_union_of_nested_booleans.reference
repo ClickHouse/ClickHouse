@@ -1,0 +1,31 @@
+-- $slice with a negative position
+{"oversized":[1,2],"ordinary":[2],"exact":[1,2,3]}
+{"oversized":[1,2],"ordinary":[2],"exact":[1,2,3]}
+{"oversized":[1,2],"ordinary":[2],"positive":[2,3]}
+{"oversized":[],"ordinary":[],"positive":[]}
+-- the array of a $slice is an expression
+{"s":[1,2]}
+{"s":[7]}
+-- the two argument form
+{"first":[1,2],"last":[2,3],"all":[1,2,3]}
+-- $unwind of a Map
+{"id":1,"m":{"a":1,"b":2}}
+{"id":2,"m":{}}
+{"id":1,"m":{"a":1,"b":2},"i":null}
+{"id":2,"m":{},"i":null}
+{"id":1,"m":{"a":1,"b":2},"i":null}
+{"id":2,"m":{},"i":null}
+-- $unionWith of a nested boolean and a nested number
+(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)
+(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)
+(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)
+(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)
+(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)
+-- $unionWith of nested booleans
+{"v":{"flag":true,"name":"a"}}
+{"v":{"flag":false,"name":"b"}}
+{"_id":null,"n":2}
+-- a negative limit
+{"id":1}
+{"id":1}
+{"id":2}
