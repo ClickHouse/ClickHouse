@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -16,7 +17,7 @@
 #include <Core/ProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
-#include <boost/algorithm/string/predicates.hpp>
+#include <Common/StringUtils.h>
 #include <Core/QueryProcessingStage.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -238,19 +239,15 @@ namespace
 /// the client writes the result, so the client resolves these settings and sends the values in the `Query` packet.
 using IsAutoSettingValue = bool (*)(const Settings &);
 
-const std::vector<std::pair<std::string_view, IsAutoSettingValue>> & terminalDependentOutputSettings()
-{
-    static const std::vector<std::pair<std::string_view, IsAutoSettingValue>> settings
-    {
-        {"output_format_pretty_color", [](const Settings & s) { return s[Setting::output_format_pretty_color].is_auto; }},
-        {"output_format_pretty_glue_chunks", [](const Settings & s) { return s[Setting::output_format_pretty_glue_chunks].is_auto; }},
-        {"chart_output", [](const Settings & s) { return s[Setting::chart_output].value == FormatSettings::ChartOutput::Auto; }},
-        {"chart_text_width", [](const Settings & s) { return s[Setting::chart_text_width] == 0; }},
-        {"output_format_image_terminal_mode",
-            [](const Settings & s) { return boost::iequals(s[Setting::output_format_image_terminal_mode].value, "auto"); }},
-    };
-    return settings;
-}
+constexpr std::array<std::pair<std::string_view, IsAutoSettingValue>, 5> terminal_dependent_output_setting_checks
+{{
+    {"output_format_pretty_color", [](const Settings & s) { return s[Setting::output_format_pretty_color].is_auto; }},
+    {"output_format_pretty_glue_chunks", [](const Settings & s) { return s[Setting::output_format_pretty_glue_chunks].is_auto; }},
+    {"chart_output", [](const Settings & s) { return s[Setting::chart_output].value == FormatSettings::ChartOutput::Auto; }},
+    {"chart_text_width", [](const Settings & s) { return s[Setting::chart_text_width] == 0; }},
+    {"output_format_image_terminal_mode",
+        [](const Settings & s) { return equalsCaseInsensitive(s[Setting::output_format_image_terminal_mode].value, "auto"); }},
+}};
 
 /// Hands the bytes written into it to a callback, in parts of at most `DBMS_DEFAULT_BUFFER_SIZE` bytes.
 class WriteBufferToCallback final : public BufferWithOwnMemory<WriteBuffer>
@@ -1928,7 +1925,7 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
     {
         /// The `SETTINGS` clause of the query is applied after the settings of the `Query` packet. An automatic value there
         /// means the choice of the client, which sees where the result is written.
-        for (const auto & [name, is_auto] : terminalDependentOutputSettings())
+        for (const auto & [name, is_auto] : terminal_dependent_output_setting_checks)
         {
             if (const auto * value = state.terminal_dependent_output_settings.tryGet(name);
                 value && is_auto(state.query_context->getSettingsRef()))
@@ -3361,7 +3358,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     /// value set in the query itself, e.g. `SETTINGS chart_output = 'auto'`, see `processOrdinaryQuery`.
     if (state->data_encoding == Protocol::DataEncoding::Formatted)
     {
-        for (const auto & [name, is_auto] : terminalDependentOutputSettings())
+        for (const auto & [name, is_auto] : terminal_dependent_output_setting_checks)
             if (passed_settings.isChanged(name) && !is_auto(passed_settings))
                 state->terminal_dependent_output_settings.emplace_back(String(name), passed_settings.get(name));
     }
