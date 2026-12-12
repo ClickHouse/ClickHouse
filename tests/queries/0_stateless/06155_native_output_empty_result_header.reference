@@ -1,0 +1,25 @@
+-- an empty result over HTTP
+19
+x	UInt8
+s	String
+0
+-- the setting disabled, or an older compatibility: no output, as before
+0
+0
+-- a result with rows is unchanged
+22
+1	a
+-- WITH TOTALS over no rows: only the header
+k	UInt8
+c	UInt64
+0
+-- an exception before any row: only the error
+Code:
+-- clickhouse-client
+x	UInt8
+s	String
+0
+-- a Native file written without rows
+x	UInt8
+s	String
+0
