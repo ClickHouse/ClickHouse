@@ -38,6 +38,14 @@ ACCESS_DENIED
 NOT_IMPLEMENTED
 1
 SUPPORT_IS_DISABLED
+-- writing the TTL needs the grants of the clause
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+modified
+modified
+modified
 -- ALTER sets the definer of an existing table
 1
 1

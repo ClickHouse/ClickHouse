@@ -30,7 +30,7 @@ cleanup()
         $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ${db}.$t SYNC" 2>/dev/null
     done
     $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${db}_ord SYNC" 2>/dev/null
-    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${u}_def, ${u}_ins, ${u}_alt, ${u}_ord, ${u}_gone, ${u}_eph, '${u}_eph:definer'" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${u}_def, ${u}_ins, ${u}_alt, ${u}_ord, ${u}_gone, ${u}_eph, '${u}_eph:definer', ${u}_ttl" 2>/dev/null
 }
 trap cleanup EXIT
 
@@ -189,6 +189,23 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "ALTER TABLE t6_immutable MODIFY DEFINER = ${u}_def"
 has_definer t6_immutable "${u}_def"
 expect_error SUPPORT_IS_DISABLED "immutable disk" $CLICKHOUSE_CLIENT -q "ALTER TABLE t6_immutable ADD COLUMN c UInt8"
+
+echo "-- writing the TTL needs the grants of the clause"
+$CLICKHOUSE_CLIENT -q "
+    CREATE USER ${u}_ttl;
+    GRANT SELECT, ALTER TTL, ALTER ADD COLUMN, ALTER MODIFY COLUMN ON ${db}.* TO ${u}_ttl;
+    CREATE TABLE t13 (id UInt32, d DateTime, v UInt64) ENGINE = MergeTree ORDER BY id DEFINER = ${u}_def SQL SECURITY DEFINER;
+    CREATE TABLE t13_none (id UInt32, d DateTime) ENGINE = MergeTree ORDER BY id SQL SECURITY NONE;
+    CREATE TABLE t13_plain (id UInt32, d DateTime) ENGINE = MergeTree ORDER BY id;
+"
+expect_error ACCESS_DENIED "SET DEFINER" $CLICKHOUSE_CLIENT --user "${u}_ttl" -q "ALTER TABLE t13 MODIFY TTL d + INTERVAL 1 DAY"
+expect_error ACCESS_DENIED "SET DEFINER" $CLICKHOUSE_CLIENT --user "${u}_ttl" -q "ALTER TABLE t13 ADD COLUMN c UInt8 TTL d + INTERVAL 1 DAY"
+expect_error ACCESS_DENIED "SET DEFINER" $CLICKHOUSE_CLIENT --user "${u}_ttl" -q "ALTER TABLE t13 MODIFY COLUMN v UInt64 TTL d + INTERVAL 1 DAY"
+expect_error ACCESS_DENIED "ALLOW SQL SECURITY NONE" $CLICKHOUSE_CLIENT --user "${u}_ttl" -q "ALTER TABLE t13_none MODIFY TTL d + INTERVAL 1 DAY"
+$CLICKHOUSE_CLIENT --user "${u}_ttl" -q "ALTER TABLE t13_plain MODIFY TTL d + INTERVAL 1 DAY" && echo "modified"
+$CLICKHOUSE_CLIENT --user "${u}_def" -q "ALTER TABLE t13 MODIFY TTL d + INTERVAL 1 DAY" && echo "modified"
+$CLICKHOUSE_CLIENT -q "GRANT SET DEFINER ON ${u}_def TO ${u}_ttl"
+$CLICKHOUSE_CLIENT --user "${u}_ttl" -q "ALTER TABLE t13 MODIFY TTL d + INTERVAL 2 DAY" && echo "modified"
 
 echo "-- ALTER sets the definer of an existing table"
 $CLICKHOUSE_CLIENT -q "

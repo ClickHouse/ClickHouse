@@ -991,10 +991,21 @@ InterpreterAlterQuery::RowExistsColumnKind InterpreterAlterQuery::getRowExistsCo
         : RowExistsColumnKind::Regular;
 }
 
+/// Whether the command writes a TTL expression: `MODIFY TTL`, or a column declaration with a TTL.
+static bool writesTTLExpression(const ASTAlterCommand & command)
+{
+    if (command.type == ASTAlterCommand::MODIFY_TTL)
+        return true;
+    if (command.type == ASTAlterCommand::ADD_COLUMN || command.type == ASTAlterCommand::MODIFY_COLUMN)
+        return command.col_decl && command.col_decl->as<const ASTColumnDeclaration &>().getTTL() != nullptr;
+    return false;
+}
+
 /** `MODIFY QUERY` replaces the body a view executes, and for `SQL SECURITY DEFINER` or `NONE` that body does
   * not run with the caller's privileges. Writing it is the same act of impersonation that `CREATE` and
   * `MODIFY SQL SECURITY` gate behind `SET DEFINER` and `ALLOW SQL SECURITY NONE` in
   * `processSQLSecurityOption`, so it takes the same grants.
+  * The TTL of a MergeTree table with that SQL security runs the same way in merges and mutations, so writing it takes the same grants.
   */
 void InterpreterAlterQuery::addRequiredAccessForModifyQuerySQLSecurity(
     AccessRightsElements & required_access, const StoragePtr & storage) const
@@ -1065,7 +1076,9 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
                 command, alter.getDatabase(), alter.getTable(), row_exists_column_kind, context_for_source,
                 storage && alter.cluster.empty() ? storage->getName() : ""));
 
-        if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
+        const bool writes_body = command.type == ASTAlterCommand::MODIFY_QUERY
+            || (writesTTLExpression(command) && storage && storage->isMergeTree());
+        if (writes_body && !sql_security_is_being_replaced)
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
     }
 
