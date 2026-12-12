@@ -20,21 +20,21 @@ ColumnsDescription SystemMergeTreeSettings<replicated>::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name",        std::make_shared<DataTypeString>(), "Setting name."},
-        {"value",       std::make_shared<DataTypeString>(), "Setting value."},
-        {"default",     std::make_shared<DataTypeString>(), "Setting default value."},
-        {"changed",     std::make_shared<DataTypeUInt8>(), "1 if the setting was explicitly defined in the config or explicitly changed."},
-        {"description", std::make_shared<DataTypeString>(), "Setting description."},
-        {"min",         std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Minimum value of the setting, if any is set via constraints. If the setting has no minimum value, contains NULL."},
-        {"max",         std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Maximum value of the setting, if any is set via constraints. If the setting has no maximum value, contains NULL."},
-        {"disallowed_values",         std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "List of disallowed values"},
-        {"readonly",    std::make_shared<DataTypeUInt8>(),
+        {"name",        make_intrusive<DataTypeString>(), "Setting name."},
+        {"value",       make_intrusive<DataTypeString>(), "Setting value."},
+        {"default",     make_intrusive<DataTypeString>(), "Setting default value."},
+        {"changed",     make_intrusive<DataTypeUInt8>(), "1 if the setting was explicitly defined in the config or explicitly changed."},
+        {"description", make_intrusive<DataTypeString>(), "Setting description."},
+        {"min",         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Minimum value of the setting, if any is set via constraints. If the setting has no minimum value, contains NULL."},
+        {"max",         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Maximum value of the setting, if any is set via constraints. If the setting has no maximum value, contains NULL."},
+        {"disallowed_values",         make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "List of disallowed values"},
+        {"readonly",    make_intrusive<DataTypeUInt8>(),
             "Shows whether the current user can change the setting: "
             "0 — Current user can change the setting, "
             "1 — Current user can't change the setting."
         },
-        {"type",        std::make_shared<DataTypeString>(), "Setting type (implementation specific string value)."},
-        {"is_obsolete", std::make_shared<DataTypeUInt8>(), "Shows whether a setting is obsolete."},
+        {"type",        make_intrusive<DataTypeString>(), "Setting type (implementation specific string value)."},
+        {"is_obsolete", make_intrusive<DataTypeUInt8>(), "Shows whether a setting is obsolete."},
         {"tier", getSettingsTierEnum(), R"(
 Support level for this feature. ClickHouse features are organized in tiers, varying depending on the current status of their
 development and the expectations one might have when using them:

@@ -241,7 +241,7 @@ Strings DatabaseRemote::fetchTablesList(ContextPtr local_context, const String *
     const ProxyClusters clusters = getProxyClusters();
 
     auto sample_block = std::make_shared<const Block>(Block{
-        {ColumnString::create(), std::make_shared<DataTypeString>(), "name"},
+        {ColumnString::create(), make_intrusive<DataTypeString>(), "name"},
     });
 
     String query = fmt::format("SELECT name FROM system.tables WHERE database = {}", quoteString(remote_database));
@@ -1294,6 +1294,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         .supports_settings = false,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
+        .named_collection_argument = true,
     };
 
     const String common_description = R"DOCS_MD(

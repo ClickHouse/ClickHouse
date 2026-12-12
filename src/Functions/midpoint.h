@@ -25,6 +25,7 @@
 #include <base/extended_types.h>
 
 #include <limits>
+#include <optional>
 #include <type_traits>
 
 #if USE_EMBEDDED_COMPILER
@@ -113,7 +114,7 @@ private:
     static void calculateForNumericType(
         auto & result_data,
         const Columns & input_columns,
-        const VectorWithMemoryTracking<const ColumnUInt8::Container *> & input_null_maps,
+        const VectorWithMemoryTracking<std::optional<NullMapView>> & input_null_maps,
         ColumnUInt8::Container & result_null_map_data,
         size_t input_rows_count)
     {
@@ -134,7 +135,7 @@ private:
 
             for (size_t i = 0; i < input_columns.size(); ++i)
             {
-                chassert(input_null_maps[i] != nullptr);
+                chassert(input_null_maps[i].has_value());
 
                 /// Ignore the entries that are NULL so that we can compute average over non-NULLs only.
                 if ((*input_null_maps[i])[row])
@@ -185,7 +186,7 @@ private:
     static void calculateForDecimalType(
         auto & result_data,
         const Columns & input_columns,
-        const VectorWithMemoryTracking<const ColumnUInt8::Container *> & input_null_maps,
+        const VectorWithMemoryTracking<std::optional<NullMapView>> & input_null_maps,
         ColumnUInt8::Container & result_null_map_data,
         size_t input_rows_count)
     {
@@ -203,7 +204,7 @@ private:
 
             for (size_t i = 0; i < input_columns.size(); ++i)
             {
-                chassert(input_null_maps[i] != nullptr);
+                chassert(input_null_maps[i].has_value());
                 if ((*input_null_maps[i])[row])
                     continue;
 
@@ -254,7 +255,7 @@ private:
         Columns columns;
         columns.reserve(converted_columns.size());
 
-        VectorWithMemoryTracking<const ColumnUInt8::Container *> input_null_maps;
+        VectorWithMemoryTracking<std::optional<NullMapView>> input_null_maps;
         ColumnUInt8::MutablePtr result_null_map;
         ColumnUInt8::Container * result_null_map_data = nullptr;
 
@@ -270,7 +271,7 @@ private:
             {
                 const auto * col_nullable = assert_cast<const ColumnNullable *>(col.get());
                 columns.emplace_back(col_nullable->getNestedColumnPtr());
-                input_null_maps.emplace_back(&col_nullable->getNullMapData());
+                input_null_maps.emplace_back(col_nullable->getNullMapData());
             }
         }
         else

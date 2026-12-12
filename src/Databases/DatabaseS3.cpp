@@ -340,6 +340,7 @@ void registerDatabaseS3(DatabaseFactory & factory)
         .supports_arguments = true,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::S3,
+        .named_collection_argument = true,
     }, Documentation{
         .description = R"DOCS_MD(
 The `S3` database engine exposes objects in Amazon S3 and S3-compatible object storage as read-only tables. A table name is resolved as an object URL through the [`s3`](/reference/functions/table-functions/s3) table function.

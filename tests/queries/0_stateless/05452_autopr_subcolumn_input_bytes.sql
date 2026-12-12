@@ -98,7 +98,7 @@ JOIN on_disk ON on_disk.table = multiIf(
     startsWith(log_comment, '05452_wide_single_stream'), 't_wide_single_stream',
     startsWith(log_comment, '05452_nested'), 't_nested',
     't_wide')
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
     AND log_comment IN ('05452_wide', '05452_wide_single_stream', '05452_compact', '05452_renamed',
         '05452_nested_shared_stream', '05452_wide_single_stream_full_and_size')
     AND type = 'QueryFinish'
@@ -108,7 +108,7 @@ ORDER BY log_comment;
 -- for `n.a.size0` is at least the shared offsets of the wide part, and at most the whole part.
 WITH
     (SELECT ProfileEvents['RuntimeDataflowStatisticsInputBytes'] FROM system.query_log
-     WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+     WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
         AND log_comment = '05452_nested_compact' AND type = 'QueryFinish') AS compact,
     (SELECT sum(subcolumns.data_compressed_bytes[indexOf(subcolumns.names, 'size0')]) FROM system.parts_columns
      WHERE database = currentDatabase() AND table = 't_nested' AND active AND column = 'n.a') AS offsets,
@@ -119,10 +119,10 @@ SELECT compact BETWEEN offsets * 0.8 AND part_bytes * 1.25 AS nested_compact_off
 -- What is read next to the offsets is the data of `n.b`, which is at most the size the part gives `n.b`.
 WITH
     (SELECT ProfileEvents['RuntimeDataflowStatisticsInputBytes'] FROM system.query_log
-     WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+     WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
         AND log_comment = '05452_nested_offsets_and_full' AND type = 'QueryFinish') AS offsets_and_full,
     (SELECT ProfileEvents['RuntimeDataflowStatisticsInputBytes'] FROM system.query_log
-     WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+     WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
         AND log_comment = '05452_nested_shared_stream' AND type = 'QueryFinish') AS offsets,
     (SELECT sum(column_data_compressed_bytes) FROM system.parts_columns
      WHERE database = currentDatabase() AND table = 't_nested' AND active AND column = 'n.b') AS n_b_bytes
@@ -191,7 +191,7 @@ FROM
 (
     SELECT extract(log_comment, '05452_cache_(\\w+)_\\d') AS part_type, ProfileEvents['RuntimeDataflowStatisticsInputBytes'] AS input_bytes
     FROM system.query_log
-    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
         AND log_comment LIKE '05452\\_cache\\_%' AND type = 'QueryFinish'
 )
 GROUP BY part_type
@@ -202,7 +202,7 @@ WITH
      WHERE database = currentDatabase() AND table = 't_skew_wide' AND active) AS wide_bytes
 SELECT log_comment, ProfileEvents['RuntimeDataflowStatisticsInputBytes'] BETWEEN 1000 * 1024 * 0.8 AND wide_bytes * 1.25 AS large_values_priced
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
     AND log_comment LIKE '05452\\_skew\\_%' AND type = 'QueryFinish'
 ORDER BY log_comment;
 
@@ -214,7 +214,7 @@ WITH
 SELECT log_comment, ProfileEvents['RuntimeDataflowStatisticsInputBytes']
     BETWEEN 1 AND if(log_comment = '05452_one_block_wide', wide_bytes, compact_bytes) AS block_counted_once
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
     AND log_comment LIKE '05452\\_one\\_block\\_%' AND type = 'QueryFinish'
 ORDER BY log_comment;
 

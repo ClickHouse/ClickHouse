@@ -134,7 +134,6 @@ public:
 
     /// Subscribes for changes of a specific entry.
     scope_guard subscribeForChanges(const UUID & id, const OnChangedHandler & handler) const;
-    scope_guard subscribeForChanges(const std::vector<UUID> & ids, const OnChangedHandler & handler) const;
 
     AuthResult authenticate(const Credentials & credentials, const Poco::Net::IPAddress & address, const ClientInfo & client_info) const;
 
@@ -351,6 +350,7 @@ private:
         const String & destination_storage_name) TSA_REQUIRES(access_entities_mutex);
     bool removeImpl(const UUID & id, bool throw_if_not_exists) override;
     bool updateImpl(const UUID & id, const UpdateFunc & update_func, bool throw_if_not_exists) override;
+    void removeReferencesToRemovedIDs(const std::unordered_set<UUID> & removed_ids) override;
 
     mutable std::mutex access_entities_mutex;
 

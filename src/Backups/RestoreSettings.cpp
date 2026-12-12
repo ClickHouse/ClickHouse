@@ -178,6 +178,7 @@ namespace
     using SettingFieldRestoreUDFCreationMode = SettingFieldRestoreAccessCreationMode;
     using SettingFieldRestoreNamedCollectionCreationMode = SettingFieldRestoreAccessCreationMode;
     using SettingFieldRestoreWorkloadsAndResourcesCreationMode = SettingFieldRestoreAccessCreationMode;
+    using SettingFieldRestoreHandlerCreationMode = SettingFieldRestoreAccessCreationMode;
 }
 
 #if CLICKHOUSE_CLOUD
@@ -213,6 +214,7 @@ namespace
     M(RestoreUDFCreationMode, create_function) \
     M(RestoreNamedCollectionCreationMode, create_named_collection) \
     M(RestoreWorkloadsAndResourcesCreationMode, create_workloads_and_resources) \
+    M(RestoreHandlerCreationMode, create_handler) \
     M(Bool, allow_azure_native_copy) \
     M(Bool, allow_s3_native_copy) \
     M(Bool, use_same_s3_credentials_for_base_backup) \

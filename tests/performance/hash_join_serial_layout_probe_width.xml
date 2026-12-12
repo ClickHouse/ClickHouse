@@ -5,6 +5,8 @@
 
     <query>SELECT r.v, count(), sum(l.number) FROM numbers(60000000) AS l INNER JOIN hash_join_probe_width_dim AS r ON l.number % 1000 = r.k GROUP BY r.v FORMAT Null</query>
     <query>SELECT l.number, r.v FROM numbers(10000000) AS l INNER JOIN hash_join_probe_width_dim AS r ON l.number % 1000 = r.k QUALIFY row_number() OVER (PARTITION BY r.k ORDER BY l.number DESC) = 1 FORMAT Null</query>
+    <!-- A probe of two streams, widened from the second run on by the rows of the previous run. -->
+    <query>SELECT r.v, count(), sum(l.number) FROM (SELECT number FROM numbers(30000000) UNION ALL SELECT number FROM numbers(30000000)) AS l INNER JOIN hash_join_probe_width_dim AS r ON l.number % 1000 = r.k GROUP BY r.v FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS hash_join_probe_width_dim</drop_query>
 </test>

@@ -26,13 +26,13 @@ StorageSystemSymbols::StorageSystemSymbols(const StorageID & table_id_)
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(ColumnsDescription(
     {
-        {"symbol", std::make_shared<DataTypeString>(), "Symbol name in the binary. It is mangled. You can apply demangle(symbol) to obtain a readable name."},
+        {"symbol", make_intrusive<DataTypeString>(), "Symbol name in the binary. It is mangled. You can apply demangle(symbol) to obtain a readable name."},
 #if USE_XRAY
-        {"symbol_demangled", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Demangled symbol used for XRay instrumentation."},
-        {"function_id", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>()), "Function ID in the XRay instrumentation map."},
+        {"symbol_demangled", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Demangled symbol used for XRay instrumentation."},
+        {"function_id", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt32>()), "Function ID in the XRay instrumentation map."},
 #endif
-        {"address_begin", std::make_shared<DataTypeUInt64>(), "Start address of the symbol, as an offset inside the main executable."},
-        {"address_end", std::make_shared<DataTypeUInt64>(), "End address of the symbol, as an offset inside the main executable."},
+        {"address_begin", make_intrusive<DataTypeUInt64>(), "Start address of the symbol, as an offset inside the main executable."},
+        {"address_end", make_intrusive<DataTypeUInt64>(), "End address of the symbol, as an offset inside the main executable."},
     }));
     storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
@@ -41,8 +41,8 @@ StorageSystemSymbols::StorageSystemSymbols(const StorageID & table_id_)
 VirtualColumnsDescription StorageSystemSymbols::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 

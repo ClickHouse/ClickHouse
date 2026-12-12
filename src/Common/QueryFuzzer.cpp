@@ -2994,6 +2994,7 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
            "ZXC",
            "GDeflate",
            "MinLZ",
+           "MISA77",
            "AES_128_GCM_SIV",
            "AES_256_GCM_SIV",
            "Delta",
@@ -3055,6 +3056,12 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
             /// Optional compression level: -1, 1 or 2; default is 1.
             const UInt64 level = fuzz_rand() % 3;
             return makeASTFunction("MinLZ", level == 0 ? make_intrusive<ASTLiteral>(Int64(-1)) : make_intrusive<ASTLiteral>(level));
+        }
+        else if (chosen == "MISA77" && fuzz_rand() % 2 == 0)
+        {
+            /// Optional compression level: 1 to 6 (pure LZ) or 11 to 13 (with entropy coding); default is 3.
+            const UInt64 level = fuzz_rand() % 9;
+            return makeASTFunction("MISA77", make_intrusive<ASTLiteral>(level < 6 ? level + 1 : level + 5));
         }
         else if ((chosen == "Delta" || chosen == "DoubleDelta" || chosen == "Gorilla") && fuzz_rand() % 2 == 0)
         {
@@ -3581,7 +3588,7 @@ void QueryFuzzer::fuzzIndexDeclaration(ASTIndexDeclaration & index)
         add_missing_param("dictionary_block_frontcoding_compression", UInt64(fuzz_rand() % 2));
         add_missing_param("posting_list_block_size", UInt64(fuzz_rand() % 2048 + 1));
         add_missing_param("posting_list_codec", String(pickRandomly(fuzz_rand, posting_list_codecs)));
-        /// `support_phrase_search = 1` requires the `allow_experimental_text_index_phrase_search` MergeTree setting.
+        /// `support_phrase_search = 1` requires the `enable_text_index_phrase_search` MergeTree setting.
         add_missing_param("support_phrase_search", UInt64(fuzz_rand() % 2));
 
         /// `preprocessor` transforms the column before tokenization, `postprocessor` each token.
@@ -10088,6 +10095,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 Type::CLEAR_TEXT_INDEX_CACHES,
                 Type::CLEAR_MMAP_CACHE,
                 Type::CLEAR_QUERY_CONDITION_CACHE,
+                Type::CLEAR_AI_CALL_RESULT_CACHE,
                 Type::CLEAR_COMPILED_EXPRESSION_CACHE,
                 Type::CLEAR_ICEBERG_METADATA_CACHE,
                 Type::CLEAR_PAGE_CACHE,

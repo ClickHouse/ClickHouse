@@ -37,6 +37,7 @@ public:
     /// differ from the view's declared ones, so a rewritten `arr.size0` may not resolve there.
     bool supportsOptimizationToSubcolumns() const override { return false; }
     bool supportsColumnsWithDynamicStructure() const override { return true; }
+    bool supportsQuantizedCodec() const override { return true; }
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
 

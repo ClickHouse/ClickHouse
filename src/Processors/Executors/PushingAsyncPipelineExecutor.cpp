@@ -158,7 +158,6 @@ void PushingAsyncPipelineExecutor::start()
     data->executor = createExecutor(pipeline.processors, pipeline.process_list_element);
     data->executor->setReadProgressCallback(pipeline.getReadProgressCallback());
     data->executor->setStepProfiler(pipeline.getStepProfiler());
-    data->executor->setRemovedProcessorProfiles(pipeline.removed_processor_profiles);
     data->source = pushing_source.get();
 
     auto func = [&]()

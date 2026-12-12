@@ -40,7 +40,7 @@ struct MultiMatchAllIndicesImpl
 
     static auto getReturnType()
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     }
 
     static void vectorConstant(
