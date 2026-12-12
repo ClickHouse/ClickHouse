@@ -44,7 +44,7 @@ $CLICKHOUSE_CLIENT -m -q "
     --     Some TTL values were not calculated for part 201701_487_641_3. Will calculate them forcefully during merge.
     --
     -- Let's ensure that this is not happen anymore:
-    select count()>0, countIf(message LIKE '%TTL%') from this_text_log;
+    select count()>0, countIf(message LIKE '%Some TTL values were not calculated%') from this_text_log;
 
     drop table ttl_02262;
     drop table this_text_log;

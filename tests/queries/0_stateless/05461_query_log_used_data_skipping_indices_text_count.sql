@@ -7,6 +7,8 @@ SET use_query_condition_cache = 0;
 SET use_statistics_for_part_pruning = 0;
 -- the text index count optimization needs it
 SET optimize_trivial_count_query = 1;
+-- `ReadFromTextIndexCount` is not used in a plan that can be serialized
+SET serialize_query_plan = 0;
 SET query_plan_direct_read_from_text_index = 1;
 SET optimize_use_implicit_projections = 0;
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;

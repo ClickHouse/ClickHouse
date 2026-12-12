@@ -1,5 +1,6 @@
--- Tags: zookeeper, no-replicated-database
+-- Tags: zookeeper, no-replicated-database, no-distributed-plan
 --       no-replicated-database: the replicated table has its own Keeper path, and the test creates a Replicated database.
+--       no-distributed-plan: the TTL subquery crashes the server, https://github.com/ClickHouse/ClickHouse/issues/138292
 
 -- ALTER TABLE ... MODIFY TTL accepts only a TTL that the table can be loaded with. A table is loaded with its TTL
 -- analyzed in the global context, so a subquery of the TTL cannot read anything that exists only for the query or

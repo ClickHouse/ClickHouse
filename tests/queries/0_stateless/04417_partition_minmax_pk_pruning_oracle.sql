@@ -1,4 +1,5 @@
--- Tags: long
+-- Tags: long, no-distributed-plan
+-- Tag no-distributed-plan: the query does not finish after it returns its result, https://github.com/ClickHouse/ClickHouse/issues/139480
 
 -- Differential (oracle) test for `use_partition_minmax_for_primary_key_pruning`.
 --

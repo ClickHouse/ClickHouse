@@ -1,4 +1,5 @@
--- Tags: long
+-- Tags: long, no-distributed-plan
+-- no-distributed-plan: the 512 branches make hundreds of stages, whose tasks use up the threads of the server and it aborts, https://github.com/ClickHouse/ClickHouse/issues/138921
 -- A `JOIN` converted to `IN` puts the plan of its set back into the plan it was extracted from.
 -- The set plan must not copy the resources of the whole plan, or every conversion would add another copy.
 

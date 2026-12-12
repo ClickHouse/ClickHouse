@@ -13,6 +13,8 @@ node = cluster.add_instance(
     user_configs=["configs/users.xml"],
     with_postgres=True,
     stay_alive=True,
+    # A worker cannot read a `MaterializedPostgreSQL` table: https://github.com/ClickHouse/ClickHouse/issues/138311
+    use_make_distributed_plan=False,
 )
 
 # A host that `remote_url_allow_hosts` does not permit (only `postgres1` is allowed,

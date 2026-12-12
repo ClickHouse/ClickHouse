@@ -1,3 +1,6 @@
+-- Tags: no-distributed-plan
+-- Tag no-distributed-plan: the query hangs when the pipeline narrows the two streams of the distributed result into one, https://github.com/ClickHouse/ClickHouse/issues/138965
+
 -- `max_streams_for_union_step = 1` makes `narrowPipe` glue every output port of the UNION behind a
 -- single `ConcatProcessor`, which demands its inputs one at a time. A `ScatterByPartitionTransform`
 -- above such a Concat used to wedge the pipeline: it cannot consume its next chunk until every

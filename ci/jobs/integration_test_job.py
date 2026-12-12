@@ -1648,6 +1648,7 @@ def main():
     job_params = args.options.split(",") if args.options else []
     job_params = [to.strip() for to in job_params]
     use_distributed_plan = False
+    use_make_distributed_plan = False
     use_database_disk = False
     is_flaky_check = False
     is_bugfix_validation = False
@@ -1707,6 +1708,8 @@ tar -czf ./ci/tmp/logs.tar.gz \
                 is_sanitizer_build = True
         elif to == "distributed plan":
             use_distributed_plan = True
+        elif to == "make distributed plan":
+            use_make_distributed_plan = True
         elif to == "db disk":
             use_database_disk = True
         elif to == "flaky":
@@ -2123,6 +2126,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
         "CLICKHOUSE_BINARY": clickhouse_path,  # some test cases support alternative binary location
         "CLICKHOUSE_TESTS_CLIENT_BIN_PATH": clickhouse_path,
         "CLICKHOUSE_USE_DISTRIBUTED_PLAN": "1" if use_distributed_plan else "0",
+        "CLICKHOUSE_USE_MAKE_DISTRIBUTED_PLAN": "1" if use_make_distributed_plan else "0",
         "CLICKHOUSE_USE_DATABASE_DISK": "1" if use_database_disk else "0",
         # Read by tests/integration/helpers/cluster.py: the references this job pulled. A reference
         # outside this set was not fetched here and may be a stale floating tag, so it is pulled.

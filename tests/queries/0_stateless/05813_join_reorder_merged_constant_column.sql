@@ -1,3 +1,6 @@
+-- Tags: no-distributed-plan
+--       no-distributed-plan: the reordered join aborts the distributed plan, https://github.com/ClickHouse/ClickHouse/issues/139008
+
 -- A constant column of a subquery whose projection is merged into the reordered join must keep its value
 -- in the rows an outer join pads.
 
