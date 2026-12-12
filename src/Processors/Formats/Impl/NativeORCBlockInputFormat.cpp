@@ -3951,24 +3951,24 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     return make_intrusive<DataTypeTuple>(types, names);
 }
 
-/// The requested element types of a map's whole `keys` and `values` (the first request of a side), and whether another
-/// request (a `key_<k>`, a path below a side, a side requested twice) needs the whole map.
+/// The requested element types of a map's whole `keys` and `values` (the first request of a side) from the requested
+/// paths below the map, and whether another path (a `key_<k>`, a path below a side, a side requested twice) needs the whole map.
 struct ORCMapRequests
 {
     std::array<DataTypePtr, 2> sides;
     bool whole_map = false;
 };
 
-static ORCMapRequests getORCMapRequests(const NamesAndTypesList & requests, const String & root, bool ignore_case)
+static ORCMapRequests getORCMapRequests(const NamesAndTypesList & subcolumns, bool ignore_case)
 {
     ORCMapRequests result;
-    for (const auto & request : requests)
+    for (const auto & subcolumn : subcolumns)
     {
-        const String name = request.name.substr(root.size() + 1);
-        const auto is = [&](std::string_view subcolumn) { return ignore_case ? boost::iequals(name, subcolumn) : name == subcolumn; };
+        const String & name = subcolumn.name;
+        const auto is = [&](std::string_view side_name) { return ignore_case ? boost::iequals(name, side_name) : name == side_name; };
         if (is("size0"))
             continue;
-        const auto * array_type = typeid_cast<const DataTypeArray *>(request.type.get());
+        const auto * array_type = typeid_cast<const DataTypeArray *>(subcolumn.type.get());
         const size_t side = is("keys") ? 0 : 1;
         if (!array_type || (side == 1 && !is("values")) || result.sides[side])
         {
@@ -4061,30 +4061,25 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     /// A request that a file column of the same name answers is read as that column, not as a map subcolumn.
                     else if (!column_mapper && orc_kind == ORC::MAP)
                     {
-                        const auto & map_type = *orc_column_with_type.second;
-                        const auto is_map_request = [&](const String & name, const String & root)
-                        {
-                            return find_orc_column(name) == name_to_column_ptr.end()
-                                && isORCSubcolumn(map_type, name.substr(root.size() + 1), format_settings);
-                        };
+                        /// The read is shared by the requests under every spelling of the root that resolves to this field.
                         NamesAndTypesList map_requests;
-                        for (const auto & request : nested_columns)
-                            if (is_map_request(request.name, nested_table_name))
-                                map_requests.push_back(request);
-                        auto map = getORCMapRequests(map_requests, nested_table_name, case_insensitive_matching);
-                        /// The read is shared with the requests under another spelling of the root, so it keeps both sides for them.
-                        if (case_insensitive_matching)
+                        for (const auto & request : header)
                         {
-                            for (const auto & request : header)
+                            const String root = Nested::extractTableName(request.name);
+                            if (root == request.name)
+                                continue;
+                            if (root != nested_table_name)
                             {
-                                const String root = Nested::extractTableName(request.name);
-                                if (root == nested_table_name || root == request.name || !is_map_request(request.name, root))
+                                auto root_it = find_orc_column(root);
+                                if (root_it == name_to_column_ptr.end() || root_it->first != resolved_nested_table_name)
                                     continue;
-                                if (auto root_it = find_orc_column(root);
-                                    root_it != name_to_column_ptr.end() && root_it->first == resolved_nested_table_name)
-                                    map.whole_map = true;
                             }
+                            String subcolumn = request.name.substr(root.size() + 1);
+                            if (find_orc_column(request.name) == name_to_column_ptr.end()
+                                && isORCSubcolumn(*orc_column_with_type.second, subcolumn, format_settings))
+                                map_requests.emplace_back(std::move(subcolumn), request.type);
                         }
+                        auto map = getORCMapRequests(map_requests, case_insensitive_matching);
                         if (!map.whole_map)
                             map_sides = map.sides;
                         else if (map.sides[0] && map.sides[1])

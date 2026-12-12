@@ -42,3 +42,8 @@ SELECT ip.values FROM file(currentDatabase() || '_I.orc', ORC, 'ip Nested(keys S
 SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, `t.values` Array(DateTime64(3, \'UTC\')), `t.q` UInt8') ORDER BY id;
 INSERT INTO FUNCTION file(currentDatabase() || '_D.orc', ORC) SELECT map('k', toIPv6('::1')) AS m, map('K', toIPv6('::2')) AS M;
 SELECT * FROM file(currentDatabase() || '_D.orc', ORC, '`m.values` Array(IPv6), `M.keys` Array(String)') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+-- Both sides requested whole next to a request that needs the whole map: the map is decoded with the sides' types.
+SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, `t.keys` Array(String), `t.values` Array(DateTime64(3, \'UTC\')), `t.key_k` DateTime64(3, \'UTC\')') ORDER BY id;
+-- Requests under two spellings of one map root share its side read; two fields that differ only by case do not.
+SELECT * FROM file(currentDatabase() || '_I.orc', ORC, '`ipk.values` Array(UInt8), `IPK.keys` Array(IPv6)') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+SELECT m.values, length(M.values[1]) FROM file(currentDatabase() || '_D.orc', ORC, '`m.values` Array(IPv6), `M.values` Array(String)') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
