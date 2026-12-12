@@ -221,7 +221,7 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
 
     for (const auto & [column_name, _] : table_expression_data.column_names_and_types)
     {
-        if (table_expression_data.subcolumn_names.contains(column_name))
+        if (table_expression_data.isSubcolumnName(column_name))
             continue;
 
         Identifier column_identifier(column_name);
