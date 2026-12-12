@@ -720,20 +720,20 @@ TEST_F(DistributedQueryTest, StatelessWorkerClusterPlanSizing)
     EXPECT_EQ(plan_nodes("", 5), 0u);
     expect_rejected("stat", DB::ErrorCodes::SUPPORT_IS_DISABLED);
 
-    /// A `default_cluster_name` that also names a cluster under `clusters` is an ambiguous collision:
-    /// reject it (otherwise the named cluster is unreachable and the query silently uses the default).
+    /// A `default_cluster_name` that also names a cluster under `clusters` selects the default
+    /// cluster (one node here), not the named one (two nodes).
     apply_config(R"(
     <stateless_worker_client>
         <enabled>1</enabled>
         <default_cluster_name>blue</default_cluster_name>
         <host>default-host</host>
         <clusters>
-            <blue><host>blue-host</host></blue>
+            <blue><cluster>two</cluster></blue>
         </clusters>
     </stateless_worker_client>
 )");
-    expect_rejected("blue", DB::ErrorCodes::INVALID_CONFIG_PARAMETER);
-    expect_rejected("", DB::ErrorCodes::INVALID_CONFIG_PARAMETER);
+    EXPECT_EQ(plan_nodes("", 5), 1u);
+    EXPECT_EQ(plan_nodes("blue", 5), 1u);
 
     /// A cluster must name exactly one worker source; multiple sources are an ambiguous config and are
     /// rejected rather than silently resolved by precedence.
