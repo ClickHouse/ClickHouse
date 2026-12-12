@@ -30,6 +30,30 @@ constexpr T sentinel(int direction)
 
 }
 
+int ITopKThresholdTracker::compareRows(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row) const
+{
+    const int res = sort_desc.collator
+        ? lhs.compareAtWithCollation(lhs_row, rhs_row, rhs, sort_desc.nulls_direction, *sort_desc.collator)
+        : lhs.compareAt(lhs_row, rhs_row, rhs, sort_desc.nulls_direction);
+    return sort_desc.direction * res;
+}
+
+size_t ITopKThresholdTracker::findBestRow(const IColumn & column) const
+{
+    chassert(!column.empty());
+    if (!sort_desc.collator)
+    {
+        if (auto best_row = findTopKBestRowOfNumbers(column, 0, column.size(), sort_desc.direction))
+            return *best_row;
+    }
+
+    size_t best_row = 0;
+    for (size_t row = 1; row < column.size(); ++row)
+        if (compareRows(column, row, column, best_row) < 0)
+            best_row = row;
+    return best_row;
+}
+
 template <typename T>
 TopKThresholdTrackerNumeric<T>::TopKThresholdTrackerNumeric(const SortColumnDescription & sort_desc_, DataTypePtr data_type_)
     : ITopKThresholdTracker(sort_desc_, std::move(data_type_))
