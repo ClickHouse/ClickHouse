@@ -1,6 +1,10 @@
 -- An empty LowCardinality column nested in an Array or a Variant adopts the shared dictionary of a block read
 -- from a Wide part, so the block in the Buffer gets smaller after the insert.
 
+-- Both inserts of a table have to stay in its buffer. With parallel replicas an `INSERT ... SELECT` can run on another
+-- replica, where it has another identity, and the rows of another identity are flushed first: here into the `Null` table.
+SET parallel_distributed_insert_select = 0;
+
 DROP TABLE IF EXISTS t_buffer_lc_array;
 DROP TABLE IF EXISTS t_buffer_lc_array_src;
 DROP TABLE IF EXISTS t_buffer_lc_variant;
