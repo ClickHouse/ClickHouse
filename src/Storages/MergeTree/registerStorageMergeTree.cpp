@@ -2246,7 +2246,7 @@ TTL d + INTERVAL 1 MONTH GROUP BY k1, k2 SET x = max(x), y = min(y);
 
 ### SQL security of TTL {#mergetree-ttl-sql-security}
 
-A TTL can read other tables: through a subquery in `WHERE` or in `GROUP BY ... SET`, `dictGet` or `joinGet`.
+A TTL can read other tables: through a subquery in `WHERE`, `dictGet` or `joinGet`.
 Since version 26.12, `DEFINER` names the user that merges and mutations run these TTL expressions as:
 
 ```sql
@@ -2267,7 +2267,6 @@ DEFINER = alice SQL SECURITY DEFINER;
 - If the definer lacks access, the merge or mutation fails with `ACCESS_DENIED`. `SYSTEM STOP TTL MERGES` lets the other merges proceed. A grant or `ALTER TABLE events MODIFY SQL SECURITY NONE` lets the TTL merges run again.
 - `SQL SECURITY NONE` requires the `ALLOW SQL SECURITY NONE` privilege. Naming another user requires the `SET DEFINER` privilege.
 - `SQL SECURITY INVOKER` is not supported: merges and mutations have no invoker.
-- Qualify the tables in the TTL with their database. A table without one is looked up in the default database of the definer.
 - The definer cannot be dropped while the table exists.
 - To set the definer of an existing table, use `ALTER TABLE events MODIFY DEFINER = alice`. It cannot be combined with other commands.
 - A server older than 26.12 cannot load a table with the clause.
