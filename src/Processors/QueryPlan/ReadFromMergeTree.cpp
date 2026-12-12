@@ -6296,6 +6296,16 @@ void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineS
         distributed_read_task_buckets.push_back(std::move(bucket));
     }
 
+    /// The bucket of a read without FINAL names each part once, because its parts are matched to the local parts by name.
+    if (!isQueryWithFinal())
+    {
+        NameSet bucket_parts;
+        for (const auto & part_desc : distributed_read_task_buckets.front().marks)
+            if (!bucket_parts.insert(part_desc.info.getPartNameV1()).second)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Distributed read: part {} is named more than once in the bucket", part_desc.info.getPartNameV1());
+    }
+
     /// Every range is installed as it is, so it must lie within its part. A part this replica does not have
     /// is reported where the marks are matched to the local parts.
     UnorderedMapWithMemoryTracking<String, size_t> marks_count_by_part;
