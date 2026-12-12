@@ -787,28 +787,23 @@ bool IMergeTreeReader::admitStripeToColumnsCache(size_t stripe)
     return stripe_admission->second;
 }
 
-bool IMergeTreeReader::isColumnsCacheRunDropped(const ColumnsCache::MappedPtr & existing, size_t first_mark, size_t end_mark) const
-{
-    /// A run disjoint from the entry, with a gap between them, replaces it only if it has more rows. A run that
-    /// touches or overlaps the entry is merged with it.
-    return existing
-        && (end_mark < existing->first_mark || existing->end_mark < first_mark)
-        && data_part_info_for_read->getIndexGranularity().getRowsCountInRange(first_mark, end_mark) <= existing->rows;
-}
-
 bool IMergeTreeReader::columnsCacheKeepsRun(const ColumnsCache::MappedPtr & existing, size_t first_mark, size_t end_mark, size_t bytes) const
 {
-    /// A run that touches or overlaps the entry is merged with it: the rows of the entry outside the run come on top, at
-    /// the weight per row of the entry.
+    /// The run is merged with the entry: the rows of the entry outside the run come on top, at the weight per row of
+    /// the entry.
     size_t weight = bytes;
-    if (existing && existing->rows && end_mark >= existing->first_mark && existing->end_mark >= first_mark)
+    if (existing && existing->rows)
     {
         const auto & index_granularity = data_part_info_for_read->getIndexGranularity();
         size_t rows_outside = 0;
-        if (existing->first_mark < first_mark)
-            rows_outside += index_granularity.getRowsCountInRange(existing->first_mark, first_mark);
-        if (end_mark < existing->end_mark)
-            rows_outside += index_granularity.getRowsCountInRange(end_mark, existing->end_mark);
+        for (size_t i = 0; i < existing->numRuns(); ++i)
+        {
+            const auto run = existing->getRun(i);
+            if (run.first_mark < first_mark)
+                rows_outside += index_granularity.getRowsCountInRange(run.first_mark, std::min(run.end_mark, first_mark));
+            if (end_mark < run.end_mark)
+                rows_outside += index_granularity.getRowsCountInRange(std::max(run.first_mark, end_mark), run.end_mark);
+        }
         weight += static_cast<size_t>(static_cast<double>(ColumnsCacheWeightFunction{}(*existing)) * static_cast<double>(rows_outside)
             / static_cast<double>(existing->rows));
     }
@@ -871,12 +866,16 @@ void IMergeTreeReader::serveRowsFromColumnsCacheEntry(
     const ColumnsCacheEntry & entry, size_t pos, size_t row_begin, size_t rows, MutableColumns & res_columns, Columns & shared_columns) const
 {
     const IColumn & cached_column = *entry.column;
-    if (row_begin < entry.row_begin || entry.row_begin + cached_column.size() < row_begin + rows)
+    const auto offset_of_rows = entry.findRows(row_begin, rows);
+    if (!offset_of_rows || *offset_of_rows + rows > cached_column.size())
+    {
+        const auto last_run = entry.getRun(entry.numRuns() - 1);
         throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Columns cache entry of column {} of part {} holds rows [{}, {}), but rows [{}, {}) are requested",
+            "Columns cache entry of column {} of part {} holds {} rows of [{}, {}) in {} runs of granules, but rows [{}, {}) are requested",
             requested_column_names[pos], columns_cache_part_name,
-            entry.row_begin, entry.row_begin + cached_column.size(), row_begin, row_begin + rows);
-    const size_t offset = row_begin - entry.row_begin;
+            cached_column.size(), entry.row_begin, last_run.row_begin + last_run.rows, entry.numRuns(), row_begin, row_begin + rows);
+    }
+    const size_t offset = *offset_of_rows;
 
     const bool whole_entry_to_empty_column = !res_columns[pos] && !shared_columns[pos] && offset == 0 && rows == cached_column.size();
     if (rows_kept_by_filter && !whole_entry_to_empty_column

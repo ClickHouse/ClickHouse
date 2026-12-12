@@ -36,6 +36,11 @@ namespace ProfileEvents
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 template class CacheBase<ColumnsCacheKey, ColumnsCacheEntry, ColumnsCacheKeyHash, ColumnsCacheWeightFunction>;
 
 namespace
@@ -218,6 +223,7 @@ ColumnsCacheEntry::~ColumnsCacheEntry()
     String().swap(part_name);
     String().swap(column_name);
     source.reset();
+    VectorWithMemoryTracking<Run>().swap(runs);
 
     /// A column the query read and the cache did not admit is the query's, released as such.
     if (!column || !owned_by_server.load(std::memory_order_relaxed))
@@ -381,61 +387,134 @@ UInt64 ColumnsCache::getInvalidationGeneration(const UUID & table_uuid)
     return currentGeneration(table_uuid);
 }
 
-ColumnsCache::MappedPtr ColumnsCache::mergeEntries(const MappedPtr & existing, const MappedPtr & incoming)
+ColumnsCache::MappedPtr ColumnsCache::mergeEntries(const MappedPtr & existing, const std::vector<MappedPtr> & incoming)
 {
-    if (!existing)
-        return incoming;
+    /// The entry of the cache first: where several entries have a row, it is taken from the first of them.
+    std::vector<const ColumnsCacheEntry *> sources;
+    sources.reserve(incoming.size() + 1);
+    if (existing)
+        sources.push_back(existing.get());
+    for (const auto & entry : incoming)
+        sources.push_back(entry.get());
 
-    /// Nothing new: the cache holds these granules already.
-    if (existing->coversMarks(incoming->first_mark, incoming->end_mark))
-        return nullptr;
+    const auto holds_granules_of = [](const ColumnsCacheEntry & holder, const ColumnsCacheEntry & entry)
+    {
+        for (size_t i = 0; i < entry.numRuns(); ++i)
+        {
+            const auto run = entry.getRun(i);
+            if (!holder.coversMarks(run.first_mark, run.end_mark))
+                return false;
+        }
+        return true;
+    };
 
-    /// The new entry holds everything the existing one does, and more.
-    if (incoming->coversMarks(existing->first_mark, existing->end_mark))
-        return incoming;
+    /// One of the entries holds every granule of the others. If it is the one of the cache, there is nothing new.
+    /// If it is a new one, it is stored as it is, without a copy: a read of a whole stripe, or the only run of a
+    /// stripe that the cache has nothing of.
+    for (size_t i = 0; i < sources.size(); ++i)
+    {
+        bool holds_all = true;
+        for (size_t j = 0; j < sources.size() && holds_all; ++j)
+            holds_all = i == j || holds_granules_of(*sources[i], *sources[j]);
+        if (holds_all)
+            return existing && i == 0 ? nullptr : incoming[i - (existing ? 1 : 0)];
+    }
 
-    /// Disjoint with a gap between them: only one of them can be kept. The larger wins, and the
-    /// existing one is kept on a tie, so that two reads writing the halves of a stripe in turns
-    /// do not evict each other's entry.
-    if (incoming->end_mark < existing->first_mark || existing->end_mark < incoming->first_mark)
-        return incoming->rows > existing->rows ? incoming : nullptr;
+    /// Otherwise the union of the runs of all of them. Runs that overlap or touch make one run; runs with granules
+    /// that nobody has read between them stay apart, see `ColumnsCacheEntry::runs`. The same part, the same
+    /// column and the same schema, so the rows agree where the entries overlap.
+    std::vector<ColumnsCacheEntry::Run> united;
+    for (const auto * source : sources)
+        for (size_t i = 0; i < source->numRuns(); ++i)
+            united.push_back(source->getRun(i));
+    std::sort(united.begin(), united.end(), [](const auto & lhs, const auto & rhs) { return lhs.first_mark < rhs.first_mark; });
 
-    /// Overlapping or adjacent: the union, made of the rows of the existing entry and the rows
-    /// of the new one beyond it on either side. The same part, the same column and the same
-    /// schema, so the rows agree where the two overlap. The cache builds it, so it is the
-    /// server's from the start, not the query's that happens to write the other half: `setMany`
-    /// runs under `MemoryTrackerBlockerInThread`.
+    size_t num_united = 0;
+    for (const auto & run : united)
+    {
+        if (num_united && run.first_mark <= united[num_united - 1].end_mark)
+        {
+            auto & last = united[num_united - 1];
+            if (run.end_mark > last.end_mark)
+            {
+                last.end_mark = run.end_mark;
+                last.rows = run.row_begin + run.rows - last.row_begin;
+            }
+        }
+        else
+            united[num_united++] = run;
+    }
+    united.resize(num_united);
+
+    /// The cache builds the union, so it is the server's from the start, not the query's that happens to write
+    /// a part of it: `setMany` runs under `MemoryTrackerBlockerInThread`.
+    const auto & prototype = *sources.front();
     auto merged = makeColumnsCacheEntry();
     merged->owned_by_server.store(true, std::memory_order_relaxed);
-    merged->table_uuid = existing->table_uuid;
-    merged->part_name = existing->part_name;
-    merged->column_name = existing->column_name;
-    merged->schema_identity = existing->schema_identity;
-    merged->key = existing->key;
-    merged->first_mark = std::min(existing->first_mark, incoming->first_mark);
-    merged->end_mark = std::max(existing->end_mark, incoming->end_mark);
-    merged->row_begin = std::min(existing->row_begin, incoming->row_begin);
-    const size_t row_end = std::max(existing->row_begin + existing->rows, incoming->row_begin + incoming->rows);
-    merged->rows = row_end - merged->row_begin;
+    merged->table_uuid = prototype.table_uuid;
+    merged->part_name = prototype.part_name;
+    merged->column_name = prototype.column_name;
+    merged->schema_identity = prototype.schema_identity;
+    merged->source = prototype.source;
+    merged->key = prototype.key;
+    merged->first_mark = united.front().first_mark;
+    merged->end_mark = united.back().end_mark;
+    merged->row_begin = united.front().row_begin;
+    for (const auto & run : united)
+        merged->rows += run.rows;
+    if (united.size() > 1)
+        merged->runs.assign(united.begin(), united.end());
 
-    /// The two runs can hold the same rows in different representations: the accumulated copy
+    /// The entries can hold the same rows in different representations: the accumulated copy
     /// of a read is a clone of the column the read produced, and the same column of the same
     /// part is a `ColumnSparse` under one set of settings and a full column under another, which
     /// is why `IMergeTreeReader::serveRowsFromColumnsCacheEntry` normalizes the serve path as well.
     /// A sparse destination takes rows from a full source, but a full one cannot take them from
     /// a `ColumnSparse`, so make the source full when the destination is not sparse.
-    ColumnPtr incoming_column = incoming->column;
-    if (!existing->column->isSparse() && incoming_column->isSparse())
-        incoming_column = incoming_column->convertToFullColumnIfSparse();
-
-    auto column = existing->column->cloneEmpty();
+    auto column = prototype.column->cloneEmpty();
     column->reserve(merged->rows);
-    if (incoming->row_begin < existing->row_begin)
-        column->insertRangeFrom(*incoming_column, 0, existing->row_begin - incoming->row_begin);
-    column->insertRangeFrom(*existing->column, 0, existing->rows);
-    const size_t existing_row_end = existing->row_begin + existing->rows;
-    if (row_end > existing_row_end)
-        column->insertRangeFrom(*incoming_column, existing_row_end - incoming->row_begin, row_end - existing_row_end);
+    const bool to_sparse = column->isSparse();
+    std::vector<ColumnPtr> source_columns(sources.size());
+    const auto source_column = [&](size_t i) -> const IColumn &
+    {
+        if (!source_columns[i])
+        {
+            source_columns[i] = sources[i]->column;
+            if (!to_sparse && source_columns[i]->isSparse())
+                source_columns[i] = source_columns[i]->convertToFullColumnIfSparse();
+        }
+        return *source_columns[i];
+    };
+
+    for (const auto & run : united)
+    {
+        const size_t row_end = run.row_begin + run.rows;
+        for (size_t row = run.row_begin; row < row_end;)
+        {
+            /// The first of the entries that has the row gives its rows from there to the end of its run.
+            size_t count = 0;
+            for (size_t i = 0; i < sources.size() && !count; ++i)
+            {
+                size_t offset = 0;
+                for (size_t j = 0; j < sources[i]->numRuns(); ++j)
+                {
+                    const auto source_run = sources[i]->getRun(j);
+                    if (source_run.row_begin <= row && row < source_run.row_begin + source_run.rows)
+                    {
+                        count = std::min(row_end, source_run.row_begin + source_run.rows) - row;
+                        column->insertRangeFrom(source_column(i), offset + (row - source_run.row_begin), count);
+                        break;
+                    }
+                    offset += source_run.rows;
+                }
+            }
+            if (!count)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "No entry of the columns cache has row {} of column {} of part {} while merging the entries of a stripe",
+                    row, prototype.column_name, prototype.part_name);
+            row += count;
+        }
+    }
     column->shrinkToFit();
     merged->column = std::move(column);
 
@@ -499,52 +578,62 @@ size_t ColumnsCache::setManyImpl(
     to_store.reserve(entries.size());
     weights.reserve(entries.size());
 
-    /// Two runs of the same stripe in one batch - a read that found the middle of the stripe in
-    /// the cache and read the granules on both sides of it - merge with each other as well.
-    std::unordered_map<Key, size_t, ColumnsCacheKeyHash> position_by_key;
+    /// The runs of one stripe in the batch - a read that found the middle of the stripe in the cache and read
+    /// the granules on both sides of it, or a read of several ranges of the stripe - are merged with each other
+    /// and with what the cache holds at once, which copies the rows of the stripe once.
+    std::unordered_map<Key, size_t, ColumnsCacheKeyHash> group_by_key;
+    std::vector<std::vector<size_t>> groups;
+    for (size_t entry_idx = 0; entry_idx < entries.size(); ++entry_idx)
+    {
+        const auto [it, inserted] = group_by_key.emplace(entries[entry_idx]->key, groups.size());
+        if (inserted)
+            groups.emplace_back();
+        groups[it->second].push_back(entry_idx);
+    }
 
     /// For `entries_resident`: the entries whose granules the cache holds already, and the position in `keys` of the
     /// entry each of the others ends up in.
     std::vector<bool> already_resident(entries.size());
     std::vector<std::optional<size_t>> stored_at(entries.size());
 
-    const size_t shard_max_size = shards.front()->maxSizeInBytes();
-    for (size_t entry_idx = 0; entry_idx < entries.size(); ++entry_idx)
+    const auto holds_granules_of = [](const MappedPtr & holder, const ColumnsCacheEntry & entry)
     {
-        const auto & entry = entries[entry_idx];
-        auto position = position_by_key.find(entry->key);
-        const bool from_shard = position == position_by_key.end();
-        const MappedPtr existing = from_shard ? shardOf(entry->key).get(entry->key) : to_store[position->second];
-        auto merged = mergeEntries(existing, entry);
-        if (!merged)
+        if (!holder)
+            return false;
+        for (size_t i = 0; i < entry.numRuns(); ++i)
         {
-            if (existing && existing->coversMarks(entry->first_mark, entry->end_mark))
-            {
-                if (from_shard)
-                    already_resident[entry_idx] = true;
-                else
-                    stored_at[entry_idx] = position->second;
-            }
-            continue;
+            const auto run = entry.getRun(i);
+            if (!holder->coversMarks(run.first_mark, run.end_mark))
+                return false;
         }
+        return true;
+    };
+
+    const size_t shard_max_size = shards.front()->maxSizeInBytes();
+    std::vector<MappedPtr> incoming;
+    for (const auto & group : groups)
+    {
+        const Key & key = entries[group.front()]->key;
+        const MappedPtr existing = shardOf(key).get(key);
+
+        incoming.clear();
+        for (size_t entry_idx : group)
+            incoming.push_back(entries[entry_idx]);
+        auto merged = mergeEntries(existing, incoming);
 
         /// An entry whose weight exceeds the size limit of its shard, or the room the shard has for it, would be evicted
         /// right after insertion - in the latter case after the probationary entries of the shard. Reject it up front.
         /// This holds for an entry that grows the one the shard holds as well: the shard keeps that one instead.
-        const size_t weight = ColumnsCacheWeightFunction{}(*merged);
-        if (weight > shard_max_size || !keepsEntry(merged->key, weight))
-            continue;
-
-        if (position != position_by_key.end())
+        const size_t weight = merged ? ColumnsCacheWeightFunction{}(*merged) : 0;
+        if (!merged || weight > shard_max_size || !keepsEntry(merged->key, weight))
         {
-            to_store[position->second] = std::move(merged);
-            weights[position->second] = weight;
-            stored_at[entry_idx] = position->second;
+            for (size_t entry_idx : group)
+                already_resident[entry_idx] = holds_granules_of(existing, *entries[entry_idx]);
             continue;
         }
 
-        stored_at[entry_idx] = keys.size();
-        position_by_key.emplace(merged->key, keys.size());
+        for (size_t entry_idx : group)
+            stored_at[entry_idx] = keys.size();
         keys.push_back(merged->key);
         to_store.push_back(std::move(merged));
         weights.push_back(weight);
@@ -1083,7 +1172,20 @@ std::vector<ColumnsCache::EntryMetadata> ColumnsCache::getAllEntriesMetadata()
             /// `bytes` reports the memory the entry retains, the same quantity the cache is bounded
             /// by, so that the sum over `system.columns_cache` can be compared with
             /// `columns_cache_size`. See `ColumnsCacheWeightFunction`.
-            result.push_back(EntryMetadata{entry.table_uuid, entry.part_name, entry.column_name, entry.source, entry.row_begin, entry.rows, ColumnsCacheWeightFunction{}(entry)});
+            /// An entry of several runs of granules is shown as a range of rows per run. The bytes are the entry's,
+            /// divided among the runs by their rows, the remainder to the last one.
+            const size_t bytes = ColumnsCacheWeightFunction{}(entry);
+            const size_t num_runs = entry.numRuns();
+            size_t bytes_left = bytes;
+            for (size_t i = 0; i < num_runs; ++i)
+            {
+                const auto run = entry.getRun(i);
+                const size_t run_bytes = i + 1 == num_runs || !entry.rows
+                    ? bytes_left
+                    : static_cast<size_t>(static_cast<double>(bytes) * static_cast<double>(run.rows) / static_cast<double>(entry.rows));
+                bytes_left -= std::min(bytes_left, run_bytes);
+                result.push_back(EntryMetadata{entry.table_uuid, entry.part_name, entry.column_name, entry.source, run.row_begin, run.rows, run_bytes});
+            }
         }
     }
     return result;

@@ -151,9 +151,8 @@ SELECT count(), sum(number) FROM t_cache_ranges WHERE id >= 7000 AND id < 9000
 SETTINGS log_comment = '04068_probe_disjoint_read';
 
 -- The two ranges lie in the same stripe (the table is small enough for one stripe) with a gap
--- between them, and an entry holds one contiguous run of granules: only one of the two is kept,
--- the larger one, or the existing one when they are equal. The first range stays cached, the
--- second is read from disk again.
+-- between them, and the entry of the stripe holds both runs of granules: both ranges are served
+-- from the cache.
 SELECT count(), sum(number) FROM t_cache_ranges WHERE id >= 1000 AND id < 3000
 SETTINGS log_comment = '04068_probe_disjoint_warm_again';
 SELECT count(), sum(number) FROM t_cache_ranges WHERE id >= 7000 AND id < 9000
@@ -293,12 +292,13 @@ DROP TABLE t_cache_ranges;
 -- events: `has_hits` tells that at least one granule of a column was served from the
 -- cache, `has_misses` that at least one had to be read from disk.
 --
--- An entry holds one contiguous run of granules of a stripe, and a read is served from the
+-- An entry holds the granules of a stripe that were read, and a read is served from the
 -- cache for the granules that are there and reads the others from disk: a partially
 -- overlapping or a spanning read both hits and misses, and the runs written by different reads
 -- are merged when they overlap or touch rather than displacing each other - which is why
 -- re-reading the older range hits in the left-overlap and right-overlap cases. Two runs with a
--- gap between them cannot both be kept, which is why the second disjoint range misses again.
+-- gap between them are kept in the same entry, which is why both disjoint ranges hit when they
+-- are read again.
 -- =============================================================================
 
 SYSTEM FLUSH LOGS query_log;

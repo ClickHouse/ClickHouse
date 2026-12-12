@@ -286,11 +286,6 @@ protected:
     /// block that reads it is sized (see `canReadWholeColumnsCacheStripe`), and the same decision when it is written.
     bool admitStripeToColumnsCache(size_t stripe);
 
-    /// Whether the cache would drop every run of granules that begins at `first_mark` and ends at `end_mark` or
-    /// earlier, written to a stripe it holds the entry `existing` of: see `ColumnsCache::mergeEntries`. Such a run
-    /// is neither copied nor written. `existing` is what the lookup of the range found.
-    [[nodiscard]] bool isColumnsCacheRunDropped(const ColumnsCache::MappedPtr & existing, size_t first_mark, size_t end_mark) const;
-
     /// Whether the cache has room for the entry that a run of about `bytes` for the granules [first_mark, end_mark) makes
     /// of `existing`, the entry of the stripe that the lookup found: the run, or the union of the two (see
     /// `ColumnsCache::mergeEntries` and `ColumnsCache::hasRoomForEntry`). A run it has no room for is neither copied nor

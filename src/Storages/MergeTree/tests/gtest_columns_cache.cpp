@@ -222,20 +222,72 @@ TEST(ColumnsCache, PartialStripesAreMerged)
     EXPECT_EQ(cache.count(), 1u);
 }
 
-TEST(ColumnsCache, DisjointPartialStripesKeepTheLarger)
+TEST(ColumnsCache, DisjointRunsOfStripeAreKept)
 {
     auto cache = makeCache();
     TestColumn c(UUIDHelpers::generateV4(), "part_1", "col");
     const auto generation = cache.getInvalidationGeneration(c.table_uuid);
 
-    EXPECT_GT(cache.setMany({makeEntry(c, 0, 0, 3)}, generation), 0u);
-    /// Smaller and disjoint: dropped.
-    EXPECT_EQ(cache.setMany({makeEntry(c, 0, 6, 8)}, generation), 0u);
-    EXPECT_TRUE(getOne(cache, c, 0)->coversMarks(0, 3));
-    /// Larger and disjoint: replaces.
-    EXPECT_GT(cache.setMany({makeEntry(c, 0, 4, 8)}, generation), 0u);
-    EXPECT_TRUE(getOne(cache, c, 0)->coversMarks(4, 8));
-    EXPECT_FALSE(getOne(cache, c, 0)->coversMarks(0, 3));
+    /// Granules [0, 2) and then [6, 8) of stripe 0: both are kept, and the granules between them are not held.
+    EXPECT_GT(cache.setMany({makeEntry(c, 0, 0, 2)}, generation), 0u);
+    EXPECT_GT(cache.setMany({makeEntry(c, 0, 6, 8)}, generation), 0u);
+    auto entry = getOne(cache, c, 0);
+    ASSERT_TRUE(entry);
+    EXPECT_EQ(cache.count(), 1u);
+    EXPECT_EQ(entry->numRuns(), 2u);
+    EXPECT_TRUE(entry->coversMarks(0, 2));
+    EXPECT_TRUE(entry->coversMarks(6, 8));
+    EXPECT_FALSE(entry->coversMarks(2, 3));
+    EXPECT_FALSE(entry->coversMarks(1, 7));
+    EXPECT_EQ(entry->first_mark, 0u);
+    EXPECT_EQ(entry->end_mark, 8u);
+    EXPECT_EQ(entry->rows, 4 * ROWS_PER_MARK);
+    ASSERT_EQ(entry->column->size(), 4 * ROWS_PER_MARK);
+
+    /// The rows of a run are found by their numbers in the part; rows of granules that are not held are not.
+    EXPECT_EQ(entry->findRows(0, 2 * ROWS_PER_MARK), std::optional<size_t>(0));
+    EXPECT_EQ(entry->findRows(6 * ROWS_PER_MARK, ROWS_PER_MARK), std::optional<size_t>(2 * ROWS_PER_MARK));
+    EXPECT_EQ(entry->findRows(7 * ROWS_PER_MARK, ROWS_PER_MARK), std::optional<size_t>(3 * ROWS_PER_MARK));
+    EXPECT_FALSE(entry->findRows(ROWS_PER_MARK, 2 * ROWS_PER_MARK));
+    EXPECT_FALSE(entry->findRows(3 * ROWS_PER_MARK, ROWS_PER_MARK));
+    EXPECT_EQ(entry->column->getUInt(2 * ROWS_PER_MARK), 6u);
+
+    /// A granule it holds adds nothing and is not charged.
+    EXPECT_EQ(cache.setMany({makeEntry(c, 0, 6, 7)}, generation), 0u);
+
+    /// Several runs in one write: [2, 3) joins the run [0, 2), and [4, 5) is a run of its own.
+    EXPECT_GT(cache.setMany({makeEntry(c, 0, 4, 5), makeEntry(c, 0, 2, 3)}, generation), 0u);
+    entry = getOne(cache, c, 0);
+    ASSERT_TRUE(entry);
+    EXPECT_EQ(entry->numRuns(), 3u);
+    EXPECT_TRUE(entry->coversMarks(0, 3));
+    EXPECT_TRUE(entry->coversMarks(4, 5));
+    EXPECT_TRUE(entry->coversMarks(6, 8));
+    EXPECT_FALSE(entry->coversMarks(0, 4));
+    const std::vector<size_t> held_marks{0, 1, 2, 4, 6, 7};
+    ASSERT_EQ(entry->column->size(), held_marks.size() * ROWS_PER_MARK);
+    for (size_t i = 0; i < held_marks.size(); ++i)
+        EXPECT_EQ(entry->column->getUInt(i * ROWS_PER_MARK + 1), held_marks[i]);
+
+    /// The granules between the runs make it one run.
+    EXPECT_GT(cache.setMany({makeEntry(c, 0, 5, 6), makeEntry(c, 0, 3, 4)}, generation), 0u);
+    entry = getOne(cache, c, 0);
+    ASSERT_TRUE(entry);
+    EXPECT_TRUE(entry->runs.empty());
+    EXPECT_EQ(entry->first_mark, 0u);
+    EXPECT_EQ(entry->end_mark, 8u);
+    ASSERT_EQ(entry->column->size(), 8 * ROWS_PER_MARK);
+    for (size_t mark = 0; mark < 8; ++mark)
+        EXPECT_EQ(entry->column->getUInt(mark * ROWS_PER_MARK + 1), mark);
+    EXPECT_EQ(cache.count(), 1u);
+
+    /// A read of a whole stripe is stored as it is, also over an entry of several runs.
+    EXPECT_GT(cache.setMany({makeEntry(c, 1, 8, 9)}, generation), 0u);
+    EXPECT_GT(cache.setMany({makeEntry(c, 1, 12, 13)}, generation), 0u);
+    EXPECT_EQ(getOne(cache, c, 1)->numRuns(), 2u);
+    auto whole = makeEntry(c, 1, 8, 16);
+    EXPECT_GT(cache.setMany({whole}, generation), 0u);
+    EXPECT_EQ(getOne(cache, c, 1).get(), whole.get());
 }
 
 TEST(ColumnsCache, RemovePartDropsOnlyItsEntries)

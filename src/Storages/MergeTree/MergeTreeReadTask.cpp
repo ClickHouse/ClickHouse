@@ -558,6 +558,8 @@ void MergeTreeReadTask::finishColumnsCacheWrites()
         readers.main->finishColumnsCacheWrites();
     for (auto & reader : readers.prewhere)
         reader->finishColumnsCacheWrites();
+    for (auto & patch : readers.patches)
+        patch->getReader()->finishColumnsCacheWrites();
 }
 
 void MergeTreeReadTask::addPrewhereUnmatchedMarks(const MarkRanges & mark_ranges_)

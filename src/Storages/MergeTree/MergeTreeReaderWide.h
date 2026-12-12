@@ -309,7 +309,7 @@ private:
     /// The columns cache.
     ///
     /// The cache holds one entry per stripe of granules of a column of a part (see `ColumnsCacheKey`
-    /// and `ColumnsCacheStripes`), covering a contiguous run of the granules of the stripe, and a
+    /// and `ColumnsCacheStripes`), holding the granules of the stripe that were read, and a
     /// read goes granule by granule and column by column: a column whose entry covers the granule
     /// is served from it, the others are read from the part, whatever the ranges of the read task
     /// are. A block that is a whole stripe is served from its entry, and written to it, without a
@@ -359,6 +359,12 @@ private:
 
     /// `flushPendingColumnsCacheWrites`, counting the writes in `columns_cache_writes`.
     void flushColumnsCacheWrites();
+
+    /// The same, unless every queued entry is of the stripe of `next_mark`, where the read goes on or where the
+    /// next range of it can begin. The cache merges the runs of granules of a stripe into one entry at the cost of
+    /// a copy of the rows it holds of the stripe (see `ColumnsCache::mergeEntries`), so the runs that the ranges of
+    /// one read leave in a stripe are written together, when the read is past the stripe or over.
+    void flushColumnsCacheWritesBefore(size_t next_mark);
 
     /// Whether the current range is read from the part as without the cache, see `isRangeReadFromPartOnly`.
     bool range_read_from_part_only = false;

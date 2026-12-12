@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_set>
 #include <vector>
 
@@ -13,6 +14,7 @@
 #include <Common/CacheBase.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/IMemoryReleasableCache.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Columns/IColumn.h>
 #include <Core/Defines.h>
 #include <Core/UUID.h>
@@ -31,10 +33,10 @@ struct StorageID;
 /// same entries no matter how it cuts the part into ranges: the ranges of a read task depend on
 /// the number of threads, on the primary key analysis, on the query condition cache and on
 /// `PREWHERE` skipping rows, and they differ between queries and even between two runs of the
-/// same query. An entry holds a contiguous run of granules of its stripe (the whole stripe after
-/// a full scan, a part of it after a read that touched only some of its granules), so reads that
-/// touch a few granules of a part still cache what they read, and adjacent runs written by
-/// different reads are merged into one.
+/// same query. An entry holds the granules of its stripe that were read (the whole stripe after
+/// a full scan, one or several runs of granules after reads that touched only some of them), so
+/// reads that touch a few granules of a part still cache what they read, and the runs written by
+/// different reads add up in the one entry of the stripe.
 ///
 /// A stripe rather than a granule, because every entry costs a lookup and a copy per read, and
 /// for a narrow column a granule is a few KiB: the fixed cost per entry then exceeds the cost of
@@ -118,7 +120,8 @@ struct ColumnsCacheStripes
     [[nodiscard]] size_t endMark(size_t stripe, size_t marks_in_part) const { return std::min((stripe + 1) * stripe_marks, marks_in_part); }
 };
 
-/// Cached deserialized column data: a contiguous run of granules of one stripe.
+/// Cached deserialized column data: the granules of one stripe that were read. Usually one contiguous run of
+/// them, see `runs`.
 struct ColumnsCacheEntry
 {
     ColumnPtr column;
@@ -133,11 +136,27 @@ struct ColumnsCacheEntry
     /// cannot be resolved any more.
     std::optional<AccessTypeObjects::Source> source;
 
+    /// A run of consecutive granules [first_mark, end_mark) and their rows [row_begin, row_begin + rows) of the part.
+    struct Run
+    {
+        size_t first_mark = 0;
+        size_t end_mark = 0;
+        size_t row_begin = 0;
+        size_t rows = 0;
+    };
+
     /// The granules the entry holds, [first_mark, end_mark), and their rows.
+    ///
+    /// A read of the ranges that an index has selected, or point reads, leave granules of a stripe unread. Then
+    /// `runs` has the runs of granules that the entry holds, in the order of the marks and with at least one
+    /// granule that it does not hold between two of them, and `column` has the rows of the runs one after another:
+    /// `first_mark` and `row_begin` are of the first run, `end_mark` is of the last one, and `rows` is the number
+    /// of rows of all of them. `runs` is empty when the entry is one run.
     size_t first_mark = 0;
     size_t end_mark = 0;
     size_t row_begin = 0;
     size_t rows = 0;
+    VectorWithMemoryTracking<Run> runs;
 
     /// For a chunk of a `Parquet` file whose values are encoded in the file as indexes into a dictionary: the number
     /// of values in that dictionary; 0 otherwise. A step of `PREWHERE` that can run once per value of the dictionary
@@ -162,7 +181,30 @@ struct ColumnsCacheEntry
     ColumnsCacheEntry() = default;
     ~ColumnsCacheEntry();
 
-    bool coversMarks(size_t from_mark, size_t to_mark) const { return first_mark <= from_mark && to_mark <= end_mark; }
+    size_t numRuns() const { return runs.empty() ? 1 : runs.size(); }
+    Run getRun(size_t i) const { return runs.empty() ? Run{first_mark, end_mark, row_begin, rows} : runs[i]; }
+
+    /// Whether the entry holds every granule of [from_mark, to_mark).
+    bool coversMarks(size_t from_mark, size_t to_mark) const
+    {
+        if (runs.empty())
+            return first_mark <= from_mark && to_mark <= end_mark;
+        return std::any_of(runs.begin(), runs.end(), [&](const Run & run) { return run.first_mark <= from_mark && to_mark <= run.end_mark; });
+    }
+
+    /// The position in `column` of the rows [row, row + count) of the part, when they are rows of one run.
+    std::optional<size_t> findRows(size_t row, size_t count) const
+    {
+        size_t offset = 0;
+        for (size_t i = 0; i < numRuns(); ++i)
+        {
+            const Run run = getRun(i);
+            if (run.row_begin <= row && row + count <= run.row_begin + run.rows)
+                return offset + (row - run.row_begin);
+            offset += run.rows;
+        }
+        return std::nullopt;
+    }
 };
 
 /// A new entry, whose own memory is the server's: allocated and released under
@@ -238,9 +280,9 @@ public:
     /// Insert the entries of several stripes. The key of every entry is `entry->key`.
     ///
     /// An entry that holds a part of a stripe is merged with the entry the cache holds for the
-    /// stripe when the two overlap or touch, so that the runs of granules written by different
-    /// reads add up to the whole stripe; an entry contained in the one the cache holds is
-    /// dropped, and one that is disjoint from it replaces it only when it is larger.
+    /// stripe and with the other entries of the stripe in the call, so that the runs of granules
+    /// written by different reads add up to the whole stripe; an entry contained in the one the
+    /// cache holds is dropped. See `mergeEntries`.
     ///
     /// Returns the total weight of the entries that are in the cache afterwards and were not
     /// there before, for the per-query write budget.
@@ -540,10 +582,10 @@ private:
     /// cache no longer holds. Must be called with `index_mutex` held.
     void forgetStripe(const PartIdentifier & part, const UInt128 & column_identity, size_t stripe);
 
-    /// The entry to store for a stripe given what the cache holds for it: the new entry itself,
-    /// the union of the two when they overlap or touch, or nothing when the new entry adds no
-    /// granule. See `setMany`.
-    static MappedPtr mergeEntries(const MappedPtr & existing, const MappedPtr & incoming);
+    /// The entry to store for a stripe given what the cache holds for it and the new entries of it: one of the
+    /// new entries itself when it holds every granule of the others, the union of all of them otherwise, or nothing
+    /// when the new entries add no granule. See `setMany`.
+    static MappedPtr mergeEntries(const MappedPtr & existing, const std::vector<MappedPtr> & incoming);
 
     /// `setMany` under `MemoryTrackerBlockerInThread`. Adds the memory of the admitted columns the
     /// query read to `bytes_to_hand_over`.
