@@ -34,9 +34,9 @@ All functions are sharing a common infrastructure that provides:
 
 ## Configuration {#configuration}
 
-AI functions require the `AI FUNCTIONS` grant (see [Access control](#access-control)) and reference a **named collection** that stores provider credentials and configuration. Different named collections can be created and used for different functions or functions calls. For example you may want to define a different named collection to use with the text functions (`aiGenerate`, `aiClassify`, `aiFilter`, `aiExtract`, `aiTranslate`, `aiRedact`) vs the embedding functions (`aiEmbed`, `aiSimilarity`), which require different endpoints and usually use different models.
+AI functions require the `AI FUNCTIONS` grant (see [Access control](#access-control)) and reference a **named collection** that stores provider credentials and configuration. Different named collections can be created and used for different functions or functions calls. For example you may want to define a different named collection to use with the text functions (`aiGenerate`, `aiClassify`, `aiFilter`, `aiExtract`, `aiTranslate`, `aiRedact`) vs the embedding functions (`aiEmbed`, `aiSimilarity`) vs the reranking functions (`aiRelevance`), which require different endpoints and usually use different models.
 
-Example statement to create a named collection with provider credentials, one with a chat endpoint and another with an embedding endpoint:
+Example statement to create a named collection with provider credentials, one with a chat endpoint, one with an embedding endpoint, and one with a reranking endpoint:
 ```sql
 CREATE NAMED COLLECTION ai_text_credentials AS
     provider = 'openai',
@@ -51,6 +51,13 @@ CREATE NAMED COLLECTION ai_embedding_credentials AS
     provider = 'openai',
     endpoint = 'https://api.openai.com/v1/embeddings',
     api_key = 'sk-...';
+
+-- The reranking functions (`aiRelevance`) read `model` from the named collection, like the text functions.
+CREATE NAMED COLLECTION ai_rerank_credentials AS
+    provider = 'cohere',
+    endpoint = 'https://api.cohere.com/v2/rerank',
+    model = 'rerank-v3.5',
+    api_key = '...';
 ```
 
 ### Access control {#access-control}
@@ -64,6 +71,14 @@ Calling an AI function requires two privileges:
 GRANT AI FUNCTIONS ON *.* TO ai_user_role;
 GRANT aiGenerate, aiClassify ON *.* TO ai_analyst_role;
 GRANT NAMED COLLECTION ON ai_text_credentials TO ai_user_role, ai_analyst_role;
+```
+
+`aiRelevance` is experimental and additionally requires the `allow_experimental_ai_relevance_function` setting. Without it, a call fails with `SUPPORT_IS_DISABLED` even when the user holds both privileges:
+
+```sql
+SET allow_experimental_ai_relevance_function = 1;
+GRANT aiRelevance ON *.* TO ai_search_role;
+GRANT NAMED COLLECTION ON ai_rerank_credentials TO ai_search_role;
 ```
 
 The setting [`allow_ai_functions`](/reference/settings/session-settings/allow#allow_ai_functions) (enabled by default) disables AI functions when set to `0`, for example in a settings profile or with a constraint. With `CONST`, users of the profile cannot enable them:
@@ -92,9 +107,9 @@ ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `provider` | String | — | Model provider. Supported: `'openai'`, `'anthropic'`. See note below. |
+| `provider` | String | — | Model provider. Supported: `'openai'`, `'anthropic'`, `'cohere'`. See note below. |
 | `endpoint` | String | — | API endpoint URL. |
-| `model` | String | — | Model name (e.g. `'gpt-4o-mini'`). Used by the text functions; the embedding functions (`aiEmbed`, `aiSimilarity`) require `model` as a positional argument and error if `model` is specified in the named collection. |
+| `model` | String | — | Model name (e.g. `'gpt-4o-mini'`). Used by the text and reranking functions; the embedding functions (`aiEmbed`, `aiSimilarity`) require `model` as a positional argument and error if `model` is specified in the named collection. |
 | `api_key` | String | — | Authentication key for the provider. Optional: when omitted, the auth header is not sent, which allows targeting OpenAI-compatible servers that do not require authentication. |
 | `max_tokens` | UInt64 | `1024` | Maximum number of output tokens per API call. |
 | `api_version` | String | — | API version string. Used by Anthropic (`'2023-06-01'`). |
@@ -110,9 +125,10 @@ A function resolves the named collection to use from, in order:
 1. the `credentials` key of its parameter map, when present;
 2. otherwise the applicable default-credentials setting:
    - [`ai_function_text_default_credentials`](/reference/settings/session-settings/ai-function#ai_function_text_default_credentials) for the text functions (`aiGenerate`, `aiClassify`, `aiFilter`, `aiExtract`, `aiTranslate`, `aiRedact`);
-   - [`ai_function_embedding_default_credentials`](/reference/settings/session-settings/ai-function#ai_function_embedding_default_credentials) for the embedding functions (`aiEmbed`, `aiSimilarity`).
+   - [`ai_function_embedding_default_credentials`](/reference/settings/session-settings/ai-function#ai_function_embedding_default_credentials) for the embedding functions (`aiEmbed`, `aiSimilarity`);
+   - `ai_function_rerank_default_credentials` for the reranking functions (`aiRelevance`).
 
-If neither is set, the call fails. The text and embedding functions use separate default settings because a chat-completions endpoint differs from an embeddings one.
+If neither is set, the call fails. The text, embedding, and reranking functions use separate default settings because chat-completions, embeddings, and reranking endpoints differ from each other.
 
 ```sql
 SET ai_function_text_default_credentials = 'ai_text_credentials';
@@ -140,7 +156,7 @@ The following parameters are common to all the AI functions:
 | Key | Description |
 |-----|-------------|
 | `credentials` | Named collection to use (see above). |
-| `model` | Overrides the collection's `model` (text functions only; the embedding functions (`aiEmbed`, `aiSimilarity`) take `model` as a required positional argument, not a map key). |
+| `model` | Overrides the collection's `model` (text and reranking functions only; the embedding functions (`aiEmbed`, `aiSimilarity`) take `model` as a required positional argument, not a map key). |
 
 Individual functions accept additional, function-specific parameters (such as `max_tokens`, `temperature`, `system_prompt`, `instructions`, and `dimensions`). See each function's reference below for the parameters it accepts and their defaults.
 
@@ -178,6 +194,7 @@ The `endpoint` URL in an AI named collection is an outbound destination the serv
 <remote_url_allow_hosts>
     <host>api.openai.com</host>
     <host>api.anthropic.com</host>
+    <host>api.cohere.com</host>
 </remote_url_allow_hosts>
 ```
 
@@ -256,13 +273,14 @@ For a materialized view, the settings must go on the `INSERT` that feeds the vie
 
 ## Supported providers {#supported-providers}
 
-| Provider | `provider` value | Chat functions | Notes |
-|----------|-----------------|----------------|-------|
-| OpenAI | `'openai'` | Yes | Default provider. |
-| Anthropic | `'anthropic'` | Yes | Uses `/v1/messages` endpoint. |
-| HuggingFace TEI | `'openai'` | No | OpenAI-compatible embeddings server for `aiEmbed` and `aiSimilarity`. Does not report token usage. |
-| OpenRouter | `'openai'` | Yes | OpenAI-compatible. Use `https://openrouter.ai/api/v1/chat/completions` for the text functions and `https://openrouter.ai/api/v1/embeddings` for embedding functions. Model names have the form `<vendor>/<model>`. |
-| vLLM, Ollama, LiteLLM | `'openai'` | Yes | OpenAI-compatible servers. |
+| Provider | `provider` value | Chat functions | Embedding functions | Reranking functions | Notes |
+|----------|-----------------|----------------|---------------------|---------------------|-------|
+| OpenAI | `'openai'` | Yes | Yes | No | Default provider. Uses `/v1/chat/completions` for the chat functions and `/v1/embeddings` for the embedding functions. |
+| Anthropic | `'anthropic'` | Yes | No | No | Uses `/v1/messages` endpoint. |
+| HuggingFace TEI | `'openai'` | No | Yes | No | OpenAI-compatible embeddings server for `aiEmbed` and `aiSimilarity`. Does not report token usage. |
+| OpenRouter | `'openai'` | Yes | Yes | No | OpenAI-compatible. Use `https://openrouter.ai/api/v1/chat/completions` for the text functions and `https://openrouter.ai/api/v1/embeddings` for embedding functions. Model names have the form `<vendor>/<model>`. |
+| vLLM, Ollama, LiteLLM | `'openai'` | Yes | Yes | No | OpenAI-compatible servers. |
+| Cohere | `'cohere'` | No | No | Yes | Uses the Rerank API (`/v2/rerank`; `/v1/rerank` also works). Any Cohere-compatible rerank endpoint can be used. |
 
 ## Observability {#observability}
 
@@ -273,6 +291,7 @@ AI function activity is tracked through ClickHouse [ProfileEvents](/reference/sy
 | `AIAPICalls` | Number of HTTP requests made to the AI provider. |
 | `AIInputTokens` | Total input tokens consumed, including cache reads and writes. |
 | `AIOutputTokens` | Total output tokens consumed. |
+| `AIRerankUnits` | Total rerank units billed by the provider for reranking (`aiRelevance`), in the provider's own billing unit. See [Rerank units](#rerank-units). |
 | `AICacheReadTokens` | Input tokens read from the provider's prompt cache. |
 | `AICacheWriteTokens` | Input tokens written to the provider's prompt cache. |
 | `AIRequestMicroseconds` | Total time spent in AI provider calls (request serialization, HTTP round trip, response parsing), including failed attempts, excluding retry backoff. |
@@ -306,6 +325,7 @@ SELECT
     ProfileEvents['AIRowsSkipped'] AS rows_skipped,
     ProfileEvents['AIInputTokens'] AS input_tokens,
     ProfileEvents['AIOutputTokens'] AS output_tokens,
+    ProfileEvents['AIRerankUnits'] AS rerank_units,
     ProfileEvents['AICacheReadTokens'] AS cache_read_tokens,
     ProfileEvents['AICacheWriteTokens'] AS cache_write_tokens,
     ProfileEvents['AICallResultCacheHits'] AS result_cache_hits
@@ -317,6 +337,12 @@ ORDER BY event_time DESC;
 
 `log_queries` and `log_profile_events` are enabled by default to record these events in `system.query_log`.
 Server-wide totals are also available in `system.events`.
+
+### Rerank units {#rerank-units}
+
+Reranking providers usually bill per request rather than per token, so `AIRerankUnits` reports the number of billing units the provider charged for reranking, copied from its response. ClickHouse does not compute or convert this number, and it is in the provider's own unit. For Cohere it is the number of search units (`meta.billed_units.search_units`): Cohere bills one search unit for one query with up to 100 documents, and splits documents longer than 500 tokens (including the query) into chunks that each count as a document. See the provider's pricing page for the exact definition.
+
+A provider that bills reranking by tokens and reports them (`meta.billed_units.input_tokens` for Cohere-compatible endpoints) adds them to `AIInputTokens` instead, where they count towards [`ai_function_max_input_tokens_per_query`](/reference/settings/session-settings/ai-function#ai_function_max_input_tokens_per_query). Rerank units do not count towards any quota. To bound the reranking cost of a query, use [`ai_function_max_api_calls_per_query`](/reference/settings/session-settings/ai-function#ai_function_max_api_calls_per_query): each request sends at most `ai_function_rerank_max_batch_size` documents.
 
 {/*
 The inner content of the tags below are replaced at doc framework build time with

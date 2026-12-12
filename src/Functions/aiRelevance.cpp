@@ -1,0 +1,338 @@
+#include <Access/Common/AccessFlags.h>
+#include <Functions/AI/AIQuotaTracker.h>
+#include <Functions/AI/AIRequestExecutor.h>
+#include <Functions/AI/IAIProvider.h>
+#include <Functions/FunctionAccessCheck.h>
+#include <Functions/FunctionBaseAI.h>
+#include <Functions/FunctionFactory.h>
+#include <Functions/FunctionHelpers.h>
+#include <Functions/IFunction.h>
+
+#include <base/scope_guard.h>
+#include <Common/Exception.h>
+#include <Common/ProfileEvents.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnsNumber.h>
+
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/IDataType.h>
+
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
+
+#include <span>
+#include <string_view>
+
+namespace ProfileEvents
+{
+    extern const Event AIRowsProcessed;
+    extern const Event AIRowsSkipped;
+}
+
+namespace DB
+{
+
+namespace Setting
+{
+    extern const SettingsNonZeroUInt64 ai_function_max_concurrent_requests_per_thread;
+    extern const SettingsString ai_function_rerank_default_credentials;
+    extern const SettingsNonZeroUInt64 ai_function_rerank_max_batch_size;
+    extern const SettingsBool allow_experimental_ai_relevance_function;
+}
+
+namespace ErrorCodes
+{
+    extern const int NOT_IMPLEMENTED;
+    extern const int SUPPORT_IS_DISABLED;
+}
+
+namespace
+{
+
+class FunctionAiRelevance final : public IFunction
+{
+public:
+    static constexpr auto name = "aiRelevance";
+
+    static FunctionPtr create(ContextPtr context)
+    {
+        return std::make_shared<FunctionAiRelevance>(context);
+    }
+
+    explicit FunctionAiRelevance(ContextPtr context_) : context(context_), access_check(context_) {}
+
+    [[nodiscard]] String getName() const override { return name; }
+
+    void checkAccessOnBuild() const override
+    {
+        access_check.check(AccessType::aiRelevance);
+
+        if (!context->getSettingsRef()[Setting::allow_experimental_ai_relevance_function])
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "Function '{}' is experimental. Set `allow_experimental_ai_relevance_function` setting to enable it",
+                name);
+
+        FunctionBaseAI::throwIfNotAllowed(context);
+    }
+
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+
+    /// func has side effects, f.e. each call updates quota, makes potentially expensive outside call, etc.
+    [[nodiscard]] bool isStateful() const override { return true; }
+
+    /// Rerankers are not guaranteed to return the same score for the same input across calls (model
+    /// updates behind the same name, provider-side nondeterminism), so results must not be reused across
+    /// queries. Not being deterministic in scope of query also makes the default implementations execute
+    /// on materialized rows rather than on a representation that stores equal rows once (`ColumnReplicated`,
+    /// a `LowCardinality` dictionary), so every row is sent and counted, and no document absent from the
+    /// block is sent.
+    [[nodiscard]] bool isDeterministic() const override { return false; }
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
+
+    /// Each batch is a paid HTTP call, so PREWHERE must evaluate it after the cheap conditions.
+    [[nodiscard]] bool isExpensive() const override { return true; }
+
+    [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+
+    /// Handle Nullable cols explicitly, since setting this to true may call func with arbitrary input values
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        FunctionArgumentDescriptors mandatory_args{
+            {"query", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringOrNullableString), nullptr, "String"},
+            {"document",
+             static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringOrNullableString),
+             nullptr,
+             "String"},
+        };
+        FunctionArgumentDescriptors optional_args{
+            {"params",
+             static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap),
+             &isColumnConst,
+             "const Map(String, String)"},
+        };
+        validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
+
+        /// Always Nullable. The score is NULL when the query or document is NULL/empty, or the row was
+        /// skipped (quota/error).
+        return makeNullable(std::make_shared<DataTypeFloat32>());
+    }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+        FunctionBaseAI::checkHasUser(getContext());
+
+        const auto & settings = getContext()->getSettingsRef();
+        auto params = FunctionBaseAI::resolveAIParams(
+            getContext(), arguments, paramSpecs(), settings[Setting::ai_function_rerank_default_credentials]);
+
+        String model = params.getString("model");
+
+        std::shared_ptr<IAIProvider> provider = createAIProvider(
+            getContext(), params.collection.provider, params.collection.endpoint, params.collection.api_key, params.collection.api_version);
+        if (!provider->supportsRerank())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "AI provider '{}' does not support reranking", params.collection.provider);
+
+        if (input_rows_count == 0)
+            return result_type->createColumn();
+
+        size_t max_batch_size = static_cast<size_t>(settings[Setting::ai_function_rerank_max_batch_size].value);
+        size_t max_concurrent_requests = static_cast<size_t>(settings[Setting::ai_function_max_concurrent_requests_per_thread].value);
+
+        /// Shared across every AI function call in the query
+        auto quota_tracker = getContext()->getAIQuotaTracker();
+
+        const auto policy = FunctionBaseAI::makeRequestPolicy(getContext());
+
+        /// `isNullAt` and `getDataAt` are virtual on `IColumn`, so a single path covers `ColumnString`,
+        /// `ColumnConst(ColumnString)`, `ColumnNullable` and `ColumnConst(ColumnNullable)` (e.g.
+        /// `NULL::Nullable(String)`). A constant operand is read at index 0 rather than materialized.
+        const IColumn & query_column = *arguments[query_arg_index].column;
+        const IColumn & document_column = *arguments[document_arg_index].column;
+
+        /// A row needs scoring only when both operands are non-null and non-empty; otherwise it is NULL.
+        /// The `isNullAt` check also guards the only case where `ColumnNullable::getDataAt` throws (a NULL value).
+        auto get_value = [](const IColumn & column, size_t row, std::string_view & out) -> bool
+        {
+            if (column.isNullAt(row))
+                return false;
+            out = column.getDataAt(row);
+            return !out.empty();
+        };
+
+        /// Group the rows to score by query, in order of first appearance: one request ranks many
+        /// documents against a single query. This relies on the reranker scoring each (query, document)
+        /// pair independently of the other documents in the request, so scores from different requests
+        /// (batches, blocks, threads) are comparable. The common case is a constant query, i.e. one group.
+        struct QueryGroup
+        {
+            std::string_view query;
+            VectorWithMemoryTracking<size_t> rows;
+        };
+        VectorWithMemoryTracking<QueryGroup> groups;
+        UnorderedMapWithMemoryTracking<std::string_view, size_t> group_by_query;
+
+        for (size_t i = 0; i < input_rows_count; ++i)
+        {
+            std::string_view query;
+            std::string_view document;
+            if (!get_value(query_column, i, query) || !get_value(document_column, i, document))
+                continue;
+
+            auto [it, inserted] = group_by_query.try_emplace(query, groups.size());
+            if (inserted)
+                groups.push_back(QueryGroup{.query = query, .rows = {}});
+            groups[it->second].rows.push_back(i);
+        }
+
+        /// Split each group into batches of up to `max_batch_size` documents, one request each.
+        /// `batch_rows[b]` holds the rows of `batches[b]`, in the order of its documents.
+        VectorWithMemoryTracking<FunctionBaseAI::RerankBatch> batches;
+        VectorWithMemoryTracking<std::span<const size_t>> batch_rows;
+        for (const auto & group : groups)
+        {
+            for (size_t batch_start = 0; batch_start < group.rows.size(); batch_start += max_batch_size)
+            {
+                size_t batch_end = std::min(batch_start + max_batch_size, group.rows.size());
+                std::span<const size_t> rows(group.rows.data() + batch_start, batch_end - batch_start);
+
+                FunctionBaseAI::RerankBatch batch{.query = group.query, .documents = {}};
+                batch.documents.reserve(rows.size());
+                for (size_t row : rows)
+                    batch.documents.push_back(document_column.getDataAt(row));
+
+                batches.push_back(std::move(batch));
+                batch_rows.push_back(rows);
+            }
+        }
+
+        FunctionBaseAI::RerankResult rerank_result;
+
+        /// Increment ProfileEvents counters upon destruction, to avoid underreporting on error
+        SCOPE_EXIT({
+            ProfileEvents::increment(ProfileEvents::AIRowsProcessed, rerank_result.documents_scored);
+            ProfileEvents::increment(ProfileEvents::AIRowsSkipped, rerank_result.documents_skipped);
+        });
+
+        FunctionBaseAI::rerankBatches(
+            provider, model, getName(), getContext()->getCurrentQueryId(), getContext()->getClientInfo().initial_query_id,
+            batches, max_concurrent_requests, policy, quota_tracker, rerank_result);
+
+        auto score_col = ColumnFloat32::create(input_rows_count, 0.0f);
+        auto null_map_col = ColumnUInt8::create(input_rows_count, static_cast<UInt8>(1));
+        auto & scores = score_col->getData();
+        auto & null_map = null_map_col->getData();
+
+        for (size_t b = 0; b < batches.size(); ++b)
+        {
+            const auto & batch_scores = rerank_result.scores[b];
+            /// Empty when the batch was not scored; its rows stay NULL.
+            for (size_t k = 0; k < batch_scores.size(); ++k)
+            {
+                size_t row = batch_rows[b][k];
+                scores[row] = batch_scores[k];
+                null_map[row] = 0;
+            }
+        }
+
+        return ColumnNullable::create(std::move(score_col), std::move(null_map_col));
+    }
+
+private:
+    static constexpr size_t query_arg_index = 0;
+    static constexpr size_t document_arg_index = 1;
+
+    /// Parameters accepted in the optional trailing `Map(String, String)` argument. This is the complete
+    /// spec passed to `resolveAIParams`, not extras merged with `FunctionBaseAI::commonParams`.
+    /// `model` resolves map override -> named collection -> required, like the text functions.
+    static AIParamSpecs paramSpecs()
+    {
+        return {
+            {"credentials", AIParamKind::String, std::nullopt},
+            /// `model` is required, but is normally supplied by the named collection (same as `commonParams`).
+            {"model", AIParamKind::String, std::nullopt, /*inherit_from_collection=*/true},
+        };
+    }
+
+    ContextPtr context;
+    FunctionAccessCheck access_check;
+    [[nodiscard]] ContextPtr getContext() const { return context; }
+};
+
+}
+
+REGISTER_FUNCTION(AiRelevance)
+{
+    factory.registerFunction<FunctionAiRelevance>(FunctionDocumentation{
+        .description = R"(
+Scores the relevance of a document to a query using the configured reranking model (currently
+[Cohere's Rerank API](https://docs.cohere.com/reference/rerank)). Use it to rerank candidate rows with
+`ORDER BY aiRelevance(query, document) DESC LIMIT n`.
+
+This function is experimental. Set `allow_experimental_ai_relevance_function = 1` to enable it.
+
+Unlike [`aiSimilarity`](#aiSimilarity), which compares the embeddings of two texts symmetrically,
+`aiRelevance` is asymmetric: it scores how well `document` answers `query`, using a cross-encoder model
+that reads both texts together. This is usually more accurate for search, but costs one reranking
+request per batch of documents instead of reusable embeddings.
+
+Within a single block of rows, documents scored against the same query are grouped into batches of up to
+[`ai_function_rerank_max_batch_size`](/reference/settings/session-settings/ai-function#ai_function_rerank_max_batch_size)
+documents per HTTP request. The query is usually a constant, in which case every row of the block shares
+a request. Scores from different requests are compared directly (for example by `ORDER BY`), which relies
+on the reranker scoring each (query, document) pair independently of the other documents in the request,
+as cross-encoder rerankers do.
+
+Every row that reaches the function is sent to the provider, so narrow down the candidates first
+(for example with a `WHERE` condition, a full-text search or a vector search): `ORDER BY ... LIMIT` does
+not reduce the number of rows scored.
+
+Credentials (a named collection specifying the provider, endpoint, model, and optionally an API key)
+are taken from the `credentials` key of the parameter map, or from the
+`ai_function_rerank_default_credentials` setting when the map omits it. Note that `aiRelevance` uses a
+separate default-credentials setting from the text and embedding functions, since a reranking
+endpoint differs from both.
+
+`model` is taken from the `model` key of the parameter map, falling back to the named collection's
+`model`.
+)",
+        .syntax = "aiRelevance(query, document[, params])",
+        .arguments
+        = {{"query", "The query to score the document against.", {"String"}},
+           {"document", "The document to score.", {"String"}},
+           {"params",
+            "Optional constant `Map(String, String)` of parameters. The common parameters `credentials` and `model` apply (see [AI "
+            "Functions](/reference/functions/regular-functions/ai-functions)).",
+            {"Map(String, String)"}}},
+        .returned_value
+        = {"The relevance score returned by the reranking model, unchanged (higher is more relevant). Its scale depends on the "
+           "model: Cohere's models return scores in `[0, 1]`, other Cohere-compatible endpoints may not. NULL if the query or "
+           "document is NULL or empty, the request failed and `ai_function_throw_on_error` is disabled, or a quota was exceeded "
+           "with `ai_function_throw_on_quota_exceeded` disabled.",
+           {"Nullable(Float32)"}},
+        .examples
+        = {{"Rerank the candidates retrieved by a filter and return the top 2 rows (`credentials` can be omitted if the "
+            "`ai_function_rerank_default_credentials` setting is set; `model` can be omitted if the named collection defines one)",
+            "SET allow_experimental_ai_relevance_function = 1;\nCREATE TABLE docs (url String, category String, text String) ENGINE = "
+            "Memory;\nINSERT INTO docs VALUES ('https://example.com/paris', 'geography', 'Paris is the capital of France'), "
+            "('https://example.com/berlin', 'geography', 'Berlin is the capital of Germany'), ('https://example.com/eiffel', 'geography', "
+            "'The Eiffel Tower stands in France'), ('https://example.com/baguette', 'cooking', 'A baguette is the pride of "
+            "France');\nSELECT url, text, aiRelevance('capital of France', text, map('credentials', 'ai_rerank_credentials', 'model', "
+            "'rerank-v3.5')) AS score\nFROM docs\nWHERE category = 'geography'\nORDER BY score DESC\nLIMIT 2",
+            ""}},
+        .introduced_in = {26, 12},
+        .category = FunctionDocumentation::Category::AI});
+
+    factory.registerAlias("AIRelevance", "aiRelevance");
+}
+
+}

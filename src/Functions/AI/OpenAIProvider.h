@@ -31,8 +31,9 @@ namespace DB
 class OpenAIProvider : public IAIProvider
 {
 public:
-    OpenAIProvider(const String & endpoint_, std::string_view api_key_);
+    OpenAIProvider(const String & endpoint, std::string_view api_key_);
 
+    [[nodiscard]] bool supportsChat() const override { return true; }
     void call(const AIChatRequest & ai_request, const ConnectionTimeouts & timeouts, AIResponse & response) override;
     [[nodiscard]] HTTPHeaderEntries getHeaders() const override;
 
@@ -41,7 +42,6 @@ public:
         const AIEmbeddingRequest & ai_embedding_request, const ConnectionTimeouts & timeouts, AIEmbeddingResponse & response) override;
 
 private:
-    const String endpoint;
     const SecretString api_key;
     const Poco::URI uri;
 };

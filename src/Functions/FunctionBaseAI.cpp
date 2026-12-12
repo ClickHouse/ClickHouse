@@ -735,6 +735,92 @@ void FunctionBaseAI::embedTexts(
     }
 }
 
+void FunctionBaseAI::rerankBatches(
+    const std::shared_ptr<IAIProvider> & provider,
+    const String & model,
+    const String & function_name,
+    const String & query_id,
+    const String & initial_query_id,
+    const VectorWithMemoryTracking<RerankBatch> & batches,
+    size_t max_concurrent_requests,
+    const AIRequestPolicy & policy,
+    const AIQuotaTrackerPtr & quota,
+    RerankResult & result)
+{
+    result.scores.resize(batches.size());
+
+    const size_t concurrency = std::min(max_concurrent_requests, batches.size());
+
+    /// Same waves as in `embedTexts`: at most `concurrency` of this call's requests are in flight at a time.
+    VectorWithMemoryTracking<std::future<std::optional<AIRerankResponse>>> wave;
+    wave.reserve(concurrency);
+
+    /// Wait for all waves to complete on error, so that API-call and request counts are recorded
+    /// They were already dispatched and billed either way. A cancelled query does not wait.
+    SCOPE_EXIT_SAFE({ drainRequests(wave, *quota); });
+
+    for (size_t wave_begin = 0; wave_begin < batches.size(); wave_begin += concurrency)
+    {
+        const size_t wave_end = std::min(wave_begin + concurrency, batches.size());
+
+        wave.clear();
+        for (size_t batch = wave_begin; batch < wave_end; ++batch)
+        {
+            /// Once the quota is exhausted nothing more is issued, so the batch's slot stays an
+            /// empty future and its scores stay empty.
+            if (quota->checkQuotas())
+            {
+                wave.emplace_back();
+                continue;
+            }
+
+            const auto & rerank_batch = batches[batch];
+
+            AIRerankRequest ai_rerank_request;
+            ai_rerank_request.query = String(rerank_batch.query);
+            ai_rerank_request.model = model;
+            ai_rerank_request.function_name = function_name;
+            ai_rerank_request.query_id = query_id;
+            ai_rerank_request.initial_query_id = initial_query_id;
+            ai_rerank_request.documents.reserve(rerank_batch.documents.size());
+            for (const auto & document : rerank_batch.documents)
+                ai_rerank_request.documents.emplace_back(document);
+
+            wave.push_back(submitAIRequest(provider, std::move(ai_rerank_request), policy, quota));
+        }
+
+        for (size_t k = 0; k < wave.size(); ++k)
+        {
+            const auto & rerank_batch = batches[wave_begin + k];
+
+            /// Nothing when no request was issued for this batch, or when it failed and
+            /// `ai_function_throw_on_error` is disabled; either way its scores stay empty.
+            std::optional<AIRerankResponse> ai_rerank_response;
+            if (wave[k].valid())
+                ai_rerank_response = waitForRequest(wave[k], *quota);
+
+            if (!ai_rerank_response)
+            {
+                result.documents_skipped += rerank_batch.documents.size();
+                continue;
+            }
+
+            /// The provider guarantees one result per document, each with a distinct in-range `index`.
+            chassert(ai_rerank_response->results.size() == rerank_batch.documents.size(),
+                "Number of documents does not match number of rerank results");
+
+            auto & batch_scores = result.scores[wave_begin + k];
+            batch_scores.resize(rerank_batch.documents.size());
+            for (const auto & rerank_result : ai_rerank_response->results)
+            {
+                chassert(rerank_result.index < batch_scores.size());
+                batch_scores[rerank_result.index] = rerank_result.relevance_score;
+            }
+            result.documents_scored += rerank_batch.documents.size();
+        }
+    }
+}
+
 ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
 {
     /// Before resolving the credentials: their validation errors must not reveal a named collection.
@@ -757,6 +843,8 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
     /// if this call stops waiting for a future it handed out.
     std::shared_ptr<IAIProvider> provider = createAIProvider(
         getContext(), params.collection.provider, params.collection.endpoint, params.collection.api_key, params.collection.api_version);
+    if (!provider->supportsChat())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "AI provider '{}' does not support chat completions", params.collection.provider);
 
     if (input_rows_count == 0)
         return result_type->createColumn();

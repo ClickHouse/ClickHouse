@@ -16,6 +16,8 @@ p	['pa']
 p	['pa']
 [2]
 p	['pa']
+[2]
+p	['pa']
 --- GRANT aiGenerate
 --- GRANT AI FUNCTIONS
 --- REVOKE aiClassify
