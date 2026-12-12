@@ -801,6 +801,11 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                 /// The hosts would validate an added `CHECK` constraint with full access, revealing whether
                 /// a table the user cannot see exists and is a `Set` table, so it is validated here as the user.
                 checkAddedConstraintPermissions(captured_alter, default_database, context);
+
+                /// The hosts apply a new sampling key without the user, so `SELECT` is required on the whole table here.
+                if (std::ranges::any_of(captured_alter.command_list->children,
+                        [](const auto & child) { return child->template as<ASTAlterCommand &>().type == ASTAlterCommand::MODIFY_SAMPLE_BY; }))
+                    context->checkAccess(AccessType::SELECT, default_database, captured_alter.getTable());
             }
         };
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
@@ -828,6 +833,8 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         else if (command.type == ASTAlterCommand::MODIFY_SETTING && command.settings_changes
             && (DiskFromAST::usesCustomDisk(command.settings_changes->ptr(), getContext())
                 || !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes->as<ASTSetQuery &>().changes).empty()))
+            run_as_submitting_user = true;
+        else if (command.type == ASTAlterCommand::MODIFY_SAMPLE_BY)
             run_as_submitting_user = true;
     }
 

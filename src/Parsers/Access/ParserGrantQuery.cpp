@@ -703,7 +703,7 @@ Examples of how this hierarchy is treated:
 - The `ATTACH` operation needs the [CREATE](#create) privilege.
 - The `DETACH` operation needs the [DROP](#drop) privilege.
 - To stop mutation by the [KILL MUTATION](/reference/statements/kill#kill-mutation) query, you need to have a privilege to start this mutation. For example, if you want to stop the `ALTER UPDATE` query, you need the `ALTER UPDATE`, `ALTER TABLE`, or `ALTER` privilege.
-- Since version 26.12, the `ALTER TABLE ... MODIFY SAMPLE BY` query also needs the `SELECT` privilege on the columns that the new sampling expression reads. It is not supported through an `Alias` table: run it on the target table.
+- Since version 26.12, the `ALTER TABLE ... MODIFY SAMPLE BY` query also needs the `SELECT` privilege on the columns that the new sampling expression reads. With `ON CLUSTER`, it needs `SELECT` on the whole table, unless the server setting `distributed_ddl_use_initial_user_and_roles` is enabled and `distributed_ddl_entry_format_version` is at least 8. It is not supported through an `Alias` table: run it on the target table.
 
 ### BACKUP {#backup}
 

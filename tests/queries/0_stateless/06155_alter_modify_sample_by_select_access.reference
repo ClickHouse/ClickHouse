@@ -2,13 +2,15 @@ column-level, key column: the grant SELECT(secret)
 column-level, expression: the grant SELECT(secret)
 column-level, qualified name: the grant SELECT
 column-level, subcolumn: OK
+column-level, subcolumn of a denied column: the grant SELECT(tup)
 column-level, granted column: OK
 column-level, remove: OK
 revoked column: the grant SELECT(secret)
 table-level: OK
 secret
 on cluster, key column: the grant SELECT(secret)
-on cluster, granted column: OK
+on cluster, granted column: the grant SELECT
 on cluster, no local table: the grant SELECT
+on cluster, table-level: OK
 alias, modify: NOT_IMPLEMENTED
 alias, remove: OK
