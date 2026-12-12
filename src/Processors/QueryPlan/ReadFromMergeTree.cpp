@@ -62,6 +62,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LazilyReadFromMergeTree.h>
 #include <Processors/QueryPlan/MergeTreeFinalMerge.h>
+#include <Processors/QueryPlan/Optimizations/optimizeDirectReadFromTextIndex.h>
 #include <Processors/QueryPlan/PartsSplitter.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -4034,12 +4035,20 @@ void ReadFromMergeTree::buildIndexes(
 {
     indexes.reset();
 
-    const auto filter = prepareIndexAnalysisFilter(
+    auto filter = prepareIndexAnalysisFilter(
         filter_actions_dag_, data.merging_params, *metadata_snapshot, query_info_.isFinal(), query_context, skip_partition_pruning_);
+
+    /// Partition analysis and the partition values folded into the key and skip index conditions evaluate text-search
+    /// functions without the text index tokenizer, preprocessor and postprocessor that the rows get.
+    const bool skip_text_search_partition_pruning = filter.dag->predicate
+        && QueryPlanOptimizations::hasTextSearchFunctionOnTextIndexedPartitionKey(*metadata_snapshot, *filter.dag->dag);
+    if (skip_text_search_partition_pruning)
+        filter.skip_constant_folding = true;
 
     buildKeyConditions(indexes, filter, metadata_snapshot, query_context);
 
-    buildPartitionPruningIndexes(*indexes, filter.dag, data, query_context, metadata_snapshot, skip_partition_pruning_);
+    buildPartitionPruningIndexes(
+        *indexes, filter.dag, data, query_context, metadata_snapshot, skip_partition_pruning_ || skip_text_search_partition_pruning);
 
     indexes->part_values
         = MergeTreeDataSelectExecutor::filterPartsByVirtualColumns(metadata_snapshot, data, parts, filter.dag->predicate, query_context);

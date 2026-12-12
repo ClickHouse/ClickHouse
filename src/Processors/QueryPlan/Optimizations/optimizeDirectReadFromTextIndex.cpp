@@ -1,3 +1,4 @@
+#include <Processors/QueryPlan/Optimizations/optimizeDirectReadFromTextIndex.h>
 #include <Access/ContextAccess.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -48,6 +49,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
+#include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPostprocessor.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
@@ -586,6 +588,11 @@ public:
         return result;
     }
 
+    static bool needTransformFunction(const String & function_name)
+    {
+        return MergeTreeIndexConditionText::needApplyTokenizer(function_name) || MergeTreeIndexConditionText::needApplyPreprocessor(function_name);
+    }
+
 private:
     /// A text index selected to process a text-search function.
     struct SelectedCondition
@@ -681,8 +688,7 @@ private:
             return &function_node;
 
         auto function_name = function_node.function_base->getName();
-        bool need_transform_function
-            = MergeTreeIndexConditionText::needApplyTokenizer(function_name) || MergeTreeIndexConditionText::needApplyPreprocessor(function_name);
+        bool need_transform_function = needTransformFunction(function_name);
 
         /// Early exit if there is nothing to process.
         if (!need_transform_function && !direct_read_from_text_index)
@@ -1170,6 +1176,37 @@ static bool applyTextIndexInject(
             const_cast<ActionsDAG::Node &>(*input).result_name = it->second;
 
     return is_rewritten;
+}
+
+static bool partitionKeyReadsTextIndexedColumn(const StorageInMemoryMetadata & metadata)
+{
+    const Names partition_columns = metadata.getPartitionKey().expression->getRequiredColumns();
+    return std::ranges::any_of(metadata.getSecondaryIndices(), [&](const IndexDescription & index)
+    {
+        if (index.type != "text")
+            return false;
+        const Names index_columns = index.expression->getRequiredColumns();
+        const auto json_argument_types = collectJSONIndexArgumentTypes(*index.expression);
+        return std::ranges::any_of(partition_columns, [&](const String & column)
+        {
+            /// A text index on `JSONAllValues(j)` also serves the subcolumns of `j`.
+            return std::ranges::contains(index_columns, column)
+                || tryMatchJSONSubcolumnToIndex(column, index.sample_block, "JSONAllValues", json_argument_types);
+        });
+    });
+}
+
+bool hasTextSearchFunctionOnTextIndexedPartitionKey(const StorageInMemoryMetadata & metadata, const ActionsDAG & dag)
+{
+    if (!metadata.hasPartitionKey())
+        return false;
+
+    const bool has_text_search_function = std::ranges::any_of(dag.getNodes(), [](const auto & node)
+    {
+        return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base
+            && TextIndexDAGReplacer::needTransformFunction(node.function_base->getName());
+    });
+    return has_text_search_function && partitionKeyReadsTextIndexedColumn(metadata);
 }
 
 static bool processAndOptimizeTextIndexFunctionsInPrewhere(

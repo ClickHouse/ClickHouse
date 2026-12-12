@@ -129,6 +129,7 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Processors/Formats/IInputFormat.h>
+#include <Processors/QueryPlan/Optimizations/optimizeDirectReadFromTextIndex.h>
 #include <Processors/QueryPlan/QueryIdHolder.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -12620,6 +12621,10 @@ std::optional<std::set<String>> MergeTreeData::getPartitionIdsPrunedByPredicate(
     }
 
     if (!predicate_node)
+        return std::nullopt;
+
+    /// `PartitionPruner` would evaluate text-search functions without the text index transforms that the rows get.
+    if (QueryPlanOptimizations::hasTextSearchFunctionOnTextIndexedPartitionKey(*metadata_snapshot, *actions_dag))
         return std::nullopt;
 
     ActionsDAGWithInversionPushDown inverted_dag(predicate_node, execution_context, /* boolean_context */ true);
