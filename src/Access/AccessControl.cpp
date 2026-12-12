@@ -658,11 +658,6 @@ scope_guard AccessControl::subscribeForChanges(const UUID & id, const OnChangedH
     return changes_notifier->subscribeForChanges(id, handler);
 }
 
-scope_guard AccessControl::subscribeForChanges(const std::vector<UUID> & ids, const OnChangedHandler & handler) const
-{
-    return changes_notifier->subscribeForChanges(ids, handler);
-}
-
 bool AccessControl::insertImpl(const UUID & id, const AccessEntityPtr & entity, bool replace_if_exists, bool throw_if_exists, UUID * conflicting_id)
 {
     return insertImpl(nullptr, id, entity, replace_if_exists, throw_if_exists, conflicting_id);
