@@ -97,7 +97,7 @@ bigquery(named_collection[, key = value, ...])
 * BigQuery は読み取りをストリームに分割し、各ストリームは並列に読み取られます。ストリーム数の上限はクエリのスレッド数 ([`max_threads`](/ja/reference/settings/session-settings/max-threads#max_threads)) です。実際のストリーム数は BigQuery が決定し、要求した数より少なくなることがよくあります。
 * 行は [Arrow](https://arrow.apache.org/) のレコードバッチとして転送され、直接カラムにデコードされます。ネストされたデータ (`REPEATED` および `RECORD` フィールド) も列指向の形式で転送されます。
 * クエリで使用されるカラムのみが読み取られます。
-* `WHERE` の条件のうち、BigQuery が ClickHouse と同じように評価するものは BigQuery に送信されます。BigQuery は条件を満たす行のみを返し、該当する行を含まないパーティションやクラスター化されたブロックをスキップします。対象となるのは、型が `INT64`、`FLOAT64`、`BOOL`、`STRING` (照合順序なし)、`DATE`、`DATETIME`、`TIMESTAMP`、`NUMERIC`、`BIGNUMERIC` のカラムと定数との比較 (`=`、`!=`、`<`、`<=`、`>`、`>=`、`IN`、`NOT IN`、`IS NULL`、`IS NOT NULL`) を、`AND`、`OR`、`NOT` で組み合わせたものです。名前にラテン文字、数字、アンダースコア以外の文字を含むカラムに対する条件は送信されません。条件全体は常に ClickHouse 側でも評価されるため、条件が送信されなくても、転送される行が増えるだけです。`EXPLAIN actions = 1` を使用すると、送信される条件が `Row restriction` として表示されます。また、設定 `bigquery_storage_read_api_filter_push_down` で条件の送信を無効にできます。
+* `WHERE` の条件のうち、BigQuery が ClickHouse と同じように評価するものは BigQuery に送信されます。BigQuery は条件を満たす行のみを返し、該当する行を含まないパーティションやクラスター化されたブロックをスキップします。対象となるのは、型が `INT64`、`FLOAT64`、`BOOL`、`STRING` (照合順序なし)、`DATE`、`DATETIME` (`UTC` のように固定オフセットのタイムゾーンで宣言されたもの)、`TIMESTAMP`、`NUMERIC`、`BIGNUMERIC` のカラムと定数との比較 (`=`、`!=`、`<`、`<=`、`>`、`>=`、`IN`、`NOT IN`、`IS NULL`、`IS NOT NULL`) を、`AND`、`OR`、`NOT` で組み合わせたものです。名前にラテン文字、数字、アンダースコア以外の文字を含むカラムに対する条件は送信されません。条件全体は常に ClickHouse 側でも評価されるため、条件が送信されなくても、転送される行が増えるだけです。`EXPLAIN actions = 1` を使用すると、送信される条件が `Row restriction` として表示されます。また、設定 `bigquery_storage_read_api_filter_push_down` で条件の送信を無効にできます。
 
 ```sql
 SELECT user_id, count() AS c
@@ -115,7 +115,7 @@ Storage Read API には、`tabledata.list` にはない要件があります。
 * 認証情報には、読み取りセッションを作成するプロジェクトに対するアクセス許可 `bigquery.readsessions.create` が必要です。このアクセス許可はロール `roles/bigquery.readSessionUser` によって付与されます。`tabledata.list` でテーブルを読み取れる認証情報であっても、このアクセス許可を持っているとは限りません。
 * 読み取りセッションは、`billing_project` が指定されている場合はそのプロジェクト、指定されていない場合はサービスアカウントキーのプロジェクト、それもない場合はテーブルのプロジェクトで作成され、読み取るデータの料金もそのプロジェクトに請求されます。公開データセットのように読み取りセッションを作成できないプロジェクトのテーブルを、アクセストークンまたはリフレッシュトークンで読み取る場合は、`billing_project` を指定してください。
 * 読み取るデータは、スキャンされるデータのサイズに基づいて[請求](https://cloud.google.com/bigquery/pricing#data_extraction_pricing)されます。BigQuery はこのサイズを、セッション作成時、つまり行を読み取る前に見積もります。見積もり値は、ストリーム数および送信された条件とともにサーバーログに書き込まれ、プロファイルイベント `BigQueryStorageReadEstimatedBytesScanned` としても確認できます (`system.query_log` 内、または `clickhouse-client` の `--print-profile-events` を使用) 。`LIMIT` などによって途中で終了するクエリは、その時点でストリームの読み取りを停止します。
-* `INTERVAL` および `RANGE` カラムは Storage Read API では読み取れません。このようなカラムを読み取るクエリはエラーを送出します。
+* `INTERVAL` および `RANGE` カラムは Storage Read API では読み取れません。このようなカラムを読み取るクエリはエラーを発生させます。
 * パーティションフィルタが必須のテーブル (テーブルオプション `require_partition_filter`) は、パーティション化に使用されるカラムに対する条件を BigQuery に送信するクエリでのみ読み取れます。それ以外の場合、BigQuery は読み取りセッションの作成を拒否し、送信された条件がエラーメッセージに含まれます。
 
 見積もり値が表すのは、条件を満たす行ではなく、スキャンされるデータです。たとえば、小数秒を含まない値と `TIMESTAMP` カラムとの等値比較のように、どの行も満たさない条件では、1 行も返されないにもかかわらず、見積もり値はスキャン対象のパーティションのサイズのままとなります。タイムスタンプには、等値比較ではなく半開区間による範囲指定を使用することを推奨します。
