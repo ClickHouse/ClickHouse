@@ -3259,9 +3259,9 @@ void JoinStepLogical::serialize(Serialization & ctx) const
     serializeNodeList(ctx.out, actions_dag->getNodeToIdMap(), actions_after_join);
 
     /// A step that crosses the wire tells the receiver which decisions were already taken on it, so
-    /// that the receiver does not take them again. Both bits stand for a decision that reads a row
-    /// estimate, and estimates are deliberately not part of the plan format, so a receiver that
-    /// decided for itself would decide from an empty estimate and could decide differently. The one
+    /// that the receiver does not take them again. Both bits stand for a decision that reads what the
+    /// receiver does not have: a row estimate, deliberately not part of the plan format, or a `LIMIT`
+    /// above the shipped fragment. A receiver that decided for itself could decide differently. The one
     /// exception is the packed-key bit: a receiver that has a row estimate of its own, from the
     /// optimizer or from its read of the right side, decides from it and ignores the bit. The byte
     /// is left out of a plan cache key because it differs between the single-node and the
@@ -3271,7 +3271,7 @@ void JoinStepLogical::serialize(Serialization & ctx) const
         UInt8 optimizer_flags = 0;
         if (optimized)
             optimizer_flags |= 1;
-        if (runtime_filter_declined_small_probe)
+        if (runtime_filter_declined)
             optimizer_flags |= 2;
         /// Only `full_sorting_merge` is ever planned.
         if (planned_algorithm == JoinAlgorithm::FULL_SORTING_MERGE)
@@ -3386,7 +3386,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
         readIntBinary(optimizer_flags, ctx.in);
 
         step->optimized = bool(optimizer_flags & 1);
-        step->runtime_filter_declined_small_probe = bool(optimizer_flags & 2);
+        step->runtime_filter_declined = bool(optimizer_flags & 2);
         if (optimizer_flags & 4)
             step->planned_algorithm = JoinAlgorithm::FULL_SORTING_MERGE;
         step->sender_estimated_small_right_side = bool(optimizer_flags & 8);
@@ -3435,7 +3435,7 @@ QueryPlanStepPtr JoinStepLogical::clone() const
     /// join sides and schedule the buffer reader before the writers, failing with the logical error
     /// "Trying to extract chunk from ChunkBuffer before all inputs are finished".
     result_step->optimized = optimized;
-    result_step->runtime_filter_declined_small_probe = runtime_filter_declined_small_probe;
+    result_step->runtime_filter_declined = runtime_filter_declined;
     result_step->sender_estimated_small_right_side = sender_estimated_small_right_side;
     result_step->runtime_filter_keeps_matching_rows = runtime_filter_keeps_matching_rows;
     result_step->has_runtime_filters = has_runtime_filters;
