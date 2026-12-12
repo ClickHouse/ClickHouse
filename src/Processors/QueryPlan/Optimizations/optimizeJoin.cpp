@@ -1959,8 +1959,22 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
     query_graph_builder.context->stats_hint = join_step->getTableStatsHint();
     query_graph_builder.context->allow_semi_anti_flattening = reorder_semi_anti;
 
+    /// The step above `node` keeps the input header it took from this join.
+    auto replaced_header = node.step->getOutputHeader();
+
     buildQueryGraph(query_graph_builder, node, nodes, query_graph_size_limit);
     node = chooseJoinOrder(std::move(query_graph_builder), nodes, strictness, set_operation);
+
+    auto reordered_header = node.step->getOutputHeader();
+    if (!blocksHaveEqualStructure(*replaced_header, *reordered_header))
+    {
+        auto converting_dag = ActionsDAG::makeConvertingActions(
+            reordered_header->getColumnsWithTypeAndName(),
+            replaced_header->getColumnsWithTypeAndName(),
+            ActionsDAG::MatchColumnsMode::Name,
+            nullptr);
+        makeExpressionNodeOnTopOf(node, std::move(converting_dag), nodes, makeDescription("Convert reordered join output"));
+    }
 }
 
 }
