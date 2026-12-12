@@ -168,7 +168,7 @@ static FunctionNodePtr wrapExpressionNodeInFunctionWithSecondConstantStringArgum
 {
     auto function_node = std::make_shared<FunctionNode>(std::move(function_name));
 
-    auto constant_node_type = std::make_shared<DataTypeString>();
+    auto constant_node_type = make_intrusive<DataTypeString>();
     auto constant_value = ConstantValue{second_argument, std::move(constant_node_type)};
 
     ColumnsWithTypeAndName argument_columns;
@@ -289,7 +289,7 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
     auto nested_function_node = std::make_shared<FunctionNode>("nested");
     auto & nested_function_node_arguments = nested_function_node->getArguments().getNodes();
 
-    auto nested_function_names_array_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+    auto nested_function_names_array_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     auto nested_function_names_constant_node = std::make_shared<ConstantNode>(std::move(nested_names_array),
         std::move(nested_function_names_array_type));
     nested_function_node_arguments.push_back(std::move(nested_function_names_constant_node));

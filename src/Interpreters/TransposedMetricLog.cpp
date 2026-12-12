@@ -41,49 +41,49 @@ ColumnsDescription TransposedMetricLogElement::getColumnsDescription()
     {
         {
             "hostname",
-            std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+            make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
             parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "Hostname of the server executing the query."
         },
         {
             "clickhouse_version",
-            std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+            make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
             parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "Version of the ClickHouse server that produced the row."
         },
         {
             "system_processor",
-            std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+            make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
             parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "CPU architecture of the ClickHouse server that produced the row."
         },
         {
             "event_date",
-            std::make_shared<DataTypeDate>(),
+            make_intrusive<DataTypeDate>(),
             parseQuery(codec_parser, "(Delta(2), ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "Event date."
         },
         {
             "event_time",
-            std::make_shared<DataTypeDateTime>(),
+            make_intrusive<DataTypeDateTime>(),
             parseQuery(codec_parser, "(Delta(4), ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "Event time."
         },
         {
             "event_time_microseconds",
-            std::make_shared<DataTypeDateTime64>(6),
+            make_intrusive<DataTypeDateTime64>(6),
             parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "Event time with microseconds resolution."
         },
         {
             "metric",
-            std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+            make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
             parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "Metric name."
         },
         {
             "value",
-            std::make_shared<DataTypeInt64>(),
+            make_intrusive<DataTypeInt64>(),
             parseQuery(codec_parser, "(ZSTD(3))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "Metric value."
         }

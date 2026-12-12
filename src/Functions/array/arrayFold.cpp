@@ -75,7 +75,7 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "First argument of function {} must be a lambda function with {} arguments, found {} instead.",
                             getName(), accumulator_and_array_types.size(), arguments[0]->getName());
 
-        arguments[0] = std::make_shared<DataTypeFunction>(accumulator_and_array_types);
+        arguments[0] = make_intrusive<DataTypeFunction>(accumulator_and_array_types);
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override

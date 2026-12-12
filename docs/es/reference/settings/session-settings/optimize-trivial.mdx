@@ -118,6 +118,27 @@ Optimiza la consulta trivial &#39;INSERT INTO table SELECT ... FROM TABLES&#39;
 Combine esta configuración con un valor explícito de `max_insert_threads`: la optimización limita el `SELECT` a
 `max_insert_threads` threads de lectura, lo que modifica el número de bloques que genera el `SELECT`.
 
+## optimize_trivial_min_max_query {#optimize_trivial_min_max_query}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nueva configuración para responder a `min`, `max` y `count` sobre tablas Iceberg a partir de las estadísticas de los archivos de manifiesto."}]}]} />
+
+Activa o desactiva la resolución de consultas de la forma `SELECT min(c), max(c), count(), count(c) FROM table` (sin `WHERE`, `PREWHERE` ni `GROUP BY`) a partir de la metadata de la tabla, sin leer los datos.
+
+Actualmente es compatible con tablas Iceberg y utiliza los límites de las columnas y los recuentos de valores nulos almacenados en los archivos de manifiesto. La optimización solo se aplica cuando la instantánea no tiene archivos de borrado y todos los archivos de datos incluyen las estadísticas de las columnas solicitadas: los recuentos de valores nulos para `count(c)` y, además, los límites para `min(c)` y `max(c)`. `min` y `max` solo son compatibles con los tipos de Iceberg `int`, `long`, `date`, `time`, `timestamp`, `timestamptz`, `timestamp_ns` y `timestamptz_ns`. Los límites de otros tipos no son exactos en los manifiestos: los de `string` y `binary` pueden estar truncados, los de `decimal` pueden estar redondeados y los de `float` y `double` no tienen en cuenta `NaN`.
+
+La optimización asume que el escritor de la tabla almacenó límites ajustados, es decir, el mínimo y el máximo exactos de cada columna en cada archivo de datos. La especificación de Iceberg admite límites más holgados: si un escritor almacena una cota inferior por debajo del mínimo real o una cota superior por encima del máximo real, `min` y `max` devuelven la cota en lugar del valor real. Desactive este parámetro de configuración para las tablas escritas por este tipo de escritores.
+
+Valores posibles:
+
+* 0 — Optimización deshabilitada.
+* 1 — Optimización habilitada.
+
+Véase también:
+
+* [optimize&#95;trivial&#95;count&#95;query](/es/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query)
+
 ## optimize_trivial_view_pushdown_to_distributed {#optimize_trivial_view_pushdown_to_distributed}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
