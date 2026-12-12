@@ -66,6 +66,7 @@ const size_t DEFAULT_DELAYED_STREAMS_FOR_PARALLEL_WRITE = 100;
 struct AlterCommand;
 class AlterCommands;
 class ASTFunction;
+class ASTSQLSecurity;
 class InterpreterSelectQuery;
 class MergeTreePartsMover;
 class MergeTreeDataMergerMutator;
@@ -1255,6 +1256,15 @@ public:
     /// the half of checkAlterIsPossible that depends only on metadata and settings, without the
     /// transient guards. lets a caller ask whether a command is eligible at all
     void checkAlterEligibility(const AlterCommands & commands, ContextPtr context) const;
+
+    /// Throws if the `SQL SECURITY` clause cannot apply to a table of this family: merges and mutations have no invoker.
+    static void checkSQLSecurity(const ASTSQLSecurity & sql_security, const String & engine_name, const StorageID & table_id);
+
+    /// The context to build the TTL expressions of `metadata` with in a merge or a mutation running in `task_context`.
+    static ContextPtr getTTLExpressionsContext(const StorageInMemoryMetadata & metadata, const ContextPtr & task_context);
+
+    /// Registers the definer of `metadata` as the definer of this table, or releases the table if it has none.
+    void updateDefinerDependency(const StorageInMemoryMetadata & metadata) const;
 
     /// Throws if a column TTL is set on a column that a key reads, directly or through a subcolumn.
     static void checkColumnTTLsForKeyColumns(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata);

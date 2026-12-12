@@ -2910,6 +2910,11 @@ bool AlterCommands::isSettingsAlter() const
     return std::all_of(begin(), end(), [](const AlterCommand & c) { return c.isSettingsAlter(); });
 }
 
+bool AlterCommands::isSQLSecurityAlter() const
+{
+    return !empty() && std::ranges::all_of(*this, [](const AlterCommand & c) { return c.type == AlterCommand::MODIFY_SQL_SECURITY; });
+}
+
 bool AlterCommands::anyOnLocalGroup() const
 {
     return std::ranges::any_of(*this, &AlterCommand::on_local_group);

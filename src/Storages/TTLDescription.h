@@ -37,6 +37,9 @@ struct TTLAggregateDescription
     /// Calculates the arguments of the assignment's aggregate functions, e.g. `y * 2` in `x = sum(y * 2)`; nullptr if they have none.
     [[nodiscard]] ExpressionActionsPtr buildArgumentsExpression(const ContextPtr & context) const;
 
+    /// Builds `expression` again from `expression_ast` with `context`.
+    [[nodiscard]] ExpressionActionsPtr buildExpression(const ContextPtr & context) const;
+
     TTLAggregateDescription() = default;
     TTLAggregateDescription(const TTLAggregateDescription & other);
     TTLAggregateDescription & operator=(const TTLAggregateDescription & other);

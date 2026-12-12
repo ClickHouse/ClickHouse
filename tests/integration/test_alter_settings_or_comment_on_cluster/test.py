@@ -218,6 +218,41 @@ def test_mixed_settings_and_comment_alter_on_cluster(started_cluster):
     )
 
 
+def test_modify_definer_on_cluster(started_cluster):
+    # The SQL security of a MergeTree table is local metadata of each replica, so an
+    # ON CLUSTER MODIFY DEFINER must run on every replica, not only on the leader.
+    # Users are local, so the definer is created on each node.
+    user = "modify_definer_on_cluster_user"
+    zookeeper_path = "/clickhouse/tables/modify_definer_on_cluster"
+    for node, replica in [(ch1, "r1"), (ch2, "r2")]:
+        node.query(f"CREATE USER {user}")
+        node.query(
+            database="test_db",
+            sql=f"CREATE TABLE modify_definer_on_cluster (x UInt64) ENGINE=ReplicatedMergeTree('{zookeeper_path}', '{replica}') ORDER BY tuple()",
+        )
+
+    version_before = get_zk_metadata_version(ch1, zookeeper_path)
+    ch1.query(
+        database="test_db",
+        sql=f"ALTER TABLE modify_definer_on_cluster ON CLUSTER 'cluster' MODIFY DEFINER = {user}",
+    )
+
+    assert get_zk_metadata_version(ch1, zookeeper_path) == version_before
+    expected = f"DEFINER = {user} SQL SECURITY DEFINER"
+    for node in [ch1, ch2]:
+        show_create = wait_show_create(
+            node, "modify_definer_on_cluster", contains=[expected]
+        )
+        assert expected in show_create, (node.name, show_create)
+
+    ch1.query(
+        database="test_db",
+        sql="DROP TABLE modify_definer_on_cluster ON CLUSTER 'cluster' SYNC",
+    )
+    for node in [ch1, ch2]:
+        node.query(f"DROP USER {user}")
+
+
 def test_modify_column_comment_only_on_cluster(started_cluster):
     # A pure `ALTER ... MODIFY COLUMN c COMMENT 'x'` parses as `MODIFY_COLUMN` but
     # the storage layer recognises it as comment-only and applies it as local

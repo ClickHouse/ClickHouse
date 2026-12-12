@@ -21,6 +21,7 @@
 #include <Common/threadPoolCallbackRunner.h>
 
 #include <Access/AccessControl.h>
+#include <Access/DefinerDependencies.h>
 #if CLICKHOUSE_CLOUD
 #include <Access/ContextAccess.h>
 #include <Access/EnabledMaskingPolicies.h>
@@ -119,6 +120,7 @@
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/ASTHelpers.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTIdentifier.h>
@@ -6142,6 +6144,14 @@ void MergeTreeData::rename(const String & new_table_path, const StorageID & new_
 
 void MergeTreeData::renameInMemory(const StorageID & new_table_id)
 {
+    /// The definer is tracked by the UUID of the table: a table that gets one (`Ordinary` -> `Atomic`) starts to be tracked.
+    if (getStorageID().uuid == UUIDHelpers::Nil && new_table_id.uuid != UUIDHelpers::Nil)
+    {
+        const auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+        if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER && metadata_snapshot->definer)
+            DefinerDependencies::instance().addDependency(*metadata_snapshot->definer, new_table_id);
+    }
+
     IStorage::renameInMemory(new_table_id);
     log.store(new_table_id.getNameForLogs());
 
@@ -6594,6 +6604,35 @@ static void checkUniqueKeyMutationCommands(const MutationCommands & commands)
             "to keep every row of the part they rewrite are allowed.",
             command.type == MutationCommand::DROP_COLUMN && command.clear ? std::string_view{"CLEAR COLUMN"} : magic_enum::enum_name(command.type));
     }
+}
+
+void MergeTreeData::checkSQLSecurity(const ASTSQLSecurity & sql_security, const String & engine_name, const StorageID & table_id)
+{
+    if (sql_security.type == SQLSecurityType::INVOKER)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "SQL SECURITY INVOKER is not supported for a MergeTree table: merges and mutations have no invoker. Use DEFINER or NONE");
+
+    if (sql_security.type == SQLSecurityType::DEFINER && !sql_security.definer)
+        throw Exception(ErrorCodes::INCORRECT_QUERY,
+            "Cannot resolve DEFINER = CURRENT_USER of {} {} without a current user. "
+            "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
+            engine_name, table_id.getNameForLogs());
+}
+
+ContextPtr MergeTreeData::getTTLExpressionsContext(const StorageInMemoryMetadata & metadata, const ContextPtr & task_context)
+{
+    if (metadata.sql_security_type == SQLSecurityType::DEFINER)
+        return metadata.getSQLSecurityOverriddenContext(task_context);
+    return task_context;
+}
+
+void MergeTreeData::updateDefinerDependency(const StorageInMemoryMetadata & metadata) const
+{
+    auto & instance = DefinerDependencies::instance();
+    if (metadata.sql_security_type == SQLSecurityType::DEFINER && metadata.definer)
+        instance.addDependency(*metadata.definer, getStorageID());
+    else
+        instance.removeDependencies(getStorageID());
 }
 
 void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, ContextPtr local_context) const
@@ -7224,10 +7263,10 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             "Vector similarity index can only be used with MergeTree setting 'index_granularity_bytes' != 0");
 
     for (const auto & disk : getDisks())
-        if (!disk->supportsHardLinks() && !commands.areNonReplicatedAlterCommands())
+        if (!disk->supportsHardLinks() && !commands.areNonReplicatedAlterCommands() && !commands.isSQLSecurityAlter())
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
-                "ALTER TABLE commands are not supported on immutable disk '{}', except for setting and comment alteration",
+                "ALTER TABLE commands are not supported on immutable disk '{}', except for setting, comment and SQL security alteration",
                 disk->getName());
 
     /// We use columns_in_indices to prevent alters that change column data type in a way that requires
@@ -7309,8 +7348,12 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                             "ALTER MODIFY REFRESH is not supported by MergeTree engines family");
 
         if (command.type == AlterCommand::MODIFY_SQL_SECURITY)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                            "ALTER MODIFY SQL SECURITY is not supported by MergeTree engines family");
+        {
+            if (!commands.isSQLSecurityAlter())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                                "ALTER MODIFY SQL SECURITY cannot be combined with other commands for MergeTree engines family");
+            checkSQLSecurity(command.sql_security->as<const ASTSQLSecurity &>(), getName(), getStorageID());
+        }
 
         if (command.type == AlterCommand::MODIFY_ORDER_BY && !is_custom_partitioned)
         {

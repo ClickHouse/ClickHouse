@@ -8,6 +8,7 @@
 #include <thread>
 #include <unordered_map>
 
+#include <Access/DefinerDependencies.h>
 #include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Core/BackgroundSchedulePool.h>
@@ -556,6 +557,10 @@ void StorageMergeTree::drop()
 {
     shutdown(true);
     dropAllData();
+
+    const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().removeDependencies(getStorageID());
 }
 
 void StorageMergeTree::removeOwnFilesInDiskRootOnDrop(const DiskPtr & disk)
@@ -774,23 +779,17 @@ void StorageMergeTree::alter(
             throw;
         }
     }
-    else if (commands.isCommentAlter())
+    else if (commands.isCommentAlter() || commands.isSQLSecurityAlter())
     {
+        /// Merges read the SQL security, so the metadata is persisted before they can see it.
+        /// Safe because the early max_query_size check already passed.
+        DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
         {
             /// Route the long-lived metadata snapshot clone into the dedicated MergeTree arena.
             ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
             setInMemoryMetadata(new_metadata);
         }
-        try
-        {
-            /// Safe because the early max_query_size check already passed.
-            DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
-        }
-        catch (...)
-        {
-            setInMemoryMetadata(old_metadata);
-            throw;
-        }
+        updateDefinerDependency(new_metadata);
     }
     else
     {

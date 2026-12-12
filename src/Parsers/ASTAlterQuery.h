@@ -293,6 +293,8 @@ public:
     bool isCommentAlter() const;
     bool isSettingsOrCommentAlter() const;
 
+    bool isSQLSecurityAlter() const;
+
     bool isReplacePartitionAlter() const;
 
     String getID(char) const override;

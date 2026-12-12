@@ -2727,3 +2727,34 @@ def test_attach_mv_replays_on_replica_without_source(started_cluster):
     for node in [main_node, dummy_node]:
         node.query("DROP DATABASE attach_mv_db SYNC")
     main_node.query("DROP DATABASE attach_mv_src SYNC")
+
+
+def test_alter_modify_definer_replays_on_replica_without_user(started_cluster):
+    # Users are local to each server: the initiator checks the definer, a follower replays the ALTER as is.
+    main_node.query("CREATE USER modify_definer_user")
+    for i, node in enumerate([main_node, dummy_node]):
+        node.query(
+            f"CREATE DATABASE modify_definer_db ENGINE = Replicated('/test/modify_definer_db', 'shard1', 'replica{i + 1}')"
+        )
+    main_node.query(
+        "CREATE TABLE modify_definer_db.t (n Int32) ENGINE = MergeTree ORDER BY n"
+    )
+    dummy_node.query("SYSTEM SYNC DATABASE REPLICA modify_definer_db", timeout=60)
+    # The rows of a MergeTree table are local: a replica that fails to replay the ALTER recovers and loses them.
+    dummy_node.query("INSERT INTO modify_definer_db.t VALUES (1), (2), (3)")
+    main_node.query(
+        "ALTER TABLE modify_definer_db.t MODIFY DEFINER = modify_definer_user"
+    )
+    main_node.query(
+        "CREATE TABLE modify_definer_db.t2 (n Int32) ENGINE = MergeTree ORDER BY n"
+    )
+    dummy_node.query("SYSTEM SYNC DATABASE REPLICA modify_definer_db", timeout=60)
+    assert "DEFINER = modify_definer_user SQL SECURITY DEFINER" in dummy_node.query(
+        "SHOW CREATE TABLE modify_definer_db.t"
+    )
+    assert dummy_node.query("EXISTS TABLE modify_definer_db.t2") == "1\n"
+    assert dummy_node.query("SELECT count() FROM modify_definer_db.t") == "3\n"
+
+    for node in [main_node, dummy_node]:
+        node.query("DROP DATABASE modify_definer_db SYNC")
+    main_node.query("DROP USER modify_definer_user")

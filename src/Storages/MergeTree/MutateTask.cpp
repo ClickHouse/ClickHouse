@@ -3183,6 +3183,8 @@ struct MutationContext
     bool need_sync{};
     bool changes_storage_type{};
     ExecuteTTLType execute_ttl_type{ExecuteTTLType::NONE};
+    /// The context to build the TTL expressions with, set if `execute_ttl_type` is not `NONE`.
+    ContextPtr ttl_context;
     bool recalculate_ttl_only = false;
     /// The mutation removes `_block_number` and `_block_offset` from the source part, see `hasClearOfBlockColumns`.
     bool clears_block_columns = false;
@@ -4098,7 +4100,7 @@ private:
         if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL)
         {
             auto transform = std::make_shared<TTLTransform>(
-                ctx->context,
+                ctx->ttl_context,
                 builder->getSharedHeader(),
                 *ctx->data,
                 ctx->metadata_snapshot,
@@ -4113,13 +4115,13 @@ private:
 
         if (ctx->execute_ttl_type == ExecuteTTLType::RECALCULATE)
         {
-            auto transform = std::make_shared<TTLCalcTransform>(ctx->context, builder->getSharedHeader(), *ctx->data, ctx->metadata_snapshot, ctx->new_data_part, ctx->time_of_mutation, true);
+            auto transform = std::make_shared<TTLCalcTransform>(ctx->ttl_context, builder->getSharedHeader(), *ctx->data, ctx->metadata_snapshot, ctx->new_data_part, ctx->time_of_mutation, true);
             subqueries = transform->getSubqueries();
             builder->addTransform(std::move(transform));
         }
 
         if (!subqueries.empty())
-            builder = addCreatingSetsTransform(std::move(builder), std::move(subqueries), ctx->context);
+            builder = addCreatingSetsTransform(std::move(builder), std::move(subqueries), ctx->ttl_context);
 
         /// The primary key and the skip indices are calculated after the TTL transforms, because TTL rewrites the data:
         /// `TTL ... GROUP BY ... SET` assigns new values to the columns of the aggregated rows, and a column TTL resets
@@ -4562,7 +4564,7 @@ private:
             if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL)
             {
                 auto transform = std::make_shared<TTLTransform>(
-                    ctx->context,
+                    ctx->ttl_context,
                     builder->getSharedHeader(),
                     *ctx->data,
                     ctx->metadata_snapshot,
@@ -4577,13 +4579,13 @@ private:
 
             if (ctx->execute_ttl_type == ExecuteTTLType::RECALCULATE)
             {
-                auto transform = std::make_shared<TTLCalcTransform>(ctx->context, builder->getSharedHeader(), *ctx->data, ctx->metadata_snapshot, ctx->new_data_part, ctx->time_of_mutation, true);
+                auto transform = std::make_shared<TTLCalcTransform>(ctx->ttl_context, builder->getSharedHeader(), *ctx->data, ctx->metadata_snapshot, ctx->new_data_part, ctx->time_of_mutation, true);
                 subqueries = transform->getSubqueries();
                 builder->addTransform(std::move(transform));
             }
 
             if (!subqueries.empty())
-                builder = addCreatingSetsTransform(std::move(builder), std::move(subqueries), ctx->context);
+                builder = addCreatingSetsTransform(std::move(builder), std::move(subqueries), ctx->ttl_context);
 
             addIndicesRecalculationTransform(*builder, ctx);
 
@@ -5824,6 +5826,9 @@ bool MutateTask::prepare()
 
     if (ctx->mutating_pipeline_builder.initialized())
         ctx->execute_ttl_type = MutationHelpers::shouldExecuteTTL(ctx->metadata_snapshot, ctx->interpreter->getColumnDependencies());
+
+    if (ctx->execute_ttl_type != ExecuteTTLType::NONE)
+        ctx->ttl_context = MergeTreeData::getTTLExpressionsContext(*ctx->metadata_snapshot, ctx->context);
 
     /// As a merge does, drop the stored TTL applied times without the setting, but only if `ttl.txt` is written again.
     /// A hardlinked `ttl.txt` keeps them, so the part in memory must keep them too.

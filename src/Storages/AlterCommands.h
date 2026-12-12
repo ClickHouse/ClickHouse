@@ -285,6 +285,9 @@ public:
     /// All commands modify settings only.
     [[nodiscard]] bool isSettingsAlter() const;
 
+    /// There are commands, and all of them modify the SQL security only.
+    [[nodiscard]] bool isSQLSecurityAlter() const;
+
     /// Some command has the `on_local_group` flag set.
     [[nodiscard]] bool anyOnLocalGroup() const;
 
