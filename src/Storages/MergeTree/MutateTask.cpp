@@ -1079,9 +1079,12 @@ static void splitAndModifyMutationCommands(
             {
                 for_file_renames.push_back(command);
             }
+            /// `part_columns` omits columns stored as default markers. If `a` has its own marker,
+            /// keep `a.b` when rewriting the part for `DROP COLUMN a`.
             else if (bool share_nested = (*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets],
                           has_column = part_columns.has(command.column_name),
-                          has_nested_column = share_nested && part_columns.hasNested(command.column_name);
+                          has_nested_column = share_nested && part_columns.hasNested(command.column_name)
+                              && !part->getSerializationInfos().isMissingColumn(nameInPart(command.column_name));
                      has_column || has_nested_column)
             {
                 if (command.type == MutationCommand::Type::DROP_COLUMN || command.type == MutationCommand::Type::RENAME_COLUMN)
