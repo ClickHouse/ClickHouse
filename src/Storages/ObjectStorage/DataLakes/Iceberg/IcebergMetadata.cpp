@@ -2764,10 +2764,19 @@ ColumnMapperPtr IcebergMetadata::getColumnMapperForObject(ObjectInfoPtr object_i
 
     auto column_mapper
         = persistent_components.schema_processor->getColumnMapperById(iceberg_object_info->info.underlying_format_read_schema_id);
-    /// An identity partition value of the file, even NULL, takes precedence over `initial-default`.
+    /// An identity partition value of the file, even NULL, takes precedence over `initial-default`. Another field with
+    /// the dot-joined name of the partition source keeps its own default.
     if (column_mapper)
-        for (const auto & [column_name, _] : iceberg_object_info->info.identity_partition_columns)
-            column_mapper->removeIcebergInitialDefault(column_name);
+    {
+        const Int32 schema_id = iceberg_object_info->info.underlying_format_read_schema_id;
+        const auto & identity_partition_columns = iceberg_object_info->info.identity_partition_columns;
+        for (const auto & column : identity_partition_columns)
+            if (auto source_id = Iceberg::tryGetIdentityPartitionSourceId(column, *persistent_components.schema_processor, schema_id))
+                column_mapper->removeIcebergInitialDefault(column.name, *source_id);
+        /// A non-NULL value makes the structs it is in present in every row of the file, also if the file does not store them.
+        Iceberg::addDefaultsOfStructsWithIdentityPartitionValues(
+            *column_mapper, identity_partition_columns, *persistent_components.schema_processor, schema_id);
+    }
     return column_mapper;
 }
 

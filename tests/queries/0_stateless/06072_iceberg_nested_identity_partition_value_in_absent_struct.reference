@@ -1,0 +1,43 @@
+the table as it is
+4	\N	(NULL,'null-city',(NULL,'null-code'))
+5	ap	('jp','tokyo',(9,'d'))
+7	eu	('fr','unknown-city',(84,'unknown-label'))
+8	eu	('it','rome',(12,'unknown-label'))
+9	unknown-region	('unknown-country','default-city',(-1,'default-code'))
+11	\N	(NULL,NULL,(NULL,NULL))
+7	unknown-city	unknown-label	(84,'unknown-label')
+8	rome	unknown-label	(12,'unknown-label')
+11	\N	\N	(NULL,NULL)
+1	7
+1	7
+2	15
+2	15
+7
+more fields in the struct
+4	\N	(NULL,'null-city',(NULL,'null-code'),NULL,(NULL),('plain',NULL))
+5	ap	('jp','tokyo',(9,'d'),NULL,(NULL),('plain',NULL))
+7	eu	('fr','unknown-city',(84,'unknown-label'),NULL,(NULL),('plain',NULL))
+8	eu	('it','rome',(12,'unknown-label'),NULL,(NULL),('plain',NULL))
+9	unknown-region	('unknown-country','default-city',(-1,'default-code'),NULL,(NULL),('plain',NULL))
+11	\N	(NULL,NULL,(NULL,NULL),NULL,(NULL),(NULL,NULL))
+7	unknown-city	unknown-label	(84,'unknown-label')	\N	(NULL)	\N	('plain',NULL)	plain
+8	rome	unknown-label	(12,'unknown-label')	\N	(NULL)	\N	('plain',NULL)	plain
+11	\N	\N	(NULL,NULL)	\N	(NULL)	\N	(NULL,NULL)	\N
+1	7
+1	7
+2	15
+2	15
+the struct has a default
+4	\N	(NULL,'null-city',(NULL,'null-code'),NULL,(NULL),('plain',NULL))
+5	ap	('jp','tokyo',(9,'d'),NULL,(NULL),('plain',NULL))
+7	eu	('fr','unknown-city',(84,'unknown-label'),NULL,(NULL),('plain',NULL))
+8	eu	('it','rome',(12,'unknown-label'),NULL,(NULL),('plain',NULL))
+9	unknown-region	('unknown-country','default-city',(-1,'default-code'),NULL,(NULL),('plain',NULL))
+11	\N	(NULL,'unknown-city',(NULL,NULL),NULL,(NULL),('plain',NULL))
+7	unknown-city	unknown-label	(84,'unknown-label')	\N	(NULL)	\N	('plain',NULL)	plain
+8	rome	unknown-label	(12,'unknown-label')	\N	(NULL)	\N	('plain',NULL)	plain
+11	unknown-city	\N	(NULL,NULL)	\N	(NULL)	\N	('plain',NULL)	plain
+2	18
+2	18
+2	15
+2	15

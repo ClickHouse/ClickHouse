@@ -774,7 +774,8 @@ void collectInitialDefaults(
             auto field = fields->getObject(i);
             auto child_path = Nested::concatenateName(path, field->getValue<String>(f_name));
             if (auto value = getIcebergInitialDefault(field, element_types[i]))
-                result.emplace(child_path, ColumnMapper::IcebergInitialDefault{std::move(*value), element_types[i]});
+                result[child_path].push_back(ColumnMapper::IcebergInitialDefault{
+                    std::move(*value), element_types[i], field->getValue<Int64>(f_id), /*is_column=*/ false});
             collectInitialDefaults(field->get(f_type), element_types[i], child_path, result);
         }
     }
@@ -1189,6 +1190,7 @@ std::optional<Field> getIcebergInitialDefault(const Poco::JSON::Object::Ptr & fi
 }
 
 [[clang::no_destroy]] std::string IcebergSchemaProcessor::default_link{};
+[[clang::no_destroy]] Names IcebergSchemaProcessor::default_path{};
 
 std::optional<String> IcebergSchemaProcessor::findSchemaViolation(const Poco::JSON::Object & schema, bool is_table_schema)
 {
@@ -1233,6 +1235,8 @@ void IcebergSchemaProcessor::dropCachedSchema(Int32 schema_id)
     std::erase_if(transform_dags_by_ids, [schema_id](const auto & item) { return item.first.first == schema_id || item.first.second == schema_id; });
     std::erase_if(clickhouse_types_by_source_ids, [schema_id](const auto & item) { return item.first.first == schema_id; });
     std::erase_if(clickhouse_ids_by_source_names, [schema_id](const auto & item) { return item.first.first == schema_id; });
+    std::erase_if(clickhouse_paths_by_source_ids, [schema_id](const auto & item) { return item.first.first == schema_id; });
+    std::erase_if(flat_name_counts, [schema_id](const auto & item) { return item.first.first == schema_id; });
 }
 
 void IcebergSchemaProcessor::addIcebergTableSchema(
@@ -1355,19 +1359,35 @@ void IcebergSchemaProcessor::addIcebergTableSchema(
     current_schema_id = schema_id;
     auto clickhouse_schema = std::make_shared<NamesAndTypesList>();
     String current_full_name{};
+    Names current_path;
     for (size_t i = 0; i != fields->size(); ++i)
     {
         auto field = fields->getObject(static_cast<UInt32>(i));
         auto name = field->getValue<String>(f_name);
         bool required = field->getValue<bool>(f_required);
         current_full_name = name;
-        auto type = getFieldType(field, f_type, required, current_full_name, true);
+        current_path = {name};
+        auto type = getFieldType(field, f_type, required, current_full_name, current_path, true);
         clickhouse_schema->push_back(NameAndTypePair{name, type});
         clickhouse_types_by_source_ids[{schema_id, field->getValue<Int32>(f_id)}] = NameAndTypePair{current_full_name, type};
         clickhouse_ids_by_source_names[{schema_id, current_full_name}] = field->getValue<Int32>(f_id);
+        clickhouse_paths_by_source_ids[{schema_id, field->getValue<Int32>(f_id)}] = current_path;
     }
     clickhouse_table_schemas_by_ids[schema_id] = clickhouse_schema;
     iceberg_table_schemas_by_ids[schema_id] = schema_ptr;
+
+    /// Header names come from ClickHouse subcolumn flattening, so they are counted over the ClickHouse type.
+    for (const auto & column : *clickhouse_schema)
+    {
+        Names flat_names{column.name};
+        IDataType::forEachSubcolumn(
+            [&](const auto &, const auto & subname, const auto &)
+            { flat_names.push_back(Nested::concatenateName(column.name, subname)); },
+            ISerialization::SubstreamData(column.type->getDefaultSerialization()).withType(column.type));
+        for (const auto & flat_name : flat_names)
+            ++flat_name_counts[{schema_id, flat_name}];
+    }
+
     if (source == SchemaSource::ManifestFile)
         manifest_sourced_schema_ids.insert(schema_id);
     current_schema_id = std::nullopt;
@@ -1417,6 +1437,52 @@ std::optional<NameAndTypePair> IcebergSchemaProcessor::tryGetFieldCharacteristic
     if (it == clickhouse_types_by_source_ids.end())
         return {};
     return it->second;
+}
+
+Names IcebergSchemaProcessor::getFieldPath(Int32 schema_version, Int32 source_id) const
+{
+    SharedLockGuard lock(mutex);
+
+    auto it = clickhouse_paths_by_source_ids.find({schema_version, source_id});
+    if (it == clickhouse_paths_by_source_ids.end())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Element path of field with source id {} in schema version {} is unknown",
+            source_id,
+            schema_version);
+    return it->second;
+}
+
+std::optional<Names> IcebergSchemaProcessor::tryGetFieldPath(Int32 schema_id, Int32 field_id) const
+{
+    SharedLockGuard lock(mutex);
+
+    auto it = clickhouse_paths_by_source_ids.find({schema_id, field_id});
+    if (it == clickhouse_paths_by_source_ids.end())
+        return {};
+    return it->second;
+}
+
+std::optional<Int32> IcebergSchemaProcessor::tryGetFieldIdByPath(Int32 schema_id, const Names & path) const
+{
+    SharedLockGuard lock(mutex);
+
+    for (auto it = clickhouse_paths_by_source_ids.lower_bound({schema_id, std::numeric_limits<Int32>::min()});
+         it != clickhouse_paths_by_source_ids.end() && it->first.first == schema_id;
+         ++it)
+    {
+        if (it->second == path)
+            return it->first.second;
+    }
+    return {};
+}
+
+bool IcebergSchemaProcessor::flatNameIdentifiesOneColumn(Int32 schema_id, const String & flat_name) const
+{
+    SharedLockGuard lock(mutex);
+
+    auto it = flat_name_counts.find({schema_id, flat_name});
+    return it != flat_name_counts.end() && it->second == 1;
 }
 
 std::optional<Int32> IcebergSchemaProcessor::tryGetColumnIDByName(Int32 schema_id, const std::string & name) const
@@ -1511,8 +1577,8 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown Iceberg type: {}", type_name);
 }
 
-DataTypePtr
-IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr & type, String & current_full_name, bool is_subfield_of_root)
+DataTypePtr IcebergSchemaProcessor::getComplexTypeFromObject(
+    const Poco::JSON::Object::Ptr & type, String & current_full_name, Names & current_path, bool is_subfield_of_root)
 {
     /// The schema comes from the table metadata and can be nested arbitrarily deeply.
     checkStackSize();
@@ -1552,13 +1618,21 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
                 Int32 schema_id = TSA_SUPPRESS_WARNING_FOR_READ(current_schema_id).value();
 
                 (current_full_name += ".").append(element_names.back());
-                scope_guard guard([&] { current_full_name.resize(current_full_name.size() - element_names.back().size() - 1); });
-                element_types.push_back(getFieldType(field, f_type, required, current_full_name, true));
+                current_path.push_back(element_names.back());
+                scope_guard guard([&]
+                {
+                    current_full_name.resize(current_full_name.size() - element_names.back().size() - 1);
+                    current_path.pop_back();
+                });
+                element_types.push_back(getFieldType(field, f_type, required, current_full_name, current_path, true));
                 TSA_SUPPRESS_WARNING_FOR_WRITE(clickhouse_types_by_source_ids)
                 [{schema_id, field->getValue<Int32>(f_id)}] = NameAndTypePair{current_full_name, element_types.back()};
 
                 TSA_SUPPRESS_WARNING_FOR_WRITE(clickhouse_ids_by_source_names)
                 [{schema_id, current_full_name}] = field->getValue<Int32>(f_id);
+
+                TSA_SUPPRESS_WARNING_FOR_WRITE(clickhouse_paths_by_source_ids)
+                [{schema_id, field->getValue<Int32>(f_id)}] = current_path;
             }
             else
             {
@@ -1573,10 +1647,15 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
 }
 
 DataTypePtr IcebergSchemaProcessor::getFieldType(
-    const Poco::JSON::Object::Ptr & field, const String & type_key, bool required, String & current_full_name, bool is_subfield_of_root)
+    const Poco::JSON::Object::Ptr & field,
+    const String & type_key,
+    bool required,
+    String & current_full_name,
+    Names & current_path,
+    bool is_subfield_of_root)
 {
     if (field->isObject(type_key))
-        return getComplexTypeFromObject(field->getObject(type_key), current_full_name, is_subfield_of_root);
+        return getComplexTypeFromObject(field->getObject(type_key), current_full_name, current_path, is_subfield_of_root);
 
     auto type = field->get(type_key);
     if (type.isString())
@@ -2202,8 +2281,10 @@ IcebergSchemaProcessor::collectIcebergInitialDefaults(Poco::JSON::Array::Ptr sch
             continue;
         auto name = field->getValue<String>(f_name);
         auto type = processor.getFieldType(field, f_type, field->getValue<bool>(f_required));
+        /// The dot-joined name of a field of a struct can be the name of a column: each of the two keeps its default.
         if (auto value = getIcebergInitialDefault(field, type))
-            result.emplace(name, ColumnMapper::IcebergInitialDefault{std::move(*value), type});
+            result[name].push_back(
+                ColumnMapper::IcebergInitialDefault{std::move(*value), type, field->getValue<Int64>(f_id), /*is_column=*/ true});
         collectInitialDefaults(field->get(f_type), type, name, result);
     }
     return result;
@@ -2217,6 +2298,59 @@ ColumnMapperPtr IcebergSchemaProcessor::getColumnMapperById(Int32 id) const
     return createColumnMapper(schema);
 }
 
+/// The names of the columns that are the dot-joined names of fields of structs as well (a column `s.c` and the field `c` of a
+/// struct `s`), and the paths of the fields of these columns (of a struct, or the element of a list, or the key and the value
+/// of a map): they tell which of the two fields with one name has a field.
+static std::pair<ColumnMapper::Paths, ColumnMapper::Paths> collectIcebergAmbiguousNames(Poco::JSON::Array::Ptr fields)
+{
+    /// The dot-joined name of a field in a column has a dot.
+    bool has_column_with_dot = false;
+    for (UInt32 i = 0; i < fields->size() && !has_column_with_dot; ++i)
+        has_column_with_dot = fields->getObject(i)->getValue<String>(Iceberg::f_name).contains('.');
+    if (!has_column_with_dot)
+        return {};
+
+    ColumnNameToFieldId fields_in_columns;
+    for (UInt32 i = 0; i < fields->size(); ++i)
+    {
+        auto field = fields->getObject(i);
+        if (field->isObject(Iceberg::f_type))
+            traverseComplexType(
+                field->getObject(Iceberg::f_type), fields_in_columns, field->getValue<String>(Iceberg::f_name), /*struct_paths=*/ nullptr);
+    }
+
+    ColumnMapper::Paths ambiguous_names;
+    ColumnMapper::Paths fields_of_ambiguous_columns;
+    for (UInt32 i = 0; i < fields->size(); ++i)
+    {
+        auto field = fields->getObject(i);
+        auto name = field->getValue<String>(Iceberg::f_name);
+        if (!fields_in_columns.contains(name))
+            continue;
+        if (field->isObject(Iceberg::f_type))
+        {
+            auto type = field->getObject(Iceberg::f_type);
+            auto type_name = type->getValue<String>(Iceberg::f_type);
+            if (type_name == Iceberg::f_struct)
+            {
+                auto struct_fields = type->getArray(Iceberg::f_fields);
+                for (UInt32 j = 0; j < struct_fields->size(); ++j)
+                    fields_of_ambiguous_columns.insert(
+                        Nested::concatenateName(name, struct_fields->getObject(j)->getValue<String>(Iceberg::f_name)));
+            }
+            else if (type_name == Iceberg::f_list)
+                fields_of_ambiguous_columns.insert(Nested::concatenateName(name, "element"));
+            else if (type_name == Iceberg::f_map)
+            {
+                fields_of_ambiguous_columns.insert(Nested::concatenateName(name, "key"));
+                fields_of_ambiguous_columns.insert(Nested::concatenateName(name, "value"));
+            }
+        }
+        ambiguous_names.insert(std::move(name));
+    }
+    return {std::move(ambiguous_names), std::move(fields_of_ambiguous_columns)};
+}
+
 ColumnMapperPtr createColumnMapperFromFields(Poco::JSON::Array::Ptr fields)
 {
     auto column_mapper = std::make_shared<ColumnMapper>();
@@ -2226,7 +2360,9 @@ ColumnMapperPtr createColumnMapperFromFields(Poco::JSON::Array::Ptr fields)
     column_mapper->setIcebergStringPaths(IcebergSchemaProcessor::collectIcebergStringPaths(fields));
     column_mapper->setIcebergOptionalPaths(IcebergSchemaProcessor::collectIcebergOptionalPaths(fields));
     column_mapper->setIcebergTimeFieldIds(IcebergSchemaProcessor::collectIcebergTimeFieldIds(fields));
-    column_mapper->setIcebergInitialDefaults(IcebergSchemaProcessor::collectIcebergInitialDefaults(fields));
+    auto [ambiguous_names, fields_of_ambiguous_columns] = collectIcebergAmbiguousNames(fields);
+    column_mapper->setIcebergInitialDefaults(
+        IcebergSchemaProcessor::collectIcebergInitialDefaults(fields), std::move(ambiguous_names), std::move(fields_of_ambiguous_columns));
     column_mapper->setIcebergSchema();
     return column_mapper;
 }

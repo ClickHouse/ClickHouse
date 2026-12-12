@@ -148,6 +148,14 @@ bool ColumnMapper::isReservedIcebergFieldId(Int64 field_id)
     return field_id > 2147483447; /// Integer.MAX_VALUE - 200
 }
 
+bool ColumnMapper::isIcebergColumnName(const String & name) const
+{
+    /// The struct paths have one field for a name: the column, unless a field of a struct has this dot-joined name as well.
+    if (const String * struct_path = getIcebergStructPath(name); struct_path && struct_path->empty())
+        return true;
+    return iceberg_ambiguous_names.contains(name);
+}
+
 String ColumnMapper::getIcebergParentPath(const String & path) const
 {
     if (const String * struct_path = getIcebergStructPath(path))
@@ -183,20 +191,76 @@ UInt64 ColumnMapper::getIcebergInitialDefaultsHash() const
 {
     if (iceberg_initial_defaults.empty())
         return 0;
-    VectorWithMemoryTracking<std::pair<std::string_view, const Field *>> sorted;
+    /// The fields with one name are ordered by their ids.
+    VectorWithMemoryTracking<std::tuple<std::string_view, Int64, const IcebergInitialDefault *, bool>> sorted;
     sorted.reserve(iceberg_initial_defaults.size());
-    for (const auto & [path, initial_default] : iceberg_initial_defaults)
-        sorted.emplace_back(path, &initial_default.value);
+    for (const auto & [path, initial_defaults] : iceberg_initial_defaults)
+    {
+        const bool is_ambiguous_name = iceberg_ambiguous_names.contains(path);
+        for (const auto & initial_default : initial_defaults)
+            sorted.emplace_back(path, initial_default.field_id, &initial_default, is_ambiguous_name);
+    }
     std::sort(sorted.begin(), sorted.end());
     SipHash hash;
     hash.update(sorted.size());
-    for (const auto & [path, field] : sorted)
+    for (const auto & [path, field_id, initial_default, is_ambiguous_name] : sorted)
     {
         hash.update(path.size());
         hash.update(path);
-        applyVisitor(FieldVisitorHash(hash), *field);
+        /// Which path gets the default: see `findIcebergInitialDefault`.
+        hash.update(initial_default->is_column);
+        hash.update(is_ambiguous_name);
+        applyVisitor(FieldVisitorHash(hash), initial_default->value);
+    }
+    /// Which default a field of an absent struct needs the struct to have: see `getIcebergParentKind`.
+    VectorWithMemoryTracking<std::string_view> fields_of_ambiguous_columns(
+        iceberg_fields_of_ambiguous_columns.begin(), iceberg_fields_of_ambiguous_columns.end());
+    std::sort(fields_of_ambiguous_columns.begin(), fields_of_ambiguous_columns.end());
+    hash.update(fields_of_ambiguous_columns.size());
+    for (const auto & path : fields_of_ambiguous_columns)
+    {
+        hash.update(path.size());
+        hash.update(path);
     }
     return hash.get64();
+}
+
+const ColumnMapper::IcebergInitialDefault * ColumnMapper::findIcebergInitialDefault(const String & path, IcebergPathKind kind) const
+{
+    auto it = iceberg_initial_defaults.find(path);
+    if (it == iceberg_initial_defaults.end())
+        return nullptr;
+
+    /// Only one field has the name: it is this field, whatever the kind.
+    if (!iceberg_ambiguous_names.contains(path))
+        return &it->second.front();
+
+    /// The one of the two that has no default does not get the default of the other.
+    const bool is_column = kind == IcebergPathKind::Column;
+    for (const auto & initial_default : it->second)
+        if (initial_default.is_column == is_column)
+            return &initial_default;
+    return nullptr;
+}
+
+void ColumnMapper::setIcebergInitialDefault(const String & path, IcebergInitialDefault && initial_default)
+{
+    auto & initial_defaults = iceberg_initial_defaults[path];
+    auto it = std::ranges::find(initial_defaults, initial_default.field_id, &IcebergInitialDefault::field_id);
+    if (it == initial_defaults.end())
+        initial_defaults.push_back(std::move(initial_default));
+    else
+        *it = std::move(initial_default);
+}
+
+void ColumnMapper::removeIcebergInitialDefault(const String & path, Int64 field_id)
+{
+    auto it = iceberg_initial_defaults.find(path);
+    if (it == iceberg_initial_defaults.end())
+        return;
+    std::erase_if(it->second, [&](const auto & initial_default) { return initial_default.field_id == field_id; });
+    if (it->second.empty())
+        iceberg_initial_defaults.erase(it);
 }
 
 /// `value` of the type `from` as a value of the type `to`, whose structs can have only some of the elements of the structs of
@@ -261,12 +325,14 @@ static Field projectIcebergInitialDefault(const Field & value, const DataTypePtr
     return convertFieldToTypeOrThrow(value, *to);
 }
 
-std::optional<Field> ColumnMapper::getIcebergInitialDefault(const String & field, const String & path, const DataTypePtr & type) const
+std::optional<Field> ColumnMapper::getIcebergInitialDefault(
+    const String & field, const String & path, const DataTypePtr & type, IcebergPathKind kind) const
 {
-    auto it = iceberg_initial_defaults.find(field);
-    if (it == iceberg_initial_defaults.end())
+    const auto * initial_default = findIcebergInitialDefault(field, kind);
+    if (!initial_default)
         return {};
-    const auto & [value, field_type] = it->second;
+    const auto & value = initial_default->value;
+    const auto & field_type = initial_default->type;
     if (path == field)
         return projectIcebergInitialDefault(value, field_type, type);
     const String subcolumn_name = path.substr(field.size() + 1);
