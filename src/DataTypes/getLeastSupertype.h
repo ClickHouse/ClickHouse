@@ -58,6 +58,9 @@ DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy
 /// Same as above but return nullptr instead of throwing exception.
 DataTypePtr tryGetLeastSupertype(const DataTypes & types);
 
+/// Same as getLeastSupertype(types, allow_lossy_numeric) but return nullptr instead of throwing exception.
+DataTypePtr tryGetLeastSupertype(const DataTypes & types, bool allow_lossy_numeric);
+
 /// True if `getLeastSupertype(types, true)` and `getLeastSupertypeOrVariant(types, true)` resolve `types` to the lossy
 /// numeric supertype, i.e. there is no lossless common type and the lossy fallback applies.
 bool usesLossyNumericSupertype(const DataTypes & types);
