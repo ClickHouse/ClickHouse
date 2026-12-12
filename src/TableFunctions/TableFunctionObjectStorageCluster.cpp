@@ -39,18 +39,6 @@ StoragePtr TableFunctionObjectStorageCluster<Definition, Configuration, is_data_
     const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const
 {
     auto configuration = Base::getConfiguration(context);
-
-    ColumnsDescription columns;
-    if (configuration->structure != "auto")
-        columns = parseColumnsListFromString(configuration->structure, context);
-    else if (!Base::structure_hint.empty())
-        columns = Base::structure_hint;
-    else if (!cached_columns.empty())
-        columns = cached_columns;
-
-    auto object_storage = Base::getObjectStorage(context, !is_insert_query);
-    StoragePtr storage;
-
     const auto & client_info = context->getClientInfo();
     const auto & query_settings = context->getSettingsRef();
 
@@ -61,7 +49,24 @@ StoragePtr TableFunctionObjectStorageCluster<Definition, Configuration, is_data_
         && (query_settings[Setting::delta_lake_snapshot_start_version] != -1
             || query_settings[Setting::delta_lake_snapshot_end_version] != -1);
 
-    if (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
+    const bool is_secondary_query = client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
+    const bool send_not_overridable
+        = !is_secondary_query && sendNotOverridableAutoToCluster(context, ITableFunctionCluster<Base>::cluster_name);
+    const bool infer_locked_structure = !is_secondary_query && !is_insert_query && !is_delta_lake_change_data_feed
+        && configuration->is_structure_not_overridable && !send_not_overridable;
+
+    ColumnsDescription columns;
+    if (configuration->structure != "auto")
+        columns = parseColumnsListFromString(configuration->structure, context);
+    else if (!Base::structure_hint.empty() && !infer_locked_structure)
+        columns = Base::structure_hint;
+    else if (!cached_columns.empty())
+        columns = cached_columns;
+
+    auto object_storage = Base::getObjectStorage(context, !is_insert_query);
+    StoragePtr storage;
+
+    if (is_secondary_query)
     {
         /// Like urlCluster/fileCluster, always request a distributed read on a secondary query and
         /// let the initiator decide: it serves the read task when it installed an iterator (the
@@ -118,7 +123,10 @@ StoragePtr TableFunctionObjectStorageCluster<Definition, Configuration, is_data_
             ConstraintsDescription{},
             Base::partition_by,
             context,
-            /* is_table_function */true);
+            /* is_table_function */true,
+            /* format_settings_ */ std::nullopt,
+            /* catalog_ */ nullptr,
+            /* send_not_overridable_ */ send_not_overridable);
     }
 
     storage->startup();

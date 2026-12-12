@@ -2,6 +2,7 @@
 
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 #include <Formats/FormatFactory.h>
+#include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
@@ -57,6 +58,8 @@ public:
     {
         auto configuration_to_initialize = getConfiguration(context);
         configuration_to_initialize->arguments_from_stored_definition = arguments_from_stored_definition;
+        if (isClusterFunction() && isSecondaryQueryAuthenticatedByClusterSecret(context))
+            configuration_to_initialize->accept_sent_not_overridable_auto = true;
         StorageObjectStorageConfiguration::initialize(*configuration_to_initialize, args, context, true);
     }
 
@@ -72,10 +75,12 @@ public:
             if (configuration.format == "auto")
                 configuration.format = "Parquet"; /// Default format of data lakes.
 
-            configuration.addStructureAndFormatToArgsIfNeeded(args, structure, format, context, /*with_structure=*/true);
+            configuration.addStructureAndFormatToArgsIfNeeded(
+                args, structure, format, context, /*with_structure=*/true, /*replace_not_overridable=*/true);
         }
         else
-            Configuration().addStructureAndFormatToArgsIfNeeded(args, structure, format, context, /*with_structure=*/true);
+            Configuration().addStructureAndFormatToArgsIfNeeded(
+                args, structure, format, context, /*with_structure=*/true, /*replace_not_overridable=*/true);
     }
 
 protected:
