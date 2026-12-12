@@ -5,6 +5,7 @@
 #include <Access/AccessControl.h>
 #include <boost/container/flat_set.hpp>
 #include <base/FnTraits.h>
+#include <Common/Exception.h>
 #include <Common/Logger.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
@@ -58,7 +59,9 @@ RoleCache::getEnabledRoles(boost::container::flat_set<UUID> roles, boost::contai
     }
 
     auto res = std::shared_ptr<EnabledRoles>(new EnabledRoles(params));
-    collectEnabledRoles(*res, [this](const UUID & id) TSA_NO_THREAD_SAFETY_ANALYSIS { return getRole(id); }, referenced_roles, nullptr);
+    EnabledRoles::Notifications notifications;
+    collectEnabledRoles(*res, [this](const UUID & id) TSA_NO_THREAD_SAFETY_ANALYSIS { return getRole(id); }, referenced_roles, notifications);
+    chassert(notifications.empty()); /// A new `EnabledRoles` has no subscribers yet.
     enabled_roles_by_params.emplace(std::move(params), res);
     return res;
 }
@@ -77,8 +80,23 @@ void RoleCache::ensureSubscribed()
     subscription = access_control.subscribeForChanges<Role>(
         [this](const std::vector<AccessChangesNotifier::Change> & changes)
         {
-            /// Declared first to send notifications after `mutex` is unlocked.
-            scope_guard notifications;
+            /// Declared first to send the notifications after `mutex` is unlocked, including the ones
+            /// collected before a throw: a retried recalculation finds the same `EnabledRolesInfo` and does not
+            /// notify again.
+            EnabledRoles::Notifications notifications;
+            SCOPE_EXIT({
+                for (const auto & notification : notifications)
+                {
+                    try
+                    {
+                        notification();
+                    }
+                    catch (...)
+                    {
+                        tryLogCurrentException(getLogger("RoleCache"));
+                    }
+                }
+            });
 
             {
                 std::lock_guard lock{mutex};
@@ -90,7 +108,7 @@ void RoleCache::ensureSubscribed()
                         roleRemoved(change.id);
                 }
             }
-            collectEnabledRolesIfNeeded(&notifications);
+            collectEnabledRolesIfNeeded(notifications);
         });
 
     /// Set after the subscription is established.
@@ -98,7 +116,7 @@ void RoleCache::ensureSubscribed()
 }
 
 
-void RoleCache::collectEnabledRolesIfNeeded(scope_guard * notifications)
+void RoleCache::collectEnabledRolesIfNeeded(EnabledRoles::Notifications & notifications)
 {
     /// Runs without `mutex`: it is called only from sendNotifications(), one call at a time,
     /// so nothing else updates the existing sets or `need_collect_enabled_roles` meanwhile.
@@ -154,7 +172,7 @@ void RoleCache::collectEnabledRoles(
     EnabledRoles & enabled_roles,
     const std::function<RolePtr(const UUID &)> & get_role_function,
     UnorderedSetWithMemoryTracking<UUID> & referenced,
-    scope_guard * notifications)
+    EnabledRoles::Notifications & notifications)
 {
     /// Collect enabled roles. That includes the current roles, the roles granted to the current roles, and so on.
     auto new_info = std::make_shared<EnabledRolesInfo>();

@@ -30,12 +30,12 @@ public:
 
 private:
     void ensureSubscribed() TSA_REQUIRES(mutex);
-    void collectEnabledRolesIfNeeded(scope_guard * notifications);
+    void collectEnabledRolesIfNeeded(EnabledRoles::Notifications & notifications);
     static void collectEnabledRoles(
         EnabledRoles & enabled_roles,
         const std::function<RolePtr(const UUID &)> & get_role_function,
         UnorderedSetWithMemoryTracking<UUID> & referenced,
-        scope_guard * notifications);
+        EnabledRoles::Notifications & notifications);
     RolePtr getRole(const UUID & role_id) TSA_REQUIRES(mutex);
     void roleChanged(const UUID & role_id, const RolePtr & changed_role) TSA_REQUIRES(mutex);
     void roleRemoved(const UUID & role_id) TSA_REQUIRES(mutex);

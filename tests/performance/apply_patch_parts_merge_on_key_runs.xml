@@ -1,0 +1,47 @@
+<test>
+    <create_query>
+        CREATE TABLE lwu_runs_tuple (id UInt64, a UInt64, b UInt64)
+        ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1
+    </create_query>
+
+    <create_query>
+        CREATE TABLE lwu_runs_key (k UInt8, id UInt64, a UInt64, b UInt64)
+        ENGINE = MergeTree ORDER BY k
+        SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1
+    </create_query>
+
+    <fill_query>SYSTEM STOP MERGES lwu_runs_tuple</fill_query>
+    <fill_query>SYSTEM STOP MERGES lwu_runs_key</fill_query>
+
+    <fill_query>INSERT INTO lwu_runs_tuple SELECT number, number, number FROM numbers(0, 50000)</fill_query>
+    <fill_query>INSERT INTO lwu_runs_tuple SELECT number, number, number FROM numbers(50000, 50000)</fill_query>
+    <fill_query>INSERT INTO lwu_runs_tuple SELECT number, number, number FROM numbers(100000, 50000)</fill_query>
+    <fill_query>INSERT INTO lwu_runs_tuple SELECT number, number, number FROM numbers(150000, 50000)</fill_query>
+
+    <fill_query>INSERT INTO lwu_runs_key SELECT number % 10, number, number, number FROM numbers(0, 100000)</fill_query>
+    <fill_query>INSERT INTO lwu_runs_key SELECT number % 10, number, number, number FROM numbers(100000, 100000)</fill_query>
+    <fill_query>INSERT INTO lwu_runs_key SELECT number % 10, number, number, number FROM numbers(200000, 100000)</fill_query>
+    <fill_query>INSERT INTO lwu_runs_key SELECT number % 10, number, number, number FROM numbers(300000, 100000)</fill_query>
+
+    <fill_query>UPDATE lwu_runs_tuple SET a = id + 1 WHERE 1</fill_query>
+    <fill_query>UPDATE lwu_runs_tuple SET a = id + 2 WHERE 1</fill_query>
+    <fill_query>UPDATE lwu_runs_tuple SET a = id + 3 WHERE 1</fill_query>
+    <fill_query>UPDATE lwu_runs_tuple SET a = id + 4 WHERE 1</fill_query>
+    <fill_query>UPDATE lwu_runs_tuple SET b = id + 1 WHERE 1</fill_query>
+    <fill_query>UPDATE lwu_runs_tuple SET b = id + 2 WHERE 1</fill_query>
+
+    <fill_query>UPDATE lwu_runs_key SET a = id + 1 WHERE 1</fill_query>
+    <fill_query>UPDATE lwu_runs_key SET a = id + 2 WHERE 1</fill_query>
+    <fill_query>UPDATE lwu_runs_key SET a = id + 3 WHERE 1</fill_query>
+    <fill_query>UPDATE lwu_runs_key SET a = id + 4 WHERE 1</fill_query>
+    <fill_query>UPDATE lwu_runs_key SET b = id + 1 WHERE 1</fill_query>
+    <fill_query>UPDATE lwu_runs_key SET b = id + 2 WHERE 1</fill_query>
+
+    <query>SELECT sum(a) FROM lwu_runs_tuple</query>
+    <query>SELECT sum(a), sum(b) FROM lwu_runs_tuple</query>
+    <query>SELECT sum(a), sum(b) FROM lwu_runs_key</query>
+
+    <drop_query>DROP TABLE IF EXISTS lwu_runs_tuple</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lwu_runs_key</drop_query>
+</test>
