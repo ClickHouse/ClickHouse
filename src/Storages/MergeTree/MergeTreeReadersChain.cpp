@@ -1,8 +1,11 @@
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/MergeTreeReadersChain.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
+#include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/KeyDescription.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/castColumn.h>
+#include <Interpreters/getColumnFromBlock.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
@@ -12,6 +15,8 @@
 #include <Functions/IFunction.h>
 
 #include <algorithm>
+#include <map>
+#include <numeric>
 #include <unordered_set>
 
 namespace ProfileEvents
@@ -600,7 +605,7 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
 
     auto patch_max_version = getMaxPatchVersionForStep(range_reader);
     const auto & result_header = range_reader.getReadSampleBlock();
-    auto columns_for_patches = getColumnsForPatches(result_header, read_columns);
+    auto columns_for_patches = getColumnsForPatches(result_header, read_columns, previous_step_columns);
 
     auto apply_patches = [&](ColumnForPatch::Order order)
     {
@@ -895,7 +900,8 @@ void MergeTreeReadersChain::readPatches(const Block & result_header, std::vector
     }
 }
 
-ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & header, const Columns & columns) const
+ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(
+    const Block & header, const Columns & columns, const NameSet & previous_step_columns) const
 {
     ColumnsForPatches res;
     if (patch_readers.empty())
@@ -927,7 +933,13 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & head
                 continue;
 
             if (!patch_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name_in_patch))
-                continue;
+            {
+                /// A subcolumn patched through the patch's column, unless the part's read takes it from its column produced
+                /// by an earlier step, which has the patch applied.
+                auto subcolumn = patch_reader->tryGetSubcolumnToExtract(column.name);
+                if (!subcolumn || (!column.column && previous_step_columns.contains(subcolumn->getNameInStorage())))
+                    continue;
+            }
 
             /// Add requested column name, not the column name in patch, for correct applying patches.
             /// This column name is translated to the column name in patch in MergeTree reader.
@@ -973,7 +985,7 @@ void MergeTreeReadersChain::applyPatchesAfterReader(ReadResult & result, size_t 
     }
 
     const auto & result_header = current_reader.getSampleBlock();
-    auto columns_for_patches = getColumnsForPatches(result_header, result.columns);
+    auto columns_for_patches = getColumnsForPatches(result_header, result.columns, /*previous_step_columns=*/ {});
 
     using enum ColumnForPatch::Order;
     std::set<ColumnForPatch::Order> suitable_orders = {AfterConversions, AfterEvaluatingDefaults};
@@ -987,6 +999,72 @@ void MergeTreeReadersChain::applyPatchesAfterReader(ReadResult & result, size_t 
         columns_for_patches,
         suitable_orders,
         result.columns_for_patches);
+}
+
+/// Computes `subcolumn` again for the rows whose column got a newer value from patches than the subcolumn has.
+static void updateSubcolumnFromPatchedColumn(
+    Block & block, Block & versions_block, const NameAndTypePair & subcolumn, UInt64 source_data_version)
+{
+    auto * result_subcolumn = block.findByName(subcolumn.name);
+    const auto * column = block.findByName(subcolumn.getNameInStorage());
+    String column_versions_name = PartDataVersionColumn::name + "_" + subcolumn.getNameInStorage();
+
+    if (!result_subcolumn || !result_subcolumn->column || !column || !column->column || !versions_block.has(column_versions_name))
+        return;
+
+    size_t num_rows = block.rows();
+    auto & subcolumn_versions = addDataVersionForColumn(versions_block, subcolumn.name, num_rows, source_data_version);
+    const auto & column_versions = getColumnUInt64Data(std::as_const(versions_block), column_versions_name);
+
+    IColumn::Filter filter(num_rows);
+    IColumn::Offsets updated_rows;
+    IColumn::Versions updated_versions;
+
+    for (size_t row = 0; row < num_rows; ++row)
+    {
+        filter[row] = column_versions[row] > subcolumn_versions[row];
+        if (filter[row])
+        {
+            updated_rows.push_back(row);
+            updated_versions.push_back(column_versions[row]);
+        }
+    }
+
+    if (updated_rows.empty())
+        return;
+
+    Block updated_block{{column->column->filter(filter, updated_rows.size()), column->type, column->name}};
+
+    /// Null if the subcolumn cannot be computed from the column in memory (`product` codes): it is then not patched.
+    auto updated_values = tryGetSubcolumnFromBlock(updated_block, subcolumn.getTypeInStorage(), subcolumn);
+    if (!updated_values)
+        return;
+
+    result_subcolumn->column = removeSpecialRepresentations(result_subcolumn->column->convertToFullColumnIfConst());
+    if (!result_subcolumn->column->structureEquals(*updated_values))
+        updated_values = castColumn({updated_values, subcolumn.type, ""}, result_subcolumn->type);
+
+    IColumn::Offsets source_rows(updated_rows.size());
+    std::iota(source_rows.begin(), source_rows.end(), 0);
+
+    IColumn::Patch patch
+    {
+        .sources = {IColumn::Patch::Source{.column = *updated_values, .versions = updated_versions}},
+        .src_row_indices = source_rows,
+        .dst_row_indices = updated_rows,
+        .dst_versions = subcolumn_versions,
+    };
+
+    if (canApplyPatchInplace(*result_subcolumn->column))
+    {
+        auto mutable_column = IColumn::mutate(std::move(result_subcolumn->column));
+        mutable_column->updateInplaceFrom(patch);
+        result_subcolumn->column = std::move(mutable_column);
+    }
+    else
+    {
+        result_subcolumn->column = result_subcolumn->column->updateFrom(patch);
+    }
 }
 
 void MergeTreeReadersChain::applyPatches(
@@ -1011,6 +1089,9 @@ void MergeTreeReadersChain::applyPatches(
     UInt64 source_data_version = patch_readers.front()->getPatchPart().source_data_version;
     std::vector<PatchReadResultToApply> patch_read_results;
 
+    /// Subcolumns that a patch part does not store: the patches update their columns, and they are computed from these.
+    std::map<String, NameAndTypePair> subcolumns_from_columns;
+
     for (size_t i = 0; i < patch_readers.size(); ++i)
     {
         const auto & patch = patch_readers[i]->getPatchPart();
@@ -1032,13 +1113,24 @@ void MergeTreeReadersChain::applyPatches(
         Names updated_columns;
         for (const auto & columns_for_patch : columns_for_patches[i])
         {
-            if (suitable_orders.contains(columns_for_patch.order))
+            if (!suitable_orders.contains(columns_for_patch.order))
+                continue;
+
+            if (auto subcolumn = patch_readers[i]->tryGetSubcolumnToExtract(columns_for_patch.column_name))
+            {
+                updated_columns.push_back(subcolumn->getNameInStorage());
+                subcolumns_from_columns.emplace(subcolumn->name, *subcolumn);
+            }
+            else
+            {
                 updated_columns.push_back(columns_for_patch.column_name);
+            }
         }
 
         if (!updated_columns.empty())
         {
             std::sort(updated_columns.begin(), updated_columns.end());
+            updated_columns.erase(std::unique(updated_columns.begin(), updated_columns.end()), updated_columns.end());
 
             for (const auto & patch_result : patch_results)
                 patch_read_results.push_back(PatchReadResultToApply{patch, patch_result, updated_columns});
@@ -1049,7 +1141,46 @@ void MergeTreeReadersChain::applyPatches(
     if (min_version.has_value())
         source_data_version = std::max(source_data_version, *min_version);
 
+    /// A column that is not read is added with default values to be patched, and removed afterwards with its versions.
+    std::vector<String> added_columns;
+    for (const auto & [_, subcolumn] : subcolumns_from_columns)
+    {
+        auto column_name = subcolumn.getNameInStorage();
+        if (result_block.has(column_name))
+            continue;
+
+        auto type = subcolumn.getTypeInStorage();
+        result_block.insert({type->createColumnConstWithDefaultValue(result_block.rows())->convertToFullColumnIfConst(), type, column_name});
+        added_columns.push_back(column_name);
+    }
+
+    /// Versions of the column from an earlier step would keep the patches from updating its default values.
+    std::vector<ColumnWithTypeAndName> replaced_versions;
+    for (const auto & column_name : added_columns)
+    {
+        String versions_name = PartDataVersionColumn::name + "_" + column_name;
+        if (versions_block.has(versions_name))
+        {
+            replaced_versions.push_back(versions_block.getByName(versions_name));
+            versions_block.erase(versions_name);
+        }
+    }
+
     applyPatchesToBlock(result_block, versions_block, additional_columns, patch_read_results, source_data_version);
+
+    for (const auto & [_, subcolumn] : subcolumns_from_columns)
+        updateSubcolumnFromPatchedColumn(result_block, versions_block, subcolumn, source_data_version);
+
+    for (const auto & column_name : added_columns)
+    {
+        result_block.erase(column_name);
+        String versions_name = PartDataVersionColumn::name + "_" + column_name;
+        if (versions_block.has(versions_name))
+            versions_block.erase(versions_name);
+    }
+
+    for (auto & versions : replaced_versions)
+        versions_block.insert(std::move(versions));
 
     result_columns = result_block.getColumns();
     result_columns.resize(result_header.columns());

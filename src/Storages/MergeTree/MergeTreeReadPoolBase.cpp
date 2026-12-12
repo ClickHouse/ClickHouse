@@ -514,6 +514,7 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
         read_task_info.patch_parts = read_task_info.alter_conversions->getPatchesForColumns(all_read_columns_list, reader_settings.apply_deleted_mask);
 
         addPatchPartsColumns(
+            part_info,
             read_task_info.task_columns,
             storage_snapshot,
             options,
