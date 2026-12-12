@@ -80,26 +80,32 @@ public:
         size_t num_streams) override;
 
 private:
+    /// The visitors set `is_superset` when the filter may also match rows that the `WHERE` drops, so that the remote
+    /// limit cannot be applied.
     std::optional<BSON::Document> visitWhereConstant(
         const ContextPtr & context,
         const ConstantNode * const_node,
-        const JoinNode * join_node);
+        const JoinNode * join_node,
+        bool & is_superset);
 
     std::optional<BSON::Document> visitWhereFunction(
         const ContextPtr & context,
         const FunctionNode * func,
-        const JoinNode * join_node);
+        const JoinNode * join_node,
+        bool & is_superset);
 
     std::optional<BSON::Document> visitWhereFunctionArguments(
         const ColumnNode * column_node,
         const ConstantNode * const_node,
         const FunctionNode * func,
-        bool invert_comparison);
+        bool invert_comparison,
+        bool & is_superset);
 
     std::optional<BSON::Document> visitWhereNode(
         const ContextPtr & context,
         const QueryTreeNodePtr & where_node,
-        const JoinNode * join_node);
+        const JoinNode * join_node,
+        bool & is_superset);
 
     /// Returns the filter, and fills the projection, the sort order and the limit of the options.
     BSON::Document buildMongoDBQuery(
