@@ -152,8 +152,8 @@ StorageMaterializedPostgreSQL::StorageMaterializedPostgreSQL(
 VirtualColumnsDescription StorageMaterializedPostgreSQL::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_sign", std::make_shared<DataTypeInt8>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_version", std::make_shared<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_sign", make_intrusive<DataTypeInt8>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_version", make_intrusive<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
     return desc;
 }
 
@@ -687,8 +687,8 @@ ASTPtr StorageMaterializedPostgreSQL::getCreateNestedTableQuery(
     }
 
     /// Add columns _sign and _version, so that they can be accessed from nested ReplacingMergeTree table if needed.
-    ordinary_columns_and_types.push_back({"_sign", std::make_shared<DataTypeInt8>()});
-    ordinary_columns_and_types.push_back({"_version", std::make_shared<DataTypeUInt64>()});
+    ordinary_columns_and_types.push_back({"_sign", make_intrusive<DataTypeInt8>()});
+    ordinary_columns_and_types.push_back({"_version", make_intrusive<DataTypeUInt64>()});
 
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(ColumnsDescription(ordinary_columns_and_types));
