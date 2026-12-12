@@ -15,4 +15,7 @@ RowPolicyFilterPtr getRowPolicyFilterForStorage(const IStorage & storage, const 
 /// Same, but nullptr also when the combined filter is always true, i.e. when nothing has to be filtered.
 RowPolicyFilterPtr getEffectiveRowPolicyFilter(const IStorage & storage, const ContextPtr & context);
 
+/// A copy of `context` that does not see the reader's external and temporary tables; keep it alive as long as the plan using it.
+ContextMutablePtr makeContextForRowPolicyFilter(const ContextPtr & context);
+
 }

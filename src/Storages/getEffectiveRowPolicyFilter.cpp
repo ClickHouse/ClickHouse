@@ -51,4 +51,11 @@ RowPolicyFilterPtr getEffectiveRowPolicyFilter(const IStorage & storage, const C
     return filter;
 }
 
+ContextMutablePtr makeContextForRowPolicyFilter(const ContextPtr & context)
+{
+    auto policy_context = Context::createCopy(context);
+    policy_context->isolateExternalTables();
+    return policy_context;
+}
+
 }
