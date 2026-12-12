@@ -1,0 +1,6 @@
+Nullable(String), the short stream first	1999
+Nullable(String), the long stream first	1999
+LowCardinality(Nullable(String)), the short stream first	1999
+LowCardinality(Nullable(String)), the long stream first	1999
+two keys, the short stream first	1999
+two keys, the long stream first	1999

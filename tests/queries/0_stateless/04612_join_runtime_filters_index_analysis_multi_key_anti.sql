@@ -2,8 +2,8 @@
 --
 -- Multi-key equi-joins in the `ON a = c AND b = d` form build one per-column runtime filter
 -- per key, so left-side index analysis engages on each key. The `ON (a, b) = (c, d)` tuple
--- form instead builds a single filter over the computed `tuple(a, b)` expression, which is not
--- a storage column: index analysis intentionally does not engage there (asserted below as 0/0),
+-- form instead builds a single filter over `tuple(a, b)`: a tuple of storage columns, which
+-- index analysis checks against the primary key as `(a, b) IN (tuples)` (asserted below as 1/1),
 -- while row-level runtime filtering and query results stay correct.
 --
 -- LEFT ANTI joins build negating (NOT IN) runtime filters: a positive IN-set or range predicate
@@ -61,8 +61,8 @@ SETTINGS log_comment = '04612_mk_tuple';
 
 SYSTEM FLUSH LOGS query_log;
 
--- The `AND` form must consider granules and drop some (1/1); the tuple form must not engage
--- index analysis at all (0/0) because its filter is over the computed tuple expression.
+-- Both forms must consider granules and drop some (1/1): the `AND` form by each key, and the tuple
+-- form by the tuples of the keys.
 SELECT
     argMax(ProfileEvents['RuntimeFilterGranulesConsidered'], event_time) > 0,
     argMax(ProfileEvents['RuntimeFilterGranulesDropped'], event_time) > 0

@@ -1,0 +1,34 @@
+-- no statistics: the filter on the tuple stops
+50000	1249975000
+50000	1249975000
+50000	1249975000
+BuildRuntimeFilter (Build runtime join filter on key tuple)
+Runtime filter (disabled: bloom filter saturated)
+BuildRuntimeFilter (Build runtime join filter on k2)
+Runtime filter (disabled: bloom filter saturated, size ...)
+BuildRuntimeFilter (Build runtime join filter on k1)
+Runtime filter (disabled: bloom filter saturated, size ...)
+-- no statistics: repeated keys do not stop the filter on the tuple
+400000	19995000000
+400000	19995000000
+400000	19995000000
+BuildRuntimeFilter (Build runtime join filter on key tuple)
+Runtime filter (bloom filter)
+BuildRuntimeFilter (Build runtime join filter on k2)
+Runtime filter (bloom filter)
+BuildRuntimeFilter (Build runtime join filter on k1)
+Runtime filter (exact set, 100 unique keys)
+-- statistics: the filter on the tuple is not started
+50000	1249975000
+50000	1249975000
+BuildRuntimeFilter (Build runtime join filter on key tuple)
+Runtime filter (disabled: bloom filter predicted saturated)
+BuildRuntimeFilter (Build runtime join filter on k2)
+Runtime filter (bloom filter)
+BuildRuntimeFilter (Build runtime join filter on k1)
+Runtime filter (bloom filter)
+-- counters
+06159_repeated_on	0	0	1
+06159_statistics_on	0	1	1
+06159_unique_off	0	0	0
+06159_unique_on	1	0	0

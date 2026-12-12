@@ -1,0 +1,31 @@
+-- plan
+3	1
+2	0
+1	0
+-- exact set
+300	13499850
+300	13499850
+300	13499850
+BuildRuntimeFilter (Build runtime join filter on key tuple)
+Runtime filter (exact set, 300 unique keys)
+BuildRuntimeFilter (Build runtime join filter on k2)
+Runtime filter (exact set, 300 unique keys)
+BuildRuntimeFilter (Build runtime join filter on k1)
+Runtime filter (exact set, 300 unique keys)
+-- bloom filter
+300	13499850
+300	13499850
+BuildRuntimeFilter (Build runtime join filter on key tuple)
+Runtime filter (bloom filter)
+BuildRuntimeFilter (Build runtime join filter on k2)
+Runtime filter (bloom filter)
+BuildRuntimeFilter (Build runtime join filter on k1)
+Runtime filter (bloom filter)
+-- merged partial filters
+300	13499850
+300	13499850
+-- rows rejected by the filters
+06137_bloom_off	0
+06137_exact_off	0
+06137_exact_on	89700
+06137_bloom_on	1
