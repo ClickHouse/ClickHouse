@@ -845,18 +845,22 @@ bool hasInterserverProtocol(const Poco::Util::AbstractConfiguration & config)
     return false;
 }
 
+bool interserverInterfaceAcceptsNoCredentials(const Poco::Util::AbstractConfiguration & config, const InterserverCredentials * credentials)
+{
+    const bool has_interserver_interface
+        = !config.getString("interserver_http_port", "").empty() || !config.getString("interserver_https_port", "").empty()
+        || hasInterserverProtocol(config);
+    return has_interserver_interface && (!credentials || credentials->isValidUser("", "").second);
+}
+
 /// Tells the access control whether the interserver interface and the Keeper interface of this server accept connections
 /// without credentials. While they do, remote sources are restricted, see `ContextAccess::checkRemoteSourcesAllowed`.
 void updateInterfacesWithoutCredentials(const Poco::Util::AbstractConfiguration & config, const ContextMutablePtr & global_context)
 {
     auto & access_control = global_context->getAccessControl();
 
-    const bool has_interserver_interface
-        = !config.getString("interserver_http_port", "").empty() || !config.getString("interserver_https_port", "").empty()
-        || hasInterserverProtocol(config);
-    const auto interserver_credentials = global_context->getInterserverCredentials();
     access_control.setInterserverInterfaceAcceptsNoCredentials(
-        has_interserver_interface && (!interserver_credentials || interserver_credentials->isValidUser("", "").second));
+        interserverInterfaceAcceptsNoCredentials(config, global_context->getInterserverCredentials().get()));
 
     bool keeper_interface_accepts_no_credentials = false;
 #if USE_NURAFT
@@ -872,6 +876,21 @@ void updateInterfacesWithoutCredentials(const Poco::Util::AbstractConfiguration 
     }
 #endif
     access_control.setKeeperInterfaceAcceptsNoCredentials(keeper_interface_accepts_no_credentials);
+}
+
+/// Installs the interserver credentials from `config` and updates the restriction of remote sources.
+/// `InterserverIOHTTPHandler` checks every request against the installed credentials, so if the new ones accept
+/// connections without credentials, remote sources are restricted before they are installed: otherwise a query
+/// running concurrently with `SYSTEM RELOAD CONFIG` could loop back into the interserver interface in between.
+/// If the new credentials are stricter, the restriction is lifted only after they are installed.
+void updateInterserverCredentials(const Poco::Util::AbstractConfiguration & config, const ContextMutablePtr & global_context)
+{
+    const auto new_credentials = InterserverCredentials::make(config, "interserver_http_credentials");
+    if (interserverInterfaceAcceptsNoCredentials(config, new_credentials.get()))
+        global_context->getAccessControl().setInterserverInterfaceAcceptsNoCredentials(true);
+
+    global_context->updateInterserverCredentials(config);
+    updateInterfacesWithoutCredentials(config, global_context);
 }
 
 bool isIntrospectionProtocol(const Poco::Util::AbstractConfiguration & config, const std::string & protocol)
@@ -2402,8 +2421,7 @@ try
     }
 
     LOG_DEBUG(log, "Initializing interserver credentials.");
-    global_context->updateInterserverCredentials(config());
-    updateInterfacesWithoutCredentials(config(), global_context);
+    updateInterserverCredentials(config(), global_context);
 
     std::shared_ptr<StatelessWorkerEndpoint> stateless_worker_endpoint_ptr{nullptr};
     String stateless_worker_endpoint_name;
@@ -3333,8 +3351,7 @@ try
             global_context->updateStorageConfiguration(config());
             /// The object storage for the temporary files of distributed queries is created again from the new config.
             global_context->resetDistributedQueryTemporaryFilesStorage();
-            global_context->updateInterserverCredentials(config());
-            updateInterfacesWithoutCredentials(config(), global_context);
+            updateInterserverCredentials(config(), global_context);
 
             {
                 const size_t max_cache_size_in_bytes = static_cast<size_t>(
