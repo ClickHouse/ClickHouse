@@ -17,6 +17,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <QueryPipeline/receiveExchangeStreams.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
+#include <QueryPipeline/DistributedQueryTemporaryFilesRemover.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
 #include <Server/StatelessWorker/IStatelessWorkersProvider.h>
 #include <Server/StatelessWorker/StatelessWorkerAllocation.h>
@@ -56,6 +57,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/InternalTextLogsQueue.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/QuerySchedulingGroup.h>
 #include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/executeQuery.h>
 #include <Common/Exception.h>
@@ -101,6 +103,7 @@ namespace Setting
     extern const SettingsBool distributed_plan_execute_locally;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsUInt64 distributed_plan_workers_num;
+    extern const SettingsUInt64 distributed_plan_exchange_max_held_state_packet_bytes;
     extern const SettingsString distributed_plan_worker_cluster;
     extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsUInt64 max_rows_to_transfer;
@@ -632,7 +635,7 @@ private:
     ExchangeLookupPtr streaming_exchange_lookup;
 };
 
-/// Cleans up temporary files produced by distributed query execution.
+/// Removes the temporary files of a distributed query when the query pipeline is destroyed.
 class TemporaryFilesInObjectStorageCleaner : public ICustomResourceHolder
 {
 public:
@@ -646,28 +649,17 @@ public:
 
     ~TemporaryFilesInObjectStorageCleaner() override
     {
-        /// TODO: add them to some background cleanup queue to avoid garbage in case of exceptions?
         try
         {
-            cleanup();
+            StoredObjects objects;
+            for (const auto & file_name : temporary_files)
+                objects.emplace_back(object_storage_path + "/" + file_name, file_name);
+            DistributedQueryTemporaryFilesRemover::instance().remove(object_storage, object_storage_path, std::move(objects));
         }
         catch (...)
         {
             tryLogCurrentException(__PRETTY_FUNCTION__);
         }
-    }
-
-    void cleanup()
-    {
-        StoredObjects all_objects;
-        for (const auto & file_name : temporary_files)
-        {
-            StoredObject object(object_storage_path + "/" + file_name, file_name);
-            all_objects.emplace_back(std::move(object));
-        }
-        LOG_TRACE(getLogger("TemporaryFilesInObjectStorageCleaner"), "Removing temporary files at path {} : [{}]",
-            object_storage_path, fmt::join(temporary_files, ", "));
-        object_storage->removeObjectsIfExist(all_objects);
     }
 
 private:
@@ -786,7 +778,8 @@ ExchangeLookupPtr createExchangeLookup(
     /// the query context (empty when connection authentication is not configured).
     auto streaming_exchanges = createStreamingExchangeLookup(
         query_id, ExchangeConnections::instance(), sources_with_ports, std::move(cancellation), /*auth_token=*/ String{},
-        streamingExchangeCompressionCodec(context->getSettingsRef()));
+        streamingExchangeCompressionCodec(context->getSettingsRef()),
+        context->getSettingsRef()[Setting::distributed_plan_exchange_max_held_state_packet_bytes]);
     return std::make_shared<AllKindsExchangeLookup>(exchanges_, persisted_exchanges, streaming_exchanges);
 #else
     UNUSED(exchange_stream_sources, context, cancellation);
@@ -834,9 +827,8 @@ public:
         try
         {
             branch->thread = ThreadFromGlobalPool(
-                [branch, filter_name, thread_group = CurrentThread::getGroup(), log = logger]
+                attachedJob(ThreadName::DISTRIBUTED_QUERY_TASK, [branch, filter_name, log = logger]
                 {
-                    ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_QUERY_TASK);
                     try
                     {
                         fiu_do_on(FailPoints::distributed_plan_runtime_filter_receive_branch_fails_before_connect,
@@ -856,7 +848,7 @@ public:
                                 "Receive branch for runtime filter '{}' failed; the filter is skipped and rows pass unfiltered",
                                 filter_name));
                     }
-                });
+                }));
         }
         catch (...)
         {
@@ -1127,17 +1119,26 @@ static String getTemporaryFilesPath(const String & unique_temp_file_path, Contex
     return unique_temp_file_path;
 }
 
+/// All queries share one object storage, so one removal request can hold the files of several queries. It is made
+/// with the global context: the settings of one query must not change the storage of the other queries.
+/// The global context also owns it. A global variable must not: it would be destroyed at exit, after the AWS SDK
+/// is shut down, and the storage can be S3.
 std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const String & unique_temp_file_path, ContextPtr context)
 {
     const auto & config = context->getConfigRef();
     String config_prefix = "distributed_query.temporary_files_storage";
     String object_storage_path = getTemporaryFilesPath(unique_temp_file_path, context);
-    if (config.has(config_prefix))
+    if (!config.has(config_prefix))
+        return {nullptr, object_storage_path};
+
+    auto global_context = context->getGlobalContext();
+    auto object_storage = global_context->getOrCreateDistributedQueryTemporaryFilesStorage([&]
     {
-        ObjectStoragePtr object_storage = ObjectStorageFactory::instance().create("distributed_query_temp_files", config, config_prefix, context, /*run_access_check=*/true, /*run_local_paths_check=*/false, RemoteHostFilterCheck::None);
-        return {object_storage, object_storage_path};
-    }
-    return {nullptr, object_storage_path};
+        return ObjectStorageFactory::instance().create(
+            "distributed_query_temp_files", config, config_prefix, global_context,
+            /*run_access_check=*/true, /*run_local_paths_check=*/false, RemoteHostFilterCheck::None);
+    });
+    return {object_storage, object_storage_path};
 }
 
 /// `initial_query_id` is shared by every fragment of a plan, and is empty when the client itself sent a secondary query.
@@ -1167,15 +1168,23 @@ static String logicalQueryId(const ClientInfo & client_info)
     return client_info.initial_query_id.empty() ? client_info.current_query_id : client_info.initial_query_id;
 }
 
-static void executeTask(const UUID & unique_query_id, const DistributedQueryTaskDescription & task, ContextPtr context, DistributedQueryCancellationPtr cancellation)
+ContextMutablePtr makeLocalTaskContext(const ContextPtr & context)
 {
-    auto [object_storage, object_storage_path] = getObjectStorageForTemporaryFiles(toString(unique_query_id), context);
-
     /// Run each task as an independent query fragment with its own query context and thread group,
     /// matching the worker path. Attaching the task context to this thread (instead of sharing the
     /// initiator's) gives the task its own per-query state, such as the runtime filter lookup.
     auto task_context = Context::createCopy(context);
     task_context->makeQueryContext();
+    /// The task is a part of the initiator's query, so it is scheduled together with it.
+    task_context->setParentSchedulingGroup(context->getSchedulingGroup());
+    return task_context;
+}
+
+static void executeTask(const UUID & unique_query_id, const DistributedQueryTaskDescription & task, ContextPtr context, DistributedQueryCancellationPtr cancellation)
+{
+    auto [object_storage, object_storage_path] = getObjectStorageForTemporaryFiles(toString(unique_query_id), context);
+
+    auto task_context = makeLocalTaskContext(context);
 
     {
         ClientInfo client_info = task_context->getClientInfo();

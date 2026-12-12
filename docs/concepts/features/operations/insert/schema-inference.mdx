@@ -138,7 +138,7 @@ Let's create table `hobbies1` with the next structure:
 CREATE TABLE hobbies1
 (
     `id` UInt64,
-    `age` LowCardinality(UInt8),
+    `age` UInt8,
     `name` String,
     `hobbies` Array(String)
 )
@@ -161,7 +161,7 @@ Let's create table `hobbies2` with the next structure:
 CREATE TABLE hobbies2
 (
   `id` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
@@ -185,7 +185,7 @@ Let's create table `hobbies3` with the next structure:
 CREATE TABLE hobbies3
 (
   `identifier` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
@@ -198,8 +198,8 @@ And insert data from the file `hobbies.jsonl`:
 INSERT INTO hobbies3 SELECT id, age, hobbies FROM file(hobbies.jsonl)
 ```
 
-In this case, column `id` is used in the `SELECT` query, but the table doesn't have this column (it has a column with the name `identifier`),
-so ClickHouse cannot use the structure from the insertion table, and schema inference will be used.
+In this case, column `id` is used in the `SELECT` query, but the table doesn't have this column (it has a column with the name `identifier`).
+The columns of the `SELECT` query are matched with the columns of the table by position, so ClickHouse will still use the structure from the insertion table: column `id` of the file is read with the type of column `identifier`.
 
 **Example 4:**
 
@@ -1414,6 +1414,7 @@ DESC format(TSV, 'Hello, World!    42    [1, 2, 3]') settings column_names_for_s
 
 The list of column names and types to use in schema inference instead of automatically determined types. The format: 'column_name1 column_type1, column_name2 column_type2, ...'.
 This setting can be used to specify the types of columns that could not be determined automatically or for optimizing the schema.
+It also works for the [self-describing formats](#self-describing-formats) `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro` and `Native`: the types from the hints replace the types stored in the data.
 
 **Example**
 
@@ -1703,6 +1704,30 @@ Self-describing formats contain information about the structure of the data in t
 it can be some header with a description, a binary type tree, or some kind of table.
 To automatically infer a schema from files in such formats, ClickHouse reads a part of the data containing
 information about the types and converts it into a schema of the ClickHouse table.
+
+To read `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro` or `Native` data as other types than the ones stored in it, use the setting [`schema_inference_hints`](#schema-inference-hints).
+
+**Example**
+
+```sql
+DESC file('data.parquet')
+```
+```response
+┌─name─┬─type───┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ id   │ UInt64 │              │                    │         │                  │                │
+│ name │ String │              │                    │         │                  │                │
+└──────┴────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
+```
+
+```sql
+DESC file('data.parquet') SETTINGS schema_inference_hints = 'id UInt8, name LowCardinality(String)'
+```
+```response
+┌─name─┬─type───────────────────┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ id   │ UInt8                  │              │                    │         │                  │                │
+│ name │ LowCardinality(String) │              │                    │         │                  │                │
+└──────┴────────────────────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
+```
 
 ### Formats with -WithNamesAndTypes suffix {#formats-with-names-and-types}
 

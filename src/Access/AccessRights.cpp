@@ -38,6 +38,10 @@ namespace
             if (left.full_name.size() != right.full_name.size())
                 return left.full_name.size() < right.full_name.size();
 
+            /// Wildcards before exact names: `db*` covers `db`, so its element must be applied first.
+            if (left.wildcard != right.wildcard)
+                return left.wildcard;
+
             /// Grants before partial revokes.
             if (left.is_partial_revoke != right.is_partial_revoke)
                 return right.is_partial_revoke; /// if left is grant, right is partial revoke, we assume left < right
@@ -113,7 +117,8 @@ namespace
                     const auto & element = sorted[i];
                     if (element.access_flags)
                     {
-                        const bool all_granted = sorted.size() == 1 && element.access_flags.contains(AccessFlags::allFlags());
+                        /// Keep `ALL` as one element: every version parses it, unlike a list of this version's access types.
+                        const bool all_granted = element.access_flags.contains(AccessFlags::allFlags());
                         if (all_granted)
                         {
                             /// Easy case: one Element is converted to one AccessRightsElement.
@@ -1672,7 +1677,11 @@ AccessRights AccessRights::getGrantableRights() const
             continue;
 
         if (element.is_partial_revoke)
+        {
+            /// A right with a revoked grant option is not grantable, so remove the right itself.
+            element.grant_option = false;
             result.revoke(element);
+        }
         else
             result.grant(element);
     }

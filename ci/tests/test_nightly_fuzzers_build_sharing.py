@@ -8,7 +8,7 @@ things have to line up for that, and all three were wrong:
   - The job digest covers `command` and the `provides` artifact configs
     (ci/praktika/digest.py drops only requires/enable_commit_status/
     allow_failure/force_success/digest_config). Both workflows take the plain
-    release_build_jobs: `clickhouse-examples` is built by `arm_binary`
+    release_build_jobs: `clickhouse-examples` is built by `arm_debug`
     (build_jobs_with_examples), without ThinLTO, so no release build appends
     --build-examples and CLICKHOUSE_EXAMPLES. The arms below pin that agreement
     rather than assume it.
@@ -52,7 +52,6 @@ from ci.defs.job_configs import JobConfigs  # noqa: E402
 from ci.praktika.native_jobs import _publish_latest_docker_manifest  # noqa: E402
 from ci.workflows.master import workflow as master_workflow  # noqa: E402
 from ci.workflows.nightly_fuzzers import workflow as nightly_workflow  # noqa: E402
-from ci.workflows.nightly_sqlancer import workflow as sqlancer_workflow  # noqa: E402
 from ci.workflows.release_branches import (  # noqa: E402
     workflow as release_workflow,
 )
@@ -177,8 +176,8 @@ class TestBuildIsSharedWithMasterCI:
 
     def test_the_examples_are_built_without_thinlto(self):
         # `clickhouse-examples` costs a second ThinLTO backend run over the same
-        # modules when linked by a ThinLTO build, so only `arm_binary` builds it,
-        # and the release build the two workflows share does not.
+        # modules when linked by a ThinLTO build, so only the non-ThinLTO `arm_debug`
+        # build builds it, and the release build the two workflows share does not.
         assert not [
             j.name for j in JobConfigs.release_build_jobs if "--build-examples" in j.command
         ]
@@ -186,7 +185,7 @@ class TestBuildIsSharedWithMasterCI:
             j.name
             for j in JobConfigs.build_jobs_with_examples
             if "--build-examples" in j.command
-        ] == ["Build (arm_binary)"]
+        ] == ["Build (arm_debug)"]
         nightly, master = _mangled("NightlyFuzzers"), _mangled("MasterCI")
         assert (
             _job(nightly, _SHARED_BUILD).command == _job(master, _SHARED_BUILD).command
@@ -233,9 +232,9 @@ class TestLatestTagIsBaseBranchOnly:
         )
 
     def test_a_workflow_that_does_not_tag_latest_never_publishes(self):
-        assert not sqlancer_workflow.set_latest_for_docker_merged_manifest
-        for branch in (*sqlancer_workflow.branches, "some/other-branch"):
-            assert not _publish_latest_docker_manifest(sqlancer_workflow, branch)
+        assert not corpus_workflow.set_latest_for_docker_merged_manifest
+        for branch in (*corpus_workflow.branches, "some/other-branch"):
+            assert not _publish_latest_docker_manifest(corpus_workflow, branch)
 
     def _add_latest_reaching_the_merge(self, monkeypatch, branch):
         """The argument `Docker.merge_manifest` receives, not the decision alone.
