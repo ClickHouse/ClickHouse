@@ -43,6 +43,7 @@
 #include <fmt/format.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
+#include <Common/UTF8Helpers.h>
 #include <Common/quoteString.h>
 #include "config.h" // USE_CLIENT_AI
 
@@ -436,6 +437,15 @@ LineReader::Suggest::Words LineReader::Suggest::getMatchingWords(
         last_word = std::string_view{prefix}.substr(last_word_pos + 1, std::string::npos);
 
     last_word_empty = last_word.empty();
+
+    /// The line editor measures the word being typed in code points, and here the words are compared and
+    /// cut in bytes of UTF-8: with a word like `да`, two bytes are only its first letter.
+    {
+        const auto * prefix_data = reinterpret_cast<const UInt8 *>(prefix.data());
+        const size_t code_points = UTF8::countCodePoints(prefix_data, prefix.size());
+        prefix_length = prefix.size()
+            - UTF8::computeBytesBeforeCodePoint(prefix_data, prefix.size(), code_points - std::min(prefix_length, code_points));
+    }
 
     std::pair<Words::const_iterator, Words::const_iterator> range;
 
@@ -847,6 +857,7 @@ LineReader::LineReader(Options && options)
             hint_selection = -1;
             hint_count = 0;
             hints_visible = false;
+            hint_state_text = context;
             hint_completions.clear();
             hint_completions_context.clear();
             hint_completions_context_size = 0;
@@ -1353,7 +1364,13 @@ bool LineReader::hintPopupActive()
     /// the input. Hints are shown only at the end of the buffer (including the last line of a
     /// multi-line query), so elsewhere this returns false and Up/Down keep moving between lines
     /// and through history.
-    return hints_visible && isCursorAtEndOfInput();
+    ///
+    /// The hints must also be the hints of the text as it is now. They are computed when the line
+    /// is drawn, which does not happen between the keys of one burst (a paste, a slow connection,
+    /// a script): after `SELECT toTypeNam` with its single hint, the text `e(1), ` and Right that
+    /// arrive together would otherwise make Right accept a hint that is not there, that is, ask
+    /// for the completions of an empty word, which are all the words there are.
+    return hints_visible && isCursorAtEndOfInput() && line_editor.getText() == hint_state_text;
 }
 
 bool LineReader::hintChosen()
