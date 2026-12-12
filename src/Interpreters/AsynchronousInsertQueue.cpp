@@ -6,7 +6,9 @@
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessRightsElement.h>
+#include <Access/ContextAccess.h>
 #include <Access/EnabledQuota.h>
+#include <Access/User.h>
 #include <Columns/IColumn.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -153,7 +155,8 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     const String & initial_user_,
     const String & authenticated_user_,
     const Settings & settings_,
-    AsynchronousInsertQueueDataKind data_kind_)
+    AsynchronousInsertQueueDataKind data_kind_,
+    const String & auth_initial_address_)
     : query(query_->clone())
     , query_str_with_secrets(query->formatWithSecretsOneLine())
     , user_id(user_id_)
@@ -164,6 +167,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     , current_user(current_user_)
     , initial_user(initial_user_)
     , authenticated_user(authenticated_user_)
+    , auth_initial_address(auth_initial_address_)
     , settings(std::make_unique<Settings>(settings_))
     , data_kind(data_kind_)
 {
@@ -211,6 +215,12 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
         siphash.update(identity_field);
     }
 
+    if (!auth_initial_address.empty())
+    {
+        siphash.update(auth_initial_address.size());
+        siphash.update(auth_initial_address);
+    }
+
     setting_changes = settings->changes();
     for (auto it = setting_changes.begin(); it != setting_changes.end();)
     {
@@ -241,6 +251,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(const InsertQuery & other)
     current_user = other.current_user;
     initial_user = other.initial_user;
     authenticated_user = other.authenticated_user;
+    auth_initial_address = other.auth_initial_address;
     settings = std::make_unique<Settings>(*other.settings);
     data_kind = other.data_kind;
     hash = other.hash;
@@ -262,6 +273,7 @@ AsynchronousInsertQueue::InsertQuery::operator=(const InsertQuery & other)
         current_user = other.current_user;
         initial_user = other.initial_user;
         authenticated_user = other.authenticated_user;
+        auth_initial_address = other.auth_initial_address;
         settings = std::make_unique<Settings>(*other.settings);
         data_kind = other.data_kind;
         hash = other.hash;
@@ -810,6 +822,12 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
 
     const auto & client_info = query_context->getClientInfo();
 
+    /// Kept for a user restricted to specific hosts, whose initial address a remote shard checks during the INSERT.
+    String auth_initial_address;
+    if (const auto user = query_context->getAccess()->tryGetUser();
+        user && !user->allowed_client_hosts.containsAnyHost() && client_info.initial_address)
+        auth_initial_address = client_info.initial_address->host().toString();
+
     InsertQuery key{
         query,
         query_context->getUserID(),
@@ -821,7 +839,8 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         client_info.initial_user,
         client_info.authenticated_user,
         settings,
-        data_kind};
+        data_kind,
+        auth_initial_address};
     InsertDataPtr data_to_process;
     std::future<ResultProgress> progress_future;
 
@@ -1420,6 +1439,8 @@ try
     /// quota, and every entry is charged to the quota of the query that submitted it instead: the rows and bytes
     /// while the entries are processed (see `InsertData::Entry::chargeQuota`), the rest in `chargeFlushToQuotas`.
     insert_context->setQuotaAccountedByCaller();
+    if (!key.auth_initial_address.empty())
+        insert_context->setInitialAddress(Poco::Net::SocketAddress(key.auth_initial_address, 0));
 
     insert_context->setSettings(*key.settings);
 
