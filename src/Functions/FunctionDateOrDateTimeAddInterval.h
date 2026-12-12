@@ -47,9 +47,9 @@ inline Int64 NO_SANITIZE_UNSIGNED_OVERFLOW rescaleWholeToTicks(Int64 whole, Int6
     return static_cast<Int64>(static_cast<UInt64>(whole) * static_cast<UInt64>(multiplier) + static_cast<UInt64>(rem));
 }
 
-/// Split ticks into whole seconds and the remainder, truncating like `std::div`, as `Time64` needs (a negative one is
-/// shown as a sign and a magnitude). `std::div` is an out-of-line libc call (`ldiv`/`lldiv`) on every element, while
-/// `/` and `%` on the same operands compile to a single inline division.
+/// Split DateTime64/Time64 ticks into whole seconds and the remainder, truncating like `std::div`.
+/// `std::div` is an out-of-line libc call (`ldiv`/`lldiv`) on every element, while `/` and `%` on the
+/// same operands compile to a single inline division.
 struct TicksDivResult
 {
     Int64 quot;
