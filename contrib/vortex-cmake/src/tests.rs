@@ -92,6 +92,8 @@ struct TestHostState {
     condvar: Condvar,
     stop: AtomicBool,
     panicked: AtomicBool,
+    /// The tasks the workers ran.
+    tasks_run: AtomicUsize,
 }
 
 unsafe extern "C" fn test_notify(context: *mut c_void, _queue: FFI_VortexTaskQueue) {
@@ -111,6 +113,7 @@ impl TestHost {
             condvar: Condvar::new(),
             stop: AtomicBool::new(false),
             panicked: AtomicBool::new(false),
+            tasks_run: AtomicUsize::new(0),
         });
         let context = Arc::as_ptr(&state) as *mut c_void;
         let runtime = unsafe { vortex_ffi_runtime_new(context, Some(test_notify)) };
@@ -137,6 +140,9 @@ impl TestHost {
                             continue;
                         }
                         if cpu > 0 || io > 0 {
+                            state
+                                .tasks_run
+                                .fetch_add((cpu + io) as usize, Ordering::Relaxed);
                             continue;
                         }
                         let ready = state.mutex.lock().unwrap_or_else(|e| e.into_inner());
@@ -158,6 +164,10 @@ impl TestHost {
 
     fn runtime(&self) -> *const FFI_VortexRuntime {
         self.runtime
+    }
+
+    fn tasks_run(&self) -> usize {
+        self.state.tasks_run.load(Ordering::Relaxed)
     }
 
     /// Brings the workers down, so that scans and readers can be freed with nothing running.
@@ -548,15 +558,26 @@ unsafe fn open_reader(
 }
 
 unsafe fn write_file(batches: Vec<RecordBatch>) -> Vec<u8> {
+    unsafe { write_file_with_options(ptr::null(), batches, ptr::null()) }
+}
+
+/// Writes on `runtime`, or on a runtime of the writer's own if it is null.
+unsafe fn write_file_with_options(
+    runtime: *const FFI_VortexRuntime,
+    batches: Vec<RecordBatch>,
+    options: *const FFI_VortexWriterOptions,
+) -> Vec<u8> {
     let mut file = Vec::<u8>::new();
     let mut error: *mut c_char = std::ptr::null_mut();
     unsafe {
         let mut ffi_schema =
             FFI_ArrowSchema::try_from(batches[0].schema().as_ref()).expect("schema");
         let writer = vortex_ffi_writer_create(
+            runtime,
             &mut file as *mut Vec<u8> as *mut c_void,
             write_to_vec,
             &mut ffi_schema,
+            options,
             &mut error,
         );
         std::mem::forget(ffi_schema);
@@ -779,6 +800,116 @@ fn ffi_roundtrip() {
         assert!(reader.is_null());
         assert!(!error.is_null());
         vortex_ffi_free_string(error);
+    }
+}
+
+#[test]
+fn ffi_writer_compact() {
+    use arrow_array::Float64Array;
+    let values: Vec<f64> = (0..20000).map(|i| (i as f64 * 0.37).sin() * 1e6).collect();
+    let batch = RecordBatch::try_from_iter(vec![(
+        "f",
+        Arc::new(Float64Array::from(values.clone())) as arrow_array::ArrayRef,
+    )])
+    .unwrap();
+    let write = |compression| unsafe {
+        write_file_with_options(
+            ptr::null(),
+            vec![batch.clone()],
+            &FFI_VortexWriterOptions {
+                compression,
+                ..Default::default()
+            },
+        )
+    };
+    let (default, compact) = (
+        write(FFI_VortexCompression::Default),
+        write(FFI_VortexCompression::Compact),
+    );
+    assert!(
+        compact.len() < default.len(),
+        "compact: {} bytes, default: {} bytes",
+        compact.len(),
+        default.len()
+    );
+
+    let mut file = TestFile::new(compact);
+    let host = TestHost::new(2);
+    unsafe {
+        let reader = open_reader(host.runtime(), &mut file, &reader_options(1, None));
+        let consumer = run_scan(reader, &scan_options(), None, true);
+        vortex_ffi_reader_free(reader);
+        let mut chunks = consumer.chunks.lock().unwrap();
+        chunks.sort_by_key(|(offset, _)| *offset);
+        let data: Vec<u8> = chunks
+            .iter()
+            .flat_map(|(_, batch)| batch.columns[0].data.iter().copied())
+            .collect();
+        assert_eq!(
+            data,
+            values
+                .iter()
+                .flat_map(|v| v.to_ne_bytes())
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+/// A writer on a runtime that other threads run as well writes the same bytes as a writer that
+/// does all of the work on the calling thread, and the other threads do take part.
+#[test]
+fn ffi_writer_threads_write_identical_files() {
+    use arrow_array::Float64Array;
+    // Several chunks of numbers and strings, so that there are compression tasks to share.
+    let batches: Vec<RecordBatch> = (0..8)
+        .map(|batch| {
+            let rows = 0..20_000i64;
+            let ids: Vec<i64> = rows
+                .clone()
+                .map(|i| batch * 20_000 + i * 7 % 1000)
+                .collect();
+            let names: Vec<String> = rows.clone().map(|i| format!("name {}", i % 377)).collect();
+            let values: Vec<f64> = rows.map(|i| (i as f64 * 0.37).sin() * 1e6).collect();
+            RecordBatch::try_from_iter(vec![
+                (
+                    "id",
+                    Arc::new(Int64Array::from(ids)) as arrow_array::ArrayRef,
+                ),
+                (
+                    "name",
+                    Arc::new(StringArray::from(names)) as arrow_array::ArrayRef,
+                ),
+                (
+                    "value",
+                    Arc::new(Float64Array::from(values)) as arrow_array::ArrayRef,
+                ),
+            ])
+            .unwrap()
+        })
+        .collect();
+    for compact in [false, true] {
+        let options = FFI_VortexWriterOptions {
+            compression: if compact {
+                FFI_VortexCompression::Compact
+            } else {
+                FFI_VortexCompression::Default
+            },
+            ..Default::default()
+        };
+        let alone = unsafe { write_file_with_options(ptr::null(), batches.clone(), &options) };
+        let host = TestHost::new(4);
+        let shared = unsafe { write_file_with_options(host.runtime(), batches.clone(), &options) };
+        assert!(
+            host.tasks_run() > 0,
+            "compact: {compact}, the workers ran no tasks"
+        );
+        assert!(!host.state.panicked.load(Ordering::Relaxed));
+        assert!(
+            alone == shared,
+            "compact: {compact}, {} bytes alone and {} bytes with workers",
+            alone.len(),
+            shared.len()
+        );
     }
 }
 
@@ -1374,9 +1505,11 @@ fn ffi_spawns_no_threads() {
             test_batch(ids, names)
         })
         .collect();
-    let mut file = TestFile::new(unsafe { write_file(batches) });
     {
         let host = TestHost::new(2);
+        let mut file = TestFile::new(unsafe {
+            write_file_with_options(host.runtime(), batches, ptr::null())
+        });
         unsafe {
             let reader = open_reader(
                 host.runtime(),

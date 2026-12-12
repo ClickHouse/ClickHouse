@@ -1,6 +1,6 @@
 #include <base/pathToString.h>
 #include <KeeperClient.h>
-#include <Client/ReplxxLineReader.h>
+#include <Client/LineReader.h>
 #include <Client/ClientBase.h>
 #include <Common/VersionNumber.h>
 #include <Common/Config/ConfigProcessor.h>
@@ -148,7 +148,7 @@ String KeeperClient::executeFourLetterCommand(const String & command)
 }
 
 
-/// `prefix` is the full input line up to the cursor position, as provided by replxx.
+/// `prefix` is the full input line up to the cursor position, as provided by the line editor.
 /// For example, if the user typed "ls /foo/b" and pressed Tab, prefix = "ls /foo/b".
 std::vector<String> KeeperClient::getCompletions(const String & prefix) const
 {
@@ -219,11 +219,11 @@ std::vector<String> KeeperClient::getCompletions(const String & prefix) const
     /// "/path/'child"), so parent path resolution sees the complete path.
     String full_arg = prefix.substr(arg_start);
 
-    /// Compute the offset of replxx's "last_word" within full_completion.
-    /// replxx splits on word-break characters (including space), so for quoted
+    /// Compute the offset of the "last_word" of the line editor within full_completion.
+    /// The line editor splits on word-break characters (including space), so for quoted
     /// paths like 'ls "foo b', last_word is just 'b' even though the argument
     /// is '"foo b'. We compute last_word_offset so that our completions return
-    /// only the suffix that replxx expects to match against last_word.
+    /// only the suffix that the line editor expects to match against last_word.
     auto last_word_pos = prefix.find_last_of(word_breaks);
     size_t last_word_start = (last_word_pos == String::npos) ? 0 : last_word_pos + 1;
     size_t last_word_offset = (last_word_start <= arg_start) ? 0 : (last_word_start - arg_start);
@@ -319,8 +319,8 @@ std::vector<String> KeeperClient::getCompletions(const String & prefix) const
         else if (quote_char)
             full_completion += quote_char;
 
-        /// The completion text is the suffix starting from where replxx's
-        /// last_word begins, so that prefix matching works.
+        /// The completion text is the suffix starting from where the last_word
+        /// of the line editor begins, so that prefix matching works.
         if (last_word_offset > full_completion.size())
             continue;
 
@@ -589,13 +589,13 @@ bool KeeperClient::processQueryText(const String & text, bool is_interactive)
     return true;
 }
 
-void KeeperClient::runInteractiveReplxx()
+void KeeperClient::runInteractiveLineReader()
 {
 
     LineReader::Patterns query_extenders = {"\\"};
     LineReader::Patterns query_delimiters = {};
 
-    auto reader_options = ReplxxLineReader::Options
+    auto reader_options = LineReader::Options
     {
         .suggest = suggest,
         .history_file_path = history_file,
@@ -607,13 +607,8 @@ void KeeperClient::runInteractiveReplxx()
         .word_break_characters = WORD_BREAK_CHARACTERS,
         .highlighter = {},
     };
-    /// See `ReplxxLineReader::canRenderTo`.
-    std::unique_ptr<LineReader> lr;
-    if (ReplxxLineReader::canRenderTo(STDOUT_FILENO))
-        lr = std::make_unique<ReplxxLineReader>(std::move(reader_options));
-    else
-        lr = std::make_unique<LineReader>(history_file, /* multiline */ false, query_extenders, query_delimiters);
-    lr->enableBracketedPaste();
+    LineReader lr(std::move(reader_options));
+    lr.enableBracketedPaste();
 
     while (true)
     {
@@ -623,7 +618,7 @@ void KeeperClient::runInteractiveReplxx()
         else
             prompt = cwd + " :) ";
 
-        auto input = lr->readLine(prompt, ":-] ");
+        auto input = lr.readLine(prompt, ":-] ");
         if (input.empty())
             break;
 
@@ -657,7 +652,7 @@ void KeeperClient::runInteractive()
     if (config().hasOption("tests-mode"))
         runInteractiveInputStream();
     else
-        runInteractiveReplxx();
+        runInteractiveLineReader();
 }
 
 void KeeperClient::connectToKeeper()
