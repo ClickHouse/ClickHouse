@@ -1,6 +1,10 @@
 #include <Analyzer/Passes/IfConstantConditionPass.h>
 
+#include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/AggregationUtils.h>
@@ -9,6 +13,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/Utils.h>
 
 namespace DB
@@ -52,6 +57,22 @@ QueryTreeNodePtr cloneForComparison(const QueryTreeNodePtr & node)
     return result;
 }
 
+std::optional<bool> tryGetConstantCondition(const ConstantNode & constant_node)
+{
+    const auto & value = constant_node.getValue();
+    switch (value.getType())
+    {
+        case Field::Types::Int64:
+            return value.safeGet<Int64>() != 0;
+        case Field::Types::UInt64:
+            return value.safeGet<UInt64>() != 0;
+        case Field::Types::Bool:
+            return value.safeGet<bool>();
+        default:
+            return {};
+    }
+}
+
 class IfConstantConditionVisitor : public InDepthQueryTreeVisitorWithContext<IfConstantConditionVisitor>
 {
 public:
@@ -88,16 +109,10 @@ public:
         if (!first_argument_constant_node)
             return;
 
-        const auto & condition_value = first_argument_constant_node->getValue();
-
-        bool condition_boolean_value = false;
-
-        if (condition_value.getType() == Field::Types::Int64)
-            condition_boolean_value = static_cast<bool>(condition_value.safeGet<Int64>());
-        else if (condition_value.getType() == Field::Types::UInt64)
-            condition_boolean_value = static_cast<bool>(condition_value.safeGet<UInt64>());
-        else
+        const auto condition = tryGetConstantCondition(*first_argument_constant_node);
+        if (!condition)
             return;
+        const bool condition_boolean_value = *condition;
 
         const auto & arguments = function_node->getArguments().getNodes();
         QueryTreeNodePtr argument_node = arguments[condition_boolean_value ? 1 : 2];
@@ -107,7 +122,8 @@ public:
         if (!isQueryOrUnionNode(dropped_node) && (hasAggregateFunctionNodes(dropped_node) || hasFunctionNode(dropped_node, "arrayJoin")))
             return;
 
-        if (node->getResultType()->equals(*argument_node->getResultType()))
+        /// `equals` does not tell `Bool` from `UInt8`: `if(0, x, b)` is `UInt8` for `x UInt8, b Bool`.
+        if (isSameType(*node->getResultType(), *argument_node->getResultType()))
         {
             node = argument_node;
             return;
@@ -117,7 +133,7 @@ public:
         const auto argument_node_type = argument_node->getNodeType();
         const bool argument_can_be_nullable = argument_node_type == QueryTreeNodeType::COLUMN
             || (argument_node_type == QueryTreeNodeType::FUNCTION && argument_node->as<FunctionNode &>().isOrdinaryCall());
-        if (argument_can_be_nullable && function_node->getFunctionOrThrow()->getResultType()->equals(*argument_node->getResultType()))
+        if (argument_can_be_nullable && isSameType(*function_node->getFunctionOrThrow()->getResultType(), *argument_node->getResultType()))
         {
             auto nullable_argument_node = argument_node->clone();
             nullable_argument_node->convertToNullable();
@@ -128,6 +144,60 @@ public:
 private:
     /// Whether folding is skipped in the expressions of each enclosing query; nested queries decide for themselves.
     std::vector<bool> skip_query_folding;
+};
+
+class AggregateFunctionIfConstantConditionVisitor : public InDepthQueryTreeVisitorWithContext<AggregateFunctionIfConstantConditionVisitor>
+{
+public:
+    using Base = InDepthQueryTreeVisitorWithContext<AggregateFunctionIfConstantConditionVisitor>;
+    using Base::Base;
+
+    void enterImpl(QueryTreeNodePtr & node)
+    {
+        auto * function_node = node->as<FunctionNode>();
+        if (!function_node || !function_node->isAggregationCall())
+            return;
+
+        auto & arguments = function_node->getArguments().getNodes();
+        if (arguments.empty())
+            return;
+
+        /// Only the outermost combinator takes the condition as the last argument. It is checked first, because the last
+        /// argument of another function can be a constant too large to be a `Field`.
+        const auto & function_name = function_node->getFunctionName();
+        auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(function_name);
+        if (!combinator || combinator->getName() != "If")
+            return;
+
+        const auto * condition_node = arguments.back()->as<ConstantNode>();
+        if (!condition_node || tryGetConstantCondition(*condition_node) != true)
+            return;
+
+        DataTypes argument_types;
+        for (size_t i = 0; i + 1 < arguments.size(); ++i)
+            argument_types.push_back(arguments[i]->getResultType());
+
+        const auto & if_function = function_node->getAggregateFunction();
+        const auto & parameters = if_function->getParameters();
+        const auto name = function_name.substr(0, function_name.size() - combinator->getName().size());
+        /// The shards of a distributed query resolve the name again, and a renamed function is another one:
+        /// `countDistinct` is `count_distinct_implementation`, but `countDistinctIf` may be the exact `count` with -Distinct.
+        /// A user defined function of that name is resolved before an aggregate function.
+        if (QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(name, NullsAction::EMPTY, argument_types, parameters, getContext()) != name
+            || UserDefinedSQLFunctionFactory::instance().has(name)
+            || UserDefinedExecutableFunctionFactory::has(name, getContext())) /// NOLINT(readability-static-accessed-through-instance)
+            return;
+
+        AggregateFunctionProperties properties;
+        auto function = AggregateFunctionFactory::instance().get(name, NullsAction::EMPTY, argument_types, parameters, properties);
+
+        /// Not the same for a few functions with `Nullable` arguments, for example returning a `Tuple` or a state.
+        if (!isSameType(*function->getResultType(), *if_function->getResultType()))
+            return;
+
+        arguments.pop_back();
+        function_node->resolveAsAggregateFunction(std::move(function));
+    }
 };
 
 }
@@ -177,6 +247,12 @@ bool ifConstantConditionFoldingMergesGroupingKeys(const QueryNode & query_node, 
 void IfConstantConditionPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
 {
     IfConstantConditionVisitor visitor(std::move(context));
+    visitor.visit(query_tree_node);
+}
+
+void AggregateFunctionIfConstantConditionPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
+{
+    AggregateFunctionIfConstantConditionVisitor visitor(std::move(context));
     visitor.visit(query_tree_node);
 }
 
