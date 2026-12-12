@@ -11,6 +11,7 @@
 #include <Common/assert_cast.h>
 
 #include <algorithm>
+#include <optional>
 
 
 namespace DB
@@ -45,15 +46,15 @@ namespace
 
         template <typename T, bool nullable>
         bool executeNumber(
-            const IColumn & src_data, const ColumnArray::Offsets & src_offsets,
+            const IColumn & src_data, ColumnArray::OffsetsView src_offsets,
             IColumn & res_data_col, ColumnArray::Offsets & res_offsets,
-            const NullMap * src_null_map,
+            std::optional<NullMapView> src_null_map,
             NullMap * res_null_map,
             const IDataType & data_type)
         {
             if (const ColumnVector<T> * src_data_concrete = checkAndGetColumn<ColumnVector<T>>(&src_data))
             {
-                const PaddedPODArray<T> & src_data_vec = src_data_concrete->getData();
+                PaddedSpan<const T> src_data_vec = src_data_concrete->getData();
                 PaddedPODArray<T> & res_data = assert_cast<ColumnVector<T> &>(res_data_col).getData();
 
                 size_t size = src_offsets.size();
@@ -112,15 +113,15 @@ namespace
 
         template <bool nullable>
         bool executeFixedString(
-            const IColumn & src_data, const ColumnArray::Offsets & src_offsets,
+            const IColumn & src_data, ColumnArray::OffsetsView src_offsets,
             IColumn & res_data_col, ColumnArray::Offsets & res_offsets,
-            const NullMap * src_null_map,
+            std::optional<NullMapView> src_null_map,
             NullMap * res_null_map)
         {
             if (const ColumnFixedString * src_data_concrete = checkAndGetColumn<ColumnFixedString>(&src_data))
             {
                 const size_t n = src_data_concrete->getN();
-                const ColumnFixedString::Chars & src_data_vec = src_data_concrete->getChars();
+                ColumnFixedString::CharsView src_data_vec = src_data_concrete->getChars();
 
                 auto * concrete_res_data = typeid_cast<ColumnFixedString *>(&res_data_col);
                 if (!concrete_res_data)
@@ -178,21 +179,21 @@ namespace
 
         template <bool nullable>
         bool executeString(
-            const IColumn & src_data, const ColumnArray::Offsets & src_array_offsets,
+            const IColumn & src_data, ColumnArray::OffsetsView src_array_offsets,
             IColumn & res_data_col, ColumnArray::Offsets & res_array_offsets,
-            const NullMap * src_null_map,
+            std::optional<NullMapView> src_null_map,
             NullMap * res_null_map)
         {
             if (const ColumnString * src_data_concrete = checkAndGetColumn<ColumnString>(&src_data))
             {
-                const ColumnString::Offsets & src_string_offsets = src_data_concrete->getOffsets();
+                ColumnString::OffsetsView src_string_offsets = src_data_concrete->getOffsets();
 
                 auto * concrete_res_string_offsets = typeid_cast<ColumnString *>(&res_data_col);
                 if (!concrete_res_string_offsets)
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Internal error");
                 ColumnString::Offsets & res_string_offsets = concrete_res_string_offsets->getOffsets();
 
-                const ColumnString::Chars & src_data_vec = src_data_concrete->getChars();
+                ColumnString::CharsView src_data_vec = src_data_concrete->getChars();
 
                 auto * concrete_res_data = typeid_cast<ColumnString *>(&res_data_col);
                 if (!concrete_res_data)
@@ -259,7 +260,7 @@ namespace
                     src_array_prev_offset = src_array_offsets[i];
 
                     if (src_array_prev_offset)
-                        src_string_prev_offset = src_string_offsets[src_array_prev_offset - 1];
+                        src_string_prev_offset = src_string_offsets[static_cast<ssize_t>(src_array_prev_offset) - 1];
                 }
 
                 return true;
@@ -270,9 +271,9 @@ namespace
 
         template <bool nullable>
         void executeGeneric(
-            const IColumn & src_data, const ColumnArray::Offsets & src_offsets,
+            const IColumn & src_data, ColumnArray::OffsetsView src_offsets,
             IColumn & res_data, ColumnArray::Offsets & res_offsets,
-            const NullMap * src_null_map,
+            std::optional<NullMapView> src_null_map,
             NullMap * res_null_map,
             const IDataType & data_type)
         {
@@ -322,9 +323,9 @@ namespace
 
         template <bool nullable>
         void executeDispatch(
-            const IColumn & src_data, const ColumnArray::Offsets & src_array_offsets,
+            const IColumn & src_data, ColumnArray::OffsetsView src_array_offsets,
             IColumn & res_data_col, ColumnArray::Offsets & res_array_offsets,
-            const NullMap * src_null_map,
+            std::optional<NullMapView> src_null_map,
             NullMap * res_null_map,
             const IDataType & data_type)
         {
@@ -355,7 +356,7 @@ ColumnPtr FunctionEmptyArrayToSingle::executeImpl(const ColumnsWithTypeAndName &
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of first argument of function {}",
             arguments[0].column->getName(), getName());
 
-    const ColumnArray::Offsets & src_offsets = array->getOffsets();
+    ColumnArray::OffsetsView src_offsets = array->getOffsets();
 
     /// No array is empty: the result is the argument itself.
     if (src_offsets.empty() || (src_offsets[0] != 0 && std::adjacent_find(src_offsets.begin(), src_offsets.end()) == src_offsets.end()))
@@ -368,7 +369,7 @@ ColumnPtr FunctionEmptyArrayToSingle::executeImpl(const ColumnsWithTypeAndName &
     IColumn & res_data = res.getData();
     ColumnArray::Offsets & res_offsets = res.getOffsets();
 
-    const NullMap * src_null_map = nullptr;
+    std::optional<NullMapView> src_null_map;
     NullMap * res_null_map = nullptr;
 
     const IColumn * inner_col = nullptr;
@@ -378,7 +379,7 @@ ColumnPtr FunctionEmptyArrayToSingle::executeImpl(const ColumnsWithTypeAndName &
     if (nullable_col)
     {
         inner_col = &nullable_col->getNestedColumn();
-        src_null_map = &nullable_col->getNullMapData();
+        src_null_map = nullable_col->getNullMapData();
 
         auto & nullable_res_col = assert_cast<ColumnNullable &>(res_data);
         inner_res_col = &nullable_res_col.getNestedColumn();

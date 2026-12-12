@@ -1,0 +1,19 @@
+empty Int32Value
+0	0	1
+0	1
+0	0	1
+empty BoolValue
+false	0	1
+false	1
+empty DoubleValue
+0	0	1
+0	1
+empty StringValue
+	0	1
+0	0	1
+absent wrappers
+\N	\N	1
+round trip
+0	1	false
+7	2	true
+\N	3	\N

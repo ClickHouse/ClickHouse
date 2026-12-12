@@ -1,4 +1,6 @@
 -- Tags: shard
+-- Disable force_primary_key_reverse_order: tests distributed query planning, output order depends on key direction
+SET force_primary_key_reverse_order = 0;
 
 -- NOTE: this test cannot use 'current_database = currentDatabase()',
 -- because it does not propagated via remote queries,
@@ -36,7 +38,7 @@ with (select currentDatabase()) as id_no select *, ignore(id_no) from dist_01756
 system flush logs query_log;
 select splitByString('IN', query)[-1] from system.query_log where
     event_date >= yesterday() and
-    event_time > now() - interval 1 hour and
+    event_time > now() - interval 10 minute and
     not is_initial_query and
     query not like '%system%query_log%' and
     query like concat('%', currentDatabase(), '%AS%id_no%') and
@@ -55,7 +57,7 @@ with (select currentDatabase()) as id_02 select *, ignore(id_02) from dist_01756
 system flush logs query_log;
 select splitByString('IN', query)[-1] from system.query_log where
     event_date >= yesterday() and
-    event_time > now() - interval 1 hour and
+    event_time > now() - interval 10 minute and
     not is_initial_query and
     query not like '%system%query_log%' and
     query like concat('%', currentDatabase(), '%AS%id_02%') and
@@ -67,7 +69,7 @@ with (select currentDatabase()) as id_2 select *, ignore(id_2) from dist_01756 w
 system flush logs query_log;
 select splitByString('IN', query)[-1] from system.query_log where
     event_date >= yesterday() and
-    event_time > now() - interval 1 hour and
+    event_time > now() - interval 10 minute and
     not is_initial_query and
     query not like '%system%query_log%' and
     query like concat('%', currentDatabase(), '%AS%id_2%') and
@@ -79,7 +81,7 @@ with (select currentDatabase()) as id_00 select *, ignore(id_00) from dist_01756
 system flush logs query_log;
 select splitByString('IN', query)[-1] from system.query_log where
     event_date >= yesterday() and
-    event_time > now() - interval 1 hour and
+    event_time > now() - interval 10 minute and
     not is_initial_query and
     query not like '%system%query_log%' and
     query like concat('%', currentDatabase(), '%AS%id_00%') and
@@ -93,7 +95,7 @@ with (select currentDatabase()) as key_signed select *, ignore(key_signed) from 
 system flush logs query_log;
 select splitByString('IN', query)[-1] from system.query_log where
     event_date >= yesterday() and
-    event_time > now() - interval 1 hour and
+    event_time > now() - interval 10 minute and
     not is_initial_query and
     query not like '%system%query_log%' and
     query like concat('%', currentDatabase(), '%AS%key_signed%') and
