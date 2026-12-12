@@ -708,7 +708,8 @@ struct Reader
     /// prepare the conditions on bloom filters and dictionaries.
     void prefilterAndInitRowGroups(const RowGroupSelection & row_group_selection, bool only_by_statistics = false);
     /// Whether the column index (the min/max of the pages) of some row group to read can leave only a part of its
-    /// rows: a condition on a column that has the index can be false within the range of the column in the row group.
+    /// rows: a condition of the query on a column that has the index can be false within the range of the column in
+    /// the row group. The conditions of a JOIN runtime filter do not count.
     /// Called after `prefilterAndInitRowGroups`, by a reader that would not read the index, see
     /// `ParquetFullyCachedInputFormat`.
     bool columnIndexCanPruneRows() const;

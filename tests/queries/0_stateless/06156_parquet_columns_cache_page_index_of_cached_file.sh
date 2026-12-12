@@ -42,6 +42,15 @@ ${CLICKHOUSE_CLIENT} --query "
     ${LOOKUP} SETTINGS ${SETTINGS}, use_columns_cache = 1, log_comment = '${CLICKHOUSE_DATABASE}_with_the_cache';
     -- No page can be pruned by a condition that every row of the row group passes: such a file is still read from the caches alone.
     SELECT count(), sum(v) FROM t WHERE k < 1000000 SETTINGS ${SETTINGS}, use_columns_cache = 1, log_comment = '${CLICKHOUSE_DATABASE}_all_rows_pass';
+    -- The conditions of a JOIN runtime filter could prune pages too, but the rows they leave are filtered by the runtime filter
+    -- itself: the file is still read from the caches alone.
+    CREATE TABLE dim (k Int64) ENGINE = Memory;
+    INSERT INTO dim VALUES (54305), (54306);
+    SELECT count(), sum(t.v) FROM t INNER JOIN dim AS d ON t.k = d.k
+    SETTINGS ${SETTINGS}, use_columns_cache = 1, enable_join_runtime_filters = 1, join_algorithm = 'hash',
+        enable_join_runtime_filters_index_analysis = 1, join_runtime_filter_min_probe_rows = 0, query_plan_join_swap_table = 'false',
+        query_plan_optimize_join_order_randomize = 0, use_hash_table_stats_for_join_reordering = 0,
+        log_comment = '${CLICKHOUSE_DATABASE}_join';
 "
 
 # Both lookups read the rows of one page. If another test has evicted the columns in between, the second lookup reads
@@ -59,4 +68,9 @@ ${CLICKHOUSE_CLIENT} --query "
         ProfileEvents['ColumnsCacheHits'] < 2 OR ProfileEvents['ParquetDecodingTasks'] = 0
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
-        AND log_comment = '${CLICKHOUSE_DATABASE}_all_rows_pass'"
+        AND log_comment = '${CLICKHOUSE_DATABASE}_all_rows_pass';
+    SELECT replaceOne(log_comment, '${CLICKHOUSE_DATABASE}_', ''),
+        ProfileEvents['ColumnsCacheHits'] < 2 OR ProfileEvents['ParquetDecodingTasks'] = 0
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
+        AND log_comment = '${CLICKHOUSE_DATABASE}_join'"
