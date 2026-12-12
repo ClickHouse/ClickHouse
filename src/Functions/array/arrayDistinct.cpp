@@ -7,10 +7,12 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Common/ColumnsHashing/Hash128ManyRows.h>
 #include <Common/HashTable/ClearableHashSet.h>
 #include <Common/assert_cast.h>
 
+#include <algorithm>
 #include <optional>
 
 
@@ -171,6 +173,11 @@ void FunctionArrayDistinct::executeNumberImpl(
 
     Set set;
 
+    const std::function<void()> check_cancellation = makeCancellationCheck(name);
+    CancellationBudget budget(check_cancellation);
+    constexpr size_t units_per_element = 1 + sizeof(T) / CancellationBudget::bytes_per_unit;
+    constexpr size_t elements_per_chunk = (CancellationBudget::units_per_check + units_per_element - 1) / units_per_element;
+
     ColumnArray::Offset prev_src_offset = 0;
     ColumnArray::Offset res_offset = 0;
 
@@ -178,14 +185,20 @@ void FunctionArrayDistinct::executeNumberImpl(
     {
         set.clear();
 
-        for (ColumnArray::Offset j = prev_src_offset; j < curr_src_offset; ++j)
+        for (ColumnArray::Offset chunk_begin = prev_src_offset; chunk_begin < curr_src_offset;)
         {
-            if constexpr (has_null_map)
-                if (null_map[j])
-                    continue;
+            const ColumnArray::Offset chunk_end = std::min<ColumnArray::Offset>(curr_src_offset, chunk_begin + elements_per_chunk);
+            for (ColumnArray::Offset j = chunk_begin; j < chunk_end; ++j)
+            {
+                if constexpr (has_null_map)
+                    if (null_map[j])
+                        continue;
 
-            if (set.insert(values[j]).second)
-                res_data.emplace_back(values[j]);
+                if (set.insert(values[j]).second)
+                    res_data.emplace_back(values[j]);
+            }
+            budget.chargeUnits((chunk_end - chunk_begin) * units_per_element);
+            chunk_begin = chunk_end;
         }
 
         res_offset += set.size();
@@ -219,6 +232,12 @@ bool FunctionArrayDistinct::executeString(
 
     Set set;
 
+    const std::function<void()> check_cancellation = makeCancellationCheck(name);
+    CancellationBudget budget(check_cancellation);
+    const size_t bytes_per_element = src_data_concrete->byteSize() / std::max<size_t>(1, src_data_concrete->size());
+    const size_t units_per_element = 1 + bytes_per_element / CancellationBudget::bytes_per_unit;
+    const size_t elements_per_chunk = (CancellationBudget::units_per_check + units_per_element - 1) / units_per_element;
+
     ColumnArray::Offset prev_src_offset = 0;
     ColumnArray::Offset res_offset = 0;
 
@@ -226,15 +245,21 @@ bool FunctionArrayDistinct::executeString(
     {
         set.clear();
 
-        for (ColumnArray::Offset j = prev_src_offset; j < curr_src_offset; ++j)
+        for (ColumnArray::Offset chunk_begin = prev_src_offset; chunk_begin < curr_src_offset;)
         {
-            if (nullable_col && (*src_null_map)[j])
-                continue;
+            const ColumnArray::Offset chunk_end = std::min<ColumnArray::Offset>(curr_src_offset, chunk_begin + elements_per_chunk);
+            for (ColumnArray::Offset j = chunk_begin; j < chunk_end; ++j)
+            {
+                if (nullable_col && (*src_null_map)[j])
+                    continue;
 
-            std::string_view str_ref = src_data_concrete->getDataAt(j);
+                std::string_view str_ref = src_data_concrete->getDataAt(j);
 
-            if (set.insert(str_ref).second)
-                res_data_column_string.insertData(str_ref.data(), str_ref.size());
+                if (set.insert(str_ref).second)
+                    res_data_column_string.insertData(str_ref.data(), str_ref.size());
+            }
+            budget.chargeUnits((chunk_end - chunk_begin) * units_per_element);
+            chunk_begin = chunk_end;
         }
 
         res_offset += set.size();
@@ -263,6 +288,12 @@ void FunctionArrayDistinct::executeHashed(
     Set set;
     ColumnsHashing::Hash128InOrder hashes({&src_data}, src_data.size(), src_null_map ? src_null_map->data() : nullptr);
 
+    const std::function<void()> check_cancellation = makeCancellationCheck(name);
+    CancellationBudget budget(check_cancellation);
+    const size_t bytes_per_element = src_data.byteSize() / std::max<size_t>(1, src_data.size());
+    const size_t units_per_element = 1 + bytes_per_element / CancellationBudget::bytes_per_unit;
+    const size_t elements_per_chunk = (CancellationBudget::units_per_check + units_per_element - 1) / units_per_element;
+
     ColumnArray::Offset prev_src_offset = 0;
     ColumnArray::Offset res_offset = 0;
 
@@ -270,15 +301,21 @@ void FunctionArrayDistinct::executeHashed(
     {
         set.clear();
 
-        for (ColumnArray::Offset j = prev_src_offset; j < curr_src_offset; ++j)
+        for (ColumnArray::Offset chunk_begin = prev_src_offset; chunk_begin < curr_src_offset;)
         {
-            if (nullable_col && (*src_null_map)[j])
-                continue;
+            const ColumnArray::Offset chunk_end = std::min<ColumnArray::Offset>(curr_src_offset, chunk_begin + elements_per_chunk);
+            for (ColumnArray::Offset j = chunk_begin; j < chunk_end; ++j)
+            {
+                if (nullable_col && (*src_null_map)[j])
+                    continue;
 
-            const auto hash = hashes.get(j);
+                const auto hash = hashes.get(j);
 
-            if (set.insert(hash).second)
-                res_data_col.insertFrom(src_data, j);
+                if (set.insert(hash).second)
+                    res_data_col.insertFrom(src_data, j);
+            }
+            budget.chargeUnits((chunk_end - chunk_begin) * units_per_element);
+            chunk_begin = chunk_end;
         }
 
         res_offset += set.size();
