@@ -217,6 +217,10 @@ public:
     /// Put request to ClickHouse Keeper
     bool putRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64);
 
+    /// Same as `putRequest`, but does not wait when the request queue is full (see `KeeperRequestDispatcher::tryPutRequest`).
+    /// The old dispatcher has no such try, so with it the call waits as `putRequest` does.
+    PutRequestResult tryPutRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64, bool is_retry);
+
     /// Get new session ID
     int64_t getSessionID(int64_t session_timeout_ms);
 
