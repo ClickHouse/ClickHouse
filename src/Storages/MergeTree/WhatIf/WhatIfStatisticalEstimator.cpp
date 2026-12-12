@@ -44,7 +44,8 @@ bool tryEstimateWithStatistics(
     auto statistics_cache = context->getStatisticsCache();
     for (const auto & part : parts)
     {
-        /// Every selected part counts towards the row count, like in `getConditionSelectivityEstimator`, even without statistics for the filter columns
+        /// Every selected part counts towards the row count, like in `getConditionSelectivityEstimator`,
+        /// even without statistics for the filter columns
         builder.incrementRowCount(part.data_part->rows_count);
         auto stats = part.data_part->loadStatistics(filter_input_columns, statistics_cache.get());
         if (!stats.empty())
