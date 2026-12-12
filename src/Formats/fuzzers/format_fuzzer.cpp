@@ -188,8 +188,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         ///   cd build_asan_fuzz
         ///   CC=clang CXX=clang++ cmake -D SANITIZE=address -D ENABLE_FUZZING=1 -D WITH_COVERAGE=1 ..
         ///
-        /// The corpus is located here:
-        /// https://github.com/ClickHouse/fuzz-corpus/tree/main/format_fuzzer
+        /// The corpus is in `s3://clickhouse-builds/fuzzer/corpus/`, and the seed sets imported into it
+        /// (including the old https://github.com/ClickHouse/fuzz-corpus) are built by `tests/fuzz/seeds/make_seeds.py`.
         ///
         /// The fuzzer can be run as follows:
         ///   ../../../build_asan_fuzz/src/Formats/fuzzers/format_fuzzer corpus -jobs=64 -rss_limit_mb=8192

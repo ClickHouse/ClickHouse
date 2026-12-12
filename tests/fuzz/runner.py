@@ -199,6 +199,9 @@ def run_fuzzer(fuzzer: str, timeout: int):
         active_corpus_present = False
         active_corpus_path.mkdir(parents=True, exist_ok=True)
     mini_corpus_dir = f"corpus/{fuzzer}_mini"
+    # Imported seeds, merged into the corpus by the minimization (`deploy_seeds` in `libfuzzer_test_check.py`).
+    seeds_dir = f"seeds/{fuzzer}"
+    seeds_present = os.path.isdir(seeds_dir) and len(os.listdir(seeds_dir)) > 0
     if not os.path.exists(mini_corpus_dir):
         os.makedirs(mini_corpus_dir)
     merge_control_file = f"{fuzzer}_merge_control.txt"
@@ -310,14 +313,14 @@ def run_fuzzer(fuzzer: str, timeout: int):
     artifact_prefix = f"{results_path}"
 
     # Corpus minimization
-    if active_corpus_present and not SKIP_MERGE:
+    if (active_corpus_present or seeds_present) and not SKIP_MERGE:
         logging.info(
             "Running corpus minimization for fuzzer %s for %d seconds...",
             fuzzer,
             timeout,
         )
 
-        merge_libfuzzer_options = f" {libfuzzer_merge_options} -artifact_prefix={artifact_prefix}mini- -merge=1 -max_total_time={timeout} -merge_control_file={merge_control_file} {mini_corpus_dir} {active_corpus_dir}"
+        merge_libfuzzer_options = f" {libfuzzer_merge_options} -artifact_prefix={artifact_prefix}mini- -merge=1 -max_total_time={timeout} -merge_control_file={merge_control_file} {mini_corpus_dir} {active_corpus_dir}{' ' + seeds_dir if seeds_present else ''}"
         cmd_line = f"{DEBUGGER} ./{fuzzer}"
 
         env_fuzzer = {}
