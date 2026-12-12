@@ -55,7 +55,7 @@ FROM
         sumIf(ProfileEvents['RuntimeDataflowStatisticsOutputBytes'], log_comment = 'lc_output_bytes/dictionary') AS dictionary_bytes,
         sumIf(ProfileEvents['RuntimeDataflowStatisticsOutputBytes'], log_comment = 'lc_output_bytes/value') AS value_bytes
     FROM system.query_log
-    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE
+    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
       AND current_database = currentDatabase() AND log_comment LIKE 'lc_output_bytes/%' AND type = 'QueryFinish'
 )
 FORMAT Vertical;
