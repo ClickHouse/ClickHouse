@@ -1,3 +1,4 @@
+#include <base/getOSUserName.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <IO/ReadBuffer.h>
@@ -345,6 +346,16 @@ void ClientInfo::write(WriteBuffer & out, UInt64 server_protocol_revision, bool 
         else
             writeBinary(static_cast<UInt8>(0), out);
     }
+
+    /// Both are sent for all interfaces, `http_host` too: the interface of a query that came over HTTP
+    /// does not stay `HTTP` on every hop (a server that got the query through a cluster with a secret
+    /// forwards it as `TCP_INTERSERVER`, the web terminal runs it as `LOCAL`), and the host name
+    /// under which the client addressed the cluster has to survive that.
+    if (with_trailing_fields && server_protocol_revision >= DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO)
+    {
+        writeBinary(http_host, out);
+        writeBinary(tls_sni, out);
+    }
 }
 
 
@@ -500,6 +511,12 @@ void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool wit
         else
             current_roles.reset();
     }
+
+    if (with_trailing_fields && client_protocol_revision >= DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO)
+    {
+        readStringBinaryGrowing(http_host, in);
+        readStringBinaryGrowing(tls_sni, in);
+    }
 }
 
 
@@ -558,11 +575,7 @@ String ClientInfo::getVersionStr() const
 
 void ClientInfo::fillOSUserHostNameAndVersionInfo()
 {
-    os_user.resize(256, '\0');
-    if (0 == getlogin_r(os_user.data(), static_cast<int>(os_user.size() - 1)))
-        os_user.resize(strlen(os_user.c_str()));
-    else
-        os_user.clear();    /// Don't mind if we cannot determine user login.
+    os_user = getOSUserName();
 
     resolve_client_hostname_on_demand = true;
     client_hostname.clear();
@@ -622,6 +635,7 @@ void ClientInfo::setFromHTTPRequest(const Poco::Net::HTTPRequest & request)
     else if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_HEAD)
         http_method = ClientInfo::HTTPMethod::HEAD;
 
+    http_host = request.get("Host", "");
     http_user_agent = request.get("User-Agent", "");
     http_referer = request.get("Referer", "");
     forwarded_for.clear();
@@ -755,14 +769,14 @@ constexpr bool isNamed(const Mapping & mapping, Enum value)
 
 DataTypePtr getClientInterfaceEnum()
 {
-    return std::make_shared<DataTypeEnum8>(enumValues(interface_names));
+    return make_intrusive<DataTypeEnum8>(enumValues(interface_names));
 }
 
 DataTypePtr getReportedClientInterfaceEnum()
 {
     auto values = enumValues(interface_names);
     values.emplace_back("Unknown", 0);
-    return std::make_shared<DataTypeEnum8>(std::move(values));
+    return make_intrusive<DataTypeEnum8>(std::move(values));
 }
 
 Int8 reportedClientInterfaceEnumValue(ClientInfo::Interface interface)
@@ -773,7 +787,7 @@ Int8 reportedClientInterfaceEnumValue(ClientInfo::Interface interface)
 
 DataTypePtr getClientHTTPMethodEnum()
 {
-    return std::make_shared<DataTypeEnum8>(enumValues(http_method_names));
+    return make_intrusive<DataTypeEnum8>(enumValues(http_method_names));
 }
 
 Int8 reportedClientHTTPMethodEnumValue(ClientInfo::HTTPMethod method)
