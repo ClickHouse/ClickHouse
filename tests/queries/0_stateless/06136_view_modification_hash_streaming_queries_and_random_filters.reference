@@ -1,0 +1,6 @@
+v_filter	1
+v_filter_seeded	0
+v_plain	0
+v_stream	1
+mv, unseeded filter	1
+mv, seeded filter	0

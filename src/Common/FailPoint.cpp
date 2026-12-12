@@ -539,6 +539,7 @@ namespace DB
     PAUSEABLE(pulsar_streaming_pause_before_insert) \
     PAUSEABLE(pulsar_streaming_pause_after_insert_resolution) \
     PAUSEABLE(object_storage_source_pause_before_virtual_columns) \
+    PAUSEABLE(object_storage_pause_before_repeated_read) \
     REGULAR(keeper_changelog_readahead_fill_exception) \
     ONCE(keeper_changelog_preallocate_no_space) \
     PAUSEABLE(keeper_changelog_write_thread_before_append) \
