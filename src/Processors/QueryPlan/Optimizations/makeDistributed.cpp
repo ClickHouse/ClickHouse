@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #if CLICKHOUSE_CLOUD
 #include <Processors/QueryPlan/ReadFromMergeTreeAtWorker.h>
@@ -448,6 +449,14 @@ getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimiza
     if (optimization_settings.force_use_projection || !optimization_settings.force_projection_name.empty())
         return PreformattedMessage::create(
             "make_distributed_plan cannot use a forced projection: a distributed read is bucketed and cannot be served from a projection");
+
+    /// The tasks of a distributed plan wait for CPU slots in the workload of this query. On a lease that cannot be
+    /// parked, this thread would keep its slot while it waits for them.
+    if (const auto * lease = getCurrentCPUSlot(); lease && !lease->isParkingEnabled())
+        return PreformattedMessage::create(
+            "make_distributed_plan does not support a query planned on a thread that holds a CPU slot it cannot park "
+            "(`cpu_slot_parking` is disabled, or MASTER THREAD and WORKER THREAD are not one resource): "
+            "the tasks of the plan would wait for that slot");
 
     /// One walk over the main tree, stopping at the first reason. The order of the checks inside
     /// `getReasonNodeCannotBeDistributed` decides which reason a plan with several defects reports.
