@@ -155,6 +155,12 @@ void DataTypeLowCardinality::updateHashImpl(SipHash & hash) const
     dictionary_type->updateHash(hash);
 }
 
+void DataTypeLowCardinality::updateShapeHash(SipHash & hash) const
+{
+    updateShapeHashWithName(getFamilyName(), hash);
+    dictionary_type->updateShapeHash(hash);
+}
+
 SerializationPtr DataTypeLowCardinality::doGetSerialization(const SerializationInfoSettings &) const
 {
     return SerializationLowCardinality::create(dictionary_type);

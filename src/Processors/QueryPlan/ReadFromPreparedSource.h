@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/Context_fwd.h>
+#include <Interpreters/StorageID.h>
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <QueryPipeline/Pipe.h>
 #include <Storages/SelectQueryInfo.h>
@@ -20,8 +21,14 @@ public:
     [[nodiscard]] String getName() const override { return "ReadFromPreparedSource"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
+    /// The table the prepared data was computed from without reading it, such as a trivial count or
+    /// the aggregates of a projection taken from the metadata of the parts.
+    void setSourceTable(StorageID source_table_) { source_table = std::move(source_table_); }
+    [[nodiscard]] const std::optional<StorageID> & getSourceTable() const { return source_table; }
+
 protected:
     Pipe pipe;
+    std::optional<StorageID> source_table;
 };
 
 class ReadFromStorageStep final : public ReadFromPreparedSource

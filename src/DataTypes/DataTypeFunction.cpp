@@ -73,4 +73,20 @@ void DataTypeFunction::updateHashImpl(SipHash & hash) const
         return_type->updateHash(hash);
 }
 
+void DataTypeFunction::updateShapeHash(SipHash & hash) const
+{
+    updateShapeHashWithName(getFamilyName(), hash);
+    hash.update(argument_types.size());
+    for (const auto & arg_type : argument_types)
+    {
+        hash.update(arg_type != nullptr);
+        if (arg_type)
+            arg_type->updateShapeHash(hash);
+    }
+
+    hash.update(return_type != nullptr);
+    if (return_type)
+        return_type->updateShapeHash(hash);
+}
+
 }

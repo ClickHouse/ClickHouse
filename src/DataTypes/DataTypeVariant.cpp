@@ -12,6 +12,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <Parsers/IAST.h>
 #include <Common/SipHash.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 
 namespace DB
@@ -87,6 +88,28 @@ void DataTypeVariant::updateHashImpl(SipHash & hash) const
     hash.update(variants.size());
     for (const auto & variant : variants)
         variant->updateHash(hash);
+}
+
+void DataTypeVariant::updateShapeHash(SipHash & hash) const
+{
+    /// The alternatives are ordered by their names, which carry the parameters, so they are hashed in an order
+    /// that does not depend on them; and `UInt8` and `UInt64` are both an unsigned number once their widths are
+    /// dropped.
+    VectorWithMemoryTracking<UInt128> alternatives;
+    alternatives.reserve(variants.size());
+    for (const auto & variant : variants)
+    {
+        SipHash alternative_hash;
+        variant->updateShapeHash(alternative_hash);
+        alternatives.push_back(alternative_hash.get128());
+    }
+    std::ranges::sort(alternatives);
+    alternatives.erase(std::unique(alternatives.begin(), alternatives.end()), alternatives.end());
+
+    updateShapeHashWithName(getFamilyName(), hash);
+    hash.update(alternatives.size());
+    for (const auto & alternative : alternatives)
+        hash.update(alternative);
 }
 
 std::string DataTypeVariant::doGetName() const

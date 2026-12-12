@@ -71,6 +71,12 @@ void DataTypeNullable::updateHashImpl(SipHash & hash) const
     nested_data_type->updateHash(hash);
 }
 
+void DataTypeNullable::updateShapeHash(SipHash & hash) const
+{
+    updateShapeHashWithName(getFamilyName(), hash);
+    nested_data_type->updateShapeHash(hash);
+}
+
 MutableColumnConstPtr DataTypeNullable::createColumnConst(size_t size, const Field & field) const
 {
     if (onlyNull())

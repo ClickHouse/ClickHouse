@@ -41,6 +41,7 @@ public:
     bool supportsSparseSerialization() const override { return false; }
 
     void updateHashImpl(SipHash & hash) const override;
+    void updateShapeHash(SipHash & hash) const override;
 };
 
 }

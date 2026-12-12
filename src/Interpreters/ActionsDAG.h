@@ -393,6 +393,20 @@ public:
     /// For a node compiled by `compileExpressions`: whether its compiled `and`/`or` make it always false, given `is_always_false`
     /// for its children (`and` needs one argument, `or` all). Any other compiled function is not always false.
     static bool isCompiledAlwaysFalse(const Node & node, const std::function<bool(const Node *)> & is_always_false);
+
+    /// How `foldCompiledFunction` combines the nodes a function was compiled from.
+    struct CompiledFunctionFold
+    {
+        /// An input of the compiled function, which is a child of the compiled node.
+        std::function<UInt128(const Node & child)> input;
+        /// A constant the function was compiled with.
+        std::function<UInt128()> constant;
+        /// A function, over what its arguments folded to.
+        std::function<UInt128(const IFunctionBase & function, const DataTypePtr & result_type, const VectorWithMemoryTracking<UInt128> & arguments)> function;
+    };
+    /// Folds the nodes that the function of `node` was compiled from by `compileExpressions`, from its inputs up to
+    /// its root, and returns what the root folded to. Nothing if the function of `node` is not a compiled one.
+    static std::optional<UInt128> foldCompiledFunction(const Node & node, const CompiledFunctionFold & fold);
 #endif
 
     using NodeMapping = UnorderedMapWithMemoryTracking<const Node *, const Node *>;

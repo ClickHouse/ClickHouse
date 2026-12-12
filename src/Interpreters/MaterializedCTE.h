@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace DB
 {
@@ -35,6 +36,11 @@ struct MaterializedCTE
     MaterializedCTE & operator=(const MaterializedCTE &) = delete;
 
     ~MaterializedCTE() noexcept;
+
+    /// The name of the CTE whose temporary table is named `temporary_table_name_`, or nothing if that is
+    /// not the name of the temporary table of a materialized CTE. The name of the table is made unique by a
+    /// random number, which this leaves out.
+    static std::optional<std::string_view> tryGetCTEName(std::string_view temporary_table_name_);
 
     bool isStorageInitialized() const noexcept
     {

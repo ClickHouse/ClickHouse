@@ -18,6 +18,7 @@ public:
     const char * getFamilyName() const override { return "Nullable"; }
     TypeIndex getTypeId() const override { return TypeIndex::Nullable; }
     void updateHashImpl(SipHash & hash) const override;
+    void updateShapeHash(SipHash & hash) const override;
 
     MutableColumnPtr createColumn() const override;
     MutableColumnPtr createUninitializedColumnWithSize(size_t size) const override;
