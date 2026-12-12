@@ -315,6 +315,8 @@ public:
     }
 
     [[nodiscard]] AggregateFunctionPtr getNestedFunction() const override { return nested_function; }
+
+    [[nodiscard]] std::optional<size_t> getNumberOfArgumentsPassedToNestedFunction() const override { return key_col; }
 };
 
 template <bool isMin>

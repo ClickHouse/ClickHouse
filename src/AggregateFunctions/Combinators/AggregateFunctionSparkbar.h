@@ -14,6 +14,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/NaNUtils.h>
 #include <Common/PODArray.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <Common/memory.h>
@@ -79,11 +80,14 @@ private:
     /// combinator (nested functions with `is_window_function` set). Rows with a `NULL` key are skipped.
     bool key_is_nullable;
 
-    /// The position of the condition among the arguments of this function if the nested function is `-If`
-    /// (`groupBitAndIfSparkbar`), possibly under `-Distinct`, `-OrDefault` or `-OrNull`, -1 otherwise. A row whose condition is false does not reach the nested state,
-    /// so it must not mark its bucket as occupied: an untouched nested state does not necessarily produce zero
-    /// (`groupBitAnd` returns all ones), and an occupied bucket with it would be rendered and change the scale.
-    ssize_t nested_if_argument_pos;
+    /// The positions among the arguments of this function of the conditions of the nested `-If`s, found through
+    /// the combinators that pass a prefix of their arguments to their nested functions (`groupBitAndIfSparkbar`,
+    /// `groupBitAndIfDistinctIfSparkbar`, `groupBitAndIfArgMinSparkbar`). A row whose condition is false does not
+    /// reach the innermost state, so it must not mark its bucket as occupied: an untouched nested state does not
+    /// necessarily produce zero (`groupBitAnd` returns all ones), and an occupied bucket with it would be rendered
+    /// and change the scale. The row is still passed to the nested function, which filters it out itself:
+    /// a combinator between `-Sparkbar` and the `-If` (`-ArgMin`) may still need to see it.
+    VectorWithMemoryTracking<size_t> nested_condition_positions;
 
     size_t align_of_data;
     size_t size_of_data;
@@ -215,29 +219,32 @@ private:
         return {&nullable->getNestedColumn(), nullable->getNullMapData().data()};
     }
 
-    /// The position of the condition of a nested `-If`, looking through the combinators that forward
-    /// the arguments as is (`groupBitAndIfDistinctSparkbar`, `groupBitAndIfOrDefaultSparkbar`), -1 if there is none.
-    /// The condition is the last argument of `-If`, and so the last argument of this function.
-    static ssize_t findNestedIfArgumentPos(const IAggregateFunction & nested, size_t num_arguments)
+    /// The positions of the conditions of the nested `-If`s, see `nested_condition_positions`.
+    static VectorWithMemoryTracking<size_t> findNestedConditionPositions(const IAggregateFunction & nested)
     {
+        VectorWithMemoryTracking<size_t> positions;
         for (const IAggregateFunction * function = &nested; function;)
         {
+            const auto num_passed_arguments = function->getNumberOfArgumentsPassedToNestedFunction();
+            if (!num_passed_arguments)
+                break;
+            /// The condition is the last argument of `-If`. Every function in the chain receives a prefix of
+            /// the arguments of the nested function of `-Sparkbar`, which are its own arguments after the key.
             if (typeid_cast<const AggregateFunctionIf *>(function))
-                return static_cast<ssize_t>(num_arguments) - 1;
-            if (!function->forwardsArgumentsToNestedFunction())
-                return -1;
+                positions.push_back(*num_passed_arguments + 1);
             /// The nested function is owned by `function`, so the pointer stays valid.
             function = function->getNestedFunction().get();
         }
-        return -1;
+        return positions;
     }
 
-    /// The condition of the nested `-If` or nullptr if there is no nested `-If`.
-    const UInt8 * nestedConditionFlags(const IColumn ** columns) const
+    /// Whether the row passes the conditions of all nested `-If`s.
+    bool passesNestedConditions(const IColumn ** columns, size_t row_num) const
     {
-        if (nested_if_argument_pos < 0)
-            return nullptr;
-        return assert_cast<const ColumnUInt8 &>(*columns[nested_if_argument_pos]).getData().data();
+        for (size_t pos : nested_condition_positions)
+            if (!assert_cast<const ColumnUInt8 &>(*columns[pos]).getData()[row_num])
+                return false;
+        return true;
     }
 
     /// Maps a key to UInt64 preserving the order, so that the difference of two ordered keys is computed
@@ -303,13 +310,12 @@ private:
             return;
 
         const UInt8 * flags = if_argument_pos >= 0 ? assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data() : nullptr;
-        const UInt8 * nested_flags = nestedConditionFlags(columns);
         const auto [key_column, key_null_map] = unwrapKeyColumn(columns[0]);
 
         /// Returns the place of the bucket of the row, or nullptr if the row is skipped.
         const auto route = [&](size_t row) -> AggregateDataPtr
         {
-            if ((flags && !flags[row]) || (nested_flags && !nested_flags[row]) || (null_map && null_map[row])
+            if ((flags && !flags[row]) || (null_map && null_map[row])
                 || (key_null_map && key_null_map[row]))
                 return nullptr;
 
@@ -321,7 +327,8 @@ private:
             if (!place)
                 return nullptr;
 
-            occupancy(place)[pos] = 1;
+            if (passesNestedConditions(columns, row))
+                occupancy(place)[pos] = 1;
             return place + pos * size_of_data;
         };
 
@@ -365,7 +372,7 @@ public:
         , end_x{end_x_}
         , key_multiplier{key_multiplier_}
         , key_is_nullable{arguments[0]->isNullable()}
-        , nested_if_argument_pos{findNestedIfArgumentPos(*nested_function, arguments.size())}
+        , nested_condition_positions{findNestedConditionPositions(*nested_function)}
         , align_of_data{nested_function->alignOfData()}
         , size_of_data{(nested_function->sizeOfData() + align_of_data - 1) / align_of_data * align_of_data}
     {
@@ -444,16 +451,14 @@ public:
         if (key_null_map && key_null_map[row_num])
             return;
 
-        if (const UInt8 * nested_flags = nestedConditionFlags(columns); nested_flags && !nested_flags[row_num])
-            return;
-
         size_t pos = 0;
         if (!findBucket(*key_column, row_num, pos))
             return;
 
         /// First argument (columns[0]) is the x-axis key; the rest go to the nested function.
         nested_function->add(place + pos * size_of_data, columns + 1, row_num, arena);
-        occupancy(place)[pos] = 1;
+        if (passesNestedConditions(columns, row_num))
+            occupancy(place)[pos] = 1;
     }
 
     void addBatch(

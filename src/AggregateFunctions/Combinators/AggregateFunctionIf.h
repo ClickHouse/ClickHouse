@@ -304,6 +304,8 @@ public:
 
     AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
 
+    std::optional<size_t> getNumberOfArgumentsPassedToNestedFunction() const override { return num_arguments - 1; }
+
     /// Only the `Subadditive` bound survives the filtering: a group whose rows all fail the
     /// condition has an untouched nested state, whose value is 0 for the subadditive functions
     /// (`count`, `uniqExact`) - consistent with the bound - but is a bogus default for an extremum.

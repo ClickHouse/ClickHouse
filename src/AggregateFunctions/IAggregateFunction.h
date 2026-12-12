@@ -608,12 +608,13 @@ public:
       */
     virtual AggregateFunctionPtr getNestedFunction() const { return {}; }
 
-    /** Whether this is a combinator that passes every row with all its arguments, at the same positions,
-      * to the nested function (`-Distinct`, `-OrDefault`, `-OrNull`). For example, `-Sparkbar`
-      * looks through such combinators for a nested `-If`, so that the rows rejected by its condition
-      * do not mark their buckets as occupied.
+    /** For a combinator that passes the first N of its arguments, at the same positions, to the nested
+      * function, returns N: all of them for `-Distinct`, `-OrDefault` and `-OrNull`, all but the last one
+      * (the condition or the key) for `-If`, `-ArgMin` and `-ArgMax`. For example, `-Sparkbar` looks through
+      * such combinators for nested `-If`s, so that the rows rejected by their conditions do not mark their
+      * buckets as occupied. Returns nothing for other functions.
       */
-    virtual bool forwardsArgumentsToNestedFunction() const { return false; }
+    virtual std::optional<size_t> getNumberOfArgumentsPassedToNestedFunction() const { return {}; }
 
     /** Whether the function answers the same for the same input. `groupArraySample` without an explicit
       * seed draws from a thread-local generator for every state it creates, so it does not - and an
