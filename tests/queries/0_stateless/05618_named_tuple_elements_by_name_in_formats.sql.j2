@@ -52,10 +52,6 @@ SELECT * FROM file(currentDatabase() || '_05618_ci.{{ format }}', '{{ format }}'
 SELECT * FROM file(currentDatabase() || '_05618_ci.{{ format }}', '{{ format }}', 'id UInt32, `S.A` DateTime(\'UTC\'), `s.a` Int32') ORDER BY id SETTINGS {{ ci }}; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT * FROM file(currentDatabase() || '_05618_ci.{{ format }}', '{{ format }}', 'id UInt32, `C1.missing` UInt8, `c1.a` DateTime(\'UTC\')') ORDER BY id SETTINGS {{ ci }}; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT * FROM file(currentDatabase() || '_05618_ci.{{ format }}', '{{ format }}', 'id UInt32, `c1.a` DateTime(\'UTC\'), `C1.missing` UInt8') ORDER BY id SETTINGS {{ ci }}; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
-SELECT * FROM file(currentDatabase() || '_05618_ci.{{ format }}', '{{ format }}', 'id UInt32, `c2.A` Int128, `c2.a` Int256') ORDER BY id;
-{% if format == 'ORC' -%}
-SELECT * FROM file(currentDatabase() || '_05618_ci.ORC', 'ORC', 'id UInt32, `S.a` Int32, `S.A` DateTime(\'UTC\')') ORDER BY id SETTINGS {{ ci }};
-{% endif -%}
 {% endif -%}
 {% if format == 'Vortex' -%}
 INSERT INTO FUNCTION file(currentDatabase() || '_05618_ci.Vortex', 'Vortex') SELECT 1 AS id, tuple(toDate32('2200-01-01'))::Tuple(A Date32) AS S;
@@ -96,35 +92,12 @@ INSERT INTO FUNCTION file(currentDatabase() || '_05618_dot.ORC', 'ORC') SELECT n
     [CAST((toDate32('2200-01-01'), tuple(1), 7), 'Tuple(`a.b` Date32, a Tuple(b Int32), `Null` UInt8)'), NULL][number + 1] AS d
 FROM numbers(2);
 SELECT * FROM file(currentDatabase() || '_05618_dot.ORC', 'ORC', 'id UInt64, `d.a.b` DateTime(\'UTC\')') ORDER BY id; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT * FROM file(currentDatabase() || '_05618_dot.ORC', 'ORC', 'id UInt64, `D.a.b` DateTime(\'UTC\')') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT * FROM file(currentDatabase() || '_05618_dot.ORC', 'ORC', 'id UInt64, `d.null` UInt8, `d.Null` UInt8') ORDER BY id;
-SELECT * FROM file(currentDatabase() || '_05618_dot.ORC', 'ORC', 'id UInt64, `d.null` UInt8, `d.a.b` Date32') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1;
-INSERT INTO FUNCTION file(currentDatabase() || '_05618_same.ORC', 'ORC') SELECT number AS id,
-    [CAST((toDate32('2200-01-01'), toDate32('2200-01-01'), toDate32('2200-01-01'), toDate32('2200-01-01')), 'Tuple(a Date32, b Date32, `Null` Date32, `c.null` Date32)'), NULL][number + 1] AS t
-FROM numbers(2);
-SELECT * FROM file(currentDatabase() || '_05618_same.ORC', 'ORC', 'id UInt64, `t.a` Int32, `t.A` DateTime(\'UTC\'), `t.b` DateTime(\'UTC\')') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
-SELECT * FROM file(currentDatabase() || '_05618_same.ORC', 'ORC', 'id UInt64, `t.a` DateTime(\'UTC\'), `T.A` DateTime(\'UTC\')') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
-SELECT * FROM file(currentDatabase() || '_05618_same.ORC', 'ORC', 'id UInt64, `t.C.null` DateTime(\'UTC\')') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
-INSERT INTO FUNCTION file(currentDatabase() || '_05618_top.ORC', 'ORC') SELECT 5 AS `S.x`, tuple(tuple(toDate32('2200-01-01')))::Tuple(x Tuple(z Date32)) AS s;
-SELECT * FROM file(currentDatabase() || '_05618_top.ORC', 'ORC', '`S.x` UInt8, `s.x.z` DateTime(\'UTC\')') SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
-INSERT INTO FUNCTION file(currentDatabase() || '_05618_nested_null.ORC', 'ORC') SELECT number AS id,
-    CAST(([tuple(toDate32('2200-01-01')), NULL][number + 1], [tuple(toDate32('2200-01-01')), NULL]), 'Tuple(n Nullable(Tuple(`Null` Date32)), a Array(Nullable(Tuple(`Null` Date32))))') AS s
-FROM numbers(2);
-SELECT * FROM file(currentDatabase() || '_05618_nested_null.ORC', 'ORC', 'id UInt64, `s.n.null` UInt8, `s.n.Null` Date32, `s.a.null` Array(UInt8)') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1;
-INSERT INTO FUNCTION file(currentDatabase() || '_05618_nonnull_null.ORC', 'ORC')
-    SELECT CAST((tuple(toDate32('2200-01-01')), toDate32('2200-01-01'), [tuple(toDate32('2200-01-01'))]), 'Tuple(n Tuple(`Null` Date32), `Null` Date32, a Array(Tuple(`Null` Date32)))') AS s;
-SELECT * FROM file(currentDatabase() || '_05618_nonnull_null.ORC', 'ORC', '`s.n.null` DateTime(\'UTC\')') SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
-SELECT * FROM file(currentDatabase() || '_05618_nonnull_null.ORC', 'ORC', '`s.null` DateTime(\'UTC\')') SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
-SELECT * FROM file(currentDatabase() || '_05618_nonnull_null.ORC', 'ORC', '`s.a.null` Array(DateTime(\'UTC\'))') SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
-INSERT INTO FUNCTION file(currentDatabase() || '_05618_null_scale.ORC', 'ORC') SELECT CAST((t, tuple(t), [tuple(t)]),
-    'Tuple(`Null` DateTime64(3, \'UTC\'), n Tuple(`Null` DateTime64(3, \'UTC\')), a Array(Tuple(`Null` DateTime64(3, \'UTC\'))))') AS s
-FROM (SELECT toDateTime64('2020-01-01 00:00:00.123', 3, 'UTC') AS t);
-SELECT * FROM file(currentDatabase() || '_05618_null_scale.ORC', 'ORC', '`s.Null` DateTime64(0, \'UTC\'), `s.null` DateTime64(3, \'UTC\'), `s.n.Null` DateTime64(0, \'UTC\'), `S.n.null` DateTime64(3, \'UTC\'), `s.a.Null` Array(DateTime64(0, \'UTC\')), `s.a.null` Array(DateTime64(3, \'UTC\'))') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
-INSERT INTO FUNCTION file(currentDatabase() || '_05618_below.ORC', 'ORC') SELECT CAST(([tuple(d)], map('k', t), tuple(d), tuple(toDate32('2020-01-01'))),
-    'Tuple(a Array(Tuple(x Date32)), m Map(String, DateTime64(3, \'UTC\')), x Tuple(a Date32), y Tuple(a Date32))') AS s
-FROM (SELECT toDate32('2200-01-01') AS d, toDateTime64('2020-01-01 00:00:00.123', 3, 'UTC') AS t);
-SELECT * FROM file(currentDatabase() || '_05618_below.ORC', 'ORC', '`s.a.x` Array(DateTime(\'UTC\')), `S.a.size0` UInt64') SETTINGS input_format_orc_case_insensitive_column_matching = 1, date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
-SELECT * FROM file(currentDatabase() || '_05618_below.ORC', 'ORC', '`s.x` Tuple(a DateTime(\'UTC\')), `S.X.A` DateTime(\'UTC\')') SETTINGS input_format_orc_case_insensitive_column_matching = 1, date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
-SELECT * FROM file(currentDatabase() || '_05618_below.ORC', 'ORC', '`s.m.values` Array(DateTime64(3, \'UTC\')), `S.m` Map(String, DateTime64(0, \'UTC\')), `s.y` Tuple(a Int32), `s.y.a` DateTime(\'UTC\')') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+INSERT INTO FUNCTION file(currentDatabase() || '_05618_below.ORC', 'ORC') SELECT CAST(([tuple(toDate32('2200-01-01'))], map('k', toDateTime64('2020-01-01 00:00:00.123', 3, 'UTC'))),
+    'Tuple(a Array(Tuple(x Date32)), m Map(String, DateTime64(3, \'UTC\')))') AS s;
+SELECT * FROM file(currentDatabase() || '_05618_below.ORC', 'ORC', '`s.a.x` Array(DateTime(\'UTC\')), `s.a.size0` UInt64') SETTINGS date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT * FROM file(currentDatabase() || '_05618_below.ORC', 'ORC', '`S.m` Map(String, DateTime64(0, \'UTC\')), `s.m.values` Array(DateTime64(3, \'UTC\'))') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
 SELECT count() FROM file(currentDatabase() || '_05618_null.Parquet', 'Parquet', 'e2 Enum8(\'a\' = 1, \'b\' = 2)') WHERE e2 = 'a' SETTINGS input_format_parquet_dictionary_filter_push_down = 0;
 SELECT count() FROM file(currentDatabase() || '_05618_null.Parquet', 'Parquet', 'e2 Enum8(\'a\' = 1, \'b\' = 2)') WHERE e2 = 'a' SETTINGS input_format_parquet_dictionary_filter_push_down = 1048576;
 

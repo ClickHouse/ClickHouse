@@ -3817,7 +3817,7 @@ static const ORC::Type * findStructElementORCType(
 }
 
 /// The element of the struct `path` that the subcolumn path `subpath` starts with, and the rest. Of a struct with the elements `s`
-/// and `s.j`, `s.j` is the element `s.j`. For a plain file, the field that `traverseDownORCTypeByName` selects, by the file's name.
+/// and `s.j`, `s.j` is the element `s.j`. For a plain file, the field that `traverseDownORCTypeByName` selects.
 static std::pair<String, String> splitStructElementName(
     const String & path, const String & subpath, const ORC::Type * orc_type, const ColumnMapper * column_mapper, bool ignore_case)
 {
@@ -3826,9 +3826,8 @@ static std::pair<String, String> splitStructElementName(
         if (orc_type && orc_type->getKind() == ORC::STRUCT)
         {
             const auto [rest, field] = findORCStructFieldByPath(subpath, orc_type, ignore_case, nullptr);
-            for (size_t i = 0; field && i < orc_type->getSubtypeCount(); ++i)
-                if (orc_type->getSubtype(i) == field)
-                    return {orc_type->getFieldName(i), rest};
+            if (field)
+                return {rest.empty() ? subpath : subpath.substr(0, subpath.size() - rest.size() - 1), rest};
         }
         return Nested::splitName(subpath);
     }
@@ -3909,68 +3908,6 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     return make_intrusive<DataTypeTuple>(types, names);
 }
 
-/// Leaves out the subcolumns that read data of the struct `orc_type` that another one reads with another type: the same field,
-/// or one below the field of another one (e.g. the values of a map). One read of the struct decodes a field with one type, so
-/// such fields are read without a hint.
-static void eraseOverlappingSubcolumns(
-    const ORC::Type & orc_type, VectorWithMemoryTracking<std::pair<String, DataTypePtr>> & subcolumns, bool ignore_case)
-{
-    VectorWithMemoryTracking<const ORC::Type *> fields;
-    for (const auto & [subpath, type] : subcolumns)
-    {
-        auto field_type = type;
-        fields.push_back(traverseDownORCTypeByName(subpath, &orc_type, field_type, ignore_case));
-    }
-    /// The type of `inner` as a subcolumn of `outer`, nullptr if it is not one.
-    auto type_below = [&](size_t outer, size_t inner) -> DataTypePtr
-    {
-        const auto & [outer_path, outer_type] = subcolumns[outer];
-        const auto & inner_path = subcolumns[inner].first;
-        if (inner_path.size() <= outer_path.size() + 1 || inner_path[outer_path.size()] != '.'
-            || (ignore_case ? !boost::istarts_with(inner_path, outer_path) : !inner_path.starts_with(outer_path)))
-            return nullptr;
-        const String rest = inner_path.substr(outer_path.size() + 1);
-        if (auto type = outer_type->tryGetSubcolumnType(rest); type || !ignore_case)
-            return type;
-        DataTypePtr type;
-        for (const auto & name : outer_type->getSubcolumnNames())
-        {
-            if (!boost::iequals(name, rest))
-                continue;
-            if (type)
-                return nullptr;
-            type = outer_type->getSubcolumnType(name);
-        }
-        return type;
-    };
-    auto conflicts = [&](size_t i, size_t j)
-    {
-        const auto * a = fields[i];
-        const auto * b = fields[j];
-        if (a == b)
-            return a && !subcolumns[i].second->equals(*subcolumns[j].second);
-        if (a && b && (a->getColumnId() > b->getMaximumColumnId() || b->getColumnId() > a->getMaximumColumnId()))
-            return false;
-        /// A field and one below it, or a subcolumn of a field that is not a field (null maps and sizes are not read with a type).
-        const bool i_is_outer = a && (!b || a->getColumnId() < b->getColumnId());
-        const size_t outer = i_is_outer ? i : j;
-        const size_t inner = i_is_outer ? j : i;
-        const auto type = type_below(outer, inner);
-        if (!type)
-            return fields[inner] != nullptr;
-        return !type->equals(*subcolumns[inner].second);
-    };
-    VectorWithMemoryTracking<bool> erased(subcolumns.size());
-    for (size_t i = 0; i < subcolumns.size(); ++i)
-        for (size_t j = 0; j < subcolumns.size() && !erased[i]; ++j)
-            erased[i] = j != i && conflicts(i, j);
-    VectorWithMemoryTracking<std::pair<String, DataTypePtr>> kept;
-    for (size_t i = 0; i < subcolumns.size(); ++i)
-        if (!erased[i])
-            kept.push_back(std::move(subcolumns[i]));
-    subcolumns = std::move(kept);
-}
-
 void ORCColumnToCHColumn::orcColumnsToCHChunk(
     Chunk & res,
     NameToColumnPtr & name_to_column_ptr,
@@ -4013,9 +3950,9 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                 = nested_table_name == header_column.name ? name_to_column_ptr.end() : find_orc_column(nested_table_name);
             if (orc_nested_column_it != name_to_column_ptr.end())
             {
-                /// Keyed by the file's spelling, so requests that differ only by case share one.
-                const String & resolved_nested_table_name = orc_nested_column_it->first;
-                if (!nested_tables.contains(resolved_nested_table_name))
+                /// Keyed by the requested spelling: the struct is read with the type hint of the requests under it, so requests
+                /// that differ only by case are read separately, each with its own types.
+                if (!nested_tables.contains(nested_table_name))
                 {
                     NamesAndTypesList nested_columns;
                     for (const auto & name_and_type : header.getNamesAndTypesList())
@@ -4037,25 +3974,8 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     else if (orc_kind == ORC::STRUCT || (column_mapper && orc_kind == ORC::LIST))
                     {
                         VectorWithMemoryTracking<std::pair<String, DataTypePtr>> subcolumns;
-                        if (column_mapper)
-                        {
-                            for (const auto & name_and_type : nested_columns)
-                                subcolumns.emplace_back(name_and_type.name.substr(nested_table_name.size() + 1), name_and_type.type);
-                        }
-                        else
-                        {
-                            /// The requests under every spelling of the file's struct share this read, except a column of the
-                            /// file, which is read itself.
-                            for (const auto & name_and_type : header.getNamesAndTypesList())
-                            {
-                                const String table = Nested::extractTableName(name_and_type.name);
-                                if (table == name_and_type.name || find_orc_column(name_and_type.name) != name_to_column_ptr.end()
-                                    || find_orc_column(table) != orc_nested_column_it)
-                                    continue;
-                                subcolumns.emplace_back(name_and_type.name.substr(table.size() + 1), name_and_type.type);
-                            }
-                            eraseOverlappingSubcolumns(*orc_column_with_type.second, subcolumns, case_insensitive_matching);
-                        }
+                        for (const auto & name_and_type : nested_columns)
+                            subcolumns.emplace_back(name_and_type.name.substr(nested_table_name.size() + 1), name_and_type.type);
                         ORCFieldIdsCache field_ids_cache;
                         nested_table_type = makeTypeHintFromSubcolumns(
                             nested_table_name,
@@ -4074,12 +3994,12 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                         column_mapper ? nested_table_name : String{})};
                     BlockPtr block_ptr = std::make_shared<Block>(cols);
                     auto column_extractor = std::make_shared<NestedColumnExtractHelper>(*block_ptr, case_insensitive_matching);
-                    nested_tables[resolved_nested_table_name] = {block_ptr, column_extractor};
+                    nested_tables[nested_table_name] = {block_ptr, column_extractor};
                 }
 
                 /// The requested spelling, not the file's one: the helper matches names
                 /// case-insensitively itself, and an exact element name outranks a folded match.
-                auto nested_column = nested_tables[resolved_nested_table_name].second->extractColumn(header_column.name);
+                auto nested_column = nested_tables[nested_table_name].second->extractColumn(header_column.name);
                 if (nested_column)
                 {
                     column = *nested_column;
