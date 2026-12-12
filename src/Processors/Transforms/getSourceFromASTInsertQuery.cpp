@@ -1246,6 +1246,15 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                         return false;
 
                     const auto & inferred_pair_type = inferred_array->getNestedType();
+
+                    /// Pairs of different shapes (`[[1,1],["2","3"]]`) make inference combine
+                    /// them into `Array(Dynamic)`, losing the pair shape. The pairs may still
+                    /// each parse into the destination, so the comparison is inconclusive, as
+                    /// for any inferred `Dynamic` / `Variant`.
+                    const WhichDataType which_inferred_pair(removeNullable(inferred_pair_type));
+                    if (which_inferred_pair.isDynamic() || which_inferred_pair.isVariant())
+                        return true;
+
                     const auto * inferred_pair_tuple = typeid_cast<const DataTypeTuple *>(inferred_pair_type.get());
                     if (!typeid_cast<const DataTypeArray *>(inferred_pair_type.get())
                         && !(inferred_pair_tuple && !inferred_pair_tuple->hasExplicitNames()))
@@ -1685,9 +1694,25 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                                /// `schema_inference_make_columns_nullable` = 0). Stay inconclusive.
                                if (text.empty())
                                    return true;
-                               return is_valid_text(destination, destination_serialization, text)
-                                   || (!format_reads_string_values_as_whole_text
-                                       && is_valid_text(number_type, number_serialization, text));
+                               if (is_valid_text(destination, destination_serialization, text))
+                                   return true;
+                               if (format_reads_string_values_as_whole_text)
+                                   return false;
+                               if (is_valid_text(number_type, number_serialization, text))
+                                   return true;
+                               /// The parsers of these formats may skip whitespace around a numeric
+                               /// field (`CSV` skips leading spaces and tabs before a number even with
+                               /// `input_format_csv_trim_whitespaces` disabled), while the replay under
+                               /// the inferred `String` type keeps it. So validate the trimmed value too.
+                               const size_t begin = text.find_first_not_of(" \t");
+                               if (begin == String::npos)
+                                   return true;
+                               const size_t end = text.find_last_not_of(" \t");
+                               if (begin == 0 && end + 1 == text.size())
+                                   return false;
+                               const String trimmed = text.substr(begin, end + 1 - begin);
+                               return is_valid_text(destination, destination_serialization, trimmed)
+                                   || is_valid_text(number_type, number_serialization, trimmed);
                            })
                     .value_or(false);
             }
