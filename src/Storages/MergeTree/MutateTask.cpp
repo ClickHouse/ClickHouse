@@ -5591,7 +5591,8 @@ bool MutateTask::prepare()
             deleted_rows_by_command = tryCountDeletedRowsOfFullyDeletedPart(
                 ctx->source_part, mutations_snapshot, *alter_conversions, *commands_for_execution, context_for_reading, check_operation_is_not_cancelled);
 
-        if (has_only_delete_commands)
+        /// The columns of an empty covering part can already include ALTERs newer than its data version.
+        if (has_only_delete_commands || ctx->source_part->isEmpty())
         {
             if (deleted_rows_by_command)
             {
@@ -5601,7 +5602,7 @@ bool MutateTask::prepare()
             }
 
             LOG_TRACE(ctx->log,
-                "Part {} is fully deleted, creating empty part with mutation version {}",
+                "Part {} is empty or fully deleted, creating empty part with mutation version {}",
                 ctx->source_part->name, ctx->future_part->part_info.mutation);
 
             auto [empty_part, tmp_dir_holder] = ctx->data->createEmptyPart(
@@ -5610,7 +5611,8 @@ bool MutateTask::prepare()
                 ctx->future_part->name,
                 ctx->source_part->getMetadataSnapshot(),
                 ctx->txn,
-                /*patch_part_index=*/ std::nullopt);
+                /*patch_part_index=*/ std::nullopt,
+                /*part_uuid=*/ ctx->future_part->uuid);
 
             /// Keep the temporary-directory holder alive until the part is renamed/committed, so
             /// the in-memory `temporary_parts` entry outlives the physical `tmp_empty_<part>`
