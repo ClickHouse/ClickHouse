@@ -227,7 +227,7 @@ FiberSocket connectToBackend(const FrontendContext & ctx, Backend & backend, boo
             /// A client certificate configured in `openSSL.client` is presented on every relayed connection, so the
             /// backend authenticates it as the certificate of each client; the guide requires that it is not mapped
             /// to any user (`ssl_certificates`) on the backends.
-            socket =FiberSocket::connectTLS(
+            socket = FiberSocket::connectTLS(
                 address, ctx.config.connect_timeout_ms, ctx.client_tls_context, backend.config().host);
 #else
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Cannot connect to a secure backend: built without SSL support");
