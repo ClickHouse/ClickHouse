@@ -1,0 +1,77 @@
+#!/usr/bin/expect -f
+# Tags: no-fasttest
+# Tag no-fasttest: requires the `kusto` dialect
+
+# The predictive autocomplete model (`--autocomplete_model`) learns only the queries in ClickHouse SQL. It tokenizes
+# them with the ClickHouse SQL lexer, which takes a double-quoted string of `kusto` for a quoted identifier, so the
+# value of such a literal would be replayed as a hint, while the model must never predict literals.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max 100000
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+# Runs a query and waits for a line of its result and for the next prompt: the model learns a query when it has finished.
+proc run_query {query result} {
+    send -- "$query\r"
+    expect -re $result
+    expect ":) "
+}
+
+exec bash -c "rm -f $history_file"
+spawn bash -c "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --progress-table off --progress no --history_file=$history_file --autocomplete_model 1 --dialect kusto --enable_kusto_dialect 1"
+expect ":) "
+
+run_query {print "review_literal_06155"} {review_literal_06155}
+run_query {print "review_literal_06155"} {review_literal_06155}
+run_query "SET dialect = 'clickhouse'" {}
+run_query "SELECT toTypeName(1) AS learned_alias" {UInt8}
+
+# The model is built in the background, and it predicts nothing before that, so the line is typed again
+# until its hint is shown: `AS` in the color of the hints, right after the cursor.
+set attempts 0
+while {1} {
+    send -- "SELECT toTypeName(2) "
+    expect {
+        -timeout 1
+        -re {\e\[0;90mAS} { break }
+        timeout {
+            incr attempts
+            if {$attempts > 120} { exit 1 }
+            send -- "\003"
+            expect ":) "
+        }
+    }
+}
+send -- "\003"
+expect ":) "
+
+# The model is ready. The `kusto` queries are not learned, so the literal is not predicted after `print`.
+send -- "print "
+expect {
+    -timeout 3
+    -re {review_literal_06155} { exit 1 }
+    timeout {}
+}
+send -- "\003"
+expect ":) "
+
+send -- "\004"
+expect eof
+
+exec bash -c "rm -f $history_file"

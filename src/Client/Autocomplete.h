@@ -1,0 +1,125 @@
+#pragma once
+
+#include <atomic>
+#include <mutex>
+#include <optional>
+#include <thread>
+#include <vector>
+
+#include <Client/AutocompleteModel.h>
+#include <Client/ConnectionParameters.h>
+#include <Client/IServerConnection.h>
+#include <Common/ThreadWithStackSize.h>
+#include <IO/ConnectionTimeouts.h>
+#include <Interpreters/Context_fwd.h>
+#include <base/defines.h>
+#include <base/types.h>
+
+#include <boost/noncopyable.hpp>
+
+
+namespace DB
+{
+
+struct Settings;
+
+/// Predictive autocomplete for the interactive client: seeds a Markov model from the user's recent
+/// query history (loaded in the background) and updates it with every query that finishes in this
+/// session, then predicts the next tokens for the line being typed. It is a separate, opt-in source
+/// layered on top of the static `Suggest` dictionary that drives Tab completion and inline hints.
+class Autocomplete : boost::noncopyable
+{
+public:
+    Autocomplete() = default;
+
+    ~Autocomplete()
+    {
+        if (loading_thread.joinable())
+            loading_thread.join();
+    }
+
+    /// Seed the model from the query history in a background thread, through a connection of its own.
+    template <typename ConnectionType>
+    void load(ContextPtr context, const ConnectionParameters & connection_parameters);
+
+    /// Seed the model from the query history through an already established connection,
+    /// synchronously. Errors are reported to `error_stream` (inside the embedded client, `std::cerr`
+    /// belongs to the server process, not to the user's terminal).
+    void load(
+        IServerConnection & connection,
+        const ConnectionTimeouts & timeouts,
+        const ClientInfo & client_info,
+        const Settings & settings,
+        std::ostream & error_stream);
+
+    int getLastError() const { return last_error.load(); }
+
+    /// Whether the last exchange of `load(IServerConnection &, ...)`, which shares the connection
+    /// with the regular queries of the session, ended with the protocol in sync: with `EndOfStream`
+    /// or with a server exception. The same as `Suggest::lastExchangeEndedInSync`.
+    bool lastExchangeEndedInSync() const { return last_exchange_ended_in_sync.load(); }
+
+    /// Predict the token that follows `prefix` (the text up to the cursor, without the word that
+    /// is being typed), most likely first. Returns an empty list until the model is loaded or when
+    /// there is nothing to predict.
+    ///
+    /// `typed_word` is what is typed of that token already, if anything: only the tokens that begin
+    /// with it are predicted (the comparison ignores the case if it has no upper case letters, like
+    /// the completion does). If nothing is typed, the predictions are shown without being asked for,
+    /// so there are only a few, each of them probable enough, and a single one if the model is
+    /// confident in it; nothing is predicted for an empty query.
+    ///
+    /// When `prefix` ends inside a quoted identifier that is not closed yet (`` SELECT `my ``), the
+    /// predictions are the quoted identifiers that begin this way, without the part that is in
+    /// `prefix` already, so that they continue the text like the predictions for a bare word do.
+    std::vector<std::string> predictNextTokens(const String & prefix, std::string_view typed_word = {});
+
+    /// Let the model learn a query that has finished in this session.
+    void addQuery(const String & query);
+
+private:
+    /// Reads the history through `connection` into `history`, oldest query first.
+    void fetch(
+        IServerConnection & connection,
+        const ConnectionTimeouts & timeouts,
+        const ClientInfo & client_info,
+        const Settings & settings,
+        std::vector<String> & history);
+
+    /// Builds the model from `history` followed by the queries of this session. The model weights
+    /// its statistics by recency, and the history is older than anything this session has run, so
+    /// the queries of the session always come after it, whenever the history arrives.
+    /// `final` tells that the history will not be read again.
+    void seed(const std::vector<String> & history, bool final);
+
+    void addQueryToModel(const String & query) TSA_REQUIRES(mutex);
+
+    /// The background loader and the foreground (`addQuery`, `predictNextTokens`) both use the
+    /// model, whose maps are not thread-safe.
+    std::mutex mutex;
+
+    std::optional<AutocompleteModel> model TSA_GUARDED_BY(mutex);
+
+    /// The queries that this session has run, kept until the history is read for good: they are
+    /// added to the model after the history (see `seed`).
+    std::vector<String> session_queries TSA_GUARDED_BY(mutex);
+    bool seeding_is_final TSA_GUARDED_BY(mutex) = false;
+
+    /// Whether the model is built. Predictions are served only afterwards.
+    std::atomic<bool> loading_finished{false};
+
+    /// The history is fetched asynchronously.
+    /// `clickhouse-local` runs the query of the history in this thread, which needs more than macOS' 512 KiB `std::thread` stack.
+#if defined(OS_DARWIN)
+    using LoadingThread = ThreadWithStackSize;
+#else
+    using LoadingThread = std::thread;
+#endif
+    LoadingThread loading_thread;
+
+    std::atomic<int> last_error{-1};
+
+    std::atomic<bool> last_exchange_ended_in_sync{false};
+};
+
+}
