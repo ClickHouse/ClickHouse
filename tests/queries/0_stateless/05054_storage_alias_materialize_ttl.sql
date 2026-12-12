@@ -1,6 +1,5 @@
--- Tests that MATERIALIZE TTL on a storage that is not a MergeTree, but whose metadata carries a
--- TTL, runs the mutation instead of crashing the server. Two storages qualify: an Alias table,
--- which returns its target's metadata, and a materialized view declaring a TTL on its own column.
+-- Tests MATERIALIZE TTL through storages that hand the mutation to a MergeTree table: an Alias table and a
+-- materialized view with a TTL on its own column. Both are checked against the table that runs it.
 
 DROP TABLE IF EXISTS alias_ttl_target;
 DROP TABLE IF EXISTS alias_ttl;
@@ -19,9 +18,6 @@ CREATE TABLE mv_ttl_src (d Date, v UInt64) ENGINE = MergeTree ORDER BY tuple();
 CREATE MATERIALIZED VIEW mv_ttl (d Date, v UInt64 TTL d + INTERVAL 1 DAY) ENGINE = MergeTree ORDER BY tuple() AS SELECT d, v FROM mv_ttl_src;
 
 INSERT INTO mv_ttl_src VALUES ('2000-01-01', 42);
--- The view's own column TTL reaches its metadata only once an alter re-applies the column list,
--- so without this statement MATERIALIZE TTL is rejected as having no TTL to materialize.
-ALTER TABLE mv_ttl MODIFY COMMENT 'apply the column TTL';
 ALTER TABLE mv_ttl MATERIALIZE TTL SETTINGS mutations_sync = 2;
 
 -- One completed mutation per storage. The row value the TTL produces is deliberately not

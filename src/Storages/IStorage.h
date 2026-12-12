@@ -704,6 +704,9 @@ public:
       */
     virtual void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const;
 
+    /// The storage that `mutate` hands the mutations of this storage to, or nullptr if it runs them itself.
+    virtual StoragePtr getStorageForMutations(const ContextPtr & /*context*/) const { return nullptr; }
+
     /** ALTER tables with regard to its partitions.
       * Should handle locks for each command on its own.
       */
