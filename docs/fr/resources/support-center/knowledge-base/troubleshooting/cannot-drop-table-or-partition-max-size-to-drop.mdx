@@ -1,0 +1,164 @@
+---
+title: 'Résoudre « Table or Partition was not dropped: Size is greater than max_[table/partition]_size_to_drop »'
+sidebarTitle: 'Impossible de supprimer une table ou une partition volumineuse'
+slug: /resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop
+description: 'Pourquoi ClickHouse refuse de supprimer ou de tronquer une table ou une partition MergeTree volumineuse avec l''erreur 359, et comment lever la limite pour une seule requête, pour l''ensemble du serveur ou à l''aide d''un fichier indicateur.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting', 'Settings']
+keywords: ['max_table_size_to_drop', 'max_partition_size_to_drop', 'TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT', 'DROP TABLE', 'DROP PARTITION', 'force_drop_table']
+---
+
+ClickHouse refuse de supprimer une table ou une partition `MergeTree` dont la taille dépasse une certaine limite, afin d&#39;éviter que vous ne supprimiez par erreur une grande quantité de données. Si vous voulez vraiment la supprimer, spécifiez la limite directement dans la requête : ajoutez `SETTINGS max_table_size_to_drop = 0` à `DROP TABLE`, ou `SETTINGS max_partition_size_to_drop = 0` à `ALTER TABLE ... DROP PARTITION`. La valeur `0` désactive la limite.
+
+## L&#39;erreur {#the-error}
+
+```text
+Code: 359. DB::Exception: Table or Partition in db.events was not dropped.
+Reason:
+1. Size (24.23 MB) is greater than max_[table/partition]_size_to_drop (1.00 MB)
+2. File '/var/lib/clickhouse/flags/force_drop_table' intended to force DROP doesn't exist
+How to fix this:
+1. Either increase (or set to zero) max_[table/partition]_size_to_drop in server config
+2. Either pass a bigger (or set to zero) max_[table/partition]_size_to_drop through query settings
+3. Either create forcing file /var/lib/clickhouse/flags/force_drop_table and make sure that ClickHouse has write permission for it.
+Example:
+sudo touch '/var/lib/clickhouse/flags/force_drop_table' && sudo chmod 666 '/var/lib/clickhouse/flags/force_drop_table'. (TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT)
+```
+
+Les tailles indiquées dans le message sont exprimées en unités décimales ; la limite par défaut s&#39;affiche donc sous la forme `50.00 GB`.
+
+## Statements vérifiés {#which-statements-are-checked}
+
+| Limite                       | Valeur par défaut            | Comparée à                                       | Statements                                                                                                            |
+| ---------------------------- | ---------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `max_table_size_to_drop`     | 50 Go (`50000000000` octets) | Taille de toutes les parties actives de la table | `DROP TABLE`, `TRUNCATE TABLE`, `DROP DATABASE` (chacune de ses tables), `CREATE OR REPLACE TABLE` (la table remplacée) |
+| `max_partition_size_to_drop` | 50 Go (`50000000000` octets) | Taille de la partition ou de la part             | `ALTER TABLE ... DROP PARTITION`, `DETACH PARTITION`, `DROP PART`, `REPLACE PARTITION`                                  |
+
+Ces deux limites existent à la fois sous forme de paramètre du serveur ([table](/fr/reference/settings/server-settings/settings/max-table#max_table_size_to_drop), [partition](/fr/reference/settings/server-settings/settings/max#max_partition_size_to_drop)) et de paramètre au niveau de la requête portant le même nom ([table](/fr/reference/settings/session-settings/max#max_table_size_to_drop), [partition](/fr/reference/settings/session-settings/max#max_partition_size_to_drop)). Lorsque le paramètre au niveau de la requête est modifié (dans la requête, dans la session ou dans un settings profile), il remplace le paramètre du serveur, que sa valeur soit supérieure ou inférieure.
+
+Dans ClickHouse Cloud, la valeur par défaut est de 1 TB ; voir [`max_table_size_to_drop`](/fr/products/cloud/guides/cloud-compatibility#max_table_size_to_drop-1000000000000).
+
+## Exemple {#example}
+
+Pour reproduire l&#39;erreur sans avoir à générer 50 Go de données, cet exemple abaisse les deux limites à 1 Mo pour la session :
+
+```sql
+CREATE DATABASE db;
+
+CREATE TABLE db.events
+(
+    event_date Date,
+    id UInt64,
+    payload String
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(event_date)
+ORDER BY id;
+
+INSERT INTO db.events
+SELECT
+    toDate('2026-01-01') + number % 90,
+    number,
+    toString(cityHash64(number))
+FROM numbers(1000000);
+
+SET max_table_size_to_drop = 1000000, max_partition_size_to_drop = 1000000;
+
+DROP TABLE db.events;
+```
+
+La commande `DROP TABLE` échoue avec l&#39;erreur indiquée ci-dessus. Vérifiez la taille des partitions :
+
+```sql
+SELECT
+    partition,
+    count() AS parts,
+    formatReadableSize(sum(bytes_on_disk)) AS size
+FROM system.parts
+WHERE database = 'db' AND table = 'events' AND active
+GROUP BY partition
+ORDER BY partition;
+```
+
+```text
+   ┌─partition─┬─parts─┬─size─────┐
+1. │ 202601    │     1 │ 7.96 MiB │
+2. │ 202602    │     1 │ 7.19 MiB │
+3. │ 202603    │     1 │ 7.96 MiB │
+   └───────────┴───────┴──────────┘
+```
+
+Chaque partition dépasse `max_partition_size_to_drop` : `ALTER TABLE db.events DROP PARTITION 202601` échoue donc avec la même erreur et indique `Size (8.34 MB)`. Si la limite est transmise dans la requête, la partition est bien supprimée :
+
+```sql
+ALTER TABLE db.events DROP PARTITION 202601 SETTINGS max_partition_size_to_drop = 0;
+```
+
+## Comment lever la limite {#ways-to-lift-the-limit}
+
+### Pour une requête ou une session {#for-one-query-or-session}
+
+Ajoutez `SETTINGS max_partition_size_to_drop = 0` ou `SETTINGS max_table_size_to_drop = 0` au statement, ou exécutez `SET` au préalable. Au lieu de `0`, vous pouvez indiquer une valeur en octets supérieure à la taille de la table. C&#39;est la méthode à privilégier dans ClickHouse Cloud. Le paramètre au niveau de la table fonctionne de la même manière pour `TRUNCATE TABLE`, `DROP TABLE` et `DROP DATABASE` :
+
+```sql
+TRUNCATE TABLE db.events SETTINGS max_table_size_to_drop = 0;
+
+DROP TABLE db.events SETTINGS max_table_size_to_drop = 0;
+```
+
+Les paramètres au niveau de la requête sont disponibles depuis ClickHouse 23.12.
+
+### Pour l&#39;ensemble du serveur {#for-the-whole-server}
+
+Sur un serveur autogéré, définissez les limites au niveau racine de la configuration du serveur. La modification est prise en compte sans restart :
+
+```xml
+<clickhouse>
+    <max_table_size_to_drop>0</max_table_size_to_drop>
+    <max_partition_size_to_drop>0</max_partition_size_to_drop>
+</clickhouse>
+```
+
+### Pour une seule suppression, avec un fichier indicateur {#for-one-drop-with-a-flag-file}
+
+Sur un serveur autogéré, vous pouvez créer le fichier indiqué dans le message d&#39;erreur. ClickHouse supprime ce fichier dès qu&#39;il autorise une suppression : le fichier n&#39;autorise donc qu&#39;un seul statement, et vous devez le recréer pour le suivant :
+
+```bash
+sudo touch '/var/lib/clickhouse/flags/force_drop_table' && sudo chmod 666 '/var/lib/clickhouse/flags/force_drop_table'
+```
+
+Il s&#39;agit du répertoire `flags`, situé dans le chemin des données de ClickHouse : utilisez donc le chemin indiqué dans votre message d&#39;erreur.
+
+### Sans lever la limite {#without-lifting-the-limit}
+
+Si la taille de la table dépasse `max_table_size_to_drop` mais que celle de chaque partition reste inférieure à `max_partition_size_to_drop`, vous pouvez supprimer les partitions une par une avec [`ALTER TABLE ... DROP PARTITION`](/fr/reference/statements/alter/partition#drop-partitionpart), puis supprimer la table vide. Utilisez la requête sur `system.parts` présentée ci-dessus pour lister les partitions et leur taille.
+
+## Vues matérialisées {#materialized-views}
+
+Une vue matérialisée créée sans clause `TO` stocke ses données dans une table interne masquée, et la suppression de la vue entraîne celle de cette table. Si la table interne dépasse la limite, le message d&#39;erreur indique le nom de la table interne :
+
+```sql
+CREATE TABLE db.src (id UInt64, payload String) ENGINE = MergeTree ORDER BY id;
+
+CREATE MATERIALIZED VIEW db.events_mv ENGINE = MergeTree ORDER BY id AS SELECT id, payload FROM db.src;
+
+INSERT INTO db.src SELECT number, toString(cityHash64(number)) FROM numbers(1000000);
+
+DROP VIEW db.events_mv;
+```
+
+```text
+Code: 359. DB::Exception: Table or Partition in db.`.inner_id.e86282b9-3af3-42e5-8db2-a1f22dbae1c3` was not dropped.
+Reason:
+1. Size (24.19 MB) is greater than max_[table/partition]_size_to_drop (1.00 MB)
+...
+```
+
+Transmettez le paramètre lors de la suppression de la vue :
+
+```sql
+DROP VIEW db.events_mv SETTINGS max_table_size_to_drop = 0;
+```
+
+La gestion des limites de taille pour les tables internes a été corrigée dans ClickHouse 25.11. Si le statement ci-dessus échoue toujours sur une version antérieure, exécutez d&#39;abord `DROP TABLE ... SETTINGS max_table_size_to_drop = 0` sur la table interne, en reprenant le nom indiqué dans le message d&#39;erreur et en le plaçant entre accents graves, puis supprimez la vue.

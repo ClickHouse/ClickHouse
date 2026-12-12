@@ -305,6 +305,9 @@ The restriction is checked for each processed chunk of data, applied only to the
 deepest table expression and when reading from a remote server, checked only on
 the remote server.
 
+For a `STREAM` query over `MergeTree` the limit counts whole source parts before they are read,
+like `max_rows_to_read`; it is estimated from the uncompressed size of the source parts.
+
 ## max_bytes_to_read_leaf {#max_bytes_to_read_leaf}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

@@ -6,6 +6,8 @@
 #include <base/defines.h>
 #include <Common/PODArray.h>
 
+#include <atomic>
+
 
 namespace DB
 {
@@ -31,6 +33,10 @@ private:
     CompressionCodecPtr codec;
     PODArray<char> scratch;
     UInt64 compressed_total = 0;
+
+    /// The size of the open block when `count` was `open_block_count` (see `getCompressedBytes`).
+    mutable std::atomic<UInt64> open_block_count = 0;
+    mutable std::atomic<UInt64> open_block_size = 0;
 };
 
 }

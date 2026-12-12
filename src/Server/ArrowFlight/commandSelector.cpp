@@ -499,6 +499,7 @@ static SQLSet commandGetPrimaryKeys(const arrow::flight::protocol::sql::CommandG
     {"NATS", "REMOTE TABLE"},
     {"ODBC", "REMOTE TABLE"},
     {"OSS", "REMOTE TABLE"},
+    {"Oracle", "REMOTE TABLE"},
     {"PostgreSQL", "REMOTE TABLE"},
     {"Pulsar", "REMOTE TABLE"},
     {"QueryRunner", "REMOTE TABLE"},
@@ -694,7 +695,7 @@ static SQLSet commandGetTables(const arrow::flight::protocol::sql::CommandGetTab
 
         block.getByPosition(table_schema_pos) = ColumnWithTypeAndName(
             std::move(new_column),
-            std::make_shared<DataTypeString>(),
+            make_intrusive<DataTypeString>(),
             table_schema_column.name);
     };
 

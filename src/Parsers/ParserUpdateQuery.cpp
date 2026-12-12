@@ -6,6 +6,7 @@
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ParserPartition.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -105,9 +106,9 @@ bool ParserUpdateQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserUpdateQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserUpdateQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["UPDATE"] =
     {

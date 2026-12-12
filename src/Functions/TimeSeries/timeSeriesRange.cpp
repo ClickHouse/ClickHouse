@@ -16,6 +16,8 @@
 #include <base/arithmeticOverflow.h>
 #include <base/sanitizer_defs.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -114,9 +116,9 @@ public:
         if (timestamp_scale > 0)
         {
             if (const auto * timezone = dynamic_cast<const TimezoneMixin *>(start_timestamp_type.get()))
-                timestamp_type = std::make_shared<DataTypeDateTime64>(timestamp_scale, *timezone);
+                timestamp_type = make_intrusive<DataTypeDateTime64>(timestamp_scale, *timezone);
             else
-                timestamp_type = std::make_shared<DataTypeDateTime64>(timestamp_scale);
+                timestamp_type = make_intrusive<DataTypeDateTime64>(timestamp_scale);
         }
         else
             timestamp_type = start_timestamp_type;
@@ -125,11 +127,11 @@ public:
         {
             const auto & values_type = arguments[3].type;
             auto value_type = removeNullable(typeid_cast<const DataTypeArray &>(*values_type).getNestedType());
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
         }
         else
         {
-            return std::make_shared<DataTypeArray>(timestamp_type);
+            return make_intrusive<DataTypeArray>(timestamp_type);
         }
     }
 
@@ -251,8 +253,8 @@ public:
                                size_t num_rows) const
     {
         const IColumn * values = nullptr;
-        const IColumn::Offsets * values_offsets = nullptr;
-        const NullMap * null_map = nullptr;
+        std::optional<IColumn::OffsetsView> values_offsets;
+        std::optional<NullMapView> null_map;
 
         if constexpr (with_values)
         {
@@ -272,11 +274,11 @@ public:
                                 "Illegal column {} of argument #{} of function {}, it must be {}",
                                 values_column->getName(), 1, name, "Array(Nullable(Float64)) or Array(Float64)");
             }
-            values_offsets = &array_column->getOffsets();
+            values_offsets = array_column->getOffsets();
             values = &array_column->getData();
             if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(values))
             {
-                null_map = &nullable_column->getNullMapData();
+                null_map = nullable_column->getNullMapData();
                 values = &nullable_column->getNestedColumn();
             }
         }

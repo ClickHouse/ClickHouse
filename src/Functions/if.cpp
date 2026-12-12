@@ -38,6 +38,7 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
+#include <optional>
 #include <type_traits>
 
 namespace DB
@@ -90,7 +91,7 @@ concept is_native_int_or_decimal_v
     (vr) = *(reinterpret_cast<ResultType *>(&tmp));
 
 template <typename ArrayCond, typename ArrayA, typename ArrayB, typename ArrayResult, typename ResultType>
-inline void fillVectorVector(const ArrayCond & cond, const ArrayA & a, const ArrayB & b, ArrayResult & res)
+inline void fillVectorVector(ArrayCond cond, ArrayA a, ArrayB b, ArrayResult & res)
 {
 
     size_t size = cond.size();
@@ -110,7 +111,7 @@ inline void fillVectorVector(const ArrayCond & cond, const ArrayA & a, const Arr
 }
 
 template <typename ArrayCond, typename ArrayA, typename B, typename ArrayResult, typename ResultType>
-inline void fillVectorConstant(const ArrayCond & cond, const ArrayA & a, B b, ArrayResult & res)
+inline void fillVectorConstant(ArrayCond cond, ArrayA a, B b, ArrayResult & res)
 {
     size_t size = cond.size();
     for (size_t i = 0; i < size; ++i)
@@ -127,7 +128,7 @@ inline void fillVectorConstant(const ArrayCond & cond, const ArrayA & a, B b, Ar
 }
 
 template <typename ArrayCond, typename A, typename ArrayB, typename ArrayResult, typename ResultType>
-inline void fillConstantVector(const ArrayCond & cond, A a, const ArrayB & b, ArrayResult & res)
+inline void fillConstantVector(ArrayCond cond, A a, ArrayB b, ArrayResult & res)
 {
     size_t size = cond.size();
     for (size_t i = 0; i < size; ++i)
@@ -144,7 +145,7 @@ inline void fillConstantVector(const ArrayCond & cond, A a, const ArrayB & b, Ar
 }
 
 template <typename ArrayCond, typename A, typename B, typename ArrayResult, typename ResultType>
-inline void fillConstantConstant(const ArrayCond & cond, A a, B b, ArrayResult & res)
+inline void fillConstantConstant(ArrayCond cond, A a, B b, ArrayResult & res)
 {
     size_t size = cond.size();
 
@@ -186,13 +187,13 @@ inline void fillConstantConstant(const ArrayCond & cond, A a, B b, ArrayResult &
 template <typename A, typename B, typename ResultType>
 struct NumIfImpl
 {
-    using ArrayCond = PaddedPODArray<UInt8>;
-    using ArrayA = typename ColumnVector<A>::Container;
-    using ArrayB = typename ColumnVector<B>::Container;
+    using ArrayCond = PaddedSpan<const UInt8>;
+    using ArrayA = typename ColumnVector<A>::ContainerView;
+    using ArrayB = typename ColumnVector<B>::ContainerView;
     using ColVecResult = ColumnVector<ResultType>;
     using ArrayResult = typename ColVecResult::Container;
 
-    static ColumnPtr vectorVector(const ArrayCond & cond, const ArrayA & a, const ArrayB & b, UInt32)
+    static ColumnPtr vectorVector(ArrayCond cond, ArrayA a, ArrayB b, UInt32)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size);
@@ -201,7 +202,7 @@ struct NumIfImpl
         return col_res;
     }
 
-    static ColumnPtr vectorConstant(const ArrayCond & cond, const ArrayA & a, B b, UInt32)
+    static ColumnPtr vectorConstant(ArrayCond cond, ArrayA a, B b, UInt32)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size);
@@ -210,7 +211,7 @@ struct NumIfImpl
         return col_res;
     }
 
-    static ColumnPtr constantVector(const ArrayCond & cond, A a, const ArrayB & b, UInt32)
+    static ColumnPtr constantVector(ArrayCond cond, A a, ArrayB b, UInt32)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size);
@@ -219,7 +220,7 @@ struct NumIfImpl
         return col_res;
     }
 
-    static ColumnPtr constantConstant(const ArrayCond & cond, A a, B b, UInt32)
+    static ColumnPtr constantConstant(ArrayCond cond, A a, B b, UInt32)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size);
@@ -234,14 +235,14 @@ template <typename A, typename B, typename R>
 struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
 {
     using ResultType = Decimal<R>;
-    using ArrayCond = PaddedPODArray<UInt8>;
-    using ArrayA = typename ColumnDecimal<Decimal<A>>::Container;
-    using ArrayB = typename ColumnDecimal<Decimal<B>>::Container;
+    using ArrayCond = PaddedSpan<const UInt8>;
+    using ArrayA = typename ColumnDecimal<Decimal<A>>::ContainerView;
+    using ArrayB = typename ColumnDecimal<Decimal<B>>::ContainerView;
     using ColVecResult = ColumnDecimal<ResultType>;
     using Block = ColumnsWithTypeAndName;
     using ArrayResult = typename ColVecResult::Container;
 
-    static ColumnPtr vectorVector(const ArrayCond & cond, const ArrayA & a, const ArrayB & b, UInt32 scale)
+    static ColumnPtr vectorVector(ArrayCond cond, ArrayA a, ArrayB b, UInt32 scale)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size, scale);
@@ -250,7 +251,7 @@ struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
         return col_res;
     }
 
-    static ColumnPtr vectorConstant(const ArrayCond & cond, const ArrayA & a, B b, UInt32 scale)
+    static ColumnPtr vectorConstant(ArrayCond cond, ArrayA a, B b, UInt32 scale)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size, scale);
@@ -259,7 +260,7 @@ struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
         return col_res;
     }
 
-    static ColumnPtr constantVector(const ArrayCond & cond, A a, const ArrayB & b, UInt32 scale)
+    static ColumnPtr constantVector(ArrayCond cond, A a, ArrayB b, UInt32 scale)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size, scale);
@@ -268,7 +269,7 @@ struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
         return col_res;
     }
 
-    static ColumnPtr constantConstant(const ArrayCond & cond, A a, B b, UInt32 scale)
+    static ColumnPtr constantConstant(ArrayCond cond, A a, B b, UInt32 scale)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size, scale);
@@ -557,7 +558,7 @@ private:
         const ColumnConst * col_then_const_fixed = checkAndGetColumnConst<ColumnFixedString>(col_then_untyped);
         const ColumnConst * col_else_const_fixed = checkAndGetColumnConst<ColumnFixedString>(col_else_untyped);
 
-        const PaddedPODArray<UInt8> & cond_data = cond_col->getData();
+        PaddedSpan<const UInt8> cond_data = cond_col->getData();
         size_t rows = cond_data.size();
 
         if (isFixedString(result_type))
@@ -646,7 +647,7 @@ private:
         const ColumnConst * col_arr_then_const = checkAndGetColumnConst<ColumnArray>(col_then_untyped);
         const ColumnConst * col_arr_else_const = checkAndGetColumnConst<ColumnArray>(col_else_untyped);
 
-        const PaddedPODArray<UInt8> & cond_data = cond_col->getData();
+        PaddedSpan<const UInt8> cond_data = cond_col->getData();
         size_t rows = cond_data.size();
 
         if ((col_arr_then || col_arr_then_const)
@@ -687,20 +688,27 @@ private:
     {
         const auto & then_strings = assert_cast<const ColumnString &>(then_array.getData());
         const auto & else_strings = assert_cast<const ColumnString &>(else_array.getData());
-        const auto & then_offsets = then_array.getOffsets();
-        const auto & else_offsets = else_array.getOffsets();
+        const auto & then_offsets_column = assert_cast<const ColumnArray::ColumnOffsets &>(then_array.getOffsetsColumn());
+        const auto & else_offsets_column = assert_cast<const ColumnArray::ColumnOffsets &>(else_array.getOffsetsColumn());
 
         auto & res_offsets = res.getOffsets();
         const size_t rows = cond.size();
         res_offsets.resize(rows);
 
+        /// In both loops the choice is between the two columns, and the views are taken from the chosen column
+        /// inside the loop, not from both columns before it. A view is a pair of values, and a choice between values
+        /// that are known before the loop is a choice that the compiler may turn into a branch. That branch follows
+        /// the condition, which is data: for a random condition it is mispredicted for half of the rows. It happened
+        /// both ways: with the views taken before the loop, the row number of a constant array was chosen by a branch
+        /// on AArch64 (15% slower), and with the views in an array indexed by the condition, the argument was chosen
+        /// by a branch on x86-64 (up to 17% slower). `__builtin_unpredictable` does not prevent it inside a loop.
         size_t elements = 0;
         size_t chars = 0;
         for (size_t i = 0; i < rows; ++i)
         {
             const bool from_then = cond[i];
-            const auto & offsets = from_then ? then_offsets : else_offsets;
-            const auto & string_offsets = from_then ? then_strings.getOffsets() : else_strings.getOffsets();
+            const auto offsets = (from_then ? then_offsets_column : else_offsets_column).getData();
+            const auto string_offsets = (from_then ? then_strings : else_strings).getOffsets();
             const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
             elements += offsets[row] - offsets[row - 1];
             chars += string_offsets[ssize_t(offsets[row]) - 1] - string_offsets[ssize_t(offsets[row - 1]) - 1];
@@ -719,9 +727,9 @@ private:
         for (size_t i = 0; i < rows; ++i)
         {
             const bool from_then = cond[i];
-            const auto & offsets = from_then ? then_offsets : else_offsets;
+            const auto offsets = (from_then ? then_offsets_column : else_offsets_column).getData();
             const ColumnString & strings = from_then ? then_strings : else_strings;
-            const auto & string_offsets = strings.getOffsets();
+            const auto string_offsets = strings.getOffsets();
             const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
 
             const ssize_t begin = offsets[row - 1];
@@ -840,14 +848,14 @@ private:
             const DataTypeMap & type = static_cast<const DataTypeMap &>(*arg.type);
             const auto & key_type = type.getKeyType();
             const auto & value_type = type.getValueType();
-            key_columns[i + 1] = {key_cols[i], std::make_shared<DataTypeArray>(key_type), {}};
-            value_columns[i + 1] = {value_cols[i], std::make_shared<DataTypeArray>(value_type), {}};
+            key_columns[i + 1] = {key_cols[i], make_intrusive<DataTypeArray>(key_type), {}};
+            value_columns[i + 1] = {value_cols[i], make_intrusive<DataTypeArray>(value_type), {}};
         }
 
         /// Calculate function corresponding keys and values in map
         const DataTypeMap & map_result_type = static_cast<const DataTypeMap &>(*result_type);
-        auto key_result_type = std::make_shared<DataTypeArray>(map_result_type.getKeyType());
-        auto value_result_type = std::make_shared<DataTypeArray>(map_result_type.getValueType());
+        auto key_result_type = make_intrusive<DataTypeArray>(map_result_type.getKeyType());
+        auto value_result_type = make_intrusive<DataTypeArray>(map_result_type.getValueType());
         ColumnPtr key_result = executeImpl(key_columns, key_result_type, input_rows_count);
         ColumnPtr value_result = executeImpl(value_columns, value_result_type, input_rows_count);
 
@@ -1137,19 +1145,19 @@ private:
                     then_is_nullable
                         ? recursiveGetNullMapFromNullable(arg_then.column)
                         : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
-                    std::make_shared<DataTypeUInt8>(),
+                    make_intrusive<DataTypeUInt8>(),
                     ""
                 },
                 {
                     else_is_nullable
                         ? recursiveGetNullMapFromNullable(arg_else.column)
                         : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
-                    std::make_shared<DataTypeUInt8>(),
+                    make_intrusive<DataTypeUInt8>(),
                     ""
                 }
             });
 
-            result_null_mask = executeImpl(temporary_columns, std::make_shared<DataTypeUInt8>(), input_rows_count);
+            result_null_mask = executeImpl(temporary_columns, make_intrusive<DataTypeUInt8>(), input_rows_count);
         }
 
         ColumnPtr result_nested_column;
@@ -1408,7 +1416,7 @@ public:
         auto const is_string2 = isString(arguments[2].type);
         if (is_string1 && is_string2)
         {
-            result_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+            result_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
         }
         else
         {
@@ -1427,7 +1435,7 @@ public:
             auto const has_string_value1 = is_string1 || (is_nullable_string1 && !arguments[1].column->isNullAt(0));
             auto const has_string_value2 = is_string2 || (is_nullable_string2 && !arguments[2].column->isNullAt(0));
             if ((is_string_like1 || is_null1) && (is_string_like2 || is_null2) && (has_string_value1 || has_string_value2))
-                result_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+                result_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
         }
 
         if (!result_type)
@@ -1498,11 +1506,11 @@ public:
             return nullptr;
 
         const ColumnUInt8 * cond_data_col = nullptr;
-        const NullMap * cond_null_map = nullptr;
+        std::optional<NullMapView> cond_null_map;
         if (const auto * cond_nullable = checkAndGetColumn<ColumnNullable>(cond_col.get()))
         {
             cond_data_col = checkAndGetColumn<ColumnUInt8>(&cond_nullable->getNestedColumn());
-            cond_null_map = &cond_nullable->getNullMapData();
+            cond_null_map = cond_nullable->getNullMapData();
         }
         else
             cond_data_col = checkAndGetColumn<ColumnUInt8>(cond_col.get());
@@ -1605,8 +1613,17 @@ public:
             using T0 = typename Types::LeftType;
             using T1 = typename Types::RightType;
 
-            res = executeTyped<T0, T1>(cond_col, arguments, result_type, input_rows_count);
-            return res != nullptr;
+            /// A pair of different types with a 512-bit type has no kernel of its own: there would be many of them
+            /// for the types that are rarely used. The generic implementation converts both branches to the result type.
+            if constexpr (!std::is_same_v<T0, T1> && (sizeof(T0) == sizeof(Int512) || sizeof(T1) == sizeof(Int512)))
+            {
+                return false;
+            }
+            else
+            {
+                res = executeTyped<T0, T1>(cond_col, arguments, result_type, input_rows_count);
+                return res != nullptr;
+            }
         };
 
         DataTypePtr left_type = arg_then.type;
@@ -1657,12 +1674,12 @@ public:
         bool uint64_to_int64 = false;
         if (isNativeInteger(left_type) && isUInt64ThatCanBeInt64(right_type))
         {
-            right_type = std::make_shared<DataTypeInt64>();
+            right_type = make_intrusive<DataTypeInt64>();
             uint64_to_int64 = true;
         }
         else if (isNativeInteger(right_type) && isUInt64ThatCanBeInt64(left_type))
         {
-            left_type = std::make_shared<DataTypeInt64>();
+            left_type = make_intrusive<DataTypeInt64>();
             uint64_to_int64 = true;
         }
 

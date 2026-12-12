@@ -82,6 +82,11 @@ public:
         is_restore_from_backup = is_restore_from_backup_;
     }
 
+    void setIsSystemLogTable(bool is_system_log_table_)
+    {
+        is_system_log_table = is_system_log_table_;
+    }
+
     static DataTypePtr getColumnType(const ASTColumnDeclaration & col_decl, bool make_columns_nullable, bool pin_current_state_version);
 
     /// Obtain information about columns, their types, default values and column comments,
@@ -112,6 +117,12 @@ public:
     static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
         const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition);
 
+    /// Copying the masked parts of a definition (credentials, keys) gives the copy what they reach, so it requires `SELECT`
+    /// on the source and no row policy hiding rows of it or of the tables a read of it goes through.
+    static void checkAccessToCopyMaskedDefinition(
+        const ContextPtr & query_context, const String & database, const String & table,
+        const std::vector<StoragePtr> & storages_read_through_source = {});
+
     static String getDatabaseDefaultTableEngineName(const ASTCreateQuery & create, ContextPtr local_context);
 
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr) const override;
@@ -141,9 +152,13 @@ private:
 
     BlockIO createDatabase(ASTCreateQuery & create);
     BlockIO createTable(ASTCreateQuery & create);
+    [[nodiscard]] LoadingStrictnessLevel getTableLoadingStrictnessLevel(const ASTCreateQuery & create) const;
 
     /// Calculate list of columns, constraints, indices, etc... of table. Rewrite query in canonical way.
     TableProperties getTablePropertiesAndNormalizeCreateQuery(ASTCreateQuery & create, LoadingStrictnessLevel mode);
+    /// Writes `enable_block_number_column` and `enable_block_offset_column` to the definition of a new `MergeTree` table
+    /// if the server configuration enables them.
+    void materializeBlockColumnSettings(ASTCreateQuery & create) const;
     void validateTableStructure(const ASTCreateQuery & create, const TableProperties & properties, LoadingStrictnessLevel mode) const;
     /// Analyzes the query of a materialized view as the user. Throws without the rights for a table that it reads.
     [[nodiscard]] SharedHeader getMaterializedViewSampleBlock(const ASTCreateQuery & create) const;
@@ -251,6 +266,7 @@ private:
     bool is_restore_from_backup = false;
     bool sql_security_processed = false;
     bool is_metadata_replay = false;
+    bool is_system_log_table = false;
 
     String as_database_saved;
     String as_table_saved;

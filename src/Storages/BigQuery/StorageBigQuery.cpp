@@ -447,6 +447,22 @@ const BigQueryFields & StorageBigQuery::getFields(ContextPtr query_context, bool
     return *fields;
 }
 
+NameSet StorageBigQuery::getUnreadableColumns(const ContextPtr & query_context) const
+{
+    if (!query_context->getSettingsRef()[Setting::bigquery_use_storage_read_api])
+        return {};
+#if USE_BIGQUERY_STORAGE_API
+    bool snapshot_is_live = false;
+    NameSet result;
+    for (const auto & field : getFields(query_context, snapshot_is_live))
+        if (!bigQueryFieldIsReadableAsArrow(field))
+            result.insert(field.name);
+    return result;
+#else
+    return {};
+#endif
+}
+
 void StorageBigQuery::read(
     QueryPlan & query_plan,
     const Names & column_names,
@@ -856,6 +872,7 @@ void registerStorageBigQuery(StorageFactory & factory)
         {
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::BIGQUERY,
+            .named_collection_argument = true,
         },
         Documentation{
             .description = R"DOCS_MD(

@@ -495,7 +495,7 @@ public:
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeNumber<Float64>>(); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeNumber<Float64>>(); }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {

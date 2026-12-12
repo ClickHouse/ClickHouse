@@ -73,7 +73,7 @@ public:
 
     static SharedHeader createHeader(const std::string & column_name)
     {
-        return std::make_shared<const Block>(Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), column_name)});
+        return std::make_shared<const Block>(Block{ColumnWithTypeAndName(ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), column_name)});
     }
 
 protected:

@@ -61,6 +61,7 @@ class ColumnVariant final : public COWHelper<IColumnHelper<ColumnVariant>, Colum
 public:
     using Discriminator = UInt8;
     using Discriminators = PaddedPODArray<Discriminator>;
+    using DiscriminatorsView = PaddedSpan<const Discriminator>;
     using ColumnDiscriminators = ColumnVector<Discriminator>;
     using ColumnOffsets = ColumnVector<Offset>;
 
@@ -294,7 +295,7 @@ public:
     const ColumnPtr & getLocalDiscriminatorsPtr() const { return local_discriminators; }
     ColumnPtr & getLocalDiscriminatorsPtr() { return local_discriminators; }
 
-    const Discriminators & ALWAYS_INLINE getLocalDiscriminators() const { return assert_cast<const ColumnDiscriminators &>(*local_discriminators).getData(); }
+    DiscriminatorsView ALWAYS_INLINE getLocalDiscriminators() const { return assert_cast<const ColumnDiscriminators &>(*local_discriminators).getData(); }
     Discriminators & ALWAYS_INLINE getLocalDiscriminators() { return assert_cast<ColumnDiscriminators &>(*local_discriminators).getData(); }
 
     const IColumn & getOffsetsColumn() const { return *offsets; }
@@ -303,7 +304,7 @@ public:
     const ColumnPtr & getOffsetsPtr() const { return offsets; }
     ColumnPtr & getOffsetsPtr() { return offsets; }
 
-    const Offsets & ALWAYS_INLINE getOffsets() const { return assert_cast<const ColumnOffsets &>(*offsets).getData(); }
+    OffsetsView ALWAYS_INLINE getOffsets() const { return assert_cast<const ColumnOffsets &>(*offsets).getData(); }
     Offsets & ALWAYS_INLINE getOffsets() { return assert_cast<ColumnOffsets &>(*offsets).getData(); }
 
     size_t getNumVariants() const { return variants.size(); }

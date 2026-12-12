@@ -1,0 +1,135 @@
+---
+title: 'كيف أوقف عملية OPTIMIZE FINAL قيد التشغيل؟'
+sidebarTitle: 'إيقاف عملية OPTIMIZE FINAL قيد التشغيل'
+slug: /resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final
+description: 'كيفية إيقاف عملية الدمج التي بدأها OPTIMIZE TABLE ... FINAL باستخدام SYSTEM STOP MERGES، ولماذا لا يؤدي إلغاء الاستعلام إلى إيقافها، وما الذي يختلف في حالة الجداول المنسوخة نسخًا متماثلًا.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Managing Data', 'Server Admin']
+keywords: ['OPTIMIZE FINAL', 'SYSTEM STOP MERGES', 'SYSTEM START MERGES', 'system.merges', 'cancel merge', 'KILL QUERY']
+---
+
+في جدول `MergeTree` غير منسوخ نسخًا متماثلًا (non-replicated)، شغّل `SYSTEM STOP MERGES` على هذا الجدول. يؤدي ذلك إلى إيقاف عمليات الدمج الجارية على الجدول، بما فيها العملية التي بدأها `OPTIMIZE TABLE ... FINAL`. وبعد أن يُعيد استعلام `OPTIMIZE` رسالة الخطأ، شغّل `SYSTEM START MERGES` للسماح بعمليات الدمج في الخلفية مجددًا. علمًا بأن إلغاء استعلام `OPTIMIZE` نفسه لا يوقف عملية الدمج.
+
+```sql
+SYSTEM STOP MERGES db.events;
+
+-- after the OPTIMIZE query has returned "Cancelled merging parts":
+SYSTEM START MERGES db.events;
+```
+
+في الجدول المنسوخ نسخًا متماثلًا، لا يمكن إيقاف الدمج مؤقتًا إلا بهذه الطريقة؛ راجع [الجداول المنسوخة](#replicated-tables).
+
+## العثور على عملية الدمج الجارية {#find-the-running-merge}
+
+تظهر عملية الدمج التي يُطلقها `OPTIMIZE` في [`system.merges`](/ar/reference/system-tables/merges) إلى جانب عمليات الدمج في الخلفية:
+
+```sql
+SELECT
+    database,
+    table,
+    round(elapsed) AS elapsed_s,
+    round(progress, 2) AS progress,
+    num_parts,
+    result_part_name,
+    formatReadableSize(total_size_bytes_compressed) AS size
+FROM system.merges
+WHERE NOT is_mutation;
+```
+
+تتراوح قيمة `progress` بين 0 و1، ويمثّل `num_parts` عدد أجزاء بيانات المصدر. وعادةً ما تكون عملية دمج التقسيم بأكمله عبر `OPTIMIZE ... FINAL` هي صاحبة أكبر قيمة في `size`.
+
+## جداول MergeTree من النوع non-replicated {#non-replicated-mergetree-tables}
+
+من session أخرى، أوقف عمليات الدمج الخاصة بالجدول:
+
+```sql
+SYSTEM STOP MERGES db.events;
+```
+
+تتلقى الـ session التي تنفّذ `OPTIMIZE` هذا الـ error، ولا تعود عملية الدمج تظهر في `system.merges`:
+
+```text
+Code: 236. DB::Exception: Cancelled merging parts: While executing MergeTreeSequentialSource. (ABORTED)
+```
+
+تظل أجزاء بيانات المصدر نشطة، فلا تُفقد أي بيانات ويبقى الجدول على الحالة نفسها التي كان عليها قبل تنفيذ `OPTIMIZE`. وإذا كان [`system.part_log`](/ar/reference/system-tables/part_log) مفعّلًا، فسيُسجَّل فيه الدمج المُلغى:
+
+```sql
+SELECT
+    event_type,
+    part_name,
+    length(merged_from) AS source_parts,
+    errorCodeToName(error) AS error_name
+FROM system.part_log
+WHERE database = 'db' AND table = 'events' AND event_type = 'MergeParts'
+ORDER BY event_time_microseconds DESC
+LIMIT 1;
+```
+
+```text
+   ┌─event_type─┬─part_name──┬─source_parts─┬─error_name─┐
+1. │ MergeParts │ all_1_12_1 │           12 │ ABORTED    │
+   └────────────┴────────────┴──────────────┴────────────┘
+```
+
+ثم أعد تفعيل عمليات الدمج:
+
+```sql
+SYSTEM START MERGES db.events;
+```
+
+تُستأنف عمليات الدمج في الخلفية وتختار أجزاء البيانات وفق القواعد المعتادة. أما عملية `OPTIMIZE ... FINAL` التي أُجهضت فلا تُستأنف.
+
+<Warning>
+  لا تترك عمليات الدمج متوقفة. فطوال فترة إيقافها لجدول ما:
+
+  * لا تُنفَّذ أي عمليات دمج في الخلفية، ومن ثَمّ يضيف كل `INSERT` أجزاء بيانات تبقى غير مدمجة؛
+  * تبقى عمليات التعديل على الجدول (`ALTER TABLE ... UPDATE`، `ALTER TABLE ... DELETE`) في حالة انتظار؛
+  * يفشل أي أمر `OPTIMIZE` جديد على الجدول فورًا بالخطأ `Cancelled merging parts. (ABORTED)`.
+
+  يؤدي الأمر `SYSTEM STOP MERGES` دون تحديد اسم جدول إلى إيقاف عمليات الدمج في جميع جداول `MergeTree`. ولا تُحفظ حالة الإيقاف إلا في الذاكرة، لذا تُستأنف عمليات الدمج بعد إعادة تشغيل الخادم.
+</Warning>
+
+## لماذا لا يكفي إلغاء الاستعلام {#why-cancelling-the-query-is-not-enough}
+
+لا تتوقف عملية الدمج الجارية عند إلغاء استعلام `OPTIMIZE`، بل تستمر حتى نهايتها، ويحلّ الجزء المدمج محل أجزاء بيانات المصدر، ولا تُعيد العبارة error إلا بعد ذلك. ويمكنك ملاحظة ذلك عند تعيين حد زمني لوقت تنفيذ الاستعلام على جدول تستغرق عملية الدمج فيه وقتًا أطول من هذا الحد:
+
+```sql
+OPTIMIZE TABLE db.events FINAL SETTINGS max_execution_time = 1;
+```
+
+```text
+Code: 159. DB::Exception: Timeout exceeded: maximum: 1000.000 ms. (TIMEOUT_EXCEEDED)
+```
+
+لا تفشل العبارة إلا بعد انتهاء عملية الدمج: إذ يُظهر `system.part_log` حدث `MergeParts` اكتمل من دون أخطاء واستغرق وقتًا تجاوز الحد المسموح، ويصبح التقسيم مكوّنًا من جزء بيانات واحد. ويسلك [`KILL QUERY`](/ar/reference/statements/kill#kill-query) السلوك نفسه: إذ تستمر عملية الدمج، وعند انتهائها تُعيد عبارة `OPTIMIZE` الخطأ `QUERY_WAS_CANCELLED`. استخدم `SYSTEM STOP MERGES` عندما تحتاج إلى إيقاف عملية الدمج نفسها.
+
+## الجداول المنسوخة {#replicated-tables}
+
+بالنسبة إلى جداول `ReplicatedMergeTree`، لا يُجري `OPTIMIZE` أي عملية دمج بنفسه، بل يكتب مهمة دمج في سجل النسخ المتماثل، فتضع كل نسخة متماثلة هذه المهمة في قائمة انتظار النسخ المتماثل الخاصة بها وتنفّذها في الخلفية، في حين ينتظر استعلام `OPTIMIZE` النتيجة وفقًا للإعداد [`alter_sync`](/ar/reference/settings/session-settings/alter#alter_sync). ولذلك فإن الإنهاء القسري لاستعلام `OPTIMIZE` لا يؤدي إلا إلى إنهاء الانتظار.
+
+يُلغي الأمر `SYSTEM STOP MERGES` عملية الدمج الجارية على النسخة المتماثلة التي تنفّذه عليها (أضف `ON CLUSTER` لتنفيذه على جميع النسخ المتماثلة)، لكن المهمة تبقى في قائمة الانتظار وتُستأنف من البداية بعد تنفيذ `SYSTEM START MERGES`. وأثناء إيقاف عمليات الدمج، يمكنك رؤية المهمة وهي في حالة انتظار ضمن [`system.replication_queue`](/ar/reference/system-tables/replication_queue):
+
+```sql
+SELECT
+    database,
+    table,
+    type,
+    new_part_name,
+    is_currently_executing,
+    num_postponed,
+    postpone_reason
+FROM system.replication_queue
+WHERE type = 'MERGE_PARTS';
+```
+
+يُشير الحقل `postpone_reason` في المهمة المتوقفة مؤقتًا إلى أن الإدخال لا يُنفَّذ `because merges and mutations are cancelled now`. لذا يمكنك في الجدول المنسوخ نسخًا متماثلًا تأجيل عملية الدمج إلى وقت أقل انشغالًا، لكن لا يمكنك إلغاؤها.
+
+## ClickHouse Cloud {#clickhouse-cloud}
+
+يُشير المرجع إلى أن العبارتين [`SYSTEM STOP MERGES`](/ar/reference/statements/system#stop-merges) و`SYSTEM START MERGES` غير مدعومتين في ClickHouse Cloud. وإذا تسبّب تنفيذ `OPTIMIZE ... FINAL` يدويًا في مشكلات لإحدى خدمات ClickHouse Cloud، فتواصل مع ClickHouse Support.
+
+## تجنّب هذا الموقف {#avoid-the-situation}
+
+يُعيد `OPTIMIZE ... FINAL` كتابة كل أجزاء البيانات في الجدول، بغض النظر عن حجمها. وإن كنت بحاجة إليه فعلًا، فاقصره على تقسيم واحد باستخدام `OPTIMIZE TABLE db.events PARTITION ... FINAL`. راجع [تجنّب `OPTIMIZE FINAL`](/ar/concepts/best-practices/avoid-optimize-final) و[ما الفرق بين `OPTIMIZE FINAL` و`FINAL`؟](/ar/resources/support-center/knowledge-base/performance-optimization/optimize-final-vs-final).

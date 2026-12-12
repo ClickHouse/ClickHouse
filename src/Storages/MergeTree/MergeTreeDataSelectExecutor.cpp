@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <optional>
-#include <numeric>
 #include <ranges>
 #include <DataTypes/DataTypeString.h>
 #include <Common/CurrentThread.h>
@@ -22,6 +21,7 @@
 #include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
+#include <Storages/MergeTree/StreamFromMergeTree.h>
 #include <Storages/Statistics/StatisticsPartPruner.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
@@ -77,6 +77,7 @@
 #include <base/sleep.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndexVectorSimilarity.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
@@ -236,10 +237,6 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
         ? allocateCPUSlots(num_threads, /*lazy_allocation=*/ false, /*blocking=*/ false)
         : std::make_shared<GrantedAllocation>(num_threads);
 
-    /// With `cpu_slot_preemption` disabled the slots only limit the number of threads, so no thread renews its slot.
-    auto query_context = CurrentThread::tryGetQueryContext();
-    const bool preemption = query_context && query_context->getCPUSlotPreemption();
-
     std::atomic<size_t> next_part_index = 0;
     std::atomic<bool> stopped = false;
 
@@ -287,13 +284,13 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
                 break;
 
             pool.scheduleOrThrowOnError(
-                attachedJob(ThreadName::MERGETREE_INDEX, [&process_next_part, preemption, slot = std::move(granted_slot),
+                attachedJob(ThreadName::MERGETREE_INDEX, [&process_next_part, slot = std::move(granted_slot),
                  component_name = Coordination::getCurrentComponent()] mutable
                 {
                     /// ThreadGroupSwitcher does not carry the Keeper component, so propagate it
                     /// explicitly: index analysis may read from a Keeper-backed disk.
                     auto local_component_guard = Coordination::setCurrentComponent(component_name);
-                    CPUSlotHolder slot_holder(std::move(slot), preemption);
+                    CPUSlotHolder slot_holder(std::move(slot), /*preemptible=*/ true);
                     while (process_next_part() && slot_holder.renew())
                         ;
                 }));
@@ -498,9 +495,16 @@ QueryPlanPtr MergeTreeDataSelectExecutor::read(
     PartitionIdToMaxBlockPtr max_block_numbers_to_read,
     bool enable_parallel_reading) const
 {
-    if (query_info.isStream() && enable_parallel_reading)
-        throw Exception(ErrorCodes::ILLEGAL_STREAM,
-            "STREAM is not supported with parallel replicas");
+    if (query_info.isStream())
+    {
+        if (enable_parallel_reading)
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "STREAM is not supported with parallel replicas");
+
+        auto plan = std::make_unique<QueryPlan>();
+        plan->addStep(std::make_unique<StreamFromMergeTree>(data, column_names_to_return, query_info, storage_snapshot, context, max_block_size, num_streams));
+        return plan;
+    }
 
     const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
 
@@ -792,8 +796,8 @@ ConditionTemplate<KeyCondition>::Ptr MergeTreeDataSelectExecutor::buildKeyCondit
     if (!filter_dag || !filter_dag->predicate)
         return nullptr;
 
-    auto part_offset_type = std::make_shared<DataTypeUInt64>();
-    auto part_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto part_offset_type = make_intrusive<DataTypeUInt64>();
+    auto part_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     Block sample
         = {ColumnWithTypeAndName(part_offset_type->createColumn(), part_offset_type, "_part_offset"),
            ColumnWithTypeAndName(part_type->createColumn(), part_type, "_part")};
@@ -830,7 +834,7 @@ ConditionTemplate<KeyCondition>::Ptr MergeTreeDataSelectExecutor::buildKeyCondit
     if (!filter_dag || !filter_dag->predicate)
         return nullptr;
 
-    auto part_offset_type = std::make_shared<DataTypeUInt64>();
+    auto part_offset_type = make_intrusive<DataTypeUInt64>();
     Block sample
         = {ColumnWithTypeAndName(part_offset_type->createColumn(), part_offset_type, "_part_offset"),
            ColumnWithTypeAndName(part_offset_type->createColumn(), part_offset_type, "_part_starting_offset")};
@@ -1436,7 +1440,7 @@ SkipIndexOrder MergeTreeDataSelectExecutor::computeSkipIndexOrder(
     std::vector<size_t> & index_sizes_scratch)
 {
     auto index_order = std::make_shared<VectorWithMemoryTracking<size_t>>(useful_indices.size());
-    std::iota(index_order->begin(), index_order->end(), 0);
+    iota(index_order->data(), index_order->size(), size_t{0});
 
     index_sizes_scratch.clear();
 
@@ -2690,17 +2694,12 @@ QueryPlanStepPtr MergeTreeDataSelectExecutor::readFromParts(
     /// If merge_tree_select_result_ptr != nullptr, we use analyzed result so parts will always be empty.
     if (merge_tree_select_result_ptr)
     {
-        if (!query_info.isStream() && merge_tree_select_result_ptr->parts_with_ranges.empty())
+        if (merge_tree_select_result_ptr->parts_with_ranges.empty())
             return {};
     }
     else if (!parts)
-    {
-        if (!query_info.isStream())
-            return {};
-
-        parts = std::make_shared<const RangesInDataParts>();
-    }
-    else if (parts->empty() && !query_info.isStream())
+        return {};
+    else if (parts->empty())
         return {};
 
     std::optional<MergeTreeAllRangesCallback> all_ranges_callback;
@@ -3138,7 +3137,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
 
     /// For _part_offset and _part virtual columns
     DataTypes part_offset_types
-        = {std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())};
+        = {make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())};
     std::vector<FieldRef> part_offset_left(2);
     std::vector<FieldRef> part_offset_right(2);
 

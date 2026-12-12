@@ -1,0 +1,114 @@
+---
+title: '如何按另一个数组中的键查找数组中的值'
+sidebarTitle: '按键查找数组值'
+slug: /resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap
+description: '如何使用 mapFromArrays 和 arrayMap 将键数组或嵌套键数组转换为第二个数组中对应的值，以及键不存在时的处理结果。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions']
+keywords: ['mapFromArrays', 'arrayMap', 'Map', 'array lookup', 'nested arrays', 'mapContains', 'transform']
+---
+
+如果您有一个键数组及其对应的值数组，可以先使用 [`mapFromArrays`](/zh/reference/functions/regular-functions/tuple-map-functions#mapFromArrays) 基于这两个数组构建一个 `Map`，再使用 [`arrayMap`](/zh/reference/functions/regular-functions/array-functions#arrayMap) 将另一个数组中的每个键替换为对应的值。如果键数组是嵌套数组，则嵌套使用 `arrayMap` 即可。
+
+## 示例 {#example}
+
+数组 `k` 存放键，`v` 存放对应位置上的值，`r` 存放由待转换键组成的嵌套数组：
+
+```sql
+WITH
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] AS k,
+    ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'] AS v,
+    [[1, 3, 5, 7, 9], [2, 4, 6, 8], [1, 10], [2, 9]] AS r,
+    mapFromArrays(k, v) AS m
+SELECT arrayMap(i -> arrayMap(ii -> m[ii], i), r) AS output;
+```
+
+```text
+   ┌─output────────────────────────────────────────────────────────┐
+1. │ [['a','c','e','g','i'],['b','d','f','h'],['a','j'],['b','i']] │
+   └───────────────────────────────────────────────────────────────┘
+```
+
+工作原理:
+
+1. `mapFromArrays(k, v)` 按位置将两个数组的元素一一配对,并返回一个 `Map`。两个数组的大小必须相同。
+2. 外层 `arrayMap` 依次处理 `r` 中的每个内层数组 `i`。
+3. 内层 `arrayMap` 依次处理内层数组中的每个键 `ii`,并将其替换为 `m[ii]`,即 Map 中该键对应的值。
+
+如果键构成的是扁平数组,只需一个 `arrayMap` 即可:`arrayMap(x -> m[x], keys_to_translate)`。
+
+## 结合表的列使用 {#use-it-with-table-columns}
+
+数组可以作为列存储，这样每一行都能拥有各自的映射：
+
+```sql
+CREATE TABLE lookups
+(
+    id UInt32,
+    keys Array(UInt32),
+    labels Array(String),
+    requests Array(Array(UInt32))
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO lookups VALUES
+    (1, [1, 2, 3], ['a', 'b', 'c'], [[1, 3], [2]]),
+    (2, [10, 20], ['x', 'y'], [[20, 10, 20], [], [10]]);
+
+WITH mapFromArrays(keys, labels) AS m
+SELECT
+    id,
+    arrayMap(request -> arrayMap(key -> m[key], request), requests) AS output
+FROM lookups
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─output───────────────────┐
+1. │  1 │ [['a','c'],['b']]        │
+2. │  2 │ [['y','x','y'],[],['x']] │
+   └────┴──────────────────────────┘
+```
+
+## Map 中不存在的键 {#keys-that-are-missing-from-the-map}
+
+如果某个键不在 Map 中，`m[key]` 会返回值类型的默认值：`String` 类型返回空字符串，数值类型返回 `0`。如需改为返回 `NULL`，或跳过此类键，可使用 [`mapContains`](/zh/reference/functions/regular-functions/tuple-map-functions#mapContainsKey)：
+
+```sql
+WITH mapFromArrays([1, 2, 3], ['a', 'b', 'c']) AS m
+SELECT
+    arrayMap(x -> m[x], [1, 42, 3]) AS with_default,
+    arrayMap(x -> if(mapContains(m, x), m[x], NULL), [1, 42, 3]) AS with_null,
+    arrayMap(x -> m[x], arrayFilter(x -> mapContains(m, x), [1, 42, 3])) AS skipped;
+```
+
+```text
+   ┌─with_default─┬─with_null──────┬─skipped───┐
+1. │ ['a','','c'] │ ['a',NULL,'c'] │ ['a','c'] │
+   └──────────────┴────────────────┴───────────┘
+```
+
+## 常量映射 {#constant-mappings}
+
+如果键和值都是常量数组，可以使用 [`transform`](/zh/reference/functions/regular-functions/other-functions#transform) 函数在不借助 Map 的情况下完成同样的查找，并且可以自行指定缺失键的返回值：
+
+```sql
+SELECT arrayMap(x -> transform(x, [1, 2, 3], ['a', 'b', 'c'], '?'), [3, 1, 42]) AS output;
+```
+
+```text
+   ┌─output────────┐
+1. │ ['c','a','?'] │
+   └───────────────┘
+```
+
+`transform` 要求第二个和第三个参数必须为常量，因此当映射来自表中的列时，无法使用该函数。
+
+## 注意事项 {#things-to-keep-in-mind}
+
+* `m[key]` 会扫描整个 Map，因此单次查找的耗时会随 Map 的大小线性增长。如果映射较小且存储在每一行中，这不成问题；如果是所有行共享的大型映射，请改用[字典](/zh/reference/statements/create/dictionary)和 [`dictGet`](/zh/reference/functions/regular-functions/ext-dict-functions#dictGet)。
+* 同一个 `Map` 中可能多次出现相同的键。如果键数组中存在重复项，请在构建 Map 之前确定要保留哪个值。
+
+详情请参阅 [`Map(K, V)` 数据类型](/zh/reference/data-types/map)。

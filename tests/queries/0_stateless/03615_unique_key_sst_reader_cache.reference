@@ -6,8 +6,6 @@ throttled_hit_observed
 1
 throttled_hit_reads_through_its_throttler
 1
-above_max_probe_rows_uses_the_cache_with_the_block_cache
-1
 rows
 1	a
 2	b

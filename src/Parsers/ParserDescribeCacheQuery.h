@@ -3,6 +3,7 @@
 
 #include <Parsers/IParserBase.h>
 #include <Parsers/ExpressionElementParsers.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -13,7 +14,7 @@ namespace DB
 class ParserDescribeCacheQuery : public IParserBase
 {
 public:
-    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 
 protected:
     [[nodiscard]] const char * getName() const override { return "DESCRIBE FILESYSTEM CACHE query"; }

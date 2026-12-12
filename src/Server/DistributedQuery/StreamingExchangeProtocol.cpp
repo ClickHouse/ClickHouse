@@ -189,7 +189,7 @@ void finishDataPacket(char * packet, size_t packet_bytes)
 const SharedHeader & packetStreamHeader()
 {
     static const SharedHeader header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(ColumnString::create(), std::make_shared<DataTypeString>(), "__streaming_exchange_packet")});
+        Block{ColumnWithTypeAndName(ColumnString::create(), make_intrusive<DataTypeString>(), "__streaming_exchange_packet")});
     return header;
 }
 

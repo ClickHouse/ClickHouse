@@ -174,7 +174,7 @@ public:
         return assert_cast<ColumnOffsets &>(*offsets).getData();
     }
 
-    const Offsets & ALWAYS_INLINE getOffsets() const
+    OffsetsView ALWAYS_INLINE getOffsets() const
     {
         return assert_cast<const ColumnOffsets &>(*offsets).getData();
     }

@@ -393,20 +393,16 @@ namespace
         return makeTableElementFromSubquery(std::move(inner), samples_subquery_alias);
     }
 
-    /// Builds a subquery to read from the "tags" table. When `deduplicate_by_id` is set, it is
+    /// Builds a subquery to read from the "tags" table:
     /// (
     ///     SELECT *
     ///     FROM <tags>
     ///     LIMIT 1 BY id
     /// ) AS __tags
-    /// Here `LIMIT 1 BY id` deduplicates series: unmerged AggregatingMergeTree
-    /// parts can hold duplicate rows per series `id`.
-    /// If `deduplicate_by_id` is false, the function just returns the plain table <tags>.
-    ASTPtr makeTagsTableElement(const StorageID & tags_table_id, bool deduplicate_by_id)
+    /// Here `LIMIT 1 BY id` deduplicates series: the table can hold several rows per series `id`, in unmerged parts
+    /// and, in a table with a row per time bucket, one row for each bucket of the series.
+    ASTPtr makeTagsTableElement(const StorageID & tags_table_id)
     {
-        if (!deduplicate_by_id)
-            return makeTableElement(tags_table_id);
-
         auto inner = make_intrusive<ASTSelectQuery>();
         auto select_list = make_intrusive<ASTExpressionList>();
         select_list->children.push_back(make_intrusive<ASTAsterisk>());
@@ -497,7 +493,7 @@ namespace
         join->using_expression_list = using_list;
         join->children.push_back(join->using_expression_list);
 
-        auto tags_elem = makeTagsTableElement(tags_table_id, /* deduplicate_by_id= */ true);
+        auto tags_elem = makeTagsTableElement(tags_table_id);
 
         auto & tags_elem_ref = *tags_elem->as<ASTTablesInSelectQueryElement>();
         tags_elem_ref.table_join = join;
@@ -603,8 +599,7 @@ namespace
     /// the literal 1 is selected instead.
     ASTPtr buildSelectQueryFromTagsOnly(const StorageID & tags_table_id, const NameSet & requested_columns,
                                         const NameSet & requested_tags,
-                                        const std::unordered_map<String, String> & columns_by_tags,
-                                        bool deduplicate_tags_by_id)
+                                        const std::unordered_map<String, String> & columns_by_tags)
     {
         auto select_query = make_intrusive<ASTSelectQuery>();
         auto select_list = make_intrusive<ASTExpressionList>();
@@ -616,14 +611,14 @@ namespace
 
         /// If none of the "tags" table's columns are requested, we fall back to `1`.
         /// So for example `SELECT count() FROM time_series` is evaluated as
-        /// `SELECT count() FROM (SELECT 1 FROM tags)`.
+        /// `SELECT count() FROM (SELECT 1 FROM (SELECT * FROM tags LIMIT 1 BY id))`.
         if (select_list->children.empty())
             select_list->children.push_back(make_intrusive<ASTLiteral>(static_cast<UInt8>(1)));
 
         select_query->setExpression(ASTSelectQuery::Expression::SELECT, select_list);
 
         auto tables = make_intrusive<ASTTablesInSelectQuery>();
-        tables->children.push_back(makeTagsTableElement(tags_table_id, deduplicate_tags_by_id));
+        tables->children.push_back(makeTagsTableElement(tags_table_id));
         select_query->setExpression(ASTSelectQuery::Expression::TABLES, tables);
 
         return makeSelectWithUnionQuery(std::move(select_query));
@@ -703,7 +698,7 @@ namespace
         }
         else
         {
-            tables->children.push_back(makeTagsTableElement(tags_table_id, /* deduplicate_by_id= */ final));
+            tables->children.push_back(makeTagsTableElement(tags_table_id));
         }
         if (metric_families_table_id)
             tables->children.push_back(makeMetricFamiliesFullJoinElement(*metric_families_table_id, metric_family_column_name));
@@ -741,10 +736,10 @@ ASTPtr makeASTSelectFromTimeSeries(
 
     auto storage_settings = storage.getStorageSettings();
 
-    /// With `FINAL` the read deduplicates unmerged "tags" parts (`LIMIT 1 BY id`) and merges unmerged rows of the same
-    /// bucket of the "samples" table, so the result is the same as after a merge of the inner tables: a series is
-    /// returned once per bucket. Without it the read is cheaper, but a series inserted repeatedly may be returned
-    /// once per unmerged part until a background merge collapses them.
+    /// With `FINAL` the read merges unmerged rows of the same bucket of the "samples" table, so the result is the same
+    /// as after a merge of the table: a series is returned once per bucket. Without it the read is cheaper, but the samples
+    /// of a series inserted repeatedly may be returned once per unmerged part until a background merge collapses them.
+    /// The "tags" table is always deduplicated by `id` (see makeTagsTableElement).
     bool final = query_info.isFinal();
 
     /// Whether a row of the "samples" table contains a bucket of samples or a single sample (tables of earlier versions).
@@ -788,8 +783,7 @@ ASTPtr makeASTSelectFromTimeSeries(
         return buildSelectQueryFromSamplesOnly(*samples_table_id, samples_table_columns, has_bucketed_samples, final);
 
     if (need_tags && !need_samples_table && !need_metric_families)
-        return buildSelectQueryFromTagsOnly(*tags_table_id, requested_columns, requested_tags, columns_by_tags,
-                                            /* deduplicate_tags_by_id= */ final);
+        return buildSelectQueryFromTagsOnly(*tags_table_id, requested_columns, requested_tags, columns_by_tags);
 
     if (need_metric_families && !need_tags && !need_samples_table)
         return buildSelectQueryFromMetricFamiliesOnly(*metric_families_table_id, metric_family_column_name, requested_columns);

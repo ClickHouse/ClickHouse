@@ -770,7 +770,7 @@ ASTPtr parseQueryFromText(IParser & parser, std::string_view query)
 
 std::pair<const char *, bool> splitMultipartQuery(
     const std::string & queries,
-    std::vector<std::string> & queries_list,
+    Strings & queries_list,
     size_t max_query_size,
     size_t max_parser_depth,
     size_t max_parser_backtracks,

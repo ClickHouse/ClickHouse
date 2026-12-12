@@ -1,0 +1,148 @@
+---
+title: 'Comment transformer un tableau d’objets d’une réponse JSON en lignes de table'
+sidebarTitle: 'Tableau JSON d’objets en lignes'
+slug: /resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows
+description: 'Lisez un document JSON dont les enregistrements sont imbriqués dans un tableau d’objets, comme une réponse d’API REST, puis dépliez ce tableau en une ligne de table par objet avec ARRAY JOIN.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Formats', 'Data Ingestion']
+keywords: ['JSON', 'ARRAY JOIN', 'array of objects', 'url table function', 'REST API', 'JSONEachRow', 'nested JSON']
+---
+
+Une API REST renvoie souvent un seul document JSON dont les enregistrements sont imbriqués dans un tableau, par exemple sous une clé `results`. Lisez ce document au format `JSONEachRow` à l’aide d’une fonction de table telle que [`url`](/fr/reference/functions/table-functions/url) ou [`file`](/fr/reference/functions/table-functions/file), puis dépliez le tableau avec [`ARRAY JOIN`](/fr/reference/statements/select/array-join) : chaque objet du tableau devient une ligne, et ses clés deviennent des colonnes.
+
+## Exemple {#example}
+
+Enregistrez ce document sous le nom `response.json` :
+
+```json
+{
+    "status": 200,
+    "request_id": "req-0001",
+    "results": [
+        {"id": 1, "name": "apple", "price": 1.5},
+        {"id": 2, "name": "banana", "price": 0.25},
+        {"id": 3, "name": "cherry", "price": 12}
+    ]
+}
+```
+
+L&#39;inférence de schéma traite l&#39;intégralité du document comme une seule ligne, et le tableau `results` comme un tableau de tuples nommés :
+
+```sql
+DESCRIBE file('response.json', 'JSONEachRow')
+SETTINGS describe_compact_output = 1;
+```
+
+```text
+   ┌─name───────┬─type───────────────────────────────────────────────────────────────────────────────────────┐
+1. │ status     │ Nullable(Int64)                                                                            │
+2. │ request_id │ Nullable(String)                                                                           │
+3. │ results    │ Array(Nullable(Tuple(id Nullable(Int64), name Nullable(String), price Nullable(Float64)))) │
+   └────────────┴────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+`ARRAY JOIN results` produit une ligne par élément du tableau. Dans la requête, `results.id` correspond à la clé `id` de l&#39;élément courant. Les colonnes extérieures au tableau, comme `request_id`, sont répétées sur chaque ligne :
+
+```sql
+SELECT
+    request_id,
+    results.id AS id,
+    results.name AS name,
+    results.price AS price
+FROM file('response.json', 'JSONEachRow')
+ARRAY JOIN results;
+```
+
+```text
+   ┌─request_id─┬─id─┬─name───┬─price─┐
+1. │ req-0001   │  1 │ apple  │   1.5 │
+2. │ req-0001   │  2 │ banana │  0.25 │
+3. │ req-0001   │  3 │ cherry │    12 │
+   └────────────┴────┴────────┴───────┘
+```
+
+## Lire la réponse d&#39;un endpoint HTTP {#read-from-an-http-endpoint}
+
+La même requête fonctionne aussi sur une réponse obtenue en direct. Remplacez `file` par la fonction de table `url` et transmettez les en-têtes de requête, comme un jeton d&#39;autorisation, dans `headers(...)` :
+
+```sql
+SELECT
+    results.id AS id,
+    results.name AS name,
+    results.price AS price
+FROM url(
+    'https://example.com/api/products',
+    'JSONEachRow',
+    headers('Authorization' = 'Bearer <token>'))
+ARRAY JOIN results;
+```
+
+Pour interroger l&#39;endpoint de manière répétée, créez une table avec la table engine [`URL`](/fr/reference/engines/table-engines/special/url) et exécutez-y la même requête `SELECT ... ARRAY JOIN results`. Chaque `SELECT` envoie une nouvelle requête HTTP :
+
+```sql
+CREATE TABLE api_products
+(
+    results Array(Tuple(id UInt32, name String, price Decimal(10, 2)))
+)
+ENGINE = URL('https://example.com/api/products', 'JSONEachRow', headers('Authorization' = 'Bearer <token>'));
+```
+
+## Insérer les lignes dans une table {#insert-the-rows-into-a-table}
+
+Utilisez `INSERT ... SELECT` avec le même `ARRAY JOIN`. Passez la structure du tableau en troisième argument de la fonction de table, afin que les valeurs soient lues avec les types de votre table plutôt qu&#39;avec les types `Nullable` inférés :
+
+```sql
+CREATE TABLE products
+(
+    id UInt32,
+    name String,
+    price Decimal(10, 2)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO products
+SELECT
+    results.id,
+    results.name,
+    results.price
+FROM file(
+    'response.json',
+    'JSONEachRow',
+    'results Array(Tuple(id UInt32, name String, price Decimal(10, 2)))')
+ARRAY JOIN results;
+
+SELECT * FROM products ORDER BY id;
+```
+
+```text
+   ┌─id─┬─name───┬─price─┐
+1. │  1 │ apple  │   1.5 │
+2. │  2 │ banana │  0.25 │
+3. │  3 │ cherry │    12 │
+   └────┴────────┴───────┘
+```
+
+Sans structure explicite, cet `INSERT` échoue :
+
+```text
+Code: 47. DB::Exception: Unknown expression identifier `results`. In scope SELECT results.id, results.name, results.price FROM file('response.json', 'JSONEachRow') ARRAY JOIN results. (UNKNOWN_IDENTIFIER)
+```
+
+Lorsque la liste `SELECT` d&#39;un `INSERT ... SELECT` ne contient que des noms de colonnes, ClickHouse n&#39;infère pas le schéma à partir des données. Il construit la structure de la fonction de table à partir des colonnes de la table cible : le fichier est donc lu comme s&#39;il comportait les colonnes de premier niveau `results.id`, `results.name` et `results.price`, et il n&#39;y a aucune colonne `results` à développer. Transmettez la structure comme indiqué ci-dessus ou ajoutez `SETTINGS use_structure_from_insertion_table_in_table_functions = 0` à la requête. Consultez [Utilisation de la structure de la table d’insertion](/fr/concepts/features/operations/insert/schema-inference#using-structure-from-insertion-table).
+
+## Points à retenir {#things-to-know}
+
+* Une clé absente de certains objets est renvoyée sous la forme `NULL` avec le schéma inféré.
+* `ARRAY JOIN` ne renvoie aucune ligne pour un document dont le tableau est vide. Utilisez `LEFT ARRAY JOIN` pour conserver ce document sous la forme d&#39;une seule ligne.
+* Si le tableau est imbriqué plus profondément, indiquez le chemin complet et un alias : `ARRAY JOIN data.results AS r`, puis sélectionnez `r.id`, `r.name`.
+* Si la réponse est un tableau de premier niveau, comme `[{"id": 1}, {"id": 2}]`, `JSONEachRow` renvoie déjà une ligne par objet et `ARRAY JOIN` est inutile.
+* Si les objets ne partagent pas un ensemble fixe de clés, déclarez la colonne comme un tableau de type [`JSON`](/fr/reference/data-types/newjson) : passez `'results Array(JSON)'` comme structure. Avec `ARRAY JOIN results AS r`, `r.id` est alors de type `Dynamic` ; convertissez-le là où un type concret est nécessaire, par exemple `r.id::UInt32`.
+
+## Pages connexes {#related-pages}
+
+* [Clause `ARRAY JOIN`](/fr/reference/statements/select/array-join)
+* [Fonction de table `url`](/fr/reference/functions/table-functions/url)
+* [Inférence de schéma pour les formats JSON](/fr/concepts/features/operations/insert/schema-inference#json-formats)
+* [Importer et interroger des objets dans un tableau JSON](/fr/resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects)

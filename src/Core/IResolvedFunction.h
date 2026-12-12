@@ -4,12 +4,12 @@
 #include <vector>
 
 #include <Common/VectorWithMemoryTracking.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 
 namespace DB
 {
 class IDataType;
 
-using DataTypePtr = std::shared_ptr<const IDataType>;
 using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 struct Array;

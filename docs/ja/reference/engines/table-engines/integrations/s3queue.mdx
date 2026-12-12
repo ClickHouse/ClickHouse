@@ -434,10 +434,12 @@ CREATE MATERIALIZED VIEW consumer TO stats
 
 ## 仮想カラム {#virtual-columns}
 
-* `_path` — ファイルへのパス。
-* `_file` — ファイル名。
-* `_size` — ファイルのサイズ。
-* `_time` — ファイルの作成時刻。
+* `_path` (`LowCardinality(String)`) — ファイルへのパス。
+* `_file` (`LowCardinality(String)`) — ファイル名。
+* `_size` (`Nullable(UInt64)`) — ファイルのサイズ。
+* `_time` (`Nullable(DateTime)`) — ファイルの最終更新時刻。
+* `_etag` (`LowCardinality(String)`) — ファイルの ETag (オブジェクトストレージから取得できる場合) 。
+* `_tags` (`Map(String, String)`) — ファイルのタグ。タグは、このカラムが選択された場合にのみオブジェクトストレージからフェッチされます。
 
 仮想カラムについて詳しくは、[こちら](/ja/reference/engines/table-engines/index#table_engines-virtual_columns)を参照してください。
 

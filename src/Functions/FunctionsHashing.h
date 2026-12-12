@@ -992,7 +992,7 @@ private:
         {
             auto col_to = ColumnVector<ToType>::create();
 
-            const typename ColVecType::Container & vec_from = col_from->getData();
+            typename ColVecType::ContainerView vec_from = col_from->getData();
             typename ColumnVector<ToType>::Container & vec_to = col_to->getData();
 
             size_t size = vec_from.size();
@@ -1022,7 +1022,7 @@ public:
 
     DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeNumber<typename Impl::ReturnType>>();
+        return make_intrusive<DataTypeNumber<typename Impl::ReturnType>>();
     }
 
     bool useDefaultImplementationForConstants() const override { return true; }
@@ -1651,8 +1651,8 @@ private:
             key = Impl::getKey(key_cols, 0);
         if (const ColumnString * col_from = checkAndGetColumn<ColumnString>(column))
         {
-            const typename ColumnString::Chars & data = col_from->getChars();
-            const typename ColumnString::Offsets & offsets = col_from->getOffsets();
+            typename ColumnString::CharsView data = col_from->getChars();
+            typename ColumnString::OffsetsView offsets = col_from->getOffsets();
             size_t size = offsets.size();
 
             if constexpr (hashes_many_strings)
@@ -1683,7 +1683,7 @@ private:
         }
         else if (const ColumnFixedString * col_from_fixed = checkAndGetColumn<ColumnFixedString>(column))
         {
-            const typename ColumnString::Chars & data = col_from_fixed->getChars();
+            typename ColumnString::CharsView data = col_from_fixed->getChars();
             size_t n = col_from_fixed->getN();
             size_t size = data.size() / n;
 
@@ -1748,7 +1748,7 @@ private:
         if (const ColumnArray * col_from = checkAndGetColumn<ColumnArray>(column))
         {
             const IColumn * nested_column = &col_from->getData();
-            const ColumnArray::Offsets & offsets = col_from->getOffsets();
+            ColumnArray::OffsetsView offsets = col_from->getOffsets();
             const size_t nested_size = nested_column->size();
 
             typename ColumnVector<ToType>::Container vec_temp(nested_size);
@@ -1915,12 +1915,14 @@ private:
         else if (which.isUInt64()) executeIntType<UInt64, first>(key_cols, icolumn, vec_to);
         else if (which.isUInt128()) executeBigIntType<UInt128, first>(key_cols, icolumn, vec_to);
         else if (which.isUInt256()) executeBigIntType<UInt256, first>(key_cols, icolumn, vec_to);
+        else if (which.isUInt512()) executeBigIntType<UInt512, first>(key_cols, icolumn, vec_to);
         else if (which.isInt8()) executeIntType<Int8, first>(key_cols, icolumn, vec_to);
         else if (which.isInt16()) executeIntType<Int16, first>(key_cols, icolumn, vec_to);
         else if (which.isInt32()) executeIntType<Int32, first>(key_cols, icolumn, vec_to);
         else if (which.isInt64()) executeIntType<Int64, first>(key_cols, icolumn, vec_to);
         else if (which.isInt128()) executeBigIntType<Int128, first>(key_cols, icolumn, vec_to);
         else if (which.isInt256()) executeBigIntType<Int256, first>(key_cols, icolumn, vec_to);
+        else if (which.isInt512()) executeBigIntType<Int512, first>(key_cols, icolumn, vec_to);
         else if (which.isUUID()) executeBigIntType<UUID, first>(key_cols, icolumn, vec_to);
         else if (which.isIPv4()) executeIntType<IPv4, first>(key_cols, icolumn, vec_to);
         else if (which.isIPv6()) executeBigIntType<IPv6, first>(key_cols, icolumn, vec_to);
@@ -1934,6 +1936,7 @@ private:
         else if (which.isDecimal64()) executeBigIntType<Decimal64, first>(key_cols, icolumn, vec_to);
         else if (which.isDecimal128()) executeBigIntType<Decimal128, first>(key_cols, icolumn, vec_to);
         else if (which.isDecimal256()) executeBigIntType<Decimal256, first>(key_cols, icolumn, vec_to);
+        else if (which.isDecimal512()) executeBigIntType<Decimal512, first>(key_cols, icolumn, vec_to);
         else if (which.isFloat32()) executeIntType<Float32, first>(key_cols, icolumn, vec_to);
         else if (which.isFloat64()) executeIntType<Float64, first>(key_cols, icolumn, vec_to);
         else if (which.isString()) executeString<first>(key_cols, icolumn, vec_to);
@@ -2081,10 +2084,10 @@ public:
         /// backward-compatible
         if constexpr (std::is_same_v<ToType, UInt128> && !Impl::return_bigint_instead_of_fixedstring)
         {
-            return std::make_shared<DataTypeFixedString>(sizeof(UInt128));
+            return make_intrusive<DataTypeFixedString>(sizeof(UInt128));
         }
         else
-            return std::make_shared<DataTypeNumber<ToType>>();
+            return make_intrusive<DataTypeNumber<ToType>>();
     }
 
     DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
@@ -2092,10 +2095,10 @@ public:
         /// backward-compatible
         if constexpr (std::is_same_v<ToType, UInt128> && !Impl::return_bigint_instead_of_fixedstring)
         {
-            return std::make_shared<DataTypeFixedString>(sizeof(UInt128));
+            return make_intrusive<DataTypeFixedString>(sizeof(UInt128));
         }
         else
-            return std::make_shared<DataTypeNumber<ToType>>();
+            return make_intrusive<DataTypeNumber<ToType>>();
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -2380,7 +2383,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }

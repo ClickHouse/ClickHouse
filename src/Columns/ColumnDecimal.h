@@ -177,7 +177,7 @@ public:
 
     void insertValue(const T value) { data.push_back(value); }
     Container & getData() { return data; }
-    const Container & getData() const { return data; }
+    ContainerView getData() const { return data; }
     const T & getElement(size_t n) const { return data[n]; }
     T & getElement(size_t n) { return data[n]; }
 
@@ -226,6 +226,7 @@ extern template class ColumnDecimal<Decimal32>;
 extern template class ColumnDecimal<Decimal64>;
 extern template class ColumnDecimal<Decimal128>;
 extern template class ColumnDecimal<Decimal256>;
+extern template class ColumnDecimal<Decimal512>;
 extern template class ColumnDecimal<DateTime64>;
 extern template class ColumnDecimal<Time64>;
 

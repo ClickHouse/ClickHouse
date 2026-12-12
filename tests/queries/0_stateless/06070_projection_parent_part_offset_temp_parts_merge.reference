@@ -1,0 +1,5 @@
+mutation	10000	10000
+merge	10000	10000
+no sorting key merge	10000	10000
+no sorting key delete	8571	8571
+no sorting key merge with drops	8571	8571

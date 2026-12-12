@@ -6,8 +6,10 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
+#include <optional>
 #include <type_traits>
 #include <unordered_map>
+#include <Common/LoggingFormatStringHelpers.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
@@ -79,6 +81,10 @@ enum class FilterResult
 
 /// True if the subtree can produce totals, also through a remote server, the query result cache or a nested plan.
 [[nodiscard]] bool canProduceTotals(QueryPlan::Node & root);
+
+/// The reason `make_distributed_plan` cannot distribute the plan, or nullopt.
+[[nodiscard]] std::optional<PreformattedMessage>
+getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings);
 
 [[nodiscard]] bool dagContainsNonReadySet(const ActionsDAG & dag);
 

@@ -52,10 +52,12 @@ $CLICKHOUSE_CLIENT --allow_delta_lake_writes=0 --query "INSERT INTO src VALUES (
 versions
 $CLICKHOUSE_CLIENT --query "SELECT count() AS src_rows FROM src; SELECT count() AS delta_rows FROM dl"
 
+# EMPTY: no refresh at creation, which would run once the first timeslot (2070-01-01 for EVERY 100 YEAR) has passed;
+# the views refresh only on SYSTEM REFRESH VIEW.
 # enable_parallel_replicas = 0 in the refresh definitions: https://github.com/ClickHouse/ClickHouse/issues/120714
 echo "-- refreshable MV APPEND TO delta with the setting off in its definition: the refresh fails, nothing committed"
 $CLICKHOUSE_CLIENT --query "
-    CREATE MATERIALIZED VIEW rmv_nosetting REFRESH EVERY 100 YEAR SETTINGS refresh_retries = 0 APPEND TO dl
+    CREATE MATERIALIZED VIEW rmv_nosetting REFRESH EVERY 100 YEAR SETTINGS refresh_retries = 0 APPEND TO dl EMPTY
     AS SELECT id + 1000 AS id, s FROM src SETTINGS allow_delta_lake_writes = 0, enable_parallel_replicas = 0;
     SYSTEM REFRESH VIEW rmv_nosetting;
     SYSTEM WAIT VIEW rmv_nosetting;
@@ -66,7 +68,7 @@ versions
 echo "-- refreshable MV APPEND TO delta with the setting on in its definition: one version per refresh,"
 echo "-- triggered from a session that has writes off"
 $CLICKHOUSE_CLIENT --allow_delta_lake_writes=0 --query "
-    CREATE MATERIALIZED VIEW rmv REFRESH EVERY 100 YEAR SETTINGS refresh_retries = 0 APPEND TO dl
+    CREATE MATERIALIZED VIEW rmv REFRESH EVERY 100 YEAR SETTINGS refresh_retries = 0 APPEND TO dl EMPTY
     AS SELECT id + 1000 AS id, s FROM src SETTINGS allow_delta_lake_writes = 1, enable_parallel_replicas = 0;
     SYSTEM REFRESH VIEW rmv;
     SYSTEM WAIT VIEW rmv;
