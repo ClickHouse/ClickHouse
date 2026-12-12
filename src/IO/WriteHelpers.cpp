@@ -1,6 +1,7 @@
 #include <IO/WriteHelpers.h>
 #include <Formats/FormatSettings.h>
 #include <base/DecomposedFloat.h>
+#include <Common/ByteSetLookup.h>
 #include <Common/Hex.h>
 #include <Common/formatIPv6.h>
 #include <Common/NaNUtils.h>
@@ -490,26 +491,24 @@ template void writeFloatText(Float64 x, WriteBuffer & buf, const FormatSettings 
 template void writeFloatText(Float32 x, WriteBuffer & buf, const FormatSettings & settings, bool force_decimal_point);
 template void writeFloatText(BFloat16 x, WriteBuffer & buf, const FormatSettings & settings, bool force_decimal_point);
 
+namespace
+{
+
+/// A byte in the set never gets copied verbatim; it always reaches the switch in `writeJSONString`.
+/// 0xE2 is in the set because it leads U+2028 and U+2029: a bulk copy would swallow the lead byte and
+/// emit the sequence raw. Their continuation bytes need not be, being written unchanged either way.
+constexpr auto json_string_stop_sets = []
+{
+    constexpr auto escaped = [](char c) { return static_cast<UInt8>(c) <= 0x1F || c == '"' || c == '\\' || static_cast<UInt8>(c) == 0xE2; };
+    return std::array<ByteSetLookup, 2>{
+        ByteSetLookup::fromPredicate(escaped), ByteSetLookup::fromPredicate([escaped](char c) { return escaped(c) || c == '/'; })};
+}();
+
+}
+
 void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, const FormatSettings & settings)
 {
-    /// A byte with a nonzero entry never gets copied verbatim; it always reaches the switch below.
-    /// 0xE2 needs an entry because it leads U+2028 and U+2029: a bulk copy would swallow the lead byte and
-    /// emit the sequence raw. Their continuation bytes need none, being written unchanged either way.
-    static constexpr auto stop_tables = []
-    {
-        std::array<std::array<UInt8, 256>, 2> tables{};
-        for (auto & table : tables)
-        {
-            for (size_t i = 0; i <= 0x1F; ++i)
-                table[i] = 1;
-            table['"'] = 1;
-            table['\\'] = 1;
-            table[0xE2] = 1;
-        }
-        tables[true]['/'] = 1;
-        return tables;
-    }();
-    const auto & stop = stop_tables[settings.json.escape_forward_slashes];
+    const auto & stop = json_string_stop_sets[settings.json.escape_forward_slashes];
 
     writeChar('"', buf);
 
@@ -517,9 +516,7 @@ void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, co
 
     while (true)
     {
-        const char * run_end = it;
-        while (run_end != end && !stop[static_cast<UInt8>(*run_end)])
-            ++run_end;
+        const char * run_end = stop.find<true>(it, end);
 
         if (run_end != it)
         {
@@ -533,37 +530,31 @@ void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, co
         switch (*it)
         {
             case '\b':
-                writeChar('\\', buf);
-                writeChar('b', buf);
+                buf.write("\\b", 2);
                 break;
             case '\f':
-                writeChar('\\', buf);
-                writeChar('f', buf);
+                buf.write("\\f", 2);
                 break;
             case '\n':
-                writeChar('\\', buf);
-                writeChar('n', buf);
+                buf.write("\\n", 2);
                 break;
             case '\r':
-                writeChar('\\', buf);
-                writeChar('r', buf);
+                buf.write("\\r", 2);
                 break;
             case '\t':
-                writeChar('\\', buf);
-                writeChar('t', buf);
+                buf.write("\\t", 2);
                 break;
             case '\\':
-                writeChar('\\', buf);
-                writeChar('\\', buf);
+                buf.write("\\\\", 2);
                 break;
             case '/':
                 if (settings.json.escape_forward_slashes)
-                    writeChar('\\', buf);
-                writeChar('/', buf);
+                    buf.write("\\/", 2);
+                else
+                    writeChar('/', buf);
                 break;
             case '"':
-                writeChar('\\', buf);
-                writeChar('"', buf);
+                buf.write("\\\"", 2);
                 break;
             default:
                 UInt8 c = *it;

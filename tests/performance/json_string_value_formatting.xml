@@ -32,5 +32,13 @@
     <!-- Scope control: every one of those values through a format that does not use this function, so it must not move -->
     <query>SELECT count() FROM json_string_value_formatting WHERE NOT ignore(formatRow('TSV', clean, escaped, separator, escape_heavy, doc)) SETTINGS max_threads = 1</query>
 
+    <create_query>CREATE TABLE json_string_value_formatting_short (short String, medium String) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO json_string_value_formatting_short SELECT leftPad(toString(number), 12, 'x'), leftPad(toString(number), 18, 'x') FROM numbers(5000000)</fill_query>
+    <!-- 12 bytes, shorter than one block: still searched byte by byte. `toJSONString` adds no per-row cost of an output format -->
+    <query>SELECT count() FROM json_string_value_formatting_short WHERE NOT ignore(toJSONString(short)) SETTINGS max_threads = 1</query>
+    <!-- 18 bytes: just over one block -->
+    <query>SELECT count() FROM json_string_value_formatting_short WHERE NOT ignore(toJSONString(medium)) SETTINGS max_threads = 1</query>
+
     <drop_query>DROP TABLE IF EXISTS json_string_value_formatting</drop_query>
+    <drop_query>DROP TABLE IF EXISTS json_string_value_formatting_short</drop_query>
 </test>
