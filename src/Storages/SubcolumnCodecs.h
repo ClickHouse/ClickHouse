@@ -3,8 +3,6 @@
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Parsers/IAST_fwd.h>
 
-#include <functional>
-
 namespace DB
 {
 
@@ -28,11 +26,11 @@ void validateColumnCodecs(ColumnsDescription & columns, const CodecValidationSet
 /// enumerate it.
 ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substream_path, const ColumnDescription & column);
 
-/// Gives each column of a projection or a patch part (`part_columns`) the codecs declared for the table column it stores.
-/// The writer of such a part keeps only their generic and encryption codecs. `get_table_name` maps the names.
-void copyColumnCodecs(
-    ColumnsDescription & part_columns,
-    const ColumnsDescription & table_columns,
-    const std::function<String(const String &)> & get_table_name = {});
+/// Gives a column of a projection or a patch part (`part_column`) the codecs declared for the table column it stores,
+/// adapted to the type of the part column. The writer of such a part keeps only their generic and encryption codecs.
+void setPartColumnCodecs(ColumnDescription & part_column, const ColumnDescription & table_column);
+
+/// The same for every column of `part_columns` that has a table column of the same name.
+void setPartColumnCodecs(ColumnsDescription & part_columns, const ColumnsDescription & table_columns);
 
 }

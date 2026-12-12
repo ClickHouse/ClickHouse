@@ -259,12 +259,45 @@ ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substr
     }
 
     /// No declared subcolumn covers this stream. A table column with subcolumn codecs has no column codec, so the stream
-    /// uses the default codec of the part; a column of a patch or a projection part can have both, see `copyColumnCodecs`.
+    /// uses the default codec of the part; a column of a patch or a projection part can have both, see `setPartColumnCodecs`.
     return column.codec;
 }
 
-void copyColumnCodecs(ColumnsDescription & part_columns, const ColumnsDescription & table_columns,
-                      const std::function<String(const String &)> & get_table_name)
+void setPartColumnCodecs(ColumnDescription & part_column, const ColumnDescription & table_column)
+{
+    if (!table_column.codec && table_column.subcolumn_codecs.empty())
+        return;
+
+    /// A type change leaves a patch part with the values of the old type.
+    const DataTypePtr part_type = part_column.type;
+
+    ASTPtr codec;
+    if (table_column.codec)
+        codec = part_type->equals(*table_column.type) ? table_column.codec->clone()
+                                                      : selectForDeclaredType(table_column.codec, table_column.type);
+
+    SubcolumnCodecsDescription subcolumn_codecs;
+    for (const auto & [subcolumn_name, subcolumn_codec] : table_column.subcolumn_codecs)
+    {
+        const DataTypePtr declared_type = table_column.type->tryGetSubcolumnType(subcolumn_name);
+        const DataTypePtr part_subcolumn_type = part_type->tryGetSubcolumnType(subcolumn_name);
+        ASTPtr part_codec = part_subcolumn_type && declared_type && part_subcolumn_type->equals(*declared_type)
+            ? subcolumn_codec->clone()
+            : selectForDeclaredType(subcolumn_codec, declared_type);
+
+        if (part_subcolumn_type)
+            subcolumn_codecs.set(subcolumn_name, std::move(part_codec));
+        /// A type change can rename a tuple element that the part keeps under its old name: the streams that no
+        /// declaration covers get the codec of the renamed element, an encrypting one if several are renamed.
+        else if (!codec || (!isEncrypting(codec) && isEncrypting(part_codec)))
+            codec = std::move(part_codec);
+    }
+
+    part_column.codec = std::move(codec);
+    part_column.subcolumn_codecs = std::move(subcolumn_codecs);
+}
+
+void setPartColumnCodecs(ColumnsDescription & part_columns, const ColumnsDescription & table_columns)
 {
     /// The names are collected first, because `modify` changes the container.
     Names names;
@@ -272,42 +305,8 @@ void copyColumnCodecs(ColumnsDescription & part_columns, const ColumnsDescriptio
         names.push_back(column.name);
 
     for (const auto & name : names)
-    {
-        const auto * table_column = table_columns.tryGet(get_table_name ? get_table_name(name) : name);
-        if (!table_column || (!table_column->codec && table_column->subcolumn_codecs.empty()))
-            continue;
-
-        /// A type change leaves a patch part with the values of the old type.
-        const DataTypePtr part_type = part_columns.get(name).type;
-
-        ASTPtr codec;
-        if (table_column->codec)
-            codec = part_type->equals(*table_column->type) ? table_column->codec->clone()
-                                                           : selectForDeclaredType(table_column->codec, table_column->type);
-
-        SubcolumnCodecsDescription subcolumn_codecs;
-        for (const auto & [subcolumn_name, subcolumn_codec] : table_column->subcolumn_codecs)
-        {
-            const DataTypePtr declared_type = table_column->type->tryGetSubcolumnType(subcolumn_name);
-            const DataTypePtr part_subcolumn_type = part_type->tryGetSubcolumnType(subcolumn_name);
-            ASTPtr part_codec = part_subcolumn_type && declared_type && part_subcolumn_type->equals(*declared_type)
-                ? subcolumn_codec->clone()
-                : selectForDeclaredType(subcolumn_codec, declared_type);
-
-            if (part_subcolumn_type)
-                subcolumn_codecs.set(subcolumn_name, std::move(part_codec));
-            /// A type change can rename a tuple element that the part keeps under its old name: the streams that no
-            /// declaration covers get the codec of the renamed element, an encrypting one if several are renamed.
-            else if (!codec || (!isEncrypting(codec) && isEncrypting(part_codec)))
-                codec = std::move(part_codec);
-        }
-
-        part_columns.modify(name, [&](ColumnDescription & column)
-        {
-            column.codec = std::move(codec);
-            column.subcolumn_codecs = std::move(subcolumn_codecs);
-        });
-    }
+        if (const auto * table_column = table_columns.tryGet(name))
+            part_columns.modify(name, [&](ColumnDescription & column) { setPartColumnCodecs(column, *table_column); });
 }
 
 }

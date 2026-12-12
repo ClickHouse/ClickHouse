@@ -618,7 +618,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         }
     }
 
-    copyColumnCodecs(metadata_columns, columns);
+    setPartColumnCodecs(metadata_columns, columns);
     metadata.setColumns(std::move(metadata_columns));
     metadata.setVirtuals(createProjectionVirtuals(partition_key));
 

@@ -16228,7 +16228,7 @@ MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(cons
       */
     auto patch_metadata_with_version = std::make_shared<StorageInMemoryMetadata>(*patch_metadata.metadata);
     patch_metadata_with_version->setMetadataVersion(metadata_snapshot->getMetadataVersion());
-    copyColumnCodecs(patch_metadata_with_version->columns, metadata_snapshot->getColumns());
+    setPartColumnCodecs(patch_metadata_with_version->columns, metadata_snapshot->getColumns());
     patch_metadata.metadata = std::move(patch_metadata_with_version);
 
     return {std::move(pipeline), std::move(patch_metadata)};
