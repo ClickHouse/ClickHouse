@@ -47,6 +47,7 @@ public:
     }
 
     [[nodiscard]] bool isDeterministic() const override { return false; }
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnConfiguration; }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 

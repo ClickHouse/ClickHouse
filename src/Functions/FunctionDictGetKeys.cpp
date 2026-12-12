@@ -308,6 +308,7 @@ public:
     bool isVariadic() const override { return false; }
 
     bool isDeterministic() const override { return false; }
+    FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnUserDefinedObject; }
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 

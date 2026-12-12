@@ -4,7 +4,13 @@
 #include <Functions/castNestedResult.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <DataTypes/DataTypeDate.h>
+#include <DataTypes/DataTypeDate32.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeInterval.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -15,6 +21,7 @@
 #include <Interpreters/Context.h>
 #include <IO/ReadBufferFromMemory.h>
 
+#include <algorithm>
 #include <optional>
 
 namespace DB
@@ -559,6 +566,65 @@ FunctionBaseDynamicAdaptor::FunctionBaseDynamicAdaptor(
         return_type = makeNullableSafe(type);
     else
         return_type = make_intrusive<DataTypeDynamic>(result_max_dynamic_type);
+}
+
+
+FunctionStability FunctionBaseDynamicAdaptor::getStability(const ColumnsWithTypeAndName & arguments_) const
+{
+    /// Empty arguments stand for any arguments.
+    if (arguments_.size() != arguments.size())
+        return function_overload_resolver->getStability({});
+
+    /// The types of every `Dynamic` argument are tried below together with the types of the others, which is
+    /// exponential in their number. With many of them, answer for any arguments instead.
+    static constexpr size_t max_dynamic_arguments_to_analyze = 2;
+    const size_t num_dynamic_arguments = std::ranges::count_if(
+        arguments_, [](const ColumnWithTypeAndName & argument) { return isDynamic(argument.type); });
+    if (num_dynamic_arguments > max_dynamic_arguments_to_analyze)
+        return function_overload_resolver->getStability({});
+
+    /// The `Dynamic` type itself is not a type of a known kind, so it is the least stable case for the functions
+    /// that recognize the types where they are stable.
+    FunctionStability res = function_overload_resolver->getStability(arguments_);
+
+    /// The types for which the functions depend on a time zone the most: the points in time without a time zone,
+    /// which take the default one, the dates, which some functions turn into points in time, and the text, which is
+    /// parsed in a time zone, and the intervals of days and longer, whose addition to a point in time depends on the time zone
+    /// (in the arithmetic of two `Dynamic` arguments, the interval is in a `Dynamic` too). As in `FunctionBaseVariantAdaptor::getStability`, ask the function that is built for the type,
+    /// because only it knows its stability. If another argument is a `Variant` or a `Dynamic` too, the built function
+    /// is an adaptor for it again.
+    const DataTypes types_of_value =
+    {
+        make_intrusive<DataTypeDateTime>(),
+        make_intrusive<DataTypeDateTime64>(DataTypeDateTime64::default_scale),
+        make_intrusive<DataTypeDate>(),
+        make_intrusive<DataTypeDate32>(),
+        make_intrusive<DataTypeString>(),
+        make_intrusive<DataTypeInterval>(IntervalKind::Kind::Day),
+        make_intrusive<DataTypeInterval>(IntervalKind::Kind::Month),
+    };
+
+    ColumnsWithTypeAndName arguments_for_type = arguments_;
+    for (const auto & type : types_of_value)
+    {
+        arguments_for_type[dynamic_argument_index] = {nullptr, type, arguments_[dynamic_argument_index].name};
+
+        FunctionBasePtr function;
+        try
+        {
+            function = function_overload_resolver->build(arguments_for_type);
+        }
+        catch (const Exception & e)
+        {
+            /// The function does not take a value of this type, so it is never calculated for it.
+            if (!isTypeMismatchError(e.code()))
+                throw;
+            continue;
+        }
+
+        res |= function->getStability(arguments_for_type);
+    }
+    return res;
 }
 
 }

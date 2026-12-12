@@ -80,6 +80,8 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    /// The lemmatizers are loaded from the files listed in the server configuration.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnConfiguration; }
 
     [[nodiscard]] String getSignatureString() const override
     {

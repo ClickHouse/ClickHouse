@@ -262,12 +262,48 @@ public:
     }
 };
 
+/// Collect the functions that are not `Stable` from the source expressions of the constants that the analyzer
+/// folded: the actions keep only their results, but the stored definition of the expression evaluates them again.
+static void collectUnstableFunctionsInQueryTree(const QueryTreeNodePtr & node, bool inside_constant, UnstableFunctions & res)
+{
+    checkStackSize();
+
+    if (const auto * constant_node = node->as<ConstantNode>())
+    {
+        if (constant_node->hasSourceExpression())
+            collectUnstableFunctionsInQueryTree(constant_node->getSourceExpression(), /* inside_constant */ true, res);
+        return;
+    }
+
+    if (node->as<QueryNode>() || node->as<UnionNode>())
+        return;
+
+    if (inside_constant)
+    {
+        if (const auto * function_node = node->as<FunctionNode>())
+        {
+            if (const auto function = function_node->getFunction())
+            {
+                const auto stability = function->getStability(function_node->getArgumentColumns());
+                UnstableFunction unstable_function{function->getName(), stability};
+                if (stability != FunctionStability::Stable && !std::ranges::contains(res, unstable_function))
+                    res.push_back(std::move(unstable_function));
+            }
+        }
+    }
+
+    for (const auto & child : node->getChildren())
+        if (child)
+            collectUnstableFunctionsInQueryTree(child, inside_constant, res);
+}
+
 static CoreAnalysisResult buildExpressionCoreDAG(
     const ASTPtr & expression_ast,
     const NamesAndTypesList & available_columns,
     const ContextPtr & context,
     bool build_subquery_sets,
-    const std::optional<Names> & identifier_typo_hint_columns = {})
+    const std::optional<Names> & identifier_typo_hint_columns = {},
+    UnstableFunctions * unstable_functions_in_folded_constants = nullptr)
 {
     /// Ensure the AST is an expression list, because QueryNode projection expects a ListNode.
     ASTPtr expr_list_ast = expression_ast;
@@ -439,6 +475,9 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     expression_list = query_node->getProjectionNode();
 
     AssertNoAggregatesOrWindowsVisitor().visit(expression_list);
+
+    if (unstable_functions_in_folded_constants)
+        collectUnstableFunctionsInQueryTree(expression_list, /* inside_constant */ false, *unstable_functions_in_folded_constants);
 
     RebuildFunctionsWithContextVisitor(context).visit(expression_list);
 
@@ -756,6 +795,16 @@ static void applyASTNamingAndAppendSourceColumns(
 
     for (const auto * input : inputs_to_add)
         outputs.push_back(input);
+}
+
+UnstableFunctions collectUnstableFunctionsInFoldedConstants(
+    const ASTPtr & expression_ast,
+    const NamesAndTypesList & available_columns,
+    const ContextPtr & context)
+{
+    UnstableFunctions res;
+    buildExpressionCoreDAG(expression_ast, available_columns, context, /* build_subquery_sets */ false, {}, &res);
+    return res;
 }
 
 ActionsDAG analyzeExpressionToActionsDAG(

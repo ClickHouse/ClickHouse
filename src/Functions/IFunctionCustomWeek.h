@@ -40,6 +40,12 @@ public:
         return true;
     }
 
+    /// The week of a `Date` or a `Date32` is the same in every time zone, and the other arguments are converted with one.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return getStabilityOfDateTimeFunction(arguments, /*time_zone_arg_num=*/ 2, /*datetime_arg_num=*/ 0, /*uses_time_zone_for_dates=*/ false);
+    }
+
     [[nodiscard]] bool hasInformationAboutMonotonicity() const override { return Transform::hasMonotonicity(); }
 
     [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override

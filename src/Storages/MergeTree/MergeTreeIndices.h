@@ -2,6 +2,7 @@
 #include "config.h"
 
 #include <Common/Documentation.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <Storages/IndicesDescription.h>
 #include <Interpreters/ActionsDAG.h>
@@ -467,6 +468,9 @@ void ginIndexValidator(const IndexDescription & index, bool is_stored_definition
 
 MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
 void textIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
+/// The transform expressions of a text index (`preprocessor` and `postprocessor`), each with the columns that it reads:
+/// the index expression is replaced by a column of its type in the preprocessor and by a `String` token in the postprocessor.
+VectorWithMemoryTracking<std::pair<ASTPtr, NamesAndTypesList>> getTextIndexTransformExpressions(const IndexDescription & index);
 
 String getIndexFileName(const String & index_name, bool escape_filename);
 

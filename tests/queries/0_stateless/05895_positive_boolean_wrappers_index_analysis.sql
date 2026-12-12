@@ -1,4 +1,7 @@
 -- Random settings limits: use_query_condition_cache=(0, 0); force_primary_key_reverse_order=(0, 0)
+-- The keys below convert to or from a text, which depends on the settings of a query.
+SET allow_unstable_functions_in_keys = 1;
+
 -- The granule counts below assume ascending keys: a descending key moves the boundary granule.
 -- The analyzer removes `= true`, `!= false`, `IN (true)` and `IS TRUE` around a non-Nullable boolean function,
 -- so the primary key, partition and skip indexes see the bare predicate.

@@ -106,6 +106,7 @@
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/RenameColumnVisitor.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionStability.h>
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
@@ -300,6 +301,8 @@ namespace Setting
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool allow_non_metadata_alters;
     extern const SettingsBool allow_suspicious_indexes;
+    extern const SettingsBool allow_time_zone_dependent_functions_in_keys;
+    extern const SettingsBool allow_unstable_functions_in_keys;
     extern const SettingsBool allow_suspicious_ttl_expressions;
     extern const SettingsBool allow_minmax_index_for_json;
     extern const SettingsBool alter_move_to_space_execute_async;
@@ -2525,6 +2528,165 @@ void MergeTreeData::checkKeyExpressionNamesForCollision(const StorageInMemoryMet
             "other when it is written or queried. Rename the column or change the expression. "
             "To suppress this exception, rerun the command with setting 'allow_suspicious_indices = 1'",
             name, owner, backQuote(name));
+    }
+}
+
+void MergeTreeData::checkStabilityOfKeyExpressions(
+    const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata, const ContextPtr & local_context)
+{
+    const Settings & settings = local_context->getSettingsRef();
+    const bool allow_unstable = settings[Setting::allow_unstable_functions_in_keys];
+    const bool allow_time_zone_dependent = settings[Setting::allow_time_zone_dependent_functions_in_keys];
+    if (allow_unstable && allow_time_zone_dependent)
+        return;
+
+    /// The expressions are analyzed again only to see the functions that constant folding hides. The other checks of
+    /// the analysis are done when the expression is defined: a stored aggregate function may need a codec setting that
+    /// the query does not enable.
+    auto analysis_context = Context::createCopy(local_context);
+    analysis_context->setCheckAggregateFunctionsAgainstSettings(false);
+    auto transform_analysis_context = Context::createCopy(Context::getGlobalContextInstance());
+    transform_analysis_context->setCheckAggregateFunctionsAgainstSettings(false);
+
+    using Violations = VectorWithMemoryTracking<std::pair<String, UnstableFunction>>;
+    /// With `only_common`, only a key or an index that `other_metadata` has as well is analyzed: the violations of the old
+    /// metadata only excuse the same ones in the new metadata, and a key or an index that an `ALTER` removes cannot be
+    /// analyzed at all if a dictionary it uses no longer exists.
+    auto get_violations = [&](const StorageInMemoryMetadata & metadata, const StorageInMemoryMetadata * other_metadata, bool only_common)
+    {
+        Violations violations;
+        auto add_function = [&](const String & owner, UnstableFunction function)
+        {
+            /// Only the dependencies that the settings do not allow. A function can have both kinds, such as `toString`
+            /// of a `DateTime64` without a time zone.
+            if (allow_time_zone_dependent)
+                function.stability = withoutTimeZoneDependencies(function.stability);
+            if (allow_unstable)
+                function.stability = function.stability & time_zone_dependencies;
+            if (function.stability == FunctionStability::Stable)
+                return;
+            auto violation = std::make_pair(owner, std::move(function));
+            if (!std::ranges::contains(violations, violation))
+                violations.push_back(std::move(violation));
+        };
+
+        /// The required columns of the actions miss the columns that constant folding removes, such as `b` in `isNull(b)`
+        /// of a non-`Nullable` `b`, so the expression is analyzed again over all the columns of the table.
+        const auto table_columns = metadata.getColumns().get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns());
+
+        auto add = [&](const String & owner, const ExpressionActionsPtr & expression, const ASTPtr & expression_list_ast,
+                       const ASTPtr & other_expression_list_ast)
+        {
+            if (!expression)
+                return;
+            if (only_common && !other_expression_list_ast)
+                return;
+
+            const auto & actions_dag = expression->getActionsDAG();
+            for (auto & function : collectUnstableFunctions(actions_dag))
+                add_function(owner, std::move(function));
+
+            /// The analysis folds the calls with constant arguments into constants, and the actions keep only their results,
+            /// but the stored definition calls the functions again when the table is loaded. Analyze the expression
+            /// once more to see them, if the actions have a constant at all. An expression that the `ALTER` keeps as it is
+            /// has the same functions in the old and in the new metadata, so it is analyzed in neither.
+            const bool has_constants = std::ranges::any_of(
+                actions_dag.getNodes(), [](const ActionsDAG::Node & node) { return node.type == ActionsDAG::ActionType::COLUMN; });
+            if (!has_constants || !expression_list_ast)
+                return;
+            if (other_expression_list_ast
+                && expression_list_ast->formatWithSecretsOneLine() == other_expression_list_ast->formatWithSecretsOneLine())
+                return;
+
+            NamesAndTypesList available_columns = table_columns;
+            for (const auto & column : expression->getRequiredColumnsWithTypes())
+                if (!available_columns.contains(column.name))
+                    available_columns.push_back(column);
+
+            for (auto & function : collectUnstableFunctionsInFoldedConstants(expression_list_ast, available_columns, analysis_context))
+                add_function(owner, std::move(function));
+        };
+
+        auto get_other_index = [&](const String & name) -> const IndexDescription *
+        {
+            if (!other_metadata)
+                return nullptr;
+            for (const auto & index : other_metadata->secondary_indices)
+                if (index.name == name)
+                    return &index;
+            return nullptr;
+        };
+
+        /// The `preprocessor` and the `postprocessor` of a text index are compiled separately from the index expression,
+        /// but they determine the stored tokens as well.
+        auto add_text_index_transforms = [&](const String & owner, const IndexDescription & index, const IndexDescription * other_index)
+        {
+            if (only_common && !other_index)
+                return;
+            /// An index that the `ALTER` keeps as it is has the same functions in the old and in the new metadata.
+            auto format = [](const ASTPtr & ast) { return ast ? ast->formatWithSecretsOneLine() : String{}; };
+            if (other_index && other_index->type == index.type && format(other_index->arguments) == format(index.arguments)
+                && format(other_index->expression_list_ast) == format(index.expression_list_ast))
+                return;
+
+            /// The transforms are analyzed under the global context, as the index compiles them (the privileges to use
+            /// their functions are checked when the index is declared, see `checkTextIndexPreAndPostProcessorPermissions`),
+            /// so that an `ALTER` that keeps them, such as a rename of the column, does not check the privileges again.
+            for (const auto & [transform_ast, transform_columns] : getTextIndexTransformExpressions(index))
+            {
+                const auto transform_dag = analyzeExpressionToActionsDAG(transform_ast, transform_columns, transform_analysis_context);
+                for (auto & function : collectUnstableFunctions(transform_dag))
+                    add_function(owner, std::move(function));
+                for (auto & function : collectUnstableFunctionsInFoldedConstants(transform_ast, transform_columns, transform_analysis_context))
+                    add_function(owner, std::move(function));
+            }
+        };
+
+        add("partition key", metadata.partition_key.expression, metadata.partition_key.expression_list_ast,
+            other_metadata ? other_metadata->partition_key.expression_list_ast : nullptr);
+        /// The primary key is a prefix of the sorting key.
+        add("sorting key", metadata.sorting_key.expression, metadata.sorting_key.expression_list_ast,
+            other_metadata ? other_metadata->sorting_key.expression_list_ast : nullptr);
+        /// The sampling key is one of the elements of the sorting key, unless `compatibility_allow_sampling_expression_not_in_primary_key`
+        /// allows another expression.
+        add("sampling key", metadata.sampling_key.expression, metadata.sampling_key.expression_list_ast,
+            other_metadata ? other_metadata->sampling_key.expression_list_ast : nullptr);
+        add("unique key", metadata.unique_key.expression, metadata.unique_key.expression_list_ast,
+            other_metadata ? other_metadata->unique_key.expression_list_ast : nullptr);
+        for (const auto & index : metadata.secondary_indices)
+        {
+            if (index.isImplicitlyCreated())
+                continue;
+            const String owner = "skip index " + backQuoteIfNeed(index.name);
+            const IndexDescription * other_index = get_other_index(index.name);
+            add(owner, index.expression, index.expression_list_ast, other_index ? other_index->expression_list_ast : nullptr);
+            if (index.type == "text")
+                add_text_index_transforms(owner, index, other_index);
+        }
+        return violations;
+    };
+
+    const Violations old_violations = old_metadata ? get_violations(*old_metadata, &new_metadata, /*only_common=*/ true) : Violations{};
+    for (const auto & violation : get_violations(new_metadata, old_metadata, /*only_common=*/ false))
+    {
+        if (std::ranges::contains(old_violations, violation))
+            continue;
+
+        const auto & [owner, function] = violation;
+        const FunctionStability other_dependencies = withoutTimeZoneDependencies(function.stability);
+        if (other_dependencies == FunctionStability::Stable)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The {} uses the function {}, whose result depends on {}. If the result changes, the data that is already "
+                "written no longer matches the {}. Use the time zone UTC or a time zone with a fixed offset, as the time zone "
+                "of the column or as an argument of the function. "
+                "To suppress this exception, rerun the command with setting 'allow_time_zone_dependent_functions_in_keys = 1'",
+                owner, backQuote(function.name), getFunctionStabilityDependency(function.stability), owner);
+
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The {} uses the function {}, whose result depends on {}. If the result changes, the data that is already "
+            "written no longer matches the {}. "
+            "To suppress this exception, rerun the command with setting 'allow_unstable_functions_in_keys = 1'",
+            owner, backQuote(function.name), getFunctionStabilityDependency(other_dependencies), owner);
     }
 }
 
@@ -7919,6 +8081,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         checkColumnTTLsForKeyColumns(new_metadata, old_metadata);
     if (!is_secondary_replay && !settings[Setting::allow_suspicious_indexes])
         checkKeyExpressionNamesForCollision(new_metadata, &old_metadata);
+    if (!is_secondary_replay)
+        checkStabilityOfKeyExpressions(new_metadata, &old_metadata, local_context);
     if (!is_secondary_replay && !settings[Setting::allow_suspicious_ttl_expressions])
         checkTTLExpressionNamesForCollision(new_metadata, &old_metadata);
 

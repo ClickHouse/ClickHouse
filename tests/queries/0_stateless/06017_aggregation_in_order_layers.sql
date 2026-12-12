@@ -56,6 +56,8 @@ SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
 INSERT INTO t_string SELECT toString(intDiv(number, 10)), number FROM numbers(20000);
 
 -- The stored key is a month name, while the query computes minutes with the same function.
+-- The key depends on a setting on purpose, see `allow_unstable_functions_in_keys`.
+SET allow_unstable_functions_in_keys = 1;
 SET formatdatetime_parsedatetime_m_is_month_name = 1;
 CREATE TABLE t_function_settings (dt DateTime('UTC'), b UInt32) ENGINE = MergeTree ORDER BY (formatDateTime(dt, '%M'), b)
 SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';

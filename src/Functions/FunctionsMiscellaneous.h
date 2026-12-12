@@ -306,6 +306,8 @@ public:
     bool isExpensive() const override { return isLambdaBodyExpensive(*expression_actions); }
     bool hasObservableSideEffects() const override { return isLambdaBodyWithObservableSideEffects(*expression_actions); }
     bool isSuitableForConstantFolding() const override { return isLambdaBodySuitableForConstantFolding(*expression_actions); }
+    /// A lambda is as stable as the least stable function of its body.
+    FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return getExpressionStability(getActionsDAGForSemanticAnalysis()); }
 
     const DataTypes & getArgumentTypes() const override { return argument_types; }
     const DataTypePtr & getResultType() const override { return capture->return_type; }
@@ -457,6 +459,9 @@ public:
     bool hasObservableSideEffects() const override { return isLambdaBodyWithObservableSideEffects(*expression_actions); }
 
     bool isExpensive() const override { return isLambdaBodyExpensive(*expression_actions); }
+
+    /// A lambda is as stable as the least stable function of its body.
+    FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return getExpressionStability(getActionsDAGForSemanticAnalysis()); }
 
     const DataTypes & getArgumentTypes() const override { return capture->captured_types; }
     const DataTypePtr & getResultType() const override { return return_type; }

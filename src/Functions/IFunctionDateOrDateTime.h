@@ -108,6 +108,12 @@ public:
     static constexpr auto name = Transform::name;
     [[nodiscard]] String getName() const override { return name; }
 
+    /// The result is calculated in a time zone, so it is as stable as the time zone. See `getStabilityOfDateTimeFunction`.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return getStabilityOfDateTimeFunction(arguments, /*time_zone_arg_num=*/ 1, /*datetime_arg_num=*/ 0, usesTimeZoneForDates());
+    }
+
     [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
     {
         if constexpr (std::is_same_v<typename Transform::FactorTransform, ZeroTransform>)
@@ -219,6 +225,16 @@ public:
         }
 
         return IFunction::getPreimage(type, point);
+    }
+
+protected:
+    /// Whether the function turns a `Date` or a `Date32` into a point in time, which takes the time zone.
+    /// The calendar functions, such as `toYYYYMM` and `toMonday`, do not: for a date they give the same result
+    /// in every time zone. A transform that does declares `uses_time_zone_for_dates`, and a function
+    /// that returns a date with time overrides this.
+    [[nodiscard]] virtual bool usesTimeZoneForDates() const
+    {
+        return requires { Transform::uses_time_zone_for_dates; };
     }
 };
 

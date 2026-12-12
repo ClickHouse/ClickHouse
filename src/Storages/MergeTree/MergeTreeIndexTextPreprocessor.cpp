@@ -203,6 +203,16 @@ ASTPtr MergeTreeIndexTextPreprocessor::getExpressionAST(const String & col_name)
     return result;
 }
 
+ASTPtr MergeTreeIndexTextPreprocessor::getExpressionASTForIndexColumn(const ASTPtr & expression_ast, const IndexDescription & index_description)
+{
+    return convertASTForIndexColumn(index_description, expression_ast, nullptr);
+}
+
+String MergeTreeIndexTextPreprocessor::getIndexColumnPlaceholderName()
+{
+    return preprocessor_column_name;
+}
+
 ActionsDAG MergeTreeIndexTextPreprocessor::getActionsDAGForColumn(const String & col_name, const DataTypePtr & col_type) const
 {
     return buildActionsDAGFromAST(getExpressionAST(col_name), {{col_name, col_type}});
