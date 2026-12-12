@@ -90,6 +90,11 @@ SELECT arraySort(groupArray(toDecimal64(t64, 3))) FROM remote('127.0.0.2', curre
 SELECT arraySort(groupArray(toDecimal64(t64, 3))) FROM remote('127.0.0.2', currentDatabase(), t_time)
     WHERE t64 < toTime64('999:59:59.999', 3) + 1 AND t64 > toTime64('-999:59:59.999', 3) - 1
     SETTINGS date_time_overflow_behavior = 'throw';
+-- The constant inside the array of `has` (issue #140564).
+SELECT arraySort(groupArray(toInt64(t))) FROM remote('127.0.0.2', currentDatabase(), t_time)
+    WHERE has([addSeconds(toTime64('00:00:00', 3), 3600000)], t);
+SELECT arraySort(groupArray(toDecimal64(t64, 3))) FROM remote('127.0.0.2', currentDatabase(), t_time)
+    WHERE has([toTime64('-999:59:59.999', 3) - 1], t64);
 
 -- The other server computes the value it received, nested in every container.
 SELECT toInt32(materialize(toDate32('9999-12-31') + 1)), toInt32(materialize([toDate32('9999-12-31') + 1])[1]),
