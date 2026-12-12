@@ -18,5 +18,9 @@ SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, `m.keys` Arra
 SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, m Map(String, UInt64), `m.values` Array(UInt64), `m.keys` Array(String)') ORDER BY id;
 SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, `M.values` Array(UInt64), `m.KEYS` Array(String)') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1;
 SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, `m2.values.a` Array(UInt64), `m2.values.b` Array(String)') ORDER BY id;
+SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, `m.size0` UInt64') ORDER BY id;
+SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, `m.key_a` UInt64') ORDER BY id;
+-- Both sides requested whole: the map is decoded with their types, which a natural decode of `t` cannot hold.
+SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, t Nested(keys String, values DateTime64(3, \'UTC\'))') ORDER BY id;
 -- Not a subcolumn of the map: the map is not read (its timestamps are beyond the range of a natural decode).
 SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, `t.q` UInt8') ORDER BY id;
