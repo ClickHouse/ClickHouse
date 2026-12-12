@@ -11,13 +11,17 @@ FILES_DIR="${CLICKHOUSE_USER_FILES_UNIQUE}"
 mkdir -p "${FILES_DIR}"
 USER_NOFILE="u_nofile_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 USER_WRITE="u_write_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+USER_URL="u_url_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
 ${CLICKHOUSE_CLIENT} -q "
-DROP USER IF EXISTS ${USER_NOFILE}, ${USER_WRITE};
+DROP USER IF EXISTS ${USER_NOFILE}, ${USER_WRITE}, ${USER_URL};
 CREATE USER ${USER_NOFILE} IDENTIFIED WITH no_password;
 CREATE USER ${USER_WRITE} IDENTIFIED WITH no_password;
+CREATE USER ${USER_URL} IDENTIFIED WITH no_password;
 GRANT CREATE TEMPORARY TABLE ON *.* TO ${USER_NOFILE}, ${USER_WRITE};
 GRANT WRITE ON FILE TO ${USER_WRITE};
+GRANT CREATE TEMPORARY TABLE ON *.* TO ${USER_URL};
+GRANT READ ON URL TO ${USER_URL};
 "
 
 # Prints what one query left on disk. The no-side-effect half of every denial is asserted with it:
@@ -41,6 +45,18 @@ recording_select() {
                    input_format_parallel_parsing = $2, max_parsing_threads = 2"
 }
 
+# The source is this server's own HTTP endpoint: SELECT '1,1\n2,x\n3,3' FORMAT RawBLOB.
+CSV_URL="http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT%20%271%2C1%5Cn2%2Cx%5Cn3%2C3%27%20FORMAT%20RawBLOB"
+
+# $1: the errors file name (empty: do not record errors).
+cluster_select() {
+    local record=""
+    [ -n "$1" ] && record=", input_format_record_errors_file_path = '${FILES_DIR}/$1.csv'"
+    echo "SELECT * FROM urlCluster('test_shard_localhost', '${CSV_URL}', CSV, 'a UInt8, b UInt8') ORDER BY a
+          SETTINGS input_format_allow_errors_num = 4${record},
+                   input_format_parallel_parsing = 0"
+}
+
 echo '--- fixture control: a direct write into the FILE source is refused'
 ${CLICKHOUSE_CLIENT} --user "${USER_NOFILE}" -q \
     "INSERT INTO FUNCTION file('${FILES_DIR}/direct.csv', CSV, 'x UInt8') VALUES (1)" 2>&1 | grep -o -m1 '(ACCESS_DENIED)'
@@ -55,6 +71,13 @@ state nofile_serial
 echo '--- no FILE grant, input_format_parallel_parsing = 1'
 ${CLICKHOUSE_CLIENT} --user "${USER_NOFILE}" -q "$(recording_select nofile_parallel 1)" 2>&1 | grep -o -m1 '(ACCESS_DENIED)'
 state nofile_parallel
+
+echo '--- no FILE grant, no bad row'
+${CLICKHOUSE_CLIENT} --user "${USER_NOFILE}" -q "
+    SELECT * FROM format(CSV, 'a UInt8, b UInt8', '1,1\n3,3') ORDER BY a
+    SETTINGS input_format_allow_errors_num = 4, input_format_record_errors_file_path = '${FILES_DIR}/nofile_clean.csv',
+             input_format_parallel_parsing = 0" 2>&1 | grep -o -m1 '(ACCESS_DENIED)'
+state nofile_clean
 
 echo '--- WRITE ON FILE, input_format_parallel_parsing = 0'
 ${CLICKHOUSE_CLIENT} --user "${USER_WRITE}" -q "$(recording_select write_serial 0)"
@@ -73,5 +96,12 @@ ${CLICKHOUSE_CURL} -sS --get "${CLICKHOUSE_URL}&user=${USER_WRITE}" --data-urlen
     grep -o -m1 'method GET implies readonly'
 state http_get
 
-${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS ${USER_NOFILE}, ${USER_WRITE}"
+echo '--- READ ON URL, urlCluster without recording errors'
+${CLICKHOUSE_CLIENT} --user "${USER_URL}" -q "$(cluster_select '')"
+
+echo '--- READ ON URL, urlCluster'
+${CLICKHOUSE_CLIENT} --user "${USER_URL}" -q "$(cluster_select url_cluster)" 2>&1 | grep -o -m1 '(ACCESS_DENIED)'
+state url_cluster
+
+${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS ${USER_NOFILE}, ${USER_WRITE}, ${USER_URL}"
 rm -rf "${FILES_DIR}"

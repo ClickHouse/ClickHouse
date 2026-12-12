@@ -9,6 +9,9 @@ absent
 --- no FILE grant, input_format_parallel_parsing = 1
 (ACCESS_DENIED)
 absent
+--- no FILE grant, no bad row
+(ACCESS_DENIED)
+absent
 --- WRITE ON FILE, input_format_parallel_parsing = 0
 1	1
 3	3
@@ -22,4 +25,10 @@ recorded
 absent
 --- WRITE ON FILE, HTTP GET
 method GET implies readonly
+absent
+--- READ ON URL, urlCluster without recording errors
+1	1
+3	3
+--- READ ON URL, urlCluster
+(ACCESS_DENIED)
 absent
