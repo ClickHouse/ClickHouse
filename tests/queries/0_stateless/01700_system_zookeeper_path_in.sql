@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-shared-merge-tree
+-- Tags: zookeeper, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test reads the nodes of `ReplicatedMergeTree` in Keeper
 -- no-shared-merge-tree: depend on replicated merge tree zookeeper structure
 
 DROP TABLE IF EXISTS sample_table;

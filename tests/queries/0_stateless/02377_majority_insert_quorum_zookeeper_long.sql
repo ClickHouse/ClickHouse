@@ -1,4 +1,5 @@
--- Tags: long, zookeeper, no-replicated-database, no-shared-merge-tree, no-async-insert
+-- Tags: long, zookeeper, no-replicated-database, no-shared-merge-tree, no-async-insert, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `select_sequential_consistency` is not supported
 
 -- no-replicated-database:
 --   The number of replicas is doubled, so `SYSTEM STOP FETCHES` stop not enough replicas.

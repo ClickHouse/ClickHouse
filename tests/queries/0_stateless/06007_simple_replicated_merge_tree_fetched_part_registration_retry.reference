@@ -1,0 +1,11 @@
+A part of the common set
+a2	1
+the request of the replica has failed	1
+the quorum is reached
+A source part of a merge
+b1	2	2
+b2	2	2
+the request of the replica has failed	1
+the quorum is reached
+b1	1	2
+b2	1	2

@@ -1,4 +1,5 @@
--- Tags: long, zookeeper, no-replicated-database, no-polymorphic-parts, no-random-merge-tree-settings, no-shared-merge-tree, no-async-insert
+-- Tags: long, zookeeper, no-replicated-database, no-polymorphic-parts, no-random-merge-tree-settings, no-shared-merge-tree, no-async-insert, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test checks the requests of `ReplicatedMergeTree` to Keeper
 -- Tag no-replicated-database: Fails due to additional replicas or shards
 -- no-shared-merge-tree: depends on structure in zookeeper of replicated merge tree
 -- no-async-insert: Test expects new part for each insert
@@ -35,8 +36,8 @@ query_ids as
 select type, has_watch, op_num, replace(path, toString(serverUUID()), '<uuid>'), is_ephemeral, is_sequential, if(startsWith(path, '/clickhouse/sessions'), 1, version), requests_size, request_idx, error, watch_type,
        watch_state, path_created, stat_version, stat_cversion, stat_dataLength, stat_numChildren
 from system.zookeeper_log
-where event_time>=cutoff_time and (session_id, xid) in (
-    select session_id, xid from system.zookeeper_log where event_time>=cutoff_time
+where event_date >= yesterday() and event_time>=cutoff_time and (session_id, xid) in (
+    select session_id, xid from system.zookeeper_log where event_date >= yesterday() and event_time>=cutoff_time
     and path='/test/01158/' || currentDatabase() || '/rmt/replicas/1/parts/all_0_0_0'
     and (query_id='' or query_id in query_ids)
 )
@@ -52,8 +53,8 @@ query_ids as
 select type, has_watch, op_num, path, is_ephemeral, is_sequential, version, requests_size, request_idx, error, watch_type,
        watch_state, path_created, stat_version, stat_cversion, stat_dataLength, stat_numChildren
 from system.zookeeper_log
-where event_time>=cutoff_time and (session_id, xid) in (
-    select session_id, xid from system.zookeeper_log where event_time>=cutoff_time
+where event_date >= yesterday() and event_time>=cutoff_time and (session_id, xid) in (
+    select session_id, xid from system.zookeeper_log where event_date >= yesterday() and event_time>=cutoff_time
     and path like '/test/01158/' || currentDatabase() || '/rmt/blocks/%'
     and op_num not in (1, 12, 500)
     and (query_id='' or query_id in query_ids)

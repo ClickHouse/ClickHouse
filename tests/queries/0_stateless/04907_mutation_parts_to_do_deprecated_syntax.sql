@@ -1,4 +1,5 @@
--- Tags: replica, no-replicated-database, no-shared-merge-tree
+-- Tags: replica, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test uses the replication queue (`system.replication_queue`)
 -- Tag no-replicated-database: Old syntax is not allowed
 -- Tag no-shared-merge-tree: Old syntax is not allowed
 

@@ -1,0 +1,5 @@
+rows on the replica that has fetched the part	1
+lost parts	1
+rows after the part is lost	0
+detached parts	all_0_0_0
+rows after the data is inserted again	1

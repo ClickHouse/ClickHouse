@@ -1,4 +1,5 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `REPLACE PARTITION` and `ATTACH PARTITION FROM` are not supported
 
 DROP TABLE IF EXISTS test_alter_attach_01901S;
 DROP TABLE IF EXISTS test_alter_attach_01901D;

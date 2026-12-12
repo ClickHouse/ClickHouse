@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test reads the nodes of `ReplicatedMergeTree` in Keeper
 # no-shared-merge-tree: the part's node under `replicas/<r>/parts/` that the test removes by hand
 #   is a `ReplicatedMergeTree` structure, and the entry it then watches is a `ReplicatedMergeTree`
 #   queue entry; neither exists when the engine is substituted.

@@ -1,4 +1,5 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test counts the tables by the name of the engine
 -- Tag zookeeper: the inner tables are argument-less replicated tables using the default replica path.
 
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier} FORMAT Null;

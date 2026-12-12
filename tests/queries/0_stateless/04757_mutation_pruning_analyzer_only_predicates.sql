@@ -1,4 +1,5 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test checks `block_numbers.partition_id` in `system.mutations`, and the mutations of this engine are not bound to partitions
 -- Mutation predicates that only the query-tree analyzer can resolve (e.g. qualified column
 -- names) must be accepted by the partition pruning analysis too, since the analysis runs
 -- before the mutation and follows the same analyzer selection as the mutation execution.

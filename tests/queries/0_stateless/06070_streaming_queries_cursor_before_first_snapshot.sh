@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree
+# Tags: zookeeper, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: streaming queries are not supported
 
 # A streaming read started before its first snapshot still resumes from its cursor. `SYSTEM STOP PULLING REPLICATION LOG`
 # holds back the first snapshot of `r2`, and the read limit makes the source wake up while it waits.

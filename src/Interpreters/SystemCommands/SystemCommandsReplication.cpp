@@ -17,6 +17,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageQueryRunner.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/StorageSimpleReplicatedMergeTree.h>
 #include <base/defines.h>
 #include <base/scope_guard.h>
 #include <base/sleep.h>
@@ -180,7 +181,8 @@ StoragePtr ReplicationCommands::doRestartReplica(const StorageID & replica, bool
 
     /// The resolved pointer must not outlive this check. `waitDetachedTableNotInUse` below waits
     /// for the last reference to the detached table to be released.
-    if (!castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load))
+    if (!castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load)
+        && !castStorage<StorageSimpleReplicatedMergeTree>(table, DeferredTable::Load))
     {
         if (throw_on_error)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, table_is_not_replicated.data(), replica.getNameForLogs());
@@ -368,7 +370,8 @@ void ReplicationCommands::restartReplicas()
 
         for (auto it = elem.second->getTablesIterator(getContext()); it->isValid(); it->next())
         {
-            if (castStorage<StorageReplicatedMergeTree>(it->table(), DeferredTable::Skip))
+            if (castStorage<StorageReplicatedMergeTree>(it->table(), DeferredTable::Skip)
+                || castStorage<StorageSimpleReplicatedMergeTree>(it->table(), DeferredTable::Skip))
             {
                 if (!access_is_granted_globally && !access->isGranted(AccessType::SYSTEM_RESTART_REPLICA, elem.first, it->name()))
                 {
@@ -599,6 +602,22 @@ bool trySyncReplica(StoragePtr table, SyncReplicaMode sync_replica_mode, const s
         auto sync_timeout = context_->getSettingsRef()[Setting::receive_timeout].totalMilliseconds();
         context_->onQueryExecutionStarted();
         if (!storage_replicated->waitForProcessingQueue(sync_timeout, sync_replica_mode, src_replicas))
+        {
+            LOG_ERROR(log, "SYNC REPLICA {}: Timed out.", table_id_.getNameForLogs());
+            throw Exception(
+                ErrorCodes::TIMEOUT_EXCEEDED,
+                "SYNC REPLICA {}: command timed out. "
+                "See the 'receive_timeout' setting",
+                table_id_.getNameForLogs());
+        }
+        LOG_TRACE(log, "SYNC REPLICA {}: OK", table_id_.getNameForLogs());
+    }
+    else if (auto * storage_simple_replicated = castStorage<StorageSimpleReplicatedMergeTree>(table, DeferredTable::Load).get())
+    {
+        LOG_TRACE(log, "Waiting for the replica to obtain all parts of the common set of parts");
+        auto sync_timeout = context_->getSettingsRef()[Setting::receive_timeout].totalMilliseconds();
+        context_->onQueryExecutionStarted();
+        if (!storage_simple_replicated->waitForReplicaToSync(sync_replica_mode, src_replicas, sync_timeout, context_))
         {
             LOG_ERROR(log, "SYNC REPLICA {}: Timed out.", table_id_.getNameForLogs());
             throw Exception(

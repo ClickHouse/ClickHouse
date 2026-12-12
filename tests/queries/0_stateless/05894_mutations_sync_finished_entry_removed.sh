@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest, no-replicated-database, no-shared-merge-tree, zookeeper
+# Tags: no-parallel, no-fasttest, no-replicated-database, no-shared-merge-tree, zookeeper, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test waits for a fail point of `ReplicatedMergeTree`
 # no-parallel, no-fasttest: the fail points are server-wide and pause the first query that reaches them.
 # no-replicated-database: a mutation of a MergeTree table goes through the DDL queue of the database there,
 # so the query paused on the fail point blocks the queue, and the next mutation cannot be started.

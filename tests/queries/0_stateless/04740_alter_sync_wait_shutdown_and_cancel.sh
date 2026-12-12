@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: long, replica, zookeeper, no-shared-merge-tree, no-replicated-database
+# Tags: long, replica, zookeeper, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: `SYSTEM STOP PULLING REPLICATION LOG` does nothing: there is no replication log
 # no-replicated-database: creates two explicit replicas (r1, r2) sharing one ZooKeeper path,
 #                         and the replica name is rewritten under a Replicated database
 

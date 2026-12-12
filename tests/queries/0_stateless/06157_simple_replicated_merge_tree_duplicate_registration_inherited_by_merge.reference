@@ -1,0 +1,8 @@
+parts	1	replicas that have some rows of the result	1
+FAULT_INJECTED
+r2	1
+parts	1	replicas that have some rows of the result	1
+r2 after it is loaded again	1
+the quorum is reached
+r2	2
+r1	2

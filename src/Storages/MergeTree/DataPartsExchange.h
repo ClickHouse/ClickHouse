@@ -22,18 +22,19 @@ namespace zkutil
 namespace DB
 {
 
-class StorageReplicatedMergeTree;
 class ReadWriteBufferFromHTTP;
 
 namespace DataPartsExchange
 {
 
-/** Service for sending parts from the table *ReplicatedMergeTree.
+/** Service for sending parts from the table *ReplicatedMergeTree to the other replicas of the table.
+  * The storage provides what is specific to it through the hooks of `MergeTreeData`,
+  * see `MergeTreeData::getSendsThrottler` and the methods next to it.
   */
 class Service final : public InterserverIOEndpoint
 {
 public:
-    explicit Service(StorageReplicatedMergeTree & data_);
+    explicit Service(MergeTreeData & data_);
 
     Service(const Service &) = delete;
     Service & operator=(const Service &) = delete;
@@ -51,9 +52,9 @@ private:
         bool from_remote_disk,
         bool send_projections);
 
-    /// StorageReplicatedMergeTree::shutdown() waits for all parts exchange handlers to finish,
+    /// The `shutdown` method of the storage waits for all parts exchange handlers to finish,
     /// so Service will never access dangling reference to storage
-    StorageReplicatedMergeTree & data;
+    MergeTreeData & data;
     LoggerPtr log;
 };
 
@@ -62,7 +63,7 @@ private:
 class Fetcher final : private boost::noncopyable
 {
 public:
-    explicit Fetcher(StorageReplicatedMergeTree & data_);
+    explicit Fetcher(MergeTreeData & data_);
 
     /// Downloads a part to tmp_directory. If to_detached - downloads to the `detached` directory.
     std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> fetchSelectedPart(
@@ -123,7 +124,7 @@ private:
        MergeTreeData::DataPart::Checksums & checksums,
        ThrottlerPtr throttler);
 
-    StorageReplicatedMergeTree & data;
+    MergeTreeData & data;
     LoggerPtr log;
 };
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 # no-shared-merge-tree: FETCH PARTITION is not supported by SharedMergeTree
 # no-replicated-database: the test creates replicas with explicit Keeper paths and replica names
 # `FETCH PARTITION` and `FETCH PART` copy base parts only, and a patch part - which holds an

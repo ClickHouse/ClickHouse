@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database, no-shared-mergetree
+# Tags: no-replicated-database, no-shared-mergetree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test checks the names of parts, and the block numbers of this engine are common for all partitions
 # no-replicated-database: test relies on system.part_log but mutation can be executed on the second replica
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

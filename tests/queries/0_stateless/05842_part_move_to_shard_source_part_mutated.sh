@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-fasttest
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-fasttest, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: `MOVE PARTITION TO SHARD` is not supported
 # Tag zookeeper: ReplicatedMergeTree and the part move entries live in Keeper.
 # Tag no-shared-merge-tree: SharedMergeTree does not move parts between shards.
 # Tag no-replicated-database: the test detaches and attaches replicated tables itself.

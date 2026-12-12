@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-shared-merge-tree, no-replicated-database, no-parallel-replicas
+# Tags: no-shared-merge-tree, no-replicated-database, no-parallel-replicas, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test uses the identifiers of mutations, and the identifier of a mutation of this engine is its block number
 # no-shared-merge-tree - this test relies that there are different
 # parts on different replicas which is inapplicable for SharedMergeTree.
 # no-replicated-database: fails due to additional replicas or shards.

@@ -23,6 +23,7 @@
 #include <Storages/MergeTree/extractZooKeeperPathFromReplicatedTableDef.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/StorageSimpleReplicatedMergeTree.h>
 #include <base/pathToString.h>
 #include <base/scope_guard.h>
 #include <Common/Macros.h>
@@ -202,6 +203,12 @@ void DropReplicaCommands::dropReplica(ASTSystemQuery & query)
                     local_replica_name = storage_replicated->getReplicaName();
                     local_zookeeper_name = storage_replicated->getZooKeeperName();
                 }
+                else if (auto * storage_simple_replicated = castStorage<StorageSimpleReplicatedMergeTree>(table, DeferredTable::Skip).get())
+                {
+                    local_zookeeper_path = storage_simple_replicated->getZooKeeperPath();
+                    local_replica_name = storage_simple_replicated->getReplicaName();
+                    local_zookeeper_name = storage_simple_replicated->getZooKeeperName();
+                }
                 else
                 {
                     continue;
@@ -238,16 +245,37 @@ void DropReplicaCommands::dropReplica(ASTSystemQuery & query)
         if (zookeeper->exists(remote_replica_path + "/is_active"))
             throw Exception(ErrorCodes::TABLE_WAS_NOT_DROPPED, "Can't remove replica: {}, because it's active", query.replica);
 
-        TableZnodeInfo info;
-        info.path = query.replica_zk_path;
-        info.replica_name = query.replica;
-        StorageReplicatedMergeTree::dropReplica(zookeeper, info, log);
+        /// A table with the `SimpleReplicatedMergeTree` engine has another structure in Keeper.
+        if (zookeeper->exists(query.replica_zk_path + "/block_number"))
+        {
+            StorageSimpleReplicatedMergeTree::dropReplica(zookeeper, query.replica_zk_path, query.replica, log);
+        }
+        else
+        {
+            TableZnodeInfo info;
+            info.path = query.replica_zk_path;
+            info.replica_name = query.replica;
+            StorageReplicatedMergeTree::dropReplica(zookeeper, info, log);
+        }
         LOG_INFO(log, "Dropped replica {}", remote_replica_path);
     }
 }
 
 bool DropReplicaCommands::dropStorageReplica(const String & query_replica, const StoragePtr & storage)
 {
+    if (auto * storage_simple_replicated = castStorage<StorageSimpleReplicatedMergeTree>(storage, DeferredTable::Load).get())
+    {
+        if (query_replica == storage_simple_replicated->getReplicaName())
+            throw Exception(ErrorCodes::TABLE_WAS_NOT_DROPPED,
+                            "We can't drop local replica, please use `DROP TABLE` if you want "
+                            "to clean the data and drop this replica");
+
+        auto zookeeper = getContext()->getDefaultOrAuxiliaryZooKeeper(storage_simple_replicated->getZooKeeperName());
+        StorageSimpleReplicatedMergeTree::dropReplica(zookeeper, storage_simple_replicated->getZooKeeperPath(), query_replica, log);
+        LOG_TRACE(log, "Dropped replica {} of {}", query_replica, storage->getStorageID().getNameForLogs());
+        return true;
+    }
+
     /// Dropping a replica from Keeper is what the command asks for, so loading the table is warranted.
     auto * storage_replicated = castStorage<StorageReplicatedMergeTree>(storage, DeferredTable::Load).get();
     if (!storage_replicated)
@@ -356,7 +384,9 @@ DatabasePtr DropReplicaCommands::restoreDatabaseFromKeeperPath(
         }
 
         const String & engine_name = create_query_ast->storage->engine->name;
-        if (!engine_name.starts_with("Replicated") || !engine_name.ends_with("MergeTree"))
+        const bool has_replica_in_keeper = (engine_name.starts_with("Replicated") || engine_name.starts_with("SimpleReplicated"))
+            && engine_name.ends_with("MergeTree");
+        if (!has_replica_in_keeper)
         {
             LOG_TRACE(log, "Engine of the table '{}' is not ReplicatedMergeTree: '{}', skip restoring", table_name, engine_name);
             continue;

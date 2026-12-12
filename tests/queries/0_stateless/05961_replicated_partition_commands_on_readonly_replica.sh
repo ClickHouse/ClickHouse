@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-ordinary-database
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-ordinary-database, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: `MOVE PARTITION TO TABLE` is not supported
 # Tag no-replicated-database, no-ordinary-database: the full-definition ATTACH below needs the explicit UUID of an Atomic database.
 # Tag no-shared-merge-tree: the read-only replica state is ReplicatedMergeTree's.
 # Random settings limits: force_primary_key_reverse_order=(0, 0)

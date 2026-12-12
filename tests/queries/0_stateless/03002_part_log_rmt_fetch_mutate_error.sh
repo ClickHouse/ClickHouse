@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database, no-shared-merge-tree, no-fasttest
+# Tags: no-replicated-database, no-shared-merge-tree, no-fasttest, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test uses the identifiers of mutations, and the identifier of a mutation of this engine is its block number
 # SMT: The merge process is completely different from RMT
 # no-fasttest: Avoid long waits
 

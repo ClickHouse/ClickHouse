@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-shared-merge-tree
+# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test checks the names of parts, and the block numbers of this engine are common for all partitions
 # no-shared-merge-tree -- we have similar tests for SMT
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

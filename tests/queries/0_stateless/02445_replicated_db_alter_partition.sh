@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
-# Tags: no-fasttest
+# Tags: no-fasttest, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: `REPLACE PARTITION` and `ATTACH PARTITION FROM` are not supported
 # no-fasttest: Slow timeouts
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

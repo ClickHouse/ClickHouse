@@ -1832,6 +1832,26 @@ class JobConfigs:
             requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
     )
+    # The tests of `ReplicatedMergeTree` on the experimental `SimpleReplicatedMergeTree` table engine: the server creates
+    # the tables of the `Replicated*MergeTree` family with the `SimpleReplicated*MergeTree` engines (the
+    # `replace_replicated_merge_tree_with_simple_replicated_merge_tree` setting), and `clickhouse-test` runs only the tests
+    # that mention these engines, except for the ones with the `no-simple-replicated-merge-tree` tag. The debug build
+    # checks the invariants (`chassert`, abort on `LOGICAL_ERROR`) on the way. The engine is experimental, so the jobs
+    # do not block the merge.
+    functional_tests_simple_replicated_merge_tree_jobs = common_ft_job_config.set_allow_failure(
+        True
+    ).parametrize(
+        Job.ParamSet(
+            parameter="amd_debug, SimpleReplicatedMergeTree, parallel",
+            runs_on=RunnerLabels.AMD_MEDIUM,
+            requires=[ArtifactNames.CH_AMD_DEBUG],
+        ),
+        Job.ParamSet(
+            parameter="amd_debug, SimpleReplicatedMergeTree, sequential",
+            runs_on=RunnerLabels.AMD_SMALL,
+            requires=[ArtifactNames.CH_AMD_DEBUG],
+        ),
+    )
     # The stateless suite with the clocks of every process shifted to a random time between 2038 and 2080
     # (`MUSL_CLOCK_REALTIME_OFFSET` of the bundled musl, see `choose_clock_offset` in `functional_tests.py`),
     # to find time bombs: code and tests that will break at some date, such as at Y2038. Without `s3 storage`,

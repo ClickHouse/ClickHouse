@@ -1,4 +1,5 @@
--- Tags: replica
+-- Tags: replica, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 
 DROP TABLE IF EXISTS t_lwu_sequential_1 SYNC;
 DROP TABLE IF EXISTS t_lwu_sequential_2 SYNC;

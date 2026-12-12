@@ -1,0 +1,18 @@
+The parts that a replica has to obtain are shown in place of the replication queue
+r1	1	0	1	0	0	0	0	2	2	r1	1
+r2	1	0	1	1	1	0	0	2	2	r2	1
+r2	0
+A mutation is not done on a replica that does not have the rows
+r1	1
+r2	0
+With the FROM modifier, only the data of the specified replicas is waited for
+r2	0
+r2	2	2
+r1	1
+r2	1
+r1	0	0
+r2	0	0
+CHECK TABLE
+1
+1
+1

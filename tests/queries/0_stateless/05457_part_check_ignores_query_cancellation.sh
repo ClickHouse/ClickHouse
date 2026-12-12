@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-random-settings, no-random-merge-tree-settings, no-replicated-database, no-object-storage, no-parallel-replicas, zookeeper, no-shared-merge-tree
+# Tags: no-fasttest, no-parallel, no-random-settings, no-random-merge-tree-settings, no-replicated-database, no-object-storage, no-parallel-replicas, zookeeper, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test is about the thread of `ReplicatedMergeTree` that checks parts
 # no-parallel: enables a global pauseable failpoint which pauses every filesystem cache write on the server.
 # zookeeper: a part check is requested through the broken-part callback, which only `ReplicatedMergeTree` installs.
 # no-shared-merge-tree: the table pins a private cache disk, and SharedMergeTree requires a keeper-metadata disk.

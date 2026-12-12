@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-parallel, no-replicated-database
+# Tags: zookeeper, no-shared-merge-tree, no-parallel, no-replicated-database, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: `REPLACE PARTITION` and `ATTACH PARTITION FROM` are not supported
 # no-parallel: the profile events are global, so other tests must not fetch parts at the same time.
 # no-replicated-database: it replaces the ZooKeeper path and the replica name, so r1 and r2 are not replicas of one table.
 
