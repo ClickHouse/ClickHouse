@@ -946,6 +946,14 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
         return DecimalField<Time64>(Time64(local_seconds * to_scale_multiplier + fraction_to), time64_type.getScale());
     }
+    if (!strict && (which_type.isTime() || which_type.isTime64()) && (which_from_type.isDate() || which_from_type.isDate32()))
+    {
+        /// A date has no time of day, so it becomes midnight, as `CAST` gives. `strict` (`IN` sets) keeps the branches
+        /// below to agree with a set from a subquery, which converts `Time` to `Date` and reads `24:00:00` as `1970-01-02`.
+        if (which_type.isTime())
+            return static_cast<Int64>(0);
+        return DecimalField<Time64>(Time64(0), static_cast<const DataTypeTime64 &>(type).getScale());
+    }
     if (which_type.isTime() && which_from_type.isDate())
     {
         return static_cast<const DataTypeTime &>(type).getTimeZone().fromDayNum(DayNum(static_cast<DayNum::UnderlyingType>(src.safeGet<UInt64>())));
