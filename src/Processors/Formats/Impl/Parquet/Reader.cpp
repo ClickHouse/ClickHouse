@@ -3327,7 +3327,8 @@ void Reader::setRangeFromStatistics(
     }
 
     const bool stats_usable
-        = (!min || column_info.decoder.decodeField(*min, /*is_max=*/ false, *column_info.decoded_type, output_block_type, range.left))
+        = (!min || !max || !column_info.decoder.statsInverted(*min, *max))
+        && (!min || column_info.decoder.decodeField(*min, /*is_max=*/ false, *column_info.decoded_type, output_block_type, range.left))
         && (!max || column_info.decoder.decodeField(*max, /*is_max=*/ true, *column_info.decoded_type, output_block_type, range.right));
 
     if (!stats_usable || !adjustRangeFromIndexIfNeeded(range, column_info, can_be_null))
