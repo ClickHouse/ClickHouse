@@ -961,7 +961,7 @@ void DatabaseOrdinary::stopLoading()
     stop_load_table.clear();
 }
 
-void DatabaseOrdinary::waitTablesStarted(const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name, bool no_throw) const
+void DatabaseOrdinary::waitTablesStarted(ContextPtr /*local_context*/, const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name, bool no_throw) const
 {
     LoadTaskPtrs tasks_to_wait;
     {
@@ -983,7 +983,7 @@ DatabaseTablesIteratorPtr DatabaseOrdinary::getTablesIterator(ContextPtr local_c
         // It is important, because otherwise table might be:
         //  - not attached and thus will be missed in the snapshot;
         //  - not started, which is not good for DDL operations.
-        waitTablesStarted(filter_by_table_name, /* no_throw */ false);
+        waitTablesStarted(local_context, filter_by_table_name, /* no_throw */ false);
         return DatabaseWithOwnTablesBase::getTablesIterator(local_context, filter_by_table_name, skip_not_loaded);
     }
 

@@ -40,6 +40,10 @@ $CLICKHOUSE_LOCAL --path "$data_dir" --query "
     CREATE TABLE l.lazy (x UInt64) ENGINE = MergeTree ORDER BY x;
     INSERT INTO l.lazy VALUES (1);
     CREATE TABLE l.failed (x UInt64) ENGINE = Memory SETTINGS max_rows_to_keep = 100;
+    SET allow_deprecated_database_ordinary = 1;
+    CREATE DATABASE ord ENGINE = Ordinary;
+    CREATE TABLE ord.src (x UInt64) ENGINE = MergeTree ORDER BY x;
+    CREATE MATERIALIZED VIEW ord.mv ENGINE = MergeTree ORDER BY x AS SELECT x FROM ord.src;
 "
 
 # A value this version does not know, as in a table created by a newer version. The startup of the views writing
@@ -51,6 +55,8 @@ done
 for f in $(find "$data_dir/store" -name 'failed.sql'); do
     sed -i "s/max_rows_to_keep = 100/max_rows_to_keep = 'many'/" "$f"
 done
+# Only the view fails to load, its inner table `.inner.mv` loads.
+sed -i 's/UInt64/NoSuchType/' "$data_dir/metadata/ord/mv.sql"
 
 error=$($CLICKHOUSE_LOCAL --path "$data_dir" --query "SELECT * FROM a.broken" 2>&1)
 echo "$error" | grep -o -m1 "Unexpected value of MergeTreeObjectSharedDataSerializationVersion: 'from_a_newer_version'"
@@ -99,8 +105,35 @@ $CLICKHOUSE_LOCAL --path "$data_dir" --query "
     SELECT 'no_uuid', name FROM system.tables WHERE database = 'a' AND uuid = toUUID('00000000-0000-0000-0000-000000000000') ORDER BY name;
     SELECT 'by_name', name, total_rows FROM system.tables WHERE database = 'a' AND name = 'broken';
     SELECT 'default', name, engine, loading_error_message != '' FROM system.tables WHERE database = 'default' ORDER BY name;
+    SELECT 'ordinary', name, engine, owner_table FROM system.tables WHERE database = 'ord' ORDER BY name;
+    SELECT * FROM system.tables WHERE database = 'ord' FORMAT Null;
     SELECT * FROM system.iceberg_history FORMAT Null;
     SELECT * FROM system.iceberg_metadata_log_entries FORMAT Null;
 "
 
+restricted_dir="${CLICKHOUSE_TMP}/restricted_${CLICKHOUSE_DATABASE}"
+rm -rf "$restricted_dir"; mkdir -p "$restricted_dir"
+echo '<clickhouse><users_config>users.xml</users_config></clickhouse>' > "$restricted_dir/config.xml"
+cat > "$restricted_dir/users.xml" <<'EOF'
+<clickhouse>
+    <profiles><default/></profiles>
+    <users>
+        <default>
+            <password/>
+            <profile>default</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT SHOW TABLES, SHOW COLUMNS ON a.*</query>
+                <query>GRANT SELECT ON system.tables</query>
+            </grants>
+        </default>
+    </users>
+    <quotas><default/></quotas>
+</clickhouse>
+EOF
+# Database-level grants: the rows are listed, the errors (which can contain other tables' CREATE queries) are not.
+$CLICKHOUSE_LOCAL --path "$data_dir" --config-file "$restricted_dir/config.xml" --query "
+    SELECT 'restricted', name, engine, loading_error_message FROM system.tables WHERE database = 'a' AND name IN ('broken', 'mv') ORDER BY name"
+
 rm -rf "$data_dir"
+rm -rf "$restricted_dir"

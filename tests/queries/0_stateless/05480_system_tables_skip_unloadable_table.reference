@@ -87,3 +87,8 @@ no_uuid	source
 by_name	broken	\N
 default	broken_in_default		1
 default	good_in_default	MergeTree	0
+ordinary	.inner.mv	MergeTree	
+ordinary	mv		
+ordinary	src		
+restricted	broken		
+restricted	mv		

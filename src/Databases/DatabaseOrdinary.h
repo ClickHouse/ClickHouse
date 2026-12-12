@@ -66,7 +66,7 @@ public:
 
     LoadTaskPtr startupDatabaseAsync(AsyncLoader & async_loader, LoadJobSet startup_after, LoadingStrictnessLevel mode) override;
 
-    void waitTablesStarted(const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name, bool no_throw) const override;
+    void waitTablesStarted(ContextPtr local_context, const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name, bool no_throw) const override;
     DatabaseTablesIteratorPtr getTablesIterator(ContextPtr local_context, const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
     DatabaseTablesIteratorPtr getTablesIteratorWithHint(
         ContextPtr local_context,

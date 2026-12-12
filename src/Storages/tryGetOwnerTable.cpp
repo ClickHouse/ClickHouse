@@ -1,5 +1,6 @@
 #include <Storages/tryGetOwnerTable.h>
 
+#include <Common/Exception.h>
 #include <Databases/IDatabase.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -8,6 +9,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int ASYNC_LOAD_WAIT_FAILED;
+}
 
 namespace
 {
@@ -55,9 +61,23 @@ String tryGetOwnerTable(const DatabasePtr & database, const String & table_name,
     {
         /// `.inner.<name>` or `.inner.<kind>.<name>`
         name.remove_prefix(strlen(".inner."));
-        candidates[0] = database->tryGetTable(String{name}, context);
+        /// A candidate that failed to load or start up cannot be checked, so it owns nothing here.
+        auto try_get_candidate = [&](std::string_view candidate_name) -> StoragePtr
+        {
+            try
+            {
+                return database->tryGetTable(String{candidate_name}, context);
+            }
+            catch (const Exception & e)
+            {
+                if (e.code() != ErrorCodes::ASYNC_LOAD_WAIT_FAILED)
+                    throw;
+                return nullptr;
+            }
+        };
+        candidates[0] = try_get_candidate(name);
         if (size_t pos = name.find('.'); pos != std::string_view::npos)
-            candidates[1] = database->tryGetTable(String{name.substr(pos + 1)}, context);
+            candidates[1] = try_get_candidate(name.substr(pos + 1));
     }
 
     const StorageID table_id{database->getDatabaseName(), table_name};

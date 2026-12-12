@@ -174,7 +174,7 @@ ColumnPtr getFilteredTables(
         }
         else
         {
-            database->waitTablesStarted(IDatabase::combineFilters(/* filter_by_table_name */ {}, tables_filter), /* no_throw */ true);
+            database->waitTablesStarted(context, IDatabase::combineFilters(/* filter_by_table_name */ {}, tables_filter), /* no_throw */ true);
             if (engine_column || uuid_column)
             {
                 auto table_it = database->getTablesIteratorWithHint(context,
@@ -312,7 +312,8 @@ StorageSystemTables::StorageSystemTables(const StorageID & table_id_)
         {"definer", make_intrusive<DataTypeString>(), "SQL security definer's name used for the table."},
         {"loading_error_message", make_intrusive<DataTypeString>(),
             "The error that made the loading or the startup of the table fail; such a table is listed without an engine and "
-            "with `NULL` sizes. Empty otherwise. Since version 26.12."
+            "with `NULL` sizes. Empty otherwise, and for a user without `SHOW TABLES` and `SHOW COLUMNS` on all tables. "
+            "Since version 26.12."
         },
 #if CLICKHOUSE_CLOUD
         {"local_group_settings", make_intrusive<DataTypeString>(), "Table settings changed for the replica group of this server with `MODIFY SETTING ... ON LOCAL GROUP`, for example `parts_to_throw_insert = 1000`."},
@@ -439,7 +440,7 @@ protected:
     size_t fillTableNamesOnly(MutableColumns & res_columns)
     {
         databases_cursor.getDatabase()->waitTablesStarted(
-            IDatabase::combineFilters(getFilterByTableName(), tables_filter), /* no_throw */ true);
+            context, IDatabase::combineFilters(getFilterByTableName(), tables_filter), /* no_throw */ true);
         auto table_details = databases_cursor.getDatabase()->getLightweightTablesIteratorWithHint(context,
                                 getFilterByTableName(),
                                 /* skip_not_loaded */ true,
@@ -667,7 +668,7 @@ protected:
             const DatabasePtr & database = databases_cursor.getDatabase();
             if (!databases_cursor.hasTablesIterator())
             {
-                database->waitTablesStarted(IDatabase::combineFilters(getFilterByTableName(), tables_filter), /* no_throw */ true);
+                database->waitTablesStarted(context, IDatabase::combineFilters(getFilterByTableName(), tables_filter), /* no_throw */ true);
                 databases_cursor.setTablesIterator(database->getTablesIteratorWithHint(context,
                         getFilterByTableName(),
                         /* skip_not_loaded */ true,

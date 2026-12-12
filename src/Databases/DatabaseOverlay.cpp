@@ -421,10 +421,10 @@ std::vector<LightWeightTableDetails> DatabaseOverlay::getLightweightTablesIterat
     return result;
 }
 
-void DatabaseOverlay::waitTablesStarted(const FilterByNameFunction & filter_by_table_name, bool no_throw) const
+void DatabaseOverlay::waitTablesStarted(ContextPtr context_, const FilterByNameFunction & filter_by_table_name, bool no_throw) const
 {
     for (const auto & db : databases)
-        db->waitTablesStarted(filter_by_table_name, no_throw);
+        db->waitTablesStarted(context_, filter_by_table_name, no_throw);
 }
 
 VectorWithMemoryTracking<String> DatabaseOverlay::getAllTableNames(ContextPtr context_) const
@@ -764,11 +764,11 @@ StoragePtr DatabaseOverlayReadOnly::tryGetTable(const String & table_name, Conte
     return std::make_shared<StorageAlias>(StorageID(getDatabaseName(), table_name), getContext(), source, table_name);
 }
 
-void DatabaseOverlayReadOnly::waitTablesStarted(const FilterByNameFunction & filter_by_table_name, bool no_throw) const
+void DatabaseOverlayReadOnly::waitTablesStarted(ContextPtr context_, const FilterByNameFunction & filter_by_table_name, bool no_throw) const
 {
     for (const auto & source : source_databases)
         if (auto database = tryGetOverlaySource(source))
-            database->waitTablesStarted(filter_by_table_name, no_throw);
+            database->waitTablesStarted(context_, sourceFilter(source, filter_by_table_name, context_), no_throw);
 }
 
 DatabaseTablesIteratorPtr DatabaseOverlayReadOnly::getTablesIterator(
