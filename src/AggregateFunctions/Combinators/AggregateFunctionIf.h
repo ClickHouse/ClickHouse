@@ -304,6 +304,8 @@ public:
 
     AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
 
+    std::optional<size_t> getNumberOfArgumentsPassedToNestedFunction() const override { return num_arguments - 1; }
+
     /// Only the `Subadditive` bound survives the filtering: a group whose rows all fail the
     /// condition has an untouched nested state, whose value is 0 for the subadditive functions
     /// (`count`, `uniqExact`) - consistent with the bound - but is a bogus default for an extremum.
@@ -314,9 +316,18 @@ public:
         return MergedValueBound::Unknown;
     }
 
+    /// The condition may be a bare `NULL` (processed as false). The other arguments are passed to
+    /// the nested function as is, so the nested function decides which of them may be a bare `NULL`.
     UnorderedSetWithMemoryTracking<size_t> getArgumentsThatCanBeOnlyNull() const override
     {
-        return {num_arguments - 1};
+        auto result = getArgumentsThatCanBeOnlyNullThroughCombinators();
+        result.insert(num_arguments - 1);
+        return result;
+    }
+
+    [[nodiscard]] UnorderedSetWithMemoryTracking<size_t> getArgumentsThatCanBeOnlyNullThroughCombinators() const override
+    {
+        return nested_func->getArgumentsThatCanBeOnlyNullThroughCombinators();
     }
 
 #if USE_EMBEDDED_COMPILER
