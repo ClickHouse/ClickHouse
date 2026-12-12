@@ -8,6 +8,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <Access/ReplicatedAccessStorage.h>
+#include <Access/Role.h>
 #include <Access/User.h>
 #include <Common/logger_useful.h>
 #include <Core/ServerSettings.h>
@@ -510,6 +511,22 @@ BlockIO InterpreterCreateUserQuery::execute()
                 implicit_no_password_allowed, no_password_allowed,
                 plaintext_password_allowed, getContext()->getServerSettings()[ServerSetting::max_authentication_methods_per_user]);
             new_users.emplace_back(std::move(new_user));
+        }
+
+        /// `GRANTEES` can name the users being created, so it is resolved after the insertion.
+        /// Check the other names here, otherwise an unknown name leaves the users created.
+        if (query.grantees && !query.grantees->id_mode)
+        {
+            for (const auto & grantee_names : {query.grantees->names, query.grantees->except_names})
+            {
+                if (!grantee_names)
+                    continue;
+                for (const auto & grantee_name : grantee_names->toStrings())
+                {
+                    if (std::find(names.begin(), names.end(), grantee_name) == names.end() && !access_control.find<User>(grantee_name))
+                        access_control.getID<Role>(grantee_name);
+                }
+            }
         }
 
         std::vector<UUID> ids;
