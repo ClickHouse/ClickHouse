@@ -9250,6 +9250,17 @@ void StorageReplicatedMergeTree::forgetPartition(const ASTPtr & partition, Conte
     zkutil::ZooKeeperPtr zookeeper = getZooKeeperAndAssertNotReadonly();
 
     String partition_id = getPartitionIDFromQuery(partition, query_context);
+
+    /// A patch part of the partition on any replica would be applied to new parts, whose block numbers restart from 0.
+    for (const auto & patch_part : getPatchParts(getPartsOfAllReplicas(zookeeper, zookeeper_path, format_version)))
+    {
+        if (isPatchForPartition(MergeTreePartInfo::fromPartName(patch_part, format_version), partition_id))
+            throw Exception(ErrorCodes::CANNOT_FORGET_PARTITION,
+                "Partition {} is not empty: it has patch part {}, which is removed in background "
+                "when the MergeTree setting `remove_unused_patch_parts` is enabled",
+                partition_id, patch_part);
+    }
+
     String block_numbers_path = zkutil::joinZooKeeperPath(zookeeper_path, "block_numbers");
     String partition_path = zkutil::joinZooKeeperPath(block_numbers_path, partition_id);
 
