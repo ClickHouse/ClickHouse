@@ -7341,9 +7341,12 @@ void StorageMergeTree::restoreDataFromBackup(RestorerFromBackup & restorer, cons
     /// object storage prefix under `leader_election` — long before `attachRestoredParts`
     /// publishes anything. Without this check a follower could write the whole backup into
     /// another node's shared prefix and be rejected only at the final publish.
-    /// Only the leadership half of `assertNotReadonly` is checked here: `table_readonly` is
-    /// checked by `restoreDataFromBackupAtEpoch`, which admits a read-only table that the
-    /// `RESTORE` itself has created (`create_table = 'create'`).
+    /// The setting `table_readonly` is not checked here: `restoreDataFromBackupAtEpoch` checks it
+    /// and admits a read-only table that the `RESTORE` itself has created (`create_table = 'create'`).
+    /// A table on a static storage cannot take the restored parts in any case, so it is rejected
+    /// here, before anything is written.
+    if (isStaticStorage())
+        throw Exception(ErrorCodes::TABLE_IS_PERMANENTLY_READ_ONLY, "Table is in readonly mode: it is on a static storage");
     if (leader_election_ptr)
         leader_election_ptr->assertIsLeaderAndWritable();
 
