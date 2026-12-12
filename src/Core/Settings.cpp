@@ -10569,13 +10569,14 @@ The automatic decision on whether to use parallel replicas (see `automatic_paral
         {"24.11", false, true, "Use local plan for local replica in a query with parallel replicas"}, \
         {"24.10", false, true, "Use local plan for local replica in a query with parallel replicas"}, \
         {"24.9", false, false, "Use local plan for local replica in a query with parallel replicas"}) \
-    DECLARE(Bool, parallel_replicas_plan_based, false, R"(
-Decide whether and where to use parallel replicas by analyzing the query plan, as opposed to the query-tree-based analysis. As a result, a plan fragment is sent to the remote replicas instead of a SQL query. Experimental.
+    DECLARE(Bool, parallel_replicas_plan_based, true, R"(
+Decide whether and where to use parallel replicas by analyzing the query plan, as opposed to the query-tree-based analysis. As a result, a plan fragment is sent to the remote replicas instead of a SQL query.
 
 The replicas accept a plan fragment from another server only if the cluster in [cluster_for_parallel_replicas](#cluster_for_parallel_replicas) has a `secret`, the same on all its servers, or if they enable the server setting `process_query_plan_packet`. Otherwise a query that uses parallel replicas fails with `SUPPORT_IS_DISABLED`. For a `Distributed` table or the `cluster` and `remote` table functions over a named cluster, it is that cluster that needs the `secret`.
 
 Has no effect on a distributed `INSERT SELECT` ([parallel_distributed_insert_select](#parallel_distributed_insert_select) = 2), which ships the whole `INSERT` as a query to every replica: a replica executing that query reads with the query-tree-based implementation, so the initiator, taking part as one more replica, uses it too.
-)", EXPERIMENTAL, \
+)", 0, \
+        {"26.12", false, true, "Enable plan-based parallel replicas by default."}, \
         {"26.7", false, false, "New setting"}) \
     DECLARE(Bool, parallel_replicas_allow_merge_tables, false, R"(
 Allow reading from a `Merge` table with parallel replicas. Effective only together with [parallel_replicas_plan_based](#parallel_replicas_plan_based): the read from the `Merge` table is expanded into a union of the reads from the underlying `MergeTree` tables, which is then distributed like any other union. A `Merge` table is left to a single replica when any of its underlying tables cannot be read that way (a non-`MergeTree` table, a `FINAL` read). Set it to `false` to read every `Merge` table on a single replica, as before the support was added. Experimental.
@@ -11667,10 +11668,6 @@ Name of the named collection used by the text AI functions (`aiGenerate`, `aiCla
 Name of the named collection used by the embedding functions (`aiEmbed`, `aiSimilarity`) when the call does not pass `credentials` in its parameter map. Empty means no default: such calls must pass `credentials` explicitly. These functions take `model` as a required positional argument, not from the named collection. Kept separate from `ai_function_text_default_credentials` because an embeddings endpoint differs from a chat one.
 )", BETA, \
         {"26.8", "", "", "New setting"}) \
-    DECLARE(Bool, ai_function_allow_insecure_endpoint, false, R"(
-If false (default), AI functions refuse to use a named-collection `endpoint` that would send prompts and API keys over an unencrypted connection to a remote host: any non-HTTPS endpoint whose host is not loopback is rejected with an exception. Loopback endpoints (e.g. a local `http://localhost` model server) are always allowed. Set to true to permit plaintext `http://` endpoints on remote hosts.
-)", BETA, \
-        {"26.8", true, false, "AI functions now reject insecure (http) endpoints to remote hosts by default."}) \
     DECLARE(Bool, use_ai_call_result_cache, true, R"(
 When enabled, an AI function reuses a response that the server already received for the same request of the same user, in this or an earlier query, instead of sending the request to the provider again. Requests with a non-zero `temperature` are always sent. The size of the cache is set by the server setting [`ai_call_result_cache_size`](/reference/settings/server-settings/settings).
 )", BETA, \
@@ -12256,7 +12253,7 @@ Serialize the distributed query plan for execution at replicas.
 )", PRIVATE_PREVIEW, \
         {"26.4", false, false, "New setting to serialize distributed plan for replicas"}) \
     DECLARE(String, distributed_plan_worker_cluster, "", R"(
-Name of the stateless-worker cluster to execute this query's distributed plan on. The empty default selects the pre-configured default cluster; other clusters are configured under `stateless_worker_client.clusters`.
+Name (or configured alias) of the stateless-worker cluster to execute this query's distributed plan on. The empty default selects the pre-configured default cluster; other clusters are configured under `stateless_worker_client.clusters`.
 )", PRIVATE_PREVIEW, \
         {"26.11", "", "", "New setting to select the stateless worker cluster for distributed plan execution."}) \
     DECLARE(Bool, distributed_plan_join_runtime_filters, false, R"(
@@ -12519,6 +12516,42 @@ Enable table function `eval`.
 )", EXPERIMENTAL, allow_experimental_eval_table_function, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_eval_table_function`."}, \
         {"26.7", false, false, "New setting to enable the experimental table function `eval`."}) \
+    DECLARE(Bool, allow_experimental_gpu_aggregation, false, R"(
+Compute a `GROUP BY` over a `MergeTree` table on a CUDA GPU: the compressed blocks of the columns are sent to the device,
+which decompresses them, evaluates the `PREWHERE`, computes the aggregated expressions and groups the rows, and only the
+groups are sent back. `EXPLAIN` shows `ReadFromGPUCompressedColumns` and `GPUAggregating` when the device is used.
+
+The device takes `sum`, `min`, `max`, `count` and `avg` (the last two only with `GROUP BY`) of numeric columns, or of
+expressions of them, grouped by integer or `String` columns, over wide parts. The rest - other aggregate functions,
+`Nullable`, `Decimal` and `LowCardinality` columns, sums of `Float32`, `min` and `max` of floats, `ROLLUP`, `CUBE`,
+`GROUPING SETS`, `FINAL`, sampling, mutations not yet materialized, distributed queries - is aggregated on the CPU, so the
+setting changes where a query is computed, not what it returns. A sum of floats adds the values in another order than
+the CPU, so its last bits can differ.
+
+Requires a build with `-DENABLE_GPU=1`. A query the device takes fails on a machine without a usable device.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New experimental setting to compute supported aggregations on a GPU."}) \
+    DECLARE(UInt64, gpu_aggregation_batch_bytes, 256 * 1024 * 1024, R"(
+The most compressed bytes of the columns that a reader of `allow_experimental_gpu_aggregation` sends to the device at
+once, as one batch it decompresses and groups. Batches are smaller where those of all the readers would take more than
+an eighth of the memory of the device.
+)", EXPERIMENTAL, \
+        {"26.12", 268435456, 268435456, "New experimental setting, the batch size of the GPU aggregation."}) \
+    DECLARE(Bool, gpu_aggregation_hash_table, true, R"(
+Whether a `GROUP BY` that `allow_experimental_gpu_aggregation` runs over keys of integers, at most 8 bytes together, goes
+into one hash table on the device (`CucoGroupBy`), which the batches of every stream add to at once, rather than through
+cuDF, which groups each batch apart and merges them.
+)", EXPERIMENTAL, \
+        {"26.12", true, true, "New experimental setting, a `GROUP BY` on the GPU of integer keys in one hash table."}) \
+    DECLARE(UInt64, gpu_aggregation_readers, 0, R"(
+How many threads read the parts of a `GROUP BY` that `allow_experimental_gpu_aggregation` runs. 0 takes as many as the
+read of the parts on the CPU would have, see `max_threads`.
+
+The threads take the parts in tasks of a few batches, whichever is free first. A thread copies the compressed blocks of a
+task into pinned host memory, and its batches are decompressed and grouped on the device as it reads them, with as many
+grouping lanes on the device as there are readers, up to eight.
+)", EXPERIMENTAL, \
+        {"26.12", 0, 0, "New experimental setting, the number of threads that read parts for a GPU aggregation; 0 takes as many as the read on the CPU would have."}) \
     \
     /* ####################################################### */ \
     /* ############ END OF EXPERIMENTAL FEATURES ############# */ \
@@ -12810,7 +12843,10 @@ Enable table function `eval`.
         {"26.5", false, false, "New setting to allow `include` in dynamic disk configuration (the `disk()` function). Disabled by default."}) \
     MAKE_OBSOLETE(M, Bool, dynamic_disk_allow_from_zk, false, \
         {"26.12", false, false, "Obsolete setting: `from_zk` substitutions in the dynamic disk configuration (the `disk` function) have been removed."}, \
-        {"26.5", false, false, "New setting to allow `from_zk` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default."})
+        {"26.5", false, false, "New setting to allow `from_zk` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default."}) \
+    MAKE_OBSOLETE(M, Bool, ai_function_allow_insecure_endpoint, false, \
+        {"26.12", false, false, "Obsolete setting: replaced by the named collection key `allow_insecure_endpoint`."}, \
+        {"26.8", true, false, "AI functions now reject insecure (http) endpoints to remote hosts by default."})
     /** The section above is for obsolete settings. Do not add anything there. */
 #endif /// __CLION_IDE__
 

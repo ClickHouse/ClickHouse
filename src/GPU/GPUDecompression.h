@@ -5,7 +5,7 @@
 #if USE_GPU
 
 #include <GPU/GPUMemory.h>
-#include <GPU/GPUResources.cuh>
+#include <cuda/stream_ref>
 
 #include <memory>
 #include <vector>

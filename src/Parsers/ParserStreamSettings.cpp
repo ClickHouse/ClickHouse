@@ -143,6 +143,50 @@ std::optional<WatermarkSettings> parseWatermarkClause(IParser::Pos & pos, Expect
     return watermark;
 }
 
+bool parseWindowInterval(IParser::Pos & pos, Expected & expected, UInt64 & count, IntervalKind & kind)
+{
+    if (!ParserKeyword{Keyword::INTERVAL}.ignore(pos, expected))
+        return false;
+
+    ASTPtr count_ast;
+    if (!ParserUnsignedInteger{}.parse(pos, count_ast, expected))
+        return false;
+
+    if (!parseIntervalKind(pos, expected, kind))
+        return false;
+
+    count = count_ast->as<ASTLiteral &>().value.safeGet<UInt64>();
+
+    return true;
+}
+
+std::optional<WindowSettings> parseTumbleClause(IParser::Pos & pos, Expected & expected)
+{
+    WindowSettings window;
+    if (!parseWindowInterval(pos, expected, window.size, window.size_kind))
+        return std::nullopt;
+
+    window.slide = window.size;
+    window.slide_kind = window.size_kind;
+
+    return window;
+}
+
+std::optional<WindowSettings> parseHopClause(IParser::Pos & pos, Expected & expected)
+{
+    WindowSettings window;
+    if (!parseWindowInterval(pos, expected, window.size, window.size_kind))
+        return std::nullopt;
+
+    if (!ParserKeyword{Keyword::EVERY}.ignore(pos, expected))
+        return std::nullopt;
+
+    if (!parseWindowInterval(pos, expected, window.slide, window.slide_kind))
+        return std::nullopt;
+
+    return window;
+}
+
 }
 
 bool ParserStreamSettings::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
@@ -151,6 +195,8 @@ bool ParserStreamSettings::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
     ParserKeyword s_unordered{Keyword::UNORDERED};
     ParserKeyword s_cursor{Keyword::CURSOR};
     ParserKeyword s_watermark{Keyword::WATERMARK};
+    ParserKeyword s_tumble{Keyword::TUMBLE};
+    ParserKeyword s_hop{Keyword::HOP};
 
     auto stream_settings = make_intrusive<ASTStreamSettings>();
 
@@ -176,6 +222,23 @@ bool ParserStreamSettings::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
             return false;
 
         stream_settings->setWatermark(std::make_shared<WatermarkSettings>(std::move(watermark.value())));
+    }
+
+    if (s_tumble.ignore(pos, expected))
+    {
+        auto window = parseTumbleClause(pos, expected);
+        if (!window.has_value())
+            return false;
+
+        stream_settings->setWindow(std::make_shared<WindowSettings>(window.value()));
+    }
+    else if (s_hop.ignore(pos, expected))
+    {
+        auto window = parseHopClause(pos, expected);
+        if (!window.has_value())
+            return false;
+
+        stream_settings->setWindow(std::make_shared<WindowSettings>(window.value()));
     }
 
     node = std::move(stream_settings);
