@@ -7,6 +7,7 @@
 
 #include <Access/AccessControl.h>
 #include <Access/ContextAccess.h>
+#include <Access/DefinerDependencies.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 #include <Disks/DiskFromAST.h>
@@ -2631,6 +2632,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     bool is_secondary_query = getContext()->getZooKeeperMetadataTransaction() && !getContext()->getZooKeeperMetadataTransaction()->isInitialQuery();
     auto mode = getTableLoadingStrictnessLevel(create);
+    DefinerHolds definer_holds;
 
     /// A replayed definition stays loadable with the setting off.
     if (isFreshDefinition(mode))
@@ -2651,7 +2653,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     if (create.sql_security)
     {
-        processSQLSecurityOption(getContext(), create.sql_security->as<ASTSQLSecurity &>(), create.is_materialized_view, mode);
+        processSQLSecurityOption(getContext(), create.sql_security->as<ASTSQLSecurity &>(), definer_holds, create.is_materialized_view, mode);
         sql_security_processed = true;
     }
 
@@ -3022,6 +3024,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         auto guard = DatabaseCatalog::instance().getDDLGuard(create.getDatabase(), create.getTable(), database.get());
         assertOrSetUUID(create, database);
         guard->releaseTableLock();
+        definer_holds.keep();
         return database->tryEnqueueReplicatedDDL(
             query_ptr,
             getContext(),
@@ -3035,6 +3038,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (!create.cluster.empty())
     {
         chassert(!ddl_guard);
+        definer_holds.keep();
         return executeQueryOnCluster(create);
     }
 
@@ -4956,7 +4960,8 @@ AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreat
     return required_access;
 }
 
-void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view, LoadingStrictnessLevel mode)
+void InterpreterCreateQuery::processSQLSecurityOption(
+    ContextMutablePtr context_, ASTSQLSecurity & sql_security, DefinerHolds & definer_holds, bool is_materialized_view, LoadingStrictnessLevel mode)
 {
     /// If no SQL security is specified, apply default from default_*_view_sql_security setting.
     if (!sql_security.type)
@@ -5000,6 +5005,7 @@ void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_
     if (sql_security.definer)
     {
         auto definer_name = sql_security.definer->toString();
+        definer_holds.hold(definer_name);
         if (definer_name != current_user_name)
             context_->checkAccess(AccessType::SET_DEFINER, definer_name);
 
@@ -5016,6 +5022,9 @@ void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_
                 new_user->setName(definer_name);
                 new_user->authentication_methods.clear();
                 new_user->authentication_methods.emplace_back(AuthenticationType::NO_AUTHENTICATION);
+                definer_holds.hold(definer_name);
+                if (!access_control.find<User>(definer_name))
+                    definer_holds.created(definer_name);
                 access_control.insertOrReplace(new_user);
             }
         }

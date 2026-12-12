@@ -1,0 +1,26 @@
+-- failed statements
+BAD_ARGUMENTS
+UNKNOWN_TABLE
+UNKNOWN_TABLE
+UNKNOWN_IDENTIFIER
+ACCESS_DENIED
+UNKNOWN_IDENTIFIER
+TABLE_ALREADY_EXISTS
+OK
+NOT_IMPLEMENTED
+UNKNOWN_TABLE
+NOT_IMPLEMENTED
+INCORRECT_QUERY
+[]
+-- created and altered objects
+['alter:definer','alter_on_cluster:definer','final:definer','handler:definer','on_cluster:definer','refreshable:definer','untracked:definer','untracked_alter:definer','view:definer']
+8
+-- a partly applied ALTER keeps the clone its view refers to
+NOT_IMPLEMENTED
+1	1
+1
+-- a failed statement keeps a clone that an object refers to
+UNKNOWN_TABLE
+1
+-- dropping the objects collects their clones, as before
+['partial:definer','untracked:definer','untracked_alter:definer']

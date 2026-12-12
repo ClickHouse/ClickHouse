@@ -2,6 +2,7 @@
 #include <Interpreters/InterpreterFactory.h>
 #include <Parsers/ASTCreateHandlerQuery.h>
 #include <Access/ContextAccess.h>
+#include <Access/DefinerDependencies.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
@@ -423,18 +424,21 @@ bool InterpreterCreateHandlerQuery::hasFullAccessToStore(const ASTCreateHandlerQ
 }
 
 void InterpreterCreateHandlerQuery::checkAccessAndPrepareToStore(
-    ASTCreateHandlerQuery & create, const ContextMutablePtr & current_context, LoadingStrictnessLevel mode)
+    ASTCreateHandlerQuery & create, const ContextMutablePtr & current_context, LoadingStrictnessLevel mode, DefinerHolds & definer_holds)
 {
     validateHandlerQuery(create, current_context);
     /// After the validation, so a rejected handler creates no definer clone of an ephemeral user.
     if (create.sql_security)
         InterpreterCreateQuery::processSQLSecurityOption(
-            current_context, create.sql_security->as<ASTSQLSecurity &>(), /* is_materialized_view= */ false, mode);
+            current_context, create.sql_security->as<ASTSQLSecurity &>(), definer_holds, /* is_materialized_view= */ false, mode);
 }
 
 BlockIO InterpreterCreateHandlerQuery::execute()
 {
     auto current_context = getContext();
+    /// A handler is stored before it is registered as a dependent of its definer.
+    DefinerHolds definer_holds;
+    definer_holds.keep();
 
     const auto updated_query = removeOnClusterClauseIfNeeded(query_ptr, getContext());
     const auto & query = updated_query->as<const ASTCreateHandlerQuery &>();
@@ -472,7 +476,7 @@ BlockIO InterpreterCreateHandlerQuery::execute()
 
         auto create_ast = query.clone();
         auto & create = create_ast->as<ASTCreateHandlerQuery &>();
-        checkAccessAndPrepareToStore(create, current_context, LoadingStrictnessLevel::CREATE);
+        checkAccessAndPrepareToStore(create, current_context, LoadingStrictnessLevel::CREATE, definer_holds);
         factory.createFromSQL(create);
         return {};
     }
@@ -498,7 +502,7 @@ BlockIO InterpreterCreateHandlerQuery::execute()
             if (!processed_sql_security)
             {
                 processed_sql_security = alter.sql_security->clone();
-                InterpreterCreateQuery::processSQLSecurityOption(current_context, processed_sql_security->as<ASTSQLSecurity &>());
+                InterpreterCreateQuery::processSQLSecurityOption(current_context, processed_sql_security->as<ASTSQLSecurity &>(), definer_holds);
             }
             replaceHandlerSQLSecurity(merged, processed_sql_security->clone());
         }
