@@ -45,3 +45,17 @@ SELECT * FROM file(currentDatabase() || '_06155_f.orc', ORC, '`c0.A.b` Date32, `
 -- A whole field that holds a union of structs, next to the union requested with fewer fields of the struct.
 INSERT INTO FUNCTION file(currentDatabase() || '_06155_u.orc', ORC) SELECT tuple(tuple(CAST(CAST(tuple(toDateTime64('2020-01-01 00:00:00', 3, 'UTC'), toDateTime64('2300-01-01 00:00:00', 3, 'UTC')), 'Tuple(a DateTime64(3, \'UTC\'), b DateTime64(3, \'UTC\'))'), 'Variant(Tuple(a DateTime64(3, \'UTC\'), b DateTime64(3, \'UTC\')), String)')))::Tuple(x Tuple(u Variant(Tuple(a DateTime64(3, 'UTC'), b DateTime64(3, 'UTC')), String))) AS s;
 SELECT * FROM file(currentDatabase() || '_06155_u.orc', ORC, '`s.x` Tuple(u Variant(Tuple(a DateTime64(3, \'UTC\'), b DateTime64(3, \'UTC\')), String)), `s.x.u` Variant(Tuple(a DateTime64(3, \'UTC\')), String)');
+
+-- A whole field requested with fewer fields, next to a field that it does not name, in a struct and in a list.
+INSERT INTO FUNCTION file(currentDatabase() || '_06155_w.orc', ORC) SELECT tuple(tuple(toInt32(7), toDateTime64('2300-01-01 00:00:00.123', 3, 'UTC')))::Tuple(x Tuple(a Int32, b DateTime64(3, 'UTC'))) AS s;
+SELECT * FROM file(currentDatabase() || '_06155_w.orc', ORC, '`s.x` Tuple(a Int32), `s.x.b` DateTime64(3, \'UTC\')');
+INSERT INTO FUNCTION file(currentDatabase() || '_06155_a.orc', ORC) SELECT tuple([tuple(toInt32(7), toDateTime64('2300-01-01 00:00:00.123', 3, 'UTC'))])::Tuple(l Array(Tuple(a Int32, b DateTime64(3, 'UTC')))) AS s;
+SELECT * FROM file(currentDatabase() || '_06155_a.orc', ORC, '`s.l` Array(Tuple(a Int32)), `s.l.b` Array(DateTime64(3, \'UTC\'))');
+
+-- `null` is the null map of a struct whose field `Null` holds a timestamp after 2262.
+INSERT INTO FUNCTION file(currentDatabase() || '_06155_z.orc', ORC) SELECT number AS id, [CAST(tuple(toDateTime64('2300-01-01 00:00:00.123', 3, 'UTC')), 'Tuple(`Null` DateTime64(3, \'UTC\'))'), NULL][number + 1] AS d FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_06155_z.orc', ORC, 'id UInt64, `d.null` UInt8') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+
+-- One union field under two spellings that name different fields of its struct.
+INSERT INTO FUNCTION file(currentDatabase() || '_06155_v.orc', ORC) SELECT tuple(CAST(CAST(tuple(toDateTime64('2020-01-01 00:00:00', 3, 'UTC'), toDateTime64('2300-01-01 00:00:00', 3, 'UTC')), 'Tuple(a DateTime64(3, \'UTC\'), b DateTime64(3, \'UTC\'))'), 'Variant(Tuple(a DateTime64(3, \'UTC\'), b DateTime64(3, \'UTC\')), String)'))::Tuple(u Variant(Tuple(a DateTime64(3, 'UTC'), b DateTime64(3, 'UTC')), String)) AS s;
+SELECT * FROM file(currentDatabase() || '_06155_v.orc', ORC, '`s.u` Variant(Tuple(a DateTime64(3, \'UTC\')), String), `s.U` Variant(Tuple(b DateTime64(3, \'UTC\')), String)') SETTINGS input_format_orc_case_insensitive_column_matching = 1;

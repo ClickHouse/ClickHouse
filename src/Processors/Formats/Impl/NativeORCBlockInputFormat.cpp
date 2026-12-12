@@ -4058,11 +4058,10 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                             column_mapper,
                             case_insensitive_matching,
                             field_ids_cache);
-                    nested_tables[resolved_nested_table_name]
-                        = read_nested_table(orc_column_with_type, nested_table_name, nested_table_type, false);
-
                     /// One read decodes a field with one type, so a requested subcolumn whose field is also in another requested
                     /// one (or, for a null map, in a whole requested struct) is read on its own, with only its own fields.
+                    VectorWithMemoryTracking<size_t> own_reads;
+                    bool shared_only_hinted = false;
                     if (!column_mapper && (orc_kind == ORC::STRUCT || orc_kind == ORC::LIST))
                     {
                         VectorWithMemoryTracking<std::pair<const ORC::Type *, bool>> leaves;
@@ -4087,18 +4086,35 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                                     continue;
                                 overlaps = contains(other_leaf, leaf) || (!null_map && contains(leaf, other_leaf));
                             }
-                            if (!overlaps)
-                                continue;
-                            auto type_hint = makeTypeHintFromSubcolumns(
-                                nested_table_name,
-                                orc_column_with_type.second,
-                                {subcolumns[i]},
-                                column_mapper,
-                                case_insensitive_matching,
-                                field_ids_cache);
-                            nested_column_reads[nested_table_name + "." + subcolumns[i].first]
-                                = read_nested_table(orc_column_with_type, nested_table_name, type_hint, true);
+                            if (overlaps)
+                                own_reads.push_back(i);
                         }
+
+                        /// No subcolumn extracted from the shared read needs a field that the hint of a struct does not name if the
+                        /// hint names every subcolumn and no other spelling of the column is extracted from it.
+                        bool other_spelling = false;
+                        for (const auto & name_and_type : header.getNamesAndTypesList())
+                        {
+                            const String table_name = Nested::extractTableName(name_and_type.name);
+                            other_spelling |= case_insensitive_matching && table_name != nested_table_name
+                                && boost::iequals(table_name, nested_table_name);
+                        }
+                        shared_only_hinted = orc_kind == ORC::STRUCT && !other_spelling
+                            && std::ranges::all_of(leaves, [](const auto & leaf_and_null_map) { return leaf_and_null_map.first != nullptr; });
+                    }
+                    nested_tables[resolved_nested_table_name]
+                        = read_nested_table(orc_column_with_type, nested_table_name, nested_table_type, shared_only_hinted);
+                    for (size_t i : own_reads)
+                    {
+                        auto type_hint = makeTypeHintFromSubcolumns(
+                            nested_table_name,
+                            orc_column_with_type.second,
+                            {subcolumns[i]},
+                            column_mapper,
+                            case_insensitive_matching,
+                            field_ids_cache);
+                        nested_column_reads[nested_table_name + "." + subcolumns[i].first]
+                            = read_nested_table(orc_column_with_type, nested_table_name, type_hint, true);
                     }
                 }
 
