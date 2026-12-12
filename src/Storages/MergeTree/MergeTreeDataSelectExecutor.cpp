@@ -719,8 +719,8 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
             boost::intrusive_ptr<ASTFunction> lower_function;
             boost::intrusive_ptr<ASTFunction> upper_function;
 
-            chassert(metadata_snapshot->getSamplingKeyAST() != nullptr);
-            ASTPtr sampling_key_ast = metadata_snapshot->getSamplingKeyAST()->clone();
+            chassert(sampling_key.expression_list_ast && sampling_key.expression_list_ast->children.size() == 1);
+            ASTPtr sampling_key_ast = sampling_key.expression_list_ast->children.front()->clone();
 
             if (has_lower_limit)
             {

@@ -1534,7 +1534,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         {
             if constexpr (is_modulo)
             {
-                function_name = "tupleModuloByNumber";
+                function_name = IsOperation<Op>::modulo_pre_26_9 ? "tupleModuloPre2609ByNumber" : "tupleModuloByNumber";
             }
             else if constexpr (is_int_div)
             {
@@ -3683,6 +3683,8 @@ template <typename LeftColumnType, typename A, typename B>
             constexpr bool op_is_prunable_modulo = (is_modulo || IsOperation<Op>::modulo_or_null || IsOperation<Op>::modulo_legacy)
                 && is_integer<T0> && is_integer<T1>
                 && !modulo_unsigned_operand_too_wide_to_prune
+                /// Widening the pre-26.9 operands can change a persisted key value.
+                && !IsOperation<Op>::modulo_pre_26_9
                 && (sizeof(T0) > sizeof(T1)
                     || (!(is_signed_v<T0> && is_signed_v<T1>) && !(sizeof(T0) == sizeof(T1) && is_signed_v<T1>)));
 

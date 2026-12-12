@@ -5038,6 +5038,11 @@ void InterpreterCreateQuery::convertMergeTreeTableIfPossible(ASTCreateQuery & cr
             "ReplicatedMergeTree. Turn it off with `ALTER TABLE ... MODIFY SETTING table_readonly = 0` first.",
             backQuoteIfNeed(create.getTable()));
 
+    if (MergeTreeSettings::usePre2609ModuloForSortingKey(*create.storage, getContext()))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot convert table {} while `use_pre_26_9_modulo_for_sorting_key` is enabled",
+            backQuoteIfNeed(create.getTable()));
+
     const bool ordinary_database = database->getEngineName() == "Ordinary";
     const bool temporary_uuid = to_replicated && ordinary_database;
     if (temporary_uuid)

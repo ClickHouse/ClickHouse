@@ -63,6 +63,7 @@ struct MinusName { static constexpr auto name = "minus"; };
 struct MultiplyName { static constexpr auto name = "multiply"; };
 struct DivideName { static constexpr auto name = "divide"; };
 struct ModuloName { static constexpr auto name = "modulo"; };
+struct ModuloPre2609Name { static constexpr auto name = "moduloPre2609"; };
 struct PositiveModuloName { static constexpr auto name = "positiveModulo"; };
 struct IntDivName { static constexpr auto name = "intDiv"; };
 struct IntDivOrZeroName { static constexpr auto name = "intDivOrZero"; };
@@ -207,6 +208,7 @@ using FunctionTupleMinus = FunctionTupleOperator<MinusName>;
 using FunctionTupleMultiply = FunctionTupleOperator<MultiplyName>;
 using FunctionTupleDivide = FunctionTupleOperator<DivideName>;
 using FunctionTupleModulo = FunctionTupleOperator<ModuloName>;
+using FunctionTupleModuloPre2609 = FunctionTupleOperator<ModuloPre2609Name>;
 using FunctionTupleIntDiv = FunctionTupleOperator<IntDivName>;
 using FunctionTupleIntDivOrZero = FunctionTupleOperator<IntDivOrZeroName>;
 
@@ -404,6 +406,7 @@ public:
 using FunctionTupleMultiplyByNumber = FunctionTupleOperatorByNumber<MultiplyName>;
 using FunctionTupleDivideByNumber = FunctionTupleOperatorByNumber<DivideName>;
 using FunctionTupleModuloByNumber = FunctionTupleOperatorByNumber<ModuloName>;
+using FunctionTupleModuloPre2609ByNumber = FunctionTupleOperatorByNumber<ModuloPre2609Name>;
 using FunctionTuplePositiveModuloByNumber = FunctionTupleOperatorByNumber<PositiveModuloName>;
 using FunctionTupleIntDivByNumber = FunctionTupleOperatorByNumber<IntDivName>;
 using FunctionTupleIntDivOrZeroByNumber = FunctionTupleOperatorByNumber<IntDivOrZeroName>;
@@ -2260,6 +2263,8 @@ Returns a tuple of the moduli (remainders) of division operations of a tuple and
     FunctionDocumentation::Category category_tupleModuloByNumber = FunctionDocumentation::Category::Tuple;
     FunctionDocumentation documentation_tupleModuloByNumber = {description_tupleModuloByNumber, syntax_tupleModuloByNumber, arguments_tupleModuloByNumber, {}, returned_value_tupleModuloByNumber, examples_tupleModuloByNumber, introduced_in_tupleModuloByNumber, category_tupleModuloByNumber};
     factory.registerFunction<FunctionTupleModuloByNumber>(documentation_tupleModuloByNumber);
+    factory.registerFunction<FunctionTupleModuloPre2609>({});
+    factory.registerFunction<FunctionTupleModuloPre2609ByNumber>({});
 
     /// tuplePositiveModuloByNumber documentation
     FunctionDocumentation::Description description_tuplePositiveModuloByNumber = R"(
