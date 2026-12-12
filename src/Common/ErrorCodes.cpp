@@ -688,6 +688,8 @@
     M(1014, TRANSACTION_ROLLBACK_PARTIAL_FAILURE) \
     M(1015, FILE_CHANGED_DURING_READ) \
     M(1021, AZURE_OBJECT_CHANGED_DURING_READ) \
+    M(1028, ICEBERG_COMMIT_REJECTED) \
+    M(1029, ICEBERG_COMMIT_STATE_UNKNOWN) \
     /* See END */
 
 #ifdef APPLY_FOR_EXTERNAL_ERROR_CODES
@@ -704,7 +706,7 @@ namespace ErrorCodes
     APPLY_FOR_ERROR_CODES(M)
 #undef M
 
-    constexpr ErrorCode END = 1021;
+    constexpr ErrorCode END = 1029;
 
 #if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
     /** One `ErrorPairHolder` per error code, each holding two `Error` structs - the last message,
