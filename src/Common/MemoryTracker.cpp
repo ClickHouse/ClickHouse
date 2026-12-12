@@ -14,6 +14,7 @@
 #include <Common/OvercommitTracker.h>
 #include <Common/PageCache.h>
 #include <Common/IMemoryReleasableCache.h>
+#include <Common/IReleasableMemory.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #if !defined(OS_WINDOWS)
@@ -45,6 +46,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <string>
+#include <thread>
 
 
 namespace
@@ -508,9 +510,19 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
 
             OvercommitResult overcommit_result = OvercommitResult::NONE;
 
+            /// First the memory that the query of this thread can do without: giving it back costs no one else anything.
+            if (releaseMemoryOfCurrentThread())
+            {
+                will_be = amount.load(std::memory_order_relaxed);
+                if (level == VariableContext::Global)
+                    will_be_rss = rss.load(std::memory_order_relaxed);
+                if (will_be <= current_hard_limit && (level != VariableContext::Global || will_be_rss <= current_hard_limit))
+                    overcommit_result = OvercommitResult::MEMORY_FREED;
+            }
+
             /// Try to shrink the userspace page cache.
             DB::PageCache * page_cache_ptr = nullptr;
-            if (level == VariableContext::Global)
+            if (overcommit_result == OvercommitResult::NONE && level == VariableContext::Global)
                 page_cache_ptr = page_cache.load(std::memory_order_relaxed);
             if (page_cache_ptr)
             {
@@ -978,6 +990,92 @@ AllocationTrace MemoryTracker::free(Int64 size, double _sample_probability)
     return loaded_next->free(size, _sample_probability);
 }
 
+
+void MemoryTracker::lockReleasableMemory() noexcept
+{
+    while (releasable_memory_lock.exchange(true, std::memory_order_acquire))
+        while (releasable_memory_lock.load(std::memory_order_relaxed))
+            std::this_thread::yield();
+}
+
+void MemoryTracker::unlockReleasableMemory() noexcept
+{
+    releasable_memory_lock.store(false, std::memory_order_release);
+}
+
+void MemoryTracker::addReleasableMemory(DB::IReleasableMemory & memory) noexcept
+{
+    lockReleasableMemory();
+    memory.next_releasable_memory = releasable_memory.load(std::memory_order_relaxed);
+    releasable_memory.store(&memory, std::memory_order_relaxed);
+    unlockReleasableMemory();
+}
+
+void MemoryTracker::removeReleasableMemory(DB::IReleasableMemory & memory) noexcept
+{
+    /// A release walks the list under the lock, so this waits for the one that has started.
+    lockReleasableMemory();
+    if (releasable_memory.load(std::memory_order_relaxed) == &memory)
+    {
+        releasable_memory.store(memory.next_releasable_memory, std::memory_order_relaxed);
+    }
+    else
+    {
+        for (auto * previous = releasable_memory.load(std::memory_order_relaxed); previous; previous = previous->next_releasable_memory)
+        {
+            if (previous->next_releasable_memory == &memory)
+            {
+                previous->next_releasable_memory = memory.next_releasable_memory;
+                break;
+            }
+        }
+    }
+    memory.next_releasable_memory = nullptr;
+    unlockReleasableMemory();
+}
+
+bool MemoryTracker::releaseMemoryOfCurrentThread()
+{
+    /// The memory is freed on this thread. With the tracking blocked at some level, the trackers of that level would keep
+    /// counting what was freed.
+    if (MemoryTrackerBlockerInThread::getLevel() != VariableContext::Max)
+        return false;
+
+    MemoryTracker * const thread_tracker = DB::CurrentThread::getMemoryTracker();
+
+    /// The memory of the current thread lowers the usage of this tracker only if the thread is charged to it. A tracker that it is
+    /// not charged to at all, like one of a merge, gets nothing.
+    bool is_charged = false;
+    for (auto * tracker = thread_tracker; tracker && !is_charged; tracker = tracker->parent.load(std::memory_order_acquire))
+        is_charged = tracker == this;
+
+    if (!is_charged)
+        return false;
+
+    /// All the trackers of the thread, not only those up to this one: the memory of a query is added to the tracker of the
+    /// query, above the trackers of its nested thread groups, whichever of them it is charged through.
+    bool released = false;
+    for (auto * tracker = thread_tracker; tracker; tracker = tracker->parent.load(std::memory_order_acquire))
+    {
+        if (!tracker->releasable_memory.load(std::memory_order_relaxed))
+            continue;
+
+        /// Held while the memory is released: nothing here allocates, and a removal waits for it.
+        tracker->lockReleasableMemory();
+        for (auto * memory = tracker->releasable_memory.load(std::memory_order_relaxed); memory; memory = memory->next_releasable_memory)
+        {
+            memory->releaseMemory();
+            released = true;
+        }
+        tracker->unlockReleasableMemory();
+    }
+
+    /// The frees went to the untracked memory of the thread. They reach the trackers now, so that the check that follows sees them.
+    if (released)
+        DB::CurrentThread::flushUntrackedMemory();
+
+    return released;
+}
 
 OvercommitRatio MemoryTracker::getOvercommitRatio()
 {

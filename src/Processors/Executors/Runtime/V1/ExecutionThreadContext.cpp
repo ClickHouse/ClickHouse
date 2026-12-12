@@ -48,10 +48,9 @@ ExecutionThreadContext::ExecutionThreadContext(size_t thread_number_, bool profi
     , thread_number(thread_number_)
     , profile_processors(profile_processors_)
     , trace_processors(trace_processors_)
-    , collect_work_intervals(step_profiler && step_profiler->needCollectWorkIntervals())
 {
-    if (collect_work_intervals)
-        work_intervals.reserve(1024ul);
+    if (step_profiler && step_profiler->needCollectWorkIntervals())
+        work_intervals_slot = step_profiler->addWorkIntervalsSlot();
 }
 
 void ExecutionThreadContext::wait(std::atomic_bool & finished)
@@ -248,8 +247,12 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
     if (clock)
         clock->onLeave();
 
-    if (collect_work_intervals)
-        work_intervals.emplace_back(execution_time_watch->getStart(), elapsed_ns, processor->getQueryPlanStepIndex());
+    if (work_intervals_slot)
+    {
+        const WorkInterval interval{execution_time_watch->getStart(), elapsed_ns, processor->getQueryPlanStepIndex()};
+        if (!step_profiler->recordWorkInterval(*work_intervals_slot, interval))
+            work_intervals_slot = nullptr;
+    }
 
 #ifndef NDEBUG
     execution_time_ns += execution_time_watch->elapsed();
@@ -268,12 +271,6 @@ void ExecutionThreadContext::setException(std::exception_ptr exception_)
 std::exception_ptr ExecutionThreadContext::getException()
 {
     return exception;
-}
-
-void ExecutionThreadContext::flushWorkIntervals()
-{
-    if (step_profiler)
-        step_profiler->addWorkIntervals(std::move(work_intervals));
 }
 
 }
