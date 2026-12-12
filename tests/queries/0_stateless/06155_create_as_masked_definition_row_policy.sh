@@ -33,6 +33,8 @@ client -q "
         METRIC FAMILIES ENGINE = URL('http://user:password@127.0.0.1:1/', 'CSV');
     CREATE TABLE ${db}.ts_target_src ENGINE = TimeSeries
         METRIC FAMILIES ENGINE = URL('http://user:password@127.0.0.1:1/', 'CSV');
+    CREATE TABLE ${db}.ts_tags_src ENGINE = TimeSeries
+        SETTINGS tags_partition_by = 'sipHash64(encrypt(\'aes-128-ecb\', toString(bucket), \'0123456789abcdef\'))';
     CREATE TABLE ${db}.key_src (s String, e String DEFAULT encrypt('aes-128-ecb', s, '0123456789abcdef')) ENGINE = MergeTree ORDER BY s;
     CREATE TABLE ${db}.alias_target (s String, e String DEFAULT encrypt('aes-128-ecb', s, '0123456789abcdef')) ENGINE = MergeTree ORDER BY s;
     CREATE TABLE ${db}.alias_src ENGINE = Alias('alias_target');
@@ -44,12 +46,12 @@ ts_inner=$(${CLICKHOUSE_CLIENT} -q "
     SELECT name FROM system.tables
     WHERE database = '${db}' AND name IN ('.inner_id.metricfamilies.${ts_uuid}', '.inner.metricfamilies.ts_target_src')")
 
-policies="${db}.url_src, ${db}.function_src, ${db}.mv_src, ${db}.ts_src, ${db}.\`${ts_inner}\`, ${db}.key_src,
+policies="${db}.url_src, ${db}.function_src, ${db}.mv_src, ${db}.ts_src, ${db}.ts_tags_src, ${db}.\`${ts_inner}\`, ${db}.key_src,
           ${db}.alias_target, ${db}.local_src, ${db}.url_src_no_password"
 ${CLICKHOUSE_CLIENT} -q "
     CREATE ROW POLICY p ON ${db}.url_src, ${db}.function_src, ${db}.mv_src, ${db}.local_src, ${db}.url_src_no_password
         FOR SELECT USING id = 1 TO ${user};
-    CREATE ROW POLICY p ON ${db}.ts_src FOR SELECT USING metric_name = 'visible' TO ${user};
+    CREATE ROW POLICY p ON ${db}.ts_src, ${db}.ts_tags_src FOR SELECT USING metric_name = 'visible' TO ${user};
     CREATE ROW POLICY p ON ${db}.\`${ts_inner}\` FOR SELECT USING metric_family = 'visible' TO ${user};
     CREATE ROW POLICY p ON ${db}.key_src, ${db}.alias_target FOR SELECT USING s = 'a' TO ${user};
     CREATE ROW POLICY p ON ${db}.url_src_open FOR SELECT USING 1 TO ${user};
@@ -72,6 +74,8 @@ function try_refused_copies()
     try_copy "copy_ts${1}" ts_src
     # the policy is on an inner table of the source, which a read of the source goes through
     try_copy "copy_ts_target${1}" ts_target_src
+    # the masked part is the tags_partition_by setting
+    try_copy "copy_ts_tags${1}" ts_tags_src
     try_copy "copy_key${1}" key_src
     # the policy is on the target of the alias, which a read of the alias goes through
     try_copy "copy_alias${1}" alias_src "ENGINE = MergeTree ORDER BY s"

@@ -9,6 +9,8 @@ a row policy applies to it
 a row policy applies to it
 -- copy_ts_target:
 a row policy applies to it
+-- copy_ts_tags:
+a row policy applies to it
 -- copy_key:
 a row policy applies to it
 -- copy_alias:
@@ -31,6 +33,8 @@ URL
 -- copy_ts_after_drop:
 TimeSeries
 -- copy_ts_target_after_drop:
+TimeSeries
+-- copy_ts_tags_after_drop:
 TimeSeries
 -- copy_key_after_drop:
 MergeTree
