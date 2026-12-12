@@ -214,6 +214,9 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_TextIndexPhraseCursorSearches` ([UInt64](/reference/data-types/int-uint)) — Number of phrase searches that found their candidate rows with posting list cursors instead of intersecting bitmaps.
 - `ProfileEvent_TextIndexPhraseFallbacks` ([UInt64](/reference/data-types/int-uint)) — Number of times a phrase query skipped the text index because the phrase was estimated to match more rows than 'text_index_hint_max_selectivity', and was evaluated on the column instead.
 - `ProfileEvent_TextIndexReadPostings` ([UInt64](/reference/data-types/int-uint)) — Number of times a posting list has been read from the text index.
+- `ProfileEvent_TextIndexDecodedArrayContainers` ([UInt64](/reference/data-types/int-uint)) — Number of array containers created in the bitmaps of `bitpacking` or `pfor` text index posting lists decoded from disk.
+- `ProfileEvent_TextIndexDecodedBitsetContainers` ([UInt64](/reference/data-types/int-uint)) — Number of bitset containers created in the bitmaps of `bitpacking` or `pfor` text index posting lists decoded from disk.
+- `ProfileEvent_TextIndexDecodedRunContainers` ([UInt64](/reference/data-types/int-uint)) — Number of run containers created in the bitmaps of `bitpacking` or `pfor` text index posting lists decoded from disk. A run container stores up to 65536 consecutive row ids as one range.
 - `ProfileEvent_TextIndexUsedEmbeddedPostings` ([UInt64](/reference/data-types/int-uint)) — Number of times a posting list embedded in the dictionary has been used.
 - `ProfileEvent_TextIndexUseHint` ([UInt64](/reference/data-types/int-uint)) — Number of index granules where a direct reading from the text index was added as hint and was used.
 - `ProfileEvent_TextIndexDiscardHint` ([UInt64](/reference/data-types/int-uint)) — Number of index granules where a direct reading from the text index was added as hint and was discarded due to low selectivity.
@@ -498,6 +501,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_DistributedConnectionUsable` ([UInt64](/reference/data-types/int-uint)) — Total count of successful distributed connections to a usable server (with required table, but maybe stale).
 - `ProfileEvent_DistributedConnectionFailTry` ([UInt64](/reference/data-types/int-uint)) — Total count when distributed connection fails with retry.
 - `ProfileEvent_DistributedConnectionMissingTable` ([UInt64](/reference/data-types/int-uint)) — Number of times we rejected a replica from a distributed query, because it did not contain a table needed for the query.
+- `ProfileEvent_ParallelReplicasExcludedReplicaWithChangedTableSchema` ([UInt64](/reference/data-types/int-uint)) — Number of times a replica of plan-based parallel replicas was excluded from a query, because its table had a different schema from the one in the shipped plan.
 - `ProfileEvent_DistributedConnectionStaleReplica` ([UInt64](/reference/data-types/int-uint)) — Number of times we rejected a replica from a distributed query, because some table needed for a query had replication lag higher than the configured threshold.
 - `ProfileEvent_DistributedConnectionSkipReadOnlyReplica` ([UInt64](/reference/data-types/int-uint)) — Number of replicas skipped during INSERT into Distributed table due to replicas being read-only
 - `ProfileEvent_DistributedConnectionFailAtAll` ([UInt64](/reference/data-types/int-uint)) — Total count when distributed connection fails after all retries finished.
@@ -511,6 +515,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_CompileExpressionsMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time spent for compilation of expressions to LLVM code.
 - `ProfileEvent_CompileExpressionsBytes` ([UInt64](/reference/data-types/int-uint)) — Number of bytes used for expressions compilation.
 - `ProfileEvent_CompileRegexpFunction` ([UInt64](/reference/data-types/int-uint)) — Number of times a regular expression was JIT-compiled to machine code.
+- `ProfileEvent_RegexpBitstreamRows` ([UInt64](/reference/data-types/int-uint)) — Number of rows that `match` searched with a regular expression compiled to bit streams (setting `compile_regular_expressions_to_bitstreams`).
 - `ProfileEvent_ExecuteShellCommand` ([UInt64](/reference/data-types/int-uint)) — Number of shell command executions.
 - `ProfileEvent_ExternalProcessingCompressedBytesTotal` ([UInt64](/reference/data-types/int-uint)) — Number of compressed bytes written by external processing (sorting/aggregating/joining)
 - `ProfileEvent_ExternalProcessingUncompressedBytesTotal` ([UInt64](/reference/data-types/int-uint)) — Amount of data (uncompressed, before compression) written by external processing (sorting/aggregating/joining)
@@ -1112,6 +1117,12 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadRun` ([UInt64](/reference/data-types/int-uint)) — Number of times background thread executed free space keeping job
 - `ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds` ([UInt64](/reference/data-types/int-uint)) — Time for which background thread executed free space keeping job
 - `ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadErrors` ([UInt64](/reference/data-types/int-uint)) — Number of exceptions caught by the background free space keeping job (collection, removal or finalization)
+- `ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadNothingToEvict` ([UInt64](/reference/data-types/int-uint)) — Number of times the background free space keeping job found the cache within the free space target and had nothing to evict
+- `ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts` ([UInt64](/reference/data-types/int-uint)) — Number of times the background free space keeping job gave up because it could not acquire the cache state lock within `keep_free_space_state_lock_timeout_ms`
+- `ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadNoCandidates` ([UInt64](/reference/data-types/int-uint)) — Number of times the background free space keeping job stopped because the cache was above the free space target but no file segment could be evicted
+- `ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts` ([UInt64](/reference/data-types/int-uint)) — Number of times the background free space keeping job stopped because the eviction threads did not take a collected batch in time
+- `ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadCollectedBatches` ([UInt64](/reference/data-types/int-uint)) — Number of batches of file segments which the background free space keeping job handed to the eviction threads
+- `ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments` ([UInt64](/reference/data-types/int-uint)) — Number of file segments which the background eviction threads failed to remove
 - `ProfileEvent_FilesystemCacheFailedEvictionCandidates` ([UInt64](/reference/data-types/int-uint)) — Number of file segments which unexpectedly failed to be evicted during dynamic filesystem cache eviction
 - `ProfileEvent_RemoteFSSeeks` ([UInt64](/reference/data-types/int-uint)) — Total number of seeks for async buffer
 - `ProfileEvent_RemoteFSPrefetches` ([UInt64](/reference/data-types/int-uint)) — Number of prefetches made with asynchronous reading from remote filesystem
@@ -1853,6 +1864,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_ParquetColumnsFilterExpression` ([UInt64](/reference/data-types/int-uint)) — The total number of columns that were passed through filter
 - `ProfileEvent_VortexFilterPushdownConjunctsPushed` ([UInt64](/reference/data-types/int-uint)) — Number of top-level WHERE conjuncts translated and pushed into a Vortex scan
 - `ProfileEvent_VortexFilterPushdownConjunctsDropped` ([UInt64](/reference/data-types/int-uint)) — Number of top-level WHERE conjuncts that could not be translated for a Vortex scan and are only applied by ClickHouse afterwards
+- `ProfileEvent_VortexTopKFilterPushdown` ([UInt64](/reference/data-types/int-uint)) — Number of Vortex scans that compare the running threshold of `ORDER BY ... LIMIT`, skipping the zones and rows beyond it
 - `ProfileEvent_VortexScanSplits` ([UInt64](/reference/data-types/int-uint)) — Number of splits delivered by Vortex scans
 - `ProfileEvent_VortexScanEmptySplits` ([UInt64](/reference/data-types/int-uint)) — Number of Vortex scan splits whose rows were all dropped by the pushed-down filter. Such a split is delivered, and so counted, only when the scan preserves the file order (`input_format_vortex_preserve_order`) - that is the only reader that has anything to do with it
 - `ProfileEvent_VortexReadRequests` ([UInt64](/reference/data-types/int-uint)) — Number of read requests a Vortex scan issued through the ClickHouse read buffer

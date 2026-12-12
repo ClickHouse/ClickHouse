@@ -71,11 +71,11 @@ struct ArrayPackBitsImpl
                 expression_return->getName());
 
         if constexpr (std::is_same_v<ResultType, ColumnUInt64>)
-            return std::make_shared<DataTypeUInt64>();
+            return make_intrusive<DataTypeUInt64>();
         else if constexpr (std::is_same_v<ResultType, ColumnString>)
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         else
-            return std::make_shared<DataTypeFixedString>(fixed_string_size);
+            return make_intrusive<DataTypeFixedString>(fixed_string_size);
     }
 
     static void checkArguments(const String & name, const ColumnWithTypeAndName * fixed_arguments)
@@ -132,7 +132,7 @@ struct ArrayPackBitsImpl
     static ColumnPtr
     execute(const ColumnArray & array, ColumnPtr mapped, const ColumnWithTypeAndName * fixed_arguments [[maybe_unused]] = nullptr)
     {
-        const ColumnArray::Offsets & offsets = array.getOffsets();
+        ColumnArray::OffsetsView offsets = array.getOffsets();
         const size_t num_rows = offsets.size();
 
         /// Number of bits taken from each lambda result. Without grouping every element contributes a single bit.

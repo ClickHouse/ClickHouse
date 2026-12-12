@@ -141,7 +141,7 @@ namespace
     /// Returns the positions used by `indexes[begin, end)` in the order of their first occurrence, the same list as `mapUniqueIndex`.
     template <typename T>
     MutableColumnPtr getUsedPositions(
-        const PaddedPODArray<T> & indexes, size_t begin, size_t end, size_t dictionary_size, size_t num_special_positions)
+        PaddedSpan<const T> indexes, size_t begin, size_t end, size_t dictionary_size, size_t num_special_positions)
     {
         auto res = ColumnVector<T>::create(dictionary_size);
         T * positions = res->getData().data();

@@ -8,7 +8,7 @@
 ///   #undef ENUM_TYPE
 #define ENUM8_ENTRY_(NAME) {#NAME, static_cast<Int8>(ENUM_TYPE::NAME)},
 #define MAKE_ENUM8_TYPE(APPLY_MACRO) \
-    std::make_shared<DataTypeEnum8>(DataTypeEnum8::Values{APPLY_MACRO(ENUM8_ENTRY_)})
+    make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{APPLY_MACRO(ENUM8_ENTRY_)})
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>

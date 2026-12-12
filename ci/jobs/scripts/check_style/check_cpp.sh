@@ -255,6 +255,10 @@ xargs < "$STYLE_TMPDIR/nobase_excluded" rg '([!=]=\s*LoadingStrictnessLevel::ATT
 # Forbid using std::shared_mutex and point to the faster alternative
 xargs < "$STYLE_TMPDIR/nobase_excluded" grep 'std::shared_mutex' | \
   xargs -I{} echo "Found std::shared_mutex '{}'. Please use DB::SharedMutex instead"
+
+# Forbid std::iota and std::ranges::iota and point to the auto-vectorized alternative (std::views::iota is a lazy range, it is fine).
+# An unqualified iota with iterators is std::iota found by argument-dependent lookup: DB::iota takes a pointer and a count.
+xargs < "$STYLE_TMPDIR/nobase_excluded" rg -n 'std::(ranges::)?iota\b|(^|[^\w:])iota\s*\([^;]*begin\s*\(' | grep -vE ':[[:space:]]*//' && echo "Use DB::iota from Common/iota.h instead of std::iota"
 } > "$O.07a" 2>&1 &
 
 # 07b: Forbidden patterns in nobase_excluded (part 2)
@@ -290,6 +294,7 @@ directories_to_lint_std_containers_usages=(
     src/Functions
     src/IO
     src/Loggers
+    src/Parsers
     src/Processors
     src/QueryPipeline
     src/TableFunctions
@@ -324,7 +329,6 @@ std_cerr_cout_excludes=(
     src/Common/ProgressIndication.h
     src/Common/Scheduler/Debug.h
     src/Client/LineReader.h
-    src/Client/ReplxxLineReader.h
     src/Client/Suggest.cpp
     src/Client/ClientBase.h
     src/Daemon/BaseDaemon.cpp

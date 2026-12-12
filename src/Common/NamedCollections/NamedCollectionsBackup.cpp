@@ -472,8 +472,7 @@ bool restoreNamedCollections(RestorerFromBackup & restorer, const String & data_
         /// config-defined collection is kept and the entry is skipped; the explicit modes surface
         /// the conflict through `createFromSQL` below (`NAMED_COLLECTION_ALREADY_EXISTS` for
         /// 'create', `NAMED_COLLECTION_IS_IMMUTABLE` for 'replace').
-        if (auto existing = factory.tryGet(create_query.collection_name);
-            existing && existing->getSourceId() == NamedCollection::SourceId::CONFIG && !throw_if_exists && !replace_if_exists)
+        if (factory.tryGetSourceId(create_query.collection_name) == NamedCollection::SourceId::CONFIG && !throw_if_exists && !replace_if_exists)
         {
             ++kept_from_config_count;
             continue;

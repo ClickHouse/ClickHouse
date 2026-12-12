@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 
 
 namespace DB
@@ -52,9 +53,9 @@ protected:
     /// Puts the key columns of `columns`, a chunk of the subquery, into `holder` as the set keeps them (see
     /// `Set::prepareKeyColumns`), a single key column as its values without their rows (see
     /// `IColumn::getValuesWithoutPositions`), because the set keeps each key once.
-    /// Returns the null map of the rows with a `NULL` key, which `holder` owns, or null. Different streams run
-    /// it at the same time.
-    ConstNullMapPtr prepareChunkKeys(const Columns & columns, SetKeyColumns & holder) const;
+    /// Returns the null map of the rows with a `NULL` key, which `holder` owns, or `std::nullopt`. Different
+    /// streams run it at the same time.
+    std::optional<NullMapView> prepareChunkKeys(const Columns & columns, SetKeyColumns & holder) const;
 
     /// Computes the fingerprints of the keys of `columns`, a chunk of the subquery, as `prepareChunkKeys`
     /// prepares them: with `transform_null_in = 0` a row with a `NULL` key is skipped. `repeat_skipping`, the

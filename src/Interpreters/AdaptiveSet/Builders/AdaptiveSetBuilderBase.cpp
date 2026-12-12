@@ -70,7 +70,7 @@ const TemporaryDataOnDiskScope * AdaptiveSetBuilderBase::getSpillScope() const
     return set->getSpillScope();
 }
 
-ConstNullMapPtr AdaptiveSetBuilderBase::prepareChunkKeys(const Columns & columns, SetKeyColumns & holder) const
+std::optional<NullMapView> AdaptiveSetBuilderBase::prepareChunkKeys(const Columns & columns, SetKeyColumns & holder) const
 {
     if (columns.size() == 1)
         return set->prepareKeyColumns({columns.front()->getValuesWithoutPositions()}, holder);
@@ -80,7 +80,7 @@ ConstNullMapPtr AdaptiveSetBuilderBase::prepareChunkKeys(const Columns & columns
 ColumnPtr AdaptiveSetBuilderBase::computeFingerprints(const Columns & columns, FingerprintEncoding::RepeatSkipping * repeat_skipping) const
 {
     SetKeyColumns holder;
-    const ConstNullMapPtr null_map = prepareChunkKeys(columns, holder);
+    const std::optional<NullMapView> null_map = prepareChunkKeys(columns, holder);
     return encoding.computeFingerprints(holder.key_columns, holder.key_columns.front()->size(), null_map, repeat_skipping);
 }
 

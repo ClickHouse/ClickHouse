@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <optional>
 
 
 namespace DB
@@ -221,7 +222,7 @@ void orPart(Key * __restrict keys, size_t rows, size_t bits, size_t shift, Part 
 /// `encodeFixedSizeKeys` describes.
 template <typename Key>
 typename ColumnVector<Key>::MutablePtr encodeFixedSizeKeysByParts(
-    const ColumnRawPtrs & columns, const std::vector<const NullMap *> & null_maps, const Sizes & key_sizes, size_t rows, size_t key_bits)
+    const ColumnRawPtrs & columns, const std::vector<std::optional<NullMapView>> & null_maps, const Sizes & key_sizes, size_t rows, size_t key_bits)
 {
     auto keys = ColumnVector<Key>::create(rows, Key(0));
     Key * data = keys->getData().data();
@@ -268,7 +269,7 @@ typename ColumnVector<Key>::MutablePtr encodeFixedSizeKeysByParts(
 
 /// Keeps the keys of the rows that `skip` does not mark, in row order. `keys` has a key for every row.
 template <typename Key>
-void removeKeysOfSkippedRows(PaddedPODArray<Key> & keys, const NullMap & skip)
+void removeKeysOfSkippedRows(PaddedPODArray<Key> & keys, NullMapView skip)
 {
     const UInt8 * __restrict skipped = skip.data();
     Key * __restrict data = keys.data();
@@ -285,10 +286,10 @@ void removeKeysOfSkippedRows(PaddedPODArray<Key> & keys, const NullMap & skip)
 }
 
 template <typename Key>
-ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t rows, ConstNullMapPtr null_map)
+ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t rows, std::optional<NullMapView> null_map)
 {
     ColumnRawPtrs value_columns(key_columns.size());
-    std::vector<const NullMap *> null_maps(key_columns.size());
+    std::vector<std::optional<NullMapView>> null_maps(key_columns.size());
     size_t key_bits = 0;
     for (size_t i = 0; i < key_columns.size(); ++i)
     {
@@ -296,7 +297,7 @@ ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & k
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(key_columns[i]))
         {
             value_columns[i] = &nullable->getNestedColumn();
-            null_maps[i] = &nullable->getNullMapData();
+            null_maps[i] = nullable->getNullMapData();
             ++key_bits;
         }
         key_bits += 8 * key_sizes[i];
@@ -343,7 +344,7 @@ ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & k
     if constexpr (std::endian::native == std::endian::little)
     {
         typename ColumnVector<Key>::MutablePtr keys;
-        if (std::ranges::none_of(null_maps, [](const NullMap * map) { return map != nullptr; }))
+        if (std::ranges::none_of(null_maps, [](const std::optional<NullMapView> & map) { return map.has_value(); }))
             keys = encodeFixedSizeKeysByBytes<Key>(value_columns, key_sizes, rows, key_bits);
         else if (std::ranges::all_of(key_sizes, [](size_t size) { return size <= sizeof(UInt64); }))
             keys = encodeFixedSizeKeysByParts<Key>(value_columns, null_maps, key_sizes, rows, key_bits);
@@ -378,7 +379,7 @@ ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & k
     {
         const char * column_data = value_columns[i]->getRawData().data();
         const size_t size = key_sizes[i];
-        const NullMap * column_null_map = null_maps[i];
+        std::optional<NullMapView> column_null_map = null_maps[i];
 
         /// With `transform_null_in`, `NULL` is a value that sorts after the other values of its column, as in
         /// `ORDER BY`: a nullable column starts with a bit that is set for `NULL`, whose value bits are zero.
@@ -400,12 +401,12 @@ ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & k
     return keys;
 }
 
-template ColumnPtr encodeFixedSizeKeys<UInt8>(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr);
-template ColumnPtr encodeFixedSizeKeys<UInt16>(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr);
-template ColumnPtr encodeFixedSizeKeys<UInt32>(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr);
-template ColumnPtr encodeFixedSizeKeys<UInt64>(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr);
-template ColumnPtr encodeFixedSizeKeys<UInt128>(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr);
-template ColumnPtr encodeFixedSizeKeys<UInt256>(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr);
+template ColumnPtr encodeFixedSizeKeys<UInt8>(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
+template ColumnPtr encodeFixedSizeKeys<UInt16>(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
+template ColumnPtr encodeFixedSizeKeys<UInt32>(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
+template ColumnPtr encodeFixedSizeKeys<UInt64>(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
+template ColumnPtr encodeFixedSizeKeys<UInt128>(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
+template ColumnPtr encodeFixedSizeKeys<UInt256>(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
 
 template <typename Key>
 void decodeFixedSizeKeys(const IColumn & disk_keys, const Sizes & key_sizes, MutableColumns & key_columns)
@@ -484,7 +485,7 @@ template void decodeFixedSizeKeys<UInt64>(const IColumn &, const Sizes &, Mutabl
 template void decodeFixedSizeKeys<UInt128>(const IColumn &, const Sizes &, MutableColumns &);
 template void decodeFixedSizeKeys<UInt256>(const IColumn &, const Sizes &, MutableColumns &);
 
-ColumnPtr computePrefixedHashes(const IColumn & column, size_t rows, ConstNullMapPtr null_map)
+ColumnPtr computePrefixedHashes(const IColumn & column, size_t rows, std::optional<NullMapView> null_map)
 {
     auto keys = ColumnVector<UInt128>::create();
     keys->reserve(rows);
@@ -497,7 +498,7 @@ ColumnPtr computePrefixedHashes(const IColumn & column, size_t rows, ConstNullMa
     return keys;
 }
 
-ColumnPtr computeHashedKeys(const ColumnRawPtrs & key_columns, const Sizes &, size_t rows, ConstNullMapPtr null_map)
+ColumnPtr computeHashedKeys(const ColumnRawPtrs & key_columns, const Sizes &, size_t rows, std::optional<NullMapView> null_map)
 {
     /// `ColumnsHashing::Hash128ManyRows` computes the hashes of the `hashed` method in batches.
     const UInt8 * skip = null_map ? null_map->data() : nullptr;

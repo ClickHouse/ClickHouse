@@ -290,7 +290,8 @@ SELECT * FROM elasticsearch(my_elasticsearch, index = 'logs');
 )DOCS_MD",
             .category = FunctionDocumentation::Category::TableFunction
         },
-        elasticsearchSecretArguments());
+        elasticsearchSecretArguments(),
+        {.named_collection_argument = 0});
 }
 
 }

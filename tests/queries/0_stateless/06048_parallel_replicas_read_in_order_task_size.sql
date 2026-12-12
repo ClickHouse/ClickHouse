@@ -31,7 +31,7 @@ SYSTEM FLUSH LOGS query_log;
 -- ceil(1024 / 113) = 10 more, so 4 * 10 is a lower bound; without the bound a stream would take them in one.
 SELECT ProfileEvents['ParallelReplicasNumRequests'] >= 4 * 10 AS many_requests
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
     AND log_comment = '06048_bounded' AND type = 'QueryFinish';
 
 DROP TABLE t_read_in_order_task_size;

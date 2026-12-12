@@ -489,7 +489,7 @@ FingerprintEncoding FingerprintEncoding::forSet(const Set & set)
 }
 
 ColumnPtr FingerprintEncoding::computeFingerprints(
-    const ColumnRawPtrs & key_columns, size_t rows, ConstNullMapPtr null_map, RepeatSkipping * repeat_skipping) const
+    const ColumnRawPtrs & key_columns, size_t rows, std::optional<NullMapView> null_map, RepeatSkipping * repeat_skipping) const
 {
     switch (kind)
     {

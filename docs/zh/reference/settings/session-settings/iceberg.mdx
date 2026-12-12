@@ -38,11 +38,15 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 
 <SettingsInfoBlock type="UInt64" default_value="100" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "100"},{"label": "与 Iceberg 表属性 `commit.manifest.min-count-to-merge` 的文档默认值（100）保持一致，参见 https:\/\/iceberg.apache.org\/docs\/1.5.2\/configuration\/。"}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "30"},{"label": "用于控制 Iceberg 表 manifest 合并整理的新设置。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "100"},{"label": "与 Iceberg 表属性 `commit.manifest.min-count-to-merge` 的文档默认值（100）保持一致，参见 https:\/\/iceberg.apache.org\/docs\/1.5.2\/configuration\/。"}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "30"},{"label": "用于控制 Iceberg 表 manifest 合并整理的新增设置。"}]}]} />
 
-通过 OPTIMIZE TABLE ... MANIFEST 触发仅针对 manifest 的合并整理所需的最少 manifest 文件数量。
-如果当前 manifest 文件数量小于或等于该阈值，则会跳过合并整理。
-需要启用 allow&#95;experimental&#95;iceberg&#95;compaction。
+通过 `OPTIMIZE TABLE ... MANIFEST` 触发仅针对 manifest 的合并整理所需的最少清单文件数量。
+如果当前清单文件数量小于或等于该阈值，则会跳过合并整理。
+`OPTIMIZE TABLE ... MANIFEST` 需要启用 `allow_experimental_iceberg_compaction`。
+
+向 Iceberg 表执行 `INSERT` 时，如果当前快照的小型数据清单文件在新快照中的数量将超过该阈值，则会在同一次提交中合并这些文件，除非已禁用
+[iceberg&#95;insert&#95;merge&#95;manifests](/zh/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests)。对于 `INSERT`，Iceberg 表属性
+`commit.manifest.min-count-to-merge` 的优先级高于此设置。
 
 该默认值与 Iceberg 表属性 `commit.manifest.min-count-to-merge` 的文档默认值 (100) 保持一致，
 参见 https://iceberg.apache.org/docs/1.5.2/configuration/。

@@ -120,7 +120,7 @@ private:
             column = assert_cast<const ColumnNullable &>(*column).getNestedColumnPtr();
         }
 
-        return castColumn({column, type, "tmp"}, std::make_shared<DataTypeString>());
+        return castColumn({column, type, "tmp"}, make_intrusive<DataTypeString>());
     }
 
 public:
@@ -146,7 +146,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const override

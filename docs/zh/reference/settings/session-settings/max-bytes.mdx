@@ -261,7 +261,10 @@ lazy FINAL 优化中集合的最大字节数。超过该值时，将回退到普
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 运行查询时，从表中可读取的最大字节数 (未压缩数据) 。
-该限制会对每个已处理的数据块检查一次，仅适用于最内层的表表达式；从远程服务器读取时，则只在远程服务器上检查。
+该限制会对每个已处理的数据块检查一次，仅适用于最内层的表表达式；从远程服务端读取时，则只在远程服务端上检查。
+
+对于基于 `MergeTree` 的 `STREAM` 查询，该限制与 `max_rows_to_read` 一样，会在读取之前按完整的源数据 parts 计数，
+其数值根据源数据 parts 的未压缩大小估算得出。
 
 ## max_bytes_to_read_leaf {#max_bytes_to_read_leaf}
 

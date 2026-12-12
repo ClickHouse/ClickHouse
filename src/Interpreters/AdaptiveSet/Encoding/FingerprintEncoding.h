@@ -5,6 +5,7 @@
 #include <Common/SipHash.h>
 
 #include <functional>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -107,7 +108,7 @@ public:
     /// of the row before it gives no fingerprint either (see `RepeatSkipping`). Without a null map and
     /// without `repeat_skipping`, the fingerprints keep the positions of their rows, as the probes need.
     [[nodiscard]] ColumnPtr computeFingerprints(
-        const ColumnRawPtrs & key_columns, size_t rows, ConstNullMapPtr null_map, RepeatSkipping * repeat_skipping = nullptr) const;
+        const ColumnRawPtrs & key_columns, size_t rows, std::optional<NullMapView> null_map, RepeatSkipping * repeat_skipping = nullptr) const;
 
     /// Appends the keys that `fingerprints` stand for to `key_columns`. The caller guarantees `canDecode`.
     void decode(const IColumn & fingerprints, MutableColumns & key_columns) const;
@@ -143,7 +144,7 @@ private:
 
     /// Set for fixed-size keys and row hashes without tags, whose fingerprints are the disk keys of the
     /// method of the set.
-    ColumnPtr (*compute_disk_set_keys)(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr) = nullptr;
+    ColumnPtr (*compute_disk_set_keys)(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>) = nullptr;
 
     /// Set for fixed-size keys only.
     void (*decode_fixed_size_keys)(const IColumn &, const Sizes &, MutableColumns &) = nullptr;

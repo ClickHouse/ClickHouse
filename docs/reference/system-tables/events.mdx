@@ -2796,13 +2796,37 @@ Number of times space reservation was skipped due to the cache is being resized
 
 Number of times space reservation was skipped due to a high contention on the cache lock
 
+### FilesystemCacheFreeSpaceKeepingThreadCollectedBatches {#filesystemcachefreespacekeepingthreadcollectedbatches}
+
+Number of batches of file segments which the background free space keeping job handed to the eviction threads
+
 ### FilesystemCacheFreeSpaceKeepingThreadErrors {#filesystemcachefreespacekeepingthreaderrors}
 
 Number of exceptions caught by the background free space keeping job (collection, removal or finalization)
 
+### FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments {#filesystemcachefreespacekeepingthreadfailedfilesegments}
+
+Number of file segments which the background eviction threads failed to remove
+
+### FilesystemCacheFreeSpaceKeepingThreadNoCandidates {#filesystemcachefreespacekeepingthreadnocandidates}
+
+Number of times the background free space keeping job stopped because the cache was above the free space target but no file segment could be evicted
+
+### FilesystemCacheFreeSpaceKeepingThreadNothingToEvict {#filesystemcachefreespacekeepingthreadnothingtoevict}
+
+Number of times the background free space keeping job found the cache within the free space target and had nothing to evict
+
+### FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts {#filesystemcachefreespacekeepingthreadqueuepushtimeouts}
+
+Number of times the background free space keeping job stopped because the eviction threads did not take a collected batch in time
+
 ### FilesystemCacheFreeSpaceKeepingThreadRun {#filesystemcachefreespacekeepingthreadrun}
 
 Number of times background thread executed free space keeping job
+
+### FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts {#filesystemcachefreespacekeepingthreadstatelocktimeouts}
+
+Number of times the background free space keeping job gave up because it could not acquire the cache state lock within `keep_free_space_state_lock_timeout_ms`
 
 ### FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds {#filesystemcachefreespacekeepingthreadworkmilliseconds}
 
@@ -5032,6 +5056,10 @@ Number of replicas available to execute a query with task-based parallel replica
 
 Time spent collecting segments meant by hash
 
+### ParallelReplicasExcludedReplicaWithChangedTableSchema {#parallelreplicasexcludedreplicawithchangedtableschema}
+
+Number of times a replica of plan-based parallel replicas was excluded from a query, because its table had a different schema from the one in the shipped plan.
+
 ### ParallelReplicasHandleAnnouncementMicroseconds {#parallelreplicashandleannouncementmicroseconds}
 
 Time spent processing replicas announcements
@@ -5799,6 +5827,10 @@ How many times a SELECT from refreshable materialized view failed and retried an
 ### RefreshableViewSyncReplicaSuccess {#refreshableviewsyncreplicasuccess}
 
 How many times a SELECT from refreshable materialized view did an implicit SYNC REPLICA
+
+### RegexpBitstreamRows {#regexpbitstreamrows}
+
+Number of rows that `match` searched with a regular expression compiled to bit streams (setting `compile_regular_expressions_to_bitstreams`).
 
 ### RegexpLocalCacheHit {#regexplocalcachehit}
 
@@ -7136,6 +7168,18 @@ Total time spent in processing (queries and other tasks) threads executing CPU i
 
 Number of table function calls.
 
+### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
+
+Number of array containers created in the bitmaps of `bitpacking` or `pfor` text index posting lists decoded from disk.
+
+### TextIndexDecodedBitsetContainers {#textindexdecodedbitsetcontainers}
+
+Number of bitset containers created in the bitmaps of `bitpacking` or `pfor` text index posting lists decoded from disk.
+
+### TextIndexDecodedRunContainers {#textindexdecodedruncontainers}
+
+Number of run containers created in the bitmaps of `bitpacking` or `pfor` text index posting lists decoded from disk. A run container stores up to 65536 consecutive row ids as one range.
+
 ### TextIndexDictionaryDFABuilds {#textindexdictionarydfabuilds}
 
 Number of times a DFA was built from a LIKE pattern to skip dictionary blocks of a text index. Reusing an already built DFA is not counted.
@@ -7687,6 +7731,10 @@ Number of Vortex scan splits whose rows were all dropped by the pushed-down filt
 ### VortexScanSplits {#vortexscansplits}
 
 Number of splits delivered by Vortex scans
+
+### VortexTopKFilterPushdown {#vortextopkfilterpushdown}
+
+Number of Vortex scans that compare the running threshold of `ORDER BY ... LIMIT`, skipping the zones and rows beyond it
 
 ### WaitMarksLoadMicroseconds {#waitmarksloadmicroseconds}
 

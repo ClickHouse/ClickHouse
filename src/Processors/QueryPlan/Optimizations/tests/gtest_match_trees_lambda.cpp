@@ -34,8 +34,8 @@ using namespace DB;
 namespace
 {
 
-const DataTypePtr u64 = std::make_shared<DataTypeUInt64>();
-const DataTypePtr u64_array = std::make_shared<DataTypeArray>(u64);
+const DataTypePtr u64 = DB::make_intrusive<DataTypeUInt64>();
+const DataTypePtr u64_array = DB::make_intrusive<DataTypeArray>(u64);
 
 using BodyBuilder = std::function<const ActionsDAG::Node &(ActionsDAG &, const ActionsDAG::Node & arg, const ActionsDAG::Node & captured)>;
 
@@ -216,7 +216,7 @@ TEST(MatchTreesLambda, FoldedLambdasWithRenamedArgumentFormattedInNestedLambdaDo
         {
             auto format = ColumnString::create();
             format->insert(Field("JSONEachRow"));
-            const auto & format_node = dag.addColumn(ColumnConst::create(std::move(format), 1), std::make_shared<DataTypeString>(), "format");
+            const auto & format_node = dag.addColumn(ColumnConst::create(std::move(format), 1), DB::make_intrusive<DataTypeString>(), "format");
             return addCall(dag, "formatRowNoNewline", {&format_node, &captured}, "body");
         };
         auto map_nested = [arg_name, format_captured](ActionsDAG & dag, const ActionsDAG::Node & arg, const ActionsDAG::Node &) -> const ActionsDAG::Node &
@@ -242,7 +242,7 @@ TEST(MatchTreesLambda, FoldedLambdaCapturingDifferentLambdasDoNotMatch)
 {
     tryRegisterFunctions();
 
-    auto function_type = std::make_shared<DataTypeFunction>(DataTypes{u64}, u64);
+    auto function_type = DB::make_intrusive<DataTypeFunction>(DataTypes{u64}, u64);
     auto apply_captured = [](ActionsDAG & dag, const ActionsDAG::Node & arg, const ActionsDAG::Node & captured) -> const ActionsDAG::Node &
     { return addCall(dag, "arrayMap", {&captured, &arg}, "body"); };
 
@@ -250,7 +250,7 @@ TEST(MatchTreesLambda, FoldedLambdaCapturingDifferentLambdasDoNotMatch)
     auto build = [&](const String & f_body)
     {
         auto result = std::make_unique<MappedDag>();
-        const auto & array = result->dag.addInput("arr", std::make_shared<DataTypeArray>(u64_array));
+        const auto & array = result->dag.addInput("arr", DB::make_intrusive<DataTypeArray>(u64_array));
         const auto & constant = result->dag.addColumn(constUInt64(10), u64, "c");
         const auto & f = result->dag.addFunction(makeLambda("c", u64, "x", u64, binaryBody(f_body)), {&constant}, "f");
         const auto & g = result->dag.addFunction(makeLambda("f", function_type, "y", u64_array, apply_captured), {&f}, "lambda");
@@ -272,7 +272,7 @@ TEST(MatchTreesLambda, FoldedLambdasCapturingDifferentSetsDoNotMatch)
 {
     tryRegisterFunctions();
 
-    auto set_type = std::make_shared<DataTypeSet>();
+    auto set_type = DB::make_intrusive<DataTypeSet>();
     auto lambda = makeLambda("s", set_type, "x", u64, binaryBody("in"));
     auto inner = mapWithFoldedLambda(lambda, constSet({1, 2}), set_type, "s");
     auto outer = mapWithFoldedLambda(lambda, constSet({3, 4}), set_type, "s");
@@ -288,7 +288,7 @@ TEST(MatchTreesLambda, FoldedLambdasCapturingSameSetMatch)
 {
     tryRegisterFunctions();
 
-    auto set_type = std::make_shared<DataTypeSet>();
+    auto set_type = DB::make_intrusive<DataTypeSet>();
     auto lambda = makeLambda("s", set_type, "x", u64, binaryBody("in"));
     auto inner = mapWithFoldedLambda(lambda, constSet({1, 2}), set_type, "s");
     auto outer = mapWithFoldedLambda(lambda, constSet({2, 1}), set_type, "s");

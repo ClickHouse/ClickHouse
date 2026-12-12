@@ -17,11 +17,9 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 ## enable_adaptive_codec_selection {#enable_adaptive_codec_selection}
 
-<BetaBadge />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "新增设置"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "自适应编解码器选择已转为 Beta。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "新增设置"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "自适应编解码器选择已可用于生产环境，并默认启用。"}]}, {"id": "row-3","items": [{"label": "26.11"},{"label": "0"},{"label": "自适应编解码器选择已转为 Beta。"}]}]} />
 
 启用后，对于使用默认编解码器的列 (即未指定 `CODEC` 子句或指定 `CODEC(Default)`) ，合并和变更会为每个块选择编解码器。
 候选编解码器包括表的默认编解码器 (请参阅 `default_compression_codec` 设置) 、`NONE` 以及适合该列类型的专用编解码器；每个专用编解码器既会单独作为候选项，当默认编解码器为 `LZ4` 或 `ZSTD` 等通用压缩算法时，也会在其后串联默认编解码器作为候选项。
@@ -100,6 +98,19 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 在对采用 Full 存储格式的 Wide 分片执行变更时，将相邻的单个 `UPDATE _row_exists = 0` 命令合并执行。已持久化的变更命令及其
 版本保持不变。
 设置为 false 时，每个命令将单独执行。
+
+## enable_text_index_phrase_search {#enable_text_index_phrase_search}
+
+**别名**：`allow_experimental_text_index_phrase_search`
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "0"},{"label": "新增设置"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "将短语搜索升级为 Beta 并默认启用。新增设置别名 `allow_experimental_text_index_phrase_search`。"}]}]} />
+
+允许使用 `support_phrase_search` 参数创建文本索引，
+该参数会存储标记位置，以支持精确短语匹配。
 
 ## enable_the_endpoint_id_with_zookeeper_name_prefix {#enable_the_endpoint_id_with_zookeeper_name_prefix}
 

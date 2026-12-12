@@ -61,8 +61,8 @@ private:
         DatabasePtr database = std::make_shared<DatabaseMemory>(database_name, context);
 
         NamesAndTypesList columns{
-            {"x", std::make_shared<DataTypeUInt64>()},
-            {"y", std::make_shared<DataTypeUInt64>()},
+            {"x", make_intrusive<DataTypeUInt64>()},
+            {"y", make_intrusive<DataTypeUInt64>()},
         };
         database->attachTable(
             context,
@@ -96,8 +96,8 @@ private:
 /// STID 3938-33a6 reproducer).
 TEST(ExpressionActionsGetSmallestColumn, AllSubcolumnsWithoutSkipReturnsColumn)
 {
-    auto u64 = std::make_shared<DataTypeUInt64>();
-    auto tuple_type = std::make_shared<DataTypeTuple>(DataTypes{u64, u64});
+    auto u64 = make_intrusive<DataTypeUInt64>();
+    auto tuple_type = make_intrusive<DataTypeTuple>(DataTypes{u64, u64});
 
     NamesAndTypesList all_sub;
     all_sub.emplace_back("tup", "a", tuple_type, u64);

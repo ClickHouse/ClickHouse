@@ -1,0 +1,41 @@
+--- a framed picture: the content type of the format is in its own header
+Content-Type: text/event-stream; charset=UTF-8; payload=base64
+X-ClickHouse-Format: Chart
+X-ClickHouse-Format-Content-Type: image/svg+xml
+<svg
+--- a framed text of the same format
+Content-Type: text/event-stream; charset=UTF-8; payload=base64
+X-ClickHouse-Format: Chart
+X-ClickHouse-Format-Content-Type: text/plain; charset=UTF-8
+--- a framed response of another format
+Content-Type: text/event-stream; charset=UTF-8; payload=base64
+X-ClickHouse-Format: JSONEachRow
+X-ClickHouse-Format-Content-Type: application/x-ndjson; charset=UTF-8
+--- without framing the content type of the response is the one of the format
+Content-Type: image/svg+xml
+X-ClickHouse-Format: Chart
+X-ClickHouse-Format-Content-Type: none
+--- a query without a result has no output format
+Content-Type: text/event-stream; charset=UTF-8; payload=base64
+X-ClickHouse-Format: none
+X-ClickHouse-Format-Content-Type: none
+--- a script of another origin can read the header
+X-ClickHouse-Format-Content-Type
+--- the page takes the type of the picture from this header
+imageMimeOfResponse(format, response.headers.get('X-ClickHouse-Format-Content-Type'))
+return type.startsWith('image/') ? type : imageMimeForFormat(format);
+--- the saved result keeps the type, because the saved stream does not have it, and the replay takes it from there
+both single-query saves persist it: OK
+the multi-statement save persists it: OK
+the tab snapshot round-trips it: OK
+both restore sites replay it: OK
+--- a vector picture takes the whole width and keeps its proportions
+this._image.classList.toggle('vector', blob.type.startsWith('image/svg+xml'));
+width: 100%;
+height: auto;
+--- the page asks for the width of the result when the query names the format
+if (explicit_format && explicit_format.toLowerCase() === 'chart')
+url += '&chart_image_width=' + chartImageWidth(targetResultEl);
+--- and the server accepts the least and the greatest width that the page can ask for
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="400"
+<svg xmlns="http://www.w3.org/2000/svg" width="8192" height="400"

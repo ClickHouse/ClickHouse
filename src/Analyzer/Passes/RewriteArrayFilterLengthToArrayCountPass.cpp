@@ -21,6 +21,7 @@ class RewriteArrayFilterLengthToArrayCountVisitor : public InDepthQueryTreeVisit
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<RewriteArrayFilterLengthToArrayCountVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     void enterImpl(QueryTreeNodePtr & node)
@@ -43,6 +44,9 @@ public:
         /// `arrayFilter` needs at least a lambda and one array.
         const auto & array_filter_arguments_nodes = array_filter_function_node->getArguments().getNodes();
         if (array_filter_arguments_nodes.size() < 2)
+            return;
+
+        if (readsGroupByKey(node))
             return;
 
         /// Build a new node instead of rewriting the old one in place: the `arrayFilter` node can be

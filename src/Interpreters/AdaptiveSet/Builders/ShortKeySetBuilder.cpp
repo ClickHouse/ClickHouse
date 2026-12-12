@@ -42,7 +42,7 @@ public:
         Values & values = *stream_values;
 
         SetKeyColumns holder;
-        const ConstNullMapPtr null_map = prepareChunkKeys(chunk.getColumns(), holder);
+        const std::optional<NullMapView> null_map = prepareChunkKeys(chunk.getColumns(), holder);
         const IColumn & keys = *holder.key_columns.front();
         const char * data = keys.getRawData().data();
         const size_t rows = keys.size();
