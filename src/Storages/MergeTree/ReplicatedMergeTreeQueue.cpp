@@ -2865,6 +2865,18 @@ ReplicatedMergeTreeQueue::Status ReplicatedMergeTreeQueue::getStatus() const
 }
 
 
+int ReplicatedMergeTreeQueue::getMaxMetadataAlterVersion() const
+{
+    std::shared_lock lock(state_mutex);
+
+    int res = -1;
+    for (const LogEntryPtr & entry : queue)
+        if (entry->type == LogEntry::ALTER_METADATA)
+            res = std::max(res, entry->alter_version);
+    return res;
+}
+
+
 void ReplicatedMergeTreeQueue::getEntries(LogEntriesData & res) const
 {
     res.clear();
