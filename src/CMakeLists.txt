@@ -1069,6 +1069,7 @@ if (ENABLE_TESTS)
 
     # attach all dbms gtest sources
     grep_gtest_sources("${ClickHouse_SOURCE_DIR}/src" dbms_gtest_sources)
+    list(FILTER dbms_gtest_sources EXCLUDE REGEX "(^|/)gtest_wyrd[^/]*\\.cpp$")
     clickhouse_add_executable(unit_tests_dbms ${dbms_gtest_sources})
     add_dependencies (unit_tests_dbms clickhouse-microbenchmarks-objects)
 
@@ -1093,7 +1094,6 @@ if (ENABLE_TESTS)
         clickhouse_aggregate_functions
         clickhouse_parsers
         clickhouse_storages_system
-        clickhouse_wyrd
         dbms
         clickhouse_common_zookeeper_base
         clickhouse_common_config
@@ -1158,15 +1158,9 @@ if (ENABLE_TESTS)
 endif ()
 
 if (ENABLE_TESTS)
-    # attach all wyrd gtest sources. They are a subset of `dbms_gtest_sources`, so it saves another recursive glob
-    # over `src`, here and in the check of globs that runs at every build.
-    set(wyrd_gtest_sources ${dbms_gtest_sources})
-    list(FILTER wyrd_gtest_sources INCLUDE REGEX "(^|/)gtest_wyrd[^/]*\\.cpp$")
-    clickhouse_add_executable(unit_tests_wyrd ${wyrd_gtest_sources})
+    get_property(wyrd_tests_sources GLOBAL PROPERTY CLICKHOUSE_WYRD_TESTS_SOURCES)
+    clickhouse_add_executable(unit_tests_wyrd ${wyrd_tests_sources})
 
-    # `dbms` references symbols defined in `clickhouse_functions` and `clickhouse_storages_system`
-    # (e.g. `StorageSystemNumbers`, `clearPointInPolygonCache`). Builds without function and data
-    # sections (the coverage build) cannot drop these references, so the libraries must be linked.
     target_link_libraries(unit_tests_wyrd PRIVATE
         clickhouse_wyrd_enabled
         clickhouse_functions

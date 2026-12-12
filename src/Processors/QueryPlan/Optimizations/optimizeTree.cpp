@@ -505,7 +505,11 @@ void optimizeTreeSecondPass(
         traverseQueryPlan(stack, root,
             [&](auto & frame_node)
             {
-                optimizePrewhere(frame_node, optimization_settings.remove_unused_columns);
+                optimizePrewhere(
+                    frame_node,
+                    optimization_settings.remove_unused_columns,
+                    /*suppress_for_vector_search=*/true,
+                    &optimization_settings.find_single_node_read);
             });
     }
 
