@@ -253,7 +253,7 @@ static bool isServerManagedCredential(const AuthMethod & auth_method)
         ErrorCodes::ACCESS_DENIED,
         "Azure access from user queries is not allowed to use the server's own identity (AKS workload identity "
         "or the machine's managed identity). Provide explicit credentials: an `account_name` and `account_key`, "
-        "a connection string, or a SAS token"
+        "a connection string, or a SAS token, or `NOSIGN` to read public data without credentials"
 #if !CLICKHOUSE_CLOUD
         ", or enable the setting `s3_allow_server_credentials_in_user_queries`"
 #endif
