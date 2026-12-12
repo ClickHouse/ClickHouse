@@ -885,6 +885,15 @@ StorageObjectStorageSource::~StorageObjectStorageSource()
     else if (reader_future.valid())
         reader_future.wait();
 
+    /// A source that is gone does not wait for a file, see `canCreateNextReaderAhead`.
+    leaveFirstFile();
+    if (file_claims && !first_file_requested)
+    {
+        std::lock_guard lock(file_claims->mutex);
+        chassert(file_claims->sources_without_first_file > 0);
+        --file_claims->sources_without_first_file;
+    }
+
     try
     {
         writePendingTopKQueryConditionCacheEntries();
@@ -1487,6 +1496,7 @@ void StorageObjectStorageSource::lazyInitialize()
         return;
 
     reader = createReader();
+    onFirstFileRequested();
     if (reader)
     {
         ++total_files_read;
@@ -1496,14 +1506,74 @@ void StorageObjectStorageSource::lazyInitialize()
     initialized = true;
 }
 
-bool StorageObjectStorageSource::canCreateNextReaderAhead() const
+void StorageObjectStorageSource::onFirstFileRequested()
 {
-    return !file_claims || file_claims->files_taken.load(std::memory_order_relaxed) >= file_claims->num_sources;
+    if (!file_claims || first_file_requested)
+        return;
+
+    std::lock_guard lock(file_claims->mutex);
+    if (reader)
+    {
+        const auto metadata = reader.getObjectInfo()->getObjectMetadata();
+        const size_t size = metadata ? metadata->size_bytes : 0;
+        file_claims->sources_on_first_file.emplace(size, this);
+        first_file_size = size;
+    }
+    /// After the file is counted in `files_taken`, see `createReader`: in between, the source counts both
+    /// as one that has a file and as one that waits for it, which only holds the other sources back.
+    chassert(file_claims->sources_without_first_file > 0);
+    --file_claims->sources_without_first_file;
+    first_file_requested = true;
+}
+
+void StorageObjectStorageSource::leaveFirstFile()
+{
+    if (!first_file_size)
+        return;
+
+    std::lock_guard lock(file_claims->mutex);
+    file_claims->sources_on_first_file.erase({*first_file_size, this});
+    first_file_size.reset();
+}
+
+bool StorageObjectStorageSource::canCreateNextReaderAhead(bool & file_is_counted)
+{
+    file_is_counted = false;
+    if (!file_claims)
+        return true;
+    if (file_claims->files_taken.load(std::memory_order_relaxed) < file_claims->num_sources)
+        return false;
+    if (!first_file_size)
+        return true;
+
+    std::lock_guard lock(file_claims->mutex);
+    auto it = file_claims->sources_on_first_file.find({*first_file_size, this});
+    chassert(it != file_claims->sources_on_first_file.end());
+    if (file_claims->estimated_files)
+    {
+        const size_t files_taken = file_claims->files_taken.load(std::memory_order_relaxed);
+        const size_t files_left = file_claims->estimated_files > files_taken ? file_claims->estimated_files - files_taken : 0;
+        const size_t sources_before = file_claims->sources_without_first_file
+            + static_cast<size_t>(std::distance(file_claims->sources_on_first_file.begin(), it));
+        if (sources_before >= files_left)
+            return false;
+
+        /// Counted now, so that the sources after this one see one file less.
+        file_claims->files_taken.fetch_add(1, std::memory_order_relaxed);
+        file_is_counted = true;
+    }
+    file_claims->sources_on_first_file.erase(it);
+    first_file_size.reset();
+    return true;
 }
 
 void StorageObjectStorageSource::createNextReaderAheadIfAllowed()
 {
-    if (reader_future.valid() || !canCreateNextReaderAhead())
+    if (reader_future.valid())
+        return;
+
+    bool file_is_counted = false;
+    if (!canCreateNextReaderAhead(file_is_counted))
         return;
 
     /// Even if task is finished the thread may be not freed in pool.
@@ -1511,7 +1581,7 @@ void StorageObjectStorageSource::createNextReaderAheadIfAllowed()
     /// Skipped for a shared pool: that would serialize the other sources using it.
     if (owns_create_reader_pool)
         create_reader_pool->wait();
-    reader_future = createReaderAsync();
+    reader_future = createReaderAsync(/*count_file=*/ !file_is_counted);
 }
 
 void StorageObjectStorageSource::onFinish()
@@ -1821,6 +1891,7 @@ Chunk StorageObjectStorageSource::generate()
 
         total_rows_in_file = 0;
 
+        leaveFirstFile();
         if (reader_future.valid())
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ObjectStorageReaderWaitMicroseconds);
@@ -1878,7 +1949,7 @@ void StorageObjectStorageSource::addNumRowsToCache(const ObjectInfo & object_inf
     schema_cache.addNumRows(cache_key, num_rows);
 }
 
-StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReader(bool prefetch_input_format)
+StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReader(bool prefetch_input_format, bool count_file)
 {
     auto result = createReader(
         0,
@@ -1900,7 +1971,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         top_k_query_condition_cache_key,
         prefetch_input_format);
 
-    if (result && file_claims)
+    if (result && file_claims && count_file)
         file_claims->files_taken.fetch_add(1, std::memory_order_relaxed);
     return result;
 }
@@ -3016,9 +3087,9 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     return result;
 }
 
-std::future<StorageObjectStorageSource::ReaderHolder> StorageObjectStorageSource::createReaderAsync()
+std::future<StorageObjectStorageSource::ReaderHolder> StorageObjectStorageSource::createReaderAsync(bool count_file)
 {
-    return create_reader_scheduler([=, this] { return createReader(/* prefetch_input_format */ true); }, Priority{});
+    return create_reader_scheduler([=, this] { return createReader(/* prefetch_input_format */ true, count_file); }, Priority{});
 }
 
 ObjectMetadata getObjectMetadataForRead(const IObjectStorage & object_storage, const RelativePathWithMetadata & object, bool with_tags)

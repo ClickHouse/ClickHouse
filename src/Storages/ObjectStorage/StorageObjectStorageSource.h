@@ -4,6 +4,7 @@
 #include <future>
 #include <mutex>
 #include <optional>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/re2.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -104,11 +105,22 @@ public:
     /// What the sources that take the files of one iterator share.
     struct FileClaims
     {
-        explicit FileClaims(size_t num_sources_) : num_sources(num_sources_) {}
+        FileClaims(size_t num_sources_, size_t estimated_files_)
+            : num_sources(num_sources_), estimated_files(estimated_files_), sources_without_first_file(num_sources_)
+        {
+        }
 
         const size_t num_sources;
-        /// The number of files that the sources have taken from the iterator.
+        /// The number of files that the iterator is going to return, 0 if it is not known.
+        const size_t estimated_files;
+        /// The number of files that the sources have taken from the iterator or are let to take ahead.
         std::atomic<size_t> files_taken{0};
+
+        std::mutex mutex;
+        /// The number of sources that have not got an answer to their request for the first file.
+        size_t sources_without_first_file TSA_GUARDED_BY(mutex);
+        /// The sources that read their first file and have not taken the next one, by the size of the first file.
+        SetWithMemoryTracking<std::pair<size_t, const StorageObjectStorageSource *>> sources_on_first_file TSA_GUARDED_BY(mutex);
     };
     using FileClaimsPtr = std::shared_ptr<FileClaims>;
 
@@ -219,6 +231,10 @@ protected:
 
     std::shared_ptr<IObjectIterator> file_iterator;
     const FileClaimsPtr file_claims;
+    /// Whether the source is no longer counted in `FileClaims::sources_without_first_file`.
+    bool first_file_requested = false;
+    /// The size of the first file, while the source is in `FileClaims::sources_on_first_file`.
+    std::optional<size_t> first_file_size;
     SchemaCache & schema_cache;
     bool initialized = false;
     size_t total_rows_in_file = 0;
@@ -297,12 +313,13 @@ protected:
         ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key = nullptr,
         bool prefetch_input_format = false);
 
-    ReaderHolder createReader(bool prefetch_input_format = false);
+    /// `count_file` is unset if the file is already counted in `FileClaims::files_taken`.
+    ReaderHolder createReader(bool prefetch_input_format = false, bool count_file = true);
 
     /// Writes `pending_top_k_query_condition_cache_entries` to the query condition cache.
     void writePendingTopKQueryConditionCacheEntries();
 
-    std::future<ReaderHolder> createReaderAsync();
+    std::future<ReaderHolder> createReaderAsync(bool count_file);
 
     /// The reader of the next file is created ahead, while the source reads the current file, which
     /// takes that file from the iterator. A source that does it as soon as it has its first file can
@@ -310,8 +327,23 @@ protected:
     /// the other one reads nothing. So a source creates the next reader ahead only after the sources
     /// have taken as many files as there are sources: until then a file goes only to a source that
     /// has nothing to read. A source that never starts delays it by at most that many files.
-    bool canCreateNextReaderAhead() const;
+    ///
+    /// When the files that are left are fewer than the sources that read their first file, a source
+    /// that takes one of them ahead reads two files while the others read one, and the longest of these
+    /// pairs sets the time of the query. So such a file is left to the sources that are going to be free
+    /// first: the ones that have no file yet, then the ones with the smallest first files. The others
+    /// take a file when they have read theirs, if one is still there. This needs the number of files,
+    /// and it is about the second file of a source only: a source that is past its first file creates
+    /// the next reader ahead as before.
+    ///
+    /// Sets `file_is_counted` if the file that the reader is going to take is counted in
+    /// `FileClaims::files_taken` already.
+    bool canCreateNextReaderAhead(bool & file_is_counted);
     void createNextReaderAheadIfAllowed();
+    /// The source has an answer to its request for the first file, which is in `reader` if there is one.
+    void onFirstFileRequested();
+    /// The source is not reading its first file anymore.
+    void leaveFirstFile();
 
     void addNumRowsToCache(const ObjectInfo & object_info, size_t num_rows);
     /// Add the number of rows of the object recorded in the table metadata (e.g. `record_count` of an

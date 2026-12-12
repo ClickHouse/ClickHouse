@@ -392,7 +392,9 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
 
     const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
 
-    auto file_claims = std::make_shared<StorageObjectStorageSource::FileClaims>(num_streams);
+    /// The number of files of the tasks of a distributed read and of the members of archives is not known.
+    const bool files_are_counted = estimated_keys_count != std::numeric_limits<size_t>::max() && !distributed_processing && !configuration->isArchive();
+    auto file_claims = std::make_shared<StorageObjectStorageSource::FileClaims>(num_streams, files_are_counted ? estimated_keys_count : 0);
 
     for (size_t i = 0; i < num_streams; ++i)
     {
