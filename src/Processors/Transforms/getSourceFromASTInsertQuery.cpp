@@ -1263,7 +1263,7 @@ String getInsertDataSchemaMismatchDescriptionImpl(
 
                     return types_are_compatible(
                         inferred_pair_type,
-                        std::make_shared<DataTypeTuple>(DataTypes{expected_map->getKeyType(), expected_map->getValueType()}),
+                        make_intrusive<DataTypeTuple>(DataTypes{expected_map->getKeyType(), expected_map->getValueType()}),
                         nested_evidence(evidence, {SampledValueStep::Kind::ArrayElements}));
                 }
 
@@ -1663,7 +1663,7 @@ String getInsertDataSchemaMismatchDescriptionImpl(
             {
                 const auto destination = removeLowCardinality(expected_type);
                 const auto destination_serialization = destination->getDefaultSerialization();
-                const auto number_type = std::make_shared<DataTypeFloat64>();
+                const auto number_type = make_intrusive<DataTypeFloat64>();
                 const auto number_serialization = number_type->getDefaultSerialization();
                 auto is_valid_text = [&](const DataTypePtr & type, const SerializationPtr & serialization, const String & text)
                 {
