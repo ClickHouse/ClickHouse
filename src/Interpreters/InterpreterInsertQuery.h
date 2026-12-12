@@ -32,7 +32,8 @@ public:
         bool no_destination,
         bool async_insert_,
         bool is_initial_insert_ = false,
-        bool positional_arguments_already_resolved_ = false);
+        bool positional_arguments_already_resolved_ = false,
+        bool is_secondary_query_root_ = false);
 
     /** Prepare a request for execution. Return block streams
       * - the stream into which you can write data to execute the query, if INSERT;
@@ -133,6 +134,8 @@ private:
     const bool is_initial_insert;
     /// See `SelectQueryOptions::positional_arguments_already_resolved`, applies to `query.select`.
     const bool positional_arguments_already_resolved;
+    /// See `SelectQueryOptions::is_secondary_query_root`, applies to `query.select`.
+    const bool is_secondary_query_root;
     bool select_query_sorted = false;
     bool skip_target_insert_access_check = false;
 
