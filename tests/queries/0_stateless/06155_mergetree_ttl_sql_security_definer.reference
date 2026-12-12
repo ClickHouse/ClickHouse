@@ -6,6 +6,10 @@ ACCESS_DENIED
 17
 -- with the row policies of the definer
 [7]
+-- dictGet runs as the definer
+ACCESS_DENIED
+20
+17
 -- mutations run the TTL as the definer
 UNFINISHED
 20	190

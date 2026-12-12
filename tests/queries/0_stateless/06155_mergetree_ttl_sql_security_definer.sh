@@ -26,6 +26,7 @@ cleanup()
     $CLICKHOUSE_CLIENT -q "KILL MUTATION WHERE database = '${db}' SYNC FORMAT Null" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS ${u}_p1 ON ${db}.src" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS ${u}_p2 ON ${db}.src" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP DICTIONARY IF EXISTS ${db}.dict" 2>/dev/null
     for t in $($CLICKHOUSE_CLIENT -q "SELECT name FROM system.tables WHERE database = '${db}'" 2>/dev/null); do
         $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ${db}.$t SYNC" 2>/dev/null
     done
@@ -99,6 +100,27 @@ $CLICKHOUSE_CLIENT -q "
     DROP ROW POLICY ${u}_p1 ON ${db}.src;
     DROP ROW POLICY ${u}_p2 ON ${db}.src;
 "
+
+echo "-- dictGet runs as the definer"
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE dsrc (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
+    INSERT INTO dsrc VALUES (3, 100), (7, 100), (13, 100);
+    CREATE DICTIONARY dict (k UInt64, v UInt64) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'dsrc' DB '${db}')) LAYOUT(FLAT()) LIFETIME(0);
+    GRANT dictGet ON ${db}.dict TO ${u}_def;
+"
+$CLICKHOUSE_CLIENT --user "${u}_def" -q "
+    CREATE TABLE t12 $probes ENGINE = MergeTree ORDER BY id TTL d + INTERVAL 1 DAY WHERE dictGet('${db}.dict', 'v', toUInt64(id)) = 100
+    SETTINGS ttl_only_drop_parts = 0, min_bytes_for_wide_part = 0 DEFINER = CURRENT_USER SQL SECURITY DEFINER"
+$CLICKHOUSE_CLIENT -q "SYSTEM STOP TTL MERGES t12"
+$CLICKHOUSE_CLIENT --user "${u}_def" -q "INSERT INTO t12 (id) SELECT number FROM numbers(10)"
+$CLICKHOUSE_CLIENT --user "${u}_def" -q "INSERT INTO t12 (id) SELECT number + 10 FROM numbers(10)"
+$CLICKHOUSE_CLIENT -q "REVOKE dictGet ON ${db}.dict FROM ${u}_def"
+$CLICKHOUSE_CLIENT -q "SYSTEM START TTL MERGES t12"
+expect_error ACCESS_DENIED "dictGet" $CLICKHOUSE_CLIENT -q "OPTIMIZE TABLE t12 FINAL"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM t12"
+$CLICKHOUSE_CLIENT -q "GRANT dictGet ON ${db}.dict TO ${u}_def"
+$CLICKHOUSE_CLIENT -q "OPTIMIZE TABLE t12 FINAL"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM t12"
 
 echo "-- mutations run the TTL as the definer"
 create_probes t3_compact "min_bytes_for_wide_part = 1000000000, materialize_ttl_recalculate_only = 0"
