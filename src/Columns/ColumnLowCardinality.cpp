@@ -229,9 +229,41 @@ namespace
 }
 
 
-ColumnLowCardinality::ColumnLowCardinality(MutableColumnPtr && column_unique_, MutableColumnPtr && indexes_, bool is_shared)
-    : dictionary(std::move(column_unique_), is_shared), idx(std::move(indexes_))
+ColumnLowCardinality::ColumnLowCardinality(
+    MutableColumnPtr && column_unique_,
+    MutableColumnPtr && indexes_,
+    bool is_shared,
+    bool has_single_dictionary_for_part_)
+    : dictionary(std::move(column_unique_), is_shared)
+    , idx(std::move(indexes_))
+    , has_single_dictionary_for_part(has_single_dictionary_for_part_)
 {
+}
+
+void ColumnLowCardinality::tryAdoptSharedDictionary(const ColumnLowCardinality & source)
+{
+    /// Read the dictionary through the const overload: it may be shared, and the non-const `WrappedPtr`
+    /// accessor would go through `assumeMutableRef` and trip `chassert(use_count() == 1)`.
+    const auto & current_dictionary = std::as_const(*this).getDictionary();
+    const auto & source_dictionary = source.getDictionary();
+    if (!source.isSharedDictionary() || (isSharedDictionary() && &current_dictionary == &source_dictionary))
+        return;
+
+    /// Adopt only into an empty column. A column holding only defaults could also take the source dictionary
+    /// without renumbering its indexes, but then it would retain the source values of rows that were not
+    /// copied: in `JoinCommon::filterWithBlanks`, the blanks for unmatched rows precede the matched range,
+    /// and functions evaluated over the dictionary of the right key would see the unmatched left keys.
+    if (!empty())
+        return;
+
+    /// A private source can still be mutated in place. A shared source must also be structurally compatible,
+    /// otherwise insertions need to rebuild the dictionary for conversions such as nullable promotion.
+    if (current_dictionary.nestedColumnIsNullable() != source_dictionary.nestedColumnIsNullable()
+        || !current_dictionary.structureEquals(source_dictionary))
+        return;
+
+    dictionary.setShared(source.getDictionaryPtr());
+    has_single_dictionary_for_part = source.hasSingleDictionaryForPart();
 }
 
 void ColumnLowCardinality::insert(const Field & x)
@@ -269,12 +301,22 @@ void ColumnLowCardinality::doInsertFrom(const IColumn & src, size_t n)
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Expected ColumnLowCardinality, got {}", src.getName());
 
     size_t position = low_cardinality_src->getIndexes().getUInt(n);
+    const bool was_empty = empty();
+
+    /// Unlike `insertRangeFrom`, a single-row copy does not adopt the source dictionary: it is called in hot
+    /// loops (sorting, merging), where the adoption checks are measurable, and a column assembled from single
+    /// rows (in-order aggregation keys, expired rows of `TTL GROUP BY`) would otherwise retain the whole source
+    /// dictionary, so functions evaluated over the dictionary would see values of the rows that were not copied.
 
     /// Compare addresses through the const overload: the dictionary may be shared with `src`, and the
     /// non-const `WrappedPtr` accessor would go through `assumeMutableRef` and trip `chassert(use_count() == 1)`.
     if (&low_cardinality_src->getDictionary() == &std::as_const(*this).getDictionary())
     {
         /// Dictionary is shared with src column. Insert only index.
+        /// A verified source can initialize an empty column or extend a verified column (including after adoption
+        /// by `insertRangeFrom`) without changing the meaning of its dictionary indexes.
+        has_single_dictionary_for_part
+            = low_cardinality_src->hasSingleDictionaryForPart() && (was_empty || hasSingleDictionaryForPart());
         idx.insertIndex(position);
     }
     else
@@ -300,12 +342,22 @@ void ColumnLowCardinality::doInsertManyFrom(const IColumn & src, size_t position
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Expected ColumnLowCardinality, got {}", src.getName());
 
     const size_t source_index = low_cardinality_src->getIndexes().getUInt(position);
+    const bool was_empty = empty();
+
+    /// Like a single-row copy, copies of one row do not adopt the source dictionary: the result (e.g. the
+    /// selected row of `ConstantJoin` replicated with `insertManyFrom`) would otherwise retain all values
+    /// of the source dictionary, and functions evaluated over the dictionary would see values of the rows
+    /// that were not copied.
 
     /// Compare addresses through the const overload: the dictionary may be shared with `src`, and the
     /// non-const `WrappedPtr` accessor would go through `assumeMutableRef` and trip `chassert(use_count() == 1)`.
     if (&low_cardinality_src->getDictionary() == &std::as_const(*this).getDictionary())
     {
         /// Dictionary is shared with src column. Insert only indexes.
+        /// A verified source can initialize an empty column or extend a verified column (including after adoption
+        /// by `insertRangeFrom`) without changing the meaning of its dictionary indexes.
+        has_single_dictionary_for_part
+            = low_cardinality_src->hasSingleDictionaryForPart() && (was_empty || hasSingleDictionaryForPart());
         idx.insertManyIndexes(source_index, length);
     }
     else
@@ -337,19 +389,9 @@ void ColumnLowCardinality::doInsertRangeFrom(const IColumn & src, size_t start, 
     if (length == 0)
         return;
 
-    /// An already shared, structurally compatible source dictionary is immutable. Reuse it when initializing
-    /// an empty column to avoid rebuilding it and keep its indexes unchanged through generic range insertions.
-    /// A private source dictionary can still be mutated in place, while an incompatible dictionary must be
-    /// rebuilt to perform conversions such as nullable promotion.
-    /// Read the dictionary through the const overload on `*this` to avoid the non-const
-    /// `WrappedPtr::operator*` -> `assumeMutableRef` path, which would trip
-    /// `chassert(use_count() == 1)` when the dictionary is shared.
-    if (
-        empty()
-        && low_cardinality_src->isSharedDictionary()
-        && std::as_const(*this).getDictionary().nestedColumnIsNullable() == low_cardinality_src->getDictionary().nestedColumnIsNullable()
-        && std::as_const(*this).getDictionary().structureEquals(low_cardinality_src->getDictionary()))
-        setSharedDictionary(low_cardinality_src->getDictionaryPtr());
+    const bool was_empty = empty();
+
+    tryAdoptSharedDictionary(*low_cardinality_src);
 
     /// Use the const overload on `*this` to compare dictionary addresses without going through
     /// the non-const `WrappedPtr::operator*` -> `assumeMutableRef` path, which would trip
@@ -357,6 +399,10 @@ void ColumnLowCardinality::doInsertRangeFrom(const IColumn & src, size_t start, 
     if (&low_cardinality_src->getDictionary() == &std::as_const(*this).getDictionary())
     {
         /// Dictionary is shared with src column. Insert only indexes.
+        /// A verified source can initialize an empty column or extend a verified column (including after adoption)
+        /// without changing the meaning of its dictionary indexes.
+        has_single_dictionary_for_part
+            = low_cardinality_src->hasSingleDictionaryForPart() && (was_empty || hasSingleDictionaryForPart());
         idx.insertIndexesRange(low_cardinality_src->getIndexes(), start, length);
     }
     else
@@ -690,7 +736,11 @@ MutableColumnPtr ColumnLowCardinality::cloneResized(size_t size) const
     if (size == 0)
         unique_ptr = unique_ptr->cloneEmpty();
 
-    return ColumnLowCardinality::create(IColumn::mutate(std::move(unique_ptr)), getIndexes().cloneResized(size), /*is_shared=*/false);
+    return ColumnLowCardinality::create(
+        IColumn::mutate(std::move(unique_ptr)),
+        getIndexes().cloneResized(size),
+        /*is_shared=*/false,
+        size != 0 && hasSingleDictionaryForPart());
 }
 
 MutableColumnPtr ColumnLowCardinality::cloneNullable() const
@@ -1057,7 +1107,8 @@ VectorWithMemoryTracking<MutableColumnPtr> ColumnLowCardinality::scatter(size_t 
     for (auto & column : columns)
     {
         auto unique_ptr = global_unique_ptr->cloneEmpty();
-        column = ColumnLowCardinality::create(std::move(unique_ptr), std::move(column), true);
+        column = ColumnLowCardinality::create(
+            std::move(unique_ptr), std::move(column), true, hasSingleDictionaryForPart());
         static_cast<ColumnLowCardinality &>(*column).dictionary.setShared(global_unique_ptr);
     }
 
@@ -1071,6 +1122,22 @@ void ColumnLowCardinality::setSharedDictionary(const ColumnPtr & column_unique)
                         "ColumnLowCardinality because is't not empty.");
 
     dictionary.setShared(column_unique);
+    has_single_dictionary_for_part = false;
+}
+
+void ColumnLowCardinality::insertDictionaryIndex(UInt64 index)
+{
+    /// Read the dictionary through the const overload: it is usually shared, and the non-const `WrappedPtr`
+    /// accessor would go through `assumeMutableRef` and trip `chassert(use_count() == 1)`.
+    const size_t dictionary_size = std::as_const(*this).getDictionary().size();
+    if (index >= dictionary_size)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "LowCardinality dictionary index {} is out of range for dictionary of size {}",
+            index,
+            dictionary_size);
+
+    idx.insertIndex(index);
 }
 
 ColumnLowCardinality::MutablePtr ColumnLowCardinality::cutAndCompact(size_t start, size_t length) const
@@ -1080,8 +1147,41 @@ ColumnLowCardinality::MutablePtr ColumnLowCardinality::cutAndCompact(size_t star
     return ColumnLowCardinality::create(std::move(new_column_unique), std::move(sub_indexes), /*is_shared=*/false);
 }
 
+ColumnLowCardinality::MutablePtr ColumnLowCardinality::compactPreservingEncodings() const
+{
+    const auto & unique = getDictionary();
+    MutableColumnPtr indexes = idx.getIndexes()->cloneResized(idx.size());
+    /// `indexes` become positions in `unique_indexes`, the used dictionary positions in the order of their first occurrence.
+    const auto unique_indexes = mapUniqueIndex(*indexes);
+
+    auto new_column_unique = unique.cloneEmpty();
+    auto & new_unique = static_cast<IColumnUnique &>(*new_column_unique);
+    const auto & nested = *unique.getNestedNotNullableColumn();
+    /// The new dictionary has no more values than the old one, so the positions fit in the type of the old indexes.
+    auto new_positions = indexes->cloneEmpty();
+    new_positions->reserve(unique_indexes->size());
+    for (size_t i = 0; i < unique_indexes->size(); ++i)
+    {
+        const UInt64 position = unique_indexes->getUInt(i);
+        if (unique.isNullAt(position))
+        {
+            new_positions->insert(Field(static_cast<UInt64>(new_unique.getNullValueIndex())));
+        }
+        else
+        {
+            /// Unlike `uniqueInsertRangeFrom`, `uniqueInsertData` takes the value as it is.
+            const auto value = nested.getDataAt(position);
+            new_positions->insert(Field(static_cast<UInt64>(new_unique.uniqueInsertData(value.data(), value.size()))));
+        }
+    }
+
+    return ColumnLowCardinality::create(
+        std::move(new_column_unique), IColumn::mutate(new_positions->index(*indexes, 0)), /*is_shared=*/false);
+}
+
 void ColumnLowCardinality::compactInplace()
 {
+    has_single_dictionary_for_part = false;
     auto indexes = idx.detachIndexes();
     dictionary.compact(indexes);
     idx.attachIndexes(std::move(indexes));
@@ -1089,6 +1189,7 @@ void ColumnLowCardinality::compactInplace()
 
 void ColumnLowCardinality::compactInplaceToNullable()
 {
+    has_single_dictionary_for_part = false;
     auto indexes = idx.detachIndexes();
     dictionary.compactToNullable(indexes);
     idx.attachIndexes(std::move(indexes));
@@ -1096,6 +1197,8 @@ void ColumnLowCardinality::compactInplaceToNullable()
 
 void ColumnLowCardinality::compactIfSharedDictionary()
 {
+    /// Callers are about to add dictionary values from an unverified source.
+    has_single_dictionary_for_part = false;
     if (dictionary.isShared())
         compactInplace();
 }
