@@ -52,6 +52,7 @@
 #include <Common/iota.h>
 
 #include <Core/Settings.h>
+#include <Core/Streaming/PaneGrid.h>
 #include <Core/Streaming/StreamColumns.h>
 
 #include <Parsers/ASTSelectQuery.h>
@@ -1146,6 +1147,20 @@ static bool hasTableExpressionNode(const QueryTreeNodePtr & node)
             "WATERMARK expression is computed for each row, so it cannot contain aggregate functions, window functions or arrayJoin");
 }
 
+[[maybe_unused]] static void validateWindowSettings(
+    const StreamSettings & stream_settings,
+    const StorageSnapshotPtr & storage_snapshot)
+{
+    if (!stream_settings.watermark)
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "TUMBLE and HOP are supported only for a stream with WATERMARK");
+
+    if (!stream_settings.subscribe_for_updates)
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "TUMBLE and HOP are not supported for a BOUNDED stream");
+
+    const auto time_attribute = storage_snapshot->getColumn(GetColumnsOptions::AllPhysical, stream_settings.watermark->time_attribute_column);
+    PaneGrid::create(*stream_settings.window, *time_attribute.type);
+}
+
 void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & table_expression_node, IdentifierResolveScope & scope)
 {
     auto * table_node = table_expression_node->as<TableNode>();
@@ -1196,6 +1211,11 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
                         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK is not supported for UNORDERED streams");
 
                     validateWatermarkSettings(*stream_settings->watermark, storage_snapshot, scope);
+                }
+
+                if (stream_settings->window)
+                {
+                    validateWindowSettings(*stream_settings, storage_snapshot);
                 }
             }
         }
