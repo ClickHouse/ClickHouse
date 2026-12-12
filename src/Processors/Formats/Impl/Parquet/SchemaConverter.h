@@ -53,6 +53,8 @@ struct SchemaConverter
     /// PrimitiveColumnInfo::group_nullable set: their definition-level null map equals the group
     /// null map, so we keep it and later wrap the assembled ColumnTuple in ColumnNullable.
     size_t nullable_tuple_group_depth = 0;
+    /// >0 while recursing a requested group whose null map may have to be read from one of its leaves.
+    size_t group_null_map_leaves_depth = 0;
 
     /// The key is the parquet column name, without ColumnMapper.
     UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> geo_columns;
@@ -110,6 +112,9 @@ private:
         bool inside_skipped_map_element = false;
         /// The element or one of its ancestors is not in the data lake schema (see useColumnMapperIfNeeded).
         bool not_in_datalake_schema = false;
+        /// The element is in the place of a map key, a map value or a list element that is absent from the file (see AbsentField),
+        /// or inside it: it is a part of another field, so it is not a column of the table whatever name and field id it has.
+        bool inside_absent_field = false;
 
         /// These are assigned by the callee.
         const parq::SchemaElement * element = nullptr;
@@ -165,7 +170,8 @@ private:
         }
     };
 
-    /// Every leaf under an array, in schema order, so the leaves of a subtree are a contiguous range.
+    /// Every leaf under an array or under a group counted by group_null_map_leaves_depth, in schema order, so the leaves of a
+    /// subtree are a contiguous range.
     struct LeafInArray
     {
         size_t schema_idx = 0;
@@ -187,6 +193,39 @@ private:
     };
     VectorWithMemoryTracking<TupleInArray> tuples_in_arrays;
 
+    /// A map key, a map value or a list element of the ColumnMapper that is absent from the file: the file has a field with
+    /// another field id in its place. These are fields with their own ids, like the fields of a struct, so that field is not
+    /// read by its position (https://iceberg.apache.org/spec/#column-projection).
+    struct AbsentField
+    {
+        /// The path of the field in the ColumnMapper (`m.key`, `m.value`, `l.element`) and its field id.
+        String field;
+        Int64 field_id = 0;
+        /// The field in its place.
+        String name_in_file;
+        Int64 field_id_in_file = 0;
+        /// The column of the map or list, for exception messages.
+        String column_name;
+        bool required = false;
+
+        /// A field absent from a file is NULL, so only an optional one can be absent.
+        void throwIfRequired() const;
+    };
+
+    /// A list that is not requested as a whole and whose element is absent from the file. Nothing of the file is a part of
+    /// its elements, so a requested column inside them (`list.x`, if they are structs) is not in the file either.
+    struct AbsentListElement
+    {
+        /// Of the list.
+        String name;
+        AbsentField element;
+        size_t leaves_start = 0;
+        size_t leaves_end = 0;
+        /// Down to the repeated field of the list.
+        VectorWithMemoryTracking<LevelInfo> levels;
+    };
+    VectorWithMemoryTracking<AbsentListElement> absent_list_elements;
+
     void checkHasColumns();
 
     void processSubtree(TraversalNode & node);
@@ -204,12 +243,30 @@ private:
     /// The sizes of an array are stored only in the leaves under it. Adds a primitive column with
     /// PrimitiveColumnInfo::levels_only_arrays = `arrays` and no output, for one of the leaves
     /// leaves_in_arrays[leaves_start, leaves_end). Returns its index in primitive_columns, or nullopt if no leaf is read.
-    std::optional<size_t> addLevelsOnlyPrimitive(size_t leaves_start, size_t leaves_end, UInt8 arrays, const String & name);
+    /// With group_nulls, the leaf's nulls are the group's, read as for its other leaves.
+    std::optional<size_t> addLevelsOnlyPrimitive(
+        size_t leaves_start, size_t leaves_end, UInt8 arrays, const String & name, bool group_nulls = false);
 
     /// If the requested column at `pos` is `arr.missing`, where `arr` is in tuples_in_arrays and has
     /// no element `missing`, outputs it as arrays of its `initial-default` (or of defaults, if missing columns are allowed)
     /// sized like `arr` and returns true.
     bool addMissingElementOfTupleInArray(size_t pos);
+
+    /// If the requested column at `pos` is inside the elements of a list of absent_list_elements, outputs it as arrays sized
+    /// like the list of the defaults that the elements of the column have in NULL elements of the list, and returns true.
+    /// Throws if the element of the list is required.
+    bool addMissingColumnOfAbsentListElement(size_t pos);
+
+    /// Outputs the requested column at `pos` as arrays of `missing_default` (of defaults of `element_type`, if it is not set).
+    /// The arrays are the ones of `array_levels`, and their sizes are read from one of leaves_in_arrays[leaves_start, leaves_end),
+    /// which are under `name`. Returns false if none of them can be read.
+    bool addMissingColumnInArrays(
+        size_t pos, const VectorWithMemoryTracking<LevelInfo> & array_levels, size_t leaves_start, size_t leaves_end,
+        const String & name, DataTypePtr element_type, std::optional<Field> missing_default);
+
+    /// Reads a list whose element is absent from the file: `node` is the list, and the field in the place of the element is
+    /// skipped. See processSubtreeArrayOuter for `has_inner_group`.
+    void processSubtreeOfAbsentListElement(TraversalNode & node, const AbsentField & absent_element, bool has_inner_group);
 
     void processPrimitiveColumn(
         const parq::SchemaElement & element, DataTypePtr type_hint, bool time_as_stored_integer,
@@ -229,12 +286,20 @@ private:
     std::string_view useColumnMapperIfNeeded(
         const parq::SchemaElement & element, const String & current_path, bool & out_not_in_schema) const;
 
+    /// Whether a requested name matches the name of `element` case-insensitively: not if the column mapper names the element by its
+    /// field id, because names that differ only by case are different fields in the data lake schema.
+    [[nodiscard]] bool matchesCaseInsensitively(const parq::SchemaElement & element) const;
+
     /// Whether the file proves the field at `path` of the ColumnMapper absent: all fields at its level of the file schema
     /// have field ids and none of them is its id.
     [[nodiscard]] bool isAbsentFromFile(const String & path) const;
     /// The `initial-default` of the column or subcolumn `path` of the field `field` of the ColumnMapper as a value of `type`,
     /// if the field is absent.
     [[nodiscard]] std::optional<Field> getAbsentFieldDefault(const String & field, const String & path, const DataTypePtr & type) const;
+    /// Whether the map key, map value or list element (`name` is `key`, `value` or `element`) of the map or list `node` is
+    /// absent from the file: `element` is the field in its place. It does not depend on what is requested.
+    [[nodiscard]] std::optional<AbsentField> getAbsentField(
+        const TraversalNode & node, std::string_view name, const parq::SchemaElement & element) const;
 
     /// The field ids of the top-level fields of the file, and of the fields of each of its structs by the path of the
     /// struct; nullopt if one of them has no field id.

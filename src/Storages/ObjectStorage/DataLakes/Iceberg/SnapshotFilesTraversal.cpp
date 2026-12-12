@@ -24,22 +24,26 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
     const PersistentTableComponents & persistent_table_components,
     ContextPtr context,
     LoggerPtr log,
-    Int32 current_schema_id)
+    Int32 current_schema_id,
+    Int32 table_format_version)
 {
     SnapshotReferencedFiles files;
 
     for (UInt32 i = 0; i < snapshots->size(); ++i)
     {
         auto snapshot = snapshots->getObject(i);
-        if (!snapshot->has(Iceberg::f_manifest_list))
+        ManifestFileCacheKeys manifest_keys;
+        if (snapshot->has(Iceberg::f_manifest_list))
+        {
+            auto manifest_list_path = IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(Iceberg::f_manifest_list));
+            files.manifest_list_paths.insert(manifest_list_path);
+            throwIfQueryCancelled(context);
+            manifest_keys = getManifestList(object_storage, persistent_table_components, context, manifest_list_path, log);
+        }
+        else if (snapshot->has(Iceberg::f_manifests))
+            manifest_keys = getEmbeddedManifests(snapshot);
+        else
             continue;
-
-        auto manifest_list_path = IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(Iceberg::f_manifest_list));
-        files.manifest_list_paths.insert(manifest_list_path);
-
-        throwIfQueryCancelled(context);
-        auto manifest_keys = getManifestList(
-            object_storage, persistent_table_components, context, manifest_list_path, log);
 
         for (const auto & manifest_entry : manifest_keys)
         {
@@ -49,7 +53,7 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
 
             throwIfQueryCancelled(context);
             auto entries_handle = getManifestFileEntriesHandle(
-                object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id);
+                object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id, table_format_version);
 
             for (const auto & entry : entries_handle.getFilesWithoutDeleted(FileContentType::DATA))
                 files.data_file_paths.insert(entry->parsed_entry->file_path_key);
@@ -179,9 +183,16 @@ ReachableFilesResult collectReachableFiles(
     }
 
     Int32 current_schema_id = metadata->getValue<Int32>(f_current_schema_id);
+    persistent_table_components.schema_processor->registerMetadata(metadata);
 
     auto snapshot_files = collectSnapshotReferencedFiles(
-        snapshots, object_storage, persistent_table_components, context, log, current_schema_id);
+        snapshots,
+        object_storage,
+        persistent_table_components,
+        context,
+        log,
+        current_schema_id,
+        metadata->getValue<Int32>(f_format_version));
 
     for (const auto & path : snapshot_files.manifest_list_paths)
         reachable.insert(resolver.resolve(path));

@@ -30,7 +30,7 @@ StorageMetadataPtr makeMetadata(ContextPtr context)
     StorageInMemoryMetadata metadata;
 
     ColumnsDescription columns;
-    columns.add(ColumnDescription("k", std::make_shared<DataTypeUInt64>()));
+    columns.add(ColumnDescription("k", DB::make_intrusive<DataTypeUInt64>()));
     metadata.setColumns(columns);
 
     ASTPtr order_by_ast = make_intrusive<ASTIdentifier>("k");
@@ -56,7 +56,7 @@ TEST(BuildDistributedFinalPipe, SkipsEmptyMergeLanes)
     auto metadata = makeMetadata(context);
 
     auto header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "k")});
+        Block{ColumnWithTypeAndName(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "k")});
 
     auto read_lane = [&](const RangesInDataPartsDescription & marks) -> Pipe
     {

@@ -16,15 +16,16 @@ workflow = Workflow.Config(
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
         JobConfigs.style_check,
-        JobConfigs.fast_test_mq,
-        *[job for job in JobConfigs.build_jobs if job.name == "Build (amd_binary)"],
-        # Rerun the PR's targeted selection (its changed tests and the tests
-        # covering its changed lines) against the merge group state, so a PR that
-        # was tested against an older `master` is re-validated on the state it
-        # will actually merge into - catching a PR that breaks a test it touches
-        # or covers once combined with the `master` commits ahead of it in the
-        # queue. The queue is meant to fail fast: both jobs stop at 3 failed
-        # tests, and at 30 minutes from their start without failing.
+        # Only the binary is needed here, so drop the package artifacts the release build
+        # also provides (the merge queue has no config for them).
+        *[
+            job.set_provides(ArtifactNames.CH_AMD_RELEASE, reset=True)
+            for job in JobConfigs.release_build_jobs
+            if job.name == "Build (amd_release)"
+        ],
+        *JobConfigs.functional_tests_full_mq_jobs,
+        # TODO: once there is enough statistics, check whether this adds coverage on
+        # top of the full suite in the queue and drop it if it does not.
         *JobConfigs.stateless_tests_targeted_mq_jobs,
         *JobConfigs.integration_test_targeted_mq_jobs,
         # Reruns the documentation examples against the merge group state, so a
@@ -48,7 +49,7 @@ workflow = Workflow.Config(
         *[
             a
             for a in ArtifactConfigs.clickhouse_binaries
-            if a.name == ArtifactNames.CH_AMD_BINARY
+            if a.name == ArtifactNames.CH_AMD_RELEASE
         ],
     ],
     dockers=DOCKERS,
@@ -59,6 +60,8 @@ workflow = Workflow.Config(
     enable_merge_ready_status=True,
     enable_commit_status_on_failure=True,
     enable_job_filtering_by_changes=True,
+    # The Config Workflow stores the PR diff once for the jobs that select tests by it.
+    ext={"enable_change_diff": True},
     workflow_filter_hooks=[should_skip_merge_queue_job],
     pre_hooks=[
         "python3 ./ci/jobs/scripts/workflow_hooks/store_data.py",
