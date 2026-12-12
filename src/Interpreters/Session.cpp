@@ -52,13 +52,12 @@ namespace ErrorCodes
 
 class NamedSessionsStorage;
 
-/// Named sessions are local to users and to the `GRANTS` limit of the authentication method: the retained
-/// state, e.g. temporary tables, is not checked against that limit, so a differently limited login gets its own session.
+/// Named sessions are local to users and to the `GRANTS` limit of the authentication method,
+/// because the retained state, e.g. temporary tables, is not checked against that limit.
 struct NamedSessionKey
 {
     UUID user_id;
     String session_id;
-    /// `AccessRightsElements::toStringPrecise` of the limit; nullopt for a method without the `GRANTS` clause.
     std::optional<String> authentication_grants;
 
     bool operator==(const NamedSessionKey &) const = default;
