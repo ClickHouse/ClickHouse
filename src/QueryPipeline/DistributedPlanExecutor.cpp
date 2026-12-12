@@ -19,6 +19,7 @@
 #include <QueryPipeline/DistributedPlanExecutor.h>
 #include <QueryPipeline/DistributedQueryTemporaryFilesRemover.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
+#include <Interpreters/Cache/QueryConditionCache.h>
 #include <Server/StatelessWorker/IStatelessWorkersProvider.h>
 #include <Server/StatelessWorker/StatelessWorkerAllocation.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -102,6 +103,8 @@ namespace Setting
 {
     extern const SettingsBool distributed_plan_execute_locally;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
+    extern const SettingsBool use_query_condition_cache;
+    extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsUInt64 distributed_plan_workers_num;
     extern const SettingsUInt64 distributed_plan_exchange_max_held_state_packet_bytes;
     extern const SettingsString distributed_plan_worker_cluster;
@@ -929,7 +932,8 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     auto logger = Poco::Logger::getShared("executeDistributedQuery");
 
     /// Disable the query condition cache: its per-worker state could make workers read inconsistent
-    /// data for the same fragment.
+    /// data for the same fragment. Skippable marks are instead collected into the query condition cache
+    /// delta installed on the context by the task executor, and shipped back to the coordinator.
     context->setSetting("use_query_condition_cache", false);
 
     Strings input_exchange_streams;
@@ -1797,6 +1801,31 @@ protected:
                     newly_dropped, task.endpoint_uri));
         }
 
+        /// Merges the skippable marks a finished worker found into the coordinator's query condition cache.
+        /// Writes are monotonic, so entries from many workers merge without coordination. Only while the
+        /// query itself uses the cache, so a cache it would not consult never takes entries.
+        void mergeQueryConditionCacheEntries(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status)
+        {
+            if (task_status.query_condition_cache_entries.empty())
+                return;
+
+            const auto & settings = context->getSettingsRef();
+            if (!settings[Setting::use_query_condition_cache] || !settings[Setting::allow_experimental_analyzer])
+                return;
+
+            auto query_condition_cache = context->getQueryConditionCache();
+            if (!query_condition_cache)
+                return;
+
+            for (const auto & entry : task_status.query_condition_cache_entries)
+                query_condition_cache->write(
+                    entry.table_id, entry.part_name, entry.condition_hash, entry.condition,
+                    entry.unmatched_marks, entry.marks_count, entry.has_final_mark);
+
+            LOG_TRACE(logger, "Merged {} query condition cache entries from task {}",
+                task_status.query_condition_cache_entries.size(), task.task_id);
+        }
+
         /// Thead function to check one task. If the task is not finished, adds the task back to the queue for checking.
         void checkStatusFunc(const String & stage_name, const RunningTaskInfo & task)
         {
@@ -1829,7 +1858,10 @@ protected:
             tryForgetTask(task);
 
             if (finished)
+            {
+                mergeQueryConditionCacheEntries(task, task_status);
                 setTaskFinished(stage_name, task.task_id);
+            }
         }
 
         void tryForgetTask(const RunningTaskInfo & task) noexcept
@@ -2080,6 +2112,10 @@ protected:
         /// HTTP without a framing format); the worker attaches its log collector accordingly.
         TaskCollectors collectors;
         collectors.logs = running_tasks.receivesWorkerLogs();
+        {
+            const auto & settings = context->getSettingsRef();
+            collectors.query_condition_cache = settings[Setting::use_query_condition_cache] && settings[Setting::allow_experimental_analyzer];
+        }
 
         const String unique_temp_file_path = toString(unique_query_id);
 

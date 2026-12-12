@@ -28,6 +28,7 @@ namespace
 {
 
 constexpr std::string_view COLLECTOR_LOGS = "logs";
+constexpr std::string_view COLLECTOR_QUERY_CONDITION_CACHE = "query_condition_cache";
 
 constexpr std::string_view META_BEGIN_OFFSET = "begin_offset";
 constexpr std::string_view META_DROPPED_TOTAL = "dropped_total";
@@ -75,6 +76,8 @@ TaskCollectors TaskCollectors::parse(std::string_view value)
     {
         if (name == COLLECTOR_LOGS)
             result.logs = true;
+        else if (name == COLLECTOR_QUERY_CONDITION_CACHE)
+            result.query_condition_cache = true;
         /// Any other name belongs to a collector this build does not have. A newer coordinator sent
         /// it; it learns from the missing payload that we did not collect it.
     }
@@ -83,7 +86,18 @@ TaskCollectors TaskCollectors::parse(std::string_view value)
 
 String TaskCollectors::toString() const
 {
-    return logs ? String(COLLECTOR_LOGS) : String();
+    String result;
+    auto append = [&](std::string_view name)
+    {
+        if (!result.empty())
+            result += ',';
+        result += name;
+    };
+    if (logs)
+        append(COLLECTOR_LOGS);
+    if (query_condition_cache)
+        append(COLLECTOR_QUERY_CONDITION_CACHE);
+    return result;
 }
 
 void DistributedQueryTaskStatus::write(WriteBuffer & out, const TaskCollectors & collectors) const
@@ -102,6 +116,9 @@ void DistributedQueryTaskStatus::write(WriteBuffer & out, const TaskCollectors &
         /// Present on every reply while logs are collected, also when the task has nothing to send.
         writeTaskLogsPayloadFrame(out, logs.value_or(TaskLogsPayload{}));
     }
+
+    if (collectors.query_condition_cache && !query_condition_cache_entries.empty())
+        writeQueryConditionCachePayloadFrame(out, query_condition_cache_entries);
 
     writeVarUInt(TASK_STATUS_PAYLOAD_END, out);
 }
@@ -124,6 +141,8 @@ void DistributedQueryTaskStatus::readPayload(UInt64 tag, ReadBuffer & payload)
 {
     if (tag == TASK_STATUS_PAYLOAD_LOGS)
         logs = readTaskLogsPayload(payload);
+    else if (tag == TASK_STATUS_PAYLOAD_QUERY_CONDITION_CACHE)
+        query_condition_cache_entries = readQueryConditionCachePayload(payload);
 }
 
 void DistributedQueryTaskStatus::forEachTaskStatusPayload(ReadBuffer & in)
@@ -187,6 +206,54 @@ TaskLogsPayload readTaskLogsPayload(ReadBuffer & in)
 
     result.rows = readNativeBlock(in);
     return result;
+}
+
+void writeQueryConditionCachePayloadFrame(WriteBuffer & out, const std::vector<QueryConditionCacheDelta::Entry> & entries)
+{
+    WriteBufferFromOwnString payload;
+    writeVarUInt(entries.size(), payload);
+    for (const auto & entry : entries)
+    {
+        writeBinary(entry.table_id, payload);
+        writeStringBinary(entry.part_name, payload);
+        writeVarUInt(entry.condition_hash, payload);
+        writeStringBinary(entry.condition, payload);
+        writeVarUInt(entry.unmatched_marks.size(), payload);
+        for (const auto & range : entry.unmatched_marks)
+        {
+            writeVarUInt(range.begin, payload);
+            writeVarUInt(range.end, payload);
+        }
+        writeVarUInt(entry.marks_count, payload);
+        writeBinary(entry.has_final_mark, payload);
+    }
+    payload.finalize();
+    writeTaskStatusPayloadFrame(out, TASK_STATUS_PAYLOAD_QUERY_CONDITION_CACHE, payload.stringView());
+}
+
+std::vector<QueryConditionCacheDelta::Entry> readQueryConditionCachePayload(ReadBuffer & in)
+{
+    size_t num_entries = 0;
+    readVarUInt(num_entries, in);
+    std::vector<QueryConditionCacheDelta::Entry> entries(num_entries);
+    for (auto & entry : entries)
+    {
+        readBinary(entry.table_id, in);
+        readStringBinary(entry.part_name, in);
+        readVarUInt(entry.condition_hash, in);
+        readStringBinary(entry.condition, in);
+        size_t num_ranges = 0;
+        readVarUInt(num_ranges, in);
+        entry.unmatched_marks.resize(num_ranges);
+        for (auto & range : entry.unmatched_marks)
+        {
+            readVarUInt(range.begin, in);
+            readVarUInt(range.end, in);
+        }
+        readVarUInt(entry.marks_count, in);
+        readBinary(entry.has_final_mark, in);
+    }
+    return entries;
 }
 
 }

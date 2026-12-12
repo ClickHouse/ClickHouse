@@ -6380,6 +6380,44 @@ bool ReadFromMergeTree::workerIndexAnalysisCanPruneReceivedMarks() const
         || (query_info.row_level_filter && has_set_from_tuple(query_info.row_level_filter->actions));
 }
 
+bool ReadFromMergeTree::canRecordInQueryConditionCache(const RangesInDataParts & parts, bool use_sampling) const
+{
+    /// If we have neither a WHERE nor a PREWHERE condition, the query condition cache doesn't save anything --> disable it.
+    bool has_where_or_prewhere = query_info.prewhere_info || query_info.filter_actions_dag;
+    if (!allow_query_condition_cache || !has_where_or_prewhere)
+        return false;
+
+    /// TODO(unique-key): unique-key multi-versioned bitmap is conflicted with the single-versioned query-condition cache
+    if (storage_snapshot->metadata->hasUniqueKey())
+        return false;
+
+    /// SAMPLE-ing narrows the marks too, but the query condition cache cache key encodes only the WHERE predicate.
+    /// Avoid that SAMPLE-narrowed entries poison the cache (later non-SAMPLE-ing queries would return wrong results).
+    if (use_sampling)
+        return false;
+
+    if (filterDependsOnNonDeterministicVirtuals(storage_snapshot->metadata->virtuals, query_info))
+        return false;
+
+    /// See the same gate in `selectRangesToRead`.
+    if (MergeTreeDataSelectExecutor::hasPendingAlterOrMetadataMutations(parts, mutations_snapshot))
+        return false;
+
+    /// The granules a TopK read drops depend on the running threshold, i.e. on the rows of every part
+    /// in the read, not only on the part being read. The per-part `appliesMutationsBeforePrewhere` guard
+    /// of the write paths is therefore not enough: a part without mutations of its own may record its
+    /// granules as empty under a threshold tightened by rows that an on-fly mutation or a patch part
+    /// rewrote in another part. The part names stay the same until the mutation is materialized, so a
+    /// later read that does not apply it (`apply_mutations_on_fly = 0`, `apply_patch_parts = 0`, or any
+    /// read after `KILL MUTATION`) would skip rows. A read with such a snapshot never consults the cache
+    /// (see `filterPartsByQueryConditionCache`), so don't write from it either. See issue #122564.
+    if (top_k_filter_info && mutations_snapshot
+        && (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasPatchParts()))
+        return false;
+
+    return true;
+}
+
 void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[maybe_unused]] const BuildQueryPipelineSettings & settings)
 {
     /// A distributed worker reads its per-read bucket task parameter: the coordinator's marks, whether it
@@ -6594,37 +6632,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     auto query_id_holder = result.checkLimits(*context, data, *data_settings);
 
-    /// If we have neither a WHERE nor a PREWHERE condition, the query condition cache doesn't save anything --> disable it.
-    bool has_where_or_prewhere = query_info.prewhere_info || query_info.filter_actions_dag;
-    if (!allow_query_condition_cache || !has_where_or_prewhere)
-        reader_settings.use_query_condition_cache = false;
-
-    /// TODO(unique-key): unique-key multi-versioned bitmap is conflicted with the single-versioned query-condition cache
-    if (storage_snapshot->metadata->hasUniqueKey())
-        reader_settings.use_query_condition_cache = false;
-
-    /// SAMPLE-ing narrows the marks too, but the query condition cache cache key encodes only the WHERE predicate.
-    /// Avoid that SAMPLE-narrowed entries poison the cache (later non-SAMPLE-ing queries would return wrong results).
-    if (result.sampling.use_sampling)
-        reader_settings.use_query_condition_cache = false;
-
-    if (filterDependsOnNonDeterministicVirtuals(storage_snapshot->metadata->virtuals, query_info))
-        reader_settings.use_query_condition_cache = false;
-
-    /// See the same gate in `selectRangesToRead`.
-    if (MergeTreeDataSelectExecutor::hasPendingAlterOrMetadataMutations(result.parts_with_ranges, mutations_snapshot))
-        reader_settings.use_query_condition_cache = false;
-
-    /// The granules a TopK read drops depend on the running threshold, i.e. on the rows of every part
-    /// in the read, not only on the part being read. The per-part `appliesMutationsBeforePrewhere` guard
-    /// of the write paths is therefore not enough: a part without mutations of its own may record its
-    /// granules as empty under a threshold tightened by rows that an on-fly mutation or a patch part
-    /// rewrote in another part. The part names stay the same until the mutation is materialized, so a
-    /// later read that does not apply it (`apply_mutations_on_fly = 0`, `apply_patch_parts = 0`, or any
-    /// read after `KILL MUTATION`) would skip rows. A read with such a snapshot never consults the cache
-    /// (see `filterPartsByQueryConditionCache`), so don't write from it either. See issue #122564.
-    if (top_k_filter_info && mutations_snapshot
-        && (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasPatchParts()))
+    if (!canRecordInQueryConditionCache(result.parts_with_ranges, result.sampling.use_sampling))
         reader_settings.use_query_condition_cache = false;
 
     /// For a TopK read, granules fully filtered by the dynamic `__topKFilter` PREWHERE may be

@@ -150,6 +150,14 @@ StatelessTaskExecutor::Result StatelessTaskExecutor::startTask(const String & un
         task_state->logs_queue->setSourceRegexp(query_context->getSettingsRef()[Setting::send_logs_source_regexp]);
     }
 
+    /// The scans record skippable marks here; the finished status reply sends them to the coordinator.
+    /// Only when the coordinator asked for them, so a query without the cache collects nothing.
+    if (collectors.query_condition_cache)
+    {
+        task_state->query_condition_cache_delta = std::make_shared<QueryConditionCacheDelta>();
+        query_context->setQueryConditionCacheSink(task_state->query_condition_cache_delta);
+    }
+
     {
         std::lock_guard lock(tasks_mutex);
         /// If two starts of the same id race, keep the first; overwriting would orphan the running task.
@@ -293,17 +301,19 @@ StatelessTaskExecutor::TaskStatus StatelessTaskExecutor::getStatus(const String 
     std::shared_ptr<ForwardedLogsCounter> forwarded_logs;
     std::shared_ptr<FailureSlot> failure_slot;
     TaskCollectors collectors;
+    QueryConditionCacheDeltaPtr query_condition_cache_delta;
     {
         std::lock_guard lock(tasks_mutex);
         auto it = tasks.find(task_id);
         if (it == tasks.end())
-            return TaskStatus{Result::UnknownTaskId, "", {}, 0, std::nullopt, {}};
+            return TaskStatus{Result::UnknownTaskId, "", {}, 0, std::nullopt, {}, {}};
         completion_future = it->second->completion_future;
         progress = it->second->progress;
         logs_queue = it->second->logs_queue;
         forwarded_logs = it->second->forwarded_logs;
         failure_slot = it->second->failure;
         collectors = it->second->collectors;
+        query_condition_cache_delta = it->second->query_condition_cache_delta;
     }
 
     if (completion_future.valid() && completion_future.wait_for(std::chrono::milliseconds(wait_milliseconds)) == std::future_status::timeout)
@@ -311,8 +321,8 @@ StatelessTaskExecutor::TaskStatus StatelessTaskExecutor::getStatus(const String 
         auto logs = drainLogs(logs_queue, *forwarded_logs);
         Progress progress_delta = progress->fetchAndResetPiecewiseAtomically();
         if (auto failure = failure_slot->get())
-            return TaskStatus{Result::TaskFailing, failure->message, std::move(progress_delta), failure->code, std::move(logs), collectors};
-        return TaskStatus{Result::TaskRunnig, "", std::move(progress_delta), 0, std::move(logs), collectors};
+            return TaskStatus{Result::TaskFailing, failure->message, std::move(progress_delta), failure->code, std::move(logs), collectors, {}};
+        return TaskStatus{Result::TaskRunnig, "", std::move(progress_delta), 0, std::move(logs), collectors, {}};
     }
 
     /// Drain only after the future is ready
@@ -321,9 +331,16 @@ StatelessTaskExecutor::TaskStatus StatelessTaskExecutor::getStatus(const String 
     const auto & failure = completion_future.get();
 
     if (!failure)
-        return TaskStatus{Result::TaskFinished, "", std::move(progress_delta), 0, std::move(logs), collectors};
+    {
+        TaskStatus status{Result::TaskFinished, "", std::move(progress_delta), 0, std::move(logs), collectors, {}};
+        /// Copied, not moved out, so a retried poll sends the same entries again (merging them twice
+        /// changes nothing). A failed task sends none.
+        if (query_condition_cache_delta)
+            status.query_condition_cache_entries = query_condition_cache_delta->getEntries();
+        return status;
+    }
     else
-        return TaskStatus{Result::TaskFailed, failure->message, std::move(progress_delta), failure->code, std::move(logs), collectors};
+        return TaskStatus{Result::TaskFailed, failure->message, std::move(progress_delta), failure->code, std::move(logs), collectors, {}};
 }
 
 StatelessTaskExecutor::Result StatelessTaskExecutor::cancelTask(const String & task_id)

@@ -704,6 +704,10 @@ public:
     bool isTopKPrewhereQueryConditionCacheAllowed() const { return allow_top_k_prewhere_query_condition_cache; }
     bool isQueryConditionCacheAllowed() const { return allow_query_condition_cache; }
 
+    /// Whether a read of `parts` may record granules without matches in the query condition cache: the gates
+    /// `initializePipeline` applies. A read shipped to stateless workers takes the same decision on the coordinator.
+    bool canRecordInQueryConditionCache(const RangesInDataParts & parts, bool use_sampling) const;
+
     bool hasPendingTopKDynamicFilter() const
     {
         return top_k_filter_info.has_value() && top_k_filter_info->dynamic_filter_pending;

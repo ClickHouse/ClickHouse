@@ -140,6 +140,11 @@ TEST(TaskCollectors, ParseAndFormat)
     EXPECT_EQ(c.toString(), "");
     c.logs = true;
     EXPECT_EQ(c.toString(), "logs");
+    c.query_condition_cache = true;
+    EXPECT_EQ(c.toString(), "logs,query_condition_cache");
+    auto both = TaskCollectors::parse(c.toString());
+    EXPECT_TRUE(both.logs);
+    EXPECT_TRUE(both.query_condition_cache);
 }
 
 /// A worker that was not asked to collect anything writes the fixed body and nothing else, byte for
@@ -195,6 +200,41 @@ TEST(TaskStatusSerialization, LogsPayloadRoundTrip)
     ASSERT_EQ(out.logs->rows.rows(), 5u);
     EXPECT_EQ(out.logs->rows.getByName("text").column->getDataAt(4), std::string_view("some log line"));
     EXPECT_EQ(out.logs->rows.getByName("query_id").column->getDataAt(0), std::string_view("q::stage_0_0"));
+}
+
+/// The query condition cache entries ride next to the logs payload, and a reader keeps both.
+TEST(TaskStatusSerialization, QueryConditionCachePayloadRoundTrip)
+{
+    auto in = makeStatus();
+    in.logs = TaskLogsPayload{.begin_offset = 0, .dropped_total = 0, .rows = makeLogRows(1)};
+    in.query_condition_cache_entries.push_back(QueryConditionCacheDelta::Entry{
+        .table_id = UUIDHelpers::generateV4(),
+        .part_name = "all_1_1_0",
+        .condition_hash = 0xDEADBEEFCAFEull,
+        .condition = "equals(v, 42)",
+        .unmatched_marks = MarkRanges{{0, 3}, {7, 9}},
+        .marks_count = 10,
+        .has_final_mark = true});
+    TaskCollectors collectors;
+    collectors.logs = true;
+    collectors.query_condition_cache = true;
+
+    auto out = deserialize(serialize(in, collectors));
+    ASSERT_TRUE(out.logs.has_value());
+    EXPECT_EQ(out.logs->rows.rows(), 1u);
+    ASSERT_EQ(out.query_condition_cache_entries.size(), 1u);
+    const auto & expected = in.query_condition_cache_entries.front();
+    const auto & entry = out.query_condition_cache_entries.front();
+    EXPECT_EQ(entry.table_id, expected.table_id);
+    EXPECT_EQ(entry.part_name, expected.part_name);
+    EXPECT_EQ(entry.condition_hash, expected.condition_hash);
+    EXPECT_EQ(entry.condition, expected.condition);
+    EXPECT_EQ(entry.unmatched_marks, expected.unmatched_marks);
+    EXPECT_EQ(entry.marks_count, expected.marks_count);
+    EXPECT_EQ(entry.has_final_mark, expected.has_final_mark);
+
+    /// Not asked for: the entries are not sent.
+    EXPECT_TRUE(deserialize(serialize(in, TaskCollectors{})).query_condition_cache_entries.empty());
 }
 
 /// While logs are collected the payload is on every reply, also when the worker has nothing to send.

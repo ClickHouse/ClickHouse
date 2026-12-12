@@ -1,9 +1,11 @@
 #pragma once
+#include <Interpreters/Cache/QueryConditionCacheDelta.h>
 #include <IO/Progress.h>
 #include <base/types.h>
 #include <Core/Block.h>
 
 #include <optional>
+#include <vector>
 #include <string_view>
 
 namespace DB
@@ -19,15 +21,18 @@ constexpr UInt64 STATELESS_WORKER_PAYLOAD_NATIVE_REVISION = 0;
 /// Payload tags of a `get_status` reply. A new payload shape gets a new tag; unknown tags are skipped by length.
 constexpr UInt64 TASK_STATUS_PAYLOAD_END = 0;
 constexpr UInt64 TASK_STATUS_PAYLOAD_LOGS = 1;
+constexpr UInt64 TASK_STATUS_PAYLOAD_QUERY_CONDITION_CACHE = 2;
 
 /// The `collect` parameter of `start`: which payloads the worker adds to status replies. Unknown names are ignored.
 struct TaskCollectors
 {
     bool logs = false;
+    /// Skippable marks found by the scans, merged into the coordinator's query condition cache.
+    bool query_condition_cache = false;
 
     static TaskCollectors parse(std::string_view value);
     [[nodiscard]] String toString() const;
-    [[nodiscard]] bool any() const { return logs; }
+    [[nodiscard]] bool any() const { return logs || query_condition_cache; }
 };
 
 /// Forwarded worker text logs. Present on every reply while logs are collected, also when empty.
@@ -56,6 +61,10 @@ struct DistributedQueryTaskStatus
     /// worker is new enough to collect them.
     std::optional<TaskLogsPayload> logs;
 
+    /// Skippable marks of a finished task, to merge into the coordinator's query condition cache.
+    /// Sent only on the `Finished` reply when the coordinator asked for them; empty otherwise.
+    std::vector<QueryConditionCacheDelta::Entry> query_condition_cache_entries;
+
     /// The fixed part of the reply (status, error, progress, error code) is written exactly as it
     /// always was. Payloads follow only when `collectors` names at least one, so a coordinator that
     /// asked for nothing gets a reply it has always understood.
@@ -82,5 +91,10 @@ void writeTaskLogsPayload(const TaskLogsPayload & logs, WriteBuffer & out);
 
 /// Reads the counters by column name; unknown columns are ignored, missing ones default to 0.
 TaskLogsPayload readTaskLogsPayload(ReadBuffer & in);
+
+/// Serializes the query condition cache entries and frames them under `TASK_STATUS_PAYLOAD_QUERY_CONDITION_CACHE`.
+void writeQueryConditionCachePayloadFrame(WriteBuffer & out, const std::vector<QueryConditionCacheDelta::Entry> & entries);
+
+std::vector<QueryConditionCacheDelta::Entry> readQueryConditionCachePayload(ReadBuffer & in);
 
 }
