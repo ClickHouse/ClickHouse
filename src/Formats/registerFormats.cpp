@@ -57,6 +57,7 @@ void registerOutputFormatBSONEachRow(FormatFactory & factory);
 void registerInputFormatJSONColumnsWithMetadata(FormatFactory & factory);
 void registerOutputFormatJSONColumnsWithMetadata(FormatFactory & factory);
 void registerInputFormatProtobuf(FormatFactory & factory);
+void registerInputFormatProtobufConfluent(FormatFactory & factory);
 void registerOutputFormatProtobuf(FormatFactory & factory);
 void registerInputFormatProtobufList(FormatFactory & factory);
 void registerOutputFormatProtobufList(FormatFactory & factory);
@@ -241,6 +242,7 @@ void registerFormats()
     registerInputFormatJSONColumnsWithMetadata(factory);
     registerOutputFormatJSONColumnsWithMetadata(factory);
     registerInputFormatProtobuf(factory);
+    registerInputFormatProtobufConfluent(factory);
     registerOutputFormatProtobufList(factory);
     registerInputFormatProtobufList(factory);
     registerOutputFormatProtobuf(factory);

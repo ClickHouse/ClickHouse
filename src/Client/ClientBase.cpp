@@ -5674,8 +5674,8 @@ String ClientBase::runQueryForAI(const String & query, bool readonly, bool allow
     {
         /// Format-schema settings are interpreted after AST validation. Clear every carrier of
         /// schema content and force the safe source so inherited session state cannot execute
-        /// a query, write a cached schema file, or fetch the schema of `AvroConfluent` from a
-        /// schema registry through a `FORMAT` clause or the `format` table function.
+        /// a query, write a cached schema file, or contact a schema registry through a `FORMAT`
+        /// clause or the `format` table function.
         pin_setting("format_schema_source", String("file"));
         pin_setting("format_schema", String{});
         pin_setting("format_schema_message_name", String{});
@@ -5683,6 +5683,7 @@ String ClientBase::runQueryForAI(const String & query, bool readonly, bool allow
         pin_setting("format_template_resultset", String{});
         pin_setting("format_template_row", String{});
         pin_setting("format_avro_schema_registry_url", String{});
+        pin_setting("format_protobuf_schema_registry_url", String{});
 
         /// The settings the server turns into a part of a `SELECT` after the validation above would
         /// add expressions and tables to the query that the validation has not seen. A `SETTINGS`
