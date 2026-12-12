@@ -1,19 +1,18 @@
 #pragma once
 
 #include <atomic>
-#include <condition_variable>
 #include <mutex>
+#include <optional>
 
 #include <Core/Block.h>
 #include <Core/Block_fwd.h>
+#include <Interpreters/HashJoin/JoinSpillBudget.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/SpillableAdapter.h>
 #include <Common/SharedMutex.h>
-
-#include <absl/functional/function_ref.h>
 
 
 namespace DB
@@ -32,11 +31,17 @@ class MergeJoin;
 ///
 /// Blocks are fed into a HashJoin, possibly from multiple threads concurrently.
 /// A SharedMutex protects the COLLECTING -> GRACE_HASH_JOIN / MERGE_JOIN transition: addBlockToJoin takes a shared lock, while
-/// switchToExternalJoin takes an exclusive lock.
+/// the switch, spill and beginNextBuildStep take an exclusive lock.
 /// If the data exceeds max_bytes_before_external_join, the external join is created and the HashJoin build streams are converted via
 /// addBlockToJoin calls possibly from multiple threads. Inserts into a MergeJoin target are serialized
 /// by merge_join_insert_mutex, so its build stays single-threaded; GraceHashJoin inserts stay concurrent.
 /// If all blocks fit in memory, the HashJoin is promoted to chosen_join with zero rework.
+///
+/// The HashJoin stores the right blocks and inserts them in rounds (see `IJoin::hasBuildSteps`), the last one after the right
+/// input ends. The threshold is a byte budget that the HashJoin checks before it stores a block and before each round (see
+/// `HashJoin::tryAddBlockToJoin` and `HashJoin::roundRefused`). When a block does not fit, this join switches and the block goes
+/// to the external join. When a round does not fit, it stops and this join switches; the blocks that the round did not insert
+/// stay stored for the conversion. After a switch at the end of the right input, the build steps convert the build streams.
 ///
 /// While not pinned, hasDelayedBlocks returns true so that the pipeline includes the
 /// delayed-block transforms needed by GraceHashJoin. When HashJoin is used,
@@ -48,6 +53,8 @@ class MergeJoin;
 class SpillingHashJoin final : public IJoin
 {
 public:
+    /// `max_bytes_before_external_join_` replaces the spill threshold of `table_join_`, for the join of a shard, see
+    /// `cloneForShard`. Whether the join can spill still depends on the threshold of `table_join_`.
     SpillingHashJoin(
         std::shared_ptr<TableJoin> table_join_,
         SharedHeader left_sample_block_,
@@ -57,7 +64,8 @@ public:
         size_t max_num_buckets_,
         HashJoinBuildLayout build_layout_,
         const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
-        bool any_take_last_row_ = false);
+        bool any_take_last_row_ = false,
+        std::optional<size_t> max_bytes_before_external_join_ = std::nullopt);
 
     ~SpillingHashJoin() override;
 
@@ -99,7 +107,7 @@ public:
     StepAnalysisReport getAnalysisReport() const override;
 
     ISpillable * getSpillable() override { return &spillable; }
-    /// While collecting: the whole right side, spilled by switching to the external join.
+    /// While collecting: the whole right side, spilled by switching to the external join, or nothing after `cancelBuildSteps`.
     /// After the switch to GraceHashJoin: the grace join and the blocks of unconverted build streams.
     /// Nothing after the switch to MergeJoin, or once the build ended in memory.
     ProcessorMemoryStats getMemoryStats() const;
@@ -132,8 +140,16 @@ public:
     bool canPreserveLeftBlockOrder() const override;
     void keepLeftPipelineInOrder() override;
 
+    /// Runs the build steps first if no `JoinBuildCoordinatorTransform` ran them.
     void onBuildPhaseFinish() override;
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override;
+
+    /// The build steps of the inner `HashJoin`, and after a switch, the conversion of its build streams.
+    void onBuildStreamInputFinished(size_t stream) override;
+    bool hasBuildSteps() const override;
+    size_t beginNextBuildStep() override;
+    void runBuildStep(size_t stream) override;
+    void cancelBuildSteps() override;
 
     /// Forwarded to the join actually chosen in `onBuildPhaseFinish`, so that an in-memory
     /// `HashJoin` still gets its post-build optimizations (right-table reranging, conversion to a
@@ -157,27 +173,32 @@ private:
         GRACE_HASH_JOIN, // Spilled to disk and switched to GraceHashJoin, but the blocks of some build streams may still be unconverted.
         MERGE_JOIN, // Spilled to disk and switched to MergeJoin (pinned to the left order), but the blocks of some build streams may still be unconverted.
         IN_MEMORY_JOIN, // All blocks fit in memory, using HashJoin directly without switching.
-        FAILED // A switch requested by `spill` threw after freeing the maps, so no join can take more blocks.
+        FAILED // A switch threw after freeing the maps, so no join can take more blocks.
     };
 
-    /// Creates the external join (MergeJoin when pinned to the left order, GraceHashJoin
-    /// otherwise) and starts converting the HashJoin build streams into it. `spill_immediately` is for the
-    /// memory-pressure path: a new GraceHashJoin then repartitions as it takes the data over,
-    /// instead of holding all of it in bucket 0 until the next spill request (MergeJoin always
-    /// puts the drained blocks on disk right away).
-    void switchToExternalJoin(JoinBuildContext context, bool spill_immediately = false);
-    /// Halves the hash tables of `hash_join` if that makes `reaches_threshold` false for the bytes of the join and the new
-    /// bucket buffers fit in memory. Returns whether the join can stay in memory.
-    /// `num_threads` is the largest number of threads that can halve at once.
-    bool stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> reaches_threshold, size_t num_threads);
-    /// If another thread has opened a halving round, halves buckets with it if it halves, and waits until the round closes.
-    /// Must be called without `switch_mutex`, which that thread holds exclusively until then.
-    void takePartInHalving();
-    /// Lets no more threads take part in the halving, and waits until those taking part are done with their buckets.
-    void waitForHalvingHelpers();
-    /// Every insert into the external join funnels through here: MergeJoin inserts are
-    /// serialized by `merge_join_insert_mutex` (single-threaded build), GraceHashJoin inserts
-    /// stay concurrent.
+    /// The build of the inner `HashJoin`. It changes under `switch_mutex`.
+    enum class BuildStage : uint8_t
+    {
+        /// The right input is read.
+        ReadingRightInput,
+        /// The build steps insert the stored blocks into the maps of `hash_join`.
+        BuildingTables,
+        /// `spill` stopped the build steps to switch to the external join, so the maps can miss rows.
+        LastRoundStopped,
+        /// The build steps convert the build streams into the external join.
+        ConvertingBuildStreams,
+        /// No build step is left, or `cancelBuildSteps` stopped them.
+        Sealed,
+    };
+
+    /// The switch, called with `switch_mutex` held exclusively while collecting and no build step inserts. It frees the maps
+    /// first. With `spill_immediately`, or when `context` is one of several build streams that read the right input and a
+    /// new block of another stream could reach a `break` limit, it converts the build streams before it publishes the new
+    /// join. Otherwise the caller converts them.
+    void switchToExternalJoinLocked(JoinBuildContext context, bool spill_immediately);
+    /// Every insert into the external join funnels through here, except the stored blocks that the conversion hands to
+    /// `GraceHashJoin::addTakenBlock`: MergeJoin inserts are serialized by `merge_join_insert_mutex` (single-threaded
+    /// build), GraceHashJoin inserts stay concurrent.
     bool addBlockToExternalJoin(const Block & block, size_t num_rows, JoinBuildContext context);
     void tryConvertBuildStreams(JoinBuildContext context);
     void throwIfSwitchFailed() const;
@@ -192,17 +213,16 @@ private:
     bool any_take_last_row;
     size_t max_bytes_before_external_join;
 
+    /// Held shared by `runBuildStep`, so that `cancelBuildSteps` can wait for the steps that run. Taken before `switch_mutex`.
+    SharedMutex step_mutex;
     SharedMutex switch_mutex;
-    std::atomic<size_t> next_build_stream_to_convert{0};
-
-    /// The halving round of `stayInMemoryByHalving`: open until the thread that opened it returns, and started while other
-    /// threads can take part in it with buckets from `halving_next_bucket`. `halving_helpers` counts those still halving.
-    std::mutex halving_mutex;
-    std::condition_variable halving_cv;
-    std::atomic<bool> halving_open{false};
-    bool halving_started = false;
-    size_t halving_helpers = 0;
-    std::atomic<size_t> halving_next_bucket{0};
+    std::atomic<BuildStage> build_stage{BuildStage::ReadingRightInput};
+    /// Null without a threshold or without a temporary disk.
+    JoinSpillBudgetPtr spill_budget;
+    /// Serializes `HashJoin::takeStoredBlock` in the conversion.
+    std::mutex convert_mutex;
+    size_t next_build_stream_to_convert = 0;
+    std::atomic<bool> all_blocks_claimed{false};
     /// Serializes the inserts into the pinned MergeJoin fallback: its build stays
     /// single-threaded even though multiple build threads hand their blocks over (see
     /// `addBlockToExternalJoin`).
@@ -218,8 +238,7 @@ private:
     std::atomic<State> state{State::COLLECTING};
 
     /// The error of the failed switch, written before `state` becomes `FAILED`.
-    int switch_error_code = 0;
-    String switch_error_message;
+    std::exception_ptr switch_failure;
 
     std::shared_ptr<HashJoin> hash_join;
 

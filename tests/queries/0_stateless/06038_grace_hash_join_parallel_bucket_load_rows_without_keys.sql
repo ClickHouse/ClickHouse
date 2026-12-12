@@ -5,13 +5,13 @@
 -- several streams of the query pipeline load the bucket from disk at once (`hash_join_layout = 'parallel'`).
 --
 -- The second of the two buckets gets half of the rows with a NULL key part (about 17 MiB), which are added without a split
--- while the bucket is below half of the threshold, and then the rows of the key (1, 1) (about 23 MiB), which alone stay
+-- while the bucket is below the threshold, and then the rows of the key (1, 1) (about 23 MiB), which alone stay
 -- below it. The bucket has to be split.
 
 -- Any `max_bytes_in_join` keeps the load of a bucket on one stream, and `tests/config/users.d/limits.yaml` sets it.
 SET query_plan_join_swap_table = 0, max_threads = 2, max_block_size = 65409, max_memory_usage = '400Mi', max_rows_to_read = 0,
     join_algorithm = 'grace_hash', hash_join_layout = 'parallel', max_bytes_in_join = 0, grace_hash_join_initial_buckets = 2,
-    grace_hash_join_max_buckets = 1024, max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = '64Mi';
+    grace_hash_join_max_buckets = 1024, max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = '32Mi';
 
 SELECT count(), sum(l.id), sum(r.id) FROM (SELECT number AS nk, number AS id FROM numbers(10)) AS l
 RIGHT JOIN (SELECT if(number < 2000000, NULL, toNullable(toUInt64(1))) AS nk, if(number < 2000000, number, 1) AS id FROM numbers(2650000)) AS r

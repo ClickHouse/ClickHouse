@@ -2089,7 +2089,7 @@ public:
 
         // Called outside mutex to avoid lock-order-inversion with AllocationQueue::mutex.
         if (pending_increase > 0)
-            queue.increaseAllocation(*this, pending_increase);
+            queue.increaseAllocation(*this, pending_increase, /*non_evicting=*/false);
         else if (pending_decrease > 0)
             queue.decreaseAllocation(*this, pending_decrease);
     }
@@ -2124,7 +2124,7 @@ public:
             }
 
             if (pending_increase > 0)
-                queue.increaseAllocation(*this, pending_increase);
+                queue.increaseAllocation(*this, pending_increase, /*non_evicting=*/false);
             else if (pending_decrease > 0)
                 queue.decreaseAllocation(*this, pending_decrease);
         }

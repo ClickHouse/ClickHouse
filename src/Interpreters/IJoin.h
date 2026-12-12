@@ -255,9 +255,9 @@ public:
 
     /// Asked before each `getDelayedBlocks` by a caller that has `num_streams` streams to work with. Returns the
     /// build of the next delayed blocks when these streams can do it together. The caller then calls
-    /// `IDelayedBlocksBuild::step` for every stream until each has got false, and only after that `getDelayedBlocks`.
-    /// Returns nullptr when there is nothing to share, and for a caller that does not ask: `getDelayedBlocks` then
-    /// does the build that it needs by itself.
+    /// `IDelayedBlocksBuild::step` for every stream until each has got false, and asks again: a build can come in
+    /// several parts. Returns nullptr when there is nothing to share, and the caller then calls `getDelayedBlocks`.
+    /// For a caller that does not ask, `getDelayedBlocks` does the build that it needs by itself.
     virtual DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t /*num_streams*/) { return nullptr; }
 
     [[nodiscard]] virtual bool hasDelayedBlocks() const { return false; }
@@ -303,7 +303,9 @@ public:
     /// only when `canPreserveLeftBlockOrder` is true.
     virtual void keepLeftPipelineInOrder() {}
 
-    /// Called by `FillingRightJoinSideTransform` after all data is inserted in join.
+    /// Called after all build streams finish adding the right blocks. When `JoinBuildCoordinatorTransform` runs the build
+    /// steps (see `hasBuildSteps`), it is called after the last one. A join can finish its build here: a join with build
+    /// steps and one build stream runs its steps itself, and `GraceHashJoin` builds the bucket that it keeps in memory.
     virtual void onBuildPhaseFinish() { }
 
     /// Called by `JoiningTransform` when every probe stream has consumed its whole left input.
@@ -312,10 +314,27 @@ public:
     /// empty if any of them did not count matches.
     virtual void onProbePhaseFinish(std::optional<size_t> /*matched_right_rows*/) { }
 
-    /// Called by `FillingRightJoinSideTransform` after `onBuildPhaseFinish` if the join has
-    /// a post build optimization step.
+    /// Called after `onBuildPhaseFinish` if the join has a post build optimization step.
     [[nodiscard]] virtual bool hasPostBuildPhase() const { return false; }
     virtual void runPostBuildPhase() { }
+
+    /// A join with build steps inserts its stored right blocks on the build streams after the right input ends.
+    /// `hasBuildSteps` is read once, when the pipeline is built, and must not change afterwards.
+    /// With several build streams, each stream calls `onBuildStreamInputFinished` with its own number when its right input
+    /// ends. `JoinBuildCoordinatorTransform` calls `beginNextBuildStep` once every stream has returned from
+    /// `onBuildStreamInputFinished` and every stream of the previous step has returned from `runBuildStep`. It returns 0 when
+    /// the steps are done, else how many streams call `runBuildStep` next. A count above the number of build streams is
+    /// clamped to it. Streams `0` to `count - 1` then call `runBuildStep` with their own number, possibly at the same time,
+    /// so a step must not wait for another one. `spill` can run during any of these calls.
+    virtual void onBuildStreamInputFinished(size_t /*stream*/) { }
+    [[nodiscard]] virtual bool hasBuildSteps() const { return false; }
+    [[nodiscard]] virtual size_t beginNextBuildStep() { return 0; }
+    virtual void runBuildStep(size_t /*stream*/) { }
+    /// Called once, instead of the next `beginNextBuildStep`, when the build stops early. It can come before the first
+    /// `beginNextBuildStep`, while other streams still add right blocks. It waits only for the `runBuildStep` calls that run.
+    /// A `runBuildStep` of the open step can still start after it and must then return at once, and some streams of that
+    /// step never call `runBuildStep`. It is not called on executor cancellation.
+    virtual void cancelBuildSteps() { }
 
     /// Enables lazy columns indexing optimization on hash join variants
     virtual void setEnableLazyColumnsIndexing(bool /*value*/) { }

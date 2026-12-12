@@ -26,9 +26,28 @@ namespace ErrorCodes
 extern const int LOGICAL_ERROR;
 }
 
+class JoinKeySketch;
+
 /// Prefetching doesn't make sense for small hash tables, because they fit in caches entirely.
 /// Returns the threshold (in bytes) above which prefetching is enabled in JOIN.
 size_t getMinBytesForPrefetchInJoin();
+
+/// Whether the inserts copy each new key into the arena: the unpacked `String` and `FixedString` keys, and the keys of the
+/// `LowCardinality` maps.
+constexpr bool copiesKeysToArena(HashJoin::Type type)
+{
+    using enum HashJoin::Type;
+    switch (type)
+    {
+        case key_string:
+        case key_fixed_string:
+        case two_level_key_string:
+        case two_level_key_fixed_string:
+        case low_cardinality_key_string:
+        case low_cardinality_key_fixed_string: return true;
+        default: return false;
+    }
+}
 
 /// Check if the hash table type supports the prefetch interface.
 template <typename Map, typename KeyHolder>
@@ -212,6 +231,8 @@ public:
     /// The arena of build stream `stream`. No other call may use it at the same time.
     Arena & arena(size_t stream) { return *arenas[stream]; }
     size_t arenaBytes() const;
+    /// Sets the size up to which the arena chunks double, see `arena_chunk_bytes`. Call it before the first insert.
+    void setArenaChunkBytes(size_t bytes);
     /// Moves out the arenas that hold memory. They are freed when the caller drops the result.
     std::vector<std::unique_ptr<Arena>> releaseArenas();
 
@@ -236,14 +257,68 @@ public:
     };
 
     /// Routes `rows` over the slots and inserts the rows of each slot under its lock. Keys and row lists go to the arena of
-    /// build stream `stream`, which no other call uses at the same time. Calls `add_bytes` under the lock with the growth of
-    /// the slot's buffers, and again after the insert with the growth of the arena. Defined in `InsertKeys.h` and instantiated in
-    /// `InsertKeysMaps*.cpp`, one file per map.
+    /// build stream `stream`, which no other call uses at the same time. Calls `add_bytes(bytes, true)` under the lock with
+    /// the growth of the slot's buffers, and `add_bytes(bytes, false)` after the insert with the growth of the arena. Before it
+    /// inserts rows that can allocate in the arena, it calls `reserve_arena(bytes)` with what the arena can have grown by during
+    /// this insert once they are in, estimated from the average key bytes per row of the block. If that returns false, it tries
+    /// fewer rows. A failed one-row reservation or a slot with refused bucket growth sets `BuildResult::capacity_limit_reached`.
+    /// Defined in `InsertKeys.h` and instantiated in `InsertKeysMaps*.cpp`, one file per map.
     template <typename Maps>
-    BuildResult insert(const InsertSettings & settings, const InsertRows & rows, size_t stream, absl::FunctionRef<void(size_t)> add_bytes);
+    BuildResult insert(
+        const InsertSettings & settings,
+        const InsertRows & rows,
+        size_t stream,
+        absl::FunctionRef<void(size_t, bool)> add_bytes,
+        absl::FunctionRef<bool(size_t)> reserve_arena);
 
-    /// Each slot reserves its share of `keys_to_reserve` at its first insert.
-    void reserve(size_t keys_to_reserve) { slots.setReserve(keys_to_reserve); }
+    /// The buckets of the next round get at least `cells` cells each, see `BuildSlots::setRoundBucketSize`, in the Robin Hood mode if
+    /// `robin_hood` or `robinHoodBucket`. Unless `may_grow`, the inserts of the round never grow a bucket. Call it while no insert runs.
+    void setRoundBucketSize(size_t cells, bool robin_hood, bool may_grow)
+    {
+        slots.setRoundBucketSize(cells, roundMaxFillPercent(cells, robin_hood), robin_hood, may_grow);
+        round_sized = true;
+        round_refuses_growth = !may_grow;
+    }
+
+    /// The inserts of the next round do not size the buckets: they grow as the keys come.
+    void leaveRoundUnsized()
+    {
+        slots.allowGrowth();
+        round_sized = false;
+        round_refuses_growth = false;
+    }
+
+    /// Whether a round puts a bucket of `cells` cells in the Robin Hood mode for its size alone, see `enable_robin_hood_hash_for_joins`.
+    bool robinHoodBucket(size_t cells) const
+    {
+        return robin_hood_buckets == RobinHoodMode::Always && cells >= HashJoin::JoinTwoLevelHashTableGrower::robin_hood_min_buffer_size;
+    }
+
+    /// Whether a round may size the buckets in the Robin Hood mode to fit in the spill budget or in the memory that the query
+    /// has left, see `enable_robin_hood_hash_under_memory_pressure`.
+    bool robinHoodOnMemoryPressure() const { return robin_hood_buckets == RobinHoodMode::OnMemoryPressure; }
+
+    /// The fill above which an insert of a round grows a bucket of `cells` cells, in the Robin Hood mode if `robin_hood`.
+    size_t roundMaxFillPercent(size_t cells, bool robin_hood) const
+    {
+        return robin_hood || robinHoodBucket(cells) ? HashJoin::JoinTwoLevelHashTableGrower::robin_hood_max_fill_percent
+                                                    : round_max_fill_percent;
+    }
+
+    /// The buckets that a round sizes, 0 for a map that has all its cells from the start.
+    size_t roundBuckets() const;
+
+    /// Estimates routing and selector bytes for `rows` selected rows, plus prepared keys and skip masks for `block_rows` source rows.
+    /// Returns zero without scatter. Excludes packed `keysN` arrays and temporary buffers used to hash composite keys.
+    size_t scatterBytes(size_t rows, size_t block_rows) const;
+
+    /// The cells that a bucket grows to while `keys` keys come, from the reserve at its first insert, see
+    /// `BuildSlots::reserveOnFirstInsert`. 0 if it ends in the Robin Hood mode.
+    size_t grownBucketCells(size_t keys) const;
+
+    /// Adds to `sketch` the keys of the rows that `insert` takes, skipping those with a `NULL` key or filtered out by the
+    /// `ON` mask. The sketch belongs to the caller's build stream.
+    void sketchKeys(const InsertRows & rows, JoinKeySketch & sketch) const;
 
     /// Scans for the non-joined rows of a join with a used flag per cell. Walks the buckets `b` with `b % num_shares == share`
     /// from `cursor`. Appends to `words` the refs of the cells whose flag is unset, and stops once `max_rows` rows are appended.
@@ -293,6 +368,9 @@ public:
 
     /// Computes the cell prefix sums and the min/max bounds of a direct-addressed map. Call it after the last insert.
     void freezeForProbing();
+    /// Computes the bucket prefixes of a two-level map, which number its cells for a lookup of the probe, without the rest of
+    /// `freezeForProbing`. Call it after a round, while no insert runs.
+    void computeBucketPrefixes();
 
     size_t bufferBytes() const;
     size_t bufferSizeInCells() const;
@@ -318,13 +396,6 @@ public:
     /// Clears the buckets of an `ASOF` map in `num_jobs` jobs and passes them to `schedule`.
     /// `schedule` must run them before the table is destroyed.
     void clearInParallel(size_t num_jobs, absl::FunctionRef<void(std::function<void()>)> schedule);
-
-    /// The bytes that `halveBucket` would free now. Only the buckets of a two-level map with the Robin Hood grower are halved,
-    /// see `HashTable::halveInRobinHoodMode`.
-    size_t bytesFreedByHalvingBucket(size_t bucket) const;
-
-    /// Halves the bucket `bucket` if its keys fit in half its cells, and returns the bytes freed. Different buckets can be halved at once.
-    size_t halveBucket(size_t bucket);
 
     /// Frees the maps. The table stays, so that a concurrent `keys` stays valid.
     void releaseMaps();
@@ -363,13 +434,38 @@ private:
 
     /// Does `insert` for the key type `TYPE`, which must be `type()`. Keys and row lists go to `arena`.
     template <Type TYPE, typename Maps>
-    BuildResult
-    insertTyped(const InsertSettings & settings, const InsertRows & rows, Arena & arena, absl::FunctionRef<void(size_t)> add_bytes);
+    BuildResult insertTyped(
+        const InsertSettings & settings,
+        const InsertRows & rows,
+        Arena & arena,
+        absl::FunctionRef<void(size_t, bool)> add_bytes,
+        absl::FunctionRef<bool(size_t)> reserve_arena);
 
-    /// Routes each row the way `map` places its key: by `map.hash` and `getBucketOfKey`.
+    /// Bounds arena growth after `setArenaChunkBytes`. Include alignment padding in `bytes` and in the size of each allocation.
+    /// The bound assumes every allocation since setup fits in 1/32 of the smallest chunk. Larger ones can leave longer unused tails.
+    size_t arenaGrowthBound(const Arena & arena, size_t bytes) const;
+
+    /// Whether each bucket of `slot` takes its new keys without growing: `bucket_rows[b]` of them in bucket `b`, or `slot_rows`
+    /// in every bucket if `bucket_rows` is `nullptr`. Call under the slot lock.
+    template <typename Map>
+    bool rowsFitInRound(const Map & map, size_t slot, const UInt32 * bucket_rows, size_t slot_rows) const
+    {
+        if constexpr (is_partitioned_fixed_table<Map>)
+            return true;
+        else
+        {
+            for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
+                if (map.impls[bucket].getGrower().overflow((bucket_rows ? bucket_rows[bucket] : slot_rows) + map.impls[bucket].size()))
+                    return false;
+            return true;
+        }
+    }
+
+    /// Routes each row the way `map` places its key: by `map.hash` and `getBucketOfKey`. If `bucket_rows` is set, adds the
+    /// routed row count of each bucket to it.
     template <Type TYPE, bool is_asof_join, typename Map>
     std::vector<ScatteredBlock::Selector> scatterBySlot(
-        const Map & map, const InsertRows & rows, [[maybe_unused]] PaddedPODArray<UInt128> & prebuilt_keys) const
+        const Map & map, const InsertRows & rows, [[maybe_unused]] PaddedPODArray<UInt128> & prebuilt_keys, UInt32 * bucket_rows) const
     {
         using KeyGetter = KeyGetterForType<TYPE, Map>::Type;
 
@@ -403,6 +499,8 @@ private:
             const auto slot = static_cast<UInt32>(bucket & (num_slots - 1));
             row_to_slot[i] = slot;
             ++counts[slot];
+            if (bucket_rows)
+                ++bucket_rows[bucket];
         }
 
         std::vector<ScatteredBlock::Selector::IndexesPtr> indexes;
@@ -522,6 +620,9 @@ private:
     template <bool is_signed, typename Key, typename Maps>
     bool tryConvertToFixedHashMapImpl(Maps & maps_);
 
+    template <Type TYPE, typename Maps>
+    void sketchKeysTyped(const InsertRows & rows, JoinKeySketch & sketch) const;
+
     Type key_type;
     JoinKeyRange key_range;
     Sizes key_sizes;
@@ -530,7 +631,23 @@ private:
     /// and calls of one stream never overlap. Neither kind of allocation needs contiguity or rollback, so a key and its list can
     /// be in different arenas. The arenas are behind pointers so that `releaseArenas` can move them out and free them alone.
     std::vector<std::unique_ptr<Arena>> arenas;
+    /// After `setArenaChunkBytes`, the arena chunks double from `initial_arena_chunk_bytes` up to `arena_chunk_bytes`, a power
+    /// of two so that the doubling stops at it, as `arenaGrowthBound` assumes. An arena frees its chunks by recursion, and an
+    /// unchecked round can grow it far past the budget, so `arena_chunk_bytes` is at least `min_arena_chunk_bytes`. Until
+    /// then it is zero, and the arenas grow as a default `Arena` does. Only a round that checks a limited spill budget relies
+    /// on `arenaGrowthBound`, and `HashJoin::setSpillBudget` sets the size for such a budget.
+    static constexpr size_t initial_arena_chunk_bytes = 4096;
+    static constexpr size_t min_arena_chunk_bytes = 64 * 1024;
+    static constexpr size_t max_arena_chunk_bytes = 4 * 1024 * 1024;
+    size_t arena_chunk_bytes = 0;
     BuildSlots slots;
+    /// A bucket that a round sized grows only once it is filled above this, unless it is in the Robin Hood mode.
+    static constexpr size_t round_max_fill_percent = 75;
+    /// Set by `setRoundBucketSize` and `leaveRoundUnsized` while no insert runs.
+    bool round_sized = false;
+    bool round_refuses_growth = false;
+    /// When the buckets of the maps switch to the Robin Hood mode.
+    RobinHoodMode robin_hood_buckets = RobinHoodMode::Never;
     std::atomic<size_t> num_keys = 0;
 };
 

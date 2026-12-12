@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/Context_fwd.h>
+#include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/SpillableAdapter.h>
@@ -14,12 +15,14 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/defines.h>
 
+#include <exception>
+#include <limits>
 #include <mutex>
+#include <optional>
 
 namespace DB
 {
 class TableJoin;
-class HashJoin;
 
 /**
  * Efficient and highly parallel implementation of external memory JOIN based on HashJoin.
@@ -44,8 +47,9 @@ class HashJoin;
  *
  * With `hash_join_layout = 'parallel'`, a bucket can be loaded by several streams of the pipeline instead:
  * @getDelayedBlocksBuild selects the bucket and returns its load as an @IDelayedBlocksBuild. The
- * @DelayedJoinedBlocksWorkerTransform processors do its steps, each reading its own parts of the bucket's right file,
- * and @getDelayedBlocks then finishes the bucket. The join starts no threads for it.
+ * @DelayedJoinedBlocksWorkerTransform processors do its steps, each reading its own parts of the bucket's right file.
+ * They then run the build steps of the last round of the bucket, and @getDelayedBlocks finishes the bucket. The join starts
+ * no threads for it.
  *
  * After joining the left table blocks, we can load non-joined rows from the right table for RIGHT/FULL JOINs.
  * Note that non-joined rows are processed in multiple threads, unlike MergeJoin.
@@ -55,6 +59,7 @@ class GraceHashJoin final : public IJoin
     class FileBucket;
     class DelayedBlocks;
     class BucketLoad;
+    class BucketBuildStep;
 
     using InMemoryJoinPtr = std::shared_ptr<HashJoin>;
 
@@ -79,8 +84,9 @@ public:
     using BucketPtr = std::shared_ptr<FileBucket>;
     using Buckets = std::vector<BucketPtr>;
 
-    /// `external_join_threshold_` comes from `max_bytes_before_external_join` (or the ratio): we rehash the
-    /// buckets once the in-memory table reaches half of it. Only legacy mode passes 0.
+    /// `external_join_threshold_` comes from `max_bytes_before_external_join` (or the ratio): a bucket splits before its in-memory
+    /// join would go over the spill budget of this threshold, unless no split can make room or the bucket count is at
+    /// `grace_hash_join_max_buckets`. Only legacy mode passes 0. Without `spill_budget_`, a threshold makes a budget of its own.
     GraceHashJoin(
         size_t initial_num_buckets_,
         size_t max_num_buckets_,
@@ -89,7 +95,8 @@ public:
         TemporaryDataOnDiskScopePtr tmp_data_,
         bool any_take_last_row_,
         size_t external_join_threshold_,
-        size_t max_threads_);
+        size_t max_threads_,
+        JoinSpillBudgetPtr spill_budget_ = nullptr);
 
     ~GraceHashJoin() override;
 
@@ -123,10 +130,12 @@ public:
     /// Must be called after all @joinBlock calls.
     IBlocksStreamPtr getDelayedBlocks() override;
     /// Selects the next bucket and returns the load of its right side for `num_streams` streams to do together,
-    /// or nullptr when `getDelayedBlocks` loads the bucket itself.
+    /// or nullptr when `getDelayedBlocks` loads the bucket itself. Asked again after that load, returns the build steps
+    /// of the bucket's last round, and nullptr once the bucket is built.
     DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override;
     bool hasDelayedBlocks() const override { return true; }
 
+    /// Runs the rounds of the current bucket in memory and seals it for probing.
     void onBuildPhaseFinish() override;
 
     static bool isSupported(const std::shared_ptr<TableJoin> & table_join);
@@ -135,15 +144,41 @@ public:
     ProcessorMemoryStats getMemoryStats() const;
     size_t spill(size_t at_least_bytes);
 
+    /// Scatters a block taken from the `HashJoin` of `SpillingHashJoin`, releasing its budget charge right before storing
+    /// bucket 0's share.
+    void addTakenBlock(HashJoin::TakenStoredBlock taken_block, JoinBuildContext context);
+
 private:
     SpillableAdapter<GraceHashJoin> spillable{*this};
 
     void initBuckets();
     /// Create empty join for in-memory processing; two-level for `parallel_streams` > 0 build streams.
-    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, size_t parallel_streams = 0);
+    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t parallel_streams = 0);
+    /// Replaces `hash_join` with an empty join for bucket `bucket_index`.
+    void startInMemoryJoin(size_t bucket_index, size_t parallel_streams = 0);
 
-    /// Add right table block to the @join. Calls @rehash on overflow.
-    void addBlockToJoinImpl(Block block, JoinBuildContext context, bool parallel_load = false);
+    /// Where a right block comes from: the right side of the query or a block that `SpillingHashJoin` hands over, or the right
+    /// file of `current_bucket`, read by one stream or by one of the streams that load the bucket together.
+    enum class RightBlockSource : uint8_t
+    {
+        Input,
+        BucketFile,
+        ParallelBucketFile,
+    };
+
+    /// Scatters a right block into the buckets and splits the bucket in memory on overflow.
+    void addBlockToJoinImpl(
+        Block block,
+        JoinBuildContext context,
+        HashJoin::TakenStoredBlock * taken_block = nullptr,
+        RightBlockSource source = RightBlockSource::Input);
+
+    /// Bucket 0 checks the limits at the end of each of its rounds, see `HashJoin::checkSizeLimitsAfterRound`. A bucket loaded
+    /// after the probe is kept whole, and `beginNextBucketBuildStep` checks the limits when it seals the bucket. In legacy mode
+    /// the limits spill instead.
+    bool bucketChecksLimits() const;
+    /// Adds `block` to `hash_join`. Returns whether the join stored it. Caller holds `hash_join_mutex`.
+    bool addToInMemoryJoin(const Block & block, JoinBuildContext context, HashJoin::SpillCheck spill_check, bool & refused);
 
     /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
     struct RightPart
@@ -158,11 +193,39 @@ private:
     /// no bucket is left. Caller holds `current_bucket_mutex`.
     bool startNextBucket(size_t num_streams);
 
-    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
-    void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context);
-    bool canForceRepartition() const;
+    /// Begins the next build step of the rounds that `onBuildPhaseFinish` runs, or seals the bucket after the last one. Returns how
+    /// many streams can call `runBucketBuildStep` next, or 0 once the bucket is sealed.
+    size_t beginNextBucketBuildStep();
+    void runBucketBuildStep(size_t stream);
+    /// Saves the current exception, unless one is saved already, for `throwIfFailed` to throw. Caller holds `hash_join_mutex`.
+    /// It does not allocate, so a failure at the memory limit is saved as well.
+    void recordFailureFromCurrentException() noexcept;
+    void throwIfFailed() const;
 
-    /// Check that join satisfies limits on rows/bytes in table_join.
+    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
+    void repartitionCurrentBucket(Block leftover, JoinBuildContext context);
+    bool canForceRepartition() const;
+    /// The memory that a split frees, net of the empty tables of the new join and of the write buffers of the files of the
+    /// buckets it adds, or 0. Caller holds `hash_join_mutex`, or `load_mutex` during a parallel load.
+    size_t memoryFreedBySplit() const;
+    /// Estimates whether the spill budget has room for `block` and the next round of the bucket in memory. Caller holds
+    /// `hash_join_mutex`.
+    bool spillBudgetHasRoomFor(const Block & block) const;
+    /// Whether a split can make room in the bucket: the empty tables of its join leave room under the spill threshold and, in
+    /// legacy mode, `max_bytes_in_join`, or the split frees memory. Requires the same locks as `memoryFreedBySplit`.
+    bool splitCanMakeRoom() const;
+    /// Whether `bucket_scatter_hash` still needs the scatter hash of a block.
+    bool needsScatterHash() const;
+    /// The scatter hash that all rows of `block` share, if they share one and `bucket_scatter_hash` still needs it.
+    std::optional<UInt32> commonScatterHash(const Block & block) const;
+    void updateBucketScatterHash(std::optional<UInt32> block_hash, bool stored);
+    /// Whether a split can separate the rows of the bucket in memory: without `spill_budget` the bucket is expected to hold more
+    /// than one key, and with it its rows have more than one scatter hash. Caller holds `hash_join_mutex`, or `load_mutex`
+    /// during a parallel load.
+    bool inMemoryRowsCanSplit() const;
+
+    /// Whether the bucket in memory must split: a split can separate its rows and helps, and the spill budget is exhausted or,
+    /// in legacy mode, the size limits are crossed.
     bool hasMemoryOverflow(size_t total_rows, size_t total_bytes) const;
 
     /// Add bucket_count new buckets
@@ -191,24 +254,23 @@ private:
     /// Structure block to store in the HashJoin according to sample_block.
     Block prepareRightBlock(const Block & block);
 
-    /// Whether some row of a right block does not go to the hash table: a key part is NULL or the `ON` filter rejects it.
-    bool hasRightRowsWithoutKeys(const Block & block) const;
-
     LoggerPtr log;
     std::shared_ptr<TableJoin> table_join;
     SharedHeader left_sample_block;
     SharedHeader right_sample_block;
     Block output_sample_block;
     bool any_take_last_row;
+    /// `initial_num_buckets_` clamped to `[1, max_num_buckets]` and rounded up to a power of two.
     const size_t initial_num_buckets;
     const size_t max_num_buckets;
     const size_t external_join_threshold;
     const size_t max_threads;
 
+    /// Null without `external_join_threshold`. Shared with `SpillingHashJoin` on switch.
+    JoinSpillBudgetPtr spill_budget;
+
     Names left_key_names;
     Names right_key_names;
-    /// Every right row is in the hash table: no right key part is `Nullable` and the right side has no `ON` filter.
-    bool all_right_rows_have_keys = false;
 
     TemporaryDataOnDiskScopePtr tmp_data;
 
@@ -228,11 +290,20 @@ private:
     std::shared_ptr<BucketLoad> bucket_load;
 
     InMemoryJoinPtr hash_join;
-    /// The bucket in `hash_join` holds a row that is not in its hash table, see `hasRightRowsWithoutKeys`.
-    /// Atomic, because the streams that load a bucket together set it while they hold `load_mutex` only shared.
-    /// Whatever decides on a split reads it under `hash_join_mutex`, with `load_mutex` held exclusively during such
-    /// a load, so it sees every row added before.
-    std::atomic<bool> hash_join_has_rows_without_keys = false;
+    /// `HashJoin::getEmptyJoinBytes` of `hash_join` before its first row. Written with `hash_join`.
+    size_t empty_join_bytes = 0;
+    /// True once the current bucket's `HashJoin` is sealed for probing, forbidding mid-probe repartition. Under `hash_join_mutex`.
+    bool bucket_sealed = false;
+    /// A round or a split on `hash_join` threw. Written under `hash_join_mutex`, the error before the flag.
+    std::atomic<bool> failed{false};
+    std::exception_ptr failure;
+    /// The scatter hash that every row of `hash_join` has, so that no split can separate them: `no_scatter_hash` while it is
+    /// empty, `mixed_scatter_hashes` once it holds rows of two hashes.
+    static constexpr UInt64 no_scatter_hash = std::numeric_limits<UInt64>::max();
+    static constexpr UInt64 mixed_scatter_hashes = no_scatter_hash - 1;
+    std::atomic<UInt64> bucket_scatter_hash{no_scatter_hash};
+    /// Whether a build step of the last round of `hash_join` is open: no split runs until it closes. Under `hash_join_mutex`.
+    bool bucket_build_step_open = false;
     Block hash_join_sample_block;
     mutable std::mutex hash_join_mutex;
     /// Taken shared by the inserts of a bucket that several streams load together, and

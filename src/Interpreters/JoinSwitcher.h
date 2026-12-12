@@ -44,16 +44,6 @@ public:
         return join->joinBlock(block);
     }
 
-    const Block & getTotals() const override
-    {
-        return join->getTotals();
-    }
-
-    void setTotals(const Block & block) override
-    {
-        join->setTotals(block);
-    }
-
     size_t getTotalRowCount() const override
     {
         return join->getTotalRowCount();
@@ -100,6 +90,7 @@ public:
     bool canPreserveLeftBlockOrder() const override;
     void keepLeftPipelineInOrder() override;
 
+    /// Finishes the build of the join, then switches to `MergeJoin` if the built `HashJoin` is over the limits.
     void onBuildPhaseFinish() override;
 
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override { join->onProbePhaseFinish(matched_right_rows); }
