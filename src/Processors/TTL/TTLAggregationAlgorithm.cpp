@@ -42,6 +42,7 @@ namespace Setting
     extern const SettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
     extern const SettingsBool enable_producing_buckets_out_of_order_in_aggregation;
     extern const SettingsBool serialize_string_in_memory_with_zero_byte;
+    extern const SettingsBool group_by_each_block_no_merge;
 }
 
 namespace MergeTreeSetting
@@ -192,7 +193,8 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
         /* adaptive_aggregator_freeze_threshold_bytes */ 0,
         /* adaptive_aggregator_disable_thaw */ false,
         /* adaptive_aggregator_combine_arg_min_max */ false,
-        /* use_aggregation_memory_tracker */ true);
+        /* use_aggregation_memory_tracker */ true,
+        settings[Setting::group_by_each_block_no_merge]);
 
     aggregator_header = header;
     const bool has_calculated_arguments = std::ranges::any_of(description.aggregate_descriptions, [&](const AggregateDescription & aggregate)
