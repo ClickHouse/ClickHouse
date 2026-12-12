@@ -573,6 +573,8 @@ Também protegemos manualmente regiões de memória que devem permanecer somente
 
 Em todas as compilações, também incluímos uma customização da libc que garante que nenhuma função &quot;prejudicial&quot; (obsoleta, insegura, não segura para threads) seja chamada: qualquer chamada a uma dessas funções encerra o programa. A libc que vinculamos estaticamente no Linux (musl) nem sequer possui essas funções.
 
+Com essa mesma libc, as bibliotecas de terceiros não enxergam as variáveis de ambiente: `getenv` e `secure_getenv` informam que nenhuma variável está definida, de modo que uma biblioteca não possa ser controlada por uma variável que o ClickHouse desconhece (um proxy, a localização de um arquivo de configuração ou de um plugin, um interruptor de depuração). O código do ClickHouse lê o ambiente com `clickhouseGetEnv`, definido em `base/base/clickhouseGetEnv.h`, e a verificação de estilo proíbe o uso de `getenv`. Os poucos trechos de código de terceiros que precisam ler o ambiente são marcados com `clickhouse_allow_getenv` nos arquivos CMake em `contrib`.
+
 Asserções de depuração são amplamente usadas.
 
 Na compilação de depuração, se for lançada uma exceção com o código &quot;logical error&quot; (o que implica um bug), o programa é encerrado imediatamente.

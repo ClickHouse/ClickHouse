@@ -20,9 +20,7 @@ Selon les options de compilation, il se peut que certaines de ces bibliothèques
 
 [Exemple](https://sql.clickhouse.com?query_id=478GCPU7LRTSZJBNY3EJT3)
 
-<div id="adding-and-maintaining-third-party-libraries">
-  ## Ajout et maintenance de bibliothèques tierces
-</div>
+## Ajout et maintenance de bibliothèques tierces {#adding-and-maintaining-third-party-libraries}
 
 Chaque bibliothèque tierce doit se trouver dans un répertoire dédié sous le répertoire `contrib/` du dépôt ClickHouse.
 Évitez de copier simplement du code externe dans le répertoire de la bibliothèque.
@@ -51,3 +49,8 @@ Une fois le sous-module mis à jour, mettez à jour le sous-module dans ClickHou
 
 Créez les correctifs des bibliothèques tierces en gardant à l’esprit le dépôt officiel et envisagez de contribuer le correctif au dépôt upstream.
 Ainsi, d’autres en bénéficieront également et cela ne représentera pas une charge de maintenance pour l’équipe ClickHouse.
+
+Les bibliothèques tierces ne peuvent pas lire les variables d’environnement : dans la libc que ClickHouse lie sous Linux (`contrib/musl`), `getenv` et `secure_getenv` répondent qu’aucune variable n’est définie.
+Si une fonctionnalité de ClickHouse dépend d’une variable lue par une bibliothèque (par exemple, `MALLOC_CONF` de jemalloc, ou les identifiants que le SDK d’un fournisseur cloud récupère depuis l’environnement), lisez de préférence la variable dans le code de ClickHouse avec `clickhouseGetEnv`, puis transmettez sa valeur à la bibliothèque.
+Lorsque ce n’est pas possible, déclarez le fichier source de la bibliothèque qui lit l’environnement dans `clickhouse_allow_getenv`, au sein du fichier CMake de la bibliothèque, avec un commentaire précisant quelles variables sont lues et pourquoi : dans un tel fichier, `getenv` fonctionne.
+Choisissez l’emplacement le plus restreint possible, généralement l’unique fonction par laquelle la bibliothèque lit toutes ses variables.

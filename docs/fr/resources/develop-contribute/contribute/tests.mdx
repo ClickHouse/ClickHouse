@@ -573,6 +573,8 @@ Nous protégeons également manuellement les régions mémoire qui sont censées
 
 Dans chaque construction, nous utilisons également une personnalisation de libc qui garantit qu’aucune fonction « nocive » (obsolète, non sécurisée, non thread-safe) n’est appelée : l’appel d’une telle fonction met fin au programme. La libc que nous lions statiquement sous Linux (musl) ne contient pas du tout ces fonctions.
 
+Avec cette même libc, les bibliothèques tierces ne voient pas les variables d’environnement : `getenv` et `secure_getenv` répondent qu’aucune variable n’est définie, afin qu’une bibliothèque ne puisse pas être pilotée par une variable que ClickHouse ne connaît pas (un proxy, l’emplacement d’un fichier de configuration ou d’un plugin, un commutateur de débogage). Le code de ClickHouse lit l’environnement à l’aide de `clickhouseGetEnv`, défini dans `base/base/clickhouseGetEnv.h`, et la vérification du style interdit `getenv`. Les quelques endroits du code tiers qui doivent lire l’environnement sont signalés par `clickhouse_allow_getenv` dans les fichiers CMake sous `contrib`.
+
 Les assertions de débogage sont largement utilisées.
 
 Dans la version de débogage, si une exception avec le code « logical error » (ce qui indique un bogue) est levée, le programme est arrêté prématurément.
