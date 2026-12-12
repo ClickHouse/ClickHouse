@@ -642,8 +642,16 @@ void QueryStatus::releaseMemoryReservation()
     MemoryReservationPtr delete_memory_reservation;
     {
         std::lock_guard lock(memory_reservation_mutex);
+        if (keep_memory_reservation_until_destroyed)
+            return;
         delete_memory_reservation = std::move(memory_reservation);
     }
+}
+
+void QueryStatus::keepMemoryReservationUntilDestroyed()
+{
+    std::lock_guard lock(memory_reservation_mutex);
+    keep_memory_reservation_until_destroyed = true;
 }
 
 QueryStatus::~QueryStatus()

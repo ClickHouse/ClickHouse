@@ -594,7 +594,11 @@ struct BackupsWorker::BackupStarter
         /// process_list_element_holder is used to make an element in ProcessList live while BACKUP is working asynchronously.
         auto process_list_element = backup_context->getProcessListElement();
         if (process_list_element)
+        {
             process_list_element_holder = process_list_element->getProcessListEntry();
+            /// Its pipelines read the memory reservation after the request has ended.
+            process_list_element->keepMemoryReservationUntilDestroyed();
+        }
     }
 
     std::pair<bool, BackupStatus> addInfo()
@@ -1257,7 +1261,11 @@ struct BackupsWorker::RestoreStarter
         /// process_list_element_holder is used to make an element in ProcessList live while BACKUP is working asynchronously.
         auto process_list_element = restore_context->getProcessListElement();
         if (process_list_element)
+        {
             process_list_element_holder = process_list_element->getProcessListEntry();
+            /// Its pipelines read the memory reservation after the request has ended.
+            process_list_element->keepMemoryReservationUntilDestroyed();
+        }
     }
 
     std::pair<bool, BackupStatus> addInfo()
