@@ -19,15 +19,17 @@ FORMS="sub tbl cte udf scalar ifscalar jg jgid glob tv tr ts mcte pvj pvt mcte2"
 
 function cleanup()
 {
-    for form in ${FORMS} src; do
-        ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS ${POLICY}, ${POLICY}_all ON ${DB}.protected_${form}"
+    local tables="${DB}.v, ${DB}_star.*"
+    for form in ${FORMS}; do
+        tables+=", ${DB}.protected_${form}"
     done
-    ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS ${POLICY}, ${POLICY}_all ON ${DB}.v"
-    ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS ${POLICY}, ${POLICY}_all ON ${DB}_star.*"
-    ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS ${U}, ${RO}"
-    ${CLICKHOUSE_CLIENT} --query "DROP FUNCTION IF EXISTS ${F}"
-    ${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${DB}_other"
-    ${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${DB}_star"
+    ${CLICKHOUSE_CLIENT} --multiquery --query "
+    DROP ROW POLICY IF EXISTS ${POLICY} ON ${tables};
+    DROP USER IF EXISTS ${U}, ${RO};
+    DROP FUNCTION IF EXISTS ${F};
+    DROP DATABASE IF EXISTS ${DB}_other;
+    DROP DATABASE IF EXISTS ${DB}_star;
+    "
 }
 trap cleanup EXIT
 cleanup
@@ -54,39 +56,34 @@ CREATE FUNCTION ${F} AS (t) -> t IN (SELECT tenant FROM allowed);
 -- The servers that a remote read reaches resolve a table name without a database in the default database of the user.
 CREATE USER ${U} NOT IDENTIFIED DEFAULT DATABASE ${DB};
 CREATE USER ${RO} NOT IDENTIFIED DEFAULT DATABASE ${DB} SETTINGS readonly = 1;
-GRANT SELECT ON ${DB}.allowed TO ${U}, ${RO};
-GRANT SELECT ON ${DB}.allowed_dist TO ${U}, ${RO};
-GRANT SELECT ON ${DB}.allowed_join TO ${U}, ${RO};
-GRANT SELECT ON ${DB}.allowed_ts TO ${U}, ${RO};
-GRANT SELECT ON ${DB}.pvj TO ${U}, ${RO};
-GRANT SELECT ON ${DB}_other.allowed TO ${U}, ${RO};
-GRANT SELECT ON ${DB}_star.* TO ${U}, ${RO};
+GRANT SELECT ON ${DB}.allowed, SELECT ON ${DB}.allowed_dist, SELECT ON ${DB}.allowed_join, SELECT ON ${DB}.allowed_ts,
+    SELECT ON ${DB}.pvj, SELECT ON ${DB}_other.allowed, SELECT ON ${DB}_star.* TO ${U}, ${RO};
 GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${U};
 GRANT CREATE ARBITRARY TEMPORARY TABLE ON *.* TO ${U};
 GRANT TABLE ENGINE ON Memory, TABLE ENGINE ON Join TO ${U};
 "
 
+SETUP=""
+GRANTS="SELECT ON ${DB}.v"
 for form in ${FORMS} src; do
-    ${CLICKHOUSE_CLIENT} --multiquery --query "
+    SETUP+="
     CREATE TABLE protected_${form} (tenant UInt8, secret String) ENGINE = MergeTree ORDER BY tenant;
-    INSERT INTO protected_${form} VALUES (1, 't1'), (2, 't2'), (3, 't3');
-    GRANT SELECT ON ${DB}.protected_${form} TO ${U}, ${RO};
-    "
+    INSERT INTO protected_${form} VALUES (1, 't1'), (2, 't2'), (3, 't3');"
+    GRANTS+=", SELECT ON ${DB}.protected_${form}"
 done
-${CLICKHOUSE_CLIENT} --multiquery --query "
+${CLICKHOUSE_CLIENT} --multiquery --query "${SETUP}
 ALTER TABLE protected_scalar ADD PROJECTION p (SELECT tenant, secret ORDER BY secret);
 ALTER TABLE protected_scalar MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
 CREATE VIEW v AS SELECT tenant, secret FROM protected_src;
-GRANT SELECT ON ${DB}.v TO ${U}, ${RO};
+GRANT ${GRANTS} TO ${U}, ${RO};
 "
 
 # Every policy names the table `allowed` (or `allowed_join`, `allowed_ts`) without a database.
+POLICIES=""
 function create_policy()
 {
     local on=$1 condition=$2
-    ${CLICKHOUSE_CLIENT} --query "CREATE ROW POLICY ${POLICY} ON ${on} USING ${condition} TO ${U}, ${RO}"
-    # `throw_on_unmatched_row_policies` (on in the test config) rejects reads by users no policy matches.
-    ${CLICKHOUSE_CLIENT} --query "CREATE ROW POLICY ${POLICY}_all ON ${on} USING 1 TO ALL EXCEPT ${U}, ${RO}"
+    POLICIES+="CREATE ROW POLICY ${POLICY} ON ${on} USING ${condition} TO ${U}, ${RO};"
 }
 create_policy "${DB}.protected_sub" "tenant IN (SELECT tenant FROM allowed)"
 create_policy "${DB}.protected_tbl" "tenant IN allowed"
@@ -107,6 +104,7 @@ create_policy "${DB}.protected_pvt" "(SELECT any(toTypeName(tenant)) FROM pvj(p 
 create_policy "${DB}.protected_mcte2" "tenant IN (WITH m AS MATERIALIZED (SELECT tenant FROM allowed) SELECT tenant FROM allowed_dist WHERE tenant IN (SELECT tenant FROM m) AND tenant IN (SELECT tenant FROM m))"
 create_policy "${DB}.v" "tenant IN (SELECT tenant FROM allowed)"
 create_policy "${DB}_star.*" "tenant IN (SELECT tenant FROM allowed)"
+${CLICKHOUSE_CLIENT} --multiquery --query "${POLICIES}"
 
 # Readers are not sent the settings of the test runner, so that the readonly one can connect at all.
 READER="${CLICKHOUSE_CLIENT_BINARY} --host ${CLICKHOUSE_HOST} --port ${CLICKHOUSE_PORT_TCP} --database ${DB}"
@@ -128,20 +126,17 @@ function http()
         | grep -oE '^t[0-9]$|^[0-9]+$|Code: [0-9]+' | xargs
 }
 
-function plain()
-{
-    ${READER} --user "$1" --query "$2" 2>&1 | grep -oE '^t[0-9]$|^[0-9]+$|UNKNOWN_TABLE|Code: [0-9]+' | xargs
-}
-
 function session()
 {
     ${READER} --user "${U}" --multiquery --query "$1" 2>&1 | grep -oE '^t[0-9]$|^[0-9]+$|Code: [0-9]+' | xargs
 }
 
 echo "-- A: the policy reads the table of the database catalog (t1)"
+A1=""
 for form in ${FORMS}; do
-    echo -n "A1 ${form}: "; plain "${U}" "SELECT DISTINCT secret FROM protected_${form} ORDER BY secret SETTINGS enable_materialized_cte = 1"
+    A1+="SELECT 'A1 ${form}: ' || arrayStringConcat(arraySort(groupUniqArray(secret)), ' ') FROM protected_${form} SETTINGS enable_materialized_cte = 1;"
 done
+${READER} --user "${U}" --multiquery --query "${A1}" 2>&1
 echo -n "A2 Native: "; native "${U}" allowed "SELECT secret FROM protected_sub ORDER BY secret" 2
 echo -n "A3 HTTP: "; http "${U}" "SELECT secret FROM protected_sub ORDER BY secret"
 echo -n "A4 temporary table: "; session "CREATE TEMPORARY TABLE allowed (tenant UInt8); INSERT INTO allowed VALUES (2); SELECT secret FROM protected_sub ORDER BY secret"
@@ -189,9 +184,11 @@ for inline in 1 0; do
     native "${U}" allowed "SELECT secret FROM v ORDER BY secret SETTINGS analyzer_inline_views = ${inline}" 2
 done
 echo -n "D3 mergeTreeProjection: "; native "${U}" allowed "SELECT secret FROM mergeTreeProjection('${DB}', 'protected_scalar', 'p') ORDER BY secret" 2
+# A shard applies its row policies to a query shipped as text, not to a serialized query plan (#112891).
+AS_TEXT="serialize_query_plan = 0"
 for local in 0 1; do
     echo -n "D4 remote, prefer_localhost_replica = ${local}: "
-    native "${U}" allowed "SELECT DISTINCT secret FROM remote('127.0.0.{1,2}', ${DB}, protected_sub, '${U}') ORDER BY secret SETTINGS prefer_localhost_replica = ${local}" 2
+    native "${U}" allowed "SELECT DISTINCT secret FROM remote('127.0.0.{1,2}', ${DB}, protected_sub, '${U}') ORDER BY secret SETTINGS prefer_localhost_replica = ${local}, ${AS_TEXT}" 2
 done
 PR_SETTINGS="enable_parallel_replicas = 1, parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost', automatic_parallel_replicas_mode = 0"
@@ -220,7 +217,7 @@ echo -n "N6 parallel replicas, IN with a subquery (t1): "
 native "${U}" allowed "SELECT secret FROM protected_sub WHERE tenant IN (SELECT tenant FROM ${DB}.allowed) ORDER BY secret
     SETTINGS ${PR_SETTINGS}, parallel_replicas_plan_based = 0, parallel_replicas_allow_in_with_subquery = 1" 2
 echo -n "N7 the shards ignore the external table shipped to them (t1): "
-native "${U}" allowed_join "SELECT DISTINCT secret FROM remote('127.0.0.{1,2}', ${DB}, protected_jg, '${U}') ORDER BY secret SETTINGS prefer_localhost_replica = 0" 2
+native "${U}" allowed_join "SELECT DISTINCT secret FROM remote('127.0.0.{1,2}', ${DB}, protected_jg, '${U}') ORDER BY secret SETTINGS prefer_localhost_replica = 0, ${AS_TEXT}" 2
 echo -n "N8 a MATERIALIZED CTE in the policy (t1): "
 native "${U}" allowed "SELECT DISTINCT secret FROM protected_mcte ORDER BY secret SETTINGS enable_materialized_cte = 1" 2
 echo -n "N9 a MATERIALIZED CTE that a distributed read in the policy uses (t1): "
