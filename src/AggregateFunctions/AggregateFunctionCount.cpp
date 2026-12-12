@@ -38,11 +38,11 @@ ColumnPtr createSingleCountStateColumn(const AggregateFunctionPtr & count_functi
 
 /// Simply count number of not-NULL values.
 class AggregateFunctionCountNotNullUnary final
-    : public IAggregateFunctionDataHelper<AggregateFunctionCountData, AggregateFunctionCountNotNullUnary>
+    : public IAggregateFunctionDataHelperWithLookupTable8<AggregateFunctionCountData, AggregateFunctionCountNotNullUnary>
 {
 public:
     AggregateFunctionCountNotNullUnary(const DataTypePtr & argument, const Array & params)
-        : IAggregateFunctionDataHelper<AggregateFunctionCountData, AggregateFunctionCountNotNullUnary>({argument}, params, createResultType())
+        : IAggregateFunctionDataHelperWithLookupTable8<AggregateFunctionCountData, AggregateFunctionCountNotNullUnary>({argument}, params, createResultType())
     {
         if (!argument->isNullable())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Not Nullable data type passed to AggregateFunctionCountNotNullUnary");
@@ -52,7 +52,7 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     bool allocatesMemoryInArena() const override { return false; }
@@ -92,7 +92,7 @@ public:
     {
         /// Return normalized state type: count()
         AggregateFunctionProperties properties;
-        return std::make_shared<DataTypeAggregateFunction>(
+        return make_intrusive<DataTypeAggregateFunction>(
             AggregateFunctionFactory::instance().get(getName(), NullsAction::EMPTY, {}, {}, properties), DataTypes{}, Array{});
     }
 

@@ -1,3 +1,39 @@
+/// Bridges a WebSocket to the embedded client's pseudo-terminal, multiplexing the two with `poll`.
+/// Windows has neither a `poll` for pipes nor `posix_openpt` (see `PtyClientDescriptorSet`), and
+/// the whole feature is server-side, so it reports that it was not ported.
+#if defined(OS_WINDOWS)
+
+#include <Server/WebTerminalRequestHandler.h>
+
+#include <Common/Exception.h>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int NOT_IMPLEMENTED;
+}
+
+void WebTerminalRequestHandler::serveHTML(HTTPServerRequest &, HTTPServerResponse &)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The web terminal is not implemented on Windows");
+}
+
+void WebTerminalRequestHandler::handleWebSocket(HTTPServerRequest &, HTTPServerResponse &)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The web terminal is not implemented on Windows");
+}
+
+void WebTerminalRequestHandler::handleRequest(HTTPServerRequest &, HTTPServerResponse &, const ProfileEvents::Event &)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The web terminal is not implemented on Windows");
+}
+
+}
+
+#else
+
 #include <Server/WebTerminalRequestHandler.h>
 #include <Server/HTTP/HTTPResponseHelpers.h>
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
@@ -14,10 +50,10 @@
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <Common/Base64.h>
+#include <Common/OpenSSLHelpers.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/Net/StreamSocket.h>
-#include <Poco/SHA1Engine.h>
 
 #include <base/errnoToString.h>
 #include <base/scope_guard.h>
@@ -62,10 +98,7 @@ namespace
 String computeWebSocketAccept(const String & key)
 {
     const String magic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    Poco::SHA1Engine sha1;
-    sha1.update(key + magic);
-    auto digest = sha1.digest();
-    return base64Encode(String(reinterpret_cast<const char *>(digest.data()), digest.size()));
+    return base64Encode(encodeSHA1(key + magic));
 }
 
 /// Validate that Sec-WebSocket-Key is a base64-encoded 16-byte nonce per RFC 6455.
@@ -626,6 +659,7 @@ void WebTerminalRequestHandler::handleWebSocket(HTTPServerRequest & request, HTT
         /// `auth_use_forwarded_address` is enabled, use the trusted final entry
         /// of `X-Forwarded-For` rather than the reverse proxy address.
         session->setHTTPClientInfo(request);
+        session->setTLSServerNameIndication(request.getTLSServerNameIndication());
         const auto & client_info = session->getClientInfo();
         const auto forwarded_address = client_info.getLastForwardedFor();
         const bool use_forwarded_address = server.context()->getConfigRef().getBool("auth_use_forwarded_address", false);
@@ -1094,3 +1128,5 @@ void WebTerminalRequestHandler::handleRequest(HTTPServerRequest & request, HTTPS
 }
 
 }
+
+#endif

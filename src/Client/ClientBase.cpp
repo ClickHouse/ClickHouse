@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Core/ProtocolDefines.h>
 #include "config.h"
 
@@ -20,8 +21,8 @@
 #include <Client/AI/AIClientFactory.h>
 #include <Client/AI/AIConfiguration.h>
 #include <Client/AI/AIPrompts.h>
+#include <Client/AI/AIProviderSetup.h>
 #include <Client/AI/AIQueryValidation.h>
-#include <Client/AI/WriteBufferSanitizingTerminalOutput.h>
 #endif
 
 #include <Core/Block.h>
@@ -37,6 +38,7 @@
 #include <Common/ErrnoException.h>
 #include <Common/ErrorCodes.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
+#include <Common/getUserHomePath.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <Common/TerminalSize.h>
@@ -124,7 +126,6 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <csignal>
-#include <poll.h>
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/algorithm/string/split.hpp>
@@ -133,6 +134,13 @@
 #include <Common/config_version.h>
 #include <Common/XDGBaseDirectories.h>
 #include <base/find_symbols.h>
+
+#if defined(OS_WINDOWS)
+#include <Poco/UnWindows.h>
+#include <io.h>
+#else
+#include <poll.h>
+#endif
 
 
 namespace fs = std::filesystem;
@@ -150,6 +158,8 @@ namespace Setting
     extern const SettingsBool async_insert;
     extern const SettingsBool send_table_structure_on_insert_with_inline_data;
     extern const SettingsDialect dialect;
+    extern const SettingsSeconds receive_timeout;
+    extern const SettingsSeconds send_timeout;
     extern const SettingsString format;
     extern const SettingsString output_format;
     extern const SettingsString input_format;
@@ -211,6 +221,7 @@ namespace ErrorCodes
     extern const int CANNOT_SET_SIGNAL_HANDLER;
     extern const int LOGICAL_ERROR;
     extern const int CANNOT_OPEN_FILE;
+    extern const int FILE_DOESNT_EXIST;
     extern const int FILE_ALREADY_EXISTS;
     extern const int USER_SESSION_LIMIT_EXCEEDED;
     extern const int NOT_IMPLEMENTED;
@@ -338,8 +349,8 @@ void cleanupTempFile(const DB::ASTPtr & parsed_query, const String & tmp_file)
     {
         if (query_with_output->isOutfileTruncate() && query_with_output->out_file)
         {
-            if (fs::exists(tmp_file))
-                fs::remove(tmp_file);
+            if (fs::exists(pathFromString(tmp_file)))
+                fs::remove(pathFromString(tmp_file));
         }
     }
 }
@@ -387,13 +398,13 @@ void performAtomicRename(const DB::ASTPtr & parsed_query, const String & out_fil
 
             try
             {
-                fs::rename(tmp_file, out_file);
+                fs::rename(pathFromString(tmp_file), pathFromString(out_file));
             }
             catch (const fs::filesystem_error & e)
             {
                 /// Clean up temporary file
-                if (fs::exists(tmp_file))
-                    fs::remove(tmp_file);
+                if (fs::exists(pathFromString(tmp_file)))
+                    fs::remove(pathFromString(tmp_file));
 
                 throw DB::Exception(DB::ErrorCodes::CANNOT_WRITE_TO_FILE,
                     "Cannot rename temporary file {} to {}: {}",
@@ -602,6 +613,25 @@ private:
     std::function<void()> on_flush_callback;
 };
 
+namespace
+{
+
+/// Whether the descriptor is a terminal. On Windows `isatty` is true for every character device,
+/// `NUL` included, and treating `NUL` as a terminal would select the interactive mode, which waits
+/// for console input that never comes. Only a console handle is a terminal there.
+bool isTerminal(int fd)
+{
+#if defined(OS_WINDOWS)
+    const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    DWORD mode = 0;
+    return handle != INVALID_HANDLE_VALUE && GetConsoleMode(handle, &mode);
+#else
+    return isatty(fd);
+#endif
+}
+
+}
+
 /// Sets the flag when the buffer is canceled, e.g. on a write error. Unlike `isCanceled`, the flag can be read
 /// while a background formatting thread may still write into the buffer.
 template <typename Base>
@@ -647,9 +677,9 @@ ClientBase::ClientBase(
     , output_stream(output_stream_)
     , error_stream(error_stream_)
 {
-    stdin_is_a_tty = isatty(in_fd_);
-    stdout_is_a_tty = isatty(out_fd_);
-    stderr_is_a_tty = isatty(err_fd_);
+    stdin_is_a_tty = isTerminal(in_fd_);
+    stdout_is_a_tty = isTerminal(out_fd_);
+    stderr_is_a_tty = isTerminal(err_fd_);
     terminal_width = getTerminalWidth(in_fd_, err_fd_);
 
 #if USE_CLIENT_AI
@@ -1205,10 +1235,14 @@ try
         WriteBuffer * underlying_buf = nullptr;
         if (!pager.empty() && !isEmbeeddedClient())
         {
+#if !defined(OS_WINDOWS)
+            /// Neither signal exists on Windows: a write to a closed pipe fails with an error
+            /// rather than raising `SIGPIPE`, and there is no `SIGQUIT`. Nothing to ignore.
             if (SIG_ERR == signal(SIGPIPE, SIG_IGN))
                 throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set signal handler for SIGPIPE");
             if (SIG_ERR == signal(SIGQUIT, SIG_IGN))
                 throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set signal handler for SIGQUIT");
+#endif
 
             ShellCommand::Config config(pager);
             config.pipe_stdin_only = true;
@@ -1292,7 +1326,7 @@ try
 
                 auto flags = O_WRONLY | O_EXCL;
 
-                auto file_exists = fs::exists(out_file);
+                auto file_exists = fs::exists(pathFromString(out_file));
                 if (file_exists && query_with_output->isOutfileAppend())
                     flags |= O_APPEND;
                 else if (file_exists && query_with_output->isOutfileTruncate())
@@ -1377,25 +1411,6 @@ try
         if (has_vertical_output_suffix)
             current_format = "Vertical";
 
-#if USE_CLIENT_AI
-        /// The result of a query that the AI agent runs without asking the user is chosen by the
-        /// model, which the data it reads can prompt-inject, and every format writes the bytes of
-        /// a value to the terminal as they are - `RawBLOB` and `TSVRaw` without any escaping, and
-        /// even the `Pretty` formats keep `ESC`, so that the data can carry a visualization. So
-        /// the output of such a query goes through a buffer that makes every control character
-        /// visible (`INTO OUTFILE` is not allowed for it, so the output is the terminal or the
-        /// pager). The escape sequences of the formats themselves - colors and the redrawing of
-        /// the glued chunks of `Pretty` - would be made visible as well, so they are turned off
-        /// for the query; only on the client, where the output is formatted, so the server does
-        /// not see a changed setting, which a `readonly = 1` session would reject.
-        const bool sanitize_output = ai_running_unconfirmed_query && !select_into_file;
-        if (sanitize_output)
-        {
-            sanitizing_out_buf = std::make_unique<WriteBufferSanitizingTerminalOutput>(*out_buf);
-            out_buf = sanitizing_out_buf.get();
-        }
-#endif
-
         bool logs_into_stdout = server_logs_file == "-";
         bool extras_into_stdout = need_render_progress || logs_into_stdout;
         bool select_only_into_file = select_into_file && !select_into_file_and_stdout;
@@ -1408,13 +1423,6 @@ try
 
         auto format_settings = getFormatSettings(client_context);
         format_settings.is_writing_to_terminal = stdout_is_a_tty && !select_into_file;
-#if USE_CLIENT_AI
-        if (sanitize_output)
-        {
-            format_settings.pretty.color = 0;
-            format_settings.pretty.glue_chunks = 0;
-        }
-#endif
 
         /// If the result is written to a terminal that does not support UTF-8 (e.g. with LANG=C),
         /// fall back to ASCII for the Pretty formats. Otherwise Unicode box-drawing characters
@@ -1494,10 +1502,6 @@ catch (...)
         out_file_buf->cancel();
     out_file_buf.reset();
 
-    if (sanitizing_out_buf)
-        sanitizing_out_buf->cancel();
-    sanitizing_out_buf.reset();
-
     if (std_out_wrapper)
         std_out_wrapper->cancel();
     std_out_wrapper.reset();
@@ -1544,6 +1548,16 @@ void ClientBase::initLogsOutputStream()
     }
 }
 
+void ClientBase::checkPagerIsSupported([[maybe_unused]] const String & pager_command)
+{
+#if defined(OS_WINDOWS)
+    /// The pager is started through `ShellCommand`, which is not implemented on Windows. Reject it
+    /// when it is set rather than at the first query result.
+    if (!pager_command.empty())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The pager is not supported on Windows");
+#endif
+}
+
 void ClientBase::adjustSettings(ContextMutablePtr context)
 {
     /// NOTE: Do not forget to set changed=false to avoid sending it to the server (to avoid breakage read only profiles)
@@ -1577,6 +1591,8 @@ void ClientBase::adjustSettings(ContextMutablePtr context)
 void ClientBase::initClientContext(ContextMutablePtr context)
 {
     client_context = context;
+    /// The client side parses only the data of its own user, e.g. of an inline `INSERT ... VALUES`.
+    client_context->allowExpressionsInInputData();
 
     client_context->setClientName(std::string(DEFAULT_CLIENT_NAME));
     client_context->setQuotaClientKey(getClientConfiguration().getString("quota_key", ""));
@@ -1588,8 +1604,17 @@ void ClientBase::initClientContext(ContextMutablePtr context)
 bool ClientBase::isFileDescriptorSuitableForInput(int fd)
 {
     struct stat file_stat{};
-    return fstat(fd, &file_stat) == 0
-        && (S_ISREG(file_stat.st_mode) || S_ISLNK(file_stat.st_mode));
+    if (fstat(fd, &file_stat) != 0)
+        return false;
+    if (S_ISREG(file_stat.st_mode))
+        return true;
+#if defined(S_ISLNK)
+    /// The Windows CRT's `_stat` has no symlink bit - it follows reparse points and reports the
+    /// target - so there is nothing to test for there.
+    if (S_ISLNK(file_stat.st_mode))
+        return true;
+#endif
+    return false;
 }
 
 void ClientBase::setDefaultFormatsAndCompressionFromConfiguration()
@@ -1759,11 +1784,13 @@ void ClientBase::initTTYBuffer(ProgressOption progress_option, ProgressOption pr
         // So it's easier to just pass a descriptor, without the terminal name.
         tty_fd = stdout_fd;
     }
+#if !defined(OS_WINDOWS)
     else if (stdin_is_a_tty)
     {
         /// If stdin is a tty, it's writable, tty can't be readonly.
         tty_fd = stdin_fd;
     }
+#endif
 
     if (tty_fd != -1)
     {
@@ -1771,6 +1798,24 @@ void ClientBase::initTTYBuffer(ProgressOption progress_option, ProgressOption pr
         return;
     }
 
+#if defined(OS_WINDOWS)
+    /// A console `stdin` is the console input buffer `CONIN$`, which is not writable, and there is no `/dev/tty`.
+    /// Open the active console screen buffer `CONOUT$`: it is there even when `stdout` and `stderr` are redirected.
+    try
+    {
+        tty_buf = std::make_unique<AutoCanceledWriteBuffer<WriteBufferFromFile>>("CONOUT$", buf_size, O_RDWR);
+        return;
+    }
+    catch (const Exception & e)
+    {
+        tty_buf.reset();
+
+        if (e.code() != ErrorCodes::CANNOT_OPEN_FILE && e.code() != ErrorCodes::FILE_DOESNT_EXIST)
+            throw;
+
+        /// The process has no console.
+    }
+#else
     /// If none of stdin/stdout/stderr are tty but progress rendering was requested, open /dev/tty.
 
     static constexpr auto tty_file_name = "/dev/tty";
@@ -1803,6 +1848,8 @@ void ClientBase::initTTYBuffer(ProgressOption progress_option, ProgressOption pr
             /// Fallback to other options.
         }
     }
+
+#endif
 
     /// Failed to open /dev/tty.
     need_render_progress = false;
@@ -2040,11 +2087,11 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
             const auto & out_file_node = query_with_output->out_file->as<ASTLiteral &>();
             out_file = out_file_node.value.safeGet<std::string>();
 
-            if (query_with_output->isOutfileTruncate() && fs::is_regular_file(out_file))
+            if (query_with_output->isOutfileTruncate() && fs::is_regular_file(pathFromString(out_file)))
             {
                 out_file_if_truncated = out_file;
-                fs::path out_file_path(out_file);
-                out_file = (out_file_path.parent_path() / fmt::format("tmp_{}.{}", UUIDHelpers::generateV4(), out_file_path.filename().string())).string();
+                fs::path out_file_path = pathFromString(out_file);
+                out_file = pathToString(out_file_path.parent_path() / fmt::format("tmp_{}.{}", UUIDHelpers::generateV4(), pathToString(out_file_path.filename())));
 
                 /// Update the AST literal so that initOutputFormat writes to the temp file
                 /// and performAtomicRename reads the temp path from the AST.
@@ -2054,7 +2101,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
             if (client_context->getSettingsRef()[Setting::into_outfile_create_parent_directories])
             {
-                fs::path file_path(out_file);
+                fs::path file_path = pathFromString(out_file);
                 fs::path parent_dir = file_path.parent_path();
 
                 if (!parent_dir.empty() && !fs::exists(parent_dir))
@@ -2068,7 +2115,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
                         throw Exception(
                             ErrorCodes::CANNOT_CREATE_DIRECTORY,
                             "Cannot create parent directories for INTO OUTFILE '{}': {}",
-                            parent_dir.string(),
+                            pathToString(parent_dir),
                             e.what());
                     }
                 }
@@ -2113,7 +2160,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
                         range.second);
             }
 
-            if (fs::exists(out_file))
+            if (fs::exists(pathFromString(out_file)))
             {
                 if (!query_with_output->isOutfileAppend() && !query_with_output->isOutfileTruncate())
                 {
@@ -2240,6 +2287,8 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
     const size_t poll_interval = has_receive_deadline
         ? std::max(min_poll_interval, std::min<size_t>(receive_timeout.totalMicroseconds(), default_poll_interval))
         : default_poll_interval;
+    /// Keep the fractional part of the timeout in the error message, e.g. `receive_timeout = 1.5`.
+    const double receive_timeout_seconds = static_cast<double>(receive_timeout.totalMicroseconds()) / 1e6;
 
     bool break_on_timeout = connection->getConnectionType() != IServerConnection::Type::LOCAL;
 
@@ -2279,7 +2328,7 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
                         (
                             "Timeout exceeded while receiving data from server. Waited for {} seconds, timeout is {} seconds.",
                             static_cast<size_t>(elapsed),
-                            receive_timeout.totalSeconds()
+                            receive_timeout_seconds
                         );
 
                         client_exception = std::make_unique<Exception>(error_message, ErrorCodes::TIMEOUT_EXCEEDED);
@@ -2313,7 +2362,18 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
             /// Poll for changes after a cancellation check, otherwise it never reached
             /// because of progress updates from server.
 
-            if (connection->poll(poll_interval))
+            /// Do not sleep past the receive deadline, otherwise the timeout is noticed only after the next poll,
+            /// up to `poll_interval` later, and a query finishing within that time is not reported as timed out.
+            size_t current_poll_interval = poll_interval;
+            if (!cancelled && break_on_timeout && has_receive_deadline)
+            {
+                const UInt64 elapsed_microseconds = receive_watch.elapsedMicroseconds();
+                const UInt64 timeout_microseconds = receive_timeout.totalMicroseconds();
+                const UInt64 remaining_microseconds = timeout_microseconds > elapsed_microseconds ? timeout_microseconds - elapsed_microseconds : 0;
+                current_poll_interval = std::max(min_poll_interval, std::min<size_t>(poll_interval, remaining_microseconds));
+            }
+
+            if (connection->poll(current_poll_interval))
                 break;
         }
 
@@ -2679,16 +2739,6 @@ void ClientBase::resetOutput()
     }
     out_file_buf.reset();
 
-    /// It wraps `std_out_wrapper` too, and `out_file_buf` wraps it.
-    if (sanitizing_out_buf)
-    {
-        if (sanitizing_out_buf->isCanceled())
-            sanitizing_out_buf.reset();
-        else
-            sanitizing_out_buf->finalize();
-    }
-    sanitizing_out_buf.reset();
-
     if (std_out_wrapper)
     {
         if (std_out_wrapper->isCanceled())
@@ -2709,10 +2759,13 @@ void ClientBase::resetOutput()
         if (!cancelled)
             pager_cmd->wait();
 
+#if !defined(OS_WINDOWS)
+        /// Neither signal exists on Windows, so neither was ignored on the way in.
         if (SIG_ERR == signal(SIGPIPE, SIG_DFL))
             throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set signal handler for SIGPIPE");
         if (SIG_ERR == signal(SIGQUIT, SIG_DFL))
             throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set signal handler for SIGQUIT");
+#endif
 
         setupSignalHandler();
     }
@@ -2848,6 +2901,31 @@ StdinState getStdinStateNonBlocking(ReadBuffer & std_in, int fd)
     if (std_in.hasPendingData())
         return StdinState::Data;
 
+#if defined(OS_WINDOWS)
+    /// There is no `poll` for a descriptor that is not a socket, so ask by the kind of the handle.
+    auto * handle = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (handle == INVALID_HANDLE_VALUE)
+        return StdinState::EndOfFile;
+
+    switch (GetFileType(handle))
+    {
+        case FILE_TYPE_DISK:
+            /// `poll` reports a regular file as readable, and the caller finds out whether it is at its end.
+            return StdinState::Data;
+        case FILE_TYPE_PIPE:
+        {
+            /// Fails with `ERROR_BROKEN_PIPE` when the pipe is empty and its write end is closed, which is
+            /// `POLLHUP` without `POLLIN`. Data that was written before the write end was closed is still reported.
+            DWORD bytes_available = 0;
+            if (!PeekNamedPipe(handle, nullptr, 0, nullptr, &bytes_available, nullptr))
+                return StdinState::EndOfFile;
+            return bytes_available ? StdinState::Data : StdinState::Ambiguous;
+        }
+        default:
+            /// A console or another character device: nothing tells whether a read would block.
+            return StdinState::Ambiguous;
+    }
+#else
     struct pollfd pfd{};
     pfd.fd = fd;
     pfd.events = POLLIN;
@@ -2879,6 +2957,7 @@ StdinState getStdinStateNonBlocking(ReadBuffer & std_in, int fd)
         return StdinState::EndOfFile;
 
     return StdinState::Ambiguous;
+#endif
 }
 }
 
@@ -3492,7 +3571,10 @@ void ClientBase::processParsedSingleQuery(
     {
         /// Temporarily apply query settings to context.
         Settings old_settings = client_context->getSettingsRef();
+        /// The timeouts are overridden by the query settings below, restore them together with the settings.
+        const ConnectionTimeouts old_timeouts = connection_parameters.timeouts;
         SCOPE_EXIT_SAFE({
+            connection_parameters.timeouts = old_timeouts;
             try
             {
                 /// We need to park ParallelFormating threads,
@@ -3550,6 +3632,26 @@ void ClientBase::processParsedSingleQuery(
 
         connection->setFormatSettings(getNativeWireFormatSettings(client_context));
         applySettingsFromServerIfNeeded(); // after connect() and applySettingsFromQuery()
+
+        /// The client's own timeouts for this connection come from the configuration and the command line.
+        /// Let `SET` and the query `SETTINGS` clause extend them as well, otherwise e.g. after
+        /// `SET receive_timeout = 3600` the client still gives up on a long query after the default timeout,
+        /// while the setting shows up as changed. `Connection::sendQuery` applies them to the socket.
+        /// A smaller value is not applied to the client: it is often set to limit the connections
+        /// the server opens for the query (e.g. in `remote`), and the query itself may take longer.
+        /// Zero means no limit.
+        const auto & query_settings = client_context->getSettingsRef();
+        auto extend_timeout = [](Poco::Timespan & current, Poco::Timespan requested)
+        {
+            if (current.totalMicroseconds() == 0)
+                return;
+            if (requested.totalMicroseconds() == 0 || requested > current)
+                current = requested;
+        };
+        if (query_settings.isChanged("receive_timeout"))
+            extend_timeout(connection_parameters.timeouts.receive_timeout, query_settings[Setting::receive_timeout]);
+        if (query_settings.isChanged("send_timeout"))
+            extend_timeout(connection_parameters.timeouts.send_timeout, query_settings[Setting::send_timeout]);
 
         /// With `use_client_time_zone`, DateTime string literals must be interpreted in the client time
         /// zone. The client parses synchronous INSERT literals itself, but literals interpreted server-side
@@ -3828,7 +3930,11 @@ void ClientBase::processParsedSingleQuery(
     }
 
 #if USE_CLIENT_AI
-    if (is_interactive && ai_query_context)
+    /// A query that has failed without an exception of the client - with an exception of the
+    /// server - keeps its entry open for its error, which the caller records right after this
+    /// (see `recordErrorForAIContext`). Closed here, the entry would say that the query returned
+    /// no rows, and the error would make another entry of the same query after it.
+    if (is_interactive && ai_query_context && !have_error)
         ai_query_context->finishQuery(progress_indication.elapsedSeconds(), cancelled);
 #endif
 }
@@ -4049,11 +4155,9 @@ void ClientBase::echoQuery(std::string_view full_query, const ASTPtr & parsed_qu
         text = String{full_query};
     }
 
-#if USE_REPLXX
     /// Highlighting produces ANSI escape sequences, so it only makes sense when writing to a terminal.
     if (highlight_queries && stdout_is_a_tty)
         text = highlighted(text, *client_context, rainbow_parentheses);
-#endif
 
     if (echo_query_formatted)
     {
@@ -4487,7 +4591,9 @@ bool ClientBase::processQueryText(const String & text)
     {
         auto set_pager_to = [&](const String & cmd)
         {
-            pager = trim(cmd, [](char c) { return isWhitespaceASCII(c); });
+            String new_pager = trim(cmd, [](char c) { return isWhitespaceASCII(c); });
+            checkPagerIsSupported(new_pager);
+            pager = std::move(new_pager);
             /// Re-apply pretty-format width/row limits — they need to be raised when the
             /// pager is enabled and restored to defaults when it is cleared. Otherwise a
             /// runtime `pager ...` without `--pager` on the command line would keep the
@@ -4819,13 +4925,72 @@ void ClientBase::initAIAgent()
     /// which could be a security concern.
     if (!isEmbeeddedClient())
     {
-        AIClientResult ai_result = AIClientFactory::createClient(ai_config);
+        /// A provider that was chosen interactively - in this session, or in an earlier one and
+        /// saved - is used when the client configuration does not select one. It takes precedence
+        /// over a key in the environment: the key is there for every program, while this choice
+        /// was made for the client.
+        AIProviderOrigin origin = AIProviderOrigin::Configuration;
+        std::optional<AIConfiguration> saved_provider;
+        if (ai_config.provider.empty())
+        {
+            origin = AIProviderOrigin::Environment;
+            if (ai_session_provider)
+            {
+                AIClientFactory::applyProvider(ai_config, *ai_session_provider);
+                origin = AIProviderOrigin::Login;
+            }
+            else if ((saved_provider = AISavedProvider::load()))
+            {
+                AIClientFactory::applyProvider(ai_config, *saved_provider);
+                origin = AIProviderOrigin::Saved;
+            }
+        }
+
+        /// The model of `? model` is the last word on the model, whatever the provider.
+        if (ai_session_model)
+            ai_config.model = *ai_session_model;
+
+        AIClientResult ai_result;
+        try
+        {
+            ai_result = AIClientFactory::createClient(ai_config);
+        }
+        catch (...)
+        {
+            if (origin != AIProviderOrigin::Saved)
+                throw;
+
+            /// The error names a setting or an environment variable, and nothing says that the
+            /// provider it is about is the saved one: a saved provider without a credential of
+            /// its own (see `setAIModel`) takes it from the environment, where it may be no more.
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot use the AI provider saved in {}: {}. Type `? login` to set a provider up again, or `? logout` to remove the file",
+                AISavedProvider::getPath().string(), getCurrentExceptionMessage(false));
+        }
+
         if (ai_result.client.has_value())
         {
+            ai_provider_origin = origin;
+            ai_saved_provider = std::move(saved_provider);
             ai_inferred_from_env = ai_result.inferred_from_env;
             ai_provider_name = ai_result.provider;
-            ai_unused_environment_key = ai_result.unused_environment_key;
-            transport = std::make_unique<AIClientTransport>(std::move(ai_result.client.value()), ai_config);
+            ai_unused_environment_keys = ai_result.unused_environment_keys;
+            ai_environment_variable = ai_result.environment_variable;
+            ai_base_url = ai_result.base_url;
+            ai_aws_region = ai_result.aws_region;
+
+            /// The Region that the machine is set up with is a part of what the agent is said to use.
+            if (ai_config.aws_region.empty())
+                ai_config.aws_region = ai_result.aws_region;
+
+            /// A credential that a command prints can be asked for again, when the provider stops
+            /// accepting it: an access token is short-lived.
+            AIClientTransport::ClientRefresher refresh_client;
+            if (ai_config.hasCredentialCommand())
+                refresh_client = [ai_config] { return std::move(AIClientFactory::createClient(ai_config).client.value()); };
+
+            transport = std::make_unique<AIClientTransport>(
+                std::move(ai_result.client.value()), ai_config, ai_result.base_url, std::move(refresh_client));
         }
     }
 
@@ -4837,7 +5002,10 @@ void ClientBase::initAIAgent()
         ///
         /// The query of the transport carries the whole conversation. Like every query of a turn,
         /// it is sent only on the session the turn started on - see `ai_turn_session_generation`.
+        if (ai_session_model)
+            ai_config.model = *ai_session_model;
         transport = std::make_unique<AIServerFunctionTransport>(hooks.execute_scalar, ai_config);
+        ai_provider_origin = AIProviderOrigin::Server;
     }
 
     if (!transport)
@@ -4860,7 +5028,8 @@ bool ClientBase::processAIChat(const String & text_)
     if (text.starts_with('?'))
     {
         const String command = trim(text.substr(1), [](char c) { return isWhitespaceASCII(c); });
-        if (command == "clear" || command == "reset")
+        if (command == "clear" || command == "reset" || command == "login" || command == "logout"
+            || command == "model" || command.starts_with("model ") || command == "fix")
             text = command;
     }
 
@@ -4896,8 +5065,26 @@ bool ClientBase::processAIChat(const String & text_)
     ///
     /// The help (a bare `?`) and `? clear` / `? reset` are local: they neither call a provider nor
     /// run a query for the model, so they are not refused - `? clear` is the way out of a
-    /// conversation, and it must work in exactly such a session too.
-    const bool is_local_command = text.empty() || text == "clear" || text == "reset";
+    /// conversation, and it must work in exactly such a session too. So are `? login` and
+    /// `? logout`, which choose the provider and forget the choice, and `? model`, which asks the
+    /// provider for its models and sends it nothing else.
+    const bool is_login = text == "login";
+    const bool is_logout = text == "logout";
+
+    /// `? model` chooses the model, and `? model <name>` sets it or narrows the choice. The name
+    /// of a model is one word, so a longer text is a question ("model the churn of ...").
+    std::optional<String> model_name_part;
+    if (text == "model")
+        model_name_part.emplace();
+    else if (text.starts_with("model "))
+    {
+        String argument = trim(text.substr(strlen("model ")), [](char c) { return isWhitespaceASCII(c); });
+        if (!argument.empty() && std::ranges::none_of(argument, [](char c) { return isWhitespaceASCII(c); }))
+            model_name_part = std::move(argument);
+    }
+
+    const bool is_local_command
+        = text.empty() || text == "clear" || text == "reset" || is_login || is_logout || model_name_part.has_value();
 
     /// A turn of the agent is bound to the session it starts on (see `ai_turn_session_generation`),
     /// so a reconnect that is already due is made before the turn rather than in the middle of it,
@@ -4956,6 +5143,31 @@ bool ClientBase::processAIChat(const String & text_)
     ai_turn_session_generation = server_session_generation;
     SCOPE_EXIT({ ai_turn_session_generation.reset(); });
 
+    if (is_login || is_logout)
+    {
+        if (isEmbeeddedClient())
+        {
+            error_stream << "The embedded client does not use client-side AI providers (they would read the credentials\n"
+                            "of the server process), so there is no provider to choose here."
+                         << std::endl << std::endl;
+            return true;
+        }
+
+        try
+        {
+            if (is_login)
+                setUpAIProvider("Choose the AI provider of the `?` command.");
+            else
+                forgetAIProvider();
+        }
+        catch (...)
+        {
+            error_stream << "Failed to " << (is_login ? "set up" : "forget") << " the AI provider: "
+                         << getCurrentExceptionMessage(false) << std::endl << std::endl;
+        }
+        return true;
+    }
+
     try
     {
         initAIAgent();
@@ -4969,19 +5181,54 @@ bool ClientBase::processAIChat(const String & text_)
     if (!ai_agent)
     {
         if (isEmbeeddedClient())
+        {
             error_stream << "The AI agent is not available: no AI provider is configured.\n"
                             "The embedded client does not use client-side AI providers (they would read the API keys\n"
                             "from the environment of the server process); configure default credentials for the\n"
                             "`aiGenerate` function on the server (the `ai_function_text_default_credentials` setting)\n"
                             "and make sure that AI functions are not disabled there (the `allow_ai_functions` setting)."
                          << std::endl << std::endl;
-        else
+            return true;
+        }
+
+        static constexpr auto other_ways
+            = "The other ways are an environment variable with a credential (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,\n"
+              "`ANTHROPIC_AUTH_TOKEN`, `GOOGLE_API_KEY`, `GEMINI_API_KEY`, or `AWS_BEARER_TOKEN_BEDROCK` together with\n"
+              "`AWS_REGION`), the `ai` section of the client configuration, and default credentials for the `aiGenerate`\n"
+              "function on the server (the `ai_function_text_default_credentials` setting; AI functions must not be\n"
+              "disabled there with the `allow_ai_functions` setting).";
+
+        /// Nothing is configured anywhere. Instead of leaving the user with a list of things to
+        /// configure, offer to set a provider up right here - once in a session, so that a user
+        /// who declined is not asked again on every `?`.
+        if (ai_provider_setup_offered)
+        {
             error_stream << "The AI agent is not available: no AI provider is configured.\n"
-                            "Set the OPENAI_API_KEY or ANTHROPIC_API_KEY environment variable, configure the `ai` section\n"
-                            "of the client configuration, or configure default credentials for the `aiGenerate`\n"
-                            "function on the server (the `ai_function_text_default_credentials` setting; AI functions\n"
-                            "must not be disabled there with the `allow_ai_functions` setting)." << std::endl << std::endl;
-        return true;
+                            "Type `? login` to choose one. " << other_ways << std::endl << std::endl;
+            return true;
+        }
+
+        ai_provider_setup_offered = true;
+
+        bool provider_is_set_up = false;
+        try
+        {
+            provider_is_set_up = setUpAIProvider("The AI agent is not available: no AI provider is configured. Choose one to set it up.");
+        }
+        catch (...)
+        {
+            error_stream << "Failed to set up the AI provider: " << AIAgentDisplay::sanitizeForTerminal(getCurrentExceptionMessage(false))
+                         << std::endl << std::endl;
+            return true;
+        }
+
+        if (!provider_is_set_up)
+        {
+            error_stream << "No AI provider was chosen. Type `? login` to see the choices again.\n" << other_ways << std::endl << std::endl;
+            return true;
+        }
+
+        /// A provider is set up: go on with what was asked.
     }
 
     if (text.empty())
@@ -4992,6 +5239,8 @@ bool ClientBase::processAIChat(const String & text_)
                          "the schema and the documentation, runs read-only queries on its own (with a 30 second\n"
                          "and 10 GiB limit) and asks for confirmation before anything else. The conversation\n"
                          "keeps its context between questions; type `? clear` to start over.\n"
+                         "\n"
+                         "After a query has failed, type `? fix` to have the agent fix it.\n"
                          "\n";
 
         /// The two claims above hold differently in a read-only session, where the agent cannot
@@ -5004,6 +5253,11 @@ bool ClientBase::processAIChat(const String & text_)
         else if (readonly != 0)
             output_stream << "Your session is read-only (readonly = " << readonly << "): writes and DDL are refused\n"
                              "instead of being confirmed.\n"
+                             "\n";
+
+        if (!isEmbeeddedClient())
+            output_stream << "Type `? login` to choose the AI provider, `? logout` to forget the one chosen this way,\n"
+                             "and `? model` to choose the model.\n"
                              "\n";
 
         output_stream << ai_agent->status() << "\n" << std::endl;
@@ -5020,9 +5274,50 @@ bool ClientBase::processAIChat(const String & text_)
     if (!checkAIProviderAcknowledgment())
         return true;
 
+    if (model_name_part)
+    {
+        try
+        {
+            chooseAIModel(*model_name_part);
+        }
+        catch (...)
+        {
+            error_stream << "Failed to choose the model: " << AIAgentDisplay::sanitizeForTerminal(getCurrentExceptionMessage(false))
+                         << std::endl << std::endl;
+        }
+        return true;
+    }
+
     try
     {
-        ai_agent->chat(text);
+        /// `? fix` is about the last query the user ran, when it has failed: the question is put
+        /// to the model in full, and the agent shows it that query and its error together with
+        /// the question, whatever of them the conversation has seen before. The query is looked up
+        /// here and not earlier, because a reconnect that was due has just forgotten the queries
+        /// of the previous session. Without such a query, `fix` is a word like any other, said to
+        /// the model as it is: it can be a reply to what the agent has proposed.
+        const UInt64 failed_query_seqno = text == "fix" && ai_query_context ? ai_query_context->failedLastUserQuerySeqno() : 0;
+        if (failed_query_seqno)
+            ai_agent->chat(AIPrompts::FIX_LAST_QUERY_QUESTION, failed_query_seqno);
+        else
+            ai_agent->chat(text);
+
+        /// The provider does not serve the model to this credential: a default that the account
+        /// has no access to, a model that was retired, a name with a typo. Nothing will work until
+        /// another model is chosen, so the choice is offered right away, and the question is
+        /// asked again when it is made - once, so that a provider that rejects every model does
+        /// not keep the user choosing.
+        if (AIClientTransport::isModelUnavailableError(ai_agent->lastError()))
+        {
+            output_stream << std::endl;
+            const String model = ai_agent->getModel();
+            const String reason = model.empty()
+                ? String("The model is not available.")
+                : fmt::format("The model `{}` is not available with this credential.", AIAgentDisplay::sanitizeForTerminal(model));
+
+            if (chooseAIModel({}, reason))
+                ai_agent->retry();
+        }
     }
     catch (...)
     {
@@ -5031,6 +5326,68 @@ bool ClientBase::processAIChat(const String & text_)
 
     output_stream << std::endl;
     return true;
+}
+
+bool ClientBase::aiProviderIsSetUp()
+{
+    /// The agent of the session has what it uses, wherever it comes from. One that is about to be
+    /// created anew, after a reconnect, is looked for again below: the `aiGenerate` function it
+    /// may have used belongs to the server of the previous session.
+    if (ai_agent && !ai_agent_reset_pending)
+        return true;
+
+    /// The embedded client uses no client-side provider - see `initAIAgent`.
+    if (isEmbeeddedClient())
+        return false;
+
+    if (getClientConfiguration().has("ai.provider") || ai_session_provider)
+        return true;
+
+    std::error_code ec;
+    if (const auto saved_provider_path = AISavedProvider::getPath();
+        !saved_provider_path.empty() && std::filesystem::exists(saved_provider_path, ec))
+        return true;
+
+    return AIClientFactory::hasCredentialInEnvironment();
+}
+
+void ClientBase::suggestAIFix(UInt64 context_seqno_before_input)
+{
+    if (!is_interactive || !ai_query_context)
+        return;
+
+    /// The hint promises that `? fix` fixes the error above it, and `? fix` is about the query the
+    /// context of the agent holds as the last one of the user, when it has failed. So the hint is
+    /// shown when that query is of this input, and only then. It is not when the input has not
+    /// failed, and also when the client has connected again after the failure: the queries of
+    /// the previous session are forgotten then, the one that failed among them.
+    if (ai_query_context->failedLastUserQuerySeqno() <= context_seqno_before_input)
+        return;
+
+    const bool provider_is_set_up = aiProviderIsSetUp();
+
+    /// The embedded client has no provider to choose: the agent works there only through the
+    /// `aiGenerate` function of the server, and whether it can is not known before it does (see
+    /// `aiProviderIsSetUp`). Until then nothing is suggested, rather than a command that may
+    /// well answer that the agent is not available.
+    if (isEmbeeddedClient() && !provider_is_set_up)
+        return;
+
+    /// The commands to type stand out in the intense color. Where the terminal is not asked for
+    /// colors, they are quoted like in the other messages about the agent.
+    const bool use_colors = stderr_is_a_tty && ConfigHelper::getBool(getClientConfiguration(), "highlight", true);
+    const auto example = [&](std::string_view command)
+    {
+        return use_colors ? fmt::format("\033[1m{}\033[0m", command) : fmt::format("`{}`", command);
+    };
+
+    /// The error message above ends with an empty line, and so does the hint, like everything
+    /// that is printed before the prompt.
+    if (provider_is_set_up)
+        error_stream << "Type " << example("? fix") << " to have the AI agent fix the error.";
+    else
+        error_stream << "Type " << example("? login") << " to set up the AI agent, and " << example("? fix") << " to have it fix the error.";
+    error_stream << std::endl << std::endl;
 }
 
 String ClientBase::executeInternalQueryForAI(const String & query, const NameToNameMap & params)
@@ -5078,10 +5435,8 @@ String ClientBase::firstCellAsTextForAI(const Block & result)
 void ClientBase::echoQueryForAI(const String & query)
 {
     String text = AIAgentDisplay::sanitizeForTerminal(query);
-#if USE_REPLXX
     if (highlight_queries && stdout_is_a_tty)
         text = highlighted(text, *client_context, rainbow_parentheses);
-#endif
     writeString(getPrompt(), *std_out);
     writeString(text, *std_out);
     writeChar('\n', *std_out);
@@ -5365,9 +5720,9 @@ String ClientBase::runQueryForAI(const String & query, bool readonly, bool allow
         pin_setting("apply_mutations_on_fly", false);
 
         /// The server logs of the query are written to the terminal as they are, and they quote the
-        /// text of the query and the messages of its errors, both chosen by the model. They are not
-        /// made visible-safe like the result is, so the query does not ask for them at all; it is a
-        /// protected setting, so the query cannot ask for them itself.
+        /// text of the query and the messages of its errors, both chosen by the model, so the query
+        /// does not ask for them at all; it is a protected setting, so the query cannot ask for them
+        /// itself.
         pin_setting("send_logs_level", String("none"));
 
         /// Parallel replicas would run the validated query on other servers than the tables were
@@ -5607,6 +5962,10 @@ String ClientBase::runQueryForAI(const String & query, bool readonly, bool allow
         if (connection && connection_needs_resynchronization)
             resynchronizeConnectionAfterError();
     }
+
+    /// The query is over, however it has ended: an entry that an exception of the client has left
+    /// open is not for the outcome of the next query of the agent.
+    ai_query_context->closeEntry();
 
     String summary = ai_query_context->format(seqno_before, /*skip_ai_initiated=*/ false);
     if (summary.empty())
@@ -6232,9 +6591,16 @@ void ClientBase::recordErrorForAIContext(std::string_view query_or_input, const 
     if (!is_interactive || !ai_query_context)
         return;
 
+    /// The message of an exception of the server carries the stack trace of the server when it has
+    /// sent one. It is recorded as it is shown to the user: without the stack trace, unless the
+    /// client was asked for it. Otherwise the stack trace would take the place of the message in
+    /// what is kept of an error.
     String message;
     if (server_exception)
-        message = errorMessageForAIContext(getExceptionMessage(*server_exception, false), server_exception->code(), parsed_query);
+        message = errorMessageForAIContext(
+            getExceptionMessage(*server_exception, print_stack_trace, /*check_embedded_stacktrace=*/ true),
+            server_exception->code(),
+            parsed_query);
     else if (client_exception)
         message = errorMessageForAIContext(getExceptionMessage(*client_exception, false), client_exception->code(), parsed_query);
     else
@@ -6244,6 +6610,9 @@ void ClientBase::recordErrorForAIContext(std::string_view query_or_input, const 
     /// standalone; it must keep the AI-initiated flag, so a failed query of the agent is not
     /// replayed into the conversation as if the user had typed it.
     ai_query_context->recordError(queryTextForAIContext(query_or_input, parsed_query), message, /*from_ai=*/ ai_running_query);
+
+    /// The query is over, and its entry is complete.
+    ai_query_context->closeEntry();
 }
 
 void ClientBase::sanitizeErrorOfUnconfirmedAIQuery()
@@ -6938,13 +7307,11 @@ bool ClientBase::processHelpCommand(const String & word_arg)
             /// Ok: if the terminal width cannot be determined, the default is used.
         }
     }
-#if USE_REPLXX
     /// Documentation snippets are often query fragments, not complete queries, so fall back to
     /// lexer-based highlighting when the parser cannot parse them.
     if (renderer.ansi && client_context)
         renderer.highlight_sql = [this](const String & sql)
         { return highlighted(sql, *client_context, /*rainbow_parentheses=*/false, /*lexer_fallback=*/true); };
-#endif
 
     try
     {
@@ -7059,15 +7426,29 @@ bool ClientBase::checkAIProviderAcknowledgment()
         }
 
         String unused_key_note;
-        if (!ai_unused_environment_key.empty())
+        if (ai_unused_environment_keys.size() == 1)
             unused_key_note = fmt::format(
                 "\n({} is also set but is not used; to use it, set `ai.provider` in the client configuration.)",
-                ai_unused_environment_key);
+                ai_unused_environment_keys.front());
+        else if (!ai_unused_environment_keys.empty())
+            unused_key_note = fmt::format(
+                "\n({} are also set but are not used; to use one of them, set `ai.provider` in the client configuration.)",
+                fmt::join(ai_unused_environment_keys, " and "));
+
+        /// A base URL of the environment or of the configuration sends the credential, and
+        /// everything the agent sees, somewhere else than to the provider: say where.
+        String endpoint_note;
+        if (!ai_aws_region.empty())
+            endpoint_note = fmt::format(", in the {} Region of AWS", ai_aws_region);
+        if (!ai_base_url.empty())
+            endpoint_note += fmt::format(", and send its requests to {}", ai_base_url);
 
         const auto question = fmt::format(
-            "The AI agent will use the {} API key from an environment variable.{}\n"
+            "The AI agent will use the {} credential from the {} environment variable{}.{}\n"
             "Do you want to continue? [Y/n] ",
             ai_provider_name,
+            ai_environment_variable,
+            endpoint_note,
             unused_key_note);
 
         if (!ask(question, *std_in, *std_out, /*default_yes=*/ true))
@@ -7083,6 +7464,279 @@ bool ClientBase::checkAIProviderAcknowledgment()
     }
 
     return true;
+}
+
+bool ClientBase::setUpAIProvider(std::string_view header)
+{
+    if (need_render_progress && tty_buf)
+    {
+        std::unique_lock lock(tty_mutex);
+        progress_indication.clearProgressOutput(*tty_buf, lock);
+    }
+
+    /// What the client configuration says takes precedence over what is chosen here, so a choice
+    /// that would change nothing is not offered.
+    if (!AIClientFactory::loadConfiguration(getClientConfiguration()).provider.empty())
+    {
+        error_stream << "The AI provider is set in the client configuration (`ai.provider`), which takes precedence.\n"
+                        "Remove it from the configuration to choose a provider with `? login`."
+                     << std::endl << std::endl;
+        return false;
+    }
+
+    output_stream.flush();
+    auto result = AIProviderSetup(stdin_fd, *std_in, *std_out).run(header);
+    std_out->next();
+    if (!result)
+        return false;
+
+    /// The agent is created anew with the chosen provider, and a conversation with the previous
+    /// one is over. If the chosen provider cannot be used, the previous one stays.
+    /// A model chosen with `? model` was a model of the previous provider.
+    auto previous_provider = std::exchange(ai_session_provider, result->provider);
+    auto previous_model = std::exchange(ai_session_model, std::nullopt);
+    auto previous_agent = std::exchange(ai_agent, nullptr);
+    const auto previous_origin = ai_provider_origin;
+    try
+    {
+        initAIAgent();
+    }
+    catch (...)
+    {
+        ai_session_provider = std::move(previous_provider);
+        ai_session_model = std::move(previous_model);
+        ai_agent = std::move(previous_agent);
+        ai_provider_origin = previous_origin;
+        throw;
+    }
+
+    ai_session_provider_saved = false;
+    output_stream << "\nThe AI agent uses " << ai_agent->backend() << "." << std::endl;
+
+    if (result->save)
+    {
+        AISavedProvider::save(result->provider);
+        ai_session_provider_saved = true;
+        output_stream << "It is saved in " << AISavedProvider::getPath().string()
+                      << ". Type `? login` to choose another one and `? logout` to forget it." << std::endl;
+    }
+    else
+        output_stream << "It is not saved: it is used until the client exits. Type `? login` to choose another one." << std::endl;
+
+    output_stream << "Type `? model` to choose another model." << std::endl << std::endl;
+    return true;
+}
+
+void ClientBase::forgetAIProvider()
+{
+    const bool chosen_in_this_session = ai_session_provider.has_value() || ai_session_model.has_value();
+    ai_session_provider.reset();
+    ai_session_provider_saved = false;
+    ai_session_model.reset();
+
+    const auto path = AISavedProvider::getPath();
+    const bool removed = AISavedProvider::remove();
+
+    /// The agent of this session may have taken its provider from the file before another
+    /// session removed it: it is forgotten all the same, instead of answering on with a
+    /// credential that the user has asked to forget.
+    const bool in_use = ai_agent && (ai_provider_origin == AIProviderOrigin::Saved || ai_provider_origin == AIProviderOrigin::Login);
+
+    if (!chosen_in_this_session && !removed && !in_use)
+    {
+        output_stream << "Nothing was set up with `? login` or `? model`: there is nothing to forget." << std::endl << std::endl;
+        return;
+    }
+
+    /// The conversation was with the provider that is forgotten.
+    ai_agent = nullptr;
+
+    output_stream << "What was set up with `? login` and `? model` is forgotten";
+    if (removed)
+        output_stream << ": " << path.string() << " is removed";
+    output_stream << "." << std::endl << std::endl;
+}
+
+bool ClientBase::chooseAIModel(const String & name_part, const String & reason)
+{
+    if (need_render_progress && tty_buf)
+    {
+        std::unique_lock lock(tty_mutex);
+        progress_indication.clearProgressOutput(*tty_buf, lock);
+    }
+
+    /// The answer of a provider is not trusted with the terminal, like the answer of a model is
+    /// not: its error is printed without the control characters. An error of nothing else is
+    /// still an error.
+    const auto readable = [](const String & message)
+    {
+        String text = AIAgentDisplay::sanitizeForTerminal(message);
+        return text.empty() ? String("the provider did not say why") : text;
+    };
+
+    AIModelList models;
+    String list_error;
+    try
+    {
+        models = ai_agent->listModels();
+    }
+    catch (const Exception & e)
+    {
+        /// What the provider answered, or why the backend has no list.
+        list_error = readable(e.message());
+    }
+    catch (...)
+    {
+        list_error = readable(getCurrentExceptionMessage(false));
+    }
+
+    if (!reason.empty())
+        output_stream << reason << std::endl;
+
+    if (!list_error.empty())
+    {
+        if (name_part.empty())
+        {
+            error_stream << "The models to choose from are not known: " << list_error << "\n"
+                         << "Type `? model <name>` to set the model by its name." << std::endl << std::endl;
+            return false;
+        }
+
+        /// The name is all there is: it is taken as it is typed, and the provider is the one to
+        /// say whether it has such a model.
+        output_stream << "The name is not checked, because the models are not known: " << list_error << std::endl;
+        setAIModel(name_part);
+        return true;
+    }
+
+    /// The API of OpenAI does not say in which order it lists the models, and it lists everything
+    /// the account can use, the models for images and speech included. The newest generation
+    /// first is what puts the ones to choose from at the top. The same goes for the Gemini API of
+    /// Google, which does not say the order of its list either. Another provider or service is
+    /// taken at its word: its order may mean something.
+    if (ai_provider_origin != AIProviderOrigin::Server
+        && ((ai_provider_name == "openai" && AIClientFactory::isOpenAIItself(ai_base_url))
+            || (ai_provider_name == "google" && ai_base_url.empty())))
+        AIProviderSetup::sortModelsByVersion(models);
+
+    if (!name_part.empty())
+    {
+        if (std::ranges::find(models, name_part) != models.end())
+        {
+            setAIModel(name_part);
+            return true;
+        }
+
+        AIProviderSetup::keepModelsWithNamePart(models, name_part);
+
+        if (models.empty())
+        {
+            error_stream << "No model of " << ai_agent->backend() << " has `" << AIAgentDisplay::sanitizeForTerminal(name_part)
+                         << "` in its name. Type `? model` to see the models." << std::endl << std::endl;
+            return false;
+        }
+
+        if (models.size() == 1)
+        {
+            setAIModel(models.front());
+            return true;
+        }
+    }
+
+    if (models.empty())
+    {
+        error_stream << "The provider of " << ai_agent->backend() << " lists no models.\n"
+                     << "Type `? model <name>` to set the model by its name." << std::endl << std::endl;
+        return false;
+    }
+
+    output_stream.flush();
+    const String current = ai_agent->getModel();
+    const auto chosen = AIProviderSetup(stdin_fd, *std_in, *std_out).chooseModel(
+        fmt::format("The AI agent uses {}. The models to choose from:", ai_agent->backend()), models, current);
+    std_out->next();
+
+    if (!chosen || *chosen == current)
+    {
+        output_stream << "The model is not changed." << std::endl << std::endl;
+        return false;
+    }
+
+    setAIModel(*chosen);
+    return true;
+}
+
+void ClientBase::setAIModel(const String & model)
+{
+    ai_agent->setModel(model);
+    ai_session_model = model;
+
+    output_stream << "\nThe AI agent uses " << ai_agent->backend() << "." << std::endl;
+
+    const auto path = AISavedProvider::getPath();
+    bool saved = false;
+    /// The file of the saved provider does not hold the provider of this session anymore:
+    /// another session has removed it or has saved another provider there.
+    bool saved_provider_is_another = false;
+
+    switch (ai_provider_origin)
+    {
+        case AIProviderOrigin::Login:
+        {
+            ai_session_provider->model = model;
+            if (ai_session_provider_saved)
+            {
+                saved = AISavedProvider::saveModel(*ai_session_provider, model);
+                saved_provider_is_another = !saved;
+            }
+            break;
+        }
+        case AIProviderOrigin::Saved:
+        {
+            saved = ai_saved_provider && AISavedProvider::saveModel(*ai_saved_provider, model);
+            saved_provider_is_another = !saved;
+            break;
+        }
+        case AIProviderOrigin::Environment:
+        {
+            /// The credential is of the environment and stays there. What can be kept is the
+            /// choice: this provider, with this model.
+            output_stream.flush();
+            if (!path.empty()
+                && ask(fmt::format("Remember this model for future sessions in {}? The credential stays in the environment. [Y/n] ", path.string()),
+                    *std_in, *std_out, /*default_yes=*/ true))
+            {
+                AIConfiguration provider;
+                provider.provider = ai_provider_name;
+                /// The Region of Amazon Bedrock is a part of the choice: the model is of that Region.
+                provider.aws_region = ai_aws_region;
+                provider.model = model;
+                AISavedProvider::save(provider);
+                ai_provider_origin = AIProviderOrigin::Saved;
+                ai_saved_provider = std::move(provider);
+                saved = true;
+            }
+            break;
+        }
+        case AIProviderOrigin::Configuration:
+        case AIProviderOrigin::Server:
+            break;
+    }
+
+    if (saved_provider_is_another)
+    {
+        output_stream << "It is used until the client exits, and it is not saved: another session has changed or removed the provider saved in "
+                      << path.string() << ". Type `? model` to choose another one." << std::endl << std::endl;
+        return;
+    }
+
+    if (saved)
+        output_stream << "It is saved in " << path.string() << ". Type `? model` to choose another one";
+    else
+        output_stream << "It is used until the client exits: to keep it, set `ai.model` in the client configuration. "
+                         "Type `? model` to choose another one";
+
+    output_stream << (isEmbeeddedClient() ? "." : ", and `? logout` to go back to the default.") << std::endl << std::endl;
 }
 #endif
 
@@ -7517,11 +8171,7 @@ void ClientBase::runInteractive()
     }
 
     if (home_path.empty())
-    {
-        const char * home_path_cstr = getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
-        if (home_path_cstr)
-            home_path = home_path_cstr;
-    }
+        home_path = pathFromString(getUserHomePath());
 
     history_max_entries = getClientConfiguration().getUInt("history_max_entries", 1000000);
 
@@ -7531,13 +8181,11 @@ void ClientBase::runInteractive()
 
     std::unique_ptr<LineReader> lr;
 
-
-#if USE_REPLXX
-    ReplxxLineReader::Highlighter highlight_callback{};
+    LineReader::Highlighter highlight_callback{};
 
     if (ConfigHelper::getBool(getClientConfiguration(), "highlight", true))
     {
-        highlight_callback = [this](const String & query, std::vector<replxx::Replxx::Color> & colors, int pos, bool & last_is_delimiter)
+        highlight_callback = [this](const String & query, std::vector<LineEditor::Color> & colors, int pos, bool & last_is_delimiter)
         {
             highlight(query, colors, *client_context, pos, rainbow_parentheses, &last_is_delimiter);
         };
@@ -7550,7 +8198,7 @@ void ClientBase::runInteractive()
         /// Load command history if present.
         bool should_create_parent_directories = false;
         if (getClientConfiguration().has("history_file"))
-            history_file = getClientConfiguration().getString("history_file");
+            history_file = pathFromString(getClientConfiguration().getString("history_file"));
         else
         {
             history_file = getHistoryFilePath();
@@ -7568,7 +8216,7 @@ void ClientBase::runInteractive()
                 if (should_create_parent_directories && history_file.has_parent_path())
                     fs::create_directories(history_file.parent_path());
 
-                FS::createFile(history_file);
+                FS::createFile(pathToGenericString(history_file));
             }
             catch (const ErrnoException & e)
             {
@@ -7577,10 +8225,23 @@ void ClientBase::runInteractive()
             }
         }
 
-        actual_history_file_path = history_file;
+        actual_history_file_path = pathToGenericString(history_file);
     }
 
-    auto options = ReplxxLineReader::Options
+    /// The command that chooses the AI provider is suggested where none was chosen for the client
+    /// yet: neither in its configuration nor with `? login` of an earlier session. A credential
+    /// of the environment is not such a choice - it is there for every program.
+    bool suggest_ai_login = false;
+#if USE_CLIENT_AI
+    if (!isEmbeeddedClient() && !getClientConfiguration().has("ai.provider"))
+    {
+        std::error_code ec;
+        const auto saved_provider_path = AISavedProvider::getPath();
+        suggest_ai_login = saved_provider_path.empty() || !std::filesystem::exists(saved_provider_path, ec);
+    }
+#endif
+
+    auto options = LineReader::Options
     {
         .suggest = *suggest,
         .history_file_path = actual_history_file_path,
@@ -7599,31 +8260,19 @@ void ClientBase::runInteractive()
         .enable_slash_commands = true,
         /// The lines of the AI-chat mode are dispatched to the agent in `processQueryText`.
         .enable_ai_chat = true,
+        .suggest_ai_login = suggest_ai_login,
         .vim = getClientConfiguration().getBool("vim", false),
         .extenders = query_extenders,
         .delimiters = query_delimiters,
         .word_break_characters = word_break_characters,
         .highlighter = highlight_callback,
         .input_stream = input_stream,
-        .output_stream = output_stream,
         .in_fd = stdin_fd,
         .out_fd = stdout_fd,
         .err_fd = stderr_fd,
     };
 
-    lr = std::make_unique<ReplxxLineReader>(std::move(options));
-#else
-    lr = LineReader(
-        history_file,
-        getClientConfiguration().has("multiline"),
-        query_extenders,
-        query_delimiters,
-        word_break_characters,
-        input_stream,
-        output_stream,
-        stdin_fd
-    );
-#endif
+    lr = std::make_unique<LineReader>(std::move(options));
 
 #if USE_CLIENT_AI
     /// The AI agent adds the queries it runs to the history through this reader, so they can be
@@ -7714,6 +8363,15 @@ void ClientBase::runInteractive()
             break;
 
 #if USE_CLIENT_AI
+        /// Whatever the input does, nothing of it is left open in the context of the AI agent when
+        /// the next one is read: a query that has ended with an exception of the client leaves
+        /// its entry open, and the error of the next input would be taken for an error of that
+        /// query - and dropped, because it has one.
+        SCOPE_EXIT({
+            if (ai_query_context)
+                ai_query_context->closeEntry();
+        });
+
         /// In AI-chat mode (entered with a leading `?`) the whole line is a question for the
         /// agent, not SQL - route it directly, bypassing the SQL conveniences below.
         if (lr->inAIMode())
@@ -7823,6 +8481,12 @@ void ClientBase::runInteractive()
                 connection_needs_resynchronization = false;
         }
 
+#if USE_CLIENT_AI
+        /// What the context of the AI agent holds before this input, to tell afterwards whether a
+        /// query of this input has failed (see `suggestAIFix`).
+        const UInt64 ai_context_seqno_before_input = ai_query_context ? ai_query_context->latestSeqno() : 0;
+#endif
+
         try
         {
             if (!processQueryText(input))
@@ -7876,6 +8540,15 @@ void ClientBase::runInteractive()
             /// session state.
             resynchronizeConnectionAfterError();
         }
+
+#if USE_CLIENT_AI
+        /// A query of this input has failed: tell how to have the AI agent fix it. This is said
+        /// after the connection was looked at above, because a reconnect makes the agent forget
+        /// the query. An inline question to the agent (`? ...`) is not a query to fix, whatever
+        /// has failed in it.
+        if (!trim(input, [](char c) { return isWhitespaceASCII(c); }).starts_with("?"))
+            suggestAIFix(ai_context_seqno_before_input);
+#endif
     }
     while (true);
 
@@ -7953,17 +8626,17 @@ void ClientBase::runNonInteractive()
 
 fs::path ClientBase::getHistoryFilePath()
 {
-    auto * history_file_from_env = getenv("CLICKHOUSE_HISTORY_FILE"); // NOLINT(concurrency-mt-unsafe)
-    if (history_file_from_env)
-        return history_file_from_env;
+    auto history_file_from_env = getPathFromEnvironment("CLICKHOUSE_HISTORY_FILE");
+    if (!history_file_from_env.empty())
+        return pathFromString(history_file_from_env);
 
     /// Client query history was stored in ~/.clickhouse-client-history
     /// before moving to $XDG_STATE_HOME/clickhouse/client-query-history.
     /// We'll pick up the old file and use it if it is already present.
-    auto * home_path = getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
-    if (home_path)
+    auto home_path = getUserHomePath();
+    if (!home_path.empty())
     {
-        auto path_in_home_dir = fs::path(home_path) / ".clickhouse-client-history";
+        auto path_in_home_dir = pathFromString(home_path) / ".clickhouse-client-history";
 
         if (fs::exists(path_in_home_dir))
             return path_in_home_dir;
@@ -7973,7 +8646,13 @@ fs::path ClientBase::getHistoryFilePath()
     if (!xdg_state_home.empty())
         return xdg_state_home / "client-query-history";
 
-    throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Neither $CLICKHOUSE_HISTORY_FILE, $HOME nor $XDG_STATE_HOME is set; cannot place history file.");
+    throw Exception(
+        ErrorCodes::CANNOT_OPEN_FILE,
+        "None of $CLICKHOUSE_HISTORY_FILE, $XDG_STATE_HOME or a home directory ($HOME"
+#if defined(OS_WINDOWS)
+        ", %USERPROFILE% or %HOMEDRIVE%%HOMEPATH%"
+#endif
+        ") is set; cannot place history file.");
 }
 
 #if !USE_FUZZING_MODE

@@ -246,9 +246,19 @@ xargs < "$STYLE_TMPDIR/nobase_excluded" rg '(hardware_destructive_interference_s
 # Forbid std::filesystem::is_symlink and std::filesystem::read_symlink, because it's easy to use them incorrectly
 xargs < "$STYLE_TMPDIR/nobase_excluded" rg '::(is|read)_symlink' | grep -v "STYLE_CHECK_ALLOW_STD_FS_SYMLINK" && echo "Use DB::FS::isSymlink and DB::FS::readSymlink instead"
 
+# Forbid reading the `attach` flag of a create query in storages and databases: a full-definition ATTACH is fresh user input
+grep -E '/src/(Storages|Databases)/' "$STYLE_TMPDIR/nobase_excluded" | xargs rg '(\.|->)attach\b' | grep -vE '(\.|->)attach\s*(=[^=]|\()' | grep -vE ':[[:space:]]*(//|\*)' | grep -v "STYLE_CHECK_ALLOW_ATTACH_FLAG" && echo "Use isFreshDefinition or expectsExistingState instead of the attach flag of a create query"
+
+# Forbid comparing with `LoadingStrictnessLevel::ATTACH`: it no longer covers a full-definition ATTACH, decide in `getLoadingTraits`
+xargs < "$STYLE_TMPDIR/nobase_excluded" rg '([!=]=\s*LoadingStrictnessLevel::ATTACH\b|LoadingStrictnessLevel::ATTACH\b\s*[!=]=)' | grep -v 'src/Databases/LoadingStrictnessLevel\.' && echo "Use a predicate from LoadingStrictnessLevel.h instead of comparing with LoadingStrictnessLevel::ATTACH"
+
 # Forbid using std::shared_mutex and point to the faster alternative
 xargs < "$STYLE_TMPDIR/nobase_excluded" grep 'std::shared_mutex' | \
   xargs -I{} echo "Found std::shared_mutex '{}'. Please use DB::SharedMutex instead"
+
+# Forbid std::iota and std::ranges::iota and point to the auto-vectorized alternative (std::views::iota is a lazy range, it is fine).
+# An unqualified iota with iterators is std::iota found by argument-dependent lookup: DB::iota takes a pointer and a count.
+xargs < "$STYLE_TMPDIR/nobase_excluded" rg -n 'std::(ranges::)?iota\b|(^|[^\w:])iota\s*\([^;]*begin\s*\(' | grep -vE ':[[:space:]]*//' && echo "Use DB::iota from Common/iota.h instead of std::iota"
 } > "$O.07a" 2>&1 &
 
 # 07b: Forbidden patterns in nobase_excluded (part 2)
@@ -284,6 +294,7 @@ directories_to_lint_std_containers_usages=(
     src/Functions
     src/IO
     src/Loggers
+    src/Parsers
     src/Processors
     src/QueryPipeline
     src/TableFunctions
@@ -318,7 +329,6 @@ std_cerr_cout_excludes=(
     src/Common/ProgressIndication.h
     src/Common/Scheduler/Debug.h
     src/Client/LineReader.h
-    src/Client/ReplxxLineReader.h
     src/Client/Suggest.cpp
     src/Client/ClientBase.h
     src/Daemon/BaseDaemon.cpp
