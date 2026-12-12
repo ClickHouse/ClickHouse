@@ -2203,7 +2203,8 @@ bool StorageSimpleReplicatedMergeTree::registerReplicaForPart(
         if (!changed)
             return true;
 
-        if (may_be_registered)
+        /// The fault is injected only for the callers that make the part visible after the request.
+        if (may_be_registered != nullptr)
         {
             fiu_do_on(FailPoints::simple_replicated_merge_tree_keeper_error_on_registering_replica,
             {
