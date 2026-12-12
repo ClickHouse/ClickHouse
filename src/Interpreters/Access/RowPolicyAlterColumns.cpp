@@ -202,8 +202,9 @@ struct FilterNames
         if (const auto * select = ast->as<ASTSelectQuery>())
         {
             const auto level = levelScope(*select, scope);
+            /// the tables of a `SELECT` bind its names before the parameters of a lambda around it
             for (const auto & child : ast->children)
-                collect(child, level, bound, record, in_reader);
+                collect(child, level, {}, record, in_reader);
             return;
         }
         if (ast->as<ASTSubquery>())
