@@ -1,6 +1,7 @@
 #include <base/pathToString.h>
 #include <Databases/DatabaseBackup.h>
 
+#include <algorithm>
 #include <filesystem>
 
 #include <boost/algorithm/string.hpp>
@@ -22,6 +23,7 @@
 
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserCreateQuery.h>
@@ -584,11 +586,23 @@ void DatabaseBackup::parseAndAuthorizeLocator(const ASTs & engine_args, ContextP
 
 void DatabaseBackup::authorizeBackup(const SecretString & backup_info, ContextPtr query_context)
 {
+    auto backup_info_parsed = BackupInfo::fromString(backup_info);
+
+    /// The database evaluates the overrides again in its own context, so only literals name the backup authorized here.
+    auto is_expression = [](const ASTPtr & arg) { return !arg->as<ASTLiteral>() && !arg->as<ASTIdentifier>(); };
+    for (const auto & kv_arg : backup_info_parsed.kv_args)
+    {
+        const auto & arguments = kv_arg->as<const ASTFunction &>().arguments;
+        if (arguments && std::ranges::any_of(arguments->children, is_expression))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The named collection overrides in the backup destination of a `Backup` database must be literals");
+    }
+
     /// The database opens the backup and its base backups later with its own context, which checks nothing.
     BackupFactory::CreateParams backup_open_params;
     backup_open_params.open_mode = IBackup::OpenMode::READ;
     backup_open_params.context = query_context;
-    backup_open_params.backup_info = BackupInfo::fromString(backup_info);
+    backup_open_params.backup_info = std::move(backup_info_parsed);
     BackupUtils::openBaseBackups(*BackupFactory::instance().createBackup(backup_open_params));
 }
 
