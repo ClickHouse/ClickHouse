@@ -820,8 +820,9 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                 const auto & time_zone = static_cast<const DataTypeDateTime &>(type).getTimeZone();
                 return static_cast<UInt64>(std::max<Int64>(time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day_num))), 0));
             }
-            /// Day zero east of UTC is a valid day whose midnight is negative: `CAST` clamps it to zero.
-            if (!day_out_of_range && timestamp < 0)
+            /// Day zero east of UTC is a valid day whose midnight is negative: `CAST` clamps it to zero, except under `ignore`.
+            if (!day_out_of_range && timestamp < 0
+                && format_settings.date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Ignore)
                 return static_cast<UInt64>(0);
             if (day_out_of_range && format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
                 throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of bounds of type DateTime", timestamp);
