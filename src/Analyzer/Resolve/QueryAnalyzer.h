@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -28,6 +29,8 @@ class QueryExpressionsAliasVisitor ;
 class QueryNode;
 class JoinNode;
 class ColumnNode;
+class FunctionNode;
+class MatcherNode;
 
 using ProjectionName = String;
 using ProjectionNames = std::vector<ProjectionName>;
@@ -185,6 +188,8 @@ private:
 
     static void mergeWindowWithParentWindow(const QueryTreeNodePtr & window_node, const QueryTreeNodePtr & parent_window_node, IdentifierResolveScope & scope);
 
+    bool copyNamedWindowSnapshots(const QueryTreeNodePtr & original_node, const QueryTreeNodePtr & cloned_node);
+
     NO_SANITIZE_UNSIGNED_OVERFLOW
     void replaceNodesWithPositionalArguments(QueryTreeNodePtr & node_list, const QueryTreeNodes & projection_nodes, IdentifierResolveScope & scope);
 
@@ -198,9 +203,9 @@ private:
 
     static void expandGroupByAll(QueryNode & query_tree_node_typed);
 
-    void expandOrderByAll(QueryNode & query_tree_node_typed, const Settings & settings);
+    void expandOrderByAll(QueryNode & query_tree_node_typed, const QueryTreeNodes & projection_nodes, const Settings & settings);
 
-    static void expandLimitByAll(QueryNode & query_tree_node_typed);
+    void expandLimitByAll(QueryNode & query_tree_node_typed, const QueryTreeNodes & projection_nodes);
 
     static std::optional<JoinTableSide> getColumnSideFromJoinTree(const QueryTreeNodePtr & resolved_identifier, const JoinNode & join_node);
 
@@ -255,7 +260,7 @@ private:
         const TableExpressionNodePtr & table_expression_node,
         const IdentifierResolveScope & scope);
 
-    static GetColumnsOptions buildGetColumnsOptions(QueryTreeNodePtr & matcher_node, const ContextPtr & context);
+    static GetColumnsOptions buildGetColumnsOptions(const MatcherNode & matcher_node, const ContextPtr & context);
 
     using QueryTreeNodesWithNames = std::vector<std::pair<QueryTreeNodePtr, std::string>>;
 
@@ -288,6 +293,22 @@ private:
 
     ProjectionNames resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope);
 
+    bool isLambdaCall(const FunctionNode & function_node, IdentifierResolveScope & scope);
+
+    std::optional<bool> tryExtractConstantConditionBeforeResolution(const QueryTreeNodePtr & condition, IdentifierResolveScope & scope);
+
+    bool lambdaBodyMayDependOnArgument(
+        const QueryTreeNodePtr & node, const std::string & argument_name, IdentifierResolveScope & scope, const Names & bound_names);
+
+    bool expandMatchersInsideProjectionExpression(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
+
+    bool expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
+
+    bool expandProjectionMatchers(
+        QueryNode & query_node,
+        IdentifierResolveScope & scope,
+        const std::function<bool(size_t, bool)> & defer_transformer_expressions_at_position = {});
+
     ProjectionName resolveWindow(QueryTreeNodePtr & window_node, IdentifierResolveScope & scope);
 
     ProjectionNames resolveLambda(const QueryTreeNodePtr & lambda_node,
@@ -306,11 +327,14 @@ private:
         bool allow_niladic_functions = true,
         bool is_top_level_projection = false);
 
-    ProjectionNames resolveExpressionNodeList(QueryTreeNodePtr & node_list, IdentifierResolveScope & scope, bool allow_lambda_expression, bool allow_table_expression, bool allow_niladic_functions = true, bool is_top_level_projection = false);
+    /// `resolved_sizes`, if not null, receives the number of the resolved nodes for each node of the list.
+    ProjectionNames resolveExpressionNodeList(QueryTreeNodePtr & node_list, IdentifierResolveScope & scope, bool allow_lambda_expression, bool allow_table_expression, bool allow_niladic_functions = true, bool is_top_level_projection = false, std::vector<size_t> * resolved_sizes = nullptr);
 
     ProjectionNames resolveSortNodeList(QueryTreeNodePtr & sort_node_list, IdentifierResolveScope & scope);
 
     void validateSortingKeyType(const DataTypePtr & sorting_key_type, const IdentifierResolveScope & scope) const;
+
+    QueryTreeNodes getProjectionNodesForPositionalArguments(QueryNode & query_node_typed, IdentifierResolveScope & scope);
 
     void resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types);
 
@@ -368,6 +392,73 @@ private:
     /// Window definitions that are currently in resolve process
     std::unordered_set<IQueryTreeNode *> windows_in_resolve_process;
 
+    /** The query whose projection matchers are expanded for the second time under `group_by_use_nulls`,
+      * see `resolveQuery`. Its other clauses were already rewritten by the `REPLACE` transformers,
+      * so `resolveMatcher` rewrites only the projection.
+      */
+    const IQueryTreeNode * query_with_replaced_clauses = nullptr;
+
+    /** The queries whose projection is resolved after the other clauses under `group_by_use_nulls`, see `resolveQuery`.
+      * Without the setting the projection is resolved first, so the `REPLACE` transformers of the matchers in
+      * the other clauses do not affect it, and `resolveMatcher` does not rewrite it.
+      */
+    std::unordered_set<const IQueryTreeNode *> queries_with_deferred_projection;
+
+    /** The projection items, and the function arguments inside them, that are already passed by `expandProjectionMatchers`.
+      * Without `group_by_use_nulls` they are resolved by then, so the `REPLACE` transformers of the following matchers
+      * do not affect them, and `resolveMatcher` does not rewrite them.
+      */
+    std::unordered_set<const IQueryTreeNode *> projection_nodes_before_matcher;
+
+    /** The entries inserted into `projection_nodes_before_matcher`, in the order of insertion, so that a speculative
+      * expansion can remove the entries it added without copying the whole set, see `markProjectionNodeBeforeMatcher`.
+      */
+    std::vector<const IQueryTreeNode *> projection_nodes_before_matcher_insertions;
+
+    void markProjectionNodeBeforeMatcher(const IQueryTreeNode * node);
+
+    void rollbackProjectionNodesBeforeMatcher(size_t insertions_size);
+
+    /** The query whose projection matchers are expanded for the first time under `group_by_use_nulls`
+      * while nothing depends on the expressions produced by their `APPLY` and `REPLACE` transformers, see `resolveQuery`.
+      * It is set only for the projection items that no positional argument of GROUP BY may refer to, see `expandProjectionMatchers`.
+      * The GROUP BY keys are not known yet, so `resolveMatcher` does not resolve these expressions: they are resolved
+      * in the second expansion, against the Nullable keys. Only the `REPLACE` mappings are registered.
+      */
+    const IQueryTreeNode * query_with_deferred_transformer_expressions = nullptr;
+
+    /** The queries whose expressions are resolved only to know their results, and whose matchers have already registered
+      * their `REPLACE` mappings in the other clauses of these queries. `resolveMatcher` does not register them again for
+      * these queries. The matchers of the subqueries inside such an expression register their mappings in their own
+      * clauses as usual. See `resolveMatcher`.
+      */
+    std::vector<const IQueryTreeNode *> queries_with_suppressed_replace_mappings_registration;
+
+    /** The definitions of the named windows, as of the time the window function referencing them is passed by `expandProjectionMatchers`.
+      * The key is the window node of the function, see `expandMatchersInsideProjectionExpression` and `resolveWindow`.
+      */
+    std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtr> named_window_snapshots;
+
+    /** The results of the `APPLY` and `REPLACE` transformers of a matcher, resolved as the arguments of an aggregate function,
+      * where the GROUP BY keys keep their types under `group_by_use_nulls`. The key is the result resolved in the usual way,
+      * with the Nullable GROUP BY keys. In `SELECT * APPLY toInt64 APPLY (x -> tuple(sum(x), x))` the argument of `sum` is
+      * `toInt64(number)` with the original `number`, and the second element of the tuple is `toInt64(number)` with the Nullable one.
+      * See `resolveMatcher` and `resolveExpressionNode`.
+      */
+    std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtr> transformer_results_before_aggregation;
+
+    /** The results of the `APPLY` and `REPLACE` transformers of a matcher that cannot be resolved as the arguments
+      * of an aggregate function, with the error. It is reported only if an aggregate function takes such a result.
+      * See `transformer_results_before_aggregation`.
+      */
+    std::unordered_map<QueryTreeNodePtr, std::exception_ptr> transformer_results_failed_before_aggregation;
+
+    /** The `REPLACE` transformer mappings of the matchers resolved between the first and the second expansion of
+      * the projection matchers under `group_by_use_nulls` (in `WHERE`, `GROUP BY`, etc.), which rewrote the `WINDOW` clause.
+      * The clause is restored to its state before the first expansion, so they are replayed on it, see `resolveQuery`.
+      */
+    std::unordered_map<const IQueryTreeNode *, std::vector<std::unordered_map<std::string, QueryTreeNodePtr>>> window_rewrites_to_replay;
+
     std::unordered_map<IQueryTreeNode *, QueryTreeNodePtr> cte_copy_to_original_map;
 
     struct ReplacedTableStorage
@@ -407,6 +498,13 @@ private:
 
     /// Global expression node to projection name map
     std::unordered_map<QueryTreeNodePtr, ProjectionName> node_to_projection_name;
+
+    /** The projection names of the nodes produced by the projection matchers expanded in advance under `group_by_use_nulls`,
+      * as `p_c` for `COLUMNS('c') APPLY (x -> toString(x), 'p_')`. Resolving such a node again gives its natural name,
+      * so `resolveProjectionExpressionNodeList` takes the name the matcher gave it, as without `group_by_use_nulls`.
+      * See `expandProjectionMatchers`.
+      */
+    std::unordered_map<QueryTreeNodePtr, ProjectionName> projection_names_of_expanded_matcher_nodes;
 
     IdentifierResolver identifier_resolver; // (ctes_in_resolve_process, node_to_projection_name);
 
