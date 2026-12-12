@@ -1,3 +1,5 @@
+import copy
+
 from praktika import Workflow
 
 from ci.defs.defs import (
@@ -68,7 +70,10 @@ CODE_REVIEW_BLOCKING_JOBS = [
 # so it does not run on code that is going to change again. A resolved review (or the
 # `ignore-unresolved-threads` label) turns the job green and releases the matrix; see
 # `ci/jobs/codex_review_job.py` and `.github/workflows/rerun_on_review_threads.yml`.
-BUILD_GATE_JOBS = STYLE_AND_FAST_TESTS + [JobNames.CODE_REVIEW]
+# TEST PATCH: the `Code Review` job is disabled below while routing CI onto the
+# pr-test-* canary pools, so the build gate must not depend on it. Do not commit.
+# BUILD_GATE_JOBS = STYLE_AND_FAST_TESTS + [JobNames.CODE_REVIEW]
+BUILD_GATE_JOBS = STYLE_AND_FAST_TESTS
 
 REGULAR_BUILD_NAMES = [job.name for job in JobConfigs.build_jobs]
 
@@ -111,10 +116,14 @@ workflow = Workflow.Config(
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
         JobConfigs.style_check,
-        JobConfigs.code_review.set_run_after(CODE_REVIEW_BLOCKING_JOBS),
+        # TEST PATCH: code review job disabled while routing CI onto the pr-test-*
+        # canary pools. Do not commit.
+        # JobConfigs.code_review.set_run_after(CODE_REVIEW_BLOCKING_JOBS),
         JobConfigs.docs_job_mintlify,
         JobConfigs.fast_test,
-        *JobConfigs.darwin_fast_test_jobs,
+        # TEST PATCH: mac job disabled while routing CI onto the pr-test-* canary
+        # pools (no pr-test-macos pool exists). Do not commit.
+        # *JobConfigs.darwin_fast_test_jobs,
         *JobConfigs.tidy_build_arm_jobs,
         *[
             job.set_run_after(BUILD_GATE_JOBS)
@@ -132,7 +141,9 @@ workflow = Workflow.Config(
         ],
         # The other cross-compiled builds run in the merge queue, see `MERGE_QUEUE_SPECIAL_BUILD_TYPES`.
         *[
-            job.set_run_after(CORE_BLOCKING_JOB_NAMES + [JobNames.CODE_REVIEW])
+            # TEST PATCH: `Code Review` is disabled below, drop it from the gate. Do not commit.
+            # job.set_run_after(CORE_BLOCKING_JOB_NAMES + [JobNames.CODE_REVIEW])
+            job.set_run_after(CORE_BLOCKING_JOB_NAMES)
             for job in SPECIAL_BUILD_JOBS_EXCEPT_WINDOWS
         ],
         # Gated like the regular builds rather than like the special ones: it is the only job
@@ -302,7 +313,9 @@ workflow = Workflow.Config(
         # Opt-in (filtered unless labeled `ci-toolchain`), but gated like the other builds so a
         # giant PGO+BOLT build is not spent while the review is red.
         *[
-            job.set_run_after([JobNames.CODE_REVIEW])
+            # TEST PATCH: `Code Review` is disabled below; gate like the other builds instead. Do not commit.
+            # job.set_run_after([JobNames.CODE_REVIEW])
+            job.set_run_after(BUILD_GATE_JOBS)
             for job in JobConfigs.toolchain_build_jobs
         ],
     ],
@@ -399,6 +412,27 @@ assert not _SINGLE_ARCH_SKIPPED_ARTIFACT_USERS, (
     f"{PR_SINGLE_ARCH_SKIPPED_BUILDS}, which pull requests skip: remove the build "
     "from PR_SINGLE_ARCH_SKIPPED_BUILDS in ci/jobs/scripts/workflow_hooks/filter_job.py"
 )
+
+# TEST PATCH (clickhouse-private#91759): route the PR CI test/build jobs onto the
+# pr-test-* canary pools to exercise the container-IMDS block. Collapse every
+# runner to the test-medium pool of its own architecture; the "pr-" prefix above
+# then yields pr-test-amd-medium / pr-test-arm-medium. Praktika's own native
+# jobs (config/docker/finish) are added later in mangle and keep their configured
+# pr-*-tiny pools. Do not commit.
+# Deepcopy first so mutating runs_on does not leak into Job.Config objects shared
+# with other workflows during yaml generation.
+workflow.jobs = [copy.deepcopy(_job) for _job in workflow.jobs]
+for _job in workflow.jobs:
+    if not isinstance(_job.runs_on, list):
+        continue
+    _job.runs_on = [
+        "test-amd-medium"
+        if "amd" in _label
+        else "test-arm-medium"
+        if "arm" in _label
+        else _label
+        for _label in _job.runs_on
+    ]
 
 WORKFLOWS = [
     workflow,
