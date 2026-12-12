@@ -453,7 +453,7 @@ public:
 
             /// Otherwise one key passes.
             previous_winner = winner_chain;
-            Key key;
+            Key key{};
             if (!pop(key))
                 return true;
 

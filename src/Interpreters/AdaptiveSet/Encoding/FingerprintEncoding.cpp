@@ -386,7 +386,7 @@ struct StringBlocks
     const ColumnString & strings;
     SipHashKey hash_key;
 
-    static bool canCompareRows() { return true; }
+    [[nodiscard]] static bool canCompareRows() { return true; }
     size_t markRepeats(size_t begin, size_t end, UInt8 * marks) const { return markRepeatedLongStrings(strings, begin, end, marks); }
     size_t compute(size_t begin, size_t end, const UInt8 * skip, UInt128 * fingerprints) const
     {
@@ -405,7 +405,7 @@ struct TaggedRowBlocks
     const RowTags & row_tags;
     UInt64 seed;
 
-    bool canCompareRows() const { return key.hashesRowsInBatches(); }
+    [[nodiscard]] bool canCompareRows() const { return key.hashesRowsInBatches(); }
     size_t markRepeats(size_t begin, size_t end, UInt8 * marks) const { return key.markRepeatedRows(begin, end, marks); }
     size_t compute(size_t begin, size_t end, const UInt8 * skip, UInt128 * fingerprints) const
     {

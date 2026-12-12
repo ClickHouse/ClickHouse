@@ -52,7 +52,7 @@ public:
 
         Values values;
         values.mergeCells(stream_values);
-        if (values.size())
+        if (!values.empty())
         {
             const ColumnPtr fingerprints = to_fingerprints(values);
             const auto & data = assert_cast<const ColumnVector<Key> &>(*fingerprints).getData();
