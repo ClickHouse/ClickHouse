@@ -709,3 +709,34 @@ def test_worker_replaced_after_downscale(with_custom_config):
             for thread in (victim, competitor):
                 if thread.ident is not None:
                     thread.join()
+
+
+def test_deprecated_worker_thread_resource():
+    # A resource with only the deprecated `WORKER THREAD` acts as `CONSUME CPU`: it schedules every
+    # thread of a query, the master thread too, so no slot is taken for free.
+    node.query(
+        """
+        create resource cpu (worker thread);
+        create workload all settings max_concurrent_threads=2;
+    """
+    )
+    assert (
+        node.query(
+            "select count() from system.warnings where message like '%deprecated `MASTER THREAD` / `WORKER THREAD` syntax: `cpu`%'"
+        )
+        == "1\n"
+    )
+
+    node.query(
+        "select count(*) from numbers_mt(10000000) settings max_threads=8, workload='all'",
+        query_id="test_deprecated_worker_thread",
+    )
+    node.query(
+        "select count(*) from numbers_mt(10000000) settings max_threads=8, workload='all', use_concurrency_control=0",
+        query_id="test_deprecated_worker_thread_no_cc",
+    )
+    node.query("SYSTEM FLUSH LOGS")
+    assert_profile_event(node, "test_deprecated_worker_thread", "ConcurrencyControlSlotsAcquired", lambda x: x >= 1)
+    assert_profile_event(node, "test_deprecated_worker_thread", "ConcurrencyControlSlotsAcquiredNonCompeting", lambda x: x == 0)
+    assert_profile_event(node, "test_deprecated_worker_thread_no_cc", "ConcurrencyControlSlotsAcquired", lambda x: x == 0)
+    assert_profile_event(node, "test_deprecated_worker_thread_no_cc", "ConcurrencyControlSlotsAcquiredNonCompeting", lambda x: x == 0)
