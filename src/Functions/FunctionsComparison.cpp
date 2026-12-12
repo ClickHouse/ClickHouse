@@ -133,32 +133,24 @@ bool isDateLike(const IDataType & type)
     return which.isDateOrDate32() || which.isDateTime();
 }
 
-/// A `Decimal32` or `Decimal64` and a float, which `FunctionComparison` compares by converting both to `Float64`: the
-/// integer of the `Decimal` converted to `Float64` and divided by the multiplier of its scale, which is exact in `Float64`.
-/// The compiled code does the same, and its results are the same. A wider `Decimal` is not compiled: its integer is converted
-/// through `long double`, rounded twice, so its `Float64` may differ from the one of the compiled conversion.
-bool isDecimalAndFloat(const IDataType & left_type, const IDataType & right_type)
+/// The type a value is compared as. `FunctionComparison` compares a float with a `Decimal` as two `Float64`, and a
+/// `Decimal32` or `Decimal64` converts to `Float64` the same way here and in `DecimalUtils::convertTo`: its integer
+/// divided by the multiplier of its scale. A wider `Decimal` is not compiled: its integer converts through `long double`,
+/// rounded twice.
+const IDataType * comparedAs(const IDataType * type, const IDataType * other)
 {
-    const auto is_decimal = [](const IDataType & type)
-    {
-        const WhichDataType which(type);
-        return which.isDecimal32() || which.isDecimal64();
-    };
-    const auto is_float = [](const IDataType & type)
-    {
-        const WhichDataType which(type);
-        return which.isFloat32() || which.isFloat64();
-    };
-    return (is_decimal(left_type) && is_float(right_type)) || (is_float(left_type) && is_decimal(right_type));
+    static const DataTypePtr float64 = std::make_shared<DataTypeFloat64>();
+    const WhichDataType which(*type);
+    return (which.isDecimal32() || which.isDecimal64()) && WhichDataType(*other).isNativeFloat() ? float64.get() : type;
 }
 
 /// Returns false if the comparison of the types is not compiled: one of them is not a native number,
 /// or they do not have a common native type (it is wider than 64 bits).
 bool findCompiledComparisonType(const IDataType * left_type, const IDataType * right_type, CompiledComparisonType & res)
 {
-    return castToCompilableComparisonType(left_type, CompilableComparisonTypes{}, [&](const auto & left)
+    return castToCompilableComparisonType(comparedAs(left_type, right_type), CompilableComparisonTypes{}, [&](const auto & left)
     {
-        return castToCompilableComparisonType(right_type, CompilableComparisonTypes{}, [&](const auto & right)
+        return castToCompilableComparisonType(comparedAs(right_type, left_type), CompilableComparisonTypes{}, [&](const auto & right)
         {
             using LeftType = typename std::decay_t<decltype(left)>::FieldType;
             using RightType = typename std::decay_t<decltype(right)>::FieldType;
@@ -185,9 +177,6 @@ bool isCompilableComparison(const DataTypes & arguments, const DataTypePtr & res
     if (!canBeNativeType(*arguments[0]) || !canBeNativeType(*arguments[1]) || !canBeNativeType(*result_type))
         return false;
 
-    if (isDecimalAndFloat(*arguments[0], *arguments[1]))
-        return true;
-
     /// A date is compared with a date of the same type, as the numbers that hold them. One of another type, of a
     /// `DateTime` with a `Date` or of a date with a number, is converted first.
     if (isDateLike(*arguments[0]) || isDateLike(*arguments[1]))
@@ -209,21 +198,13 @@ llvm::Value * compileComparison(
         return b.CreateSelect(compile_operation(b, arguments[0].value, arguments[1].value, is_signed), b.getInt8(1), b.getInt8(0));
     }
 
-    if (isDecimalAndFloat(*arguments[0].type, *arguments[1].type))
-    {
-        const auto float64 = std::make_shared<DataTypeFloat64>();
-        auto * left_value = nativeCastWithDecimalScale(b, arguments[0], float64);
-        auto * right_value = nativeCastWithDecimalScale(b, arguments[1], float64);
-        return b.CreateSelect(compile_operation(b, left_value, right_value, true), b.getInt8(1), b.getInt8(0));
-    }
-
     CompiledComparisonType promoted;
     if (!findCompiledComparisonType(arguments[0].type.get(), arguments[1].type.get(), promoted))
         return nullptr;
 
     auto promoted_type = promoted.create();
-    auto * left_value = nativeCast(b, arguments[0], promoted_type);
-    auto * right_value = nativeCast(b, arguments[1], promoted_type);
+    auto * left_value = nativeCastWithDecimalScale(b, arguments[0], promoted_type);
+    auto * right_value = nativeCastWithDecimalScale(b, arguments[1], promoted_type);
     return b.CreateSelect(compile_operation(b, left_value, right_value, promoted.is_signed), b.getInt8(1), b.getInt8(0));
 }
 
