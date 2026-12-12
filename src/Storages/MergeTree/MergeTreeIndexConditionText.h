@@ -183,9 +183,10 @@ public:
     /// Whether `node` is the index expression itself, not an expression the index answers through it,
     /// such as an element of an indexed `mapValues` or a JSON path.
     [[nodiscard]] bool isIndexExpression(const ActionsDAG::Node & node) const;
-    /// Whether the index still answers its functions after the text index rewrite has given them the preprocessor of
-    /// the index, as on a replica of parallel replicas that optimizes a shipped plan again (see `isPreprocessedIndexColumn`).
-    [[nodiscard]] bool answersRewrittenFunctions() const;
+    /// Whether a function that the text index rewrite has already given the preprocessor and the tokenizer of the index can
+    /// still be matched to the index, as on a replica of parallel replicas that optimizes a shipped plan again
+    /// (see `isPreprocessedIndexColumn`).
+    [[nodiscard]] bool canMatchRewrittenFunctions() const;
     /// Returns the name of the virtual column that replaces the function node of the query,
     /// or nothing if the query is not one of this condition or cannot be read directly.
     [[nodiscard]] std::optional<String> tryGetVirtualColumnName(const TextSearchQuery & query, const String & index_name) const;

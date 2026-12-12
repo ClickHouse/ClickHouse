@@ -1265,14 +1265,15 @@ void processAndOptimizeTextIndexFunctions(
     if (text_index_infos.empty())
         return;
 
-    /// A replica finds the functions rewritten for the index in the shipped plan, and can read them directly only if the
-    /// index still answers them. Otherwise the direct read is applied here, and keeps the read local (`mergeTreeReadCanBeShipped`).
-    /// Only the indexes the direct read can use for this read matter (`index`), not the others of the table.
+    /// A replica finds the functions rewritten for the index (preprocessor, tokenizer) in the shipped plan, and can use the
+    /// direct read only if it can match them to the index (`canMatchRewrittenFunctions`). Otherwise the direct read is applied
+    /// here, and keeps the read local (`mergeTreeReadCanBeShipped`). Only the indexes the direct read can use for this read
+    /// matter (`index`), not the others of the table.
     if (defer_direct_read_to_replicas
         && std::ranges::all_of(text_index_infos, [](const auto & entry)
         {
             return !entry.second.index
-                || typeid_cast<const MergeTreeIndexConditionText &>(*entry.second.condition).answersRewrittenFunctions();
+                || typeid_cast<const MergeTreeIndexConditionText &>(*entry.second.condition).canMatchRewrittenFunctions();
         }))
         direct_read_from_text_index = false;
 

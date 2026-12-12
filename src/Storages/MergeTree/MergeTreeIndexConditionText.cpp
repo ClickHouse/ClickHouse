@@ -524,7 +524,7 @@ bool MergeTreeIndexConditionText::canAnswerFunctionNode(const ActionsDAG::Node &
     return tokenizerArgumentMatchesIndex(function_name, function_node.getArgumentAt(2));
 }
 
-bool MergeTreeIndexConditionText::answersRewrittenFunctions() const
+bool MergeTreeIndexConditionText::canMatchRewrittenFunctions() const
 {
     /// A postprocessor would also have to be matched, so it is not supported.
     if (has_postprocessor || header.columns() != 1)
@@ -544,7 +544,7 @@ bool MergeTreeIndexConditionText::answersRewrittenFunctions() const
 bool MergeTreeIndexConditionText::isPreprocessedIndexColumn(
     const RPNBuilderFunctionTreeNode & function_node, const String & function_name, const RPNBuilderTreeNode & node, const Field & value) const
 {
-    if (!has_preprocessor || !answersRewrittenFunctions() || !node.isFunction())
+    if (!has_preprocessor || !canMatchRewrittenFunctions() || !node.isFunction())
         return false;
 
     /// Only the functions the rewrite gives the preprocessor of the index.
