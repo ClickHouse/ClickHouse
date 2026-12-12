@@ -3918,8 +3918,7 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     return make_intrusive<DataTypeTuple>(types, names);
 }
 
-/// The hint of a map read for its flattened subcolumns `requests` (named below `root`): its key and value types, by
-/// position, when its keys and its values are both requested whole, else none.
+/// A map's positional hint from its whole `keys` and `values` requests; none unless both are requested.
 static DataTypePtr makeORCMapHintFromSubcolumns(const NamesAndTypesList & requests, const String & root, bool ignore_case)
 {
     std::array<DataTypePtr, 2> sides;
@@ -4016,8 +4015,7 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                             case_insensitive_matching,
                             field_ids_cache);
                     }
-                    /// A map's hint is read by position, so it is built from its whole `keys` and `values` requests only,
-                    /// not from a request that a file column of the same name answers.
+                    /// A request that a file column of the same name answers is read as that column, not as a map subcolumn.
                     else if (!column_mapper && orc_kind == ORC::MAP)
                     {
                         NamesAndTypesList map_requests;
