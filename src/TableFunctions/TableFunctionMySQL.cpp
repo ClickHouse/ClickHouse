@@ -88,7 +88,9 @@ void TableFunctionMySQL::parseArguments(const ASTPtr & ast_function, ContextPtr 
     if (!args_func.arguments)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Table function 'mysql' must have arguments.");
 
-    auto & args = args_func.arguments->children;
+    /// A copy, since `CREATE TABLE ... AS mysql(...)` stores this call as the definition of the table, which must keep the
+    /// SETTINGS argument removed below.
+    ASTs args = args_func.arguments->children;
 
     MySQLSettings mysql_settings;
 
@@ -112,7 +114,7 @@ void TableFunctionMySQL::parseArguments(const ASTPtr & ast_function, ContextPtr 
         }
     }
 
-    configuration = StorageMySQL::getConfiguration(args, context, mysql_settings);
+    configuration = StorageMySQL::getConfiguration(args, context, mysql_settings, globCaller(fmt::format("Table function '{}'", name)));
     effective_settings.emplace(mysql_settings);
     pool.emplace(createMySQLPoolWithFailover(*configuration, mysql_settings));
 }
@@ -188,7 +190,7 @@ mysql({host:port, database, table, user, password[, replace_query, on_duplicate_
 
 | Argument            | Description                                                                                                                                                                                                                                                           |
 |---------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `host:port`         | MySQL server address. The host must be a plain host name or IP address and is reached over TCP at the given port, also for `localhost`: Unix sockets are not supported. Other host syntax of the MySQL client library, such as connection strings or comma-separated host lists, is rejected. |
+| `host:port`         | MySQL server address. The host must be a plain host name or IP address and is reached over TCP at the given port, also for `localhost`: Unix sockets are not supported. |
 | `database`          | Remote database name.                                                                                                                                                                                                                                                 |
 | `table`             | Remote table name, or a query passed to MySQL as is (see [Passing a query instead of a table name](#passing-a-query)).                                                                                                                                                  |
 | `user`              | MySQL user.                                                                                                                                                                                                                                                           |
@@ -386,7 +388,7 @@ WHERE id > (SELECT max(id) FROM mysql_copy);
 - [mysql_map_fixed_string_to_text_in_show_columns](/reference/settings/session-settings/mysql-map#mysql_map_fixed_string_to_text_in_show_columns)
 - [mysql_map_string_to_text_in_show_columns](/reference/settings/session-settings/mysql-map#mysql_map_string_to_text_in_show_columns)
 - [mysql_max_rows_to_insert](/reference/settings/session-settings/mysql#mysql_max_rows_to_insert)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, mysqlPostgreSQLSecretArguments(4));
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, mysqlPostgreSQLSecretArguments(4), {.named_collection_argument = 0});
 }
 
 }

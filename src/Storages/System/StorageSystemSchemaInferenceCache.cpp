@@ -15,6 +15,7 @@
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
+#include <Storages/ObjectStorage/GCS/Configuration.h>
 
 namespace DB
 {
@@ -39,16 +40,16 @@ ColumnsDescription StorageSystemSchemaInferenceCache::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"storage", std::make_shared<DataTypeString>(), "Storage name: File, URL, S3 or HDFS."},
-        {"source", std::make_shared<DataTypeString>(), "File source."},
-        {"format", std::make_shared<DataTypeString>(), "Format name."},
-        {"additional_format_info", std::make_shared<DataTypeString>(),
+        {"storage", make_intrusive<DataTypeString>(), "Storage name: File, URL, S3 or HDFS."},
+        {"source", make_intrusive<DataTypeString>(), "File source."},
+        {"format", make_intrusive<DataTypeString>(), "Format name."},
+        {"additional_format_info", make_intrusive<DataTypeString>(),
             "Additional information required to identify the schema. For example, format specific settings."
         },
-        {"registration_time", std::make_shared<DataTypeDateTime>(), "Timestamp when schema was added in cache."},
-        {"schema", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Cached schema."},
-        {"number_of_rows", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "Number of rows in the file in given format. It's used for caching trivial count() from data files and for caching number of rows from the metadata during schema inference."},
-        {"schema_inference_mode", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Scheme inference mode."},
+        {"registration_time", make_intrusive<DataTypeDateTime>(), "Timestamp when schema was added in cache."},
+        {"schema", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Cached schema."},
+        {"number_of_rows", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "Number of rows in the file in given format. It's used for caching trivial count() from data files and for caching number of rows from the metadata during schema inference."},
+        {"schema_inference_mode", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Scheme inference mode."},
     };
 }
 
@@ -93,6 +94,9 @@ void StorageSystemSchemaInferenceCache::fillData(MutableColumns & res_columns, C
     fillDataImpl(res_columns, StorageURL::getSchemaCache(context), "URL");
 #if USE_AZURE_BLOB_STORAGE
     fillDataImpl(res_columns, StorageObjectStorage::getSchemaCache(context, StorageAzureConfiguration::type_name), "Azure");
+#endif
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+    fillDataImpl(res_columns, StorageObjectStorage::getSchemaCache(context, StorageGCSConfiguration::type_name), "GCS");
 #endif
 }
 

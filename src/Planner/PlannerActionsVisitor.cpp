@@ -10,6 +10,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SetUtils.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowNode.h>
@@ -19,6 +20,7 @@
 #include <DataTypes/FieldToDataType.h>
 
 #include <Common/FieldVisitorToString.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
 #include <Columns/ColumnSet.h>
@@ -57,6 +59,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_QUERY;
+    extern const int ILLEGAL_STREAM;
 }
 
 namespace
@@ -94,6 +97,8 @@ String calculateActionNodeNameWithCastIfNeeded(const ConstantNode & constant_nod
 
 bool containsQueryOrUnionInSourceExpression(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     if (node->getNodeType() == QueryTreeNodeType::QUERY || node->getNodeType() == QueryTreeNodeType::UNION)
         return true;
 
@@ -122,6 +127,8 @@ public:
 
     String calculateActionNodeName(const QueryTreeNodePtr & node)
     {
+        checkStackSize();
+
         auto it = node_to_name.find(node);
         if (it != node_to_name.end())
             return it->second;
@@ -222,6 +229,11 @@ public:
             case QueryTreeNodeType::FUNCTION:
             {
                 const auto & function_node = node->as<FunctionNode &>();
+                if (const auto stream_column = tryGetStreamColumnOfFunctionNode(node))
+                {
+                    result = getStreamColumnName(*stream_column);
+                    break;
+                }
                 if (function_node.getFunctionName() == "__actionName")
                 {
                     /// Perform sanity check, because user may call this function with unexpected arguments
@@ -368,7 +380,7 @@ public:
 
                 buffer << ')';
 
-                if (function_node.isWindowFunction())
+                if (function_node.hasWindow())
                 {
                     buffer << " OVER (";
                     buffer << calculateWindowNodeActionName(function_node.getWindowNode());
@@ -772,6 +784,8 @@ private:
 
     NodeNameAndNodeMinLevel visitExistsFunction(const QueryTreeNodePtr & node);
 
+    NodeNameAndNodeMinLevel visitStreamColumnAccessorFunction(const QueryTreeNodePtr & node, StreamColumn stream_column);
+
     NodeNameAndNodeMinLevel visitFunction(const QueryTreeNodePtr & node);
 
     NodeNameAndNodeMinLevel visitQuery(const QueryTreeNodePtr & node);
@@ -978,69 +992,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     const auto & constant_node = node->as<ConstantNode &>();
     const auto & constant_type = constant_node.getResultType();
 
-    auto constant_node_name = !override_column_name.empty() ? override_column_name : [&]()
-    {
-        /// A masked secret must be named by its placeholder, never by its value or source expression,
-        /// identically on initiator and secondary servers so distributed headers still match.
-        if (constant_node.isMasked())
-            return calculateActionNodeNameWithCastIfNeeded(constant_node, planner_context->getQueryContext()->getSettingsRef()[Setting::optimize_const_name_size]);
-
-        /* To ensure that headers match during distributed query we need to simulate action node naming on
-         * secondary servers. If we don't do that headers will mismatch due to constant folding.
-         *
-         *                                +--------+
-         *               -----------------| Server |----------------
-         *              /                 +--------+                \
-         *             /                                             \
-         *            v                                               v
-         *      +-----------+                                   +-----------+
-         *      | Initiator |                            ------ | Secondary |------
-         *      +-----------+                           /       +-----------+      \
-         *            |                                /                            \
-         *            |                               /                              \
-         *            v                              /                                \
-         *    +---------------+                     v                                  v
-         *    | Wrap in _CAST |      +----------------------------+        +----------------------+
-         *    | if needed     |      | Constant folded from _CAST |        | Constant folded from |
-         *    +---------------+      +----------------------------+        | another expression   |
-         *                                          |                      +----------------------+
-         *                                          v                                  |
-         *                           +----------------------------+                    v
-         *                           | Name ConstantNode the same |      +--------------------------+
-         *                           | as on initiator server     |      | Generate action name for |
-         *                           | (wrap in _CAST if needed)  |      | original expression      |
-         *                           +----------------------------+      +--------------------------+
-         */
-        if (planner_context->isASTLevelOptimizationAllowed())
-        {
-            return calculateActionNodeNameWithCastIfNeeded(constant_node, planner_context->getQueryContext()->getSettingsRef()[Setting::optimize_const_name_size]);
-        }
-
-        // Need to check if constant folded from QueryNode/UnionNode until https://github.com/ClickHouse/ClickHouse/issues/60847 is fixed.
-        if (constant_node.hasSourceExpression()
-            && !containsQueryOrUnionInSourceExpression(constant_node.getSourceExpression()))
-        {
-            if (constant_node.receivedFromInitiatorServer())
-                return calculateActionNodeNameWithCastIfNeeded(constant_node, planner_context->getQueryContext()->getSettingsRef()[Setting::optimize_const_name_size]);
-            return action_node_name_helper.calculateActionNodeName(constant_node.getSourceExpression());
-        }
-
-        if (!constant_node.hasSourceExpression())
-        {
-            /** The constant did not come from the query text: a query tree pass built it the same way
-              * on this server as on the initiator (for example the index mask that
-              * `GroupingFunctionsResolvePass` adds as a trailing argument of `__groupingOrdinary`).
-              * There is no initiator naming to simulate, so name it exactly as the initiator does,
-              * or a header the initiator expects from this shard would not match. A constant that
-              * does come from the query text is unaffected: the initiator writes the ones that need
-              * a cast as `_CAST(...)`, which arrive here with a source expression, and the rest
-              * need no cast, so their name is the same either way.
-              */
-            return calculateActionNodeNameWithCastIfNeeded(constant_node, planner_context->getQueryContext()->getSettingsRef()[Setting::optimize_const_name_size]);
-        }
-
-        return calculateConstantActionNodeName(constant_node, planner_context->getQueryContext()->getSettingsRef()[Setting::optimize_const_name_size]);
-    }();
+    auto constant_node_name = !override_column_name.empty() ? override_column_name : action_node_name_helper.calculateActionNodeName(node);
 
     actions_stack[0].addConstantIfNecessary(
         constant_node_name, constant_node.getColumn(), constant_type, constant_node_name, constant_node.isDeterministic(),
@@ -1179,7 +1131,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::ma
             PreparedSets::toString(set_key, set_element_types));
 
     auto name = DB::PlannerContext::createSetKey(in_first_argument->getResultType(), in_second_argument);
-    auto type = std::make_shared<DataTypeSet>();
+    auto type = make_intrusive<DataTypeSet>();
     ColumnConstPtr column = ColumnConst::create(ColumnSet::create(1, std::move(set)), 0);
 
     actions_stack[0].addConstantIfNecessary(name, column, type, name, in_second_is_deterministic);
@@ -1302,6 +1254,22 @@ void markFoldedSecretConstants(const FunctionNode & function_node, const Actions
         mark(index);
 }
 
+PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::visitStreamColumnAccessorFunction(const QueryTreeNodePtr & node, StreamColumn stream_column)
+{
+    const auto & function_node = node->as<FunctionNode &>();
+    const auto function_node_name = action_node_name_helper.calculateActionNodeName(node);
+
+    if (!actions_stack.front().containsInputOrConstantNode(function_node_name))
+        throw Exception(ErrorCodes::ILLEGAL_STREAM,
+            "Function {} can't be evaluated at this point of the query.",
+            getStreamColumnAccessorName(stream_column));
+
+    for (auto & actions_stack_node : actions_stack)
+        actions_stack_node.addInputColumnIfNecessary(function_node_name, function_node.getResultType());
+
+    return {function_node_name, Levels(0)};
+}
+
 PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::visitFunction(const QueryTreeNodePtr & node)
 {
     const auto & function_node = node->as<FunctionNode &>();
@@ -1310,6 +1278,8 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
         return visitIndexHintFunction(node);
     if (function_node.getFunctionName() == "exists")
         return visitExistsFunction(node);
+    if (const auto stream_column = tryGetStreamColumnOfFunctionNode(node))
+        return visitStreamColumnAccessorFunction(node, *stream_column);
 
     auto function_node_name = action_node_name_helper.calculateActionNodeName(node);
 
@@ -1348,7 +1318,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
      * are wrapped into Nullable but keep their names, and a lambda capture built over such a constant
      * fails with a type mismatch.
      */
-    bool is_input_node = function_node.isAggregateFunction() || function_node.isWindowFunction()
+    bool is_input_node = function_node.isAggregationCall() || function_node.isWindowCall()
         || actions_stack.front().containsInputOrConstantNode(function_node_name);
     if (is_input_node)
     {

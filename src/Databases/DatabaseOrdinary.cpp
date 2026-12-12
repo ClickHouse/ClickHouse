@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <filesystem>
 #include <thread>
 #include <memory>
@@ -102,7 +103,7 @@ DatabaseOrdinary::DatabaseOrdinary(
     : DatabaseOrdinary(
           name_,
           metadata_path_,
-          DatabaseCatalog::getDataDirPath(name_) / "",
+          pathToGenericString(DatabaseCatalog::getDataDirPath(name_) / ""),
           "DatabaseOrdinary (" + name_ + ")",
           context_,
           database_metadata_disk_settings_)
@@ -256,8 +257,8 @@ StoragePolicyPtr DatabaseOrdinary::getStoragePolicyFromCreateQuery(
     /// An inline `disk(...)` definition is resolved only with `create_custom_disk`, because resolving it
     /// instantiates the custom disk. Without `lazy_load_tables` the table is loaded right after the metadata
     /// scan, which creates the same disk anyway, so it costs nothing. With `lazy_load_tables` it would create
-    /// the disk (and fail on an unavailable `include` or `from_zk`) for a table that is otherwise deferred
-    /// until first access, so nullptr is returned instead and the flag is not looked for.
+    /// the disk for a table that is otherwise deferred until first access, so nullptr is returned instead and
+    /// the flag is not looked for.
     MergeTreeSettings settings = replicated_defaults ? getContext()->getReplicatedMergeTreeSettings() : getContext()->getMergeTreeSettings();
     if (create_query.storage && create_query.storage->settings)
     {
@@ -297,12 +298,12 @@ StoragePolicyPtr DatabaseOrdinary::getStoragePolicyFromCreateQuery(
 
 String DatabaseOrdinary::getConvertToReplicatedFlagPath(const ASTCreateQuery & create_query)
 {
-    return fs::path(getTableDataPath(create_query)) / CONVERT_TO_REPLICATED_FLAG_NAME;
+    return pathToGenericString(fs::path(getTableDataPath(create_query)) / CONVERT_TO_REPLICATED_FLAG_NAME);
 }
 
 String DatabaseOrdinary::getConvertToReplicatedFlagPath(const String & table_name)
 {
-    return fs::path(getTableDataPath(table_name)) / CONVERT_TO_REPLICATED_FLAG_NAME;
+    return pathToGenericString(fs::path(getTableDataPath(table_name)) / CONVERT_TO_REPLICATED_FLAG_NAME);
 }
 
 void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const QualifiedTableName & qualified_name, const String & file_name)
@@ -382,7 +383,7 @@ void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const Qu
     InterpreterCreateQuery::clearTransactionMetadata(getTableDataPath(create_query), policy, getContext());
 
     /// Write changes to metadata
-    String table_metadata_path = full_path;
+    String table_metadata_path = pathToGenericString(full_path);
     String table_metadata_tmp_path = table_metadata_path + ".tmp";
     String statement = getObjectDefinitionFromCreateQuery(ast);
     writeMetadataFile(
@@ -635,7 +636,7 @@ void DatabaseOrdinary::loadTableFromMetadata(
 static bool isPushSourceEngine(const String & engine_name)
 {
     static const std::unordered_set<std::string_view> push_source_engines
-        = {"Kafka", "RabbitMQ", "NATS", "FileLog", "S3Queue", "AzureQueue"};
+        = {"Kafka", "RabbitMQ", "NATS", "Pulsar", "FileLog", "S3Queue", "AzureQueue"};
 
     return push_source_engines.contains(engine_name);
 }
@@ -1233,7 +1234,7 @@ void registerDatabaseOrdinary(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
-        if (!args.create_query.attach && !args.context->getSettingsRef()[Setting::allow_deprecated_database_ordinary])
+        if (isFreshDefinition(args.mode) && !args.context->getSettingsRef()[Setting::allow_deprecated_database_ordinary])
             throw Exception(
                 ErrorCodes::UNKNOWN_DATABASE_ENGINE,
                 "Ordinary database engine is deprecated (see also allow_deprecated_database_ordinary setting)");

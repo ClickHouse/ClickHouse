@@ -3,7 +3,7 @@ description: 'جدول نظام يحتوي على مقاييس يمكن حساب
 keywords: ['جدول النظام', 'المقاييس']
 slug: /operations/system-tables/metrics
 title: 'system.metrics'
-doc_type: 'مرجع'
+doc_type: 'reference'
 ---
 
 import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
@@ -50,6 +50,34 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد المهام النشطة أو الموجودة في قائمة الانتظار في مجمّع خيوط التنفيذ Aggregator.
 
+### AICallResultCacheBytes {#aicallresultcachebytes}
+
+الحجم الإجمالي لذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي، بالبايتات
+
+### AICallResultCacheCells {#aicallresultcachecells}
+
+إجمالي عدد العناصر في ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي
+
+### AIRequestThreads {#airequestthreads}
+
+عدد خيوط التنفيذ في مجمّع خيوط التنفيذ المخصّص لطلبات الذكاء الاصطناعي.
+
+### AIRequestThreadsActive {#airequestthreadsactive}
+
+عدد خيوط التنفيذ في مجمّع خيوط التنفيذ الخاص بطلبات الذكاء الاصطناعي التي تنفّذ مهمة.
+
+### AIRequestThreadsScheduled {#airequestthreadsscheduled}
+
+عدد المهام الموجودة في قائمة الانتظار أو النشطة في مجمّع خيوط التنفيذ الخاص بطلبات الذكاء الاصطناعي.
+
+### AmberConnectionsStored {#amberconnectionsstored}
+
+إجمالي عدد الجلسات المخزَّنة في مجمّع الاتصالات لجلسات Amber
+
+### AmberConnectionsTotal {#amberconnectionstotal}
+
+إجمالي عدد الجلسات الخاصة بـ Amber، سواء المخزَّنة في مجمّع الاتصالات أو المستخدمة حاليًا
+
 ### ASTFuzzerAccumulatedFragments {#astfuzzeraccumulatedfragments}
 
 عدد أجزاء AST التي راكمتها أداة اختبار AST العشوائية على جهة الخادم لاستخدامها في عمليات التعديل المستقبلية.
@@ -93,6 +121,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### الجدول المرفق المكرّر {#attachedreplicatedtable}
 
 الجداول المكرّرة النشطة.
+
+### AttachedSharedTable {#attachedsharedtable}
+
+جداول SharedMergeTree النشطة.
 
 ### الجدول المُلحَق {#attachedtable}
 
@@ -264,7 +296,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### BrokenDisks {#brokendisks}
 
-عدد الأقراص ضمن `disks` التي جرى تعليمها على أنها تالفة أثناء فحص الأقراص.
+عدد الأقراص التي جرى تعليمها على أنها تالفة أثناء فحص الأقراص.
 
 ### BrokenDistributedBytesToInsert {#brokendistributedbytestoinsert}
 
@@ -381,18 +413,6 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### ConcurrencyControlSoftLimit {#concurrencycontrolsoftlimit}
 
 قيمة الحدّ المرن لعدد خانات CPU
-
-### ConcurrentHashJoinPoolThreads {#concurrenthashjoinpoolthreads}
-
-عدد خيوط التنفيذ في مجمّع خيوط التنفيذ المخصّص للربط بالتجزئة المتزامن.
-
-### ConcurrentHashJoinPoolThreadsActive {#concurrenthashjoinpoolthreadsactive}
-
-عدد خيوط التنفيذ في مجمّع خيوط التنفيذ الخاص بعملية الربط بالتجزئة المتزامنة التي تنفّذ مهمة.
-
-### ConcurrentHashJoinPoolThreadsScheduled {#concurrenthashjoinpoolthreadsscheduled}
-
-عدد المهام الموجودة في قائمة الانتظار أو النشطة في مجمّع خيوط التنفيذ الخاص بربط التجزئة المتزامن.
 
 ### ConcurrentQueryAcquired {#concurrentqueryacquired}
 
@@ -606,21 +626,49 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد خوادم distributed cache المسجَّلة في منطقة التوافر الحالية
 
+### DistrCacheServerClientsSlowingDown {#distrcacheserverclientsslowingdown}
+
+عدد عملاء distributed cache الذين لديهم نافذة إبطاء مفتوحة، وفقًا لآخر فحص للطلبات العالقة
+
+### DistrCacheServerCommittedTemporaryFiles {#distrcacheservercommittedtemporaryfiles}
+
+عدد الملفات المؤقتة المُثبَّتة التي تملكها عملية خادم distributed cache هذه
+
+### DistrCacheServerCommittedTemporaryFilesBytes {#distrcacheservercommittedtemporaryfilesbytes}
+
+إجمالي حجم الملفات المؤقتة المُثبَّتة، بالبايتات، التي تملكها عملية خادم distributed cache هذه
+
 ### DistrCacheServerConnections {#distrcacheserverconnections}
 
 عدد الاتصالات المفتوحة بخادم ClickHouse من Distributed Cache
 
 ### DistrCacheServerRegistryConnections {#distrcacheserverregistryconnections}
 
-عدد الاتصالات النشطة إلى خادم ClickHouse من Distributed Cache (غير المعلَّمة على أنها مُلغاة بسبب الحد)
+عدد اتصالات العميل المدرجة في سجل خادم ذاكرة التخزين المؤقت الموزعة، بما فيها الاتصالات المعلَّمة للإغلاق
 
 ### DistrCacheServerS3CachedClients {#distrcacheservers3cachedclients}
 
 عدد عملاء S3 المخزَّنين مؤقتًا في Distributed Cache
 
+### DistrCacheServerStuckRequests {#distrcacheserverstuckrequests}
+
+عدد طلبات خادم ذاكرة التخزين المؤقت الموزعة قيد الإرسال التي لم تُحرز أي تقدم لمدة لا تقل عن `distributed_cache_stuck_request_no_progress_timeout_ms`، أو تجاوزت `distributed_cache_max_request_processing_time_ms` دون أن تُنهي نفسها خلال فاصل زمني واحد من فواصل الفحص، وذلك حسب آخر فحص للطلبات العالقة
+
 ### DistrCacheSharedLimitCount {#distrcachesharedlimitcount}
 
 عدد الاتصالات المفتوحة حسب DistributedCache::ConnectionPool::SharedLimit
+
+### DistrCacheTemporaryDataActiveIds {#distrcachetemporarydataactiveids}
+
+عدد معرّفات (ID) البيانات المؤقتة النشطة والمُثبَّتة
+
+### DistrCacheTemporaryDataConnectionsBypassingPool {#distrcachetemporarydataconnectionsbypassingpool}
+
+مقياس خاص بعميل Distributed Cache. عدد الاتصالات التي تفتحها البيانات المؤقتة دون المرور بتجمّع الاتصالات
+
+### DistrCacheTemporaryDataServers {#distrcachetemporarydataservers}
+
+عدد الخوادم التي لديها بيانات مؤقتة مُثبَّتة
 
 ### DistrCacheUsedConnections {#distrcacheusedconnections}
 
@@ -738,6 +786,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد مكدسات الألياف (fiber stacks) المخصَّصة حاليًا (تُستخدم الألياف في الاتصال غير المتزامن مع النسخ المتماثلة البعيدة).
 
+### FilesystemCacheCleanupHelperThreads {#filesystemcachecleanuphelperthreads}
+
+عدد خيوط التنفيذ المساعدة في عملية التنظيف التي تعمل في الخلفية لذاكرة التخزين المؤقت لنظام الملفات، وهي العملية التي تزيل المفاتيح التي لا تحتوي على مقاطع الملفات من البيانات الوصفية لذاكرة التخزين المؤقت ومن القرص، إضافةً إلى أدلة المفاتيح الفارغة التي يُعثر عليها عند بدء التشغيل
+
+### FilesystemCacheCleanupHelperThreadsActive {#filesystemcachecleanuphelperthreadsactive}
+
+عدد خيوط التنفيذ المساعدة التي تنفّذ مهمة ضمن عملية التنظيف في الخلفية لذاكرة التخزين المؤقت لنظام الملفات
+
+### FilesystemCacheCleanupHelperThreadsScheduled {#filesystemcachecleanuphelperthreadsscheduled}
+
+عدد المهام المُدرجة في قائمة الانتظار أو النشطة لخيوط التنفيذ المساعدة في عملية التنظيف التي تجري في الخلفية لذاكرة التخزين المؤقت لنظام الملفات
+
 ### FilesystemCacheDelayedCleanupElements {#filesystemcachedelayedcleanupelements}
 
 عناصر ذاكرة التخزين المؤقت لنظام الملفات في قائمة انتظار التنظيف الخلفية
@@ -854,13 +914,13 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد المهام الموجودة في قائمة الانتظار أو النشطة في مجمع سلاسل التنفيذ العام.
 
-### GlueCatalogSchemaCacheBytes {#gluecatalogschemacachebytes}
+### GPUExpressionKernelCacheBytes {#gpuexpressionkernelcachebytes}
 
-حجم ذاكرة التخزين المؤقت لأنواع حقول مخطط Iceberg الحالي في كتالوجات Glue، بالبايتات
+حجم شيفرة PTX بالبايتات للنوى التي صرّفها محرك GPU للتعبيرات ويُبقيها محمّلة على الجهاز.
 
-### GlueCatalogSchemaCacheEntries {#gluecatalogschemacacheentries}
+### GPUExpressionKernelCacheCount {#gpuexpressionkernelcachecount}
 
-عدد العناصر في ذاكرة التخزين المؤقت لأنواع حقول مخطط Iceberg الحالي في كتالوجات Glue
+النوى (kernels) التي صرّفها محرك GPU للتعبيرات ويُبقيها محمّلة على الجهاز.
 
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
@@ -873,6 +933,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### HashedDictionaryThreadsScheduled {#hasheddictionarythreadsscheduled}
 
 عدد المهام النشطة أو الموجودة في قائمة الانتظار في مجمع سلاسل التنفيذ الخاص بـ HashedDictionary.
+
+### HashJoinDestroyThreads {#hashjoindestroythreads}
+
+عدد خيوط التنفيذ في مجمّع خيوط المخصّص لإتلاف الجدول الأيمن في الربط بالتجزئة.
+
+### HashJoinDestroyThreadsActive {#hashjoindestroythreadsactive}
+
+عدد خيوط التنفيذ في مجمّع خيوط الخاص بإتلاف الجدول الأيمن لعملية الربط بالتجزئة التي تنفّذ مهمة.
+
+### HashJoinDestroyThreadsScheduled {#hashjoindestroythreadsscheduled}
+
+عدد المهام الموجودة في قائمة الانتظار أو النشطة في مجمّع خيوط الخاص بإتلاف الجدول الأيمن في الربط بالتجزئة.
 
 ### HiveFilesCacheBytes {#hivefilescachebytes}
 
@@ -916,7 +988,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### IcebergCompactionCleanupTasks {#icebergcompactioncleanuptasks}
 
-عدد المهام الخلفية المخصصة لإزالة ملفات البيانات التي حلّ محلها دمج Iceberg، والتي تكون مجدولة أو لا تزال جداول Iceberg محتفظة بها.
+عدد جداول Iceberg التي تعمل لها المهمة الخلفية المسؤولة عن إنهاء صلاحية لقطاتها غير المحدّثة وإزالة الملفات التي لا تشير إليها سوى هذه اللقطات، والتي يفعّلها الإعداد `enable_cleanup_old_data_files_compaction`.
 
 ### IcebergCompactionMerge {#icebergcompactionmerge}
 
@@ -942,18 +1014,6 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد الوظائف الموجودة في قائمة الانتظار أو النشطة في مجمع سلاسل التنفيذ IcebergCompaction.
 
-### IcebergManifestDecodeThreads {#icebergmanifestdecodethreads}
-
-عدد خيوط التنفيذ في مجمّع الخيوط المستخدم لفك ترميز ملفات بيان بيانات Iceberg.
-
-### IcebergManifestDecodeThreadsActive {#icebergmanifestdecodethreadsactive}
-
-عدد خيوط التنفيذ التي تنفّذ مهمة في مجمّع الخيوط المستخدم لفك ترميز ملفات بيان بيانات Iceberg.
-
-### IcebergManifestDecodeThreadsScheduled {#icebergmanifestdecodethreadsscheduled}
-
-عدد المهام المُدرجة في قائمة الانتظار أو النشطة في مجمّع خيوط التنفيذ المستخدم لفك ترميز ملفات بيان بيانات Iceberg.
-
 ### IcebergMetadataFilesCacheBytes {#icebergmetadatafilescachebytes}
 
 حجم ذاكرة التخزين المؤقت للبيانات الوصفية في Iceberg بالبايت
@@ -961,6 +1021,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### IcebergMetadataFilesCacheFiles {#icebergmetadatafilescachefiles}
 
 عدد الملفات المخزنة مؤقتًا في ذاكرة التخزين المؤقت للبيانات الوصفية في Iceberg
+
+### IcebergRESTCatalogWarehouseCacheEntries {#icebergrestcatalogwarehousecacheentries}
+
+عدد المستودعات في ذاكرة التخزين المؤقت للمستودعات على خادم كتالوج REST الخاص بـ Iceberg
+
+### IcebergRESTCatalogWarehouseCacheSize {#icebergrestcatalogwarehousecachesize}
+
+حجم ذاكرة التخزين المؤقت للمستودعات في خادم كتالوج REST الخاص بـ Iceberg. يُحتسب كل مستودع بوصفه 1
 
 ### IcebergSchedulePoolSize {#icebergschedulepoolsize}
 
@@ -1069,10 +1137,6 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### KafkaConsumersWithAssignment {#kafkaconsumerswithassignment}
 
 عدد مستهلكي Kafka النشطين المُعيَّن لهم بعض التقسيمات.
-
-### KafkaLibrdkafkaThreads {#kafkalibrdkafkathreads}
-
-عدد خيوط librdkafka النشطة
 
 ### منتجو Kafka {#kafkaproducers}
 
@@ -1326,6 +1390,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد سلاسل التنفيذ المجدولة المستخدمة لتثبيت اللقطة
 
+### MergeTreeStatisticsLoaderThreads {#mergetreestatisticsloaderthreads}
+
+عدد خيوط التنفيذ في مجمّع خيوط المخصّص لتحميل إحصاءات أجزاء البيانات.
+
+### MergeTreeStatisticsLoaderThreadsActive {#mergetreestatisticsloaderthreadsactive}
+
+عدد خيوط التنفيذ في مجمّع خيوط الخاص بتحميل إحصاءات أجزاء البيانات التي تنفّذ مهمة.
+
+### MergeTreeStatisticsLoaderThreadsScheduled {#mergetreestatisticsloaderthreadsscheduled}
+
+عدد المهام الموجودة في قائمة الانتظار أو النشطة في مجمّع خيوط الخاص بتحميل إحصاءات أجزاء البيانات.
+
 ### MergeTreeSubcolumnsReaderThreads {#mergetreesubcolumnsreaderthreads}
 
 عدد مؤشرات الترابط في مجمّع خيوط التنفيذ المستخدم لقراءة الأعمدة الفرعية في MergeTree.
@@ -1401,6 +1477,30 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### ObjectStorageExclusiveLeases {#objectstorageexclusiveleases}
 
 عدد عقود الإيجار الحصرية التي يحتفظ بها هذا الخادم حاليًا في التخزين الكائني، مثل تلك الخاصة بعملية دمج جدول Iceberg.
+
+### ObjectStorageGCSThreads {#objectstoragegcsthreads}
+
+عدد خيوط التنفيذ في مجمّع خيوط GCSObjectStorage.
+
+### ObjectStorageGCSThreadsActive {#objectstoragegcsthreadsactive}
+
+عدد خيوط التنفيذ في مجمّع خيوط GCSObjectStorage التي تنفّذ مهمة حاليًا.
+
+### ObjectStorageGCSThreadsScheduled {#objectstoragegcsthreadsscheduled}
+
+عدد المهام المُدرجة في قائمة الانتظار أو النشطة في مجمّع خيوط GCSObjectStorage.
+
+### ObjectStorageParallelListingThreads {#objectstorageparallellistingthreads}
+
+عدد خيوط التنفيذ في مجمّع الخيوط المخصّص للسرد المتوازي في التخزين الكائني.
+
+### ObjectStorageParallelListingThreadsActive {#objectstorageparallellistingthreadsactive}
+
+عدد خيوط التنفيذ التي تنفّذ مهمة في مجمّع خيوط السرد المتوازي للتخزين الكائني.
+
+### ObjectStorageParallelListingThreadsScheduled {#objectstorageparallellistingthreadsscheduled}
+
+عدد المهام المُدرجة في قائمة الانتظار أو النشطة في مجمّع خيوط السرد المتوازي للتخزين الكائني.
 
 ### ObjectStorageQueueMetadataCacheSizeBytes {#objectstoragequeuemetadatacachesizebytes}
 
@@ -1882,6 +1982,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد سجلات الأجزاء المعطوبة الموسومة condemned والمخزنة في Keeper
 
+### SharedMergeTreeCacheHintsThreads {#sharedmergetreecachehintsthreads}
+
+عدد خيوط التنفيذ في مجمّع الخيوط المسؤول عن ملء ذاكرة التخزين المؤقت للبيانات الوصفية على القرص الخاصة بأجزاء بيانات SharedMergeTree عند بدء تشغيل الجدول.
+
+### SharedMergeTreeCacheHintsThreadsActive {#sharedmergetreecachehintsthreadsactive}
+
+عدد خيوط التنفيذ التي تنفّذ مهمة ضمن مجمّع خيوط تلميحات ذاكرة التخزين المؤقت للبيانات الوصفية في SharedMergeTree.
+
+### SharedMergeTreeCacheHintsThreadsScheduled {#sharedmergetreecachehintsthreadsscheduled}
+
+عدد المهام المُدرجة في قائمة الانتظار أو النشطة في مجمّع خيوط تلميحات ذاكرة التخزين المؤقت للبيانات الوصفية في SharedMergeTree.
+
 ### SharedMergeTreeCondemnedPartsInKeeper {#sharedmergetreecondemnedpartsinkeeper}
 
 عدد سجلات الأجزاء ذات الحالة condemned المخزنة في Keeper
@@ -1925,6 +2037,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### SharedMergeTreeOutdatedPartsInKeeper {#sharedmergetreeoutdatedpartsinkeeper}
 
 عدد سجلات الأجزاء ذات الحالة outdated المخزنة في Keeper
+
+### SharedMergeTreePartsUpdateLeaderLocksHeld {#sharedmergetreepartsupdateleaderlocksheld}
+
+أقفال قائد تحديث أجزاء البيانات التي تحتفظ بها هذه النسخة المتماثلة أو تسعى إلى الحصول عليها، بواقع قفل واحد لكل جدول SharedMergeTree تكون فيه هي القائد
 
 ### SharedMergeTreeThreads {#sharedmergetreethreads}
 
@@ -1970,6 +2086,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد المهام المصطفّة في قائمة الانتظار أو النشطة في مجمّع خيوط StartupSystemTables.
 
+### StatelessWorkerDiscoveryClientThreads {#statelessworkerdiscoveryclientthreads}
+
+عدد خيوط التنفيذ في المجمّع المسؤول عن إرسال طلبات الاستئجار إلى خدمة اكتشاف العمال عديمي الحالة.
+
+### StatelessWorkerDiscoveryClientThreadsActive {#statelessworkerdiscoveryclientthreadsactive}
+
+عدد خيوط التنفيذ التي تنفّذ طلبًا حاليًا ضمن المجمّع المسؤول عن إرسال طلبات الاستئجار إلى خدمة اكتشاف عامل عديم الحالة.
+
+### StatelessWorkerDiscoveryClientThreadsScheduled {#statelessworkerdiscoveryclientthreadsscheduled}
+
+عدد طلبات الاستئجار الموجّهة إلى خدمة اكتشاف العمّال عديمي الحالة، سواء كانت في قائمة الانتظار أو قيد التنفيذ.
+
 ### StatelessWorkerDiscoveryDyingWorkers {#statelessworkerdiscoverydyingworkers}
 
 عدد العمال عديمي الحالة (stateless worker) الذين تم إخلاؤهم وما زالوا في انتظار الإزالة، حسب ما تتبعه خدمة اكتشاف العمال عديمي الحالة.
@@ -1993,6 +2121,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### StatelessWorkerInUse {#statelessworkerinuse}
 
 عدد الـ stateless workers المستخدمة حالياً من قِبل الاستعلامات قيد التنفيذ.
+
+### StatelessWorkerProbeThreads {#statelessworkerprobethreads}
+
+عدد خيوط التنفيذ في المجمّع الذي يتحقق مما إذا كان يمكن الوصول إلى stateless worker المؤجَّرة حديثًا.
+
+### StatelessWorkerProbeThreadsActive {#statelessworkerprobethreadsactive}
+
+عدد خيوط التنفيذ التي تُجري فحصًا حاليًا ضمن المجمّع المسؤول عن التحقق من إمكانية الوصول إلى stateless worker المؤجَّرة حديثًا.
+
+### StatelessWorkerProbeThreadsScheduled {#statelessworkerprobethreadsscheduled}
+
+عدد عمليات فحص إمكانية الوصول، الموجودة في قائمة الانتظار أو قيد التنفيذ، الخاصة بعمّال stateless worker المؤجَّرين حديثًا.
 
 ### StatelessWorkerServerActiveTasks {#statelessworkerserveractivetasks}
 
@@ -2166,9 +2306,25 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد الاتصالات بخادم TCP (العملاء ذوو الواجهة الأصلية)، ويشمل أيضًا اتصالات الاستعلامات الموزعة بين الخوادم
 
+### TCPServerThreads {#tcpserverthreads}
+
+عدد خيوط التنفيذ في مجمّع الخيوط الذي يخدم اتصالات المستمعات القائمة على TCP: الأصلي، وHTTP، وMySQL، وPostgreSQL، والمستمع بين الخوادم، وKeeper، وسائر الخوادم الأخرى المبنية على `TCPServer`.
+
+### TCPServerThreadsActive {#tcpserverthreadsactive}
+
+عدد خيوط التنفيذ في مجمّع خيوط المستمعين المعتمدين على TCP، والتي تخدم اتصالاً.
+
+### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
+
+عدد المهام المنتظرة في قائمة الانتظار أو النشطة في مجمّع خيوط المستمعين القائمين على TCP. تخدم كل مهمة اتصالًا واحدًا، أو تنتهي فورًا إذا توقف المستمع التابع لها قبل بدئها.
+
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
 عدد الملفات المؤقتة التي تم إنشاؤها للتجميع الخارجي
+
+### TemporaryFilesForBackupPacks {#temporaryfilesforbackuppacks}
+
+عدد الملفات المؤقتة التي تحتوي على كائنات الحزم لنسخة احتياطية محزَّمة نزّلها الأمر RESTORE
 
 ### TemporaryFilesForDistinct {#temporaryfilesfordistinct}
 
@@ -2177,6 +2333,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### TemporaryFilesForJoin {#temporaryfilesforjoin}
 
 عدد الملفات المؤقتة المُنشأة لعملية JOIN
+
+### TemporaryFilesForLimitBy {#temporaryfilesforlimitby}
+
+عدد الملفات المؤقتة المُنشأة لعمليات LIMIT BY الخارجية
 
 ### TemporaryFilesForMerge {#temporaryfilesformerge}
 
@@ -2270,6 +2430,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد الملفات المؤقتة المُنشأة
 
+### TransactionLogEntries {#transactionlogentries}
+
+عدد العناصر في سجل المعاملات (`/log`) عند آخر عملية سرد له
+
+### TransactionsRunning {#transactionsrunning}
+
+عدد المعاملات الجارية التي بدأت على هذه النسخة المتماثلة
+
+### TransactionWatermarkLag {#transactionwatermarklag}
+
+أحدث لقطة للمعاملات مطروحًا منها العلامة المائية الزمنية العامة؛ أي أن المعاملات الجديدة تقرأ بتأخر يساوي هذا العدد من قيم CSN
+
 ### UDFDriverInvokerThreads {#udfdriverinvokerthreads}
 
 عدد الخيوط في مجمّعات خيوط التي تخدم قنوات أوامر برنامج تشغيل UDF القابل للتنفيذ.
@@ -2297,6 +2469,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### UniqueKeyIndexCacheEntries {#uniquekeyindexcacheentries}
 
 إجمالي عدد كتل فهرس UNIQUE KEY الموجودة في الذاكرة المؤقتة
+
+### UniqueKeySSTReaderCacheBytes {#uniquekeysstreadercachebytes}
+
+الحجم الإجمالي لذاكرة التخزين المؤقت لقارئ SST الخاص بـ UNIQUE KEY، بالبايتات
+
+### UniqueKeySSTReaderCacheEntries {#uniquekeysstreadercacheentries}
+
+إجمالي عدد قارئات SST الخاصة بـ UNIQUE KEY المخزّنة مؤقتًا
 
 ### VectorSimilarityIndexCacheBytes {#vectorsimilarityindexcachebytes}
 

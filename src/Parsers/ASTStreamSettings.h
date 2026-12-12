@@ -12,6 +12,7 @@ namespace DB
 ///                 [UNORDERED]
 ///                 [CURSOR '{...}']
 ///                 [WATERMARK FOR <col> AS <expr> [IDLE TIMEOUT INTERVAL N SECOND]]
+///                 [TUMBLE INTERVAL N SECOND | HOP INTERVAL N SECOND EVERY INTERVAL M SECOND]
 ///
 struct ASTStreamSettings : public IAST
 {
@@ -19,6 +20,7 @@ struct ASTStreamSettings : public IAST
     bool unordered = false;
     CursorTreeNodePtr cursor;
     WatermarkSettingsPtr watermark;
+    WindowSettingsPtr window;
 
 public:
     String getID(char) const override { return "ASTStreamSettings"; }
@@ -30,6 +32,7 @@ public:
     void setUnordered(bool unordered_);
     void setCursor(CursorTreeNodePtr cursor_);
     void setWatermark(WatermarkSettingsPtr watermark_);
+    void setWindow(WindowSettingsPtr window_);
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;

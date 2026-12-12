@@ -76,11 +76,13 @@ MutableColumnConstPtr DataTypeNullable::createColumnConst(size_t size, const Fie
     if (onlyNull())
     {
         auto column = createColumn();
+        column->reserve(1);
         column->insert(field);
         return ColumnConst::create(std::move(column), size);
     }
 
     auto column = nested_data_type->createColumn();
+    column->reserve(1);
     bool is_null = field.isNull();
 
     if (is_null)
@@ -88,8 +90,7 @@ MutableColumnConstPtr DataTypeNullable::createColumnConst(size_t size, const Fie
     else
         column->insert(field);
 
-    auto null_mask = ColumnUInt8::create();
-    null_mask->getData().push_back(is_null ? static_cast<UInt8>(1) : static_cast<UInt8>(0));
+    auto null_mask = ColumnUInt8::create(1, is_null ? static_cast<UInt8>(1) : static_cast<UInt8>(0));
 
     auto res = ColumnNullable::create(std::move(column), std::move(null_mask));
     return ColumnConst::create(std::move(res), size);
@@ -104,28 +105,33 @@ SerializationPtr DataTypeNullable::doGetSerialization(const SerializationInfoSet
 
 DataTypePtr DataTypeNullable::doCloneWithChildren(const DataTypes & new_children) const
 {
-    return std::make_shared<DataTypeNullable>(new_children[0]);
+    return make_intrusive<DataTypeNullable>(new_children[0]);
 }
 
 
-std::unique_ptr<IDataType::SubcolumnInfo> DataTypeNullable::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const
+/// The data of the nested values, which a subcolumn of the nullable is resolved against.
+static IDataType::SubstreamData getNullableElementsData(const IDataType::SubstreamData & data)
 {
-    auto nested_type = assert_cast<const DataTypeNullable &>(*data.type).nested_data_type;
-    const auto & nullable_serialization = assert_cast<const SerializationNullable &>(*removeNamedSerialization(data.serialization));
-    ISerialization::SubstreamData nested_data(nullable_serialization.getNested());
-    nested_data.type = nested_type;
+    const auto & nullable_serialization = removeNamedSerializationAndCast<SerializationNullable>(data.serialization);
+    IDataType::SubstreamData nested_data(nullable_serialization.getNested());
+    nested_data.type = assert_cast<const DataTypeNullable &>(*data.type).getNestedType();
     nested_data.column = data.column ? assert_cast<const ColumnNullable &>(*data.column).getNestedColumnPtr() : nullptr;
+    return nested_data;
+}
 
-    auto nested_subcolumn_info = DB::IDataType::getSubcolumnInfo(subcolumn_name, nested_data, initial_array_level, throw_if_null);
+/// Completes a subcolumn of the nested values to a subcolumn of the nullable.
+static std::unique_ptr<IDataType::SubcolumnInfo> wrapNullableElementsSubcolumn(
+    const IDataType::SubstreamData & data, std::unique_ptr<IDataType::SubcolumnInfo> nested_subcolumn_info)
+{
     if (!nested_subcolumn_info)
         return nullptr;
 
     auto creator = NullableSubcolumnCreator(data.column ? assert_cast<const ColumnNullable &>(*data.column).getNullMapColumnPtr() : nullptr);
-    auto res = std::make_unique<SubcolumnInfo>();
+    auto res = std::make_unique<IDataType::SubcolumnInfo>();
     res->data.serialization = creator.create(nested_subcolumn_info->data.serialization, nested_subcolumn_info->data.type);
     res->data.type = creator.create(nested_subcolumn_info->data.type);
     if (data.column)
-        res->data.column = creator.create(nested_subcolumn_info->data.column);
+        res->data.column = creator.create(nested_subcolumn_info->data.column, nested_subcolumn_info->data.type);
 
     /// Reached through the nullable elements, exactly as the static enumeration would reach it.
     res->substreams_path.emplace_back(ISerialization::Substream::NullableElements);
@@ -135,6 +141,18 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeNullable::getDynamicSubcolumnI
     return res;
 }
 
+std::unique_ptr<IDataType::SubcolumnInfo> DataTypeNullable::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const
+{
+    auto nested_data = getNullableElementsData(data);
+    return wrapNullableElementsSubcolumn(data, DB::IDataType::getSubcolumnInfo(subcolumn_name, nested_data, initial_array_level, throw_if_null));
+}
+
+std::unique_ptr<IDataType::SubcolumnInfo> DataTypeNullable::getKnownDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level) const
+{
+    auto nested_data = getNullableElementsData(data);
+    return wrapNullableElementsSubcolumn(data, nested_data.type->getKnownDynamicSubcolumnInfo(subcolumn_name, nested_data, initial_array_level));
+}
+
 static DataTypePtr create(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.size() != 1)
@@ -142,7 +160,7 @@ static DataTypePtr create(const ASTPtr & arguments)
 
     DataTypePtr nested_type = DataTypeFactory::instance().get(arguments->children[0]);
 
-    return std::make_shared<DataTypeNullable>(nested_type);
+    return make_intrusive<DataTypeNullable>(nested_type);
 }
 
 
@@ -225,7 +243,7 @@ DataTypePtr makeNullable(const DataTypePtr & type)
 {
     if (type->isNullable())
         return type;
-    return std::make_shared<DataTypeNullable>(type);
+    return make_intrusive<DataTypeNullable>(type);
 }
 
 DataTypePtr makeNullableSafe(const DataTypePtr & type)
@@ -242,6 +260,13 @@ DataTypePtr removeNullable(const DataTypePtr & type)
     return type;
 }
 
+const IDataType & removeNullable(const IDataType & type)
+{
+    if (type.isNullable())
+        return *static_cast<const DataTypeNullable &>(type).getNestedType();
+    return type;
+}
+
 DataTypePtr makeNullableOrLowCardinalityNullable(const DataTypePtr & type)
 {
     if (isNullableOrLowCardinalityNullable(type))
@@ -250,10 +275,10 @@ DataTypePtr makeNullableOrLowCardinalityNullable(const DataTypePtr & type)
     if (type->lowCardinality())
     {
         const auto & dictionary_type = assert_cast<const DataTypeLowCardinality &>(*type).getDictionaryType();
-        return std::make_shared<DataTypeLowCardinality>(makeNullable(dictionary_type));
+        return make_intrusive<DataTypeLowCardinality>(makeNullable(dictionary_type));
     }
 
-    return std::make_shared<DataTypeNullable>(type);
+    return make_intrusive<DataTypeNullable>(type);
 }
 
 DataTypePtr makeNullableOrLowCardinalityNullableSafe(const DataTypePtr & type)
@@ -264,7 +289,7 @@ DataTypePtr makeNullableOrLowCardinalityNullableSafe(const DataTypePtr & type)
     if (type->lowCardinality())
     {
         const auto & dictionary_type = assert_cast<const DataTypeLowCardinality &>(*type).getDictionaryType();
-        return std::make_shared<DataTypeLowCardinality>(makeNullable(dictionary_type));
+        return make_intrusive<DataTypeLowCardinality>(makeNullable(dictionary_type));
     }
 
     return makeNullableSafe(type);
@@ -278,7 +303,7 @@ DataTypePtr removeNullableOrLowCardinalityNullable(const DataTypePtr & type)
     if (type->isLowCardinalityNullable())
     {
         auto dict_type = removeNullable(static_cast<const DataTypeLowCardinality &>(*type).getDictionaryType());
-        return std::make_shared<DataTypeLowCardinality>(dict_type);
+        return make_intrusive<DataTypeLowCardinality>(dict_type);
     }
 
     return type;
