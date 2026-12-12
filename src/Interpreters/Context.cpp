@@ -769,6 +769,7 @@ struct ContextSharedPart : boost::noncopyable
     String license_file TSA_GUARDED_BY(mutex);                  /// BYOC license text, deliberately not exposed to SQL
     bool show_license_expiration_warnings TSA_GUARDED_BY(mutex) = true; /// Whether to show the license expiration warning in system.warnings
     bool throw_on_unknown_workload TSA_GUARDED_BY(mutex) = false;
+    bool use_query_slot_to_refresh_materialized_view TSA_GUARDED_BY(mutex) = false;
     UInt64 cpu_slot_quantum_ns TSA_GUARDED_BY(mutex) = 10'000'000;
     UInt64 cpu_slot_preemption_timeout_ms TSA_GUARDED_BY(mutex) = 1000;
     bool cpu_slot_parking TSA_GUARDED_BY(mutex) = true;
@@ -3114,6 +3115,18 @@ void Context::setThrowOnUnknownWorkload(bool value)
 {
     std::lock_guard lock(shared->mutex);
     shared->throw_on_unknown_workload = value;
+}
+
+bool Context::getUseQuerySlotToRefreshMaterializedView() const
+{
+    SharedLockGuard lock(shared->mutex);
+    return shared->use_query_slot_to_refresh_materialized_view;
+}
+
+void Context::setUseQuerySlotToRefreshMaterializedView(bool value)
+{
+    std::lock_guard lock(shared->mutex);
+    shared->use_query_slot_to_refresh_materialized_view = value;
 }
 
 UInt64 Context::getCPUSlotQuantum() const
