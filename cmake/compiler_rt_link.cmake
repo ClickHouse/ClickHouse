@@ -53,12 +53,15 @@ if (ENABLE_XRAY)
         "${COMPILER_RT_DIR}/libclang_rt_xray.a"
     )
 endif()
-if (WITH_COVERAGE)
-    # -fprofile-instr-generate on the link line makes clang inject the profile
-    # runtime from its resource directory; that archive is built against the
-    # host glibc (references the _FORTIFY_SOURCE __*_chk functions) and cannot
-    # link into a musl binary. -noprofilelib suppresses the injection; our own
-    # musl-built archive from contrib/compiler-rt-cmake replaces it.
+if (WITH_COVERAGE OR ENABLE_CLICKHOUSE_PGO_GENERATE)
+    # -fprofile-instr-generate (coverage) or -fprofile-generate (PGO) on the
+    # link line makes clang inject the profile runtime from its resource
+    # directory; that archive is built against the host glibc (references the
+    # _FORTIFY_SOURCE __*_chk functions) and cannot link into a musl binary, or
+    # does not exist for the musl target at all. -noprofilelib suppresses the
+    # injection; our own musl-built archive from contrib/compiler-rt-cmake
+    # replaces it. That archive is also the one where reading the environment
+    # (LLVM_PROFILE_FILE) is allowed, see clickhouse_allow_getenv.
     #
     # `-noprofilelib` tells clang not to inject its own (host-system) profile
     # runtime. It also drops the `-u __llvm_profile_runtime` anchor the driver
