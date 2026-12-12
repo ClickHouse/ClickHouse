@@ -1,14 +1,27 @@
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/MergeTreeReadersChain.h>
+#include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
+#include <Storages/MergeTree/PatchParts/applyPatches.h>
 #include <Storages/KeyDescription.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/castColumn.h>
+#include <Interpreters/inplaceBlockConversions.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/ProfileEvents.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Functions/IFunction.h>
 
 #include <algorithm>
@@ -34,15 +47,69 @@ LoggerPtr getMergeTreeReadersChainLogger()
     return log;
 }
 
-static NameSet collectColumnsConsumedByChainActions(const RangeReaders & range_readers);
+namespace
+{
+
+/// Storage names of the columns an on-fly mutation step genuinely consumes as a function input, of the `UPDATE`
+/// targets it overwrites, and of the other columns it recomputes (`MATERIALIZED` dependents of those targets).
+struct ChainStepColumns
+{
+    NameSet consumed;
+    NameSet overwritten;
+    NameSet recomputed;
+};
+
+}
+
+static VectorWithMemoryTracking<ChainStepColumns> collectChainStepColumns(const RangeReaders & range_readers);
+static NameSet collectColumnsConsumedByChainActions(const VectorWithMemoryTracking<ChainStepColumns> & chain_step_columns);
+static VectorWithMemoryTracking<NameSet> collectColumnsWithoutPatchesAfterStep(
+    const RangeReaders & range_readers, const VectorWithMemoryTracking<ChainStepColumns> & chain_step_columns, const NameSet & consumed);
 
 MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeTreePatchReaders patch_readers_)
     : range_readers(std::move(range_readers_))
     , patch_readers(std::move(patch_readers_))
     , patches_results(patch_readers.size())
-    , columns_consumed_by_chain_actions(collectColumnsConsumedByChainActions(range_readers))
     , is_initialized(true)
 {
+    const auto chain_step_columns = collectChainStepColumns(range_readers);
+    columns_consumed_by_chain_actions = collectColumnsConsumedByChainActions(chain_step_columns);
+
+    /// Only a chain with a step before a pending `MODIFY COLUMN` discards patches between the steps.
+    const bool has_step_before_modify = std::ranges::any_of(range_readers, [](const MergeTreeRangeReader & reader)
+    {
+        const auto * prewhere_info = reader.getPrewhereInfo();
+        return prewhere_info && prewhere_info->mutation_version && !prewhere_info->perform_alter_conversions;
+    });
+
+    if (!patch_readers.empty() && has_step_before_modify)
+        columns_without_patches_after_step
+            = collectColumnsWithoutPatchesAfterStep(range_readers, chain_step_columns, columns_consumed_by_chain_actions);
+
+    /// The derived columns are tracked only in a chain with an on-fly mutation step: only there a boundary between the steps
+    /// changes the columns they read.
+    has_mutation_steps = std::ranges::any_of(range_readers, [](const MergeTreeRangeReader & reader)
+    {
+        const auto * prewhere_info = reader.getPrewhereInfo();
+        return prewhere_info && prewhere_info->mutation_version;
+    });
+
+    if (has_mutation_steps)
+    {
+        for (const auto & range_reader : range_readers)
+        {
+            for (const auto & column : range_reader.getReader()->getOriginalRequestedColumns())
+                name_in_storage_by_read_name.emplace(column.name, column.getNameInStorage());
+        }
+    }
+
+    columns_changed_by_step.resize(range_readers.size());
+    for (size_t i = 0; i < chain_step_columns.size(); ++i)
+    {
+        columns_changed_by_step[i].insert(chain_step_columns[i].overwritten.begin(), chain_step_columns[i].overwritten.end());
+        columns_changed_by_step[i].insert(chain_step_columns[i].recomputed.begin(), chain_step_columns[i].recomputed.end());
+    }
+
     for (const auto & range_reader : range_readers)
     {
         if (!range_reader.getReader()->producesFilterOnly())
@@ -156,9 +223,8 @@ static bool ifConditionIsConstantTrue(const ActionsDAG::Node * node)
     }
 }
 
-/// Storage names of overwritten columns whose on-disk value must STILL be converted to the
-/// post-`MODIFY` metadata type, because an on-fly mutation step genuinely consumes it as a
-/// function input before any step overwrites it.
+/// For every reader, the `ChainStepColumns` of its on-fly mutation step. An on-disk value consumed before any step
+/// overwrites it must STILL be converted to the post-`MODIFY` metadata type (`collectColumnsConsumedByChainActions`).
 ///
 /// Background: a column the on-fly chain overwrites is normally exempt from
 /// `performRequiredConversions` (its on-disk value is about to be discarded, and pre-casting
@@ -191,18 +257,40 @@ static bool ifConditionIsConstantTrue(const ActionsDAG::Node * node)
 /// A later step never overrides an earlier decision: it reads the value the earlier step
 /// produced, not the on-disk one.
 ///
-/// Query PREWHERE / row-level-filter steps (`perform_alter_conversions == true`) are not
-/// scanned: they run after the whole mutation chain has produced the final column and convert
-/// at their own turn. Counting their consumption would force a premature conversion of an
-/// about-to-be-discarded on-disk value (e.g. `PREWHERE v > 50` before `UPDATE v = '100'`).
+/// Only on-fly mutation steps are scanned; `columns_overwritten_by_chain` is set on pre-`MODIFY` steps only.
 ///
 /// Keys are `NameAndTypePair::getNameInStorage`, matching the skip set in
 /// `executeActionsBeforePrewhere`. A physical column whose name contains dots (`info.name`)
 /// keeps its exact name; a real subcolumn (`info.name` of a Tuple/Nested `info`) maps to its
 /// parent `info`. Splitting on the first dot unconditionally would key a physical `info.name`
 /// as `info` and miss it in the skip set, reintroducing the type mismatch.
-static NameSet collectColumnsConsumedByChainActions(const RangeReaders & range_readers)
+static VectorWithMemoryTracking<ChainStepColumns> collectChainStepColumns(const RangeReaders & range_readers)
 {
+    VectorWithMemoryTracking<ChainStepColumns> result(range_readers.size());
+
+    if (std::ranges::none_of(range_readers, [](const MergeTreeRangeReader & reader)
+        {
+            const auto * prewhere_info = reader.getPrewhereInfo();
+            return prewhere_info && prewhere_info->mutation_version;
+        }))
+        return result;
+
+    const NameSet * overwritten_by_chain = nullptr;
+    for (const auto & reader : range_readers)
+    {
+        const auto * prewhere_info = reader.getPrewhereInfo();
+        if (prewhere_info && prewhere_info->mutation_version && !prewhere_info->perform_alter_conversions)
+        {
+            overwritten_by_chain = &prewhere_info->columns_overwritten_by_chain;
+            break;
+        }
+    }
+    /// Without a step before a pending `MODIFY COLUMN`, the targets of `UPDATE` are not told from the other outputs: all
+    /// of them are recomputed.
+    static const NameSet no_overwritten_columns;
+    if (!overwritten_by_chain)
+        overwritten_by_chain = &no_overwritten_columns;
+
     /// Map each column's read name to its storage-name key, so a name from an action DAG
     /// resolves to the same key the skip set uses.
     std::unordered_map<String, String> name_in_storage_by_read_name;
@@ -218,16 +306,14 @@ static NameSet collectColumnsConsumedByChainActions(const RangeReaders & range_r
         return it != name_in_storage_by_read_name.end() ? it->second : read_name;
     };
 
-    NameSet must_convert;
-    NameSet decided;
-    for (const auto & reader : range_readers)
+    for (size_t step = 0; step < range_readers.size(); ++step)
     {
-        const auto * prewhere_info = reader.getPrewhereInfo();
+        const auto * prewhere_info = range_readers[step].getPrewhereInfo();
         if (!prewhere_info || !prewhere_info->actions)
             continue;
 
         /// Query PREWHERE / row-level-filter steps convert at their own turn; never force here.
-        if (prewhere_info->perform_alter_conversions)
+        if (!prewhere_info->mutation_version)
             continue;
 
         const auto & dag = prewhere_info->actions->getActionsDAG();
@@ -237,15 +323,22 @@ static NameSet collectColumnsConsumedByChainActions(const RangeReaders & range_r
         /// `(INPUT col)` edge of an `if(cond, _CAST(expr, type), col)` WHOSE CONDITION IS
         /// CONSTANT-TRUE, so the consume scan can ignore exactly that one (never-read) edge while
         /// still counting genuine reads of the column.
-        NameSet overwritten_here;
+        NameSet & overwritten_here = result[step].overwritten;
         std::unordered_set<const ActionsDAG::Node *> synthetic_fallback_if_nodes;
         for (const auto * output : dag.getOutputs())
         {
             if (output->type == ActionsDAG::ActionType::INPUT)
                 continue;
             auto key = to_storage_key(output->result_name);
-            if (!prewhere_info->columns_overwritten_by_chain.contains(key))
+            if (!overwritten_by_chain->contains(key))
+            {
+                const auto * node = output;
+                while (node->type == ActionsDAG::ActionType::ALIAS && node->children.size() == 1)
+                    node = node->children.front();
+                if (node->type != ActionsDAG::ActionType::INPUT)
+                    result[step].recomputed.insert(key);
                 continue;
+            }
             overwritten_here.insert(key);
 
             /// Descend the assignment output to its `if`: strip the named ALIAS, then any
@@ -276,7 +369,7 @@ static NameSet collectColumnsConsumedByChainActions(const RangeReaders & range_r
 
         /// Columns this step genuinely consumes as a function input, ignoring the synthetic
         /// keep-old fallback edge identified above.
-        NameSet consumed_here;
+        NameSet & consumed_here = result[step].consumed;
         for (const auto & node : dag.getNodes())
         {
             /// `arrayJoin` is rejected for mutations in `MutationsInterpreter` (it changes the
@@ -304,16 +397,83 @@ static NameSet collectColumnsConsumedByChainActions(const RangeReaders & range_r
                     consumed_here.insert(to_storage_key(arg->result_name));
             }
         }
+    }
+    return result;
+}
 
+static NameSet collectColumnsConsumedByChainActions(const VectorWithMemoryTracking<ChainStepColumns> & chain_step_columns)
+{
+    NameSet must_convert;
+    NameSet decided;
+    for (const auto & step : chain_step_columns)
+    {
         /// First reference wins across steps; within a step a genuine consume wins over the
         /// overwrite, so `UPDATE col = f(col)` forces `col` to its post-`MODIFY` type.
-        for (const auto & col : consumed_here)
+        for (const auto & col : step.consumed)
             if (decided.insert(col).second)
                 must_convert.insert(col);
-        for (const auto & col : overwritten_here)
+        for (const auto & col : step.overwritten)
             decided.insert(col);
     }
     return must_convert;
+}
+
+/// For every reader, the read names of the columns whose patches are discarded after its step: those still in their
+/// on-disk type, and those the next on-fly step that references them overwrites or recomputes without reading them.
+static VectorWithMemoryTracking<NameSet> collectColumnsWithoutPatchesAfterStep(
+    const RangeReaders & range_readers, const VectorWithMemoryTracking<ChainStepColumns> & chain_step_columns, const NameSet & consumed)
+{
+    VectorWithMemoryTracking<NameSet> result(range_readers.size());
+
+    NameSet overwritten_next;
+    for (size_t step = range_readers.size(); step > 0; --step)
+    {
+        const size_t i = step - 1;
+        result[i] = overwritten_next;
+        for (const auto & column : chain_step_columns[i].overwritten)
+            overwritten_next.insert(column);
+        for (const auto & column : chain_step_columns[i].recomputed)
+            overwritten_next.insert(column);
+        for (const auto & column : chain_step_columns[i].consumed)
+            overwritten_next.erase(column);
+    }
+
+    NameSet unconverted;
+
+    for (size_t i = 0; i < range_readers.size(); ++i)
+    {
+        const auto * prewhere_info = range_readers[i].getPrewhereInfo();
+
+        if (prewhere_info && !prewhere_info->perform_alter_conversions)
+        {
+            if (const auto * merge_tree_reader = range_readers[i].getReader())
+            {
+                for (const auto & name_and_type : merge_tree_reader->getColumns())
+                {
+                    const auto name_in_storage = name_and_type.getNameInStorage();
+                    if (prewhere_info->columns_overwritten_by_chain.contains(name_in_storage) && !consumed.contains(name_in_storage))
+                        unconverted.insert(name_and_type.name);
+                }
+            }
+        }
+
+        if (prewhere_info && prewhere_info->actions && prewhere_info->mutation_version && !unconverted.empty())
+        {
+            for (const auto * output : prewhere_info->actions->getActionsDAG().getOutputs())
+            {
+                const auto * node = output;
+                while (node->type == ActionsDAG::ActionType::ALIAS && node->children.size() == 1)
+                    node = node->children.front();
+
+                if (node->type != ActionsDAG::ActionType::INPUT)
+                    unconverted.erase(output->result_name);
+            }
+        }
+
+        result[i].insert(unconverted.begin(), unconverted.end());
+    }
+
+    return result;
 }
 
 MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
@@ -401,7 +561,10 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
         readPatches(first_reader.getReadSampleBlock(), patch_ranges, read_result);
         executeActionsBeforePrewhere(read_result, read_result.columns, first_reader, {}, previous_steps_columns.front(), read_result.num_rows);
 
-        executePrewhereActions(first_reader, read_result, {}, range_readers.size() == 1, last_reader_evaluating_defaults > 0);
+        executePrewhereActions(
+            first_reader, read_result, {}, range_readers.size() == 1,
+            last_reader_evaluating_defaults > 0 || !read_result.derived_columns.empty());
+        forgetDerivedColumnsChangedByStep(read_result, 0);
         addPatchVirtuals(read_result, first_reader.getSampleBlock());
 
         track_prewhere_granules(0);
@@ -435,7 +598,10 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
             read_result.columns.insert(read_result.columns.end(), columns.begin(), columns.end());
         }
 
-        executePrewhereActions(range_readers[i], read_result, previous_header, i + 1 == range_readers.size(), i < last_reader_evaluating_defaults);
+        executePrewhereActions(
+            range_readers[i], read_result, previous_header, i + 1 == range_readers.size(),
+            i < last_reader_evaluating_defaults || !read_result.derived_columns.empty());
+        forgetDerivedColumnsChangedByStep(read_result, i);
 
         track_prewhere_granules(i);
     }
@@ -554,6 +720,143 @@ void MergeTreeReadersChain::finalizeCompletedPrewhereGranule()
     prewhere_pending_contaminated = false;
 }
 
+namespace
+{
+
+/// Whether `column` is stored in the column class of `type`, at the top level and inside the containers.
+[[maybe_unused]] bool haveSameColumnClass(const IColumn & column, const IColumn & column_of_type)
+{
+    if (typeid(column) != typeid(column_of_type))
+        return false;
+
+    if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
+    {
+        const auto & low_cardinality_of_type = assert_cast<const ColumnLowCardinality &>(column_of_type);
+        return low_cardinality->nestedIsNullable() == low_cardinality_of_type.nestedIsNullable()
+            && haveSameColumnClass(
+                *low_cardinality->getDictionary().getNestedNotNullableColumn(),
+                *low_cardinality_of_type.getDictionary().getNestedNotNullableColumn());
+    }
+
+    const bool is_container = typeid_cast<const ColumnNullable *>(&column) || typeid_cast<const ColumnArray *>(&column)
+        || typeid_cast<const ColumnTuple *>(&column) || typeid_cast<const ColumnMap *>(&column);
+    if (!is_container)
+        return true;
+
+    VectorWithMemoryTracking<const IColumn *> subcolumns;
+    VectorWithMemoryTracking<const IColumn *> subcolumns_of_type;
+    column.forEachSubcolumn([&](const auto & subcolumn) { subcolumns.push_back(subcolumn.get()); });
+    column_of_type.forEachSubcolumn([&](const auto & subcolumn) { subcolumns_of_type.push_back(subcolumn.get()); });
+
+    if (subcolumns.size() != subcolumns_of_type.size())
+        return false;
+
+    for (size_t i = 0; i < subcolumns.size(); ++i)
+    {
+        if (!haveSameColumnClass(*subcolumns[i], *subcolumns_of_type[i]))
+            return false;
+    }
+
+    return true;
+}
+
+[[maybe_unused]] bool columnHasClassOfType(const IColumn & column, const IDataType & type)
+{
+    auto full_column = removeSpecialRepresentations(column.convertToFullColumnIfConst());
+    return haveSameColumnClass(*full_column, *type.createColumn());
+}
+
+/// The rows a patch wrote into a column whose versions rose from `versions_before` to `versions` take the value of `patched`,
+/// cast to `type`, or the row of `defaults` where the patch wrote a NULL: of `null_map` if it is set, else of `patched`.
+/// `rows_with_defaults` marks the rows that hold a row of `defaults` after the patch.
+ColumnPtr mergePatchedRows(
+    const ColumnPtr & column,
+    const ColumnPtr & patched,
+    const DataTypePtr & patched_type,
+    const ColumnPtr & null_map,
+    const ColumnPtr & defaults,
+    const DataTypePtr & type,
+    const IColumn::Versions & versions_before,
+    const IColumn::Versions & versions,
+    IColumn::Filter & rows_with_defaults)
+{
+    size_t num_rows = column->size();
+    auto full_patched = removeSpecialRepresentations(patched->convertToFullColumnIfConst());
+
+    IColumn::Filter has_value(num_rows);
+    ColumnPtr values;
+
+    if (null_map)
+    {
+        const auto & is_null = assert_cast<const ColumnUInt8 &>(*null_map).getData();
+        for (size_t row = 0; row < num_rows; ++row)
+            has_value[row] = versions[row] > versions_before[row] && !is_null[row];
+
+        values = castColumn({full_patched->filter(has_value, -1), patched_type, ""}, type);
+    }
+    else
+    {
+        full_patched = full_patched->convertToFullColumnIfLowCardinality();
+        const auto & nullable = assert_cast<const ColumnNullable &>(*full_patched);
+        for (size_t row = 0; row < num_rows; ++row)
+            has_value[row] = versions[row] > versions_before[row] && !nullable.isNullAt(row);
+
+        auto nested_type = removeNullable(removeLowCardinality(patched_type));
+        values = castColumn({nullable.getNestedColumnPtr()->filter(has_value, -1), nested_type, ""}, type);
+    }
+
+    auto full_column = removeSpecialRepresentations(column->convertToFullColumnIfConst());
+    auto full_defaults = removeSpecialRepresentations(defaults->convertToFullColumnIfConst());
+
+    auto res = full_column->cloneEmpty();
+    res->reserve(num_rows);
+
+    for (size_t row = 0, value = 0; row < num_rows; ++row)
+    {
+        if (has_value[row])
+        {
+            res->insertFrom(*values, value++);
+            rows_with_defaults[row] = 0;
+        }
+        else if (versions[row] > versions_before[row])
+        {
+            res->insertFrom(*full_defaults, row);
+            rows_with_defaults[row] = 1;
+        }
+        else
+        {
+            res->insertFrom(*full_column, row);
+        }
+    }
+
+    return res;
+}
+
+/// For each row of `written`, the value of `patched`, else the value of `evaluated`.
+ColumnPtr combinePatchedAndEvaluatedRows(const ColumnPtr & patched, const ColumnPtr & evaluated, const IColumn::Filter & written)
+{
+    size_t num_rows = evaluated->size();
+    size_t num_written = countBytesInFilter(written);
+
+    if (num_written == 0)
+        return evaluated;
+    if (num_written == num_rows)
+        return patched;
+
+    auto full_patched = recursiveRemoveSparse(patched->convertToFullColumnIfConst());
+    auto full_evaluated = recursiveRemoveSparse(evaluated->convertToFullColumnIfConst());
+
+    auto res = full_evaluated->cloneEmpty();
+    res->reserve(num_rows);
+
+    for (size_t row = 0; row < num_rows; ++row)
+        res->insertFrom(written[row] ? *full_patched : *full_evaluated, row);
+
+    return res;
+}
+
+}
+
 void MergeTreeReadersChain::executeActionsBeforePrewhere(
     ReadResult & result,
     Columns & read_columns,
@@ -600,24 +903,222 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
 
     auto patch_max_version = getMaxPatchVersionForStep(range_reader);
     const auto & result_header = range_reader.getReadSampleBlock();
-    auto columns_for_patches = getColumnsForPatches(result_header, read_columns);
+    const auto & reader_columns = merge_tree_reader->getColumns();
 
-    auto apply_patches = [&](ColumnForPatch::Order order)
+    /// A column read in this step is a new instance of its data, just read from the disk. A column with the same name
+    /// may have been read and patched in an earlier step and then projected out of the block by an on-fly mutation step,
+    /// e.g. a subcolumn `b.x` read to evaluate `z DEFAULT b.x + 1` while the mutation outputs only its parent `b`. The
+    /// versions of that earlier instance would make the patches skip the rows they updated there.
+    if (!result.patch_versions_block.empty())
+    {
+        for (const auto & column : result_header)
+        {
+            auto version_name = PartDataVersionColumn::name + "_" + column.name;
+            if (result.patch_versions_block.has(version_name))
+                result.patch_versions_block.erase(version_name);
+        }
+    }
+
+    const bool has_skip_set = prewhere_info && !prewhere_info->perform_alter_conversions;
+
+    std::vector<bool> left_unconverted;
+    if (has_skip_set)
+    {
+        const auto & skip = prewhere_info->columns_overwritten_by_chain;
+        left_unconverted.reserve(reader_columns.size());
+
+        for (const auto & name_and_type : reader_columns)
+        {
+            const auto name_in_storage = name_and_type.getNameInStorage();
+            left_unconverted.push_back(skip.contains(name_in_storage) && !columns_consumed_by_chain_actions.contains(name_in_storage));
+        }
+    }
+
+    /// The headers with the types the read columns have before and after the alter conversions.
+    Block header_before_conversions;
+    Block header_after_conversions;
+    ColumnsForPatches columns_for_patches;
+
+    /// The types the columns with `Normalized` patches are converted to alone before their patches,
+    /// and the ones of them whose NULLs become the DEFAULT when they are converted to the requested type.
+    DataTypes types_of_normalized_columns;
+    NameSet columns_with_nulls_to_default;
+
+    /// The values of the columns the part does not store before the patches that turn NULLs into them are applied.
+    Columns defaults;
+    bool has_patches_keeping_defaults = false;
+
+    using enum ColumnForPatch::Stage;
+
+    if (!patch_readers.empty())
+    {
+        VectorWithMemoryTracking<const NameAndTypePair *> requested_columns;
+        requested_columns.reserve(reader_columns.size());
+
+        header_before_conversions = result_header;
+        header_after_conversions = result_header;
+
+        for (const auto & name_and_type : reader_columns)
+        {
+            size_t pos = requested_columns.size();
+            requested_columns.push_back(&name_and_type);
+
+            auto type_before_conversions = merge_tree_reader->getColumnTypeBeforeConversions(pos, name_and_type.type);
+            if (has_skip_set && left_unconverted[pos])
+                header_after_conversions.getByPosition(pos).type = type_before_conversions;
+            header_before_conversions.getByPosition(pos).type = std::move(type_before_conversions);
+        }
+
+        columns_for_patches = getColumnsForPatches(header_before_conversions, result_header, read_columns);
+
+        for (size_t i = 0; i < patch_readers.size(); ++i)
+        {
+            auto & columns_for_patch = columns_for_patches[i];
+
+            /// The chain overwrites such a column before reading it: only a patch in the type of the column in the part,
+            /// applied before anything else, is harmless.
+            if (has_skip_set)
+            {
+                std::erase_if(columns_for_patch, [&](const ColumnForPatch & column_for_patch)
+                {
+                    return column_for_patch.stage != Direct && left_unconverted[result_header.getPositionByName(column_for_patch.column_name)];
+                });
+            }
+
+            if (patch_readers[i]->getPatchPart().perform_alter_conversions)
+                continue;
+
+            for (auto & column_for_patch : columns_for_patch)
+            {
+                size_t pos = result_header.getPositionByName(column_for_patch.column_name);
+                const auto & requested = *requested_columns[pos];
+
+                /// A column the part does not store (not even as a frozen default) holds its default: filled in place or
+                /// evaluated from the DEFAULT expression. An old patch may write a NULL into it, which a stored column
+                /// would turn into the DEFAULT when it is converted. Such patches are applied in their own type and their
+                /// NULLs become the default the column holds.
+                if (column_for_patch.stage != AfterDefaults && !merge_tree_reader->isColumnMissingInPart(pos))
+                    continue;
+
+                /// A subcolumn takes the NULLs of its column in the patch, see `addPatchPartsColumns`.
+                if (requested.isSubcolumn())
+                {
+                    auto type_of_column_in_patch = patch_readers[i]->getColumnTypeInPatch(requested.getNameInStorage());
+                    if (type_of_column_in_patch && type_of_column_in_patch->isNullable()
+                        && !isNullableOrLowCardinalityNullable(requested.getTypeInStorage()))
+                    {
+                        column_for_patch.column_of_subcolumn_in_patch.emplace(requested.getNameInStorage(), type_of_column_in_patch);
+                    }
+                }
+
+                if (!column_for_patch.column_of_subcolumn_in_patch
+                    && (!isNullableOrLowCardinalityNullable(column_for_patch.type_in_patch)
+                        || isNullableOrLowCardinalityNullable(requested.type)))
+                    continue;
+
+                column_for_patch.nulls_to_default = true;
+                if (column_for_patch.stage != AfterDefaults)
+                    column_for_patch.stage = Normalized;
+                has_patches_keeping_defaults = true;
+            }
+        }
+
+        /// The columns with `Normalized` patches stored in the part.
+        for (const auto & columns_for_patch : columns_for_patches)
+        {
+            for (const auto & column_for_patch : columns_for_patch)
+            {
+                if (column_for_patch.stage != Normalized || column_for_patch.nulls_to_default)
+                    continue;
+
+                size_t pos = result_header.getPositionByName(column_for_patch.column_name);
+                types_of_normalized_columns.resize(reader_columns.size());
+                types_of_normalized_columns[pos] = column_for_patch.applied_type;
+
+                const auto & type = result_header.getByPosition(pos).type;
+                if (canContainNull(*column_for_patch.applied_type) && !isNullableOrLowCardinalityNullable(type))
+                    columns_with_nulls_to_default.insert(column_for_patch.column_name);
+            }
+        }
+    }
+
+    auto apply_patches = [&](const Block & header, ColumnForPatch::Stage stage, const ColumnsForPatches & patches)
     {
         /// Apply patches without min version for new columns because
         /// if column is read on this step, it is not used by previous steps.
         applyPatches(
-            result_header,
+            header,
             read_columns,
             result.patch_versions_block,
             /*min_version=*/ {},
             patch_max_version,
-            columns_for_patches,
-            {order},
+            patches,
+            {stage},
             result.columns_for_patches);
     };
 
-    apply_patches(ColumnForPatch::Order::BeforeConversions);
+    auto apply_patches_keeping_defaults = [&](const Block & header, ColumnForPatch::Stage stage, const ColumnsForPatches & patches)
+    {
+        if (!has_patches_keeping_defaults)
+            return;
+
+        defaults.resize(read_columns.size());
+        for (const auto & columns_for_patch : patches)
+        {
+            for (const auto & column_for_patch : columns_for_patch)
+            {
+                if (column_for_patch.stage == stage && column_for_patch.nulls_to_default)
+                {
+                    size_t pos = result_header.getPositionByName(column_for_patch.column_name);
+                    defaults[pos] = read_columns[pos];
+                }
+            }
+        }
+
+        applyPatchesKeepingDefaults(
+            header,
+            read_columns,
+            defaults,
+            result.patch_versions_block,
+            patch_max_version,
+            patches,
+            stage,
+            result.columns_for_patches);
+    };
+
+    /// The defaults are saved before any patch of the step is applied: another patch may write the row before.
+    apply_patches_keeping_defaults(header_before_conversions, Normalized, columns_for_patches);
+    apply_patches(header_before_conversions, Direct, columns_for_patches);
+
+    if (!types_of_normalized_columns.empty())
+    {
+        Block block;
+        NamesAndTypesList types;
+        for (size_t pos = 0; pos < types_of_normalized_columns.size(); ++pos)
+        {
+            if (types_of_normalized_columns[pos])
+            {
+                const auto & column = header_before_conversions.getByPosition(pos);
+                block.insert({read_columns[pos], column.type, column.name});
+                types.emplace_back(column.name, types_of_normalized_columns[pos]);
+            }
+        }
+
+        /// Without the DEFAULTs, so the NULLs are kept.
+        DB::performRequiredConversions(block, types, merge_tree_reader->data_part_info_for_read->getContext(), /*column_defaults=*/ {});
+
+        for (size_t pos = 0; pos < types_of_normalized_columns.size(); ++pos)
+        {
+            if (types_of_normalized_columns[pos])
+            {
+                auto & column = header_before_conversions.getByPosition(pos);
+                read_columns[pos] = std::move(block.getByName(column.name).column);
+                column.type = types_of_normalized_columns[pos];
+            }
+        }
+
+        apply_patches(header_before_conversions, Normalized, columns_for_patches);
+    }
 
     /// Apply alter conversions for columns read by this step.
     ///
@@ -650,59 +1151,245 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     /// `UPDATE a = materialize(a)`), that action expects it in the post-`MODIFY` type, so it
     /// must still be converted. `columns_consumed_by_chain_actions` holds exactly those
     /// columns; keep them out of the skip set so the conversion still runs.
-    if (!prewhere_info || prewhere_info->perform_alter_conversions)
+    if (!has_skip_set)
     {
-        merge_tree_reader->performRequiredConversions(read_columns);
+        merge_tree_reader->performRequiredConversions(read_columns, types_of_normalized_columns, columns_with_nulls_to_default);
     }
     else
     {
-        const auto & reader_columns = merge_tree_reader->getColumns();
-        const auto & skip = prewhere_info->columns_overwritten_by_chain;
-
         /// Skip conversion for overwritten columns, EXCEPT those a mutation step consumes
         /// before any step overwrites them (`columns_consumed_by_chain_actions`): those must
         /// arrive in the post-`MODIFY` type their consuming action was built against.
         Columns saved(read_columns.size());
-        size_t pos = 0;
-        for (const auto & name_and_type : reader_columns)
+        for (size_t pos = 0; pos < left_unconverted.size(); ++pos)
         {
-            const auto name_in_storage = name_and_type.getNameInStorage();
-            if (skip.contains(name_in_storage) && !columns_consumed_by_chain_actions.contains(name_in_storage))
+            if (left_unconverted[pos])
             {
                 saved[pos] = read_columns[pos];
                 read_columns[pos] = nullptr;
             }
-            ++pos;
         }
 
-        merge_tree_reader->performRequiredConversions(read_columns);
+        merge_tree_reader->performRequiredConversions(read_columns, types_of_normalized_columns, columns_with_nulls_to_default);
 
-        pos = 0;
-        for (const auto & name_and_type : reader_columns)
+        for (size_t pos = 0; pos < left_unconverted.size(); ++pos)
         {
-            const auto name_in_storage = name_and_type.getNameInStorage();
-            if (skip.contains(name_in_storage) && !columns_consumed_by_chain_actions.contains(name_in_storage))
+            if (left_unconverted[pos])
                 read_columns[pos] = std::move(saved[pos]);
-            ++pos;
         }
     }
 
-    apply_patches(ColumnForPatch::Order::AfterConversions);
+    apply_patches(header_after_conversions, AfterConversions, columns_for_patches);
 
     /// If some columns absent in part, then evaluate default values
     if (should_evaluate_missing_defaults)
-        evaluateMissingDefaults(range_reader, result, previous_header, read_columns);
+    {
+        /// The columns built here from their `DEFAULT` are built again at a later boundary that changes a column they read.
+        /// The sort-key columns are not: they keep the values their `DEFAULT` gave, the rows of the part are sorted by them.
+        if (has_mutation_steps)
+        {
+            size_t pos = 0;
+            for (const auto & name_and_type : merge_tree_reader->getOriginalRequestedColumns())
+            {
+                if (!read_columns[pos] && !merge_tree_reader->isColumnOfSortingKey(name_and_type.getNameInStorage())
+                    && std::ranges::none_of(result.derived_columns, [&](const auto & column) { return column.name == name_and_type.name; }))
+                    result.derived_columns.push_back(name_and_type);
+                ++pos;
+            }
+        }
 
-    apply_patches(ColumnForPatch::Order::AfterEvaluatingDefaults);
+        /// The columns the chain overwrites keep their types in the part.
+        DataTypes types_after_conversions;
+        if (has_skip_set && std::ranges::find(left_unconverted, true) != left_unconverted.end())
+        {
+            size_t pos = 0;
+            for (const auto & name_and_type : reader_columns)
+            {
+                types_after_conversions.push_back(left_unconverted[pos]
+                    ? merge_tree_reader->getColumnTypeBeforeConversions(pos, name_and_type.type)
+                    : name_and_type.type);
+                ++pos;
+            }
+        }
+
+        /// A column the part does not store is evaluated after the patches of the columns its `DEFAULT` reads, so that it
+        /// reads the updated values, as the columns stored in the part are patched before.
+        NameSet patched_columns;
+        for (const auto & columns_for_patch : columns_for_patches)
+        {
+            for (const auto & column_for_patch : columns_for_patch)
+            {
+                if (column_for_patch.stage == AfterDefaults)
+                    patched_columns.insert(column_for_patch.column_name);
+            }
+        }
+
+        if (patched_columns.empty())
+        {
+            evaluateMissingDefaults(range_reader, result, previous_header, read_columns, types_after_conversions);
+        }
+        else
+        {
+            auto waves = merge_tree_reader->getWavesOfMissingDefaults(read_columns, patched_columns);
+            evaluateWavesWithPatches(
+                header_after_conversions,
+                read_columns,
+                waves,
+                columns_for_patches,
+                result.patch_versions_block,
+                patch_max_version,
+                result.columns_for_patches,
+                result.num_rows,
+                [&](Columns & columns, const VectorWithMemoryTracking<size_t> & positions, const IColumn::Filter * rows)
+                {
+                    evaluateMissingDefaults(range_reader, result, previous_header, columns, types_after_conversions, &positions, rows);
+                });
+
+            return;
+        }
+    }
+
+    apply_patches_keeping_defaults(header_after_conversions, AfterDefaults, columns_for_patches);
+    apply_patches(header_after_conversions, AfterDefaults, columns_for_patches);
+}
+
+void MergeTreeReadersChain::evaluateWavesWithPatches(
+    const Block & header,
+    Columns & columns,
+    const VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> & waves,
+    const ColumnsForPatches & columns_for_patches,
+    Block & versions_block,
+    std::optional<UInt64> max_version,
+    const Block & additional_columns,
+    size_t num_rows,
+    const EvaluateDefaults & evaluate) const
+{
+    using enum ColumnForPatch::Stage;
+    UInt64 source_data_version = patch_readers.front()->getPatchPart().source_data_version;
+
+    for (const auto & wave : waves)
+    {
+        NameSet wave_columns;
+        for (size_t pos : wave)
+            wave_columns.insert(header.getByPosition(pos).name);
+
+        ColumnsForPatches wave_patches(columns_for_patches.size());
+        MapWithMemoryTracking<String, IColumn::Versions> versions_before;
+        bool has_patches_keeping_defaults = false;
+
+        for (size_t i = 0; i < columns_for_patches.size(); ++i)
+        {
+            for (const auto & column_for_patch : columns_for_patches[i])
+            {
+                if (column_for_patch.stage != AfterDefaults || !wave_columns.contains(column_for_patch.column_name))
+                    continue;
+
+                wave_patches[i].push_back(column_for_patch);
+                has_patches_keeping_defaults |= column_for_patch.nulls_to_default;
+
+                if (!versions_before.contains(column_for_patch.column_name))
+                {
+                    const auto & versions = addDataVersionForColumn(versions_block, column_for_patch.column_name, num_rows, source_data_version);
+                    versions_before.emplace(column_for_patch.column_name, IColumn::Versions(versions.begin(), versions.end()));
+                }
+            }
+        }
+
+        if (versions_before.empty())
+        {
+            evaluate(columns, wave, nullptr);
+            continue;
+        }
+
+        /// The patches are applied first, to placeholders of the patched columns, which are evaluated after only in the
+        /// rows a patch did not write: a `DEFAULT` is not executed in a row whose value it would not give. The other
+        /// columns of the wave are evaluated in all rows.
+        VectorWithMemoryTracking<size_t> positions_with_patches;
+        VectorWithMemoryTracking<size_t> positions_without_patches;
+        for (size_t pos : wave)
+        {
+            if (versions_before.contains(header.getByPosition(pos).name))
+                positions_with_patches.push_back(pos);
+            else
+                positions_without_patches.push_back(pos);
+        }
+
+        for (size_t pos : positions_with_patches)
+            columns[pos] = header.getByPosition(pos).type->createColumnConstWithDefaultValue(num_rows)->convertToFullColumnIfConst();
+
+        /// A row where an old patch wrote a NULL holds the default, unless a newer patch writes it after: it is evaluated
+        /// as a row no patch wrote.
+        MapWithMemoryTracking<String, IColumn::Filter> rows_with_defaults;
+        MapWithMemoryTracking<String, IColumn::Versions> versions_after_defaults;
+
+        if (has_patches_keeping_defaults)
+        {
+            applyPatchesKeepingDefaults(
+                header, columns, /*defaults=*/ Columns(columns), versions_block, max_version, wave_patches, AfterDefaults,
+                additional_columns, &rows_with_defaults);
+
+            for (const auto & [name, _] : rows_with_defaults)
+            {
+                const auto & versions = addDataVersionForColumn(versions_block, name, num_rows, source_data_version);
+                versions_after_defaults.emplace(name, IColumn::Versions(versions.begin(), versions.end()));
+            }
+        }
+
+        applyPatches(header, columns, versions_block, /*min_version=*/ {}, max_version, wave_patches, {AfterDefaults}, additional_columns);
+
+        MapWithMemoryTracking<String, IColumn::Filter> written_rows;
+        IColumn::Filter needed_rows(num_rows, 0);
+        for (size_t pos : positions_with_patches)
+        {
+            const auto & name = header.getByPosition(pos).name;
+            const auto & before = versions_before.at(name);
+            const auto & versions = addDataVersionForColumn(versions_block, name, num_rows, source_data_version);
+            const auto * with_defaults = rows_with_defaults.contains(name) ? &rows_with_defaults.at(name) : nullptr;
+            const auto * after_defaults = versions_after_defaults.contains(name) ? &versions_after_defaults.at(name) : nullptr;
+
+            auto & written = written_rows[name];
+            written.resize(num_rows);
+            for (size_t row = 0; row < num_rows; ++row)
+            {
+                bool holds_default = with_defaults && (*with_defaults)[row] && versions[row] <= (*after_defaults)[row];
+                written[row] = versions[row] > before[row] && !holds_default;
+                needed_rows[row] |= !written[row];
+            }
+        }
+
+        Columns patched(columns.size());
+        for (size_t pos : positions_with_patches)
+            patched[pos] = std::exchange(columns[pos], nullptr);
+
+        if (!positions_without_patches.empty())
+            evaluate(columns, positions_without_patches, nullptr);
+
+        size_t num_needed_rows = countBytesInFilter(needed_rows);
+        if (num_needed_rows == 0)
+        {
+            for (size_t pos : positions_with_patches)
+                columns[pos] = std::move(patched[pos]);
+            continue;
+        }
+
+        evaluate(columns, positions_with_patches, num_needed_rows == num_rows ? nullptr : &needed_rows);
+
+        for (size_t pos : positions_with_patches)
+            columns[pos] = combinePatchedAndEvaluatedRows(patched[pos], columns[pos], written_rows.at(header.getByPosition(pos).name));
+    }
 }
 
 void MergeTreeReadersChain::evaluateMissingDefaults(
     MergeTreeRangeReader & range_reader,
     const ReadResult & result,
     const Block & previous_header,
-    Columns & columns) const
+    Columns & columns,
+    const DataTypes & types,
+    const VectorWithMemoryTracking<size_t> * positions,
+    const IColumn::Filter * rows) const
 {
     chassert(range_reader.getReader()->mayEvaluateMissingDefaults());
+    chassert(!rows || positions);
 
     Block additional_columns;
     if (!previous_header.empty())
@@ -711,8 +1398,35 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
     for (const auto & col : result.additional_columns)
         additional_columns.insert(col);
 
-    addDummyColumnWithRowCount(additional_columns, result.num_rows);
-    range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns);
+    if (!rows)
+    {
+        addDummyColumnWithRowCount(additional_columns, result.num_rows);
+        range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns, types, positions);
+        return;
+    }
+
+    /// Evaluated on the selected rows only, and the other rows are filled with the defaults of the types.
+    size_t num_selected_rows = countBytesInFilter(*rows);
+    for (auto & column : additional_columns)
+        column.column = column.column->filter(*rows, num_selected_rows);
+
+    addDummyColumnWithRowCount(additional_columns, num_selected_rows);
+
+    Columns selected_columns(columns.size());
+    for (size_t pos = 0; pos < columns.size(); ++pos)
+    {
+        if (columns[pos])
+            selected_columns[pos] = columns[pos]->filter(*rows, num_selected_rows);
+    }
+
+    range_reader.getReader()->evaluateMissingDefaults(additional_columns, selected_columns, types, positions);
+
+    for (size_t pos : *positions)
+    {
+        auto column = IColumn::mutate(recursiveRemoveSparse(selected_columns[pos]->convertToFullColumnIfConst()));
+        column->expand(*rows, /*inverted=*/ false);
+        columns[pos] = std::move(column);
+    }
 }
 
 void MergeTreeReadersChain::executePrewhereActions(
@@ -780,8 +1494,23 @@ void MergeTreeReadersChain::addPatchVirtuals(Block & to, const Block & from) con
 Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_header, ReadResult & read_result)
 {
     /// Sort-key columns of MergeOnKey patches are required for key comparisons but may be missing on disk.
+    auto & first_reader = range_readers.front();
+    auto * merge_tree_reader = first_reader.getReader();
+
     bool should_evaluate_missing_defaults = false;
-    range_readers.front().getReader()->fillMissingColumns(read_result.columns, should_evaluate_missing_defaults, read_result.num_rows);
+    merge_tree_reader->fillMissingColumns(read_result.columns, should_evaluate_missing_defaults, read_result.num_rows);
+
+    /// The alter conversions are performed later, so the columns still have their types in the part.
+    Block header_before_conversions = result_header;
+    DataTypes types_before_conversions;
+    types_before_conversions.reserve(result_header.columns());
+
+    for (const auto & name_and_type : merge_tree_reader->getColumns())
+    {
+        size_t pos = types_before_conversions.size();
+        types_before_conversions.push_back(merge_tree_reader->getColumnTypeBeforeConversions(pos, name_and_type.type));
+        header_before_conversions.getByPosition(pos).type = types_before_conversions.back();
+    }
 
     if (should_evaluate_missing_defaults)
     {
@@ -818,7 +1547,7 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
         if (has_missing_key_columns)
         {
             auto columns_with_defaults = read_result.columns;
-            evaluateMissingDefaults(range_readers.front(), read_result, /*previous_header=*/ {}, columns_with_defaults);
+            evaluateMissingDefaults(first_reader, read_result, /*previous_header=*/ {}, columns_with_defaults, types_before_conversions);
 
             for (size_t pos = 0; pos < num_columns; ++pos)
             {
@@ -828,7 +1557,7 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
         }
     }
 
-    auto main_block = result_header.cloneWithColumns(read_result.columns);
+    auto main_block = header_before_conversions.cloneWithColumns(read_result.columns);
 
     /// Materialize the sort-key result columns of MergeOnKey patches on `main_block` once per main block.
     for (const auto & patch_reader : patch_readers)
@@ -845,7 +1574,7 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
 
         if (patch.sorting_key->expression && std::ranges::any_of(patch.sorting_key->column_names, is_missing))
         {
-            auto block_for_key = result_header.cloneWithColumns(read_result.columns);
+            auto block_for_key = header_before_conversions.cloneWithColumns(read_result.columns);
             patch.sorting_key->expression->execute(block_for_key);
 
             for (const auto & name : patch.sorting_key->column_names)
@@ -895,14 +1624,14 @@ void MergeTreeReadersChain::readPatches(const Block & result_header, std::vector
     }
 }
 
-ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & header, const Columns & columns) const
+ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(
+    const Block & header_before_conversions, const Block & header, const Columns & columns) const
 {
     ColumnsForPatches res;
     if (patch_readers.empty())
         return res;
 
-    auto block = header.cloneWithColumns(columns);
-    using enum ColumnForPatch::Order;
+    using enum ColumnForPatch::Stage;
 
     for (const auto & patch_reader : patch_readers)
     {
@@ -913,8 +1642,9 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & head
         const auto & sorting_key_columns = patch.stored_sorting_key_columns;
         auto & columns_for_patch = res.emplace_back();
 
-        for (const auto & column : block)
+        for (size_t pos = 0; pos < header.columns(); ++pos)
         {
+            const auto & column = header.getByPosition(pos);
             if (isPatchPartSystemColumn(column.name))
                 continue;
 
@@ -929,64 +1659,394 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & head
             if (!patch_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name_in_patch))
                 continue;
 
+            const auto & type_before_conversions = header_before_conversions.getByPosition(pos).type;
+            auto type_in_patch = patch_reader->getColumnTypeInPatch(column.name);
+            if (!type_in_patch)
+                type_in_patch = patch.perform_alter_conversions ? column.type : type_before_conversions;
+
             /// Add requested column name, not the column name in patch, for correct applying patches.
             /// This column name is translated to the column name in patch in MergeTree reader.
             /// If columns is not created at this stage, it will be filled with defaults at the latest stage of reading.
-            if (!column.column)
-            {
-                columns_for_patch.emplace_back(column.name, AfterEvaluatingDefaults);
-            }
+            ///
+            /// A patch older than a pending `MODIFY COLUMN` is applied before the conversions, so that the conversion reads
+            /// the result of the update, as the mutation of `MODIFY COLUMN` does. A newer patch has the requested type.
+            if (!columns[pos])
+                columns_for_patch.push_back({column.name, AfterDefaults, type_in_patch, column.type});
             else if (patch.perform_alter_conversions)
-            {
-                columns_for_patch.emplace_back(column.name, AfterConversions);
-            }
+                columns_for_patch.push_back({column.name, AfterConversions, type_in_patch, column.type});
+            else if (type_in_patch->equals(*type_before_conversions))
+                columns_for_patch.push_back({column.name, Direct, type_in_patch, type_before_conversions});
             else
-            {
-                columns_for_patch.emplace_back(column.name, BeforeConversions);
-            }
+                columns_for_patch.push_back({column.name, Normalized, type_in_patch, column.type});
+        }
+    }
+
+    /// A column with `Normalized` patches is converted alone to one type, in which all of them are applied: the requested
+    /// type, holding NULLs if the column or one of the patches has them and the requested type does not, so that the
+    /// conversion to the requested type replaces them by the DEFAULT.
+    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<ColumnForPatch *>> normalized_patches;
+    for (auto & columns_for_patch : res)
+    {
+        for (auto & column_for_patch : columns_for_patch)
+        {
+            if (column_for_patch.stage == Normalized)
+                normalized_patches[column_for_patch.column_name].push_back(&column_for_patch);
+        }
+    }
+
+    for (const auto & [column_name, patches_of_column] : normalized_patches)
+    {
+        size_t pos = header.getPositionByName(column_name);
+        const auto & type = header.getByPosition(pos).type;
+        const auto & type_before_conversions = header_before_conversions.getByPosition(pos).type;
+
+        bool has_nulls = isNullableOrLowCardinalityNullable(type_before_conversions);
+        for (const auto * column_for_patch : patches_of_column)
+            has_nulls |= isNullableOrLowCardinalityNullable(column_for_patch->type_in_patch);
+
+        auto applied_type = type;
+        auto stage = Normalized;
+        if (has_nulls && !isNullableOrLowCardinalityNullable(type))
+        {
+            auto type_with_nulls = makeNullableOrLowCardinalityNullableSafe(type);
+            if (canContainNull(*type_with_nulls))
+                applied_type = std::move(type_with_nulls);
+            /// The NULLs of the column cannot be kept until the conversion: the patches are applied after it.
+            else if (isNullableOrLowCardinalityNullable(type_before_conversions))
+                stage = AfterConversions;
+        }
+
+        for (auto * column_for_patch : patches_of_column)
+        {
+            column_for_patch->stage = stage;
+            column_for_patch->applied_type = applied_type;
         }
     }
 
     return res;
 }
 
+void MergeTreeReadersChain::forgetDerivedColumnsChangedByStep(ReadResult & result, size_t reader_index) const
+{
+    if (result.derived_columns.empty() || reader_index >= columns_changed_by_step.size() || columns_changed_by_step[reader_index].empty())
+        return;
+
+    const auto & changed = columns_changed_by_step[reader_index];
+    result.derived_columns.remove_if([&](const NameAndTypePair & column) { return changed.contains(column.getNameInStorage()); });
+}
+
+String MergeTreeReadersChain::getNameInStorage(const String & name) const
+{
+    auto it = name_in_storage_by_read_name.find(name);
+    return it != name_in_storage_by_read_name.end() ? it->second : name;
+}
+
+void MergeTreeReadersChain::markPatchesKeepingDefaults(
+    size_t reader, ColumnsForPatch & columns_for_patch, const Block & header, const VectorWithMemoryTracking<NameAndTypePair> & columns) const
+{
+    using enum ColumnForPatch::Stage;
+    if (patch_readers[reader]->getPatchPart().perform_alter_conversions)
+        return;
+
+    /// See `executeActionsBeforePrewhere`.
+    for (auto & column_for_patch : columns_for_patch)
+    {
+        if (column_for_patch.stage != AfterDefaults)
+            continue;
+
+        const auto & requested = columns.at(header.getPositionByName(column_for_patch.column_name));
+        if (requested.isSubcolumn())
+        {
+            auto type_of_column_in_patch = patch_readers[reader]->getColumnTypeInPatch(requested.getNameInStorage());
+            if (type_of_column_in_patch && type_of_column_in_patch->isNullable()
+                && !isNullableOrLowCardinalityNullable(requested.getTypeInStorage()))
+            {
+                column_for_patch.column_of_subcolumn_in_patch.emplace(requested.getNameInStorage(), type_of_column_in_patch);
+            }
+        }
+
+        if (!column_for_patch.column_of_subcolumn_in_patch
+            && (!isNullableOrLowCardinalityNullable(column_for_patch.type_in_patch) || isNullableOrLowCardinalityNullable(requested.type)))
+            continue;
+
+        column_for_patch.nulls_to_default = true;
+    }
+}
+
+void MergeTreeReadersChain::applyWindowPatches(
+    const Block & header,
+    Columns & columns,
+    ReadResult & result,
+    size_t reader_index,
+    std::optional<UInt64> min_version,
+    std::optional<UInt64> max_version,
+    NameSet & patched_columns_in_storage) const
+{
+    using enum ColumnForPatch::Stage;
+    auto columns_for_patches = getColumnsForPatches(header, header, columns);
+
+    /// A later step overwrites these columns before reading them, so their patches are discarded and a pre-`MODIFY` one
+    /// may not convert to the column's type.
+    if (reader_index < columns_without_patches_after_step.size() && !columns_without_patches_after_step[reader_index].empty())
+    {
+        const auto & without_patches = columns_without_patches_after_step[reader_index];
+        for (auto & columns_for_patch : columns_for_patches)
+            std::erase_if(columns_for_patch, [&](const ColumnForPatch & column) { return without_patches.contains(column.column_name); });
+    }
+
+    bool has_normalized = false;
+    for (const auto & columns_for_patch : columns_for_patches)
+    {
+        for (const auto & column_for_patch : columns_for_patch)
+        {
+            patched_columns_in_storage.insert(getNameInStorage(column_for_patch.column_name));
+            has_normalized |= column_for_patch.stage == Normalized;
+        }
+    }
+
+    /// A patch older than a pending `MODIFY COLUMN` in the type of the column is applied as it is.
+    applyPatches(
+        header, columns, result.patch_versions_block, min_version, max_version, columns_for_patches,
+        {Direct, AfterConversions, AfterDefaults}, result.columns_for_patches);
+
+    if (!has_normalized)
+        return;
+
+    /// A patch older than a pending `MODIFY COLUMN` in another type: the column is converted to the type the patch is applied
+    /// in, which may keep its NULLs, patched, and converted back, a NULL becoming the `DEFAULT`, which may read the other
+    /// columns, as the conversion of a stored column does.
+    Block normalized_header = header;
+    NamesAndTypesList types_to_convert_back;
+    NameSet columns_with_nulls_to_default;
+
+    for (const auto & columns_for_patch : columns_for_patches)
+    {
+        for (const auto & column_for_patch : columns_for_patch)
+        {
+            if (column_for_patch.stage != Normalized)
+                continue;
+
+            size_t pos = header.getPositionByName(column_for_patch.column_name);
+            auto & column = normalized_header.getByPosition(pos);
+            if (column.type->equals(*column_for_patch.applied_type))
+                continue;
+
+            const auto & type = header.getByPosition(pos).type;
+            columns[pos] = castColumn({columns[pos], type, column.name}, column_for_patch.applied_type);
+            column.type = column_for_patch.applied_type;
+            types_to_convert_back.emplace_back(column.name, type);
+
+            if (canContainNull(*column_for_patch.applied_type) && !isNullableOrLowCardinalityNullable(type))
+                columns_with_nulls_to_default.insert(column.name);
+        }
+    }
+
+    applyPatches(
+        normalized_header, columns, result.patch_versions_block, min_version, max_version, columns_for_patches,
+        {Normalized}, result.columns_for_patches);
+
+    if (types_to_convert_back.empty())
+        return;
+
+    /// The `DEFAULT` may read any column of the block, and the ones a step projected out.
+    Block block = normalized_header.cloneWithColumns(columns);
+    const auto & result_header = range_readers[reader_index].getSampleBlock();
+    for (size_t pos = 0; pos < result_header.columns() && pos < result.columns.size(); ++pos)
+    {
+        const auto & column = result_header.getByPosition(pos);
+        if (!block.has(column.name) && result.columns[pos])
+            block.insert({result.columns[pos], column.type, column.name});
+    }
+    for (const auto & column : result.additional_columns)
+    {
+        if (!block.has(column.name))
+            block.insert(column);
+    }
+
+    range_readers[reader_index].getReader()->performConversionsWithDefaults(block, types_to_convert_back, columns_with_nulls_to_default);
+
+    for (const auto & column : types_to_convert_back)
+        columns[header.getPositionByName(column.name)] = block.getByName(column.name).column;
+}
+
+void MergeTreeReadersChain::rebuildDerivedColumns(ReadResult & result, size_t reader_index, std::optional<UInt64> max_version) const
+{
+    const auto & result_header = range_readers[reader_index].getSampleBlock();
+
+    /// The derived columns are built again from a block of all the columns: they may read each other and the ones a step
+    /// projected out into `additional_columns`.
+    Block block = result_header.cloneWithColumns(result.columns);
+    size_t num_result_columns = block.columns();
+    for (const auto & column : result.additional_columns)
+    {
+        if (!block.has(column.name))
+            block.insert(column);
+    }
+
+    NameSet derived_names;
+    for (const auto & column : result.derived_columns)
+    {
+        if (block.has(column.name))
+            derived_names.insert(column.name);
+    }
+
+    if (derived_names.empty())
+        return;
+
+    NamesAndTypesList columns_list;
+    VectorWithMemoryTracking<size_t> positions;
+    Columns columns = block.getColumns();
+
+    for (size_t pos = 0; pos < block.columns(); ++pos)
+    {
+        const auto & column = block.getByPosition(pos);
+        auto derived = std::ranges::find_if(result.derived_columns, [&](const auto & d) { return d.name == column.name; });
+        if (derived != result.derived_columns.end())
+        {
+            columns_list.push_back(*derived);
+            positions.push_back(pos);
+            columns[pos] = nullptr;
+
+            auto version_name = PartDataVersionColumn::name + "_" + column.name;
+            if (result.patch_versions_block.has(version_name))
+                result.patch_versions_block.erase(version_name);
+        }
+        else
+        {
+            columns_list.emplace_back(column.name, column.type);
+        }
+    }
+
+    const auto * reader = range_readers[reader_index].getReader();
+    Block header = block.cloneEmpty();
+
+    ColumnsForPatches columns_for_patches;
+    NameSet patched_columns;
+
+    if (!patch_readers.empty())
+    {
+        columns_for_patches = getColumnsForPatches(header, header, columns);
+        VectorWithMemoryTracking<NameAndTypePair> columns_vector(columns_list.begin(), columns_list.end());
+
+        for (size_t i = 0; i < columns_for_patches.size(); ++i)
+        {
+            std::erase_if(columns_for_patches[i], [&](const ColumnForPatch & column) { return !derived_names.contains(column.column_name); });
+            markPatchesKeepingDefaults(i, columns_for_patches[i], header, columns_vector);
+
+            for (const auto & column_for_patch : columns_for_patches[i])
+                patched_columns.insert(column_for_patch.column_name);
+        }
+    }
+
+    auto waves = reader->getWavesOfDefaults(columns_list, positions, patched_columns);
+    VectorWithMemoryTracking<NameAndTypePair> columns_vector(columns_list.begin(), columns_list.end());
+
+    auto evaluate = [&](Columns & evaluated_columns, const VectorWithMemoryTracking<size_t> & evaluated_positions, const IColumn::Filter * rows)
+    {
+        size_t num_rows = rows ? countBytesInFilter(*rows) : result.num_rows;
+
+        Block inputs;
+        for (size_t pos = 0; pos < evaluated_columns.size(); ++pos)
+        {
+            if (!evaluated_columns[pos])
+                continue;
+
+            const auto & column = header.getByPosition(pos);
+            inputs.insert({rows ? evaluated_columns[pos]->filter(*rows, num_rows) : evaluated_columns[pos], column.type, column.name});
+        }
+
+        NamesAndTypesList to_evaluate;
+        for (size_t pos : evaluated_positions)
+        {
+            const auto & column = header.getByPosition(pos);
+            inputs.insert({column.type->createColumnConstWithDefaultValue(num_rows), column.type, column.name});
+            to_evaluate.push_back(columns_vector[pos]);
+        }
+
+        reader->evaluateDefaults(inputs, to_evaluate);
+
+        for (size_t pos : evaluated_positions)
+        {
+            auto column = inputs.getByName(header.getByPosition(pos).name).column;
+            if (rows)
+            {
+                auto expanded = IColumn::mutate(recursiveRemoveSparse(column->convertToFullColumnIfConst()));
+                expanded->expand(*rows, /*inverted=*/ false);
+                column = std::move(expanded);
+            }
+            evaluated_columns[pos] = std::move(column);
+        }
+    };
+
+    if (patched_columns.empty())
+    {
+        for (const auto & wave : waves)
+            evaluate(columns, wave, nullptr);
+    }
+    else
+    {
+        evaluateWavesWithPatches(
+            header, columns, waves, columns_for_patches, result.patch_versions_block, max_version, result.columns_for_patches,
+            result.num_rows, evaluate);
+    }
+
+    for (size_t pos = 0; pos < num_result_columns; ++pos)
+        result.columns[pos] = columns[pos];
+
+    for (size_t pos = num_result_columns; pos < columns.size(); ++pos)
+        result.additional_columns.getByName(header.getByPosition(pos).name).column = columns[pos];
+}
+
 void MergeTreeReadersChain::applyPatchesAfterReader(ReadResult & result, size_t reader_index)
 {
-    if (patch_readers.empty() || result.num_rows == 0 || result.columns.empty())
+    if (result.num_rows == 0 || result.columns.empty())
         return;
 
     auto & current_reader = range_readers.at(reader_index);
+    const auto & result_header = current_reader.getSampleBlock();
 
-    std::optional<UInt64> min_version = getMaxPatchVersionForStep(current_reader);
+    std::optional<UInt64> min_version;
     std::optional<UInt64> max_version;
+    NameSet changed_columns;
 
-    if (reader_index + 1 != range_readers.size())
-        max_version = getMaxPatchVersionForStep(range_readers[reader_index + 1]);
-
-    if (min_version == max_version)
-        return;
-
-    if (min_version.has_value())
+    if (!patch_readers.empty())
     {
-        for (auto & column : result.patch_versions_block)
-            column.column = ColumnUInt64::create(result.patch_versions_block.rows(), *min_version);
+        min_version = getMaxPatchVersionForStep(current_reader);
+        if (reader_index + 1 != range_readers.size())
+            max_version = getMaxPatchVersionForStep(range_readers[reader_index + 1]);
     }
 
-    const auto & result_header = current_reader.getSampleBlock();
-    auto columns_for_patches = getColumnsForPatches(result_header, result.columns);
+    if (!patch_readers.empty() && min_version != max_version)
+    {
+        if (min_version.has_value())
+        {
+            for (auto & column : result.patch_versions_block)
+                column.column = ColumnUInt64::create(result.patch_versions_block.rows(), *min_version);
+        }
 
-    using enum ColumnForPatch::Order;
-    std::set<ColumnForPatch::Order> suitable_orders = {AfterConversions, AfterEvaluatingDefaults};
+        applyWindowPatches(result_header, result.columns, result, reader_index, min_version, max_version, changed_columns);
 
-    applyPatches(
-        result_header,
-        result.columns,
-        result.patch_versions_block,
-        min_version,
-        max_version,
-        columns_for_patches,
-        suitable_orders,
-        result.columns_for_patches);
+        /// A step's action may have projected a column out of the result into `additional_columns`, where it is kept for
+        /// the `DEFAULT` expressions of later steps. The patches apply to it there as well.
+        if (!result.derived_columns.empty() && !result.additional_columns.empty())
+        {
+            auto additional_header = result.additional_columns.cloneEmpty();
+            auto additional_columns = result.additional_columns.getColumns();
+            applyWindowPatches(additional_header, additional_columns, result, reader_index, min_version, max_version, changed_columns);
+            result.additional_columns.setColumns(additional_columns);
+        }
+    }
+
+    if (result.derived_columns.empty())
+        return;
+
+    if (reader_index < columns_changed_by_step.size())
+        changed_columns.insert(columns_changed_by_step[reader_index].begin(), columns_changed_by_step[reader_index].end());
+
+    /// A derived column built from a column changed here would hold a stale value: all the derived columns are built again,
+    /// so that they still agree with each other.
+    if (!changed_columns.empty() && current_reader.getReader()->defaultsReadAnyOf(result.derived_columns, changed_columns))
+        rebuildDerivedColumns(result, reader_index, max_version);
 }
 
 void MergeTreeReadersChain::applyPatches(
@@ -996,7 +2056,7 @@ void MergeTreeReadersChain::applyPatches(
     std::optional<UInt64> min_version,
     std::optional<UInt64> max_version,
     const ColumnsForPatches & columns_for_patches,
-    const std::set<ColumnForPatch::Order> & suitable_orders,
+    const SetWithMemoryTracking<ColumnForPatch::Stage> & suitable_stages,
     const Block & additional_columns) const
 {
     if (patch_readers.empty() || result_columns.empty())
@@ -1030,10 +2090,17 @@ void MergeTreeReadersChain::applyPatches(
             continue;
 
         Names updated_columns;
-        for (const auto & columns_for_patch : columns_for_patches[i])
+        for (const auto & column_for_patch : columns_for_patches[i])
         {
-            if (suitable_orders.contains(columns_for_patch.order))
-                updated_columns.push_back(columns_for_patch.column_name);
+            if (suitable_stages.contains(column_for_patch.stage) && !column_for_patch.nulls_to_default)
+            {
+                /// The header tells the types the patched columns have: the patch is cast to that type.
+                chassert(!result_block.getByName(column_for_patch.column_name).column || columnHasClassOfType(
+                    *result_block.getByName(column_for_patch.column_name).column,
+                    *result_block.getByName(column_for_patch.column_name).type));
+
+                updated_columns.push_back(column_for_patch.column_name);
+            }
         }
 
         if (!updated_columns.empty())
@@ -1053,6 +2120,113 @@ void MergeTreeReadersChain::applyPatches(
 
     result_columns = result_block.getColumns();
     result_columns.resize(result_header.columns());
+}
+
+
+void MergeTreeReadersChain::applyPatchesKeepingDefaults(
+    const Block & header,
+    Columns & columns,
+    const Columns & defaults,
+    Block & versions_block,
+    std::optional<UInt64> max_version,
+    const ColumnsForPatches & columns_for_patches,
+    ColumnForPatch::Stage stage,
+    const Block & additional_columns,
+    MapWithMemoryTracking<String, IColumn::Filter> * rows_with_defaults) const
+{
+    UInt64 source_data_version = patch_readers.front()->getPatchPart().source_data_version;
+
+    /// One patch reader at a time, because each one writes the column in its own type: the patch is applied to a scratch
+    /// column of that type, which keeps its NULLs, and the rows it wrote are merged into the column.
+    for (size_t i = 0; i < patch_readers.size(); ++i)
+    {
+        ColumnsForPatches selected(patch_readers.size());
+        for (const auto & column_for_patch : columns_for_patches[i])
+        {
+            if (column_for_patch.stage == stage && column_for_patch.nulls_to_default)
+            {
+                auto & column = selected[i].emplace_back(column_for_patch);
+                column.nulls_to_default = false;
+                column.applied_type = column.type_in_patch;
+            }
+        }
+
+        if (selected[i].empty())
+            continue;
+
+        Block scratch_header = header;
+        Columns current(columns.size());
+        VectorWithMemoryTracking<IColumn::Versions> versions_before;
+
+        for (const auto & column_for_patch : selected[i])
+        {
+            size_t pos = header.getPositionByName(column_for_patch.column_name);
+            size_t num_rows = columns[pos]->size();
+
+            const auto & versions = addDataVersionForColumn(versions_block, column_for_patch.column_name, num_rows, source_data_version);
+            versions_before.emplace_back(versions.begin(), versions.end());
+
+            current[pos] = columns[pos];
+            columns[pos] = column_for_patch.type_in_patch->createColumnConstWithDefaultValue(num_rows)->convertToFullColumnIfConst();
+            scratch_header.getByPosition(pos).type = column_for_patch.type_in_patch;
+        }
+
+        applyPatches(scratch_header, columns, versions_block, /*min_version=*/ {}, max_version, selected, {stage}, additional_columns);
+
+        /// A subcolumn takes the NULLs of its column in the patch, which is patched on a scratch column too.
+        MapWithMemoryTracking<String, ColumnPtr> null_maps;
+        std::optional<Block> virtuals_for_columns_of_subcolumns;
+
+        for (const auto & column_for_patch : selected[i])
+        {
+            if (!column_for_patch.column_of_subcolumn_in_patch)
+                continue;
+
+            const auto & column_in_patch = *column_for_patch.column_of_subcolumn_in_patch;
+            if (null_maps.contains(column_in_patch.name))
+                continue;
+
+            if (!virtuals_for_columns_of_subcolumns)
+            {
+                virtuals_for_columns_of_subcolumns = additional_columns;
+                addPatchVirtuals(*virtuals_for_columns_of_subcolumns, scratch_header.cloneWithColumns(columns));
+            }
+
+            size_t num_rows = columns[header.getPositionByName(column_for_patch.column_name)]->size();
+            Block header_of_column{ColumnWithTypeAndName{column_in_patch.type, column_in_patch.name}};
+            Columns column_of_subcolumn{column_in_patch.type->createColumnConstWithDefaultValue(num_rows)->convertToFullColumnIfConst()};
+
+            ColumnsForPatches selected_column(patch_readers.size());
+            selected_column[i].push_back({column_in_patch.name, stage, column_in_patch.type, column_in_patch.type});
+
+            Block versions_of_column;
+            applyPatches(header_of_column, column_of_subcolumn, versions_of_column, /*min_version=*/ {}, max_version,
+                selected_column, {stage}, *virtuals_for_columns_of_subcolumns);
+
+            auto full_column = removeSpecialRepresentations(column_of_subcolumn.front()->convertToFullColumnIfConst());
+            null_maps.emplace(column_in_patch.name, assert_cast<const ColumnNullable &>(*full_column).getNullMapColumnPtr());
+        }
+
+        for (size_t j = 0; j < selected[i].size(); ++j)
+        {
+            const auto & column_for_patch = selected[i][j];
+            size_t pos = header.getPositionByName(column_for_patch.column_name);
+            const auto & versions = addDataVersionForColumn(
+                versions_block, column_for_patch.column_name, versions_before[j].size(), source_data_version);
+
+            ColumnPtr null_map;
+            if (column_for_patch.column_of_subcolumn_in_patch)
+                null_map = null_maps.at(column_for_patch.column_of_subcolumn_in_patch->name);
+
+            IColumn::Filter unused_rows_with_defaults;
+            auto & rows_with_defaults_of_column = rows_with_defaults ? (*rows_with_defaults)[column_for_patch.column_name] : unused_rows_with_defaults;
+            rows_with_defaults_of_column.resize_fill(versions.size(), 0);
+
+            columns[pos] = mergePatchedRows(
+                current[pos], columns[pos], column_for_patch.type_in_patch, null_map, defaults[pos],
+                header.getByPosition(pos).type, versions_before[j], versions, rows_with_defaults_of_column);
+        }
+    }
 }
 
 }
