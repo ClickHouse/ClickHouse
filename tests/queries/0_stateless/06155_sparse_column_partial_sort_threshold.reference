@@ -1,9 +1,11 @@
 t_threshold_full	f	Default
 t_threshold_full	n	Default
 t_threshold_full	s	Default
+t_threshold_full	x	Default
 t_threshold_sparse	f	Sparse
 t_threshold_sparse	n	Sparse
 t_threshold_sparse	s	Sparse
+t_threshold_sparse	x	Sparse
 s asc, 1600	1
 s desc, 1600	1
 n asc, 1600	1
@@ -12,7 +14,7 @@ f asc, 1600	1
 f desc, 1600	1
 f asc nulls first, 1600	1
 x asc, 1600	1
-x desc nulls first, 1600	1
+x desc, 1600	1
 s asc, 4000	1
 s desc, 4000	1
 n asc, 4000	1
@@ -21,7 +23,9 @@ f asc, 4000	1
 f desc, 4000	1
 f asc nulls first, 4000	1
 x asc, 4000	1
-x desc nulls first, 4000	1
+x desc, 4000	1
+x asc nulls first, 5000	1
+x desc nulls first, 5000	1
 s desc, n	1
 981
 981
@@ -33,3 +37,9 @@ s desc, n	1
 -455
 -455
 -455
+481
+481
+481
+481
+481
+5000	0
