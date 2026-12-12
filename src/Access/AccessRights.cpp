@@ -115,8 +115,7 @@ namespace
                 if (count_elements_with_diff_columns == 1)
                 {
                     auto element = sorted[i];
-                    /// The deprecated source privileges are read back as `READ, WRITE` grants, so they are never written;
-                    /// `READ, WRITE ON *` implies them (see `ContextAccess::addImplicitAccessRights`).
+                    /// Not written: deprecated source privileges parse back as `READ, WRITE`, and `READ, WRITE ON *` implies them.
                     const AccessFlags deprecated_source_flags = AccessFlags::allDeprecatedSourceFlags();
                     element.access_flags -= deprecated_source_flags;
                     if (element.access_flags)
