@@ -13,6 +13,7 @@
 #include <Analyzer/TableNode.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
@@ -196,8 +197,8 @@ StorageMongoDB::StorageMongoDB(
 VirtualColumnsDescription StorageMongoDB::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -1050,7 +1051,7 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
         /// hold matches nothing. A member whose conversion loses part of the value is refused like a lossy
         /// bound; `$nin` only returns more rows, which the `WHERE` drops, so it keeps the member.
         /// `fieldAsBSONValue` writes no wide integer, so the members of a wide integer column are written as `Int64`s.
-        const DataTypePtr member_type = isWideInteger(column_type) ? std::make_shared<DataTypeInt64>() : column_type;
+        const DataTypePtr member_type = isWideInteger(column_type) ? make_intrusive<DataTypeInt64>() : column_type;
         Array converted_elements;
         converted_elements.reserve(elements.size());
         for (size_t i = 0; i < elements.size(); ++i)
@@ -1096,14 +1097,14 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
         }
 
         const_value = std::move(converted_elements);
-        column_type = std::make_shared<DataTypeArray>(member_type);
+        column_type = make_intrusive<DataTypeArray>(member_type);
         const_type = column_type;
     }
 
     /// Conversion is required because MongoDB cannot perform implicit cast and the result of WHERE clause may be incorrect.
     /// But implicit conversion between numbers works well and doesn't affect the result of WHERE clause.
     /// `fieldAsBSONValue` writes no wide integer, so a bound of a wide integer column is written as an `Int64`.
-    const DataTypePtr bound_type = isWideInteger(column_type) ? std::make_shared<DataTypeInt64>() : column_type;
+    const DataTypePtr bound_type = isWideInteger(column_type) ? make_intrusive<DataTypeInt64>() : column_type;
     if ((!const_type->equals(*column_type) || boolDiffers(const_type, column_type)) && (!is_const_number || !is_column_number))
     {
         /// The constant becomes an exact filter bound; a lossy one is refused like any other predicate MongoDB cannot take.
@@ -1123,7 +1124,7 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
     else if (isWideInteger(const_type))
     {
         /// A number compares with any numeric column as it is, but a wide integer is written as an `Int64` too.
-        const DataTypePtr int64_type = std::make_shared<DataTypeInt64>();
+        const DataTypePtr int64_type = make_intrusive<DataTypeInt64>();
         auto converted_value = tryConvertFieldToTypeExact(const_value, *int64_type, nullptr);
         if (converted_value.isNull())
         {
@@ -1276,6 +1277,8 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereNode(
     const JoinNode * join_node,
     bool & is_superset)
 {
+    checkStackSize();
+
     if (const auto * func = where_node->as<FunctionNode>())
         return visitWhereFunction(context, func, join_node, is_superset);
 
@@ -1619,6 +1622,7 @@ void registerStorageMongoDB(StorageFactory & factory)
     mongoDBSecretArguments(),
     {
         .source_access_type = AccessTypeObjects::Source::MONGO,
+        .named_collection_argument = true,
     },
     Documentation{
         .description = R"DOCS_MD(
