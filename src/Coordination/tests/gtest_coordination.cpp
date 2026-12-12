@@ -3273,4 +3273,46 @@ TEST(KeeperDispatcher, FullRequestQueueWaiterGivesUpOnShutdown)
     dispatcher.drainAndCheckQueues(/*closed_all_connections=*/ true);
 }
 
+/// `clusterUpdateThread` retries an action that is not `Accepted` at the head of its queue, so a transfer
+/// to the server that already leads must be `Accepted`.
+TEST(KeeperServer, TransferLeadershipToCurrentLeaderIsAccepted)
+{
+    ChangelogDirTest dir{"./transfer_leadership_to_leader_logs"};
+
+    /// Raft port 0 is picked by the OS. No client port: one equal to the raft port is refused.
+    std::string xml = R"(<clickhouse><keeper_server>
+        <server_id>1</server_id>
+        <create_snapshot_on_exit>false</create_snapshot_on_exit>
+        <raft_configuration><server>
+            <id>1</id><hostname>localhost</hostname><port>0</port>
+        </server></raft_configuration>
+    </keeper_server></clickhouse>)";
+    std::stringstream stream(xml); // NOLINT(readability-isolate-declaration)
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+
+    auto keeper_context = ::makeKeeperContext(false);
+    keeper_context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", dir.path));
+    keeper_context->setSnapshotDisk(std::make_shared<DB::DiskLocal>("SnapshotDisk", dir.path));
+    keeper_context->setStateFileDisk(std::make_shared<DB::DiskLocal>("StateFile", dir.path));
+
+    DB::SnapshotsQueue snapshots_queue{1};
+    DB::KeeperSnapshotManagerS3 snapshot_s3;
+    DB::KeeperServer server(
+        DB::KeeperConfiguration::loadFromConfig(*config, true),
+        *config,
+        [](DB::KeeperResponseForSession) {},
+        snapshots_queue,
+        keeper_context,
+        snapshot_s3,
+        [](uint64_t, const DB::KeeperRequestForSession &, int32_t) {});
+
+    server.startup(*config);
+    SCOPE_EXIT(server.shutdown());
+    server.waitInit();
+    ASSERT_TRUE(server.isLeader());
+
+    EXPECT_EQ(server.applyConfigUpdate(DB::TransferLeadership{1}), DB::KeeperServer::ConfigUpdateState::Accepted);
+    EXPECT_TRUE(server.isLeader());
+}
+
 #endif

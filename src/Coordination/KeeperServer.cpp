@@ -1601,6 +1601,10 @@ KeeperServer::ConfigUpdateState KeeperServer::applyConfigUpdate(
     }
     if (const auto * transfer_leader = std::get_if<TransferLeadership>(&action))
     {
+        /// `request_leadership` returns false when the target already is the leader
+        if (raft_instance->get_leader() == transfer_leader->target_server_id)
+            return Accepted;
+
         if (raft_instance->request_leadership(transfer_leader->target_server_id))
             return Accepted;
         else
