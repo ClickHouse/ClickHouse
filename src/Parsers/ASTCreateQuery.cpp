@@ -164,7 +164,10 @@ void ASTStorage::readJSON(const Poco::JSON::Object & json)
 
     child = r.readExpressionChild("primary_key");
     if (child)
+    {
+        rejectStorageOrderByElements(*child, "primary_key");
         set(primary_key, child);
+    }
 
     child = r.readExpressionChild("order_by");
     if (child)
@@ -198,6 +201,9 @@ void ASTStorage::readJSON(const Poco::JSON::Object & json)
                 || (previous_key->children.size() == 2 && !is_expression(previous_key->children[1])))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "`previous_keys` must be a list of lists of one or two expressions during AST JSON deserialization");
+        for (const auto & previous_key : child->children)
+            if (previous_key->children.size() == 2)
+                rejectStorageOrderByElements(*previous_key->children[1], "previous_keys");
         set(previous_keys, child);
     }
 

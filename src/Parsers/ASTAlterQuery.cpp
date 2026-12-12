@@ -301,6 +301,8 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
     readTypedChild.operator()<ASTIdentifier>("column", column);
     readExprChild("order_by", order_by);
     readExprChild("primary_key", primary_key);
+    if (primary_key)
+        rejectStorageOrderByElements(*primary_key, "primary_key");
     readExprChild("sample_by", sample_by);
     readTypedChild.operator()<ASTIndexDeclaration>("index_decl", index_decl);
     readTypedChild.operator()<ASTIdentifier>("index", index);

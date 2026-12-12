@@ -367,4 +367,10 @@ bool isBareSelectQuery(const IAST * node);
 /// `INTO OUTFILE`, `FORMAT`, `SETTINGS` and compression, which `ASTQueryWithOutput` carries.
 bool hasQueryOutputOptions(const IAST * node);
 
+/// Throw `BAD_ARGUMENTS` if a restored `PRIMARY KEY` expression has an `ASTStorageOrderByElement` anywhere in it.
+/// The parser builds every `PRIMARY KEY` (of `CREATE`, of `PREVIOUS PRIMARY KEY` and of `ALTER ... MODIFY PRIMARY KEY`)
+/// with a plain expression parser, so an element with a direction (`x DESC`) can only come from malformed
+/// `clickhouse_json`, and it would be stored in the table definition as parser-impossible `PRIMARY KEY x DESC`.
+void rejectStorageOrderByElements(const IAST & ast, const char * key);
+
 }
