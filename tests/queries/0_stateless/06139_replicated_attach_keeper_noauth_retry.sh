@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-ordinary-database
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-ordinary-database, no-parallel
 # Tag zookeeper: the subject is ReplicatedMergeTree initialization against Keeper.
 # Tag no-shared-merge-tree: SharedMergeTree has no ReplicatedMergeTreeAttachThread, so the
 #   initialization retry under test does not exist with the engine substituted.
@@ -7,6 +7,8 @@
 #   UUID, which a Replicated database rejects.
 # Tag no-ordinary-database: the same explicit UUID is rejected with INCORRECT_QUERY by
 #   InterpreterCreateQuery::assertOrSetUUID unless the database engine is Atomic.
+# Tag no-parallel: the ZNOAUTH below is a hardware error, which ends the server's own Keeper session
+#   (ZooKeeper::receiveEvent), and every test running at the same time uses that session.
 
 # A Keeper error that `Coordination::isHardwareError` reports as a hardware error (ZNOAUTH is in that
 # list, src/Common/ZooKeeper/IKeeper.cpp) must not end the initialization of a replica:

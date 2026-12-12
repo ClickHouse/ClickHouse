@@ -30,7 +30,7 @@ void GPUPinnedBatches::add(const ColumnBlock & block)
         = block.stream == MergeTreeCompressedColumnsReader::Stream::Sizes ? column.sizes : column.values;
 
     const auto & compressed = block.block;
-    stream_of_column.append(compressed.method, compressed.payload, compressed.decompressed_bytes, block.skipped, block.kept);
+    stream_of_column.append(compressed.data, compressed.decompressed_bytes, block.skipped, block.kept);
 }
 
 GPU::GPUFuture<GPU::GPUDeviceBatch> GPUPinnedBatches::send(size_t rows)
