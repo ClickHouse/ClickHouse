@@ -91,14 +91,15 @@ ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 
 ### 名前付きコレクションのパラメータ {#named-collection-parameters}
 
-| パラメータ         | 型      | デフォルト  | 説明                                                                                                                                         |
-| ------------- | ------ | ------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `provider`    | String | —      | モデルプロバイダー。サポート対象: `'openai'`, `'anthropic'`。以下の注記を参照してください。                                                                                |
-| `endpoint`    | String | —      | API エンドポイント URL。                                                                                                                           |
-| `model`       | String | —      | モデル名 (例: `'gpt-4o-mini'`)。テキスト関数で使用されます。埋め込み関数 (`aiEmbed`、`aiSimilarity`) では `model` を位置引数として指定する必要があり、名前付きコレクションで `model` を指定するとエラーになります。 |
-| `api_key`     | String | —      | プロバイダーの認証用キー。省略可能: 省略した場合、認証ヘッダーは送信されないため、認証を必要としない OpenAI 互換サーバーを対象にできます。                                                                 |
-| `max_tokens`  | UInt64 | `1024` | API 呼び出しごとの出力トークン数の上限。                                                                                                                     |
-| `api_version` | String | —      | API バージョン文字列。Anthropic で使用されます (`'2023-06-01'`) 。                                                                                          |
+| パラメータ                     | 型      | デフォルト  | 説明                                                                                                                                         |
+| ------------------------- | ------ | ------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `provider`                | String | —      | モデルプロバイダー。サポート対象: `'openai'`, `'anthropic'`。以下の注記を参照してください。                                                                                |
+| `endpoint`                | String | —      | API エンドポイント URL。                                                                                                                           |
+| `model`                   | String | —      | モデル名 (例: `'gpt-4o-mini'`)。テキスト関数で使用されます。埋め込み関数 (`aiEmbed`、`aiSimilarity`) では `model` を位置引数として指定する必要があり、名前付きコレクションで `model` を指定するとエラーになります。 |
+| `api_key`                 | String | —      | プロバイダーの認証用キー。省略可能: 省略した場合、認証ヘッダーは送信されないため、認証を必要としない OpenAI 互換サーバーを対象にできます。                                                                 |
+| `max_tokens`              | UInt64 | `1024` | API 呼び出しごとの出力トークン数の上限。                                                                                                                     |
+| `api_version`             | String | —      | API バージョン文字列。Anthropic で使用されます (`'2023-06-01'`) 。                                                                                          |
+| `allow_insecure_endpoint` | Bool   | `0`    | リモートホスト上の `endpoint` に平文の `http://` を使用することを許可します。[トランスポートのセキュリティ](#transport-security)を参照してください。                                          |
 
 <Note>
   `provider = 'openai'` を設定し、`endpoint` を利用するサービスに向けることで、任意の OpenAI 互換 API (例: vLLM、Ollama、LiteLLM) を使用できます。
@@ -184,16 +185,16 @@ AI 名前付きコレクション の `endpoint` URL は、サーバーが自身
 
 この設定はサーバー全体に適用され、HTTP を使用するすべての機能に適用されることに注意してください。
 
-### 転送のセキュリティ (HTTP と HTTPS) {#transport-security}
+### トランスポートのセキュリティ (HTTP と HTTPS) {#transport-security}
 
 転送方式は、`endpoint` URL のスキームのみによって決まります。リクエストのペイロード自体がアプリケーションレベルで暗号化されることはなく、転送中データの保護はスキームに完全に依存します。
 
 * `https://` — 接続に TLS が使用されます。リクエストボディ (入力テキスト、プロンプト) と、リクエストヘッダー内の `api_key` は転送中に暗号化され、プロバイダー の certificate も検証されます。リモートの プロバイダー には必ずこちらを使用してください。
 * `http://` — 接続は**暗号化されません**。リクエストボディと `api_key` は平文で送信されます。これは、private network 上の信頼できる プロバイダー (例: ローカルの `vLLM` または `Ollama` インスタンス) に対してのみ使用してください。
 
-デフォルトでは、AI 関数はリモート host に平文でデータを送信する `endpoint` を拒否します。host がループバックでない HTTPS 以外のエンドポイント は例外を発生させます。ループバック host (`localhost`、`127.0.0.0/8`、`::1`) は対象外のため、ローカルの `http://localhost` モデル server はそのまま動作します。リモート host で平文の `http://` エンドポイント を許可するには、[`ai_function_allow_insecure_endpoint`](/ja/reference/settings/session-settings/ai-function#ai_function_allow_insecure_endpoint) を `1` に設定します。この check は [`remote_url_allow_hosts`](/ja/reference/settings/server-settings/settings/remote#remote_url_allow_hosts) とは独立しています。この設定は host の allowlist であり、URL スキームは検査しないため、許可された host を指す `http://` エンドポイント は引き続き許可されます。
+デフォルトでは、AI 関数はリモート ホスト に平文でデータを送信する `endpoint` を拒否します。ホスト がループバックでない HTTPS 以外のエンドポイント は例外を発生させます。ループバック ホスト (`localhost`、`127.0.0.0/8`、`::1`) は対象外のため、ローカルの `http://localhost` モデル サーバー はそのまま動作します。リモート ホスト で平文の `http://` エンドポイント を許可するには、名前付きコレクションで `allow_insecure_endpoint = 1` を設定します。この check は [`remote_url_allow_hosts`](/ja/reference/settings/server-settings/settings/remote#remote_url_allow_hosts) とは独立しています。この設定は ホスト の allowlist であり、URL スキームは検査しないため、許可された ホスト を指す `http://` エンドポイント は引き続き許可されます。
 
-いずれの場合も、プロバイダー は TLS 終端後の入力データを平文で受け取る点に注意してください。TLS が保護するのは、server と プロバイダー の間のネットワーク経路上のデータのみです。
+いずれの場合も、プロバイダー は TLS 終端後の入力データを平文で受け取る点に注意してください。TLS が保護するのは、サーバー と プロバイダー の間のネットワーク経路上のデータのみです。
 
 ### AI 呼び出し結果キャッシュ {#ai-call-result-cache}
 

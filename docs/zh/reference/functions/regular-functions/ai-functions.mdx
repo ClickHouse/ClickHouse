@@ -91,14 +91,15 @@ ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 
 ### 命名集合参数 {#named-collection-parameters}
 
-| 参数            | 类型     | 默认值    | 描述                                                                                                            |
-| ------------- | ------ | ------ | ------------------------------------------------------------------------------------------------------------- |
-| `provider`    | String | —      | 模型提供商。支持：`'openai'`、`'anthropic'`。请参见下方说明。                                                                    |
-| `endpoint`    | String | —      | API 端点 URL。                                                                                                   |
-| `model`       | String | —      | 模型名称 (例如 `'gpt-4o-mini'`)。由文本函数使用；嵌入向量函数 (`aiEmbed`、`aiSimilarity`) 要求将 `model` 作为位置参数，如果在命名集合中指定 `model`，则会报错。 |
-| `api_key`     | String | —      | 提供商的身份验证密钥。可选：省略时不会发送身份验证请求头，因此可以将目标指向不需要身份验证的 OpenAI 兼容服务器。                                                  |
-| `max_tokens`  | UInt64 | `1024` | 每次 API 调用可输出的最大标记数。                                                                                           |
-| `api_version` | String | —      | API 版本字符串。Anthropic 使用此参数 (`'2023-06-01'`) 。                                                                  |
+| 参数                        | 类型     | 默认值    | 描述                                                                                                              |
+| ------------------------- | ------ | ------ | --------------------------------------------------------------------------------------------------------------- |
+| `provider`                | String | —      | 模型提供商。支持：`'openai'`、`'anthropic'`。请参见下方说明。                                                                      |
+| `endpoint`                | String | —      | API 端点 URL。                                                                                                     |
+| `model`                   | String | —      | 模型名称 (例如 `'gpt-4o-mini'`)。由文本函数使用；嵌入向量函数 (`aiEmbed`、`aiSimilarity`) 要求将 `model` 作为位置参数，如果在命名集合中指定 `model`，则会报错。 |
+| `api_key`                 | String | —      | 提供商的身份验证密钥。可选：省略时不会发送身份验证请求头，因此可以将目标指向不需要身份验证的 OpenAI 兼容服务器。                                                    |
+| `max_tokens`              | UInt64 | `1024` | 每次 API 调用可输出的最大标记数。                                                                                             |
+| `api_version`             | String | —      | API 版本字符串。Anthropic 使用此参数 (`'2023-06-01'`) 。                                                                    |
+| `allow_insecure_endpoint` | Bool   | `0`    | 允许在远程主机上使用明文 `http://` `endpoint`。请参见[传输安全](#transport-security)。                                               |
 
 <Note>
   将 `provider` 设为 `'openai'`，并把 `endpoint` 指向你的服务，即可使用任何与 OpenAI 兼容的 API (例如 vLLM、Ollama、LiteLLM) 。
@@ -191,7 +192,7 @@ AI 命名集合中的 `endpoint` URL 是服务器以自身身份连接的出站�
 * `https://` — 连接使用 TLS。请求体 (输入文本、提示词) 以及请求头中的 `api_key` 都会在传输过程中加密，并且会验证提供商的证书。对于任何远程提供商，都应使用此方式。
 * `http://` — 连接**不加密**。请求体和 `api_key` 会以明文发送。仅应在私网中的可信提供商上使用此方式 (例如本地的 `vLLM` 或 `Ollama` 实例) 。
 
-默认情况下，AI 函数会拒绝将数据以明文发送到远程主机的 `endpoint`：任何主机不是回环地址的非 HTTPS 端点都会引发异常。回环主机 (`localhost`、`127.0.0.0/8`、`::1`) 不受此限制，因此本地 `http://localhost` 模型服务器开箱即用。若要允许远程主机上的明文 `http://` 端点，请将 [`ai_function_allow_insecure_endpoint`](/zh/reference/settings/session-settings/ai-function#ai_function_allow_insecure_endpoint) 设置为 `1`。此检查独立于 [`remote_url_allow_hosts`](/zh/reference/settings/server-settings/settings/remote#remote_url_allow_hosts)：该设置是主机允许列表，不会检查 URL scheme，因此指向允许主机的 `http://` 端点仍然可以通过。
+默认情况下，AI 函数会拒绝将数据以明文发送到远程主机的 `endpoint`：任何主机不是回环地址的非 HTTPS 端点都会引发异常。回环主机 (`localhost`、`127.0.0.0/8`、`::1`) 不受此限制，因此本地 `http://localhost` 模型服务器开箱即用。若要允许远程主机上的明文 `http://` 端点，请在命名集合中设置 `allow_insecure_endpoint = 1`。此检查独立于 [`remote_url_allow_hosts`](/zh/reference/settings/server-settings/settings/remote#remote_url_allow_hosts)：该设置是主机允许列表，不会检查 URL scheme，因此指向允许主机的 `http://` 端点仍然可以通过。
 
 请注意，无论哪种情况，TLS 终止后提供商都会以明文接收输入数据；TLS 仅保护 服务器 与提供商之间网络路径上的数据。
 
