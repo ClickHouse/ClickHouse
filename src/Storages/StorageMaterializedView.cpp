@@ -1436,6 +1436,13 @@ void StorageMaterializedView::backupData(BackupEntriesCollector & backup_entries
     }
 }
 
+void StorageMaterializedView::backupWithoutData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup)
+{
+    if (hasInnerTable() && fixed_uuid)
+        if (auto table = tryGetTargetTable())
+            table->backupWithoutData(backup_entries_collector, data_path_in_backup);
+}
+
 void StorageMaterializedView::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
     if (hasInnerTable() && fixed_uuid)

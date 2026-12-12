@@ -359,6 +359,9 @@ public:
     /// Makes backup entries to backup the data of this storage.
     virtual void backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions);
 
+    /// Makes backup entries for this storage when the backup leaves its data out (not called for structure_only).
+    virtual void backupWithoutData(BackupEntriesCollector & /*backup_entries_collector*/, const String & /*data_path_in_backup*/) {}
+
     /// Extracts data from the backup and put it to the storage.
     virtual void restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions);
 

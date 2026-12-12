@@ -36,4 +36,11 @@ String backupPathParent(std::string_view path)
     return String(path.substr(0, pos));
 }
 
+String backupNoDataMarkerPath(std::string_view data_path_in_backup)
+{
+    while (data_path_in_backup.ends_with('/'))
+        data_path_in_backup.remove_suffix(1);
+    return String(data_path_in_backup) + ".no_data";
+}
+
 }

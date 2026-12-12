@@ -37,6 +37,7 @@
 #include <Backups/BackupEntryFromAppendOnlyFile.h>
 #include <Backups/BackupEntryFromMemory.h>
 #include <Backups/BackupEntryReference.h>
+#include <Backups/BackupPathUtils.h>
 #include <Backups/IBackup.h>
 #include <Backups/IBackupCoordination.h>
 #include <Backups/IBackupEntriesLazyBatch.h>
@@ -787,6 +788,12 @@ void StorageEmbeddedRocksDB::backupData(BackupEntriesCollector & backup_entries_
     backup_entries_collector.addPostTask(post_collecting_task);
 }
 
+void StorageEmbeddedRocksDB::backupWithoutData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup)
+{
+    /// Not registered with addRocksDBTable(): a table without data must not be elected to dump a shared rocksdb_dir.
+    backup_entries_collector.addBackupEntry(backupNoDataMarkerPath(data_path_in_backup), std::make_shared<BackupEntryFromMemory>(String{}));
+}
+
 /// backupData() always writes data.bin (holding zero records for an empty table). Peeking at the
 /// first record tells whether the backup actually carries any rows.
 static bool backupHasRows(const BackupPtr & backup, const String & data_file)
@@ -799,21 +806,23 @@ void StorageEmbeddedRocksDB::restoreDataFromBackup(RestorerFromBackup & restorer
 {
     auto backup = restorer.getBackup();
 
-    /// backupData() always writes data.bin, even for an empty table, so a data restore reaching here with
-    /// no data.bin cannot be an "empty table" case. It means one of: (a) the backup was made with
-    /// structure_only = true (metadata only, no data) and should be restored the same way, with
-    /// SETTINGS structure_only = true; (b) the backup predates EmbeddedRocksDB backing up its data
-    /// (see https://github.com/ClickHouse/ClickHouse/issues/109213); or (c) the backup is corrupted.
-    /// Restoring it as data would silently recreate an empty table, so fail closed instead.
+    /// A backup that keeps the data of the table has data.bin (even for an empty table), one that leaves it out has
+    /// a `.no_data` file next to the data folder. Neither means structure_only, a metadata-only backup made before
+    /// #109213 was fixed, or corruption: restoring it as data would silently recreate an empty table, so fail closed.
     String data_file = fs::path(data_path_in_backup) / rocksdb_backup_data_filename;
     if (!backup->fileExists(data_file))
+    {
+        if (backup->fileExists(backupNoDataMarkerPath(data_path_in_backup)))
+            return;
         throw Exception(
             ErrorCodes::CANNOT_RESTORE_TABLE,
-            "Backup of table {} has no RocksDB data file {}. If this backup was created with structure_only = true, "
-            "restore it with SETTINGS structure_only = true. Otherwise it predates EmbeddedRocksDB backing up its data "
-            "(see https://github.com/ClickHouse/ClickHouse/issues/109213) or is corrupted; restoring its data would "
-            "silently produce an empty table",
+            "Backup of table {} has no RocksDB data file {}. If the backup left out the data of this table on purpose "
+            "(structure_only = true, EXCEPT DATA FROM TABLE or a target of a refreshable materialized view), restore this table "
+            "on its own with SETTINGS structure_only = true, so that the other tables still get their data. Otherwise it "
+            "predates EmbeddedRocksDB backing up its data (see https://github.com/ClickHouse/ClickHouse/issues/109213) or is "
+            "corrupted; restoring its data would silently produce an empty table",
             getStorageID().getNameForLogs(), data_file);
+    }
 
     /// The backed-up value bytes are ttl-format-dependent: a ttl > 0 source is a DBWithTTL whose values
     /// carry a trailing 4-byte creation timestamp (backed up verbatim) while a ttl = 0 source has none, and

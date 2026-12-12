@@ -20,6 +20,7 @@
 #include <Backups/BackupPathUtils.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Backups/BackupEntriesCollector.h>
+#include <Backups/BackupEntryFromMemory.h>
 #include <Backups/IBackup.h>
 #include <Backups/RestorerFromBackup.h>
 #include <Storages/AlterCommands.h>
@@ -852,11 +853,22 @@ void StorageTimeSeries::backupData(BackupEntriesCollector & backup_entries_colle
     }
 }
 
+void StorageTimeSeries::backupWithoutData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup)
+{
+    /// One marker for the whole table: those of the inner tables would be inside the data folder of this table.
+    if (hasInnerTables())
+        backup_entries_collector.addBackupEntry(
+            backupNoDataMarkerPath(data_path_in_backup), std::make_shared<BackupEntryFromMemory>(String{}));
+}
+
 void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> &)
 {
     checkTimeSeriesVersionIsSupported(*this);
 
     if (!hasInnerTables())
+        return;
+
+    if (restorer.getBackup()->fileExists(backupNoDataMarkerPath(data_path_in_backup)))
         return;
 
     for (auto target_kind : getTargetKinds())
