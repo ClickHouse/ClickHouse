@@ -83,7 +83,6 @@ struct TurnSearch
     Int32 source_index2;
     TurnPolicy policy;
     TurnInterrupt interrupt;
-    /// Charged with the pairs of segments that are intersected, if not null.
     CancellationBudget * cancellation;
     /// Do not look at the pairs of adjacent segments of one ring.
     bool skip_adjacent;

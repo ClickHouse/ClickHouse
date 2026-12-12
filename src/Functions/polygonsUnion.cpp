@@ -65,7 +65,6 @@ public:
         ColumnGeometries first(arguments[0].column, left_kind, correction, input_rows_count);
         ColumnGeometries second(arguments[1].column, right_kind, correction, input_rows_count);
 
-        /// The overlay of large geometries can take long: the query can be cancelled in the middle of it.
         const auto check_cancellation = makeCancellationCheck(getName());
         CancellationBudget cancellation(check_cancellation);
 

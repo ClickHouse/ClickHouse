@@ -8,7 +8,7 @@
 /// (see `correct`). The result is written in the same form, replacing the previous content of `result`.
 /// The results are the same as the results of Boost.Geometry, including the order of the polygons and of their rings
 /// and the first point of every ring.
-/// `cancellation`, if not null, is charged with the work, so that a long call can be cancelled.
+/// `cancellation`, if not null, is charged with the search for turns: only that stage can be cancelled.
 
 namespace DB
 {

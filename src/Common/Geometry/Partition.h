@@ -112,7 +112,6 @@ private:
     Visitor & visitor;
     /// Used as a stack of lists of section numbers. Its size only grows; `top` is the end of the used part.
     PartitionScratch & scratch;
-    /// Charged with the box tests, if not null.
     CancellationBudget * cancellation;
     size_t top = 0;
     const Section * items1 = nullptr;
