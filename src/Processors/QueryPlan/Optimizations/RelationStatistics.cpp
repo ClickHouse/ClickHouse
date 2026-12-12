@@ -72,11 +72,16 @@ void updateJoinKeyDistinctCounts(
 static const ActionsDAG::Node & skipValuePreservingActions(const ActionsDAG::Node & expression)
 {
     const auto * node = &expression;
+    /// Only unary wrappers can be skipped. Leave inputs and multi-argument functions such as `modulo` for the estimator.
     while (node->children.size() == 1)
     {
         const auto hop = describeActionsDAGLineageHop(*node);
+        /// With no known mapping or only a `DistinctValuesBound`, the child's range may no longer apply.
+        /// For example, in `materialize(toYear(d))` we stop at `toYear` to estimate how many years the dates span.
         if (!hop || hop->kind == ActionsDAGLineageKind::DistinctValuesBound)
             break;
+
+        /// Aliases, `materialize` and `toNullable` preserve the values, so the child's range still applies.
         node = node->children.front();
     }
     return *node;
