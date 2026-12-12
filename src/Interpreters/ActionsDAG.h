@@ -359,9 +359,13 @@ public:
     ///        c * d       e
     ///            \      /
     ///            c * d - e
+    ///
+    /// A node found in `substitutions` is computed as the node it maps to, which has the same value and can belong to
+    /// another DAG. The substitute is folded by the same rules, so every input it depends on must be in `new_inputs`.
     static ActionsDAG foldActionsByProjection(
         const UnorderedMapWithMemoryTracking<const Node *, const Node *> & new_inputs,
-        const NodeRawConstPtrs & required_outputs);
+        const NodeRawConstPtrs & required_outputs,
+        const UnorderedMapWithMemoryTracking<const Node *, const Node *> & substitutions = {});
 
     [[nodiscard]] bool hasCorrelatedColumns() const noexcept;
     [[nodiscard]] bool hasArrayJoin() const noexcept;
