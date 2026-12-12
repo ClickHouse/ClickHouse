@@ -640,6 +640,30 @@ const IDataType * getArrayElementTypeHint(const IDataType * from_type_hint)
     return nullptr;
 }
 
+/// The type of the element `i` of a `Tuple` source type, for the same reason as `getArrayElementTypeHint`.
+const IDataType * getTupleElementTypeHint(const IDataType * from_type_hint, size_t i, size_t size)
+{
+    if (!from_type_hint)
+        return nullptr;
+    if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(from_type_hint))
+        from_type_hint = nullable_hint->getNestedType().get();
+    if (const auto * tuple_hint = typeid_cast<const DataTypeTuple *>(from_type_hint))
+    {
+        const auto & elements = tuple_hint->getElements();
+        if (elements.size() == size)
+            return elements[i].get();
+    }
+    return nullptr;
+}
+
+/// The key and the value types of a `Map` source type, for the same reason as `getArrayElementTypeHint`.
+std::pair<const IDataType *, const IDataType *> getMapKeyValueTypeHints(const IDataType * from_type_hint)
+{
+    if (const auto * map_hint = typeid_cast<const DataTypeMap *>(from_type_hint))
+        return {map_hint->getKeyType().get(), map_hint->getValueType().get()};
+    return {nullptr, nullptr};
+}
+
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
 {
     /// A non-Null constant of `Nullable(T)` / `LowCardinality(T)` is a plain value of `T`, and the caller only unwraps
@@ -1297,7 +1321,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             for (size_t i = 0; i < dst_tuple_size; ++i)
             {
                 const auto & element_type = *(type_tuple->getElements()[i]);
-                res[i] = convertFieldToType(src_tuple[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                const auto * element_type_hint = getTupleElementTypeHint(from_type_hint, i, dst_tuple_size);
+                res[i] = convertFieldToType(src_tuple[i], element_type, element_type_hint, format_settings, strict, convert_inexact_floats);
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_tuple[i].isNull())))
                 {
                     /*
@@ -1475,6 +1500,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
             const auto & map = src.safeGet<Map>();
             size_t map_size = map.size();
+            const auto [key_type_hint, value_type_hint] = getMapKeyValueTypeHints(from_type_hint);
 
             Map res(map_size);
 
@@ -1489,12 +1515,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
                 Tuple updated_entry(2);
 
-                updated_entry[0] = convertFieldToType(key, key_type, nullptr, format_settings, strict, convert_inexact_floats);
+                updated_entry[0] = convertFieldToType(key, key_type, key_type_hint, format_settings, strict, convert_inexact_floats);
 
                 if (updated_entry[0].isNull() && (!canContainNull(key_type) || (strict && !key.isNull())))
                     have_unconvertible_element = true;
 
-                updated_entry[1] = convertFieldToType(value, value_type, nullptr, format_settings, strict, convert_inexact_floats);
+                updated_entry[1] = convertFieldToType(value, value_type, value_type_hint, format_settings, strict, convert_inexact_floats);
                 if (updated_entry[1].isNull() && (!canContainNull(value_type) || (strict && !value.isNull())))
                     have_unconvertible_element = true;
 

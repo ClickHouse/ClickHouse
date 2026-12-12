@@ -1646,8 +1646,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             return tryResolveIdentifier({Identifier{name}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier;
         };
         /// A lambda function bound to the name `einsum` in the query, like `WITH f -> ... AS einsum`, is called as usual,
-        /// and so is a SQL user defined function with this name (it can only be one created before `einsum` became
-        /// a builtin function and loaded at startup), and an executable user defined function with this name:
+        /// and so is a SQL or a WebAssembly user defined function with this name (it can only be one created before `einsum`
+        /// became a builtin function and loaded at startup; both are kept in the same storage, so `tryGet` finds a stored
+        /// `LANGUAGE WASM` definition too), and an executable user defined function with this name:
         /// all of them take precedence over a builtin function in the lookup below.
         if (!is_scoped_function(function_name)
             && !UserDefinedSQLFunctionFactory::instance().tryGet(function_name)
