@@ -1365,7 +1365,7 @@ void GraceHashJoin::addBlockToJoinImpl(
     size_t bucket_index = current_bucket->idx;
     const bool parallel_load = source == RightBlockSource::ParallelBucketFile;
     Block current_block;
-    /// `commonScatterHash` of `current_block`, from the hashes of the scatter that made it.
+    /// The scatter hash that all rows of `current_block` share, from the hashes of the scatter that made it if `needsScatterHash` held.
     std::optional<JoinCommon::ShardHash> scattered;
     const auto scatter = [&](Block && from, const Buckets & to)
     {

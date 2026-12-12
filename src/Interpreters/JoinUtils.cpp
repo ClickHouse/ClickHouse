@@ -914,7 +914,10 @@ Blocks scatterBlockByHash(const Strings & key_columns_names, Block && block, siz
     if (num_shards == 1)
     {
         if (shard_hash)
+        {
+            chassert(shard_hash->shard == 0);
             shard_hash->hash = oneScatterHash(key_columns_names, block);
+        }
         Blocks result;
         result.emplace_back(std::move(block));
         return result;
