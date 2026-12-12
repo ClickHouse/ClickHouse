@@ -580,20 +580,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     const size_t task_count = runsParallelInserts(parallel_inserts, *temp_metadata)
         ? temp_metadata->getTableMetadata().processing_threads_num.load()
         : 1;
-    for (size_t i = 0; i < task_count; ++i)
-    {
-        auto task = getContext()->getSchedulePool()->createTask(getStorageID(), "ObjectStorageQueueStreamingTask", [this, i]{ threadFunc(i); });
-        /// The task is activated in `startup`. Until then `SYSTEM START`/`SYSTEM REFRESH` must not run it:
-        /// if the table is created but `startup` throws or is never called, the storage is destroyed
-        /// without `shutdown`, and a running task would use the members already destroyed.
-        task->deactivate();
-        streaming_tasks.emplace_back(std::move(task));
-    }
-    streaming_task_refresh_epochs.resize(task_count, 0);
-    {
-        std::lock_guard lock(mutex);
-        streaming_task_reschedule_intervals_ms.resize(task_count, polling_min_timeout_ms);
-    }
+    setStreamingTasks(createStreamingTasks(task_count));
     max_files_override.reset();
 }
 
@@ -603,8 +590,44 @@ StorageObjectStorageQueue::~StorageObjectStorageQueue()
     /// without `shutdown` (e.g. when `CREATE TABLE` fails after `startup`), and the holders in
     /// `streaming_tasks` would deactivate the tasks only after the members used by `threadFunc`
     /// (declared after them) are destroyed. Deactivate them first, waiting for a running task to finish.
+    std::lock_guard lock(streaming_tasks_mutex);
     for (auto & task : streaming_tasks)
-        task->deactivate();
+        task->holder->deactivate();
+}
+
+StorageObjectStorageQueue::StreamingTasks StorageObjectStorageQueue::createStreamingTasks(size_t count)
+{
+    StreamingTasks tasks;
+    tasks.reserve(count);
+    for (size_t i = 0; i < count; ++i)
+    {
+        auto * task = tasks.emplace_back(std::make_unique<StreamingTask>()).get();
+        task->holder = getContext()->getSchedulePool()->createTask(getStorageID(), "ObjectStorageQueueStreamingTask", [this, task, i]{ threadFunc(*task, i); });
+        /// Otherwise `SYSTEM START`/`SYSTEM REFRESH` can schedule the task before the caller is ready.
+        task->holder->deactivate();
+    }
+    return tasks;
+}
+
+void StorageObjectStorageQueue::setStreamingTasks(StreamingTasks tasks)
+{
+    UInt64 initial_reschedule_interval_ms = 0;
+    {
+        std::lock_guard lock(mutex);
+        initial_reschedule_interval_ms = polling_min_timeout_ms;
+    }
+    for (auto & task : tasks)
+        task->reschedule_interval_ms = initial_reschedule_interval_ms;
+
+    std::lock_guard lock(streaming_tasks_mutex);
+    /// New tasks should not replay REFRESH that had been already handled.
+    if (!streaming_tasks.empty())
+    {
+        for (auto & task : tasks)
+            task->refresh_epoch = streaming_tasks.front()->refresh_epoch;
+    }
+    streaming_tasks = std::move(tasks);
+    streaming_tasks_count = streaming_tasks.size();
 }
 
 void StorageObjectStorageQueue::startup()
@@ -676,8 +699,11 @@ void StorageObjectStorageQueue::startup()
             removeGaugeMetrics(getStorageID(), nullptr);
     });
 
-    for (auto & task : streaming_tasks)
-        task->activateAndSchedule();
+    {
+        std::lock_guard lock(streaming_tasks_mutex);
+        for (auto & task : streaming_tasks)
+            task->holder->activateAndSchedule();
+    }
 
     startup_finished = true;
 }
@@ -701,8 +727,9 @@ void StorageObjectStorageQueue::shutdown(bool is_drop)
         Stopwatch watch;
         LOG_DEBUG(log, "Waiting for streaming to finish...");
 
+        std::lock_guard lock(streaming_tasks_mutex);
         for (auto & task : streaming_tasks)
-            task->deactivate();
+            task->holder->deactivate();
 
         LOG_DEBUG(
             log, "Finished {} streaming tasks (took: {} ms)",
@@ -768,8 +795,9 @@ void StorageObjectStorageQueue::setLastPollTimestamp(const StorageID & storage_i
 
 void StorageObjectStorageQueue::scheduleStreamingTasksImpl()
 {
+    std::lock_guard lock(streaming_tasks_mutex);
     for (auto & task : streaming_tasks)
-        task->schedule();
+        task->holder->schedule();
 }
 
 void StorageObjectStorageQueue::rebuildObjectStorageClient(ContextPtr rebuild_context)
@@ -1074,12 +1102,14 @@ size_t StorageObjectStorageQueue::getDependencies() const
     return DatabaseCatalog::instance().getReadyDependentViews(getStorageID(), getContext()).size();
 }
 
-void StorageObjectStorageQueue::threadFunc(size_t streaming_tasks_index)
+void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streaming_tasks_index)
 {
-    chassert(streaming_tasks_index < streaming_tasks.size());
-    auto & task = streaming_tasks[streaming_tasks_index];
-
     if (shutdown_called)
+        return;
+
+    /// `ALTER` is about to replace this task, and it will schedule the new ones.
+    /// Return before `claimCycle`, otherwise a pending REFRESH would be consumed by a cycle which does nothing.
+    if (restarting_streaming_tasks)
         return;
 
     auto component_guard = Coordination::setCurrentComponent("StorageObjectStorageQueue::threadFunc");
@@ -1099,9 +1129,9 @@ void StorageObjectStorageQueue::threadFunc(size_t streaming_tasks_index)
     /// for them; a viewless table still claims, draining a pending permit so it cannot fire later.
     const bool deps_ready = num_views == 0 || dependencies_count > 0;
 
-    UInt64 & reschedule_processing_interval_ms = streaming_task_reschedule_intervals_ms.at(streaming_tasks_index);
+    UInt64 & reschedule_processing_interval_ms = task.reschedule_interval_ms;
 
-    if (deps_ready && !stream_control.claimCycle(streaming_task_refresh_epochs.at(streaming_tasks_index)))
+    if (deps_ready && !stream_control.claimCycle(task.refresh_epoch))
     {
         /// SYSTEM STOP/PAUSE blocks polling: skip processing. SYSTEM START wakes the task promptly
         /// via `onActionLockRemove`; meanwhile reschedule with a moderate period to avoid busy-looping.
@@ -1174,7 +1204,7 @@ void StorageObjectStorageQueue::threadFunc(size_t streaming_tasks_index)
         const UInt64 reschedule_interval_ms = reschedule_processing_interval_ms;
 
         LOG_TRACE(log, "Reschedule processing thread in {} ms", reschedule_interval_ms);
-        task->scheduleAfter(reschedule_interval_ms);
+        task.holder->scheduleAfter(reschedule_interval_ms);
 
         if (reschedule_interval_ms > 5000) /// TODO: Add a setting
         {
@@ -1257,12 +1287,12 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
     const size_t processing_threads_num = table_metadata.processing_threads_num;
     const bool runs_parallel_inserts = runsParallelInserts(parallel_inserts, *metadata);
     /// A queue migrated to buckets keeps the single task it was created with, so that task runs all threads.
-    const size_t threads = runs_parallel_inserts && streaming_tasks.size() > 1 ? 1 : processing_threads_num;
+    const size_t threads = runs_parallel_inserts && streaming_tasks_count > 1 ? 1 : processing_threads_num;
 
     LOG_TRACE(log, "Using {} processing threads (processing_threads_num: {}, parallel_inserts: {}, async deduplicate: {})",
         threads, processing_threads_num, runs_parallel_inserts, is_deduplication_v2);
 
-    while (!shutdown_called && !file_iterator->isFinished() && !stream_control.isCancelRequested(cycle_epoch))
+    while (!shutdown_called && !file_iterator->isFinished() && !stream_control.isCancelRequested(cycle_epoch) && !restarting_streaming_tasks)
     {
         /// Set for every batch, so that it advances during a long backlog.
         setLastPollTimestamp(table_id);
@@ -1691,8 +1721,7 @@ UInt64 StorageObjectStorageQueue::generateCommitID()
 
 [[clang::no_destroy]] static const std::unordered_set<std::string_view> changeable_settings_unordered_mode{
     "processing_threads_num",
-    /// Is not allowed to change on fly:
-    /// "parallel_inserts",
+    "parallel_inserts",
     "loading_retries",
     "after_processing",
     "tracked_files_limit",
@@ -1731,6 +1760,7 @@ UInt64 StorageObjectStorageQueue::generateCommitID()
 };
 
 [[clang::no_destroy]] static const std::unordered_set<std::string_view> changeable_settings_ordered_mode{
+    "parallel_inserts",
     "loading_retries",
     "after_processing",
     "polling_min_timeout_ms",
@@ -1768,8 +1798,7 @@ UInt64 StorageObjectStorageQueue::generateCommitID()
 
 [[clang::no_destroy]] static const std::unordered_set<std::string_view> changeable_settings_exclusive_mode{
     "processing_threads_num",
-    /// Is not allowed to change on fly:
-    /// "parallel_inserts",
+    "parallel_inserts",
     "loading_retries",
     "after_processing",
     "polling_min_timeout_ms",
@@ -2058,6 +2087,10 @@ void StorageObjectStorageQueue::alter(
         const auto mode = metadata->getTableMetadata().getMode();
         const size_t dependencies_count = getDependencies();
         bool requires_detached_mv = false;
+        bool new_parallel_inserts = parallel_inserts;
+        bool parallel_inserts_changed = false;
+        bool processing_threads_num_changed = false;
+        UInt64 new_processing_threads_num = 0;
 
         auto read_settings_in_keeper = [this]()
         {
@@ -2127,6 +2160,19 @@ void StorageObjectStorageQueue::alter(
                 requires_detached_mv = true;
             }
 
+            if (setting.name == "parallel_inserts")
+            {
+                new_parallel_inserts = SettingFieldBool(setting.value).value;
+                parallel_inserts_changed = true;
+            }
+            else if (setting.name == "processing_threads_num")
+            {
+                if (!SettingFieldUInt64(setting.value).value)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `processing_threads_num` cannot be set to zero");
+                processing_threads_num_changed = true;
+                new_processing_threads_num = SettingFieldUInt64(setting.value).value;
+            }
+
             changed_settings.push_back(setting);
         }
         /// A setting change can turn the definition into a flattened move to GCS, which CREATE refuses.
@@ -2142,29 +2188,60 @@ void StorageObjectStorageQueue::alter(
                     effective_settings[ObjectStorageQueueSetting::after_processing_move_preserve_path],
                     *object_storage);
         }
-        if (requires_detached_mv)
+        /// The number of streaming tasks changes, so they are re-created once the running ones finish.
+        const bool recreate_streaming_tasks = parallel_inserts_changed || (processing_threads_num_changed && new_parallel_inserts);
+        const bool restart_streaming = requires_detached_mv || recreate_streaming_tasks;
+
+        /// Deactivation waits for the running insert, so do it without `streaming_tasks_mutex`,
+        /// which is needed by `SYSTEM START`/`SYSTEM REFRESH`. The tasks are replaced only by `ALTER`.
+        VectorWithMemoryTracking<StreamingTask *> tasks_to_deactivate;
+        if (restart_streaming)
         {
-            LOG_TRACE(log, "Deactivating {} streaming tasks", streaming_tasks.size());
-
+            std::lock_guard lock(streaming_tasks_mutex);
+            tasks_to_deactivate.reserve(streaming_tasks.size());
             for (auto & task : streaming_tasks)
-                task->deactivate();
-
-            LOG_TRACE(log, "Deactivated streaming tasks");
+                tasks_to_deactivate.push_back(task.get());
         }
+        /// Declared before `restarting_streaming_tasks` is set: a task which returned early because of it
+        /// is not rescheduled, so it must be scheduled here whatever fails afterwards.
         SCOPE_EXIT({
-            if (requires_detached_mv)
+            if (restart_streaming)
             {
+                std::lock_guard lock(streaming_tasks_mutex);
                 for (auto & task : streaming_tasks)
-                    task->activateAndSchedule();
+                    task->holder->activateAndSchedule();
 
                 LOG_TRACE(log, "Re-activated streaming tasks");
             }
         });
+        if (restart_streaming)
+        {
+            /// Let each task commit its current insert, but do not start another batch from the backlog.
+            /// Cancelling mid-insert could replay rows already written to a non-deduplicating target.
+            restarting_streaming_tasks = recreate_streaming_tasks;
+            SCOPE_EXIT({ restarting_streaming_tasks = false; });
+
+            LOG_TRACE(log, "Deactivating {} streaming tasks", tasks_to_deactivate.size());
+
+            for (auto * task : tasks_to_deactivate)
+                task->holder->deactivate();
+
+            LOG_TRACE(log, "Deactivated streaming tasks");
+        }
 
         LOG_TRACE(
             log, "New settings changes: {} (requires_detached_mv: {}, changed settings ({}): {})",
             new_settings_ast->formatForLogging(),
             requires_detached_mv, changed_settings.size(), changed_settings.namesToString());
+
+        /// Created before any setting is changed, so that a failure here leaves the table as is.
+        StreamingTasks new_streaming_tasks;
+        if (recreate_streaming_tasks)
+        {
+            if (!processing_threads_num_changed)
+                new_processing_threads_num = metadata->getTableMetadata().processing_threads_num;
+            new_streaming_tasks = createStreamingTasks(runsParallelInserts(new_parallel_inserts, *metadata) ? new_processing_threads_num : 1);
+        }
 
         /// The companion settings of `after_processing` are published all at once, under one lock, and the action itself
         /// is published in Keeper metadata while `after_processing_publication_mutex` is still held exclusively. A batch
@@ -2252,11 +2329,16 @@ void StorageObjectStorageQueue::alter(
                 commit_on_select = change.value.safeGet<UInt64>();
             else if (change.name == "deduplication_v2")
                 deduplication_v2 = change.value.safeGet<UInt64>();
+            else if (change.name == "parallel_inserts")
+                parallel_inserts = new_parallel_inserts;
         }
+
+        if (recreate_streaming_tasks)
+            setStreamingTasks(std::move(new_streaming_tasks));
 
         metadata->updateSettings(changed_settings);
         /// Reset streaming_iterator as it can hold state which we could have just altered.
-        if (requires_detached_mv)
+        if (restart_streaming)
             streaming_file_iterator.reset();
 
         DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
@@ -2337,7 +2419,7 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
         settings[ObjectStorageQueueSetting::keeper_path] = fmt::format("{}:{}", zookeeper_name, zk_path);
     settings[ObjectStorageQueueSetting::loading_retries] = table_metadata.loading_retries;
     settings[ObjectStorageQueueSetting::processing_threads_num] = table_metadata.processing_threads_num;
-    settings[ObjectStorageQueueSetting::parallel_inserts] = parallel_inserts;
+    settings[ObjectStorageQueueSetting::parallel_inserts] = parallel_inserts.load();
     settings[ObjectStorageQueueSetting::enable_logging_to_queue_log] = enable_logging_to_queue_log;
     settings[ObjectStorageQueueSetting::last_processed_path] = table_metadata.last_processed_path;
     settings[ObjectStorageQueueSetting::bucketing_mode] = table_metadata.bucketing_mode;
@@ -2540,7 +2622,12 @@ void StorageObjectStorageQueue::waitForPathToBeProcessed(
                 "Table {} is being dropped or server is shutting down",
                 getStorageID().getNameForLogs());
 
-        if (!startup_finished || streaming_tasks.empty())
+        bool has_streaming_tasks = false;
+        {
+            std::lock_guard lock(streaming_tasks_mutex);
+            has_streaming_tasks = !streaming_tasks.empty();
+        }
+        if (!startup_finished || !has_streaming_tasks)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot wait for path to be processed: background streaming for {} "
                 "has not started yet",
