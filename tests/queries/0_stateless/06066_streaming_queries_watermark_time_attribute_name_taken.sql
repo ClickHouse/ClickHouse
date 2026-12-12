@@ -30,3 +30,13 @@ SELECT * FROM (SELECT x, __time_attribute FROM t_streaming_time_attribute_name_t
 -- Another name is free, and a subquery that reads a stream without WATERMARK has no stream columns.
 SELECT x, event_time FROM (SELECT x, ts AS event_time FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts);
 SELECT x, __time_attribute FROM (SELECT x, ts AS __time_attribute FROM t_streaming_time_attribute_name_free STREAM BOUNDED);
+
+-- The same for a CTE, and for the names of the window columns.
+WITH s AS (SELECT x, ts AS __time_attribute FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts) SELECT * FROM s; -- { serverError ILLEGAL_STREAM }
+SELECT x, windowStart() FROM (SELECT DISTINCT x, ts AS __window_start FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts); -- { serverError ILLEGAL_STREAM }
+SELECT * FROM (SELECT x, ts AS __window_end FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts); -- { serverError ILLEGAL_STREAM }
+
+-- A lambda argument cannot take the place of a stream column for a function inside the lambda that reads it.
+SELECT arrayMap(__time_attribute -> timeAttribute(), [ts + INTERVAL 100 SECOND]) FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError ILLEGAL_STREAM }
+SELECT arrayMap(t -> timeAttribute(), [ts + INTERVAL 100 SECOND]) FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts;
+SELECT arrayMap(__time_attribute -> __time_attribute + INTERVAL 1 SECOND, [ts]) FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts;

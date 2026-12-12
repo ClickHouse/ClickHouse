@@ -67,6 +67,8 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
 
+#include <algorithm>
+
 
 namespace DB
 {
@@ -914,6 +916,17 @@ FunctionOverloadResolverPtr bindStreamColumnAccessor(const FunctionOverloadResol
             getStreamColumnAccessorName(stream_column),
             getStreamColumnName(stream_column),
             scope.scope_node->formatASTForErrorMessage());
+
+    const auto stream_column_name = getStreamColumnName(stream_column);
+    for (const auto * lambda_scope = &scope; lambda_scope && lambda_scope != query_scope; lambda_scope = lambda_scope->parent_scope)
+        if (const auto * lambda_node = lambda_scope->scope_node->as<LambdaNode>())
+            if (std::ranges::find(lambda_node->getArguments().getNames(), stream_column_name) != lambda_node->getArguments().getNames().end())
+                throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                    "Function {} reads the column {} of a stream, so it cannot be used inside lambda {}, which has an argument of that name. In scope {}",
+                    getStreamColumnAccessorName(stream_column),
+                    stream_column_name,
+                    lambda_node->formatASTForErrorMessage(),
+                    scope.scope_node->formatASTForErrorMessage());
 
     return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionStreamColumnAccessor>(stream_column, time_attribute->type));
 }
