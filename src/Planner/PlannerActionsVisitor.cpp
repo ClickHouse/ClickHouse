@@ -1563,6 +1563,11 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
 
     auto function_node_name = action_node_name_helper.calculateActionNodeName(node);
 
+    /// The outermost scope has the node under the name it has outside of lambdas, see `outer_node_names`.
+    auto outer_function_node_name = actions_stack.size() > 1
+        ? action_node_name_helper.calculateActionNodeNameOutsideLambdas(node)
+        : function_node_name;
+
     /// Fast path for the no-lambda case: when there is a single actions scope, an expression that
     /// has already been built can be reused as-is instead of re-traversing it. With the analyzer,
     /// WITH-aliases are shared by pointer in the query tree (a DAG), so without this we would
