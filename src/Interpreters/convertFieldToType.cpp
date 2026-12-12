@@ -638,7 +638,13 @@ const IDataType * unwrapNullableAndLowCardinalityHint(const IDataType * hint)
 /// it has to go through the conversion, which normalizes it to 1.
 bool hintIsSameType(const IDataType & hint, const IDataType & type)
 {
-    return hint.equals(type) && hint.hasCustomName() == type.hasCustomName();
+    if (!hint.equals(type))
+        return false;
+    /// A container hides the custom names of its elements (`Array(Bool)` vs `Array(UInt8)`), so compare the full names.
+    if (type.isNullable() || type.lowCardinality() || WhichDataType(type).isArray() || WhichDataType(type).isTuple()
+        || WhichDataType(type).isMap())
+        return hint.getName() == type.getName();
+    return hint.hasCustomName() == type.hasCustomName();
 }
 
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
@@ -790,7 +796,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// 1973. The exact timestamp is kept even when it falls outside the range of `DateTime` - it is then
         /// simply outside the range of every stored value, which is what the exact-bound users
         /// (`SetUtils`, `KeyCondition`) need. This mirrors the `Date` -> `DateTime` branch above.
-        return static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(ExtendedDayNum(static_cast<Int32>(src.safeGet<Int32>())));
+        const Int64 timestamp = static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(ExtendedDayNum(static_cast<Int32>(src.safeGet<Int32>())));
+        /// A non-strict caller stores the value, so apply `date_time_overflow_behavior` as `CAST` does
+        /// instead of letting the `UInt32` storage wrap the timestamp silently.
+        if (!strict && !seconds_representable_as_datetime(timestamp))
+            return seconds_to_datetime(timestamp);
+        return timestamp;
     }
     if (which_type.isDateTime64() && which_from_type.isDate())
     {

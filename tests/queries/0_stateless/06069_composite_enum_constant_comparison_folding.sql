@@ -37,3 +37,13 @@ SELECT toUInt8(t.1), t.1 = true FROM values('t Tuple(Bool, UInt16)', (toUInt8(2)
 SELECT count() FROM values('s Array(Tuple(String))', [tuple('z')])
 WHERE s = [toNullable(tuple(CAST('z' AS Enum8('z' = 1))))] AND s = [tuple('z')]
 SETTINGS optimize_redundant_comparisons = 0;
+
+-- A Bool element inside a nested container is normalized too.
+SELECT toUInt8(t.1[1]), t.1[1] = true FROM values('t Tuple(Array(Bool), UInt16)', ([toUInt8(2)], toUInt8(1)));
+
+-- A wrapped timestamp is not stored silently when the overflow behavior is `throw`.
+CREATE TABLE t_wrapped_ts (a Array(DateTime('UTC'))) ENGINE = Memory;
+INSERT INTO t_wrapped_ts SETTINGS input_format_values_deduce_templates_of_expressions = 0, date_time_overflow_behavior = 'throw'
+VALUES ([toDate32('2106-02-08')]); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT count() FROM t_wrapped_ts;
+DROP TABLE t_wrapped_ts;
