@@ -353,18 +353,26 @@ def _setting_value_end(s, start):
 
 SETTING_NAME = re.compile(r"\w+")
 
+# The statements that store a query instead of running it. The clauses of the
+# stored query apply to the queries that read the view, the measured ones too.
+STORED_QUERY = re.compile(r"CREATE (?:OR REPLACE )?(?:MATERIALIZED )?VIEW |ALTER TABLE \S+ \(MODIFY QUERY ")
+
 
 def rewrite_setup_settings(query, binary):
     """`query` with the values of `SETUP_SETTINGS` in its own `SETTINGS` clauses.
 
     A clause of a statement overrides the settings that the statement is run with,
     so a fill with `SETTINGS max_insert_threads = 8` would keep its eight threads.
-    A statement that does not set them to other values is returned as it is."""
+    A statement that does not set them to other values is returned as it is, and
+    so is the definition of a view: its clauses belong to the queries that read
+    the view (a fill that reads through such a view keeps the threads of the view)."""
     if not any(name in query for name in SETUP_SETTINGS):
         return query
     # `clickhouse format` prints a clause as `SETTINGS name = value, name = value`,
     # at any depth of the statement, and the clause of an `INSERT ... SELECT` twice.
     canonical = format_one_line(binary, query)
+    if STORED_QUERY.match(canonical):
+        return query
     result, last = [], 0
     for i, _, _ in _scan(canonical):
         before = canonical[i - 1] if i else " "
@@ -373,13 +381,13 @@ def rewrite_setup_settings(query, binary):
         position = i + len("SETTINGS ")
         while name := SETTING_NAME.match(canonical, position):
             position = name.end()
-            if not canonical.startswith(" = ", position):
-                break
-            value = position + len(" = ")
-            position = _setting_value_end(canonical, value)
-            if name.group() in SETUP_SETTINGS:
-                result.append(canonical[last:value] + SETUP_SETTINGS[name.group()])
-                last = position
+            # A name without a value is the short form of `name = 1`.
+            if canonical.startswith(" = ", position):
+                value = position + len(" = ")
+                position = _setting_value_end(canonical, value)
+                if name.group() in SETUP_SETTINGS:
+                    result.append(canonical[last:value] + SETUP_SETTINGS[name.group()])
+                    last = position
             if not canonical.startswith(", ", position):
                 break
             position += len(", ")
