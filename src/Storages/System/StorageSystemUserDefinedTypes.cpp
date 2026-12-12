@@ -18,10 +18,10 @@ ColumnsDescription StorageSystemUserDefinedTypes::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "Name of the user-defined type."},
-        {"base_type", std::make_shared<DataTypeString>(), "The data type expression the user-defined type expands to."},
-        {"type_parameters", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "The formal parameters of a parameterized type, or NULL if the type has none."},
-        {"create_query", std::make_shared<DataTypeString>(), "The CREATE TYPE query defining the type."},
+        {"name", make_intrusive<DataTypeString>(), "Name of the user-defined type."},
+        {"base_type", make_intrusive<DataTypeString>(), "The data type expression the user-defined type expands to."},
+        {"type_parameters", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "The formal parameters of a parameterized type, or NULL if the type has none."},
+        {"create_query", make_intrusive<DataTypeString>(), "The CREATE TYPE query defining the type."},
     };
 }
 

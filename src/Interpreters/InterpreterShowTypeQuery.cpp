@@ -45,10 +45,10 @@ BlockIO InterpreterShowTypeQuery::execute()
 
     Block result_block
     {
-        ColumnWithTypeAndName(std::move(name_column), std::make_shared<DataTypeString>(), "name"),
-        ColumnWithTypeAndName(std::move(base_type_column), std::make_shared<DataTypeString>(), "base_type"),
-        ColumnWithTypeAndName(std::move(type_parameters_column), std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "type_parameters"),
-        ColumnWithTypeAndName(std::move(create_query_column), std::make_shared<DataTypeString>(), "create_query"),
+        ColumnWithTypeAndName(std::move(name_column), make_intrusive<DataTypeString>(), "name"),
+        ColumnWithTypeAndName(std::move(base_type_column), make_intrusive<DataTypeString>(), "base_type"),
+        ColumnWithTypeAndName(std::move(type_parameters_column), make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "type_parameters"),
+        ColumnWithTypeAndName(std::move(create_query_column), make_intrusive<DataTypeString>(), "create_query"),
     };
 
     BlockIO res;

@@ -24,7 +24,7 @@ BlockIO InterpreterShowTypesQuery::execute()
     for (const auto & name : UserDefinedTypeFactory::instance().getAllRegisteredNames())
         column->insert(name);
 
-    Block result_block({ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeString>(), "name")});
+    Block result_block({ColumnWithTypeAndName(std::move(column), make_intrusive<DataTypeString>(), "name")});
 
     BlockIO res;
     res.pipeline = QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(std::move(result_block))));
