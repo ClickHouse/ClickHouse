@@ -1,4 +1,5 @@
 #include <base/pathToString.h>
+#include <cstdio>
 #include <iostream>
 #include <filesystem>
 #include <optional>
@@ -40,8 +41,8 @@
 #include <Access/User.h>
 #include <Access/Common/AccessEntityType.h>
 #include <Common/StringUtils.h>
+#include <Client/TerminalPrompts.h>
 #include <base/range.h>
-#include <readpassphrase.h>
 
 #include <Poco/Util/XMLConfiguration.h>
 
@@ -102,6 +103,7 @@ namespace ErrorCodes
     extern const int CANNOT_POLL;
     extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
     extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
+    extern const int REQUIRED_PASSWORD;
 }
 
 }
@@ -1342,13 +1344,31 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
         }
         else
         {
-            /// NOTE: When installing debian package with dpkg -i, stdin is not a terminal but we are still being able to enter password.
-            /// More sophisticated method with /dev/tty is used inside the `readpassphrase` function.
+            /// NOTE: When installing debian package with dpkg -i, stdin is not a terminal but we are still able to enter a password.
+            /// More sophisticated method with /dev/tty is used inside `readPassword`.
 
-            char buf[1000] = {};
             std::string password;
-            if (auto * result = readpassphrase("Set up the password for the default user: ", buf, sizeof(buf), 0))
-                password = result;
+            while (true)
+            {
+                bool password_from_terminal = false;
+                auto entered = readPassword("Set up the password for the default user: ", &password_from_terminal);
+                if (!entered)
+                    throw Exception(ErrorCodes::REQUIRED_PASSWORD, "Password setup was cancelled");
+
+                password = std::move(*entered);
+                if (password.empty() || !password_from_terminal)
+                    break;
+
+                auto confirmation = readPassword("Repeat the password: ");
+                if (!confirmation || confirmation->empty())
+                    throw Exception(ErrorCodes::REQUIRED_PASSWORD, "Password confirmation was not provided");
+
+                if (*confirmation == password)
+                    break;
+
+                fmt::print("Passwords do not match. Please try again.\n");
+                std::fflush(stdout);
+            }
 
             if (!password.empty())
             {
