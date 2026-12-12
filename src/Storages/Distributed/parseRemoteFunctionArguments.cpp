@@ -6,7 +6,7 @@
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/NamedCollectionsHelpers.h>
-#include <Parsers/ASTIdentifier_fwd.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
@@ -451,6 +451,64 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
         all_args[positional_arg_indexes[i]] = args[i];
 
     return result;
+}
+
+bool isRemoteExpressionArgument(const ASTs & all_args, size_t position)
+{
+    /// Counted as the parser counts them, without a `SETTINGS` clause.
+    ASTs args;
+    std::optional<size_t> arg_num;
+    for (size_t i = 0; i < all_args.size(); ++i)
+    {
+        if (all_args[i]->as<ASTSetQuery>())
+            continue;
+        if (i == position)
+            arg_num = args.size();
+        args.push_back(all_args[i]);
+    }
+    if (!arg_num || *arg_num == 0)
+        return false;
+
+    auto is_table_function = [](const ASTPtr & ast)
+    {
+        const auto * function = ast->as<ASTFunction>();
+        return function && TableFunctionFactory::instance().isTableFunctionName(function->name);
+    };
+    auto get_string_literal = [](const ASTPtr & ast) -> const String *
+    {
+        const auto * literal = ast->as<ASTLiteral>();
+        return literal && literal->value.getType() == Field::Types::String ? &literal->value.safeGet<String>() : nullptr;
+    };
+
+    const ASTPtr & arg = args[*arg_num];
+
+    /// The named collection form: only the overrides `sharding_key` and `database` with a table function are expressions.
+    if (const auto * second_arg_function = args[1]->as<ASTFunction>(); second_arg_function && second_arg_function->name == "equals")
+    {
+        const auto * equals = arg->as<ASTFunction>();
+        if (!equals || equals->name != "equals" || !equals->arguments || equals->arguments->children.size() != 2)
+            return false;
+        String key_name;
+        if (const auto * key = get_string_literal(equals->arguments->children[0]))
+            key_name = *key;
+        else if (!tryGetIdentifierNameInto(equals->arguments->children[0], key_name))
+            return false;
+        return key_name == "sharding_key"
+            || ((key_name == "database" || key_name == "db") && is_table_function(equals->arguments->children[1]));
+    }
+
+    if (*arg_num == 1)
+        return is_table_function(arg);
+
+    /// The table is the second argument if it is a table function or `db.table`, otherwise the third. After it, the user and
+    /// the password are string literals, so any other argument is the sharding key.
+    const auto * identifier = args[1]->as<ASTIdentifier>();
+    const auto * literal = get_string_literal(args[1]);
+    const bool table_is_second = is_table_function(args[1]) || (identifier && identifier->compound())
+        || (literal && literal->contains('.'));
+    if (*arg_num == 2 && !table_is_second)
+        return false;
+    return !get_string_literal(arg);
 }
 
 }

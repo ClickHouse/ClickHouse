@@ -1,0 +1,69 @@
+-- Tags: no-fasttest, no-replicated-database
+-- no-fasttest: the S3 engine
+-- no-replicated-database: DETACH TABLE is not allowed in a Replicated database
+
+-- A value that would be evaluated again on every load (#136198) or stored with its value (#139598, #139599).
+CREATE TABLE t_kv (p UInt8, x UInt8) ENGINE = S3('http://127.0.0.1:1/test/{_partition_id}.json', 'NOSIGN', 'JSONEachRow', partition_strategy = if(getSetting('use_hive_partitioning'), 'wildcard', 'none')) PARTITION BY p; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_pos (x UInt8) ENGINE = S3('http://127.0.0.1:1/test/a.csv', 'key_id', getMacro('replica'), 'CSV'); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_extra (x UInt8) ENGINE = S3('http://127.0.0.1:1/test/a.csv', 'NOSIGN', 'CSV', extra_credentials(external_id = toString(getServerSetting('max_thread_pool_size')))); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_headers (x UInt8) ENGINE = URL('http://127.0.0.1:1/a.csv', CSV, headers('X-Time' = toString(now()))); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(today)), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_comparison (x UInt8) ENGINE = URL(if(today = toDate('2000-01-01'), 'http://127.0.0.1:1/a.csv', 'http://127.0.0.1:1/b.csv'), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_array (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString([today][1])), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_after_lambda (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(today -> today + 1, [1])), toString(today)), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_alias (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(today AS today)), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_lambda_body (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(x -> today, [1]))), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_lambda_comparison (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(x -> today = toDate('2000-01-01'), [1]))), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_nested_comparison (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString((today = toDate('2000-01-01')) = 0)), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_subquery (x UInt8) ENGINE = URL((SELECT 'http://127.0.0.1:1/a.csv'), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_subquery_nested (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', (SELECT 'a.csv')), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_remote_table (x UInt8) ENGINE = Remote('127.0.0.1', currentDatabase(), getMacro('replica')); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_remote_nc (x UInt8) ENGINE = Remote(remote2, database = 'default', user = 'default', concat('pass', 'word') = getMacro('replica')); -- { serverError BAD_ARGUMENTS }
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = S3(concat('http://127.0.0.1:1/', toString(today()))); -- { serverError BAD_ARGUMENTS }
+
+-- The argument of `Dictionary` is checked before it is replaced with its value.
+CREATE DICTIONARY d_06134 (id UInt64, v String) PRIMARY KEY id SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0);
+CREATE TABLE t_dictionary (id UInt64, v String) ENGINE = Dictionary(if(getSetting('max_threads') > 0, 'd_06134', '')); -- { serverError BAD_ARGUMENTS }
+
+-- An inner engine is checked before the first inner table is created.
+SET allow_experimental_time_series_table = 1;
+CREATE TABLE t_time_series ENGINE = TimeSeries METRIC FAMILIES ENGINE = ReplicatedMergeTree(concat('/clickhouse/tables/', currentDatabase(), '/', toString(today())), 'r') ORDER BY metric_family; -- { serverError BAD_ARGUMENTS }
+SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE '.inner%';
+
+-- Allowed: `currentDatabase` and the arguments that are expressions or queries by design.
+CREATE TABLE t_local (x UInt8) ENGINE = Memory;
+CREATE TABLE t_merge (x UInt8) ENGINE = Merge(currentDatabase(), '^t_local$');
+CREATE TABLE t_distributed (x UInt8) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_local, rand());
+CREATE TABLE t_remote (x UInt8) ENGINE = Remote('127.0.0.1', currentDatabase(), t_local, rand());
+CREATE TABLE t_remote_nc_key (x UInt8) ENGINE = Remote(remote2, sharding_key = rand());
+CREATE TABLE t_executable (x UInt8) ENGINE = Executable('no_such_script.py', TabSeparated, (SELECT now()));
+CREATE TABLE t_mysql (x UInt8) ENGINE = MySQL('127.0.0.1:1', 'db', (SELECT x FROM t WHERE d < now()), 'user', 'password');
+
+-- Allowed: a name that is also a niladic function, as a whole argument, a key, a column of a tuple or a lambda argument.
+CREATE TABLE t_join (user String, x UInt64) ENGINE = Join(ANY, LEFT, user);
+CREATE TABLE t_summing (k UInt8, user UInt64, x UInt64) ENGINE = SummingMergeTree((user, x)) ORDER BY k;
+CREATE TABLE t_remote_nc_user (x UInt8) ENGINE = Remote(remote2, user = 'default');
+CREATE TABLE t_lambda (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(today -> today + 1, [1]))), CSV);
+CREATE TABLE t_lambda_body (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(today -> today, [1]))), CSV);
+
+-- `compatibility` with an earlier version and the setting allow it, as before. `compatibility` does not change a setting that was set.
+SET compatibility = '26.11';
+CREATE TABLE t_compatibility (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(getSetting('max_threads'))), CSV);
+SET compatibility = '';
+SET allow_nondeterministic_engine_arguments = 1;
+CREATE TABLE t_kv_allowed (p UInt8, x UInt8) ENGINE = S3('http://127.0.0.1:1/test/{_partition_id}.json', 'NOSIGN', 'JSONEachRow', partition_strategy = if(getSetting('use_hive_partitioning'), 'wildcard', 'none')) PARTITION BY p;
+SET allow_nondeterministic_engine_arguments = 0;
+
+-- A stored definition keeps loading.
+DETACH TABLE t_kv_allowed;
+ATTACH TABLE t_kv_allowed;
+SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 't_kv_allowed';
+
+-- A backup is user input: RESTORE checks it like CREATE.
+BACKUP TABLE t_kv_allowed TO Memory('b') FORMAT Null;
+DROP TABLE t_kv_allowed;
+RESTORE TABLE t_kv_allowed FROM Memory('b') FORMAT Null; -- { serverError BAD_ARGUMENTS }
+RESTORE TABLE t_kv_allowed FROM Memory('b') SETTINGS allow_nondeterministic_engine_arguments = 1 FORMAT Null;
+SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 't_kv_allowed';
+
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};

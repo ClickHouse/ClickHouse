@@ -1,6 +1,7 @@
 -- Tags: no-fasttest, no-replicated-database
 -- Tag no-replicated-database: the replicated DDL worker evaluates the `IcebergLocal` arguments without the session, so it does not see the `TEMPORARY TABLE iceberg_path`
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1, allow_experimental_iceberg_compaction = 0, use_iceberg_metadata_files_cache = 0, iceberg_delete_data_on_drop = 0, async_insert = 0;
 
 CREATE TEMPORARY TABLE iceberg_path AS

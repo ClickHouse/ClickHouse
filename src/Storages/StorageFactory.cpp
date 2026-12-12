@@ -1,5 +1,12 @@
 #include <Storages/StorageFactory.h>
 #include <Access/Common/AccessRightsElement.h>
+#include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/FunctionProperties.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
+#include <Interpreters/InDepthNodeVisitor.h>
+#include <WindowFunctions/WindowFunctionFactory.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/KeyDescription.h>
@@ -11,7 +18,9 @@
 #include <Databases/IDatabase.h>
 #include <Interpreters/DDLTask.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Common/Exception.h>
@@ -35,6 +44,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_nondeterministic_engine_arguments;
     extern const SettingsBool cloud_mode;
     extern const SettingsBool database_replicated_allow_only_replicated_engine;
     extern const SettingsBool log_queries;
@@ -70,6 +80,155 @@ bool isReplayedTableDefinition(
 {
     return !isFreshDefinition(mode) || query.attach_short_syntax || isSecondaryDDLReplay(local_context)
         || local_context->isRecoveryFromStoredMetadata();
+}
+
+
+namespace
+{
+
+/// Finds the first subquery or non-deterministic regular, window or order-dependent aggregate function. Other names, such
+/// as `headers`, are skipped, but their arguments are searched.
+struct NonDeterministicArgumentMatcher
+{
+    struct Data
+    {
+        ContextPtr context;
+        std::optional<String> reason;
+    };
+
+    static bool needChildVisit(const ASTPtr &, const ASTPtr &) { return true; }
+
+    static void visit(const ASTPtr & node, Data & data)
+    {
+        if (data.reason)
+            return;
+
+        if (node->as<ASTSubquery>())
+        {
+            data.reason = "contains a subquery";
+            return;
+        }
+
+        const auto * function = node->as<ASTFunction>();
+        if (!function)
+            return;
+
+        if (const auto properties = tryGetFunctionProperties(function->name, data.context))
+        {
+            if (!properties->is_deterministic && properties->name != "currentDatabase")
+                data.reason = "calls the non-deterministic function " + properties->name;
+            return;
+        }
+
+        if (WindowFunctionFactory::instance().isWindowFunctionName(function->name))
+        {
+            data.reason = "calls the non-deterministic function " + function->name;
+            return;
+        }
+        const auto aggregate_properties = AggregateFunctionFactory::instance().tryGetProperties(function->name, function->getNullsAction());
+        if (aggregate_properties && aggregate_properties->is_order_dependent)
+            data.reason = "calls the non-deterministic function " + function->name;
+    }
+};
+
+/// Where a node is. A bare name is a name, not a call, as an argument of an engine or of an unknown function such as `headers`,
+/// as a side of `key = value` there, and as an element of a tuple or an array that is an engine argument.
+enum class ArgumentPosition : uint8_t
+{
+    Engine,
+    UnknownFunction,
+    Expression,
+};
+
+std::optional<String> findNiladicFunction(const ASTPtr & node, ArgumentPosition position, const NameSet & bound, const ContextPtr & context);
+
+/// The first non-deterministic niladic function such as `today` that the expression `value` calls by a bare name that no
+/// enclosing lambda binds (an alias is not resolved, so it does not bind).
+std::optional<String> findNiladicFunctionInExpression(const ASTPtr & value, const NameSet & bound, const ContextPtr & context)
+{
+    const auto * identifier = value->as<ASTIdentifier>();
+    if (!identifier)
+        return findNiladicFunction(value, ArgumentPosition::Expression, bound, context);
+    if (bound.contains(identifier->name()))
+        return {};
+
+    const auto resolver = FunctionFactory::instance().tryGet(identifier->name(), context);
+    if (resolver && resolver->allowsOmittingParentheses() && !resolver->isDeterministic() && resolver->getName() != "currentDatabase")
+        return resolver->getName();
+    return {};
+}
+
+std::optional<String> findNiladicFunction(const ASTPtr & node, ArgumentPosition position, const NameSet & bound, const ContextPtr & context)
+{
+    const auto * function = node->as<ASTFunction>();
+    if (!function || !function->arguments)
+        return {};
+
+    const ASTs & arguments = function->arguments->children;
+    if (function->name == "lambda" && arguments.size() == 2)
+    {
+        NameSet lambda_bound = bound;
+        if (const auto * parameters = arguments[0]->as<ASTFunction>(); parameters && parameters->arguments)
+            for (const auto & parameter : parameters->arguments->children)
+                if (const auto * identifier = parameter->as<ASTIdentifier>())
+                    lambda_bound.insert(identifier->name());
+        return findNiladicFunctionInExpression(arguments[1], lambda_bound, context);
+    }
+
+    const auto properties = tryGetFunctionProperties(function->name, context);
+    const bool reads_names = !properties
+        || (properties->name == "equals" && position != ArgumentPosition::Expression)
+        || (position == ArgumentPosition::Engine && (properties->name == "tuple" || properties->name == "array"));
+    const auto arguments_position = properties ? ArgumentPosition::Expression : ArgumentPosition::UnknownFunction;
+
+    for (const auto & argument : arguments)
+    {
+        auto found = reads_names ? findNiladicFunction(argument, arguments_position, bound, context)
+                                 : findNiladicFunctionInExpression(argument, bound, context);
+        if (found)
+            return found;
+    }
+    return {};
+}
+
+}
+
+void checkEngineArgumentsAreDeterministic(
+    const ASTFunction & engine, std::string_view object, StorageFactory::IsExpressionArgumentFn * is_expression_argument,
+    const ContextPtr & context)
+{
+    if (!engine.arguments || context->getSettingsRef()[Setting::allow_nondeterministic_engine_arguments])
+        return;
+
+    const ASTs & arguments = engine.arguments->children;
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        if (is_expression_argument && is_expression_argument(arguments, i))
+            continue;
+
+        ASTPtr argument = arguments[i];
+        if (!UserDefinedSQLFunctionFactory::instance().empty())
+        {
+            argument = argument->clone();
+            UserDefinedSQLFunctionVisitor::visit(argument, context);
+        }
+
+        NonDeterministicArgumentMatcher::Data data{.context = context, .reason = {}};
+        ConstInDepthNodeVisitor<NonDeterministicArgumentMatcher, true>(data).visit(argument);
+        if (!data.reason)
+        {
+            if (const auto niladic = findNiladicFunction(argument, ArgumentPosition::Engine, /*bound=*/ {}, context))
+                data.reason = "calls the non-deterministic function " + *niladic;
+        }
+        /// The argument itself is not in the message: it can hold a secret.
+        if (data.reason)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Argument {} of the {} engine {} {}. Its value can differ each time the {} is loaded, or be stored in the {} "
+                "definition, which writes a secret to the metadata file and to backups. Use a literal value or a named collection "
+                "for secrets, or set allow_nondeterministic_engine_arguments = 1",
+                i + 1, object, engine.name, *data.reason, object, object);
+    }
 }
 
 
@@ -495,6 +654,26 @@ AccessRightsElements StorageFactory::getCreateAccess(const ASTCreateQuery & crea
     {
         return features.get_create_access_fn ? features.get_create_access_fn(changes) : AccessRightsElements{};
     });
+}
+
+void StorageFactory::checkEngineArgumentsAreDeterministic(const ASTCreateQuery & create, const ContextPtr & context) const
+{
+    auto check = [&](const ASTStorage & storage)
+    {
+        if (!storage.engine)
+            return;
+        auto it = storages.find(storage.engine->name);
+        if (it != storages.end())
+            DB::checkEngineArgumentsAreDeterministic(*storage.engine, "table", it->second.features.is_expression_argument_fn, context);
+    };
+
+    if (create.storage)
+        check(*create.storage);
+    if (create.targets)
+    {
+        for (const ASTStorage * inner_engine : create.targets->getInnerEngines())
+            check(*inner_engine);
+    }
 }
 
 AccessRightsElements StorageFactory::collectAccess(

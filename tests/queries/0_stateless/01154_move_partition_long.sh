@@ -22,7 +22,7 @@ for ((i=0; i<16; i++)) do
           ENGINE=ReplicatedMergeTree('/test/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/dst', '$i')
           PARTITION BY p % 10 ORDER BY k" 2>&1| grep -Pv "Retrying createReplica|created by another server at the same moment, will retry|is already started to be removing" 2>&1 &
     engine=${engines[$((i % ${#engines[@]}))]}
-    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "CREATE TABLE src_$i (p UInt64, k UInt64, v UInt64) ENGINE=$engine
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&allow_nondeterministic_engine_arguments=1" -d "CREATE TABLE src_$i (p UInt64, k UInt64, v UInt64) ENGINE=$engine
           PARTITION BY p % 10 ORDER BY k" 2>&1| grep -Pv "Retrying createReplica|created by another server at the same moment, will retry|is already started to be removing" 2>&1 &
 done
 wait

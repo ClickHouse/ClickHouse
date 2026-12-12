@@ -59,4 +59,7 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     const RemoteDescriptionCaller & caller = {},
     bool limit_total_addresses = true);
 
+/// Whether a `Remote`/`RemoteSecure` engine argument is the sharding key or the table function, kept as expressions.
+bool isRemoteExpressionArgument(const ASTs & arguments, size_t position);
+
 }

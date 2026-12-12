@@ -2715,6 +2715,8 @@ void registerStorageDistributed(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
         .supports_quantized_codec = true,
+        /// The sharding key.
+        .is_expression_argument_fn = [](const ASTs &, size_t position) { return position == 3; },
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -3178,6 +3180,7 @@ void registerStorageRemote(StorageFactory & factory)
         .named_collection_argument = true,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
         .supports_quantized_codec = true,
+        .is_expression_argument_fn = isRemoteExpressionArgument,
     };
 
     const String common_description = R"DOCS_MD(

@@ -6,6 +6,8 @@
 -- A filter or a row policy on a column that is added after the data file is read (a Hive partition column,
 -- a virtual column) uses the value of that column, even when the data file has a column with the same name.
 
+SET allow_nondeterministic_engine_arguments = 1;
+
 -- The path says `key = 9`, the data files store `key = 10`, NULL and `_file = 'evil'`.
 INSERT INTO FUNCTION file(currentDatabase() || '/05325/key=9/data.parquet', Parquet, 'key Int64, v Int64') SELECT 10, number FROM numbers(1000) SETTINGS engine_file_truncate_on_insert = 1, output_format_parquet_row_group_size = 100;
 INSERT INTO FUNCTION file(currentDatabase() || '/05325/nullable/key=9/data.parquet', Parquet, 'key Nullable(Int64), v Int64') SELECT NULL, number FROM numbers(1000) SETTINGS engine_file_truncate_on_insert = 1, output_format_parquet_row_group_size = 100;

@@ -27,7 +27,7 @@
             l_shipdate Date, l_commitdate Date, l_receiptdate Date,
             l_shipinstruct String, l_shipmode String, l_comment String
         )
-        ENGINE = DeltaLakeLocal((SELECT value FROM system.server_settings WHERE name = 'user_files_path') || '/delta_lake_write_wr_large_' || toString(toUnixTimestamp64Micro(now64(6))) || '/')
+        ENGINE = DeltaLakeLocal((SELECT value FROM system.server_settings WHERE name = 'user_files_path') || '/delta_lake_write_wr_large_' || toString(toUnixTimestamp64Micro(now64(6))) || '/') SETTINGS compatibility = '26.11'
     </create_query>
     <create_query>INSERT INTO {database}.wr_large SELECT * FROM tpch10.lineitem LIMIT 100000 SETTINGS max_threads = 1, max_insert_threads = 1, min_insert_block_size_rows = 100000, min_insert_block_size_bytes = 0</create_query>
 
@@ -47,7 +47,7 @@
         ${CLICKHOUSE_CLIENT} --allow_delta_lake_writes 1 --allow_delta_lake_create_table 1 --max_threads 1 --max_insert_threads 1 --query "
             DROP TABLE IF EXISTS delta_lake_write.wr_small_run;
             CREATE TABLE delta_lake_write.wr_small_run AS delta_lake_write.wr_large
-            ENGINE = DeltaLakeLocal((SELECT value FROM system.server_settings WHERE name = 'user_files_path') || '/delta_lake_write_wr_small_run_' || toString(toUnixTimestamp64Micro(now64(6))) || '/');
+            ENGINE = DeltaLakeLocal((SELECT value FROM system.server_settings WHERE name = 'user_files_path') || '/delta_lake_write_wr_small_run_' || toString(toUnixTimestamp64Micro(now64(6))) || '/') SETTINGS compatibility = '26.11';
             INSERT INTO delta_lake_write.wr_small_run SELECT * FROM tpch10.lineitem LIMIT 100;
             INSERT INTO delta_lake_write.wr_small_run SELECT * FROM tpch10.lineitem LIMIT 100;
             INSERT INTO delta_lake_write.wr_small_run SELECT * FROM tpch10.lineitem LIMIT 100;
