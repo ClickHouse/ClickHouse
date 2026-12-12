@@ -178,9 +178,7 @@ void PackedStringKey::buildLongRows(
         {
             const UInt32 row = static_cast<UInt32>(rows[first + count] - chunk_begin);
             chunk_row[count] = row;
-            /// The bucket that `SipHashStrings::lengthBuckets` gives the row.
-            buckets[count] = static_cast<uint8_t>(
-                std::min<UInt64>((chunk_offsets[row + 1] - chunk_offsets[row]) / 8, SipHashStrings::exact_buckets));
+            buckets[count] = SipHashStrings::lengthBucket(chunk_offsets[row + 1] - chunk_offsets[row]);
         }
         SipHashStrings::hashRows<hashed_flag>(chars, chunk_offsets, chunk_row, buckets, count, chunk_keys, hash_key);
         for (size_t i = 0; i < count; ++i)

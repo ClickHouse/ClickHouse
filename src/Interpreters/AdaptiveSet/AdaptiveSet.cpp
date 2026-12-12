@@ -1,7 +1,6 @@
 #include <Interpreters/AdaptiveSet/AdaptiveSet.h>
 
 #include <Columns/ColumnVector.h>
-#include <Core/Defines.h>
 #include <Interpreters/DiskSet/Builder.h>
 #include <Interpreters/DiskSet/DiskSet.h>
 #include <Common/assert_cast.h>
@@ -94,21 +93,11 @@ std::unique_ptr<AdaptiveSet> AdaptiveSet::spill(DiskSetBuilder & builder, size_t
         {
             column->getData().push_back(key);
             if (column->size() == max_rows)
-                consume(std::exchange(column, ColumnVector<Key>::create()));
+                builder.add(std::exchange(column, ColumnVector<Key>::create()));
         });
         if (!column->empty())
-            consume(std::move(column));
+            builder.add(std::move(column));
     }, std::get<KeysInMemory>(keys));
-}
-
-void AdaptiveSet::decode(MutableColumns & key_columns) const
-{
-    readFingerprints(DEFAULT_BLOCK_SIZE, [&](ColumnPtr fingerprints) { encoding.decode(*fingerprints, key_columns); });
-}
-
-std::unique_ptr<AdaptiveSet> AdaptiveSet::spill(DiskSetBuilder & builder, size_t max_rows) const
-{
-    readFingerprints(max_rows, [&](ColumnPtr fingerprints) { builder.add(std::move(fingerprints)); });
     return std::make_unique<AdaptiveSet>(encoding, builder.finish());
 }
 

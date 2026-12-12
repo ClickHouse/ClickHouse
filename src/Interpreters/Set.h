@@ -153,7 +153,7 @@ public:
     /// Puts the key columns of `columns`, which have the types of the header that `setHeader` got (up to
     /// `LowCardinality`), into `holder` as the set keeps them: without `LowCardinality` and wrappers, and
     /// with `transform_null_in = 0` as the nested columns of `Nullable` ones. Returns the null map of the
-    /// rows with a NULL key in that case, which `holder` owns. This reads only what `setHeader` fixed, so
+    /// rows with a `NULL` key in that case, which `holder` owns. This reads only what `setHeader` fixed, so
     /// threads may call it at the same time.
     ConstNullMapPtr prepareKeyColumns(const Columns & columns, SetKeyColumns & holder) const;
 
@@ -163,6 +163,10 @@ public:
     /// The spill rules of the set, for keys that are still held elsewhere. Returns whether `bytes_in_memory`
     /// bytes of keys have to spill before `growth_bytes` more memory is taken (see `setSpillSettings`).
     [[nodiscard]] bool isSpillNeededFor(size_t bytes_in_memory, size_t growth_bytes = 0) const;
+
+    /// Checks `rows` keys of `bytes` bytes against the size limits of the set: throws in the `throw` overflow
+    /// mode, and otherwise returns whether they are within the limits.
+    bool checkSizeLimits(size_t rows, size_t bytes) const;
 
     /// Returns the memory that a spill of keys given as integers of `key_bytes` bytes takes until the builder
     /// of the disk set writes its first run: the columns of `max_block_size` integers that the builder takes,
@@ -177,16 +181,16 @@ public:
     [[nodiscard]] std::unique_ptr<DiskSetBuilder> createEmptyDiskSetBuilder(size_t key_bytes, bool fixed_size_keys, bool requested) const;
 
     /// Makes the set created with `adaptive_set_`, which holds all the keys of an adaptive build, in memory
-    /// or on disk. The set must have no keys yet, and its size limits must throw: they apply to keys in
-    /// memory here, which throws `SET_SIZE_LIMIT_EXCEEDED` when the keys exceed them, and the builder of keys
-    /// on disk applied them already. Explicit elements are decoded from keys in memory, unless there are
-    /// more than `max_elements_to_fill`, and the caller guarantees that they decode when the set keeps them.
-    /// Keys on disk drop the elements, as when a set spills while it is filled.
+    /// or on disk. The caller guarantees that the set has no keys yet and that its size limits throw: they
+    /// apply to keys in memory here, which throws `SET_SIZE_LIMIT_EXCEEDED` when the keys exceed them, and
+    /// the builder of keys on disk applied them already. Explicit elements are decoded from keys in memory,
+    /// unless there are more than `max_elements_to_fill`, and the caller guarantees that they decode when the
+    /// set keeps them. Keys on disk drop the elements, as when a set spills while it is filled.
     void finishWithAdaptiveSet(std::unique_ptr<AdaptiveSet> adaptive_set_);
 
     /// Makes the set created after an adaptive build that found no key: the set keeps its empty table. As in
     /// the ordinary build, the size limits apply to that table only when the subquery gave rows
-    /// (`received_rows`), whose keys were all NULL.
+    /// (`received_rows`), whose keys were all `NULL`.
     void finishWithoutAdaptiveSet(bool received_rows);
 
     /// finishInsert and isCreated are thread-safe
@@ -392,12 +396,12 @@ private:
         size_t rows,
         ConstNullMapPtr null_map) const;
 
-    /// Returns whether the keys of the set in memory, its table and arena or the keys of an adaptive build,
-    /// take at least the smallest run of its builder (see `DiskSetBuilder::getMinBytesInRun`). Spilling fewer
-    /// keys would release less memory than that, part of which the builder would hold again until it writes a
-    /// run, while lookups would read the disk, and a set that spills while it is filled would lose its
-    /// explicit elements for index analysis.
-    bool isLargeEnoughToSpill() const;
+    /// Returns whether `bytes_in_memory` bytes of keys of the set in memory, its table and arena or the keys
+    /// of an adaptive build, take at least the smallest run of its builder (see
+    /// `DiskSetBuilder::getMinBytesInRun`). Spilling fewer keys would release less memory than that, part of
+    /// which the builder would hold again until it writes a run, while lookups would read the disk, and a set
+    /// that spills while it is filled would lose its explicit elements for index analysis.
+    bool isLargeEnoughToSpill(size_t bytes_in_memory) const;
 
     /// Returns whether the set in memory has to spill before inserting `rows` keys: the set is large enough
     /// to spill, and the insertion could need more memory than the query has left under the spill threshold.

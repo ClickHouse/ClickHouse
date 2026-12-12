@@ -326,7 +326,7 @@ void optimizeCreatingSetPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &,
     if (!creating_set_step)
         return;
 
-    /// This read layout makes per-stream deduplication complete before the ordinary set fill.
+    /// Only some fills of a set take a preliminary distinct (see `CreatingSetStep::canUsePreliminaryDistinct`).
     if (!creating_set_step->canUsePreliminaryDistinct())
         return;
 

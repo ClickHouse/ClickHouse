@@ -42,8 +42,9 @@ SETTINGS log_comment = 'row hashes';
 SELECT 'form over the threshold', count() FROM numbers(1000000) WHERE intHash64(number) IN (SELECT intHash64(number * 3) FROM numbers(2500000))
 SETTINGS max_bytes_before_external_set = 67108864, log_comment = 'form over the threshold';
 
--- A small set goes to disk when it is first probed, so each of its forms gives its keys to the disk: a flat table,
--- a bitmap, a table of strings, and the tables of keys of 1 and 2 bytes. The later chunks of probes read the disk.
+-- A small set goes to disk when it is first probed, so each of its forms gives its keys to the disk: a table of
+-- numbers, a bitmap, a table of strings, and the tables of keys of 1 and 2 bytes. The later chunks of probes read the
+-- disk.
 SELECT 'small table', count() FROM numbers(100000) WHERE number IN (SELECT number * 1003 FROM numbers(1000))
 SETTINGS max_block_size = 10000, log_comment = 'small table';
 SELECT 'small bitmap', count() FROM numbers(100000) WHERE number IN (SELECT 1000 + number * 3 FROM numbers(1000))

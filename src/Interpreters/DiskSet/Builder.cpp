@@ -55,6 +55,7 @@ public:
                 return;
             }
         }
+
         /// Every counter is busy, so the thread waits for its first one.
         Shard & shard = shards[first];
         std::lock_guard lock(shard.mutex);

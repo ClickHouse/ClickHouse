@@ -49,7 +49,7 @@ public:
     /// `max_merge_fan_in` of 0 lets the final merge read any number of chains; a nonzero one is at least 2.
     DiskSetKeySorter(
         TemporaryDataOnDiskScopePtr tmp_data_,
-        size_t bytes_in_run,
+        size_t bytes_in_run_,
         size_t max_bytes_before_external_set_,
         size_t min_free_disk_space_,
         size_t max_merge_fan_in_,
@@ -131,7 +131,7 @@ private:
     size_t countRunsToWriteBeforeMerge(size_t batch_size) const;
 
     TemporaryDataOnDiskScopePtr tmp_data;
-    const size_t keys_in_run;
+    const size_t bytes_in_run;
     const size_t max_bytes_before_external_set;
     const size_t min_free_disk_space;
     const size_t max_merge_fan_in;

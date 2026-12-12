@@ -46,7 +46,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-    extern const int SET_SIZE_LIMIT_EXCEEDED;
 }
 
 namespace
@@ -176,12 +175,7 @@ public:
         return form_build;
     }
 
-    void publish() override
-    {
-        /// The form build reads the buffers of the streams until it finishes.
-        AdaptiveSetBuilderBase::publish();
-        decltype(streams){}.swap(streams);
-    }
+    void releaseStreams() override { decltype(streams){}.swap(streams); }
 
     [[nodiscard]] ProcessorMemoryStats getMemoryStats() const override
     {
@@ -218,6 +212,7 @@ public:
         for (auto & stream : streams)
         {
             std::lock_guard lock(stream.mutex);
+
             /// A run builder takes the memory of a whole run with its first keys, so a request to free memory
             /// sizes the run to what the stream buffers, and drops the builder once its run is handed over.
             spillStream(stream, std::min(spill_run_bytes, bufferedBytes(stream)));
@@ -244,12 +239,51 @@ private:
         Chunks chunks;
     };
 
+    /// The filter that drops the repeats of the fingerprints of a stream, and the buckets of the others, both
+    /// created by its first fingerprints. The filter keeps the keys of its local set until `finishAppending`,
+    /// so the functions below count, drain and finish the two together.
     struct Routed
     {
-        /// Created by the first fingerprints of the stream: the filter that drops their repeats, and the
-        /// buckets of the others.
         std::unique_ptr<RepeatFilter<Key, Hashes>> filter;
         std::unique_ptr<BufferedKeys<Key, Hashes>> keys;
+
+        void append(const PaddedPODArray<Key> & fingerprints)
+        {
+            if (!keys)
+            {
+                filter = std::make_unique<RepeatFilter<Key, Hashes>>();
+                keys = std::make_unique<BufferedKeys<Key, Hashes>>();
+            }
+            filter->append(fingerprints, *keys);
+        }
+
+        /// The bytes of the fingerprints in the buckets and in the set of the filter.
+        [[nodiscard]] size_t getByteCount() const { return keys ? keys->getByteCount() + filter->getByteCount() : 0; }
+
+        /// Whether the stream kept no fingerprint.
+        [[nodiscard]] bool empty() const { return !keys || (!keys->getKeyCount() && !filter->getLocalDistinctCount()); }
+
+        /// A lower bound of the distinct fingerprints of the stream. The caller guarantees that it appended some.
+        [[nodiscard]] size_t getDistinctKeysLowerBound() const { return filter->getDistinctKeysLowerBound(); }
+
+        /// Moves the keys of the set of the filter to the buckets, and ends the appends.
+        void finishAppending()
+        {
+            if (!keys)
+                return;
+            filter->finish(*keys);
+            keys->finishAppending();
+        }
+
+        /// Passes every fingerprint that the stream kept to `consume`, in spans of at most `max_rows`: the keys
+        /// of the set of the filter, without a copy in the buckets, and then the buckets. The caller guarantees
+        /// that the stream kept some.
+        template <typename Consume>
+        void drain(size_t max_rows, Consume && consume)
+        {
+            filter->drainLocalKeys(max_rows, consume);
+            keys->drain(max_rows, consume);
+        }
     };
 
     struct Spilled
@@ -280,7 +314,7 @@ private:
     static size_t bufferedBytes(const Stream & stream)
     {
         const auto * routed = std::get_if<Routed>(&stream.phase);
-        return routed && routed->keys ? routed->keys->getByteCount() + routed->filter->getByteCount() : 0;
+        return routed ? routed->getByteCount() : 0;
     }
 
     /// Returns the bytes of the run that `stream` sorts after it spilled.
@@ -412,14 +446,6 @@ private:
             routeColumns(stream, chunk.getColumns());
     }
 
-    /// Throws when `distinct_keys`, a lower bound of the distinct keys of the set, exceeds `max_rows`. The
-    /// bytes are checked on the final form, because a bitmap can hold a key in one bit.
-    void checkRowLimit(size_t distinct_keys) const
-    {
-        if (set->limits.max_rows && distinct_keys > set->limits.max_rows)
-            set->limits.check(distinct_keys, 0, "IN-set", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
-    }
-
     /// Updates the shared totals after a stream changes its buffers or its run.
     void accountBufferedBytes(const Stream & stream, size_t before) { addChange(buffered_bytes, before, bufferedBytes(stream)); }
     void accountRunBytes(const Stream & stream, size_t before) { addChange(run_bytes, before, runBytes(stream)); }
@@ -452,14 +478,12 @@ private:
         stream.input_fingerprints += fingerprint_data.size();
         const size_t bytes_before = bufferedBytes(stream);
         auto & routed = std::get<Routed>(stream.phase);
-        if (!routed.keys)
-        {
-            routed.filter = std::make_unique<RepeatFilter<Key, Hashes>>();
-            routed.keys = std::make_unique<BufferedKeys<Key, Hashes>>(route_bucket_bits);
-        }
-        routed.filter->append(fingerprint_data, *routed.keys);
+        routed.append(fingerprint_data);
         accountBufferedBytes(stream, bytes_before);
-        checkRowLimit(routed.filter->getDistinctKeysLowerBound());
+
+        /// The distinct keys of the stream bound those of the set from below. The bytes are checked on the
+        /// final form, because a bitmap can hold a key in one bit.
+        set->checkSizeLimits(routed.getDistinctKeysLowerBound(), 0);
         spillStreamIfNeeded(stream);
     }
 
@@ -468,11 +492,8 @@ private:
     void finishAppending(Stream & stream)
     {
         const size_t bytes_before = bufferedBytes(stream);
-        if (auto * routed = std::get_if<Routed>(&stream.phase); routed && routed->keys)
-        {
-            routed->filter->finish(*routed->keys);
-            routed->keys->finishAppending();
-        }
+        if (auto * routed = std::get_if<Routed>(&stream.phase))
+            routed->finishAppending();
         accountBufferedBytes(stream, bytes_before);
     }
 
@@ -503,23 +524,18 @@ private:
     /// the mutex of the stream, or no stream is active.
     void spillStream(Stream & stream, size_t bytes_in_run)
     {
-        auto * routed = std::get_if<Routed>(&stream.phase);
-        if (!routed)
+        auto * routed_phase = std::get_if<Routed>(&stream.phase);
+        if (!routed_phase)
             return;
 
-        const std::unique_ptr<RepeatFilter<Key, Hashes>> filter = std::move(routed->filter);
-        const std::unique_ptr<BufferedKeys<Key, Hashes>> keys = std::move(routed->keys);
+        Routed routed = std::move(*routed_phase);
         auto & spilled = stream.phase.template emplace<Spilled>();
-        const size_t bytes = keys ? keys->getByteCount() + filter->getByteCount() : 0;
-        if (keys && (keys->getKeyCount() || filter->getLocalDistinctCount()))
+        const size_t bytes = routed.getByteCount();
+        if (!routed.empty())
         {
             spilled.run_builder.emplace(bytes_in_run);
-            const size_t block_size = std::max<size_t>(1, set->getSpillSettings().max_block_size);
-            const auto add_to_runs = [&](std::span<const Key> fingerprints) { addToRuns(stream, fingerprints); };
-
-            /// The keys of the set go straight to the runs, without a copy in the buckets.
-            filter->drainLocalKeys(block_size, add_to_runs);
-            keys->drain(block_size, add_to_runs);
+            routed.drain(
+                set->getSpillSettings().max_block_size, [&](std::span<const Key> fingerprints) { addToRuns(stream, fingerprints); });
         }
         buffered_bytes.fetch_sub(bytes, std::memory_order_relaxed);
     }
@@ -607,7 +623,7 @@ bool canCreateAdaptiveSetBuilder(const Set & set)
     /// keys that arrive first. The explicit elements are decoded from the fingerprints, which only fixed-size
     /// keys allow.
     return set.limits.overflow_mode == OverflowMode::THROW
-        && (!set.hasExplicitSetElements() || FingerprintEncoding::forSet(set).canDecode());
+        && (!set.hasExplicitSetElements() || FingerprintEncoding::canDecodeKeysOf(set));
 }
 
 AdaptiveSetBuilderPtr createAdaptiveSetBuilder(SetPtr set, size_t num_streams, size_t max_build_workers)

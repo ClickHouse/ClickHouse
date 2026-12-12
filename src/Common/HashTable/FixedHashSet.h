@@ -47,6 +47,27 @@ public:
             func(cell.getValue());
     }
 
+    /// Appends every key to `keys`, each once, in ascending order. The cells are compacted without a branch
+    /// per cell, as in `HashSetTable::appendKeysTo`: every value is stored at the end of `keys`, and the end
+    /// moves on only past a key.
+    void appendKeysTo(DB::PaddedPODArray<Key> & keys) const
+    {
+        static_assert(sizeof(Cell) == 1);
+        const size_t old_size = keys.size();
+
+        /// One element more than the keys, for the store of an empty cell after the last key.
+        keys.resize(old_size + this->size() + 1);
+        Key * end = keys.data() + old_size;
+        const UInt8 * cells = reinterpret_cast<const UInt8 *>(Base::buf);
+        const size_t num_cells = this->getBufferSizeInCells();
+        for (size_t i = 0; i < num_cells; ++i)
+        {
+            *end = static_cast<Key>(i);
+            end += cells[i];
+        }
+        keys.resize_assume_reserved(end - keys.data());
+    }
+
     /// Sets `found[i]` to whether the set has `keys[i]`.
     void containsBatch(std::span<const Key> keys, std::span<UInt8> found) const
     {

@@ -147,8 +147,9 @@ void DiskSetImpl<Key>::containsBatch(const IColumn & keys_column, std::span<UInt
                 probes.push_back({key, row});
         }
     }
-    /// A hit counts once, not for each row of its run as a key that the Bloom filters skip: counting the run
-    /// would scan ahead of this loop.
+
+    /// A hit counts once, not for each row of its run as a key that the Bloom filters skip does, because
+    /// counting the run would scan ahead of this loop.
     ProfileEvents::increment(ProfileEvents::ExternalSetAnswerCacheHits, cached_probes);
 
     /// Step 2: Sort the probes by key. Probes of equal keys then come together, so each distinct key is

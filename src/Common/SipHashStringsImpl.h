@@ -418,7 +418,13 @@ ALWAYS_INLINE void hashGroup(StringAt && string_at, HashAt && hash_at, SipHashKe
         });
 }
 
-/// `buckets[r]` = min(words of row r, `exact_buckets`) for the rows [0, num_rows) of a chunk.
+/// The bucket of a row of `bytes` bytes: min(its words, `exact_buckets`).
+inline ALWAYS_INLINE uint8_t lengthBucket(UInt64 bytes)
+{
+    return static_cast<uint8_t>(std::min<UInt64>(bytes / 8, exact_buckets));
+}
+
+/// `buckets[r]` = `lengthBucket` of row r for the rows [0, num_rows) of a chunk.
 inline ALWAYS_INLINE void lengthBuckets(const UInt64 * offsets, size_t num_rows, uint8_t * buckets)
 {
     size_t r = 0;
@@ -438,7 +444,7 @@ inline ALWAYS_INLINE void lengthBuckets(const UInt64 * offsets, size_t num_rows,
         memcpy(buckets + r, step_buckets, sizeof(step_buckets));
     }
     for (; r < num_rows; ++r)
-        buckets[r] = static_cast<uint8_t>(std::min<UInt64>((offsets[r + 1] - offsets[r]) / 8, exact_buckets));
+        buckets[r] = lengthBucket(offsets[r + 1] - offsets[r]);
 }
 
 /// The smallest and the largest bucket of a chunk, the number of rows above the smallest, and the number at the largest.

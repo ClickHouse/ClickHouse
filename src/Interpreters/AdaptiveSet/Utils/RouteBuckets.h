@@ -73,7 +73,8 @@ private:
     /// buckets.
     static size_t bucketsPerClaim(size_t fingerprints_bytes)
     {
-        const size_t buckets = num_route_buckets * build_worker_bytes / std::max<size_t>(1, fingerprints_bytes);
+        chassert(fingerprints_bytes);
+        const size_t buckets = num_route_buckets * build_worker_bytes / fingerprints_bytes;
         return std::min(num_route_buckets, std::bit_floor(std::max<size_t>(1, buckets)));
     }
 

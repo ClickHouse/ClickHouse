@@ -36,9 +36,9 @@ public:
 
     ~SetBuildState();
 
-    /// Starts the build, for the first processor that calls it, and waits until it has started for the
-    /// others. It takes the set from the cache when another thread has built it or builds it, and otherwise
-    /// prepares the set of this query to be filled.
+    /// Starts the build: it takes the set from the cache when another thread has built it or builds it, and
+    /// otherwise prepares the set of this query to be filled. The caller calls it once, before the other
+    /// functions.
     void start();
 
     /// Whether the processors fill the set of this query. Otherwise the set has only an external table to
@@ -60,6 +60,7 @@ public:
     void logResult() const;
 
     const SetAndKeyPtr set_and_key;
+
     /// The rows that the processors read, for the log.
     std::atomic<UInt64> read_rows{0};
 
@@ -69,19 +70,20 @@ private:
     void findInCacheOrPromiseToBuild();
 
     const PreparedSetsCachePtr prepared_sets_cache;
+
     /// See `CreatingSetStep::recoverable_build`.
     const bool recoverable_build;
     SetSpillSettings spill_settings;
 
     /// The time since the build started, for the log.
     Stopwatch watch;
+
     /// Whether another thread built the set. `start` decides it.
     bool set_from_cache = false;
 
-    /// Protects `started` and the promise, which a processor that fails gives an exception while another
-    /// completes the set.
+    /// Protects the promise, which a processor that fails gives an exception while another completes
+    /// the set.
     std::mutex mutex;
-    bool started = false;
     std::optional<std::promise<SetPtr>> promise_to_build;
 
     LoggerPtr log = getLogger("CreatingSetsTransform");

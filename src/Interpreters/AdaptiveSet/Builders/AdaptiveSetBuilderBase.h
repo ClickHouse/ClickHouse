@@ -20,46 +20,53 @@ namespace DB
 class AdaptiveSetBuilderBase : public IAdaptiveSetBuilder
 {
 public:
+    /// Records whether the chunk has rows and passes it to `consumeImpl`. A set whose keys are all skipped
+    /// then checks its size limits as a build that received rows does (see `Set::finishWithoutAdaptiveSet`).
+    void consume(size_t stream, Chunk chunk) final;
     void finishInput() final;
     [[nodiscard]] size_t numBuildStages() const override;
     [[nodiscard]] size_t numBuildWorkers(size_t stage) const override;
     bool buildNext(size_t stage) override;
-    void publish() override;
+
+    /// Gives the set the keys that the form build finished, and then lets the streams free what they kept
+    /// (see `releaseStreams`).
+    void publish() final;
     [[nodiscard]] const TemporaryDataOnDiskScope * getSpillScope() const override;
 
 protected:
     /// At most `max_build_workers_` threads do the work of a stage.
     AdaptiveSetBuilderBase(SetPtr set_, FingerprintEncoding encoding_, size_t max_build_workers_);
 
-    /// Returns the build of the form of the keys that the streams gave, or null when no row gave a key. It is
-    /// called once, from `finishInput`, after `input_finished` is set: no stream is active then, and no spill
-    /// request finds anything to spill, so it may touch every stream.
+    /// Takes a chunk of `stream`, as `consume` does. Different streams run it at the same time.
+    virtual void consumeImpl(size_t stream, Chunk chunk) = 0;
+
+    /// Returns the build of the form of the keys that the streams gave, or null when it already knows that no
+    /// row gave a key. It is called once, from `finishInput`, after `input_finished` is set: no stream is
+    /// active then, and no spill request finds anything to spill, so it may touch every stream.
     [[nodiscard]] virtual std::unique_ptr<IFormBuild> chooseFormBuild() = 0;
 
-    /// Adds `bytes` of key columns that a stream received, and returns the total of all the streams.
-    size_t addKeyBytes(size_t bytes) { return total_key_bytes.fetch_add(bytes, std::memory_order_relaxed) + bytes; }
+    /// Frees what the streams kept. `publish` calls it once the form build, which reads what the streams kept
+    /// until it finishes, is gone.
+    virtual void releaseStreams() = 0;
 
-    /// Returns the values that the rows of a single key column hold, as a full column, because the set keeps
-    /// each key once and needs no row positions:
-    /// - `Sparse`: its non-default values, and the default value when a row holds it;
-    /// - `Replicated`: the rows of its nested column that its indexes reference;
-    /// - `LowCardinality`: the values of its dictionary that its rows use;
-    /// - any other column: the column itself, materialized.
-    /// For example, a `Sparse` column of 65,536 rows with 100 non-default values gives at most 101 values.
-    static ColumnPtr getSingleKeyColumnValues(const IColumn & column);
+    /// Puts the key columns of `columns`, a chunk of the subquery, into `holder` as the set keeps them (see
+    /// `Set::prepareKeyColumns`), a single key column as its values without their rows (see
+    /// `IColumn::getValuesWithoutPositions`), because the set keeps each key once.
+    /// Returns the null map of the rows with a `NULL` key, which `holder` owns, or null. Different streams run
+    /// it at the same time.
+    ConstNullMapPtr prepareChunkKeys(const Columns & columns, SetKeyColumns & holder) const;
 
-    /// Computes the fingerprints of the keys of `columns`, a chunk of the subquery. With
-    /// `transform_null_in = 0` a row with a NULL key is skipped. A single key column gives the fingerprints
-    /// of the values that `getSingleKeyColumnValues` returns. Different streams run it at the same time.
-    [[nodiscard]] ColumnPtr computeFingerprints(const Columns & columns) const;
+    /// Computes the fingerprints of the keys of `columns`, a chunk of the subquery, as `prepareChunkKeys`
+    /// prepares them: with `transform_null_in = 0` a row with a `NULL` key is skipped. `repeat_skipping`, the
+    /// state of a stream, lets rows that repeat the row before them be skipped (see
+    /// `FingerprintEncoding::computeFingerprints`). Different streams run it at the same time.
+    [[nodiscard]] ColumnPtr
+    computeFingerprints(const Columns & columns, FingerprintEncoding::RepeatSkipping * repeat_skipping = nullptr) const;
 
     const SetPtr set;
 
     /// How the keys of the set become fingerprints, which the keys that the build publishes keep.
     const FingerprintEncoding encoding;
-
-    /// The bytes of the key columns that the streams received so far.
-    std::atomic<size_t> total_key_bytes{0};
 
     /// Set when `finishInput` starts.
     std::atomic<bool> input_finished{false};
@@ -67,7 +74,11 @@ protected:
     LoggerPtr log;
 
 private:
+
     const size_t max_build_workers;
+
+    /// Whether a stream received a chunk with rows.
+    std::atomic<bool> received_rows{false};
 
     /// Chosen by `finishInput`; null when no row gave a key. A build may find that only in its stages (see
     /// `IFormBuild::finish`).

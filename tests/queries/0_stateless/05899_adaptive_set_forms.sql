@@ -6,11 +6,12 @@
 SET enable_adaptive_set = 1, max_threads = 4, max_threads_min_free_memory_per_thread = 0;
 SET max_bytes_before_external_set = 0, max_bytes_ratio_before_external_set = 0;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
+
 -- The size of the chunks decides how many streams get the keys of a subquery, and so how many sets count
 -- as built in parallel at the end.
 SET max_block_size = 65409;
 
--- A small set of sparse numbers, the key 0 among them, takes a flat table.
+-- A small set of sparse numbers, the key 0 among them, takes one hash table.
 SELECT 'small numbers', count() FROM numbers(1100000) WHERE number IN (SELECT number * 1003 FROM numbers(1000));
 
 -- Dense numbers take a bitmap. The probes lie below, inside and above its range.
@@ -21,7 +22,8 @@ SELECT 'small strings', count() FROM numbers(4000)
 WHERE if(number % 2 = 0, toString(number), concat('a_long_common_prefix_', toString(number)))
     IN (SELECT if(number % 2 = 0, toString(number), concat('a_long_common_prefix_', toString(number))) FROM numbers(1000));
 
--- A `FixedString` key, and a key of a number and a string, whose fingerprints are hashes of the rows.
+-- A `FixedString` key of 20 bytes, which its fingerprint packs into 32 bytes, and a key of a number and a
+-- string, whose fingerprint is a hash of the row.
 SELECT 'small fixed string', count() FROM numbers(4000) WHERE toFixedString(toString(number), 20) IN (SELECT toFixedString(toString(number * 3), 20) FROM numbers(1000));
 SELECT 'small row hashes', count() FROM numbers(4000) WHERE (number, toString(number)) IN (SELECT number * 3, toString(number * 3) FROM numbers(1000));
 
@@ -39,8 +41,10 @@ SELECT 'small empty', count() FROM numbers(10) WHERE number IN (SELECT number FR
 
 -- The subqueries below route their keys. Dense numbers take a bitmap.
 SELECT 'dense', count(), min(number), max(number) FROM numbers(400000) WHERE number IN (SELECT 1000 + number * 2 FROM numbers(150000));
+
 -- The largest key arrives first, so the filter of repeats compares it with another key that it makes up.
 SELECT 'largest key first', count() FROM numbers(10) WHERE number IN (SELECT 18446744073709551615 - number FROM numbers(300000));
+
 -- The keys of one thread are not counted as built in parallel.
 SELECT 'routed by one thread', count() FROM numbers(10) WHERE number IN (SELECT intHash64(number) FROM numbers(300000)) SETTINGS max_threads = 1;
 
@@ -129,9 +133,9 @@ SELECT 'bytes limit', count() FROM numbers(10) WHERE number IN (SELECT intHash64
 SETTINGS max_bytes_in_set = 1048576; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
 -- The analysis of the primary key reads the keys of the set, which the build decodes from the fingerprints of each
--- form: a flat table of tuples, a bitmap of signed numbers, cells of 4 bytes, wide cells with the key 0, and a
--- flat table with `NULL`. `force_primary_key` checks that the analysis has the keys. Beyond
--- `use_index_for_in_with_subqueries_max_values` keys, it has none.
+-- form: the hash table of a small set of tuples, a bitmap of signed numbers, cells of 4 bytes, wide cells with
+-- the key 0, and the hash table of a small set with `NULL`. `force_primary_key` checks that the analysis has the
+-- keys. Beyond `use_index_for_in_with_subqueries_max_values` keys, it has none.
 DROP TABLE IF EXISTS t_adaptive_set_tuples;
 DROP TABLE IF EXISTS t_adaptive_set_numbers;
 DROP TABLE IF EXISTS t_adaptive_set_nullable;

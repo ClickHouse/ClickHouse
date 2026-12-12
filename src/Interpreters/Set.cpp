@@ -49,6 +49,8 @@
 #include <base/sort.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 
+#include <algorithm>
+
 
 namespace ProfileEvents
 {
@@ -110,9 +112,9 @@ ProcessorMemoryStats Set::getMemoryStatsUnlocked() const
     stats.spillable_memory_bytes = getKeysInMemoryBytes();
     stats.need_reserved_memory_bytes = estimateMemoryToSpill(/*requested=*/ true);
 
-    /// A built set writes its disk set while lookups keep reading the table, so the directory and the Bloom
-    /// filters of the disk set take memory besides the table until the disk set replaces it. A set that
-    /// spills while it is built frees the table first and creates them only when it finishes.
+    /// A built set writes its disk set while lookups keep reading the keys in memory, so the directory and the
+    /// Bloom filters of the disk set take memory besides the keys until the disk set replaces them. A set
+    /// that spills while it is built frees its keys in memory first and creates them only when it finishes.
     if (isCreated())
         stats.need_reserved_memory_bytes += estimateMemoryOfDiskSet();
     return stats;
@@ -141,9 +143,14 @@ size_t Set::spill(size_t /*at_least_bytes*/)
     return bytes;
 }
 
-bool Set::isLargeEnoughToSpill() const
+bool Set::isLargeEnoughToSpill(size_t bytes_in_memory) const
 {
-    return getKeysInMemoryBytes() >= DiskSetBuilder::getMinBytesInRun(spill_settings.max_bytes_before_external_set);
+    return bytes_in_memory >= DiskSetBuilder::getMinBytesInRun(spill_settings.max_bytes_before_external_set);
+}
+
+bool Set::checkSizeLimits(size_t rows, size_t bytes) const
+{
+    return limits.check(rows, bytes, "IN-set", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
 }
 
 size_t Set::getKeysInMemoryCount() const
@@ -160,7 +167,7 @@ bool Set::isSpillNeededBeforeInsert(const ColumnRawPtrs & key_columns, size_t ro
 {
     const size_t threshold = spill_settings.max_bytes_before_external_set;
 
-    if (!threshold || !isLargeEnoughToSpill())
+    if (!threshold || !isLargeEnoughToSpill(getKeysInMemoryBytes()))
         return false;
 
     /// Query accounting can briefly become negative while a concurrent free saturates its counter.
@@ -218,7 +225,7 @@ bool Set::isSpillNeeded() const
 bool Set::isSpillNeededFor(size_t bytes_in_memory, size_t growth_bytes) const
 {
     const size_t threshold = spill_settings.max_bytes_before_external_set;
-    return threshold && bytes_in_memory >= DiskSetBuilder::getMinBytesInRun(threshold)
+    return threshold && isLargeEnoughToSpill(bytes_in_memory)
         && getCurrentQueryMemoryUsage() + static_cast<Int64>(growth_bytes) > static_cast<Int64>(threshold);
 }
 
@@ -665,7 +672,7 @@ bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder,
             max_keys);
     });
 
-    bool within_limits = limits.check(data->getTotalRowCount(), data->getTotalByteCount(), "IN-set", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
+    bool within_limits = checkSizeLimits(data->getTotalRowCount(), data->getTotalByteCount());
     if (!within_limits)
         is_truncated = true;
     /// Actual allocations and concurrent operators can consume more memory than projected before insertion.
@@ -713,9 +720,7 @@ void Set::finishWithAdaptiveSet(std::unique_ptr<AdaptiveSet> adaptive_set_)
     if (adaptive_set_->isInMemory())
     {
         /// The limits throw, so a set over them never gets past here.
-        [[maybe_unused]] const bool within_limits
-            = limits.check(rows, adaptive_set_->getTotalByteCount(), "IN-set", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
-        chassert(within_limits);
+        checkSizeLimits(rows, adaptive_set_->getTotalByteCount());
 
         if (fill_set_elements && max_elements_to_fill && max_elements_to_fill < rows)
             dropSetElements();
@@ -988,6 +993,7 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
     if (adaptive_set)
     {
         executeAdaptiveSet(key_columns, vec_res, negative, null_map);
+
         /// Keys on disk do not spill again.
         if (!adaptive_set->isInMemory())
             return res;
@@ -999,7 +1005,7 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
     /// used. Spilling takes the lock exclusively, so this lookup releases its shared lock first.
     if (isSpillNeededAfterBuild())
     {
-        /// The reason reads the table, which a concurrent spill can replace once the lock is released.
+        /// The reason reads the keys in memory, which a concurrent spill can replace once the lock is released.
         const auto reason = fmt::format(
             "query memory with the {} of the set on disk exceeds the spill threshold",
             formatReadableSizeWithBinarySuffix(estimateMemoryOfDiskSet()));

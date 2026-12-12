@@ -1,22 +1,13 @@
 #include <Interpreters/AdaptiveSet/Builders/AdaptiveSetBuilderBase.h>
 
-#include <Columns/ColumnLowCardinality.h>
-#include <Columns/ColumnReplicated.h>
-#include <Columns/ColumnSparse.h>
 #include <Interpreters/AdaptiveSet/AdaptiveSet.h>
 #include <Interpreters/DiskSet/DiskSet.h>
-#include <Common/Exception.h>
+#include <Processors/Chunk.h>
 #include <Common/logger_useful.h>
-#include <Common/typeid_cast.h>
 
 
 namespace DB
 {
-
-namespace ErrorCodes
-{
-    extern const int LOGICAL_ERROR;
-}
 
 AdaptiveSetBuilderBase::AdaptiveSetBuilderBase(SetPtr set_, FingerprintEncoding encoding_, size_t max_build_workers_)
     : set(std::move(set_))
@@ -41,6 +32,13 @@ bool AdaptiveSetBuilderBase::buildNext(size_t stage)
     return form_build->buildNext(stage);
 }
 
+void AdaptiveSetBuilderBase::consume(size_t stream, Chunk chunk)
+{
+    if (chunk.getNumRows())
+        received_rows.store(true, std::memory_order_relaxed);
+    consumeImpl(stream, std::move(chunk));
+}
+
 void AdaptiveSetBuilderBase::finishInput()
 {
     input_finished.store(true, std::memory_order_release);
@@ -49,8 +47,7 @@ void AdaptiveSetBuilderBase::finishInput()
 
 void AdaptiveSetBuilderBase::publish()
 {
-    if (!input_finished.load(std::memory_order_relaxed))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "The adaptive build of a set is published before its input finished");
+    chassert(input_finished.load(std::memory_order_relaxed));
 
     std::optional<AdaptiveSetKeys> keys = form_build ? form_build->finish() : std::nullopt;
     if (keys)
@@ -62,9 +59,10 @@ void AdaptiveSetBuilderBase::publish()
     else
     {
         LOG_TRACE(log, "The set holds its keys as the empty table of the set");
-        set->finishWithoutAdaptiveSet(/*received_rows=*/total_key_bytes.load(std::memory_order_relaxed) != 0);
+        set->finishWithoutAdaptiveSet(received_rows.load(std::memory_order_relaxed));
     }
     form_build.reset();
+    releaseStreams();
 }
 
 const TemporaryDataOnDiskScope * AdaptiveSetBuilderBase::getSpillScope() const
@@ -72,38 +70,18 @@ const TemporaryDataOnDiskScope * AdaptiveSetBuilderBase::getSpillScope() const
     return set->getSpillScope();
 }
 
-ColumnPtr AdaptiveSetBuilderBase::getSingleKeyColumnValues(const IColumn & column)
+ConstNullMapPtr AdaptiveSetBuilderBase::prepareChunkKeys(const Columns & columns, SetKeyColumns & holder) const
 {
-    if (const auto * sparse = typeid_cast<const ColumnSparse *>(&column))
-    {
-        /// The values start with the default value, which is a key only when a row holds it.
-        const ColumnPtr & values = sparse->getValuesPtr();
-        if (sparse->getNumberOfDefaultRows())
-            return getSingleKeyColumnValues(*values);
-        return getSingleKeyColumnValues(*values->cut(1, values->size() - 1));
-    }
-    if (const auto * replicated = typeid_cast<const ColumnReplicated *>(&column))
-    {
-        /// The rows of the nested column that no index references are not keys.
-        const ColumnPtr & nested = replicated->getNestedColumn();
-        const auto used_rows = replicated->getIndexes().buildUsedRowsFilter(nested->size());
-        if (used_rows)
-            return getSingleKeyColumnValues(*nested->filter(*used_rows, /*result_size_hint=*/-1));
-        return getSingleKeyColumnValues(*nested);
-    }
-    ColumnPtr materialized = column.convertToFullIfWrapped();
-    if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(materialized.get()))
-        return low_cardinality->getMinimalDictionary(0, materialized->size());
-    return materialized;
+    if (columns.size() == 1)
+        return set->prepareKeyColumns({columns.front()->getValuesWithoutPositions()}, holder);
+    return set->prepareKeyColumns(columns, holder);
 }
 
-ColumnPtr AdaptiveSetBuilderBase::computeFingerprints(const Columns & columns) const
+ColumnPtr AdaptiveSetBuilderBase::computeFingerprints(const Columns & columns, FingerprintEncoding::RepeatSkipping * repeat_skipping) const
 {
     SetKeyColumns holder;
-    const ConstNullMapPtr null_map = columns.size() == 1
-        ? set->prepareKeyColumns({getSingleKeyColumnValues(*columns.front())}, holder)
-        : set->prepareKeyColumns(columns, holder);
-    return encoding.computeFingerprints(holder.key_columns, holder.key_columns.front()->size(), null_map);
+    const ConstNullMapPtr null_map = prepareChunkKeys(columns, holder);
+    return encoding.computeFingerprints(holder.key_columns, holder.key_columns.front()->size(), null_map, repeat_skipping);
 }
 
 }

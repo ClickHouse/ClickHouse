@@ -1,5 +1,6 @@
 #pragma once
 
+#include <base/defines.h>
 #include <base/types.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/PODArray.h>
@@ -17,6 +18,7 @@ public:
     explicit HashBitFilter(size_t bits)
         : bits_log2(std::countr_zero(bits))
     {
+        chassert(std::has_single_bit(bits) && bits >= 64);
         words.resize_fill(bits / 64, 0);
     }
 
@@ -39,6 +41,7 @@ public:
 
 private:
     size_t bits_log2 = 0;
+
     /// The filter is small, so it comes from the allocator of the process, which keeps its pages between
     /// queries.
     DB::PODArray<UInt64> words;

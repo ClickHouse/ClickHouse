@@ -34,7 +34,10 @@ public:
 
     [[nodiscard]] StepAnalyzer makeAnalyzer() const override;
 
-    /// Preliminary deduplication helps the ordinary set fill when it reads disjoint streams.
+    /// Whether a preliminary distinct may deduplicate the input streams before the set fill. Not when the fill
+    /// also writes an external table (`GLOBAL IN`), because deduplication would change the table contents
+    /// and what the `max_{rows,bytes}_to_transfer` limits count, and not when the streams build the set
+    /// together (`canBuildAdaptiveSet`), because each stream drops its own repeats.
     [[nodiscard]] bool canUsePreliminaryDistinct() const;
 
     /// Deduplicate each input stream independently before the single set-filling transform. Correct for

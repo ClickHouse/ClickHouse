@@ -131,6 +131,8 @@ private:
     /// The lookups, or the watched lookups, of the current window so far, and the hits among them.
     size_t lookups = 0;
     size_t hits = 0;
+
+    /// The credit of the recent windows of lookups (see the comment of the class).
     size_t credit = credit_floor;
 
     /// The keys that passed the cache since it closed.

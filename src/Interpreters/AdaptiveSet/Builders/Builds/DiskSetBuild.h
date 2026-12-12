@@ -12,8 +12,8 @@
 namespace DB
 {
 
-/// The keys of a set that went to disk while the streams delivered them: `builder` has the sorted runs of
-/// the streams, and `finish` completes the `DiskSet`. The build has no stage.
+/// The keys of a set that went to disk, while the streams delivered them or in `finishInput`: `builder` has
+/// the sorted runs of the streams, and `finish` completes the `DiskSet`. The build has no stage.
 class DiskSetBuild final : public IFormBuild
 {
 public:

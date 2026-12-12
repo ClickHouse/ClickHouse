@@ -95,7 +95,7 @@ public:
     /// Sets `found[row]` to whether row `row` of `key_columns` is a key. The caller prepares the probed
     /// columns as for the table of the set: cast to the key types, without wrappers, and with
     /// `transform_null_in = 0` as the nested columns of `Nullable` ones. The caller settles the rows with a
-    /// NULL key itself.
+    /// `NULL` key itself.
     void containsBatch(const ColumnRawPtrs & key_columns, std::span<UInt8> found) const;
 
     /// Appends the keys to `key_columns`, one row per key. The caller guarantees that the keys are in memory
@@ -108,13 +108,6 @@ public:
     [[nodiscard]] std::unique_ptr<AdaptiveSet> spill(DiskSetBuilder & builder, size_t max_rows) const;
 
 private:
-    using KeysOnDisk = std::unique_ptr<DiskSet>;
-
-    /// Passes the fingerprints to `consume` as columns of at most `max_rows` rows, each fingerprint once. The
-    /// caller guarantees that the keys are in memory.
-    template <typename Consume>
-    void readFingerprints(size_t max_rows, Consume && consume) const;
-
     const FingerprintEncoding encoding;
     const AdaptiveSetKeys keys;
 };

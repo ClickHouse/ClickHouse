@@ -40,9 +40,10 @@ public:
     /// same time.
     virtual void addSortedRun(ColumnPtr keys) = 0;
 
-    /// Writes the accumulated sorted runs now. Use after submitting all runs drained for a spill request. A
-    /// thread may call it while others add runs: the runs that a concurrent `addSortedRun` took out to write
-    /// are written by that call, possibly after this one returns.
+    /// Writes all completed runs in memory to a temporary file (see `DiskSetKeySorter::flushSortedRuns`). A
+    /// spill request calls it after it added the runs that the streams drained. A thread may call it while
+    /// others add runs: the runs that a concurrent `addSortedRun` took out to write are written by that call,
+    /// possibly after this one returns.
     virtual void flushSortedRuns() = 0;
 
     /// Returns the bytes of the runs that each of `num_threads` threads sorts on its own for `addSortedRun`.

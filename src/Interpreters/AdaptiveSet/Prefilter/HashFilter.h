@@ -80,6 +80,7 @@ public:
     explicit HashFilter(Plan plan)
         : filter(makeFilter(plan))
     {
+        chassert(plan);
     }
 
     /// Adds the key whose hash is `hash` through `batch`, the batch of the calling thread. Threads may add
@@ -110,6 +111,7 @@ public:
     size_t listPassed(size_t count, HashOf && hash_of, AlwaysPasses && always_passes, UInt32 * rows) const
     {
         size_t num_passed = 0;
+
         /// A filter of bits tests each key in the loop that lists it.
         if (const auto * bit_filter = std::get_if<HashBitFilter>(&filter))
         {
@@ -120,6 +122,7 @@ public:
             }
             return num_passed;
         }
+
         /// A filter of blocks tests a batch of keys at once, from their hashes.
         const auto & block_filter = std::get<SplitBlockBloomFilter>(filter);
         UInt64 hashes[batch_size];
@@ -151,8 +154,10 @@ private:
 
     /// A filter of bits takes up to this many bits per cell, 8 per key in a table at half fill.
     static constexpr size_t max_bits_per_cell = 4;
+
     /// A filter of bits with fewer bits per cell passes too many probes of absent keys.
     static constexpr size_t min_bits_per_cell = 2;
+
     /// A filter of blocks takes at most this many bytes, which the shared cache of the cores holds.
     static constexpr size_t max_block_bytes = 4 << 20;
 

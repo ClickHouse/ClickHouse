@@ -98,10 +98,14 @@ public:
         table->forEachValue(function);
     }
 
+    /// Appends every key of the table to `keys`, each once (see `HashSetTable::appendKeysTo`).
+    void appendKeysTo(PaddedPODArray<key_type> & keys) const { table->appendKeysTo(keys); }
+
 private:
     /// The keys that `pays` samples: enough to tell a filter that settles most keys from one that passes
     /// most, and few, because sets of strings call `containsBatch` for every block of rows of a probe.
     static constexpr size_t samples = 16;
+
     /// `lookUpPassed` tests the filter for blocks of this many keys before it looks up the keys that it
     /// passes.
     static constexpr size_t block_rows = 4096;

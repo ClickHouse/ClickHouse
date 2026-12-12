@@ -1,0 +1,11 @@
+small set behind a filter, misses	1000
+small set behind a filter, matches	1000000
+small set without a filter	1000
+partitioned set of narrow cells	1039
+partitioned set, misses	1000
+partitioned set, matches	1000000
+small set of strings behind a filter	1000
+partitioned set of strings, misses	1000
+partitioned set of strings, matches	1000000
+partitioned set of strings, mixed	50000
+small set at the byte limit	1000

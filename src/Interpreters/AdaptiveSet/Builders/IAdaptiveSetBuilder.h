@@ -46,12 +46,12 @@ public:
     virtual void publish() = 0;
 
     /// Returns the memory that `spill` can free while the streams deliver, for the memory scheduler. Nothing
-    /// is spillable once `finishInput` has started. The caller guarantees that no `spill` runs during
-    /// `finishInput` (see `AdaptiveCreatingSetsTransform::finishInput`).
+    /// is spillable once `finishInput` has started.
     [[nodiscard]] virtual ProcessorMemoryStats getMemoryStats() const = 0;
 
     /// Writes the buffered keys of every stream to disk and returns their bytes. May run alongside `consume`.
-    /// It spills all of them, because spilling moves the whole build to disk.
+    /// It spills all of them, because spilling moves the whole build to disk. The caller guarantees that no
+    /// `spill` runs during `finishInput` (see `AdaptiveCreatingSetsTransform::finishInput`).
     virtual size_t spill() = 0;
     [[nodiscard]] virtual const TemporaryDataOnDiskScope * getSpillScope() const = 0;
 };

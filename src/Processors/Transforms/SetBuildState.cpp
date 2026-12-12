@@ -56,9 +56,6 @@ SetBuildState::~SetBuildState()
 void SetBuildState::start()
 {
     std::lock_guard lock(mutex);
-    if (std::exchange(started, true))
-        return;
-
     watch.restart();
 
     /// Lookup the set in the cache if we don't need to build table.

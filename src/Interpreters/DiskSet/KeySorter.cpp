@@ -47,18 +47,18 @@ size_t estimateMemoryToSortRun(size_t bytes_in_run, size_t column_keys, size_t k
 template <typename Key>
 DiskSetKeySorter<Key>::DiskSetKeySorter(
     TemporaryDataOnDiskScopePtr tmp_data_,
-    size_t bytes_in_run,
+    size_t bytes_in_run_,
     size_t max_bytes_before_external_set_,
     size_t min_free_disk_space_,
     size_t max_merge_fan_in_,
     std::function<void()> check_time_limit_)
     : tmp_data(std::move(tmp_data_))
-    , keys_in_run(std::max<size_t>(1, bytes_in_run / sizeof(Key))) /// A threshold below one key would give 0
+    , bytes_in_run(bytes_in_run_)
     , max_bytes_before_external_set(max_bytes_before_external_set_)
     , min_free_disk_space(min_free_disk_space_)
     , max_merge_fan_in(max_merge_fan_in_)
     , check_time_limit(std::move(check_time_limit_))
-    , run_builder(bytes_in_run)
+    , run_builder(bytes_in_run_)
 {
     chassert(max_merge_fan_in == 0 || max_merge_fan_in >= 2);
 }
@@ -83,9 +83,10 @@ void DiskSetKeySorter<Key>::addSortedRun(Run run)
         std::lock_guard lock(mutex);
         bytes_in_memory_runs += run.allocated_bytes();
         memory_runs.push_back(std::move(run));
-        if (bytes_in_memory_runs < keys_in_run * sizeof(Key)
+        if (bytes_in_memory_runs < bytes_in_run
             || getCurrentQueryMemoryUsage() <= static_cast<Int64>(max_bytes_before_external_set))
             return;
+
         /// Moves the runs to disk to free their memory. This thread writes them, and the others add runs
         /// meanwhile.
         runs_to_write = takeMemoryRuns(memory_runs.size());
@@ -210,6 +211,7 @@ template <typename Key>
 size_t DiskSetKeySorter<Key>::estimateMemoryToMerge(size_t num_chains, size_t batch_size) const
 {
     const size_t buffer_size = tmp_data->getSettings().buffer_size;
+
     /// Every chain reads one file at a time, with the same reader.
     const size_t reader_bytes = DiskSetRunMerge::estimateMemoryToReadFile<Key>(buffer_size);
     const size_t files_bytes = ExternalMergeSource::estimateFileMemory(
