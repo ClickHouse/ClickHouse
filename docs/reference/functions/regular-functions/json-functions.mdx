@@ -27,6 +27,9 @@ The following assumptions are made:
 
 These functions are based on [simdjson](https://github.com/lemire/simdjson), and designed for more complex JSON parsing requirements.
 
+Since version 26.12, these functions, `JSONHas`, `JSONLength`, `JSONKey`, `JSONType` and `isValidJSON` also accept a [`Dynamic`](/reference/data-types/dynamic#using-dynamic-type-in-functions) or [`Variant`](/reference/data-types/variant#functions-with-variant-arguments) value as the first argument.
+They run on the value of each row, so a `String` value is parsed as JSON.
+
 ### Case-Insensitive JSONExtract Functions {#case-insensitive-jsonextract-functions}
 
 These functions perform ASCII case-insensitive key matching when extracting values from JSON objects.

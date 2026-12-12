@@ -863,6 +863,29 @@ public:
     bool isVariadic() const override { return true; }
     size_t getNumberOfArguments() const override { return 0; }
     bool useDefaultImplementationForNulls() const override { return false; }
+    bool useDefaultImplementationForDynamic() const override { return true; }
+    bool useDefaultImplementationForVariant() const override { return true; }
+    bool useDefaultImplementationForDynamicOrVariantArgument(const ColumnsWithTypeAndName &, size_t argument_index) const override
+    {
+        return argument_index == 0;
+    }
+
+    DataTypePtr getReturnTypeForDefaultImplementationForDynamic(const DataTypes & arguments) const override
+    {
+        /// `JSONExtract` and `JSONExtractKeysAndValues` take the result type from the value of their last argument, which is not known here.
+        if constexpr (functionForcesTheReturnType<Impl>())
+            return nullptr;
+        else
+        {
+            ColumnsWithTypeAndName columns;
+            columns.reserve(arguments.size());
+            for (const auto & type : arguments)
+                columns.emplace_back(nullptr, type, String{});
+            return Impl<DummyJSONParser>::getReturnType(
+                Name::name, createBlockWithNestedColumns(removeLowCardinalityFromArguments(columns)));
+        }
+    }
+
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override
     {
         if constexpr (requires { Impl<DummyJSONParser>::number_of_constant_arguments; })
@@ -892,12 +915,14 @@ public:
     }
 
     /// `build` computes the result type from `Impl::getReturnType`, which is the authoritative
-    /// logic for these functions: it also accepts `Dynamic` / `Variant` JSON arguments and wraps
-    /// nullable inputs itself, neither of which the advertised signature expresses. Route both
+    /// logic for these functions: it wraps nullable inputs itself, which the advertised signature
+    /// does not express, and a `Dynamic` / `Variant` document takes the type of its adaptor. Route both
     /// return-type entry points through the same logic, so that a direct `getReturnType` call
     /// agrees with `build` instead of evaluating the documentation-only signature.
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
+        if (hasDynamicOrVariantDocument(arguments))
+            return build(arguments)->getResultType();
         return calculateResultType(arguments);
     }
 
@@ -907,11 +932,20 @@ public:
         columns.reserve(arguments.size());
         for (const auto & type : arguments)
             columns.emplace_back(nullptr, type, String{});
-        return calculateResultType(columns);
+        return getReturnTypeImpl(columns);
     }
 
     FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const override
     {
+        if (hasDynamicOrVariantDocument(arguments))
+        {
+            /// Validates the type-name argument, which the `Dynamic` result type does not read.
+            if constexpr (functionForcesTheReturnType<Impl>())
+                Impl<DummyJSONParser>::getReturnType(
+                    Name::name, createBlockWithNestedColumns(removeLowCardinalityFromArguments(arguments)));
+            return IFunctionOverloadResolver::build(arguments);
+        }
+
         const ColumnsWithTypeAndName arguments_without_low_cardinality = removeLowCardinalityFromArguments(arguments);
 
         DataTypePtr json_return_type
@@ -928,6 +962,11 @@ public:
     }
 
 private:
+    static bool hasDynamicOrVariantDocument(const ColumnsWithTypeAndName & arguments)
+    {
+        return !arguments.empty() && (isDynamic(arguments[0].type) || isVariant(arguments[0].type));
+    }
+
     /// `LowCardinality` arguments are unwrapped by the default implementation before `executeImpl` runs,
     /// so the null presence and the result type must be computed from the types without it. A
     /// `LowCardinality(Nullable(T))` argument otherwise reports no nullable argument, because
@@ -1603,7 +1642,7 @@ public:
                 function_name,
                 arguments[0].type->getName());
 
-        if (!isString(removeLowCardinality(arguments[0].type)) && !isNothing(arguments[0].type))
+        if (!isString(removeLowCardinality(arguments[0].type)) && !isNothing(arguments[0].type) && !isDynamic(arguments[0].type))
             throw Exception(
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "The first argument of function {} should be a String containing JSON, illegal type: {}",
