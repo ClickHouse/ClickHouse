@@ -1,0 +1,17 @@
+t_cap_dim	1	1000
+t_cap_four_parts	4	100000
+t_cap_one_part	1	100000
+-- one part: 1% of 100000 rows, capped at the 64 rows of the selected granule
+Join: f[64] ⋈ d[1000]
+-- four parts: 1% of 100000 rows, capped at the 256 rows of the first granule of each part
+Join: f[256] ⋈ d[1000]
+-- an estimate of 51 rows below the 50048 selected rows stays
+Join: f[51] ⋈ d[1000]
+-- no selected granule: the read is empty
+Join: f[0] ⋈ d[1000]
+-- the distinct count of the join key is capped with the rows
+Join: f[64] ⋈ d[1000]
+ResultRows: 640
+-- without statistics: the selected rows
+Join: f[no_stats~64] ⋈ d[no_stats~1000]
+10
