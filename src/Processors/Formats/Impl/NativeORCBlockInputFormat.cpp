@@ -3857,14 +3857,24 @@ static const ORC::Type * findHintedSubcolumnORCType(
         return findHintedSubcolumnORCType(path + ".element", orc_type->getSubtype(0), subpath, ignore_case, cache, null_map);
     if (orc_type->getKind() != ORC::STRUCT)
         return nullptr;
-    /// A field with a dot in its name can be the one that the subpath selects, which the hint can not name.
-    for (size_t i = 0; i < orc_type->getSubtypeCount(); ++i)
+    /// A field with a dot in its name can be the one that the subpath selects, which the hint can not name. As the selector
+    /// does, a case-folded name is matched only if no name matches exactly.
+    for (bool fold : {false, true})
     {
-        const auto & field_name = orc_type->getFieldName(i);
-        if (field_name.contains('.')
-            && (subpath.size() == field_name.size() || (subpath.size() > field_name.size() && subpath[field_name.size()] == '.'))
-            && (ignore_case ? boost::istarts_with(subpath, field_name) : subpath.starts_with(field_name)))
-            return nullptr;
+        bool matched = false;
+        for (size_t i = 0; i < orc_type->getSubtypeCount(); ++i)
+        {
+            const auto & field_name = orc_type->getFieldName(i);
+            if ((subpath.size() == field_name.size() || (subpath.size() > field_name.size() && subpath[field_name.size()] == '.'))
+                && (fold ? boost::istarts_with(subpath, field_name) : subpath.starts_with(field_name)))
+            {
+                if (field_name.contains('.'))
+                    return nullptr;
+                matched = true;
+            }
+        }
+        if (matched || !ignore_case)
+            break;
     }
     auto [name, rest] = splitStructElementName(path, subpath, nullptr);
     if (name == "null")
