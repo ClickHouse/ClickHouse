@@ -37,6 +37,7 @@ void PrecedenceAllocation::attachChild(const std::shared_ptr<ISchedulerNode> & c
         .setAttached(child.get())
         .setIncrease(child->increase)
         .setDecrease(child->decrease));
+    child->updateAdmissionQueueing(admission_queueing);
 }
 
 void PrecedenceAllocation::removeChild(ISchedulerNode * child_base)
@@ -50,6 +51,7 @@ void PrecedenceAllocation::removeChild(ISchedulerNode * child_base)
             .setDecrease(nullptr));
         child->setParentNode(nullptr);
         child->updateMinMaxAllocated(std::numeric_limits<ResourceCost>::max());
+        child->updateAdmissionQueueing(false);
         children.erase(iter);
     }
 }
@@ -225,6 +227,22 @@ void PrecedenceAllocation::updateMinMaxAllocated(ResourceCost new_value)
     min_max_allocated = new_value;
     for (auto & [_, child] : children)
         child->updateMinMaxAllocated(min_max_allocated);
+}
+
+ResourceCost PrecedenceAllocation::getLowerPrecedenceAllocated(const ISpaceSharedNode & from_child) const
+{
+    // The lowest precedence is the tail of the set
+    ResourceCost result = 0;
+    for (auto it = running_children.rbegin(); it != running_children.rend() && from_child.info.precedence < it->info.precedence; ++it)
+        result += it->allocated;
+    return result;
+}
+
+void PrecedenceAllocation::updateAdmissionQueueing(bool new_value)
+{
+    admission_queueing = new_value;
+    for (auto & [_, child] : children)
+        child->updateAdmissionQueueing(admission_queueing);
 }
 
 }
