@@ -52,7 +52,7 @@ public:
         if (!params.empty())
         {
             need_confidence_interval = true;
-            confidence_level = params.at(0).safeGet<Float64>();
+            confidence_level = getStatisticalTestParameter(params, 0, Data::name, "confidence_level");
 
             if (!std::isfinite(confidence_level))
             {
