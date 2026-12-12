@@ -38,7 +38,7 @@ struct IcebergTablePointer
     String uuid;
     /// Full path of the current `metadata.json`. By convention it is under the `metadata/` directory of the table location, but Iceberg does not require that.
     String metadata_location;
-    /// Znode version of the uuid node. Set by `getTable`, checked by `updateTables`.
+    /// Znode version of the uuid node. Set by `getTable`, checked by `updateTables` and `unregisterTable`.
     ZooKeeperNodeVersion version{};
 };
 
@@ -147,6 +147,17 @@ public:
 
     bool dropTable(const IcebergNamespaceName & ns, const String & table);
 
+    enum class RemoveTableResult
+    {
+        Removed,
+        /// The uuid node changed since `expected` was read.
+        VersionMismatch,
+        TableMissing,
+    };
+
+    /// Removes the table only if its uuid node still has `expected.version`. The caller then knows `expected` is the final pointer.
+    RemoveTableResult unregisterTable(const IcebergNamespaceName & ns, const String & table, const IcebergTablePointer & expected);
+
     enum class RenameTableResult
     {
         Renamed,
@@ -209,6 +220,9 @@ private:
         const String & table_path,
         const String & table_root,
         Coordination::Stat * stat = nullptr) const;
+
+    /// Removes all nodes of a table in one transaction. With `expected`, only if the uuid node still has `expected->version`.
+    RemoveTableResult removeTable(const IcebergNamespaceName & ns, const String & table, const std::optional<IcebergTablePointer> & expected);
 
     String namespacePath(const IcebergNamespaceName & name) const;
     String namespaceUuidPath(const IcebergNamespaceName & name, const String & uuid) const;

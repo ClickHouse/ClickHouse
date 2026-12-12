@@ -1,0 +1,125 @@
+---
+title: 'Como aumentar o tamanho dos blocos de query_arrow_stream no clickhouse-connect'
+sidebarTitle: 'Tamanho dos blocos de query_arrow_stream'
+slug: /resources/support-center/knowledge-base/integrations/python-clickhouse-connect-arrow-stream-chunk-size
+description: 'Cada bloco de query_arrow_stream é um lote de registros Arrow gravado pelo servidor. Veja quais configurações do ClickHouse tornam os lotes maiores para tabelas e para arquivos Parquet.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Language Clients', 'Settings', 'Performance and Optimizations']
+keywords: ['clickhouse-connect', 'Python', 'query_arrow_stream', 'ArrowStream', 'record batch', 'max_block_size', 'output_format_arrow_record_batch_size']
+---
+
+O método `query_arrow_stream` do [ClickHouse Connect](/pt-BR/integrations/language-clients/python/advanced-querying#streaming-queries) retorna um `RecordBatch` do PyArrow a cada iteração.
+O cliente não escolhe o tamanho desses lotes: o ClickHouse grava um lote de registros para cada bloco do resultado da consulta, de modo que blocos pequenos geram blocos pequenos.
+
+Para obter blocos maiores, passe [`output_format_arrow_record_batch_size`](/pt-BR/reference/settings/formats/output-format#output_format_arrow_record_batch_size) no parâmetro `settings` da consulta. Com isso, o servidor combina blocos pequenos em lotes de aproximadamente esse número de linhas. A configuração está disponível desde o ClickHouse 26.9 (e, na versão 26.8, a partir da 26.8.7). Em servidores mais antigos, aumente as configurações que limitam o tamanho dos blocos, descritas a seguir.
+
+## Exemplo {#example}
+
+Crie uma tabela com uma coluna `String` extensa:
+
+```sql
+CREATE TABLE page_views
+(
+    id UInt64,
+    user_id UInt32,
+    url String,
+    payload String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO page_views
+SELECT
+    number AS id,
+    number % 1000 AS user_id,
+    concat('https://example.com/page/', toString(number % 500)) AS url,
+    repeat('x', 1000) AS payload
+FROM numbers(200000);
+```
+
+Conte as linhas de cada lote com e sem a configuração:
+
+```python
+import clickhouse_connect
+
+client = clickhouse_connect.get_client(host='localhost', username='default', password='password')
+
+
+def batch_sizes(query, settings=None):
+    with client.query_arrow_stream(query, settings=settings) as stream:
+        return [batch.num_rows for batch in stream]
+
+
+query = 'SELECT * FROM page_views'
+print(batch_sizes(query)[:3])
+print(batch_sizes(query, {'output_format_arrow_record_batch_size': 100_000}))
+```
+
+Os números de linhas por lote a seguir foram medidos na saída `ArrowStream` do ClickHouse 26.12 para esta tabela (o último lote de um resultado pode ser menor):
+
+| Consulta                                                    | Configurações                                    | Lotes | Linhas por lote |
+| ----------------------------------------------------------- | ------------------------------------------------ | ----- | --------------- |
+| `SELECT * FROM page_views`                                  | valores padrão                                   | 25    | 8192            |
+| `SELECT * FROM page_views`                                  | `output_format_arrow_record_batch_size = 100000` | 2     | 106496 e 93504  |
+| `SELECT * FROM page_views`                                  | `preferred_block_size_bytes = 0`                 | 4 a 6 | até 65409       |
+| `SELECT id, user_id, url FROM page_views WHERE user_id = 7` | valores padrão                                   | 12    | 16 a 19         |
+| `SELECT id, user_id, url FROM page_views WHERE user_id = 7` | `output_format_arrow_record_batch_size = 65409`  | 1     | 200             |
+
+## Combinar blocos na saída Arrow {#combine-blocks-in-the-arrow-output}
+
+`output_format_arrow_record_batch_size` define um número desejado de linhas por lote de registros, e [`output_format_arrow_record_batch_size_bytes`](/pt-BR/reference/settings/formats/output-format#output_format_arrow_record_batch_size_bytes), um tamanho desejado em bytes. Ambos são `0` por padrão, o que significa um lote de registros por bloco. Quando um valor desejado é definido:
+
+* Os blocos são acumulados até que um dos valores desejados seja atingido e, em seguida, gravados como um único lote.
+* Os valores desejados nunca dividem um bloco. Com um valor desejado de linhas, um lote combinado contém menos que o dobro desse número de linhas.
+* Um lote só é dividido por [`output_format_arrow_max_record_batch_size_bytes`](/pt-BR/reference/settings/formats/output-format#output_format_arrow_max_record_batch_size_bytes), um limite para os dados `String`, binary e `Array` de um lote. Seu valor padrão, `2147483646`, é o maior buffer que o Arrow consegue endereçar; portanto, ele só faz diferença para lotes com cerca de 2 GiB desses dados ou quando você o reduz.
+* O servidor mantém os blocos em buffer, o que aumenta o uso de memória e atrasa a chegada do primeiro lote. Um resultado que nunca atinge o valor desejado chega como um único lote quando a consulta termina.
+
+Use-o especialmente quando um `WHERE` seletivo deixa poucas linhas em cada bloco, como nas duas últimas linhas da tabela acima: as configurações de tamanho do bloco descritas abaixo não mesclam esses blocos.
+
+## Configurações que limitam o tamanho de um bloco {#settings-that-limit-the-size-of-a-block}
+
+Para uma consulta que lê uma tabela `MergeTree`:
+
+* [`max_block_size`](/pt-BR/reference/settings/session-settings/max#max_block_size) (padrão `65409`) é o número máximo de linhas em um bloco.
+* [`preferred_block_size_bytes`](/pt-BR/reference/settings/session-settings/preferred#preferred_block_size_bytes) (padrão `1000000`) reduz o número de linhas quando as linhas são largas, mas nunca para menos de um granule. É por isso que, por padrão, o exemplo retorna lotes de 8192 linhas. Defina-a como `0` para desativar esse limite.
+* Um filtro remove linhas de cada bloco, e os blocos pequenos que restam não são mesclados antes da saída.
+
+Para uma consulta que lê arquivos Parquet com a função de tabela `s3`, `url` ou `file`, o leitor de Parquet tem suas próprias configurações, e `max_block_size` não é usada:
+
+* [`input_format_parquet_max_block_size`](/pt-BR/reference/settings/formats/input-format#input_format_parquet_max_block_size) (padrão `65409`) é o número máximo de linhas.
+* [`input_format_parquet_prefer_block_bytes`](/pt-BR/reference/settings/formats/input-format#input_format_parquet_prefer_block_bytes) (padrão `16744704`) é o tamanho preferencial de um bloco em bytes. Em um servidor com limite de memória, o ClickHouse também o restringe a uma pequena fração desse limite, de modo que valores muito grandes não surtem efeito adicional.
+* Um bloco nunca contém linhas de mais de um grupo de linhas do arquivo.
+
+Medição feita com um arquivo Parquet de 1,000,000 linhas em um único grupo de linhas, criado pela primeira instrução e lido pela segunda:
+
+```sql
+INSERT INTO FUNCTION file('reviews.parquet')
+SELECT
+    number AS id,
+    concat('product-', toString(number % 1000)) AS product,
+    repeat('r', 200) AS review
+FROM numbers(1000000);
+
+SELECT * FROM file('reviews.parquet');
+```
+
+| Configurações                                                                                          | Linhas por lote                                                |
+| ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
+| valores padrão                                                                                         | 65409                                                          |
+| `max_block_size = 500000`                                                                              | 65409                                                          |
+| `input_format_parquet_max_block_size = 500000`                                                         | 76498 (limitado por `input_format_parquet_prefer_block_bytes`) |
+| `input_format_parquet_max_block_size = 500000`, `input_format_parquet_prefer_block_bytes = 1000000000` | 500000                                                         |
+| `output_format_arrow_record_batch_size = 500000`                                                       | 523272 e 476728                                                |
+
+## Pontos a considerar {#things-to-keep-in-mind}
+
+* Passe as configurações no argumento `settings` do método de consulta ou de `get_client`; consulte [Argumento `settings`](/pt-BR/integrations/language-clients/python/driver-api#settings-argument-1). O usuário precisa ter permissão para alterá-las: para uma configuração que o servidor marca como read-only para o usuário, por exemplo com `readonly = 1`, o ClickHouse Connect lança `ProgrammingError`, a menos que a opção `invalid_setting_action` esteja definida como `drop` ou `send`; consulte [Opções adicionais](/pt-BR/integrations/language-clients/python/additional-options).
+* `query_df_arrow_stream` converte os mesmos lotes Arrow em DataFrames, portanto as mesmas configurações controlam o tamanho dos blocos que ele retorna.
+* O tamanho de um bloco não é garantido. Trate as configurações como limites e metas, e escreva a aplicação de modo que ela aceite lotes de qualquer tamanho.
+* Lotes maiores exigem mais memória, tanto no servidor quanto no cliente, para cada lote.
+
+## Páginas relacionadas {#related-pages}
+
+* [Consultas em streaming no ClickHouse Connect](/pt-BR/integrations/language-clients/python/advanced-querying#streaming-queries)
+* [Formato `ArrowStream`](/pt-BR/reference/formats/Arrow/ArrowStream)

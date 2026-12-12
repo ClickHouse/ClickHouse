@@ -35,7 +35,7 @@ ENGINE = MergeTree ORDER BY (id, toStartOfDay(ts))
 TTL ts + toIntervalDay(1) GROUP BY id, toStartOfDay(ts) SET ts = max(ts) + INTERVAL 100 YEAR, id = max(value)
 SETTINGS index_granularity = 1;
 
-INSERT INTO t_ttl_group_by_set_sorting_key VALUES ('pepe', '2000-06-09 10:00:00', 'zzz'), ('pepe', '2000-06-10 10:00:00', 'aaa'), ('pepe', '2000-06-11 10:00:00', 'mmm'), ('pepe', '2050-01-01 00:00:00', 'not expired');
+INSERT INTO t_ttl_group_by_set_sorting_key VALUES ('pepe', '2000-06-09 10:00:00', 'zzz'), ('pepe', '2000-06-10 10:00:00', 'aaa'), ('pepe', '2000-06-11 10:00:00', 'mmm'), ('pepe', '2090-01-01 00:00:00', 'not expired');
 OPTIMIZE TABLE t_ttl_group_by_set_sorting_key FINAL;
 
 SELECT '-- Aggregated and non-expired rows after the first group get `id` and `ts` of the first group';
@@ -58,7 +58,7 @@ SETTINGS index_granularity = 1;
 
 SYSTEM STOP TTL MERGES t_ttl_group_by_set_sorting_key;
 
-INSERT INTO t_ttl_group_by_set_sorting_key VALUES ('a', '2000-06-09 10:00:00', 'expired'), ('a', '2000-06-10 10:00:00', 'expired too'), ('a', '2050-01-01 00:00:00', 'not expired');
+INSERT INTO t_ttl_group_by_set_sorting_key VALUES ('a', '2000-06-09 10:00:00', 'expired'), ('a', '2000-06-10 10:00:00', 'expired too'), ('a', '2090-01-01 00:00:00', 'not expired');
 ALTER TABLE t_ttl_group_by_set_sorting_key MODIFY TTL ts + toIntervalDay(1) GROUP BY id SET ts = max(ts) + INTERVAL 100 YEAR;
 
 SELECT '-- The non-expired row gets `ts` of the aggregated row after MATERIALIZE TTL';
@@ -87,7 +87,7 @@ SETTINGS index_granularity = 1;
 
 SYSTEM STOP TTL MERGES t_ttl_group_by_set_sorting_key;
 
-INSERT INTO t_ttl_group_by_set_sorting_key VALUES ('a', '2000-06-09 10:00:00', 'expired'), ('a', '2000-06-10 10:00:00', 'expired too'), ('a', '2050-01-01 00:00:00', 'not expired');
+INSERT INTO t_ttl_group_by_set_sorting_key VALUES ('a', '2000-06-09 10:00:00', 'expired'), ('a', '2000-06-10 10:00:00', 'expired too'), ('a', '2090-01-01 00:00:00', 'not expired');
 ALTER TABLE t_ttl_group_by_set_sorting_key MODIFY TTL ts + toIntervalDay(1) GROUP BY id SET ts = max(ts) + INTERVAL 100 YEAR;
 
 SELECT '-- The data after MATERIALIZE TTL';
@@ -95,6 +95,6 @@ SELECT * FROM t_ttl_group_by_set_sorting_key ORDER BY _part_offset;
 SELECT '-- The skip index corresponds to the data: the rows are found by the rewritten value and not by the old one';
 SELECT count() FROM t_ttl_group_by_set_sorting_key WHERE toYYYYMM(ts) = 210006;
 SELECT count() FROM t_ttl_group_by_set_sorting_key WHERE toYYYYMM(ts) = 200006;
-SELECT count() FROM t_ttl_group_by_set_sorting_key WHERE toYYYYMM(ts) = 205001;
+SELECT count() FROM t_ttl_group_by_set_sorting_key WHERE toYYYYMM(ts) = 209001;
 
 DROP TABLE t_ttl_group_by_set_sorting_key;

@@ -12,13 +12,13 @@
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
+#include <Common/iota.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinUtils.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Core/Settings.h>
 
-#include <numeric>
 #include <fmt/format.h>
 
 
@@ -130,7 +130,7 @@ namespace
     {
         size_t size = to - from;
         std::vector<size_t> indices(size);
-        std::iota(indices.begin(), indices.end(), from);
+        iota(indices.data(), indices.size(), from);
         std::shuffle(indices.begin(), indices.end(), thread_local_rng);
         return indices;
     }

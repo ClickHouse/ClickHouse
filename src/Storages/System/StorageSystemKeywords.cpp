@@ -17,7 +17,7 @@ ColumnsDescription StorageSystemKeywords::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"keyword", std::make_shared<DataTypeString>(), "The keyword used in ClickHouse parser."},
+        {"keyword", make_intrusive<DataTypeString>(), "The keyword used in ClickHouse parser."},
     };
 }
 

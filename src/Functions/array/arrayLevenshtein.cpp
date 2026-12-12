@@ -51,7 +51,7 @@ using NumericElementTypes = TypesOf<
     UInt8, UInt16, UInt32, UInt64, UInt128, UInt256,
     Int8, Int16, Int32, Int64, Int128, Int256,
     Float32, Float64,
-    Decimal32, Decimal64, Decimal128, Decimal256, DateTime64>;
+    Decimal32, Decimal64, Decimal128, Decimal256, Decimal512, DateTime64>;
 
 /// Every type that `getReturnTypeImpl` accepts for the weights.
 using WeightTypes = TypesOf<
@@ -79,10 +79,10 @@ bool tryLevenshteinNumber(const ColumnArray & from_array, const ColumnArray & to
     if (!column_from || !column_to)
         return false;
 
-    const ColumnArray::Offsets & from_offsets = from_array.getOffsets();
+    ColumnArray::OffsetsView from_offsets = from_array.getOffsets();
     ColumnArray::Offset prev_from_offset = 0;
 
-    const ColumnArray::Offsets & to_offsets = to_array.getOffsets();
+    ColumnArray::OffsetsView to_offsets = to_array.getOffsets();
     ColumnArray::Offset prev_to_offset = 0;
 
     for (size_t row = 0; row < from_array.size(); row++)
@@ -531,6 +531,14 @@ public:
                     toString(index + 1),
                     getName(),
                     nested_type->getName());
+            /// There is no kernel for the weights of 512 bits, see `WeightTypes`.
+            if (WhichDataType(nested_type).isInt512() || WhichDataType(nested_type).isUInt512())
+                throw Exception(
+                    ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "Argument {} of function {} must not be an array of 512-bit integers. Found {}.",
+                    toString(index + 1),
+                    getName(),
+                    nested_type->getName());
         }
 
         if (nested_types[0]->getName() != nested_types[1]->getName())
@@ -540,7 +548,7 @@ public:
                 getName(),
                 nested_types[0]->getName(),
                 nested_types[1]->getName());
-        return std::make_shared<DataTypeFloat64>();
+        return make_intrusive<DataTypeFloat64>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -593,7 +601,7 @@ DataTypePtr FunctionArrayLevenshtein<SimpleLevenshtein>::getReturnTypeImpl(const
         {"to", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArray), nullptr, "Array"},
     };
     validateFunctionArguments(*this, arguments, args_descriptors);
-    return std::make_shared<DataTypeUInt32>();
+    return make_intrusive<DataTypeUInt32>();
 }
 
 

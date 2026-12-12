@@ -428,11 +428,11 @@ RegExpTreeDictionary::RegExpTreeDictionary(
     {
         Block sample_block;
         /// id, parent_id, regex, keys, values
-        sample_block.insert(ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), kId));
-        sample_block.insert(ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), kParentId));
-        sample_block.insert(ColumnWithTypeAndName(std::make_shared<DataTypeString>(), kRegExp));
-        sample_block.insert(ColumnWithTypeAndName(std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), kKeys));
-        sample_block.insert(ColumnWithTypeAndName(std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), kValues));
+        sample_block.insert(ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), kId));
+        sample_block.insert(ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), kParentId));
+        sample_block.insert(ColumnWithTypeAndName(make_intrusive<DataTypeString>(), kRegExp));
+        sample_block.insert(ColumnWithTypeAndName(make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), kKeys));
+        sample_block.insert(ColumnWithTypeAndName(make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), kValues));
         ch_source->sample_block = std::move(sample_block);
         ch_source->query_builder = std::make_shared<ExternalRegexpQueryBuilder>(*ch_source->query_builder);
         ch_source->load_all_query = ch_source->query_builder->composeLoadAllQuery();
@@ -690,8 +690,8 @@ struct MatchContext
 };
 
 UnorderedMapWithMemoryTracking<String, ColumnPtr> RegExpTreeDictionary::match(
-    const ColumnString::Chars & keys_data,
-    const ColumnString::Offsets & keys_offsets,
+    ColumnString::CharsView keys_data,
+    ColumnString::OffsetsView keys_offsets,
     const UnorderedMapWithMemoryTracking<String, const DictionaryAttribute &> & attributes,
     DefaultMapOrFilter default_or_filter,
     std::optional<size_t> collect_values_limit) const
@@ -721,7 +721,7 @@ UnorderedMapWithMemoryTracking<String, ColumnPtr> RegExpTreeDictionary::match(
     /// initialize columns
     for (const auto & [name_, attr] : attributes)
     {
-        auto col_ptr = (collect_values_limit ? std::make_shared<DataTypeArray>(attr.type) : attr.type)->createColumn();
+        auto col_ptr = (collect_values_limit ? make_intrusive<DataTypeArray>(attr.type) : attr.type)->createColumn();
         col_ptr->reserve(input_rows_count);
         columns[name_] = std::move(col_ptr);
     }
@@ -865,12 +865,12 @@ UnorderedMapWithMemoryTracking<String, ColumnPtr> RegExpTreeDictionary::match(
 
 Block RegExpTreeDictionary::getReadHeader(Block) const
 {
-    auto string_array_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+    auto string_array_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     return Block
     {
-        {std::make_shared<DataTypeUInt64>(), kId},
-        {std::make_shared<DataTypeUInt64>(), kParentId},
-        {std::make_shared<DataTypeString>(), kRegExp},
+        {make_intrusive<DataTypeUInt64>(), kId},
+        {make_intrusive<DataTypeUInt64>(), kParentId},
+        {make_intrusive<DataTypeString>(), kRegExp},
         {string_array_type, kKeys},
         {string_array_type, kValues},
     };
@@ -886,11 +886,11 @@ Pipe RegExpTreeDictionary::read(const Names & , size_t max_block_size, size_t) c
     for (;;)
     {
         Block block;
-        auto col_id = std::make_shared<DataTypeUInt64>()->createColumn();
-        auto col_pid = std::make_shared<DataTypeUInt64>()->createColumn();
-        auto col_regex = std::make_shared<DataTypeString>()->createColumn();
-        auto col_keys = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())->createColumn();
-        auto col_values = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())->createColumn();
+        auto col_id = make_intrusive<DataTypeUInt64>()->createColumn();
+        auto col_pid = make_intrusive<DataTypeUInt64>()->createColumn();
+        auto col_regex = make_intrusive<DataTypeString>()->createColumn();
+        auto col_keys = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())->createColumn();
+        auto col_values = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())->createColumn();
 
         for (;it != regex_nodes.end() && block_size < max_block_size; it++, block_size++)
         {
@@ -909,11 +909,11 @@ Pipe RegExpTreeDictionary::read(const Names & , size_t max_block_size, size_t) c
             col_values->insert(Array(values.begin(), values.end()));
         }
 
-        block.insert(ColumnWithTypeAndName(std::move(col_id),std::make_shared<DataTypeUInt64>(),kId));
-        block.insert(ColumnWithTypeAndName(std::move(col_pid),std::make_shared<DataTypeUInt64>(),kParentId));
-        block.insert(ColumnWithTypeAndName(std::move(col_regex),std::make_shared<DataTypeString>(),kRegExp));
-        block.insert(ColumnWithTypeAndName(std::move(col_keys),std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),kKeys));
-        block.insert(ColumnWithTypeAndName(std::move(col_values),std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),kValues));
+        block.insert(ColumnWithTypeAndName(std::move(col_id),make_intrusive<DataTypeUInt64>(),kId));
+        block.insert(ColumnWithTypeAndName(std::move(col_pid),make_intrusive<DataTypeUInt64>(),kParentId));
+        block.insert(ColumnWithTypeAndName(std::move(col_regex),make_intrusive<DataTypeString>(),kRegExp));
+        block.insert(ColumnWithTypeAndName(std::move(col_keys),make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),kKeys));
+        block.insert(ColumnWithTypeAndName(std::move(col_values),make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),kValues));
         result.push_back(std::move(block));
         if (it == regex_nodes.end())
             break;

@@ -50,7 +50,8 @@ def test_s3_with_https(cluster, policy):
             data String
         ) ENGINE=MergeTree()
         ORDER BY id
-        SETTINGS storage_policy='{}'
+        -- Full part storage: a part of several objects is removed with a DeleteObjects POST, which check_proxy_logs expects.
+        SETTINGS storage_policy='{}', min_bytes_for_full_part_storage=0
         """.format(
             policy
         )

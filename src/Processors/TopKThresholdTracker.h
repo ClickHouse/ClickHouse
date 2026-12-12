@@ -28,6 +28,11 @@ public:
     /// The type of the sort column the published values are taken from.
     const DataTypePtr & getDataType() const { return data_type; }
 
+    /// Compares two rows as the sorting transforms do: negative if row `lhs_row` of `lhs` sorts first.
+    int compareRows(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row) const;
+    /// The first row of the non-empty `column` that sorts first.
+    size_t findBestRow(const IColumn & column) const;
+
     /// Changes every time a new threshold value is stored.
     UInt64 getVersion() const { return version.load(std::memory_order_relaxed); }
 

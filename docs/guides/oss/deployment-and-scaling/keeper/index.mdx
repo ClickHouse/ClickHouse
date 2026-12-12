@@ -514,6 +514,7 @@ The following features are available:
 | `persistent_watches`   | Support for ZooKeeper `addWatch` with `PERSISTENT` watches, and for `removeWatches` and `removeAllWatches`                                                | `1`     |
 | `create_with_stats`    | Support for ZooKeeper `create` that returns the `Stat` of the created node (the `Create2` request)                                                       | `0`     |
 | `create_ttl`           | Support for ZooKeeper `create` with `PERSISTENT_WITH_TTL` nodes. TTL nodes cannot have children.                                                       | `0`     |
+| `pipelined_requests`   | Support for `EnablePipelinedRequests` request, which lets the client send several queued requests with one socket write                                  | `1`     |
 
 <Note>
 Some of the feature flags are enabled by default from version 25.7.

@@ -33,11 +33,11 @@ DataTypePtr convertSQLiteDataType(String type)
     /// Docs: https://www.sqlite.org/datatype3.html
     /// The most insane quote from there: Note that a declared type of "FLOATING POINT" would give INTEGER affinity, not REAL affinity, due to the "INT" at the end of "POINT".
     if (type.contains("int"))
-        res = std::make_shared<DataTypeInt64>();
+        res = make_intrusive<DataTypeInt64>();
     else if (type == "float" || type.starts_with("double") || type == "real")
-        res = std::make_shared<DataTypeFloat64>();
+        res = make_intrusive<DataTypeFloat64>();
     else
-        res = std::make_shared<DataTypeString>(); // No decimal when fetching data through API
+        res = make_intrusive<DataTypeString>(); // No decimal when fetching data through API
 
     return res;
 }
@@ -96,7 +96,7 @@ std::optional<ColumnsDescription> fetchSQLiteTableStructure(sqlite3 * connection
 
         DataTypePtr type = convertSQLiteDataType(type_name);
         if (is_nullable)
-            type = std::make_shared<DataTypeNullable>(type);
+            type = make_intrusive<DataTypeNullable>(type);
 
         ColumnDescription column(std::move(name), std::move(type));
 

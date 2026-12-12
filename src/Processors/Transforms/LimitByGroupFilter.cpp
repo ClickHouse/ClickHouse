@@ -231,26 +231,22 @@ private:
 };
 
 /// A table split into sub-tables, such as `StringHashMap` and `KeysAndPackedStringHashTable`, has no iterator
-/// across them, so its traversal resumes from a `ValuePosition`.
+/// across them, so it is traversed with its cursor.
 template <typename Data>
-requires requires { typename Data::ValuePosition; }
+requires requires { typename Data::ConstValueCursor; }
 class TableTraversal<Data>
 {
 public:
-    explicit TableTraversal(const Data & table_)
-        : table(table_)
-    {
-    }
+    explicit TableTraversal(const Data & table) : cursor(table.valueCursor()) {}
 
     template <typename Func>
     bool visit(Func && func)
     {
-        return table.forEachValueFrom(position, std::forward<Func>(func));
+        return cursor.visit(std::forward<Func>(func));
     }
 
 private:
-    const Data & table;
-    typename Data::ValuePosition position;
+    typename Data::ConstValueCursor cursor;
 };
 
 /// Keeps the hash table alive while its groups are materialized one batch at a time.

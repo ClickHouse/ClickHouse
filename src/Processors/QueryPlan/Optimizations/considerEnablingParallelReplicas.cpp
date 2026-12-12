@@ -1116,7 +1116,7 @@ void considerEnablingParallelReplicas(
             LOG_TRACE(
                 getLogger("AutoParallelReplicas"),
                 "Not building the parallel replicas plan because the largest read in the plan gives at most {} bytes per replica, "
-                "less than automatic_parallel_replicas_min_bytes_per_replica {}",
+                "less than the {} required by automatic_parallel_replicas_min_bytes_per_replica",
                 max_bytes_to_read / num_replicas,
                 min_bytes_per_replica);
             return;
@@ -1555,7 +1555,7 @@ static bool decideAtBoundary(
                     LOG_TRACE(
                         getLogger("AutoParallelReplicas"),
                         "Not enabling parallel replicas reading because the read of {} bytes gives {} per replica, "
-                        "less than automatic_parallel_replicas_min_bytes_per_replica {}",
+                        "less than the {} required by automatic_parallel_replicas_min_bytes_per_replica",
                         stats->input_bytes,
                         stats->input_bytes / num_replicas,
                         optimization_settings.automatic_parallel_replicas_min_bytes_per_replica);
@@ -1671,8 +1671,11 @@ static bool decideAtBoundary(
         if (!replicas)
             return true;
 
-        auto statistics_block
-            = std::make_shared<RuntimeDataflowStatisticsBlock>(single_replica_plan_boundary_hash, rows_to_read, undecided_query_key);
+        auto statistics_block = std::make_shared<RuntimeDataflowStatisticsBlock>(
+            single_replica_plan_boundary_hash,
+            rows_to_read,
+            optimization_settings.automatic_parallel_replicas_max_counted_ranges,
+            undecided_query_key);
         auto updater = std::make_shared<RuntimeDataflowStatisticsCacheUpdater>(statistics_block);
 
         /// A replica whose partial aggregation uses memory-bound merging sorts its output by the group

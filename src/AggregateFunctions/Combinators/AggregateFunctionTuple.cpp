@@ -38,8 +38,8 @@ DataTypePtr AggregateFunctionTuple::deriveResultType(
         result_types.push_back(nested_function->getResultType());
 
     if (tuple_type.hasExplicitNames())
-        return std::make_shared<DataTypeTuple>(result_types, tuple_type.getElementNames());
-    return std::make_shared<DataTypeTuple>(result_types);
+        return make_intrusive<DataTypeTuple>(result_types, tuple_type.getElementNames());
+    return make_intrusive<DataTypeTuple>(result_types);
 }
 
 AggregateFunctionTuple::AggregateFunctionTuple(
@@ -115,7 +115,7 @@ DataTypePtr AggregateFunctionTuple::getStateType() const
         if (auto nested_version = nested_state->getVersionIfExplicit())
             version = std::max(version.value_or(0), *nested_version);
     }
-    return std::make_shared<DataTypeAggregateFunction>(shared_from_this(), argument_types, parameters, version);
+    return make_intrusive<DataTypeAggregateFunction>(shared_from_this(), argument_types, parameters, version);
 }
 
 void AggregateFunctionTuple::create(AggregateDataPtr __restrict place) const
@@ -737,7 +737,7 @@ DataTypePtr AggregateFunctionTuple::getNormalizedStateType() const
     String normalized_nested_name = normalized_nested_functions.front()->getName();
     auto normalized_function = std::make_shared<AggregateFunctionTuple>(
         normalized_nested_name, std::move(normalized_nested_functions), argument_types, Array{});
-    return std::make_shared<DataTypeAggregateFunction>(std::move(normalized_function), nested_normalized_state_types, Array{});
+    return make_intrusive<DataTypeAggregateFunction>(std::move(normalized_function), nested_normalized_state_types, Array{});
 }
 
 namespace
@@ -768,8 +768,8 @@ public:
                 elements[i] = converted_nested_arguments_list[i][k];
 
             arguments[k] = tuple_type.hasExplicitNames()
-                ? std::make_shared<DataTypeTuple>(elements, tuple_type.getElementNames())
-                : std::make_shared<DataTypeTuple>(elements);
+                ? make_intrusive<DataTypeTuple>(elements, tuple_type.getElementNames())
+                : make_intrusive<DataTypeTuple>(elements);
         }
     }
 

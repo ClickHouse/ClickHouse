@@ -567,7 +567,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
             "Cannot parse the value of column {} of type {} here: {}. Only literals are accepted: SQL expressions "
-            "are not interpreted in the data read without a user (consumed by a streaming table engine "
+            "are not interpreted in the data read without a user (e.g. consumed by a streaming table engine "
             "or loaded by a dictionary), because no access rights would apply to them",
             backQuote(header.getByPosition(column_idx).name),
             type.getName(),
@@ -997,16 +997,28 @@ An expression is evaluated with the access rights of the user who runs the query
 the same way as if it were written in the query itself. For example, a subquery in
 the data can read only the tables which that user can read.
 
-A streaming table engine ([Kafka](/reference/engines/table-engines/integrations/kafka),
-[RabbitMQ](/reference/engines/table-engines/integrations/rabbitmq),
-[NATS](/reference/engines/table-engines/integrations/nats),
-[S3Queue](/reference/engines/table-engines/integrations/s3queue),
-[FileLog](/reference/engines/table-engines/special/filelog) and the like) consumes the
-data on its own when it feeds materialized views, and there is no user whose access rights
-could apply. The same is true for the source of a [dictionary](/reference/statements/create/dictionary)
-(a file, a response of an HTTP server, the output of a command). Expressions are never
-interpreted in such data, regardless of the settings: only literals are accepted, and a
-value that is not a literal is a parsing error.
+When the server reads the data, it interprets the expressions only where the access
+rights of a user apply to them. Where none apply, only literals are accepted, regardless
+of the settings. A value that is not a literal is then a parsing error.
+
+No user's access rights apply, for example, to the data read by:
+
+- a streaming table engine ([Kafka](/reference/engines/table-engines/integrations/kafka),
+  [RabbitMQ](/reference/engines/table-engines/integrations/rabbitmq),
+  [NATS](/reference/engines/table-engines/integrations/nats),
+  [S3Queue](/reference/engines/table-engines/integrations/s3queue),
+  [FileLog](/reference/engines/table-engines/special/filelog) and the like) when it
+  feeds materialized views;
+- the source of a [dictionary](/reference/statements/create/dictionary) (a file, a
+  response of an HTTP server, the output of a command);
+- a mutation;
+- a distributed DDL query that does not run as its initiator (see the server setting
+  `distributed_ddl_use_initial_user_and_roles`);
+- a startup script without a user;
+- a view or another object with `SQL SECURITY NONE`.
+
+`clickhouse-client` and `clickhouse-local` interpret the expressions in the data they
+parse themselves, e.g. in an inline `INSERT ... VALUES`.
 
 ### Selecting data {#selecting-data}
 

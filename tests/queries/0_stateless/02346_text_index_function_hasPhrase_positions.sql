@@ -5,6 +5,7 @@ SET force_primary_key_reverse_order = 0;
 SET use_skip_indexes = 1;
 SET use_query_condition_cache = 0;
 SET explain_query_plan_default = 'legacy';
+SET query_plan_optimize_count_from_text_index = 0;
 
 DROP TABLE IF EXISTS tab;
 

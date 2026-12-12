@@ -1,0 +1,155 @@
+---
+title: 'Cómo eliminar o corregir filas de forma masiva con REPLACE PARTITION en lugar de una mutación'
+sidebarTitle: 'Eliminación o corrección masiva con REPLACE PARTITION'
+slug: /resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition
+description: 'Elimine o corrija muchas filas de una tabla MergeTree particionada sin recurrir a una mutación: reconstruya las particiones afectadas en una tabla temporal de preparación e intercámbielas con REPLACE PARTITION.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Best Practices']
+keywords: ['REPLACE PARTITION', 'delete', 'update', 'mutation', 'staging table', 'partition']
+---
+
+Para eliminar o corregir muchas filas de una tabla `MergeTree` particionada sin recurrir a una mutación `ALTER TABLE ... DELETE` o `ALTER TABLE ... UPDATE`, escriba las filas que desea conservar, ya corregidas, en una tabla temporal de preparación con la misma estructura e intercambie particiones completas con [`ALTER TABLE ... REPLACE PARTITION`](/es/reference/statements/alter/partition#replace-partition). La parte costosa es un `INSERT ... SELECT` ordinario que puede comprobar y repetir antes de tocar la tabla de producción; después, cada partición se reemplaza de forma atómica.
+
+## Ejemplo {#example}
+
+La table `events` está particionada por mes:
+
+```sql
+CREATE TABLE events
+(
+    event_date Date,
+    user_id UInt32,
+    action LowCardinality(String),
+    payload String
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(event_date)
+ORDER BY (user_id, event_date);
+
+INSERT INTO events
+SELECT
+    toDate('2026-01-01') + number % 90,
+    number % 997,
+    ['view', 'click', 'purchase'][number % 3 + 1],
+    concat('payload-', toString(number))
+FROM numbers(900000);
+```
+
+En enero y febrero, se deben eliminar todas las filas de los usuarios `17` y `42`, y se debe vaciar el `payload` del usuario `99`:
+
+```sql
+SELECT
+    toYYYYMM(event_date) AS month,
+    count() AS rows,
+    countIf(user_id IN (17, 42)) AS rows_to_delete,
+    countIf(user_id = 99 AND payload != '') AS rows_to_correct
+FROM events
+GROUP BY month
+ORDER BY month;
+```
+
+```text
+   ┌──month─┬───rows─┬─rows_to_delete─┬─rows_to_correct─┐
+1. │ 202601 │ 310000 │            622 │             313 │
+2. │ 202602 │ 280000 │            564 │             280 │
+3. │ 202603 │ 310000 │            620 │             310 │
+   └────────┴────────┴────────────────┴─────────────────┘
+```
+
+Cree la tabla temporal de preparación con `CREATE TABLE ... AS`, que copia las columnas, las claves, los índices, las proyecciones y los ajustes. Rellénela con la versión depurada de las particiones afectadas:
+
+```sql
+CREATE TABLE events_staging AS events;
+
+INSERT INTO events_staging
+SELECT * REPLACE (if(user_id = 99, '', payload) AS payload)
+FROM events
+WHERE event_date < '2026-03-01'
+  AND user_id NOT IN (17, 42);
+```
+
+Compruebe la tabla temporal de preparación antes de continuar; por ejemplo, el número de filas de cada partición:
+
+```sql
+SELECT
+    partition_id,
+    sum(rows) AS rows
+FROM system.parts
+WHERE database = currentDatabase() AND table = 'events_staging' AND active
+GROUP BY partition_id
+ORDER BY partition_id;
+```
+
+```text
+   ┌─partition_id─┬───rows─┐
+1. │ 202601       │ 309378 │
+2. │ 202602       │ 279436 │
+   └──────────────┴────────┘
+```
+
+Cada partición requiere su propia sentencia `REPLACE PARTITION`. Si hay muchas particiones, genere las sentencias a partir de `system.parts`:
+
+```sql
+SELECT DISTINCT
+    format('ALTER TABLE events REPLACE PARTITION ID \'{}\' FROM events_staging;', partition_id) AS statement
+FROM system.parts
+WHERE database = currentDatabase() AND table = 'events_staging' AND active
+ORDER BY statement;
+```
+
+```text
+   ┌─statement─────────────────────────────────────────────────────────────┐
+1. │ ALTER TABLE events REPLACE PARTITION ID '202601' FROM events_staging; │
+2. │ ALTER TABLE events REPLACE PARTITION ID '202602' FROM events_staging; │
+   └───────────────────────────────────────────────────────────────────────┘
+```
+
+Reemplace las particiones y observe el resultado:
+
+```sql
+ALTER TABLE events REPLACE PARTITION ID '202601' FROM events_staging;
+ALTER TABLE events REPLACE PARTITION ID '202602' FROM events_staging;
+
+SELECT
+    toYYYYMM(event_date) AS month,
+    count() AS rows,
+    countIf(user_id IN (17, 42)) AS rows_to_delete,
+    countIf(user_id = 99 AND payload != '') AS rows_to_correct
+FROM events
+GROUP BY month
+ORDER BY month;
+```
+
+```text
+   ┌──month─┬───rows─┬─rows_to_delete─┬─rows_to_correct─┐
+1. │ 202601 │ 309378 │              0 │               0 │
+2. │ 202602 │ 279436 │              0 │               0 │
+3. │ 202603 │ 310000 │            620 │             310 │
+   └────────┴────────┴────────────────┴─────────────────┘
+```
+
+`REPLACE PARTITION` no elimina los datos de la tabla temporal de preparación, por lo que debe eliminarla al final:
+
+```sql
+DROP TABLE events_staging;
+```
+
+## Requisitos {#what-it-requires}
+
+* Ambas tablas deben tener la misma estructura, clave de partición, clave de ordenación, clave primaria y política de almacenamiento, y la tabla de producción debe contener todos los índices y proyecciones de la tabla temporal de preparación. La lista completa figura en la referencia de [`REPLACE PARTITION`](/es/reference/statements/alter/partition#replace-partition). Cualquier discrepancia se notifica como un error, por ejemplo `Tables have different ordering`, y no se reemplaza nada.
+* La tabla temporal de preparación debe contener datos en la partición. A partir de la versión 26.6, reemplazar una partición desde una fuente que no tiene partes falla con `BAD_ARGUMENTS`, en lugar de vaciar la partición de forma silenciosa (consulte [`allow_replace_partition_from_empty_source`](/es/reference/settings/session-settings/allow#allow_replace_partition_from_empty_source)). Si no se debe conservar ninguna fila de una partición, utilice `ALTER TABLE ... DROP PARTITION`.
+* Necesita espacio en disco para una segunda copia de las filas que conserve hasta que se eliminen las partes antiguas. El intercambio en sí no copia datos cuando ambas tablas están en el mismo disco local: los archivos de las partes de preparación se enlazan en la tabla de producción mediante enlaces físicos (hard links). Las partes reemplazadas pasan a estar inactivas y se eliminan del disco una vez transcurrido [`old_parts_lifetime`](/es/reference/settings/merge-tree-settings/other#old_parts_lifetime), que es de 480 segundos de forma predeterminada.
+
+## Qué tener en cuenta {#what-to-watch-out-for}
+
+* **Las filas insertadas después de la copia se pierden.** La partición se reemplaza por el contenido de la tabla temporal de preparación. Cualquier fila insertada en la partición de producción entre el `INSERT ... SELECT` y el `REPLACE PARTITION` desaparece. Utilice este método con particiones que ya no reciben datos, o detenga las escrituras en ellas mientras dure el proceso.
+* **Atómico por partición, no para el conjunto.** Cada partición se reemplaza de forma atómica, pero las particiones se reemplazan una tras otra. Una consulta que se ejecute entretanto verá algunas particiones en el estado nuevo y otras en el antiguo.
+* **Las vistas materializadas no se actualizan.** Las vistas materializadas se activan con las inserciones en su tabla de origen. Ni la inserción en la tabla temporal de preparación ni `REPLACE PARTITION` activan las vistas de la tabla de producción, por lo que sus tablas de destino siguen conteniendo datos derivados de las filas eliminadas o modificadas.
+* **Se reescribe la partición completa.** El método es adecuado para cambios que afectan a muchas filas o a filas dispersas por una partición. Para un número reducido de filas, una [eliminación ligera](/es/concepts/features/operations/delete/lightweight-delete) o una mutación supone menos trabajo.
+
+## Páginas relacionadas {#related-pages}
+
+* [Descripción general de la eliminación](/es/concepts/features/operations/delete/overview) compara las demás formas de eliminar datos.
+* [Evitar mutaciones](/es/concepts/best-practices/avoid-mutations) explica el coste de una mutación.
+* [Lograr inserciones atómicas y consistencia entre múltiples tablas](/es/resources/support-center/knowledge-base/data-import-export/achieving-atomic-inserts) utiliza tablas intermedias y operaciones de partición para cargar datos nuevos.

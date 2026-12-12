@@ -179,9 +179,6 @@ private:
     std::atomic<size_t> rows_read_without_chunk {0};
     std::atomic<size_t> bytes_read_without_chunk {0};
 
-    /// The bytes of the file read for the row subgroup, estimated from the compressed sizes of the column chunks
-    /// that the query reads.
-    size_t estimateBytesRead(const RowGroup & row_group, const RowSubgroup & row_subgroup) const;
     /// For a row subgroup that was read but delivers no chunk, because `PREWHERE` or the row-level filter dropped all
     /// its rows: its rows count as read all the same. (Not for a row subgroup that TopN dynamic filtering skips at
     /// delivery: `rows_read` is what shows that TopN skipped the row groups it could, see

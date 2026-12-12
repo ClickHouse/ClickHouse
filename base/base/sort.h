@@ -10,6 +10,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -120,6 +121,17 @@ struct ErasedLess
     void * compare;
 
     bool operator()(const T & lhs, const T & rhs) const { return function(compare, lhs, rhs); }
+
+    template <typename Compare>
+    static ErasedLess from(Compare & compare)
+    {
+        return {
+            [](void * erased_compare, const T & lhs, const T & rhs)
+            {
+                return (*static_cast<Compare *>(erased_compare))(lhs, rhs);
+            },
+            &compare};
+    }
 };
 
 /// Shorter ranges are not checked for being nearly sorted: there is little to gain on them.
@@ -320,14 +332,216 @@ ALWAYS_INLINE bool sortIfNearlySorted(RandomIt first, RandomIt last, Compare & c
         if (static_cast<size_t>(last - first) < min_size_to_check_if_nearly_sorted)
             return false;
 
-        ErasedLess<value_type> less{
-            [](void * erased_compare, const value_type & lhs, const value_type & rhs)
-            {
-                return (*static_cast<Compare *>(erased_compare))(lhs, rhs);
-            },
-            &compare};
+        return sortIfNearlySortedImpl(std::to_address(first), std::to_address(last), ErasedLess<value_type>::from(compare));
+    }
+    else
+    {
+        return false;
+    }
+}
 
-        return sortIfNearlySortedImpl(std::to_address(first), std::to_address(last), less);
+/// Shorter ranges are not checked for being a few long runs: `::sort` is as fast as the merges on them.
+inline constexpr size_t min_size_to_merge_runs = 8192;
+
+/// A range of more runs is not sorted by merging them. A merge calls the comparator through a pointer and branches
+/// on what it returns, so an element costs several times more in it than in a pass of `::sort`, and twice as many
+/// runs are one more merge of every element.
+inline constexpr size_t max_runs_to_merge = 8;
+
+/** Merges two sorted ranges, [left, left + left_size) and [right, right + right_size). The second one is not before
+  * the end of the first one, and both are not empty.
+  *
+  * The `limit` least elements of both ranges (all of them, if there are fewer) are written from `left` on, in sorted
+  * order, and the function returns their number. The other elements go to the places that got free, in some order.
+  *
+  * Either the ranges are adjacent, or the first one has `limit` elements. So what is written fits into the first range
+  * and, if the ranges are adjacent, into the places of the elements that were taken from the second one.
+  */
+template <typename T>
+size_t mergeRuns(T * left, size_t left_size, T * right, size_t right_size, size_t limit, ErasedLess<T> less)
+{
+    const size_t result_size = std::min(limit, left_size + right_size);
+
+    /// The elements of the first range that are not greater than the first element of the second one are in their places.
+    size_t in_place = 0;
+    size_t count = left_size;
+    while (count != 0)
+    {
+        const size_t half = count / 2;
+        if (!less(*right, left[in_place + half]))
+        {
+            in_place += half + 1;
+            count -= half + 1;
+        }
+        else
+        {
+            count = half;
+        }
+    }
+
+    if (in_place == left_size)
+        return result_size;
+
+    /// The rest of the first range is merged from a buffer, so that its places are free.
+    const size_t buffer_size = left_size - in_place;
+    auto buffer = std::make_unique_for_overwrite<T[]>(buffer_size);
+    memcpy(buffer.get(), left + in_place, buffer_size * sizeof(T));
+
+    const T * from_left = buffer.get();
+    const T * const left_end = from_left + buffer_size;
+    T * from_right = right;
+    T * const right_end = right + right_size;
+    T * to = left + in_place;
+    size_t rest_of_result = result_size - in_place;
+
+    while (rest_of_result != 0 && from_left != left_end && from_right != right_end)
+    {
+        if (less(*from_right, *from_left))
+            *to++ = *from_right++;
+        else
+            *to++ = *from_left++;
+        --rest_of_result;
+    }
+
+    /// The elements that are left in the buffer continue the result. Those of them that are not a part of it go
+    /// to the places of the elements that were taken from the second range. If the ranges are adjacent, these places
+    /// follow the result, and the elements that are left in the second range are in their places.
+    const size_t rest_of_left = static_cast<size_t>(left_end - from_left);
+    const size_t to_result = std::min(rest_of_left, rest_of_result);
+    const size_t not_to_result = rest_of_left - to_result;
+    memcpy(to, from_left, to_result * sizeof(T));
+    memcpy(from_right - not_to_result, from_left + to_result, not_to_result * sizeof(T));
+
+    return result_size;
+}
+
+/** Moves the `limit` least elements of a range of `max_runs` ascending runs at most (of descending ones,
+  * if `descending`) to its front, in sorted order, and returns true.
+  * Returns false if the range has more runs; it is not changed then.
+  *
+  * The runs are merged in pairs, and a merge stops when it has `limit` elements: the elements that are not among
+  * the `limit` least ones of two runs are not among those of the whole range either.
+  */
+template <typename T>
+NO_INLINE bool sortFewRuns(T * first, T * last, size_t limit, size_t max_runs, ErasedLess<T> less, bool descending)
+{
+    const size_t size = static_cast<size_t>(last - first);
+
+    /// The ends of the runs, and the numbers of the elements at the front of every run that are in sorted order.
+    size_t ends[max_runs_to_merge];
+    size_t sorted[max_runs_to_merge];
+    size_t num_runs = 0;
+
+    for (size_t i = 1; i < size; ++i)
+    {
+        if (descending ? less(first[i - 1], first[i]) : less(first[i], first[i - 1]))
+        {
+            if (num_runs + 1 == max_runs)
+                return false;
+            ends[num_runs] = i;
+            ++num_runs;
+        }
+    }
+
+    if (descending)
+    {
+        /// The runs of the reversed range are ascending, and they follow in the opposite order.
+        /// Elements that compare equal change their relative order, which a sort that is not stable may do.
+        std::reverse(first, last);
+        std::reverse(ends, ends + num_runs);
+        for (size_t i = 0; i < num_runs; ++i)
+            ends[i] = size - ends[i];
+    }
+
+    ends[num_runs] = size;
+    ++num_runs;
+
+    for (size_t i = 0; i < num_runs; ++i)
+        sorted[i] = std::min(limit, ends[i] - (i == 0 ? 0 : ends[i - 1]));
+
+    while (num_runs > 1)
+    {
+        size_t num_merged_runs = 0;
+        size_t begin = 0;
+        for (size_t i = 0; i < num_runs; i += 2)
+        {
+            if (i + 1 < num_runs)
+            {
+                sorted[num_merged_runs] = mergeRuns(first + begin, sorted[i], first + ends[i], sorted[i + 1], limit, less);
+                ends[num_merged_runs] = ends[i + 1];
+            }
+            else
+            {
+                sorted[num_merged_runs] = sorted[i];
+                ends[num_merged_runs] = ends[i];
+            }
+            begin = ends[num_merged_runs];
+            ++num_merged_runs;
+        }
+        num_runs = num_merged_runs;
+    }
+
+    return true;
+}
+
+/** Moves the `limit` least elements of the range to its front, in sorted order, and returns true, if the range is
+  * a few long runs, ascending or descending ones (see `sortFewRuns`). Otherwise returns false; the range is not
+  * changed then.
+  *
+  * A sample tells whether to look for the runs, so a range that is not of this kind costs a few dozen comparisons,
+  * and so does a range that is in order, which is a single run: `sortIfNearlySorted` is for it.
+  */
+template <typename T>
+NO_INLINE bool sortIfFewRunsImpl(T * first, T * last, size_t limit, size_t max_runs, ErasedLess<T> less)
+{
+    static constexpr size_t num_samples = 32;
+
+    /// A long run has several of the samples, which are in order. So the samples of a few long runs are in order,
+    /// except for the pairs of them that have the end of a run in between.
+    const size_t size = static_cast<size_t>(last - first);
+    const size_t step = (size - 1) / (num_samples - 1);
+    size_t descents = 0;
+    size_t ascents = 0;
+    for (size_t i = 1; i < num_samples; ++i)
+    {
+        const T & lhs = first[(i - 1) * step];
+        const T & rhs = first[i * step];
+        descents += less(rhs, lhs);
+        ascents += less(lhs, rhs);
+    }
+
+    if (descents != 0 && descents < max_runs && sortFewRuns(first, last, limit, max_runs, less, false))
+        return true;
+
+    if (ascents != 0 && ascents < max_runs)
+        return sortFewRuns(first, last, limit, max_runs, less, true);
+
+    return false;
+}
+
+/// Tells if `sortIfFewRunsImpl` is worth calling, and calls it. The comparator is called through a pointer there.
+template <typename RandomIt, typename Compare>
+ALWAYS_INLINE bool sortIfFewRuns(RandomIt first, RandomIt middle, RandomIt last, Compare & compare)
+{
+    using value_type = typename std::iterator_traits<RandomIt>::value_type;
+
+    /// Numbers are numbers of rows (a permutation of a column is sorted) or values. The elements of other types
+    /// are sorted the usual way, so that there is less code.
+    if constexpr (std::contiguous_iterator<RandomIt> && std::is_integral_v<value_type>)
+    {
+        const size_t size = static_cast<size_t>(last - first);
+        const size_t limit = static_cast<size_t>(middle - first);
+
+        /// A merge of the runs is as much work as the selection of a small part of the range and sorting it.
+        if (size < min_size_to_merge_runs || limit < size / 4)
+            return false;
+
+        /// The merges of the runs stop at `limit` elements, but a merge of short runs does not get that far.
+        /// So there is less to gain with many runs, if less of the range is requested.
+        const size_t max_runs = limit > size / 2 ? max_runs_to_merge : max_runs_to_merge / 2;
+
+        return sortIfFewRunsImpl(
+            std::to_address(first), std::to_address(last), limit, max_runs, ErasedLess<value_type>::from(compare));
     }
     else
     {
@@ -350,6 +564,10 @@ ALWAYS_INLINE bool sortIfNearlySorted(RandomIt first, RandomIt last, Compare & c
   *   leaves two runs of opposite directions of a range that was in the opposite order.
   * - Otherwise the selected elements are sorted that way: the selection keeps the order of a range that was in
   *   the requested order, and reverses a range that was in the opposite one.
+  *
+  * A range of a few long runs is common as well: a block of rows of several parts or of several sources that are
+  * sorted each, values that grow and start over. If a quarter of such a range or more is requested, the runs
+  * are merged, which is a few passes over the elements instead of the selection and the sort (`sortIfFewRuns`).
   */
 template <typename RandomIt, typename Compare>
 void partial_sort(RandomIt first, RandomIt middle, RandomIt last, Compare compare)
@@ -364,7 +582,8 @@ void partial_sort(RandomIt first, RandomIt middle, RandomIt last, Compare compar
 
         const bool most_is_requested = middle - first > (last - first) / 2;
 
-        if (!most_is_requested || !sort_detail::sortIfNearlySorted(first, last, compare_wrapper))
+        if (!sort_detail::sortIfFewRuns(first, middle, last, compare_wrapper)
+            && (!most_is_requested || !sort_detail::sortIfNearlySorted(first, last, compare_wrapper)))
         {
             /// Nothing to select if the whole range is to be sorted.
             if (middle != last)

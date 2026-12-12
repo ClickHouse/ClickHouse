@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-darwin
-# no-darwin: in the Tart VM, `socket.getfqdn("127.0.0.1")` of the Python HTTP server takes 35 s, longer than the wait for its port file.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -20,7 +18,8 @@ PORT_FILE="${CLICKHOUSE_TMP}/05044_port_$$"
 rm -f "$PORT_FILE"
 python3 -u - "$PORT_FILE" <<'EOF' &
 import sys
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingTCPServer
 
 class Handler(BaseHTTPRequestHandler):
     def respond(self, with_body):
@@ -42,7 +41,8 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+# Not `ThreadingHTTPServer`: it looks up the host name of its address, which takes 35 s in the Tart VM of the macOS fast test.
+server = ThreadingTCPServer(("127.0.0.1", 0), Handler)
 with open(sys.argv[1], "w") as f:
     print(server.server_address[1], file=f)
 server.serve_forever()

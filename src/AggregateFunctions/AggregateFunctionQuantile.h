@@ -52,7 +52,7 @@ enum class QuantileSecondArgument : uint8_t
   */
 
 /// Checks the number of the levels and the arguments.
-/// Returns true if the second argument is a weight of the type `UInt128` or `UInt256`.
+/// Returns true if the second argument is a weight of the type `UInt128`, `UInt256` or `UInt512`.
 bool checkQuantileFunctionArguments(
     const char * name, bool returns_many, size_t num_levels, const DataTypes & argument_types, QuantileSecondArgument second_argument);
 
@@ -135,7 +135,7 @@ private:
 
     DataTypePtr & argument_type;
 
-    /// The weight is `UInt128` or `UInt256`, see `getWeight`.
+    /// The weight is `UInt128`, `UInt256` or `UInt512`, see `getWeight`.
     bool weight_is_wide = false;
 
 public:
@@ -178,12 +178,12 @@ public:
         DataTypePtr res;
 
         if constexpr (returns_float)
-            res = std::make_shared<DataTypeNumber<FloatReturnType>>();
+            res = make_intrusive<DataTypeNumber<FloatReturnType>>();
         else
             res = argument_types_[0];
 
         if (returns_many_)
-            return std::make_shared<DataTypeArray>(res);
+            return make_intrusive<DataTypeArray>(res);
         else
             return res;
     }
@@ -316,7 +316,7 @@ public:
     [[nodiscard]] DataTypePtr getStateType() const override
     {
         if constexpr (state_version > 0)
-            return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, state_version);
+            return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, state_version);
         else
             return IAggregateFunction::getStateType();
     }

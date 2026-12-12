@@ -1,0 +1,64 @@
+---
+title: '데이터 암호화 (BYOC)'
+sidebarTitle: '데이터 암호화'
+keywords: ['BYOC', 'encryption', 'TDE', 'transparent data encryption', 'CMEK', 'customer-managed encryption keys', 'KMS']
+description: 'BYOC에서 저장 상태의 데이터를 암호화하는 방식과, 사용자 소유의 클라우드 계정에 있는 키로 투명한 데이터 암호화(Transparent Data Encryption)(TDE) 및 고객 관리형 암호화 키(CMEK)를 사용하는 방법을 설명합니다'
+doc_type: 'reference'
+---
+
+BYOC는 저장 상태의 데이터를 두 가지 수준에서 암호화합니다. 스토리지 수준 암호화는 항상 활성화되어 있습니다. 투명한 데이터 암호화(Transparent Data Encryption)(TDE)는 그 위에 데이터베이스 수준 암호화를 한 겹 더 적용하며, TDE 키는 사용자 소유의 키(CMEK)로 교체할 수 있습니다. 키와 암호화된 데이터는 모두 사용자의 클라우드 계정 안에 보관됩니다.
+
+## 스토리지 수준 암호화 {#storage-encryption}
+
+테이블 데이터와 백업이 저장되는 버킷은 클라우드 제공업체가 관리하는 AES-256 키를 사용해 저장 상태에서 암호화됩니다. AWS에서는 S3 서버 측 암호화, GCP에서는 Google 기본 암호화, Azure에서는 Azure Storage 서비스 측 암호화가 적용됩니다. 별도로 구성할 필요는 없습니다.
+
+## 투명한 데이터 암호화(Transparent Data Encryption)(TDE) {#tde}
+
+TDE는 AWS, GCP, Azure에서 사용할 수 있습니다. TDE 서비스마다 고유한 데이터 암호화 키(DEK)가 있습니다. ClickHouse는 테이블 데이터를 스토리지에 쓰기 전에 `AES_256_CTR`을 사용하여 DEK로 암호화합니다([성능](/ko/products/cloud/guides/security/cmek#performance) 참조). DEK는 클라우드 계정에 있는 키 암호화 키(KEK)로 암호화된 래핑 형태로만 저장됩니다. ClickHouse 서버는 시작 시 DEK의 래핑을 해제하며, 해제된 DEK는 메모리에만 보관합니다.
+
+BYOC 인프라에서 TDE를 활성화하면 ClickHouse는 계정에 기본 KEK와 이를 사용할 수 있는 아이덴티티인 TDE delegate를 생성합니다.
+
+|              | AWS                                      | GCP                                             | Azure                                        |
+| ------------ | ---------------------------------------- | ----------------------------------------------- | -------------------------------------------- |
+| 기본 KEK       | KMS 키                                    | Cloud KMS 키링 `<infra>-tde`의 키 `tde-default-kek` | Key Vault `<infra>-tde`의 키 `tde-default-kek` |
+| TDE delegate | IAM role `<infra>-<region>-tde-delegate` | 서비스 계정 `<infra>-tde-delegate`                   | 관리 ID `<infra>-tde-delegate`                 |
+
+ClickHouse 서버와 ClickHouse 관리 서비스는 TDE delegate를 통해서만 KEK를 사용합니다. KEK 자체는 키 관리 서비스 외부로 절대 반출되지 않습니다.
+
+TDE는 테이블 데이터와 이 데이터로부터 생성된 백업을 암호화합니다. 테이블 정의(table definition) 등의 데이터베이스 메타데이터와 ClickHouse Keeper 상태는 TDE 적용 대상이 아닙니다.
+
+### TDE 활성화 {#enable-tde}
+
+1. **BYOC 인프라에서 TDE를 활성화하십시오.** ClickHouse 지원팀에 문의하십시오. 온보딩 스택에 TDE 권한이 포함되어 있어야 합니다. Terraform 모듈에서는 `include_tde_permissions`를, AWS CloudFormation 템플릿에서는 `IncludeTDEPermissions`를 설정하십시오. 인프라를 이미 온보딩했다면 먼저 이 설정을 적용하여 스택을 업데이트하십시오. 그러면 ClickHouse가 기본 KEK와 TDE delegate를 생성합니다.
+2. **TDE를 사용하는 서비스를 생성하십시오.** ClickHouse Cloud 콘솔에서 서비스를 생성할 때 **Enterprise features**를 열고 **Enable 투명한 데이터 암호화(Transparent Data Encryption) (TDE)**&#xB97C; 켜십시오. 클라우드 API를 사용하는 경우 서비스를 생성할 때 `hasTransparentDataEncryption`을 `true`로 설정하십시오.
+
+AWS에서 TDE를 사용하려면 ClickHouse 26.8 이상이 필요합니다.
+
+TDE는 서비스를 생성할 때만 활성화할 수 있으며, 한 번 활성화하면 비활성화할 수 없습니다. 기존 서비스의 데이터를 암호화하려면 TDE를 사용하는 새 서비스를 생성한 후 해당 서비스로 데이터를 복사하십시오.
+
+## 고객 관리형 암호화 키(CMEK) {#cmek}
+
+새 TDE 서비스는 해당 인프라의 기본 KEK를 사용합니다. 자체 키를 사용하려면 다음 단계를 따르십시오.
+
+1. BYOC 인프라의 AWS 계정, GCP 프로젝트 또는 Azure 테넌트에서 **키를 생성하십시오**. GCP에서는 키 버전이 아닌 키 자체를 사용하십시오. Azure에서는 RSA 키를 사용하십시오.
+2. **TDE delegate에 키 액세스 권한을 부여하십시오:**
+   * AWS: 주체 `arn:aws:iam::<account-id>:role/<infra>-<region>-tde-delegate`에 `kms:Encrypt`, `kms:Decrypt`, `kms:ReEncrypt*`, `kms:DescribeKey` 작업을 허용하는 키 정책 문(statement)을 추가하십시오.
+   * GCP: 키에 대해 `<infra>-tde-delegate@<project-id>.iam.gserviceaccount.com`에 **Cloud KMS CryptoKey Encrypter/Decrypter** 및 **Cloud KMS Viewer** 역할을 부여하십시오.
+   * Azure: 키에 대해 관리 ID `<infra>-tde-delegate`에 **Key Vault Crypto User** 역할을 할당하십시오.
+3. **서비스에 키를 설정하십시오.** 콘솔에서 서비스의 **설정**을 여십시오. **투명한 데이터 암호화(Transparent Data Encryption)** 섹션에서 키 ARN(AWS), 키 리소스 경로(GCP), 또는 키 이름, Key Vault URI 및 테넌트 ID(Azure)를 입력한 후 저장하십시오. AWS와 GCP에서는 클라우드 API로 `transparentDataEncryptionKeyId`를 설정할 수도 있습니다.
+
+키를 적용하기 위해 서비스가 재시작됩니다. 변경 과정에서 현재 키로 DEK의 래핑을 해제한 후 사용자 키로 다시 래핑합니다. 데이터 자체는 다시 암호화되지 않습니다.
+
+키를 교체하려면 새 키로 위 단계를 반복하십시오. 이 서비스의 백업에서 복원된 서비스는 복원 당시의 키를 그대로 유지하므로, 해당 서비스의 키도 변경하십시오. 이전 키는 이를 사용하는 서비스가 더 이상 없고 모든 서비스가 새 키로 재시작된 후에만 삭제하십시오.
+
+<Warning>
+  키를 영구적으로 삭제하면 서비스 데이터와 백업을 복구할 수 없게 됩니다. 각 키 관리 서비스는 삭제된 키를 일정 대기 기간 동안 복구 가능한 상태로 유지합니다. 대기 기간과 키 복구 방법은 [KMS 키 폴러](/ko/products/cloud/guides/security/cmek#kms-key-poller)를 참조하십시오.
+</Warning>
+
+## 키 액세스 검사 {#key-access-checks}
+
+ClickHouse는 10분마다 TDE delegate가 키를 계속 사용할 수 있는지 확인합니다. 키가 비활성화 또는 삭제되거나 해당 delegate의 키 액세스 권한이 제거되면 ClickHouse는 서비스를 중지합니다. 이때 서비스와 데이터는 그대로 유지됩니다. 서비스를 재개하려면 키에 대한 액세스 권한을 복원한 다음 서비스를 재시작하십시오.
+
+## 백업 및 복원 {#backup-and-restore}
+
+TDE 서비스의 백업은 암호화된 상태로 유지됩니다. 백업을 복원하면 원본 서비스의 현재 키를 사용하는 TDE 서비스가 생성되며, 복원 후에 [키를 변경](#cmek)할 수 있습니다.
