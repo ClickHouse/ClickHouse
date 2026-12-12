@@ -3624,6 +3624,14 @@ void Changelog::spliceChangelog(ChangelogFileDescriptionPtr source_changelog, Ch
     LogEntryStorage entry_storage{log_file_settings, ReadAheadSettings{}, keeper_context};
     readChangelog(source_changelog, entry_storage);
 
+    if (!entry_storage.contains(destination_changelog->from_log_index) || !entry_storage.contains(destination_changelog->to_log_index))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Index range [{}, {}) is out of entries read from changelog {}",
+            destination_changelog->from_log_index,
+            destination_changelog->to_log_index + 1,
+            source_changelog->path);
+
     std::map<uint64_t, ChangelogFileDescriptionPtr> existing_changelogs;
     ChangelogWriter writer(existing_changelogs, entry_storage, keeper_context, log_file_settings, /*move_changelog_cb_=*/{});
     writer.setFile(destination_changelog, WriteMode::Rewrite);
