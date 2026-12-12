@@ -6,6 +6,7 @@
 #include <base/types.h>
 #include <base/unaligned.h>
 #include <Common/Allocator.h>
+#include <Common/HashTable/Prefetching.h>
 #include <Common/PODArray.h>
 #include <Common/PartitionedRecordBuffer.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -150,7 +151,7 @@ public:
         for (size_t i = 0; i < count; ++i)
         {
             if (i + prefetch_distance < count)
-                __builtin_prefetch(words + ((tags[i + prefetch_distance] & mask) >> 6));
+                DB::prefetchAddress(words + ((tags[i + prefetch_distance] & mask) >> 6));
             const size_t bit = tags[i] & mask;
             may_contain[i] = (words[bit >> 6] >> (bit & 63)) & 1;
         }
