@@ -129,6 +129,8 @@ struct MergeTreeReaderSettings
     UInt64 merge_tree_coarse_index_granularity = 8;
     UInt64 merge_tree_generic_exclusion_search_max_steps = 0;
     size_t filesystem_prefetches_limit = 0;
+    /// The number of reads of one text index substream issued at the same time when index prefetch is on.
+    size_t text_index_max_parallel_token_reads = 1;
     bool load_marks_asynchronously = false;
     /// If true, compress marks into the in-memory representation one block at a time
     /// instead of materializing the full plain marks array.

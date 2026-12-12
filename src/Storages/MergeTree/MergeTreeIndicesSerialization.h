@@ -29,6 +29,7 @@ class IMergeTreeDataPartInfoForReader;
 struct IMergeTreeIndex;
 struct MarkRanges;
 struct IndexReadTask;
+class IndexPrefetchBudget;
 
 /// Represents a substream of a merge tree index.
 /// By default skip indexes have one substream (skp_idx_<name>.idx),
@@ -86,6 +87,8 @@ struct MergeTreeIndexDeserializationState
     /// The read task of the index if the query reads its virtual columns.
     const IndexReadTask * index_read_task = nullptr;
     const MergeTreeReaderSettings & reader_settings;
+    /// Set only for indexes analyzed on data read with `use_skip_indexes_prefetch`; null means no prefetch.
+    IndexPrefetchBudget * prefetch_budget = nullptr;
 };
 
 }

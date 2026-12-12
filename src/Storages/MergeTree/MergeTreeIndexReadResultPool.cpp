@@ -4,6 +4,7 @@
 #include <Processors/TopKThresholdTracker.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
+#include <Storages/MergeTree/MergeTreeIndexReader.h>
 #include <Storages/MergeTree/MergeTreeReadPoolProjectionIndex.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -138,6 +139,53 @@ void MergeTreeSkipIndexReader::setGlobalRowIndexPruning(DynamicPredicateBuilder 
     global_row_index_key_expression = std::make_shared<ExpressionActions>(std::move(key_dag), ExpressionActionsSettings{});
 }
 
+PrefetchedSkipIndex::PrefetchedSkipIndex(String index_name_, std::unique_ptr<MergeTreeIndexReader> reader_)
+    : index_name(std::move(index_name_))
+    , reader(std::move(reader_))
+{
+}
+
+PrefetchedSkipIndex::PrefetchedSkipIndex(PrefetchedSkipIndex &&) noexcept = default;
+PrefetchedSkipIndex & PrefetchedSkipIndex::operator=(PrefetchedSkipIndex &&) noexcept = default;
+PrefetchedSkipIndex::~PrefetchedSkipIndex() = default;
+
+std::optional<PrefetchedSkipIndex> MergeTreeSkipIndexReader::prefetch(
+    const MergeTreeDataPartInfoForReaderPtr & part_info,
+    const SkipIndexReadInput & input,
+    const StorageMetadataPtr & metadata_snapshot,
+    const NameSet & all_updated_columns,
+    const NameSet & value_updated_columns,
+    Priority priority)
+{
+    if (is_cancelled || input.ranges.empty() || hasRuntimeFilters()
+        || !canPrefetchIndex(prefetch_budget.get(), reader_settings, *part_info->getDataPartStorage()))
+        return {};
+
+    for (const auto & index_and_condition : skip_indexes.useful_indices)
+    {
+        const auto & index = index_and_condition.index;
+        if (!MergeTreeDataSelectExecutor::canUseIndex(index, metadata_snapshot, all_updated_columns, value_updated_columns, context, &part_info->getSecondaryIndexColumnTypes()))
+            continue;
+
+        /// `filterMarksUsingIndex` passes over an index without a file.
+        if (!index->getDeserializedFormat(*part_info, index->getFileName()))
+            continue;
+
+        if (index->isVectorSimilarityIndex())
+            return {};
+
+        auto reader = MergeTreeDataSelectExecutor::createSkipIndexReader(
+            index, part_info, input.ranges, reader_settings, mark_cache.get(), uncompressed_cache.get(),
+            vector_similarity_index_cache.get(), prefetch_budget.get());
+
+        auto condition = index_and_condition.condition_template->generateForPart(*part_info);
+        reader->prefetchBeginOfRange(input.ranges.front().begin / index->index.granularity, condition.get(), priority);
+        return PrefetchedSkipIndex(index->index.name, std::move(reader));
+    }
+
+    return {};
+}
+
 bool MergeTreeSkipIndexReader::hasRuntimeFilters() const
 {
     /// The dynamic predicate can prune only through the primary key, the global row index
@@ -150,7 +198,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     const SkipIndexReadInput & input,
     const StorageMetadataPtr & metadata_snapshot,
     const NameSet & all_updated_columns,
-    const NameSet & value_updated_columns)
+    const NameSet & value_updated_columns,
+    PrefetchedSkipIndex * prefetched)
 {
     CurrentMetrics::Increment metric(CurrentMetrics::FilteringMarksWithSecondaryKeys);
 
@@ -194,6 +243,16 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             continue;
         }
 
+        /// The reader of the look-ahead serves its index while the ranges are those it was made for.
+        MergeTreeIndexReader * prefetched_reader = nullptr;
+        if (prefetched && prefetched->reader)
+        {
+            if (ranges != input.ranges)
+                prefetched->reader.reset();
+            else if (prefetched->index_name == index_and_condition.index->index.name)
+                prefetched_reader = prefetched->reader.get();
+        }
+
         auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
             index_and_condition.index,
             index_and_condition.condition_template->generateForPart(*part_info),
@@ -209,7 +268,12 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             use_for_disjunctions,
             partial_eval_results,
             context->getProcessListElementSafe(),
-            log);
+            log,
+            prefetch_budget.get(),
+            prefetched_reader);
+
+        if (prefetched_reader)
+            prefetched->reader.reset();
 
         ranges = intersectWithInput(filtered_ranges, ranges);
         if (ranges.getNumberOfMarks() < total_granules)
@@ -332,7 +396,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                     /*use_skip_indexes_for_disjunctions=*/false,
                     no_disjunctions,
                     context->getProcessListElementSafe(),
-                    log);
+                    log,
+                    prefetch_budget.get());
                 ranges = intersectWithInput(filtered_ranges, ranges);
                 if (ranges.getNumberOfMarks() < total_granules)
                     add_used_index(index_helper->index.name);
@@ -1048,6 +1113,11 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
         const auto & entry = index_read_result_registry.emplace(part_index, IndexReadResultEntry(std::move(new_sharing))).first->second;
         auto promise = entry.promise;
         auto sharing = entry.sharing;
+
+        std::shared_ptr<PrefetchedSkipIndexEntry> prefetched_entry;
+        if (auto prefetched_it = prefetched_skip_indexes.find(part_index); prefetched_it != prefetched_skip_indexes.end())
+            prefetched_entry = prefetched_it->second;
+
         /// Waiters may be inside `help` from now on, so it is released on every exit.
         SCOPE_EXIT({
             if (sharing)
@@ -1059,7 +1129,17 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
             MergeTreeIndexReadResultPtr res;
             if (skip_index_reader)
             {
-                auto skip_index_res = skip_index_reader->read(part_info, input, metadata_snapshot, all_updated_columns, value_updated_columns);
+                /// Waits for a look-ahead in progress, and keeps one that has not started from starting.
+                std::optional<PrefetchedSkipIndex> prefetched;
+                if (prefetched_entry)
+                {
+                    std::lock_guard entry_lock(prefetched_entry->mutex);
+                    prefetched_entry->taken = true;
+                    prefetched = std::exchange(prefetched_entry->index, std::nullopt);
+                }
+
+                auto skip_index_res = skip_index_reader->read(
+                    part_info, input, metadata_snapshot, all_updated_columns, value_updated_columns, prefetched ? &*prefetched : nullptr);
                 if (skip_index_res)
                 {
                     res = std::make_shared<MergeTreeIndexReadResult>();
@@ -1101,10 +1181,35 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
     }
 }
 
+void MergeTreeIndexReadResultPool::prefetch(
+    size_t part_index,
+    const MergeTreeDataPartInfoForReaderPtr & part_info,
+    const SkipIndexReadInput & input,
+    const StorageMetadataPtr & metadata_snapshot,
+    const NameSet & all_updated_columns,
+    const NameSet & value_updated_columns,
+    Priority priority)
+{
+    if (!skip_index_reader)
+        return;
+
+    auto entry = std::make_shared<PrefetchedSkipIndexEntry>();
+    {
+        std::lock_guard lock(index_read_result_registry_mutex);
+        if (index_read_result_registry.contains(part_index) || !prefetched_skip_indexes.emplace(part_index, entry).second)
+            return;
+    }
+
+    std::lock_guard entry_lock(entry->mutex);
+    if (!entry->taken)
+        entry->index = skip_index_reader->prefetch(part_info, input, metadata_snapshot, all_updated_columns, value_updated_columns, priority);
+}
+
 void MergeTreeIndexReadResultPool::clear(size_t part_index)
 {
     std::lock_guard lock(index_read_result_registry_mutex);
     index_read_result_registry.erase(part_index);
+    prefetched_skip_indexes.erase(part_index);
 }
 
 void MergeTreeIndexReadResultPool::cancel() noexcept

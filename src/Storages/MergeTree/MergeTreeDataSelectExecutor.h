@@ -24,6 +24,8 @@ namespace DB
 class KeyCondition;
 class VectorSimilarityIndexCache;
 struct ProjectionDescription;
+class IndexPrefetchBudget;
+class MergeTreeIndexReader;
 using ProjectionDescriptionRawPtr = const ProjectionDescription *;
 
 /** Executes SELECT queries on data from the merge tree.
@@ -155,7 +157,21 @@ public:
         bool use_skip_indexes_for_disjunctions,
         PartialDisjunctionResult & partial_disjunction_result,
         const QueryStatusPtr & query_status,
-        LoggerPtr log);
+        LoggerPtr log,
+        IndexPrefetchBudget * prefetch_budget = nullptr,
+        /// The reader that `createSkipIndexReader` made for the same `ranges`, if any.
+        MergeTreeIndexReader * prefetched_reader = nullptr);
+
+    /// The reader of the index over `ranges` that `filterMarksUsingIndex` uses.
+    static std::unique_ptr<MergeTreeIndexReader> createSkipIndexReader(
+        MergeTreeIndexPtr index_helper,
+        const MergeTreeDataPartInfoForReaderPtr & part_info,
+        const MarkRanges & ranges,
+        const MergeTreeReaderSettings & reader_settings,
+        MarkCache * mark_cache,
+        UncompressedCache * uncompressed_cache,
+        VectorSimilarityIndexCache * vector_similarity_index_cache,
+        IndexPrefetchBudget * prefetch_budget);
 
     static MergeTreeIndexBulkGranulesMinMaxPtr getMinMaxIndexGranules(
         const MergeTreeDataPartInfoForReaderPtr & part_info,

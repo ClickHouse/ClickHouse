@@ -36,7 +36,10 @@ void CachedCompressedReadBuffer::prefetch(Priority priority)
     if (!(read_until_position && file_pos >= *read_until_position) && cache->contains(UncompressedCache::hash(path, file_pos)))
         return;
 
+    /// `seek` is lazy, so move `file_in` to the block that the next `nextImpl` reads,
+    /// otherwise the prefetch reads at a stale position and is discarded by that seek.
     initInput();
+    file_in->seek(file_pos, SEEK_SET);
     file_in->prefetch(priority);
 }
 

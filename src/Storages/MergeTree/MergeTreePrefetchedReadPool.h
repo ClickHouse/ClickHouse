@@ -45,6 +45,10 @@ public:
     static bool checkReadMethodAllowed(LocalFSReadMethod method);
     static bool checkReadMethodAllowed(RemoteFSReadMethod method);
 
+    /// With it, the prefetch of a task also requests the beginning of the skip index of its part, see
+    /// `MergeTreeIndexBuildContext::prefetchIndexReadResult`. Not used with a ranges refiner, which builds the whole result.
+    void setIndexBuildContext(MergeTreeIndexBuildContextPtr build_context) { index_build_context = std::move(build_context); }
+
 private:
     struct PartStatistic
     {
@@ -62,8 +66,13 @@ private:
     class PrefetchedReaders
     {
     public:
+        /// `index_prefetch`, if set, is run first.
         PrefetchedReaders(
-            ThreadPool & pool, MergeTreeReadTask::Readers readers_, Priority priority_, MergeTreePrefetchedReadPool & read_prefetch);
+            ThreadPool & pool,
+            MergeTreeReadTask::Readers readers_,
+            Priority priority_,
+            MergeTreePrefetchedReadPool & read_prefetch,
+            std::function<void()> index_prefetch);
 
         /// Refining constructor: runs "refine the task ranges, create readers, prefetch" as a
         /// single job in the prefetch thread pool, so that ranges dropped by the refiner are
@@ -127,6 +136,8 @@ private:
     void startPrefetches();
     void createPrefetchedReadersForTask(ThreadTask & task);
     std::function<void()> createPrefetchedTask(IMergeTreeReader * reader, Priority priority);
+    /// Empty without the build context or without its prefetch budget.
+    std::function<void()> createIndexPrefetchTask(const ThreadTask & task) const;
 
     /// Returns a raw thread task to steal (the caller resolves it into a read task
     /// outside of the mutex), or nullptr if there is nothing to steal.
@@ -136,6 +147,7 @@ private:
     static std::string dumpTasks(const TasksPerThread & tasks);
 
     RuntimeDataflowStatisticsCacheUpdaterPtr updater;
+    MergeTreeIndexBuildContextPtr index_build_context;
 
     mutable std::mutex mutex;
     ThreadPool & prefetch_threadpool;

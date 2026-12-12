@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
+#include <Storages/MergeTree/MergeTreeIndexPrefetch.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
 #include <Formats/MarkInCompressedFile.h>
@@ -33,7 +34,9 @@ public:
         MergeTreeReaderSettings settings_,
         /// Only readers whose caller tolerates a cancellation exception may pass true: a throw
         /// from the marks read is reported as a corrupt part by readers that validate or load parts.
-        bool interruptible_marks_read_);
+        bool interruptible_marks_read_,
+        /// Set only for the analysis on data read with `use_skip_indexes_prefetch`, see `IndexPrefetchBudget`.
+        IndexPrefetchBudget * prefetch_budget_ = nullptr);
     virtual ~MergeTreeIndexReader();
 
     void read(
@@ -44,7 +47,9 @@ public:
         const IndexReadTask * index_read_task);
     void read(size_t mark, size_t current_granule_num, MergeTreeIndexBulkGranulesPtr & granules);
     void adjustRightMark(size_t right_mark);
-    void prefetchBeginOfRange(size_t from_mark, Priority priority);
+    /// Starts reading the granule at `from_mark` (see `IMergeTreeIndexGranule::prefetchBinaryWithMultipleStreams`). The next
+    /// `read` of that mark consumes the prefetch, a read of another mark drops it.
+    void prefetchBeginOfRange(size_t from_mark, const IMergeTreeIndexCondition * condition, Priority priority);
     const StreamMap & getStreams() { return streams; }
 
 private:
@@ -57,6 +62,7 @@ private:
     VectorSimilarityIndexCache * vector_similarity_index_cache;
     MergeTreeReaderSettings settings;
     const bool interruptible_marks_read;
+    IndexPrefetchBudget * const prefetch_budget;
 
     StreamMap streams;
     std::vector<std::unique_ptr<MergeTreeReaderStream>> stream_holders;
@@ -64,7 +70,15 @@ private:
     uint8_t version = 0;
     size_t stream_mark = 0;
 
+    /// The granule that started the reads of `prefetchBeginOfRange`, and the slots of the reads it does not keep itself.
+    /// Declared last: the granule may hold streams that refer to the members above.
+    size_t prefetched_mark = 0;
+    std::vector<IndexPrefetchSlot> prefetch_slots;
+    MergeTreeIndexGranulePtr prefetched_granule;
+
     void initStreamIfNeeded();
+    MergeTreeIndexDeserializationState makeDeserializationState(
+        const IMergeTreeIndexCondition * condition, const MarkRanges * readable_ranges, const IndexReadTask * index_read_task) const;
 };
 
 }

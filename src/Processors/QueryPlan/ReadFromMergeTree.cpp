@@ -497,6 +497,7 @@ namespace Setting
     extern const SettingsBool read_in_order_use_virtual_row_per_block;
     extern const SettingsBool use_skip_indexes_if_final_exact_mode;
     extern const SettingsBool use_skip_indexes_on_data_read;
+    extern const SettingsBool use_skip_indexes_prefetch;
     extern const SettingsBool use_index_for_in_with_subqueries;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsBool use_indexes_refiner_in_read_pools;
@@ -1129,6 +1130,7 @@ Pipe ReadFromMergeTree::readFromPool(
             prefetched_pool->setReadRangesRefiner(seal_gate_refiner);
         else
             prefetched_pool->setReadRangesRefiner(createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, settings));
+        prefetched_pool->setIndexBuildContext(index_build_context);
         pool = std::move(prefetched_pool);
     }
     else
@@ -6934,6 +6936,9 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             };
     }
 
+    /// Only the analysis on data read prefetches index data: there it reads the indexes of the ranges that are read.
+    IndexPrefetchBudgetPtr index_prefetch_budget;
+
     if (supportsSkipIndexesOnDataRead())
     {
         UsefulSkipIndexes applicable_skip_indexes = indexes->skip_indexes;
@@ -6963,6 +6968,12 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                 dynamic_skip_index_filter,
                 context,
                 getLogger("MergeTreeSkipIndexReader"));
+
+            if (context->getSettingsRef()[Setting::use_skip_indexes_prefetch])
+            {
+                index_prefetch_budget = std::make_shared<IndexPrefetchBudget>(reader_settings.filesystem_prefetches_limit);
+                skip_index_reader->setPrefetchBudget(index_prefetch_budget);
+            }
         }
     }
 
@@ -7095,7 +7106,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             std::move(read_ranges),
             std::move(projection_index_read_desc.read_ranges),
             std::move(index_read_result_pool),
-            std::move(part_remaining_marks));
+            std::move(part_remaining_marks),
+            std::move(index_prefetch_budget));
         index_build_context->needs_analyzed_ranges
             = result.index_analysis_was_already_done_on_initiator && index_build_context->index_reader_pool->hasSkipIndexReader();
     }
