@@ -9,6 +9,7 @@ SELECT 'fan-in 2', count() FROM numbers(3000000) WHERE intHash64(number) IN (SEL
 SETTINGS max_bytes_before_external_set = 2097152, max_external_merge_fan_in = 2, log_comment = '06075 fan-in 2';
 SELECT 'any fan-in', count() FROM numbers(3000000) WHERE intHash64(number) IN (SELECT intHash64(number * 3) FROM numbers_mt(2000000))
 SETTINGS max_bytes_before_external_set = 2097152, max_external_merge_fan_in = 0, log_comment = '06075 any fan-in';
+
 -- Keys that arrive in order, from one thread, make files that form one chain, so they need no intermediate merge.
 SELECT 'fan-in 2, keys in order', count() FROM numbers(3000000) WHERE number IN (SELECT number * 3 FROM numbers(2000000))
 SETTINGS max_threads = 1, max_bytes_before_external_set = 2097152, max_external_merge_fan_in = 2, log_comment = '06075 fan-in 2, keys in order';

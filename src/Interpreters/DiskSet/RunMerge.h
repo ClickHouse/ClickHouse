@@ -1,5 +1,7 @@
 #pragma once
 
+#include <base/defines.h>
+#include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Core/Defines.h>
 #include <IO/ReadBuffer.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -59,8 +61,8 @@ using Chain = std::vector<Run<Key>>;
 /// time. A run that starts with the last key of the previous run repeats that key, which the chain passes
 /// once. A chain reads one file at a time.
 ///
-/// A single chain passes its keys a batch at a time with `passTo`, and a tournament takes them one at a time
-/// with `current` and `advance`.
+/// A single chain passes its keys a batch at a time with `passTo`. A tournament takes them one at a time with
+/// `current` and `advance`, or a stretch of the current batch at once with `batch` and `advance`.
 template <typename Key>
 class ChainReader
 {
@@ -81,8 +83,19 @@ public:
     /// The next key of the chain, which exists until the chain ends.
     [[nodiscard]] const Key & current() const { return *position; }
 
-    /// Takes the current key and returns whether the chain has another.
-    bool advance() { return ++position != end || readBatch(); } /// Reads the next batch when this one ends
+    /// Takes the first `count` keys of `batch`, the current key first, and returns whether the chain has
+    /// another. The caller takes at most the keys of `batch`.
+    bool advance(size_t count)
+    {
+        chassert(count <= batch().size());
+        position += count;
+        return position != end || readBatch(); /// Reads the next batch when this one ends
+    }
+
+    /// The keys of the current batch that the merge has not taken, from the current key on, which are empty
+    /// once the chain ends. They stay valid until the chain takes a key: the next batch of a file reuses the
+    /// buffer.
+    [[nodiscard]] std::span<const Key> batch() const { return {position, end}; }
 
     /// Passes the keys that the merge has not taken, which ascend without repeats, to `out`, and returns
     /// false once `out` stops the merge.
@@ -98,9 +111,6 @@ public:
     }
 
 private:
-    /// The keys of the current batch that the merge has not taken, which are empty once the chain ends.
-    [[nodiscard]] std::span<const Key> batch() const { return {position, end}; }
-
     /// Moves to the next batch of the file being read or to the first batch of the next run, and returns
     /// whether the chain has one.
     bool readBatch()
@@ -405,13 +415,48 @@ public:
     /// Passes each key of the chains once, in ascending order, to `out`, and returns false once `out` stops
     /// the merge. For example, chains [1, 4] and [4, 6] make `pop` take 1, 4, 4 and 6, and the second 4 does
     /// not pass.
+    ///
+    /// A chain that wins three times in a row may hold a stretch of keys below the smallest key of every
+    /// other chain, as the chains of keys that came in order do: such keys pass at once, without a match
+    /// each. Keys in random order rarely win three times in a row, so they rarely pay for the check, and its
+    /// branch stays predictable.
     template <typename Output>
     bool passTo(Output & out)
     {
         bool has_last = false;
         Key last{};
-        for (Key key{}; pop(key);)
+        auto previous_winner = static_cast<UInt32>(chains.size()); /// No chain has won yet.
+        size_t wins_in_a_row = 0; /// The wins of `previous_winner` before the current match.
+        while (true)
         {
+            /// A stretch of the winner passes at once.
+            if constexpr (tree_holds_keys)
+            {
+                wins_in_a_row = winner_chain == previous_winner ? wins_in_a_row + 1 : 0;
+                if (wins_in_a_row >= 2 && current[winner_chain] != largest_key)
+                {
+                    if (const std::span<const Key> stretch = winnerStretch(); !stretch.empty())
+                    {
+                        /// The key that passed last is a key of this chain, whose keys ascend, so no key
+                        /// of the stretch passed before. The stretch passes before the chain takes it,
+                        /// because the next batch of the chain reuses its buffer.
+                        chassert(!has_last || last < stretch.front());
+                        if (!out.add(stretch))
+                            return false;
+                        has_last = true;
+                        last = stretch.back();
+                        takeFromWinner(stretch.size());
+                        continue;
+                    }
+                }
+            }
+
+            /// Otherwise one key passes.
+            previous_winner = winner_chain;
+            Key key;
+            if (!pop(key))
+                return true;
+
             /// Runs hold distinct keys, so a key that several chains hold comes out of `pop` several times in
             /// a row.
             if (has_last && key == last)
@@ -421,7 +466,6 @@ public:
             if (!out.add(key))
                 return false;
         }
-        return true;
     }
 
 private:
@@ -456,8 +500,42 @@ private:
             return true;
         }
 
+        takeFromWinner(1);
+        return true;
+    }
+
+    /// Takes `count` keys of the winner's chain, at most the keys of its batch, and replays the matches of the
+    /// chain with its next key, or with the largest key once it ends. It is inlined into `pop`, as
+    /// `replayPath` is.
+    ALWAYS_INLINE void takeFromWinner(size_t count)
+    {
         const UInt32 chain = winner_chain;
-        current[chain] = chains[chain].advance() ? chains[chain].current() : largest_key; /// Ended chains lose
+        current[chain] = chains[chain].advance(count) ? chains[chain].current() : largest_key; /// Ended chains lose
+        replayPath(chain);
+    }
+
+    /// The keys at the start of the winner's batch below the runner-up, when they are two or more, and an empty
+    /// span otherwise: a single key costs no more to pass with `pop`. They stay valid until the chain takes a
+    /// key (see `ChainReader::batch`).
+    [[nodiscard]] std::span<const Key> winnerStretch() const requires tree_holds_keys
+    {
+        const std::span<const Key> keys = chains[winner_chain].batch();
+        const TreeKey bound = runnerUp();
+        const auto is_below = [&](size_t i) { return toTreeKey(keys[i]) < bound; };
+
+        /// The keys of a batch ascend, so the keys below the runner-up are a prefix of it. The second key
+        /// settles a stretch of fewer than two keys with one comparison, and a longer one gets the search for
+        /// the end of a run.
+        if (keys.size() < 2 || !is_below(1))
+            return {};
+        return keys.first(findEqualRangeEndAssumeSorted(1, keys.size(), /*linear_probe=*/16, is_below));
+    }
+
+    /// Replays the matches of `chain`, the winner, whose current key changed, on its path from its leaf's
+    /// parent to the root. It is inlined into `pop`, which runs it for almost every key: as a call, the state
+    /// of the tournament goes through memory between the calls.
+    ALWAYS_INLINE void replayPath(UInt32 chain)
+    {
         winner_key = toTreeKey(current[chain]);
         for (size_t node = (chains.size() + chain) / 2; node > 0; node /= 2) /// From the leaf's parent to the root
         {
@@ -469,7 +547,18 @@ private:
             winner_key = selectWithoutBranch(loser_wins, loser_key, winner_key);
             winner_chain = selectWithoutBranch(loser_wins, loser_chain, winner_chain);
         }
-        return true;
+    }
+
+    /// The smallest key of the chains other than the winner: the second smallest of all, which lost a match
+    /// to the winner at a node on its path, so the smallest of the keys that the nodes of that path keep. The
+    /// nodes keep whole keys, so the smallest of them is the key itself.
+    [[nodiscard]] TreeKey runnerUp() const requires tree_holds_keys
+    {
+        size_t node = (chains.size() + winner_chain) / 2;
+        TreeKey smallest = loser_keys[node];
+        for (node /= 2; node > 0; node /= 2)
+            smallest = std::min(smallest, loser_keys[node]);
+        return smallest;
     }
 
     /// Returns `lhs` if `condition` holds and `rhs` otherwise, without a branch.
