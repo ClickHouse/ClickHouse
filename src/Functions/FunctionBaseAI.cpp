@@ -390,7 +390,7 @@ void FunctionBaseAI::insertProcessedResult(IColumn & column, const String & proc
 
 void FunctionBaseAI::checkHasUser(const ContextPtr & context)
 {
-    if (context->getUserID())
+    if (context->getUserID() && !context->isBackgroundContext())
         return;
 
     /// A background operation is retried, and its failure is visible only in the logs and system tables.
