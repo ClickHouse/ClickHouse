@@ -16,10 +16,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# Prints the reservation, then the size of the merged skip index marks files.
+# Prints the reservation, then (if requested) the size of the merged skip index marks files.
+# Only the wait for the failpoint is under a timeout. The merge and the size of its result are measured by a separate
+# run without a timeout: under a sanitizer and the CI thread fuzzer, a single `clickhouse local` run can take minutes.
 function measure()
 {
     local indexes=$1
+    local with_marks=$2
     local data_dir
     data_dir=$(mktemp -d "${CLICKHOUSE_TMP}/06071_merge_memory_reservation_skip_index_marks_XXXXXX")
 
@@ -41,16 +44,23 @@ function measure()
         ALTER TABLE t MODIFY SETTING marks_compression_codec = 'NONE';
     " < /dev/null
 
-    timeout 120 ${CLICKHOUSE_LOCAL} --path "$data_dir" -q "
+    local reserved marks_bytes=0
+    reserved=$(timeout 300 ${CLICKHOUSE_LOCAL} --path "$data_dir" -q "
         SYSTEM ENABLE FAILPOINT plain_merge_task_pause_before_prepare;
         ALTER TABLE t MODIFY SETTING min_age_to_force_merge_seconds = 1, min_age_to_force_merge_on_partition_only = 1;
         SYSTEM START MERGES t;
         SYSTEM WAIT FAILPOINT plain_merge_task_pause_before_prepare PAUSE;
         SELECT value FROM system.metrics WHERE metric = 'MergesMutationsMemoryReservation';
         SYSTEM DISABLE FAILPOINT plain_merge_task_pause_before_prepare;
-        OPTIMIZE TABLE t FINAL;
-        SELECT sum(secondary_indices_marks_bytes) FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active;
-    " < /dev/null | tr '\n' ' '
+    " < /dev/null)
+
+    if [ "$with_marks" = 1 ]; then
+        marks_bytes=$(${CLICKHOUSE_LOCAL} --path "$data_dir" -q "
+            OPTIMIZE TABLE t FINAL;
+            SELECT sum(secondary_indices_marks_bytes) FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active;
+        " < /dev/null)
+    fi
+    echo "${reserved:-0} ${marks_bytes:-0}"
 
     rm -rf "$data_dir"
 }
@@ -64,7 +74,7 @@ done
 result=""
 for _ in 1 2 3
 do
-    result=$(measure "$indexes")
+    result=$(measure "$indexes" 1)
     read -r reserved marks_bytes <<< "$result"
     if [ "${reserved:-0}" -gt 0 ] && [ "${marks_bytes:-0}" -gt 0 ]; then break; fi
 done
@@ -75,7 +85,7 @@ marks_bytes=${marks_bytes:-0}
 result=""
 for _ in 1 2 3
 do
-    result=$(measure "")
+    result=$(measure "" 0)
     read -r reserved_without_indexes _ <<< "$result"
     if [ "${reserved_without_indexes:-0}" -gt 0 ]; then break; fi
 done
