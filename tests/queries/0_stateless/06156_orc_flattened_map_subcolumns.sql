@@ -24,3 +24,7 @@ SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, `m.key_a` UIn
 SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, t Nested(keys String, values DateTime64(3, \'UTC\'))') ORDER BY id;
 -- Not a subcolumn of the map: the map is not read (its timestamps are beyond the range of a natural decode).
 SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, `t.q` UInt8') ORDER BY id;
+
+INSERT INTO FUNCTION file(currentDatabase() || '_C.orc', ORC) SELECT map('a', 1)::Map(String, UInt64) AS m, [7]::Array(UInt64) AS `m.keys`;
+-- A file column named like a side of the map is read as itself and is not a side of the map's hint.
+SELECT * FROM file(currentDatabase() || '_C.orc', ORC, '`m.keys` Array(UInt64), `m.values` Array(UInt64)');

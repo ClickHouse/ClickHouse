@@ -4016,9 +4016,16 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                             case_insensitive_matching,
                             field_ids_cache);
                     }
-                    /// A map's hint is read by position, so it is built from its whole `keys` and `values` requests only.
+                    /// A map's hint is read by position, so it is built from its whole `keys` and `values` requests only,
+                    /// not from a request that a file column of the same name answers.
                     else if (!column_mapper && orc_kind == ORC::MAP)
-                        nested_table_type = makeORCMapHintFromSubcolumns(nested_columns, nested_table_name, case_insensitive_matching);
+                    {
+                        NamesAndTypesList map_requests;
+                        for (const auto & request : nested_columns)
+                            if (find_orc_column(request.name) == name_to_column_ptr.end())
+                                map_requests.push_back(request);
+                        nested_table_type = makeORCMapHintFromSubcolumns(map_requests, nested_table_name, case_insensitive_matching);
+                    }
                     ColumnsWithTypeAndName cols = {readColumnFromORCColumn(
                         orc_column_with_type.first,
                         orc_column_with_type.second,
