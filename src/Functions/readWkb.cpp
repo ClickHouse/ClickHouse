@@ -6,6 +6,7 @@
 #include <IO/ReadBufferFromString.h>
 
 #include <Columns/ColumnFixedString.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeFixedString.h>
@@ -151,11 +152,24 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] String getSignatureString() const override { return "(String) -> Geometry"; }
+    [[nodiscard]] String getSignatureString() const override { return "(MaybeNullable(String | IsNothing)) -> Geometry"; }
+
+    /// `Geometry` cannot be inside `Nullable`, so a NULL row is written as the NULL of the `Variant`.
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+
+    /// These follow `useDefaultImplementationForNulls` by default, keep them for `Dynamic` and `Variant` arguments.
+    [[nodiscard]] bool useDefaultImplementationForDynamic() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForVariant() const override { return true; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto column = arguments[0].column;
+        const NullMap * null_map = nullptr;
+        if (const auto * column_nullable = checkAndGetColumn<ColumnNullable>(column.get()))
+        {
+            column = column_nullable->getNestedColumnPtr();
+            null_map = &column_nullable->getNullMapData();
+        }
 
         PointSerializer point_serializer;
         MultiPointSerializer multipoint_serializer;
@@ -169,6 +183,12 @@ public:
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
+            if (null_map && (*null_map)[i])
+            {
+                discriminators_column->insertValue(ColumnVariant::NULL_DISCRIMINATOR);
+                continue;
+            }
+
             auto str = column->getDataAt(i);
             ReadBufferFromString in_buffer(str);
 
