@@ -1,0 +1,10 @@
+mv_column_prefix
+BAD_ARGUMENTS
+mv_source_prefix
+BAD_ARGUMENTS
+mv_alias_prefix
+BAD_ARGUMENTS
+mv_subcolumn
+OK
+mv_qualified_column
+OK
