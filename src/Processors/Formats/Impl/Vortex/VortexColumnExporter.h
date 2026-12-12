@@ -15,7 +15,7 @@ ArrowIPC::RecordBatchDecoder::DecodedColumns exportVortexColumns(
     const FFI_VortexColumnView & root,
     const ArrowIPC::ArrowSchema & schema,
     const FormatSettings & settings,
-    const UnorderedMapWithMemoryTracking<String, DataTypePtr> & requested_types);
+    const ArrowIPC::RequestedTypes & requested_types);
 
 }
 
