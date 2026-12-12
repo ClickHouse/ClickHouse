@@ -124,7 +124,9 @@ constexpr size_t adaptive_parallel_merge_max_work = 1'000'000;
 /// of staged records. For several producers, the repeats weigh only while the staged records are at least a
 /// share of the rows the frozen table saw (`adaptive_thaw_staged_share_inverse`): a table that absorbs nearly
 /// every row in place loses little to a sliver of repeated misses, and its thaw would give up the frozen
-/// table's merge; a lone producer has no such merge on its ordinary path.
+/// table's merge; a lone producer has no such merge on its ordinary path. Once at least half of the frozen threads of
+/// an aggregation thawed on their own staged records, a frozen thread whose staged records repeat their keys more than
+/// twice thaws as well, from `adaptive_thaw_together_min_staged_records` on: its stream is cut from the same scan.
 ///
 /// The weighting separates the shapes by how much a repeat costs. With an accurate cardinality estimate,
 /// a near-unique stream has repeat ~ 1 and wasted bytes ~ 0 regardless of the records' size. A stream of
@@ -157,6 +159,7 @@ constexpr size_t adaptive_thaw_min_staged_records = 65'536;
 constexpr size_t adaptive_thaw_state_cost_multiplier = 4;
 constexpr size_t adaptive_thaw_lone_producer_state_cost_multiplier = 1;
 constexpr size_t adaptive_thaw_staged_share_inverse = 4;
+constexpr size_t adaptive_thaw_together_min_staged_records = adaptive_thaw_min_staged_records / 4;
 
 /// The thaw weighs every staged record at its bytes plus this fixed cost, for the lookup of its group that the merge
 /// pays per record, where an ordinary table updates the state in place. Its value is the cost per record that the
@@ -274,10 +277,13 @@ struct AdaptiveAggregationSession
     /// top-K then offers before the merge (see `AdaptiveTopKNullKey::offerBeforeMerge`).
     size_t finished_producers = 0;
 
-    /// The producers whose tables froze at least once, and those of them that thawed. Published under the
-    /// same mutex, they make the verdict of the run (see `Aggregator::adaptiveStagingVerdict`).
-    size_t frozen_producers = 0;
+    /// The producers whose tables froze at least once, counted at their first freeze, and those of them that thawed,
+    /// counted under the same mutex at their finish. They make the verdict of the run (see `Aggregator::adaptiveStagingVerdict`).
+    std::atomic<size_t> frozen_producers = 0;
     size_t thawed_producers = 0;
+
+    /// The frozen producers that thawed on their own staged records so far (see `Aggregator::advanceAdaptiveProducer`).
+    std::atomic<size_t> self_thawed_producers = 0;
 
     /// The cells of the producers' tables and the used bytes of their arenas, and their staged records and
     /// the bytes of those, published under the same mutex. The bucket merge sizes its claims by them (see
@@ -749,9 +755,9 @@ struct AdaptiveAggregationProducer
         std::unique_ptr<HyperLogLogCounter<12, UInt64, TrivialHash, UInt64>> distinct_sampled_inputs;
     };
 
-    /// Terminal: the thread aggregates exactly as with the feature off. It stands down at its
-    /// thaw, once its own staged stream proves to repeat its misses (see
-    /// `Aggregator::adaptiveStagingRepeats`).
+    /// Terminal: the thread aggregates exactly as with the feature off.
+    /// It stands down at its thaw: once its own staged stream proves to repeat its misses (see
+    /// `Aggregator::adaptiveStagingRepeats`), or once half of the frozen threads did (see `Aggregator::advanceAdaptiveProducer`).
     struct BaselineState
     {
     };
