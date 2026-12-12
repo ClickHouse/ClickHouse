@@ -9,10 +9,13 @@
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 
+#include <algorithm>
+
 namespace DB
 {
 namespace ErrorCodes
 {
+extern const int CANNOT_READ_ALL_DATA;
 extern const int LOGICAL_ERROR;
 }
 
@@ -70,8 +73,18 @@ void SerializationDetached::deserializeBinaryBulk(
     auto & blob = blob_column.getBLOB();
     size_t bytes = 0;
     readVarUInt(bytes, istr);
-    blob.resize(bytes);
-    istr.readStrict(blob.data(), blob.size());
+    /// The size comes from the other server. Do not allocate it in advance: grow the BLOB with the bytes that really arrive.
+    blob.resize(0);
+    while (blob.size() < bytes)
+    {
+        if (istr.eof())
+            throw Exception(
+                ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read all data. Bytes read: {}. Bytes expected: {}.", blob.size(), bytes);
+
+        const size_t bytes_to_copy = std::min(bytes - blob.size(), istr.available());
+        blob.insert(istr.position(), istr.position() + bytes_to_copy);
+        istr.position() += bytes_to_copy;
+    }
     /// The number of rows is not encoded in the opaque BLOB, so record it here for size().
     blob_column.setRows(limit);
 }
