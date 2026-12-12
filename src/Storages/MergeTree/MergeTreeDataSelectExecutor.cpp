@@ -78,6 +78,7 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/iota.h>
+#include <Storages/MergeTree/MergeTreeIndexConditionText.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndexVectorSimilarity.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
@@ -104,6 +105,7 @@ extern const Event IndexGenericExclusionSearchAlgorithm;
 extern const Event IndexGenericExclusionSearchStepLimitReached;
 extern const Event TextIndexGenericExclusionSearchAlgorithm;
 extern const Event TextIndexGenericExclusionSearchStepLimitReached;
+extern const Event TextIndexMarksFromPostingListsAlgorithm;
 extern const Event FilterPartsByVirtualColumnsMicroseconds;
 extern const Event QueryConditionCacheHits;
 extern const Event QueryConditionCacheMisses;
@@ -3715,19 +3717,47 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                 return BoolMask(may_be_true_on_range(mark_range.begin, mark_range.end, nullptr), true);
             };
 
-            auto search_result = genericExclusionSearch(ranges, check_in_range, search_settings, /*collect_exact_ranges=*/ false);
-            res = std::move(search_result.ranges);
+            std::optional<MarkRanges> marks_from_postings;
+            if (search_settings.max_steps == 0)
+                if (const auto * condition_text = typeid_cast<const MergeTreeIndexConditionText *>(condition.get()))
+                    marks_from_postings = condition_text->getMarksThatMayBeTrue(granule_text, index_granularity, ranges, min_marks_for_seek);
 
-            ProfileEvents::increment(ProfileEvents::TextIndexGenericExclusionSearchAlgorithm);
-            if (search_result.reached_step_limit)
-                ProfileEvents::increment(ProfileEvents::TextIndexGenericExclusionSearchStepLimitReached);
+            if (marks_from_postings)
+            {
+                res = std::move(*marks_from_postings);
+                ProfileEvents::increment(ProfileEvents::TextIndexMarksFromPostingListsAlgorithm);
+                LOG_TRACE(log, "Selected marks of text index for part {} from its posting list", part_info->getPartName());
 
-            LOG_TRACE(
-                log,
-                "Used generic exclusion search over text index for part {} with {} steps{}",
-                part_info->getPartName(),
-                search_result.num_steps,
-                search_result.reached_step_limit ? " (step limit reached, remaining ranges were accepted without further splitting)" : "");
+#ifdef DEBUG_OR_SANITIZER_BUILD
+                auto search_result = genericExclusionSearch(ranges, check_in_range, search_settings, /*collect_exact_ranges=*/ false);
+                if (!std::ranges::equal(res, search_result.ranges))
+                    throw Exception(
+                        ErrorCodes::LOGICAL_ERROR,
+                        "Text index marks selected from the posting list for part {} differ from the generic exclusion search: "
+                        "{} ranges of {} marks instead of {} ranges of {} marks",
+                        part_info->getPartName(),
+                        res.size(),
+                        res.getNumberOfMarks(),
+                        search_result.ranges.size(),
+                        search_result.ranges.getNumberOfMarks());
+#endif
+            }
+            else
+            {
+                auto search_result = genericExclusionSearch(ranges, check_in_range, search_settings, /*collect_exact_ranges=*/ false);
+                res = std::move(search_result.ranges);
+
+                ProfileEvents::increment(ProfileEvents::TextIndexGenericExclusionSearchAlgorithm);
+                if (search_result.reached_step_limit)
+                    ProfileEvents::increment(ProfileEvents::TextIndexGenericExclusionSearchStepLimitReached);
+
+                LOG_TRACE(
+                    log,
+                    "Used generic exclusion search over text index for part {} with {} steps{}",
+                    part_info->getPartName(),
+                    search_result.num_steps,
+                    search_result.reached_step_limit ? " (step limit reached, remaining ranges were accepted without further splitting)" : "");
+            }
         }
 
         read_hints.index_granules[index_helper->index.name] = std::move(granule);
