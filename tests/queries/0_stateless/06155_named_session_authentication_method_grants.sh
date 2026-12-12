@@ -36,9 +36,11 @@ trap cleanup EXIT
 cleanup
 admin "CREATE TABLE protected (secret String) ENGINE = Memory"
 admin "INSERT INTO protected VALUES ('CANARY')"
-admin "CREATE USER ${user} IDENTIFIED WITH plaintext_password BY 'full_password', plaintext_password BY 'token_password' GRANTS (USAGE ON *.*), plaintext_password BY 'second_token_password' GRANTS (USAGE ON *.*), plaintext_password BY 'reader_password' GRANTS (SELECT ON ${CLICKHOUSE_DATABASE}.protected, CREATE TEMPORARY TABLE ON *.*)"
+admin "CREATE USER ${user} IDENTIFIED WITH plaintext_password BY 'full_password', plaintext_password BY 'token_password' GRANTS (USAGE ON *.*), plaintext_password BY 'second_token_password' GRANTS (USAGE ON *.*), plaintext_password BY 'reader_password' GRANTS (SELECT ON ${CLICKHOUSE_DATABASE}.protected, CREATE TEMPORARY TABLE ON *.*, TABLE ENGINE ON Memory)"
 admin "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.protected TO ${user}"
 admin "GRANT CREATE TEMPORARY TABLE ON *.* TO ${user}"
+# Needed when table_engines_require_grant is enabled, as in the CI test config
+admin "GRANT TABLE ENGINE ON Memory TO ${user}"
 
 echo "-- The full credential copies the table into a temporary table of its named session"
 login full_password 0 "CREATE TEMPORARY TABLE temp_secret ENGINE = Memory AS SELECT * FROM protected"
