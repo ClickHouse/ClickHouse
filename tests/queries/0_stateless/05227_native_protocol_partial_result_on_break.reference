@@ -6,3 +6,11 @@
 4
 -- throw: the time limit is reported
 TIMEOUT_EXCEEDED
+-- break: all the small blocks that were already produced are returned
+10000
+-- break: blocks larger than 8 MiB still wait two at a time
+30
+-- break: blocks with aggregate function states still wait two at a time
+30
+-- break: also inside Dynamic, when the blocks are serialized for the initiator of a distributed query
+30
