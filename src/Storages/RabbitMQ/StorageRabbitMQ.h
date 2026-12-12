@@ -128,6 +128,10 @@ private:
 
     std::vector<String> queues;
 
+    /// Counts this table as a user of its queues on this server, see `cleanupRabbitMQ`.
+    class QueueUsage;
+    std::unique_ptr<QueueUsage> queue_usage;
+
     std::mutex task_mutex;
     BackgroundSchedulePoolTaskHolder streaming_task;
     BackgroundSchedulePoolTaskHolder init_task;
@@ -165,6 +169,7 @@ private:
     void cleanupRabbitMQ() const;
 
     void bindExchange(AMQP::Connection & rabbit_channel);
+    String getQueueName(size_t queue_id) const;
     void bindQueue(size_t queue_id, AMQP::Connection & rabbit_channel);
 
     /// Return true on successful stream attempt.

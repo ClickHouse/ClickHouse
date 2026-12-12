@@ -2496,6 +2496,118 @@ def test_rabbitmq_detach_after_failed_truncate_keeps_queue(rabbitmq_cluster, db,
     instance.query(f"DROP TABLE {table}")
 
 
+def rabbitmq_queue_state(connection, queue):
+    # (messages, consumers), or None if the queue does not exist. A passive declare of a missing
+    # queue closes the channel, so every probe uses a new one.
+    channel = connection.channel()
+    try:
+        method = channel.queue_declare(queue=queue, passive=True).method
+    except pika.exceptions.ChannelClosedByBroker as e:
+        assert e.reply_code == 404, f"unexpected channel close: {e}"
+        return None
+    channel.close()
+    return (method.message_count, method.consumer_count)
+
+
+def wait_for_queue_states(connection, queues, expected):
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while (states := [rabbitmq_queue_state(connection, queue) for queue in queues]) != expected:
+        assert time.monotonic() < deadline, f"queues {queues}: {states}, expected {expected}"
+        time.sleep(0.1)
+
+
+def rabbitmq_connection(rabbitmq_cluster):
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    parameters = pika.ConnectionParameters(
+        rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials
+    )
+    return pika.BlockingConnection(parameters)
+
+
+@pytest.mark.parametrize("num_queues", [1, 2])
+def test_rabbitmq_drop_table_keeps_queues_of_unread_table(rabbitmq_cluster, db, unique, num_queues):
+    # A table subscribes to its queues only when it is read, so the broker does not refuse to delete a queue
+    # (`if-unused`) that another table shares through `rabbitmq_queue_base` but has not read yet.
+    base = f"{unique}_{num_queues}"
+    queues = [base] if num_queues == 1 else [f"{i}_{base}" for i in range(1, num_queues + 1)]
+    settings = f"""
+        rabbitmq_exchange_name = '{base}',
+        rabbitmq_queue_base = '{base}',
+        rabbitmq_num_queues = {num_queues},
+        rabbitmq_format = 'JSONEachRow',
+        rabbitmq_flush_interval_ms = 1000"""
+    a_settings = f"rabbitmq_host_port = 'rabbitmq1:5672', {settings}"
+    # `b` reaches the same broker through its IP address.
+    b_settings = f"rabbitmq_address = 'amqp://root:clickhouse@{rabbitmq_cluster.rabbitmq_ip}:5672/', {settings}"
+    instance.query(f"CREATE TABLE {db}.a (key UInt64) ENGINE = RabbitMQ SETTINGS {a_settings}")
+    instance.query(f"CREATE TABLE {db}.b (key UInt64) ENGINE = RabbitMQ SETTINGS {b_settings}")
+
+    connection = rabbitmq_connection(rabbitmq_cluster)
+    # One message per queue, through the default exchange, so that it does not depend on the routing.
+    channel = connection.channel()
+    for key, queue in enumerate(queues):
+        channel.basic_publish(exchange="", routing_key=queue, body=json.dumps({"key": key}))
+    # No consumer: neither table is subscribed, so the broker would not refuse the deletion.
+    wait_for_queue_states(connection, queues, [(1, 0)] * num_queues)
+
+    # This table fails after it was counted as a user of the queues: it must not keep them after that.
+    error = instance.query_and_get_error(
+        f"CREATE TABLE {db}.c (key UInt64) ENGINE = RabbitMQ SETTINGS {a_settings}, rabbitmq_exchange_type = 'direct'"
+    )
+    assert "CANNOT_DECLARE_RABBITMQ_EXCHANGE" in error, error
+
+    instance.query(f"DROP TABLE {db}.a SYNC")
+    assert [rabbitmq_queue_state(connection, queue) for queue in queues] == [(1, 0)] * num_queues
+
+    expected = [str(key) for key in range(num_queues)]
+    poll_direct_select_result(
+        instance,
+        f"SELECT key FROM {db}.b",
+        lambda result: sorted(result.split()) == expected,
+        DEFAULT_TIMEOUT_SEC,
+    )
+
+    # The last table that uses the queues deletes them.
+    instance.query(f"DROP TABLE {db}.b SYNC")
+    wait_for_queue_states(connection, queues, [None] * num_queues)
+    connection.close()
+
+
+def test_rabbitmq_drop_table_keeps_queue_of_unread_table_in_lazy_database(rabbitmq_cluster, db, unique):
+    # With `lazy_load_tables`, a table that nobody reads is not loaded after a restart until it is used,
+    # unless it is a `RabbitMQ` table, which must still count as a user of its queue.
+    database = f"{db}_lazy"
+    settings = f"""
+        rabbitmq_host_port = 'rabbitmq1:5672',
+        rabbitmq_exchange_name = '{unique}',
+        rabbitmq_queue_base = '{unique}',
+        rabbitmq_format = 'JSONEachRow',
+        rabbitmq_flush_interval_ms = 1000"""
+    instance.query(f"CREATE DATABASE {database} ENGINE = Atomic SETTINGS lazy_load_tables = 1")
+    try:
+        instance.query(f"CREATE TABLE {database}.a (key UInt64) ENGINE = RabbitMQ SETTINGS {settings}")
+        instance.query(f"CREATE TABLE {database}.b AS {database}.a")
+
+        connection = rabbitmq_connection(rabbitmq_cluster)
+        connection.channel().basic_publish(exchange="", routing_key=unique, body=json.dumps({"key": 0}))
+        wait_for_queue_states(connection, [unique], [(1, 0)])
+
+        instance.restart_clickhouse()
+        assert rabbitmq_queue_state(connection, unique) == (1, 0)
+
+        instance.query(f"DROP TABLE {database}.a SYNC")
+        assert rabbitmq_queue_state(connection, unique) == (1, 0)
+
+        poll_direct_select_result(
+            instance, f"SELECT key FROM {database}.b", lambda result: result.split() == ["0"], DEFAULT_TIMEOUT_SEC
+        )
+        instance.query(f"DROP TABLE {database}.b SYNC")
+        wait_for_queue_states(connection, [unique], [None])
+        connection.close()
+    finally:
+        instance.query(f"DROP DATABASE IF EXISTS {database} SYNC")
+
+
 def test_rabbitmq_queue_settings(rabbitmq_cluster, db, unique):
     instance.query(
         f"""
