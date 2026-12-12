@@ -6533,7 +6533,23 @@ Minimum number of pure-substring (`%needle%`) `LIKE`/`ILIKE` branches, sharing t
 )", 0, \
         {"26.7", 0, 4, "New setting controlling the minimum number of pure-substring (%needle%) LIKE/ILIKE branches (sharing the same LHS expression) required for optimize_or_like_chain to rewrite a chain into multiSearchAny."}) \
     DECLARE(Bool, optimize_arithmetic_operations_in_aggregate_functions, true, R"(
-Move arithmetic operations out of aggregation functions
+Move an arithmetic operation with a constant out of an aggregate function, for example `sum(x * 2)` becomes `sum(x) * 2`.
+
+These operations are moved:
+- out of `sum`: `x * c`, `c * x` and `x / c`;
+- out of `min`, `max` and `avg`: `x * c`, `c * x`, `x / c`, `x + c`, `c + x`, `x - c` and `c - x`. `min` and `max` are swapped if the operation reverses the order, for example `max(x * -1)` becomes `min(x) * -1`.
+
+An operation is not moved if:
+- an operand is not an integer or a floating-point number, for example a `Decimal`, a date, a time, an interval, an `Array` or a `Tuple`;
+- the constant is not finite, or it is zero in `*` or `/`;
+- the operation is `divideExact` with an integer result;
+- out of `min` and `max`: the result is an integer and the operation can overflow for some value of `x`, for example `x * 2` or `x + 1` for an `Int64` `x`. For an `Int32` `x`, `x * 2` is an `Int64` and is moved;
+- out of `avg`: the result is an integer, and the operation is `+` or `-`, the constant is `-1` or does not fit the result type, or the result has more than 64 bits. With `+`, `-` or `-1`, the sum of `x` can overflow where the sum of the expression does not, for example in `avg(x - 2147483647)` over more than 2^32 rows of an `Int32` `x` equal to 2147483647;
+- out of `sum`: the result is an integer that is summed in a wider type than `x`, for example `x * toInt128(2)` for an `Int64` `x`.
+
+For example, `min(date + 1)` is not moved, so it is not answered from the statistics.
+
+After the rewrite, `sum` and `avg` sum `x` instead of the expression. An integer sum of `x` can overflow where the sum of the expression does not, for example in `sum(x / 1e10)` for large `UInt64` values. Conversely, `avg(x * 2)` returns the mean of `x * 2` also where `x * 2` overflows its integer type, while without the rewrite it returns the mean of the wrapped values.
 )", 0) \
     DECLARE(Bool, optimize_redundant_functions_in_order_by, true, R"(
 Remove functions from ORDER BY if its argument is also in ORDER BY

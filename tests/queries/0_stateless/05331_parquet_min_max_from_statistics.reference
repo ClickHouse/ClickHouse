@@ -7,6 +7,7 @@
 0	20099
 -5000	4999
 1
+-4999
 0	999
 2020-01-01 00:00:00.0	2020-01-01 00:02:09.9	0	1428.4
 0	9999
@@ -39,7 +40,8 @@ true	1	9999
 05331-empty	1
 05331-glob	2
 05331-missing_column	1
-05331-expression	1
+05331-expression	0
+05331-expression_narrow	1
 05331-file_engine	1
 05331-rescale	1
 05331-string	0

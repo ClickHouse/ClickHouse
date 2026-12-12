@@ -51,7 +51,9 @@ SELECT min(i), max(s) FROM file(currentDatabase() || '_05331_1.parquet') SETTING
 SELECT min(i), max(i) FROM file(currentDatabase() || '_05331_empty.parquet') SETTINGS log_comment = '05331-empty';
 SELECT min(i), max(i) FROM file(currentDatabase() || '_05331_{1,2}.parquet') SETTINGS log_comment = '05331-glob';
 SELECT min(s), max(s) FROM file(currentDatabase() || '_05331_{1,2}.parquet', Parquet, 's Int32') SETTINGS log_comment = '05331-missing_column';
+-- `i + 1` can overflow `UInt64` and stays inside `min`; `s + 1` (`Int32`) cannot.
 SELECT min(i + 1) FROM file(currentDatabase() || '_05331_1.parquet') SETTINGS log_comment = '05331-expression';
+SELECT min(s + 1) FROM file(currentDatabase() || '_05331_1.parquet') SETTINGS log_comment = '05331-expression_narrow';
 SELECT min(i), max(i) FROM t_05331_default SETTINGS log_comment = '05331-file_engine';
 SELECT min(t64), max(t64), min(dec), max(dec) FROM file(currentDatabase() || '_05331_1.parquet', Parquet, 't64 DateTime64(1, ''UTC''), dec Decimal64(1)') SETTINGS log_comment = '05331-rescale';
 
