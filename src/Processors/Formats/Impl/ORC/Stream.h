@@ -51,6 +51,10 @@ public:
     /// Loads the next chunk. Returns false at the end of the stream.
     bool nextChunk();
 
+    /// An upper bound of the size of the stream after decompression, by the headers of its chunks, or `limit` if
+    /// that is less. Reads the headers of all the chunks, so it is meant for a stream in memory.
+    [[nodiscard]] UInt64 getDecompressedSizeBound(UInt64 limit);
+
     bool eof()
     {
         return pos == end && !nextChunk();
@@ -79,6 +83,19 @@ public:
     const char * end = nullptr;
 
 private:
+    struct ChunkHeader
+    {
+        /// The offset of the data of the chunk in the stream.
+        UInt64 offset;
+        UInt64 length;
+        bool is_original;
+    };
+
+    /// Reads the header of the chunk at `offset` and checks that the chunk is inside the stream.
+    ChunkHeader readChunkHeader(UInt64 offset);
+    /// The size of the buffer to decompress a chunk into: no valid chunk decompresses to more.
+    [[nodiscard]] size_t getChunkCapacity(const char * chunk, size_t chunk_length) const;
+
     /// Returns the range `[offset, offset + length)` of the stream. It is valid until the next call.
     std::string_view getRange(UInt64 offset, UInt64 length);
 

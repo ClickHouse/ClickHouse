@@ -50,6 +50,28 @@ std::string_view InputByteStream::getRange(UInt64 offset, UInt64 size)
     return data.substr(offset - window_offset, size);
 }
 
+InputByteStream::ChunkHeader InputByteStream::readChunkHeader(UInt64 offset)
+{
+    if (length - offset < COMPRESSION_HEADER_SIZE)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Truncated compression chunk header in ORC stream {}", name);
+
+    const UInt8 * header = reinterpret_cast<const UInt8 *>(getRange(offset, COMPRESSION_HEADER_SIZE).data());
+    UInt32 header_value = header[0] | (header[1] << 8) | (header[2] << 16);
+    ChunkHeader chunk{.offset = offset + COMPRESSION_HEADER_SIZE, .length = header_value >> 1, .is_original = (header_value & 1) != 0};
+
+    if (chunk.length > length - chunk.offset)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Compression chunk of size {} at offset {} goes beyond the end of ORC stream {} of size {}",
+            chunk.length, offset, name, length);
+    return chunk;
+}
+
+size_t InputByteStream::getChunkCapacity(const char * chunk, size_t chunk_length) const
+{
+    /// The chunk length is at most 8 MiB, so the bound does not overflow.
+    return std::min(block_size, maxDecompressedSize(compression, chunk, chunk_length));
+}
+
 bool InputByteStream::nextChunk()
 {
     while (next_chunk_offset < length)
@@ -65,35 +87,21 @@ bool InputByteStream::nextChunk()
             return true;
         }
 
-        if (length - next_chunk_offset < COMPRESSION_HEADER_SIZE)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Truncated compression chunk header in ORC stream {}", name);
+        ChunkHeader header = readChunkHeader(next_chunk_offset);
+        next_chunk_offset = header.offset + header.length;
+        const char * chunk = getRange(header.offset, header.length).data();
 
-        const UInt8 * header = reinterpret_cast<const UInt8 *>(getRange(next_chunk_offset, COMPRESSION_HEADER_SIZE).data());
-        UInt32 header_value = header[0] | (header[1] << 8) | (header[2] << 16);
-        bool is_original = header_value & 1;
-        size_t chunk_length = header_value >> 1;
-        size_t chunk_offset = next_chunk_offset + COMPRESSION_HEADER_SIZE;
-
-        if (chunk_length > length - chunk_offset)
-            throw Exception(ErrorCodes::INCORRECT_DATA,
-                "Compression chunk of size {} at offset {} goes beyond the end of ORC stream {} of size {}",
-                chunk_length, next_chunk_offset, name, length);
-
-        next_chunk_offset = chunk_offset + chunk_length;
-        const char * chunk = getRange(chunk_offset, chunk_length).data();
-
-        if (is_original)
+        if (header.is_original)
         {
             pos = chunk;
-            end = chunk + chunk_length;
+            end = chunk + header.length;
         }
         else
         {
-            /// The chunk length is at most 8 MiB, so the bound does not overflow.
-            size_t capacity = std::min(block_size, maxDecompressedSize(compression, chunk, chunk_length));
+            size_t capacity = getChunkCapacity(chunk, header.length);
             if (decompressed.size() < capacity)
                 decompressed.resize(capacity);
-            size_t size = decompressChunk(compression, chunk, chunk_length, decompressed.data(), capacity);
+            size_t size = decompressChunk(compression, chunk, header.length, decompressed.data(), capacity);
             pos = decompressed.data();
             end = decompressed.data() + size;
         }
@@ -104,6 +112,22 @@ bool InputByteStream::nextChunk()
 
     pos = end = nullptr;
     return false;
+}
+
+UInt64 InputByteStream::getDecompressedSizeBound(UInt64 limit)
+{
+    if (compression == CompressionKind::NONE)
+        return std::min(length, limit);
+
+    UInt64 bound = 0;
+    for (UInt64 offset = 0; offset < length && bound < limit;)
+    {
+        ChunkHeader header = readChunkHeader(offset);
+        const char * chunk = getRange(header.offset, header.length).data();
+        bound += header.is_original ? header.length : getChunkCapacity(chunk, header.length);
+        offset = header.offset + header.length;
+    }
+    return std::min(bound, limit);
 }
 
 void InputByteStream::readBytes(char * to, size_t n)

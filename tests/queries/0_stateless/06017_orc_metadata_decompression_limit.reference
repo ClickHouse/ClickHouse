@@ -1,0 +1,32 @@
+footer local push_down=0 lazy=0: (MEMORY_LIMIT_EXCEEDED)
+footer local push_down=0 lazy=1: (MEMORY_LIMIT_EXCEEDED)
+footer local push_down=1 lazy=0: (MEMORY_LIMIT_EXCEEDED)
+footer local push_down=1 lazy=1: (MEMORY_LIMIT_EXCEEDED)
+footer remote push_down=0 lazy=0: (MEMORY_LIMIT_EXCEEDED)
+footer remote push_down=0 lazy=1: (MEMORY_LIMIT_EXCEEDED)
+footer remote push_down=1 lazy=0: (MEMORY_LIMIT_EXCEEDED)
+footer remote push_down=1 lazy=1: (MEMORY_LIMIT_EXCEEDED)
+metadata local push_down=0 lazy=0: (MEMORY_LIMIT_EXCEEDED)
+metadata local push_down=0 lazy=1: (MEMORY_LIMIT_EXCEEDED)
+metadata local push_down=1 lazy=0: (MEMORY_LIMIT_EXCEEDED)
+metadata local push_down=1 lazy=1: (MEMORY_LIMIT_EXCEEDED)
+metadata remote push_down=0 lazy=0: (MEMORY_LIMIT_EXCEEDED)
+metadata remote push_down=0 lazy=1: (MEMORY_LIMIT_EXCEEDED)
+metadata remote push_down=1 lazy=0: (MEMORY_LIMIT_EXCEEDED)
+metadata remote push_down=1 lazy=1: (MEMORY_LIMIT_EXCEEDED)
+stripe_footer local push_down=0 lazy=0: (MEMORY_LIMIT_EXCEEDED)
+stripe_footer local push_down=0 lazy=1: (MEMORY_LIMIT_EXCEEDED)
+stripe_footer local push_down=1 lazy=0: (MEMORY_LIMIT_EXCEEDED)
+stripe_footer local push_down=1 lazy=1: (MEMORY_LIMIT_EXCEEDED)
+stripe_footer remote push_down=0 lazy=0: (MEMORY_LIMIT_EXCEEDED)
+stripe_footer remote push_down=0 lazy=1: (MEMORY_LIMIT_EXCEEDED)
+stripe_footer remote push_down=1 lazy=0: (MEMORY_LIMIT_EXCEEDED)
+stripe_footer remote push_down=1 lazy=1: (MEMORY_LIMIT_EXCEEDED)
+small_metadata local push_down=0 lazy=0: 0	0
+small_metadata local push_down=0 lazy=1: 0	0
+small_metadata local push_down=1 lazy=0: 0	0
+small_metadata local push_down=1 lazy=1: 0	0
+small_metadata remote push_down=0 lazy=0: 0	0
+small_metadata remote push_down=0 lazy=1: 0	0
+small_metadata remote push_down=1 lazy=0: 0	0
+small_metadata remote push_down=1 lazy=1: 0	0

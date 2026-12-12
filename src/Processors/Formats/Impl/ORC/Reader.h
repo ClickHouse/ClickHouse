@@ -110,8 +110,12 @@ public:
     /// The adjacent ranges are coalesced according to the options.
     VectorWithMemoryTracking<Slice> readRanges(const VectorWithMemoryTracking<std::pair<UInt64, UInt64>> & ranges);
 
-    /// Decompresses a whole metadata stream (a footer, an index).
-    [[nodiscard]] std::string decompress(std::string_view data, const std::string & name) const;
+    /// The limit of the size of a metadata stream after decompression, the same as in the reference implementation.
+    static constexpr size_t MAX_METADATA_STREAM_SIZE = 1ULL << 30;
+
+    /// Decompresses a whole metadata stream (a footer, an index). The memory counts against the memory limits.
+    /// Throws `INCORRECT_DATA` if the stream is larger than `MAX_METADATA_STREAM_SIZE`.
+    [[nodiscard]] PODArray<char> decompress(std::string_view data, const std::string & name) const;
 
 private:
     void readTail();
