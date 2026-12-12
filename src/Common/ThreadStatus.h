@@ -336,6 +336,8 @@ public:
     std::string_view getQueryId() const;
 
     ContextPtr tryGetQueryContext() const;
+    /// Unlike `tryGetQueryContext`, does not touch the reference counters of the query context.
+    const ContextWeakPtr & getQueryContextWeakPtr() const { return query_context; }
     ContextPtr getGlobalContext() const;
 
     /// Attaches slave thread to existing thread group
