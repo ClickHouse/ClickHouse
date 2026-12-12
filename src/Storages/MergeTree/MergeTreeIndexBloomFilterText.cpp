@@ -431,9 +431,8 @@ bool MergeTreeConditionBloomFilterText::extractAtomFromTree(const RPNBuilderTree
             auto arg = function_node.getArgumentAt(0);
             if (auto json_info = tryMatchNodeToJSONIndex(arg, index_columns, "JSONAllPaths", json_argument_types))
             {
-                auto arg_type = arg.getDAGNode()->result_type;
-                /// It doesn't make sense to use bloom filter for isNotNull on non-Nullable type, as isNotNull will be always true.
-                if (!canContainNull(*arg_type))
+                /// It doesn't make sense to use bloom filter for isNotNull if an absent path is not NULL, as isNotNull will be always true.
+                if (!getMissingJSONPathValue(arg).isNull())
                     return false;
 
                 out.key_column = json_info->header_position;
@@ -597,8 +596,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     {
         if (auto json_info = tryMatchNodeToJSONIndex(key_node, index_columns, "JSONAllPaths", json_argument_types))
         {
-            auto key_type = key_node.getDAGNode()->result_type;
-            if (!isJSONPathFilterSafe(key_type, value_field, value_type))
+            if (!isJSONPathFilterSafe(key_node, value_field, value_type))
                 return false;
 
             out.key_column = json_info->header_position;
