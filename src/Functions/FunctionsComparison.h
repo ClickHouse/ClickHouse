@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/TypeList.h>
+#include <base/arithmeticOverflow.h>
 #include <base/memcmpSmall.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/TargetSpecific.h>
@@ -339,10 +340,11 @@ ColumnPtr compareDateOrDateTimeColumnWithConstantDateTime64(
         }
 
         /// One comparison: the subtraction wraps a value below the range around to a value above its size.
+        /// The wraparound is intended, so it is done by `subIgnoreOverflow`, which the sanitizer does not check.
         const T range_begin_value = static_cast<T>(range_begin);
         const T range_size = static_cast<T>(range_end - range_begin);
         for (size_t i = 0; i < size; ++i)
-            result_data[i] = static_cast<T>(data[i] - range_begin_value) < range_size ? inside : outside;
+            result_data[i] = static_cast<T>(common::subIgnoreOverflow(data[i], range_begin_value)) < range_size ? inside : outside;
     };
 
     if (dates)
