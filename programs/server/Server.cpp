@@ -62,6 +62,8 @@
 #include <Common/ThreadStatus.h>
 #include <Common/Silk/FiberScheduler.h>
 #include <Common/getMappedArea.h>
+#include <Common/setThreadName.h>
+#include <Common/ThreadPool.h>
 #include <Common/SignalHandlers.h>
 #include <Common/remapExecutable.h>
 #include <Common/FilesystemIsolation.h>
@@ -4311,6 +4313,47 @@ try
             global_context->setServerCompletelyStarted();
             LOG_INFO(log, "Ready for connections.");
         }
+
+#if defined(OS_LINUX)
+        /// With `quick_startup` nothing reads the code at startup (the `mlock` and the integrity check are skipped), so the
+        /// first queries fault it in a little at a time, one disk read per fault, and wait for every read in turn.
+        /// So ask the kernel to read all the code into the page cache in the background. It sends many reads at once.
+        /// One `MADV_WILLNEED` reads at most the readahead window of the device (`force_page_cache_ra` in
+        /// https://github.com/torvalds/linux/blob/master/mm/readahead.c), so ask in steps not larger than the default window.
+        /// The calls block while the queue of the device is full, so they run in their own thread.
+        std::atomic<bool> stop_code_readahead = false;
+        std::optional<ThreadFromGlobalPool> code_readahead;
+        SCOPE_EXIT({
+            stop_code_readahead = true;
+            if (code_readahead)
+                code_readahead->join();
+        });
+        if (quick_startup)
+        {
+            code_readahead.emplace([&stop_code_readahead, log]
+            {
+                DB::setThreadName(ThreadName::CODE_READAHEAD);
+                try
+                {
+                    auto [addr, len] = getMappedArea(reinterpret_cast<void *>(mainEntryClickHouseServer));
+                    constexpr size_t step = 128 * 1024;
+                    for (size_t offset = 0; offset < len && !stop_code_readahead; offset += step)
+                    {
+                        if (0 != madvise(static_cast<char *>(addr) + offset, std::min(step, len - offset), MADV_WILLNEED))
+                        {
+                            LOG_WARNING(log, "Cannot read the code into the page cache: {}", errnoToString());
+                            return;
+                        }
+                    }
+                    LOG_DEBUG(log, "Asked to read the code ({}) into the page cache", ReadableSize(len));
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(log, "Cannot read the code into the page cache");
+                }
+            });
+        }
+#endif
 
         startup_watch.stop();
         ProfileEvents::increment(ProfileEvents::ServerStartupMilliseconds, startup_watch.elapsedMilliseconds());
