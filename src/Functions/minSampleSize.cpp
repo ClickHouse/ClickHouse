@@ -30,19 +30,19 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionMinSampleSize<Impl>>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return Impl::num_args; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override
+    [[nodiscard]] size_t getNumberOfArguments() const override { return Impl::num_args; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override
     {
         return ColumnNumbers(std::begin(Impl::const_args), std::end(Impl::const_args));
     }
 
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         String args;
         for (size_t i = 0; i < Impl::num_args; ++i)
@@ -57,7 +57,7 @@ public:
                                        "detect_range_upper Float64)";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         return Impl::execute(arguments, input_rows_count);
     }
@@ -77,7 +77,7 @@ struct ContinuousImpl
 
     static ColumnPtr execute(const ColumnsWithTypeAndName & arguments, size_t input_rows_count)
     {
-        auto float_64_type = std::make_shared<DataTypeFloat64>();
+        auto float_64_type = make_intrusive<DataTypeFloat64>();
         auto baseline_argument = arguments[0];
         baseline_argument.column = baseline_argument.column->convertToFullColumnIfConst();
         auto baseline_column_untyped = castColumnAccurate(baseline_argument, float_64_type);
@@ -158,7 +158,7 @@ struct ConversionImpl
 
     static ColumnPtr execute(const ColumnsWithTypeAndName & arguments, size_t input_rows_count)
     {
-        auto first_argument_column = castColumnAccurate(arguments[0], std::make_shared<DataTypeFloat64>());
+        auto first_argument_column = castColumnAccurate(arguments[0], make_intrusive<DataTypeFloat64>());
 
         if (const ColumnConst * const col_p1_const = checkAndGetColumnConst<ColumnVector<Float64>>(first_argument_column.get()))
         {

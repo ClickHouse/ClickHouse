@@ -9,6 +9,7 @@
 #include <base/types.h>
 #include <boost/noncopyable.hpp>
 #include <Common/SipHash.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace google
@@ -105,7 +106,7 @@ private:
         }
     };
 
-    std::unordered_map<ImporterKey, std::shared_ptr<ImporterWithSourceTree>, ImporterKeyHash> importers;
+    UnorderedMapWithMemoryTracking<ImporterKey, std::shared_ptr<ImporterWithSourceTree>, ImporterKeyHash> importers;
     std::mutex mutex;
 };
 

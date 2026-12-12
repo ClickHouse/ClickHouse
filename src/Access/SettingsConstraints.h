@@ -5,6 +5,7 @@
 #include <Common/LoggingFormatStringHelpers.h>
 #include <Common/SettingConstraintWritability.h>
 #include <Common/SettingSource.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/SettingsTierType.h>
 
 #include <boost/container/flat_set.hpp>
@@ -84,15 +85,16 @@ public:
     ~SettingsConstraints();
 
     void clear();
-    bool empty() const { return constraints.empty(); }
+    [[nodiscard]] bool empty() const { return constraints.empty(); }
 
-    void set(const String & full_name, const Field & min_value, const Field & max_value, const std::vector<Field> & disallowed_values, SettingConstraintWritability writability);
-    void get(const Settings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, std::vector<Field> & disallowed_values, SettingConstraintWritability & writability) const;
-    void get(const MergeTreeSettings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, std::vector<Field> & disallowed_values, SettingConstraintWritability & writability) const;
+    void set(const String & full_name, const Field & min_value, const Field & max_value, const VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability writability);
+    void get(const Settings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability & writability) const;
+    void get(const MergeTreeSettings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability & writability) const;
 
     void merge(const SettingsConstraints & other);
 
     /// Checks whether `change` violates these constraints and throws an exception if so.
+    /// The non-const `SettingsChanges &` overload also drops a change equal to the current value from `changes` (unless `compatibility` is present).
     void check(const Settings & current_settings, const SettingChange & change, SettingSource source) const;
     void check(const Settings & current_settings, const SettingsChanges & changes, SettingSource source) const;
     void check(const Settings & current_settings, SettingsChanges & changes, SettingSource source) const;
@@ -102,9 +104,9 @@ public:
     /// from one that was escalated via SQL before constraints were enforced, so we tolerate both
     /// rather than break the former. It is NOT a trust guarantee. Defaults to false (full enforcement).
     ///
-    /// `actor_is_config_defined` is set when the identity managing settings/profiles (DDL, `SET profile`)
-    /// is defined in the server config and is therefore a trusted admin: its own min/max/const/disallowed/
-    /// writability constraints are not enforced against the change (it may create looser configurations).
+    /// `actor_is_config_defined` is set when the identity managing settings/profiles (access entity DDL) is defined
+    /// in the server config, or when there is no user (an internal context): such an actor is trusted, so its own
+    /// min/max/const/disallowed/writability constraints are not enforced against the change (looser configs allowed).
     /// Structural rules still apply to everyone: the readonly mode, source restrictions (e.g.
     /// `max_sessions_for_user` is profile-only) and the server-wide `allow_feature_tier` policy.
     ///
@@ -144,12 +146,17 @@ public:
     void check(const MergeTreeSettings & current_settings, const SettingsChanges & changes) const;
 
     /// Checks whether `change` violates these and clamps the `change` if so.
+    /// A change equal to the current value is dropped from `changes` (unless `compatibility` is present).
     void clamp(const Settings & current_settings, SettingsChanges & changes, SettingSource source) const;
+
+    /// Same as `clamp`, but an unknown or disallowed setting name and an uncastable value throw, as in `check`,
+    /// and a change equal to the current value is kept in `changes`.
+    void clampRejectingInvalidChanges(const Settings & current_settings, SettingsChanges & changes, SettingSource source) const;
 
     /// `compatibility` gives a setting only a value that these constraints and `allow_feature_tier` accept,
     /// and leaves any other setting as it is. `restrictsCompatibility` tells whether any value can be refused.
-    bool restrictsCompatibility() const;
-    bool allowsValueFromCompatibility(std::string_view setting_name, const Field & value) const;
+    [[nodiscard]] bool restrictsCompatibility() const;
+    [[nodiscard]] bool allowsValueFromCompatibility(std::string_view setting_name, const Field & value) const;
 
     friend bool operator ==(const SettingsConstraints & left, const SettingsConstraints & right);
     friend bool operator !=(const SettingsConstraints & left, const SettingsConstraints & right) { return !(left == right); }
@@ -157,8 +164,12 @@ public:
 private:
     enum ReactionOnViolation
     {
+        /// Any violation, an unknown name or an uncastable value throws.
         THROW_ON_VIOLATION,
+        /// Violations are clamped or dropped; an unknown name or an uncastable value is dropped.
         CLAMP_ON_VIOLATION,
+        /// Violations are clamped or dropped; an unknown name or an uncastable value throws.
+        CLAMP_ON_VIOLATION_THROW_ON_INVALID,
     };
 
     struct Constraint
@@ -166,7 +177,7 @@ private:
         SettingConstraintWritability writability = SettingConstraintWritability::WRITABLE;
         Field min_value{};
         Field max_value{};
-        std::vector<Field> disallowed_values{};
+        VectorWithMemoryTracking<Field> disallowed_values{};
 
         bool operator ==(const Constraint & other) const;
         bool operator !=(const Constraint & other) const { return !(*this == other); }
@@ -220,8 +231,8 @@ private:
         }
     };
 
-    /// Common logic for `check(Settings, SettingsChanges&)` and `clamp`. Both filter out unchanged settings
-    /// (unless `compatibility` is present) and differ only in whether violations throw or get clamped to the nearest bound.
+    /// Common logic for `check`, `clamp` and `clampRejectingInvalidChanges`. The modes differ in whether violations throw or get clamped
+    /// to the nearest bound and whether an invalid change throws or is dropped.
     void
     checkOrClamp(const Settings & current_settings, SettingsChanges & changes, ReactionOnViolation reaction, SettingSource source) const;
 
@@ -251,15 +262,15 @@ private:
                                         const std::unordered_map<String, SettingConstraintWritability> & writability_map) const;
 
     /// True if the settings profile is defined in the server config (`users.xml`) rather than via SQL.
-    bool isProfileConfigDefined(const UUID & profile_id) const;
+    [[nodiscard]] bool isProfileConfigDefined(const UUID & profile_id) const;
 
     bool checkImpl(const MergeTreeSettings & current_settings, SettingChange & change, ReactionOnViolation reaction) const;
 
-    Checker getChecker(const Settings & current_settings, std::string_view setting_name) const;
+    [[nodiscard]] Checker getChecker(const Settings & current_settings, std::string_view setting_name) const;
 
-    Checker getMergeTreeChecker(std::string_view short_name) const;
+    [[nodiscard]] Checker getMergeTreeChecker(std::string_view short_name) const;
 
-    std::string_view resolveSettingNameWithCache(std::string_view name) const;
+    [[nodiscard]] std::string_view resolveSettingNameWithCache(std::string_view name) const;
 
     // Special container for heterogeneous lookups: to avoid `String` construction during `find(std::string_view)`
     using Constraints = std::unordered_map<String, Constraint, StringHash, std::equal_to<>>;

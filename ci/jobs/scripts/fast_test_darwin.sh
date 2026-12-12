@@ -37,16 +37,30 @@ print_host_state() {
     fi
 }
 
+# The only place that defines the alias range: the timeout post-hook calls `--remove-aliases`.
+LAST_LOOPBACK_ALIAS=21
+
+remove_aliases() {
+    local rc=0
+    for i in $(seq 2 "$LAST_LOOPBACK_ALIAS"); do
+        if ifconfig lo0 | grep -qF "127.0.0.$i "; then
+            sudo ifconfig lo0 -alias 127.0.0.$i || rc=1
+        fi
+    done
+    return $rc
+}
+
+if [ "$1" = --remove-aliases ]; then
+    remove_aliases
+    exit
+fi
+
 print_host_state start
 
-# The runners' Bluetooth chip never boots (`bluetoothd` logs `reason=1214, context="chip boot failure"`), so launchd
-# restarts `bluetoothd` every 10 seconds and `WirelessRadioManagerd` redoes more work on every restart: it burns 1-1.5
-# cores after two days of uptime. Killing it drops that backlog and launchd starts it again; it ignores SIGTERM. SIP does
-# not allow disabling `bluetoothd`. The runner `user_data` installs a LaunchDaemon doing the same every hour; this covers
-# runners provisioned without it.
+# SIP blocks disabling `bluetoothd`, whose restart loop makes `WirelessRadioManagerd` grow to 1-1.5 cores; it ignores SIGTERM.
 sudo killall -9 WirelessRadioManagerd
 
-for i in $(seq 2 21); do
+for i in $(seq 2 "$LAST_LOOPBACK_ALIAS"); do
     ifconfig lo0 | grep -qF "127.0.0.$i " || sudo ifconfig lo0 alias 127.0.0.$i up || exit 1
 done
 
@@ -58,11 +72,7 @@ export TZ=Europe/Amsterdam
 python3 ./ci/jobs/fast_test.py "$@"
 rc=$?
 
-for i in $(seq 2 21); do
-    if ifconfig lo0 | grep -qF "127.0.0.$i "; then
-        sudo ifconfig lo0 -alias 127.0.0.$i || rc=1
-    fi
-done
+remove_aliases || rc=1
 
 print_host_state end
 

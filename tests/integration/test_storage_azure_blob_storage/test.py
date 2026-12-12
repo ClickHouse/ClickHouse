@@ -31,8 +31,6 @@ def cluster():
                 "configs/named_collections.xml",
                 "configs/schema_cache.xml",
                 "configs/blob_log.xml",
-                "configs/dynamic_disk_include.xml",
-                "configs/dynamic_disk_include_source.xml",
                 "configs/system_table_disks.xml",
             ],
             user_configs=["configs/disable_profilers.xml", "configs/users.xml", "configs/sync_inserts.xml"],
@@ -764,6 +762,25 @@ def test_put_get_with_globs_tf(cluster):
         "450\t450\t900\t0.csv\t{bucket}/{max_path}".format(
             bucket="cont", max_path=max_path
         )
+    ]
+
+
+def test_glob_skips_directory_entries(cluster):
+    node = cluster.instances["node"]
+    prefix = f"directory_entries_{random.randint(1, 1000000)}"
+    container_client = cluster.blob_service_client.get_container_client("cont")
+    container_client.upload_blob(f"{prefix}/a.csv", b"1\n")
+    container_client.upload_blob(f"{prefix}/empty.csv", b"")
+    container_client.upload_blob(f"{prefix}/marked.csv", b"3\n", metadata={"hdi_isfolder": "true"})
+    container_client.upload_blob(f"{prefix}/sub", b"", metadata={"hdi_isfolder": "true"})
+    container_client.upload_blob(f"{prefix}/sub/b.csv", b"2\n")
+    query = (
+        f"SELECT _path FROM azureBlobStorage(azure_conf2, storage_account_url = "
+        f"'{cluster.env_variables['AZURITE_STORAGE_ACCOUNT_URL']}', container = 'cont', "
+        f"blob_path = '{prefix}/**', format = 'One') ORDER BY _path"
+    )
+    assert azure_query(node, query, settings={"azure_skip_empty_files": 0}).splitlines() == [
+        f"cont/{prefix}/a.csv", f"cont/{prefix}/empty.csv", f"cont/{prefix}/marked.csv", f"cont/{prefix}/sub/b.csv",
     ]
 
 
@@ -2082,7 +2099,6 @@ def test_server_credentials_on_reload(cluster):
 
     node.query("DROP TABLE IF EXISTS test_server_credentials_reload SYNC")
     node.query("DROP TABLE IF EXISTS test_server_credentials_disk_reload SYNC")
-    node.query("DROP TABLE IF EXISTS test_server_credentials_include_disk_reload SYNC")
     node.query("DROP TABLE IF EXISTS system.test_server_credentials_system_disk_reload SYNC")
     node.query("DROP NAMED COLLECTION IF EXISTS azure_server_credentials_reload")
     node.query(
@@ -2111,17 +2127,6 @@ def test_server_credentials_on_reload(cluster):
         "SHOW CREATE TABLE test_server_credentials_disk_reload"
     )
 
-    # The same when the endpoint comes from `include`, which is resolved after the marker is written.
-    node.query(
-        "CREATE TABLE test_server_credentials_include_disk_reload (x UInt8) ENGINE = MergeTree ORDER BY tuple()"
-        " SETTINGS disk = disk(type = azure_blob_storage, include = 'azure_server_identity', container_name = 'cont',"
-        " readonly = 1, container_already_exists = 1, skip_access_check = 1)",
-        settings={"s3_allow_server_credentials_in_user_queries": 1, "dynamic_disk_allow_include": 1},
-    )
-    assert "_azure_server_credentials_allowed" in node.query(
-        "SHOW CREATE TABLE test_server_credentials_include_disk_reload"
-    )
-
     # A `system` table disk needs no opt-in with `s3_allow_server_credentials_for_system_table_disks`, and the same
     # definition outside `system` is still refused, although the disk is already created.
     system_disk = (
@@ -2146,12 +2151,10 @@ def test_server_credentials_on_reload(cluster):
     )
 
     assert node.query("EXISTS TABLE test_server_credentials_disk_reload").strip() == "1"
-    assert node.query("EXISTS TABLE test_server_credentials_include_disk_reload").strip() == "1"
     assert node.query("EXISTS TABLE system.test_server_credentials_system_disk_reload").strip() == "1"
     assert not node.contains_in_log("Loading the dynamic Azure disk")
 
     node.query("DROP TABLE test_server_credentials_reload SYNC")
     node.query("DROP TABLE test_server_credentials_disk_reload SYNC")
-    node.query("DROP TABLE test_server_credentials_include_disk_reload SYNC")
     node.query("DROP TABLE system.test_server_credentials_system_disk_reload SYNC")
     node.query("DROP NAMED COLLECTION azure_server_credentials_reload")

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <type_traits>
 #include <Common/formatIPv6.h>
 #include <Common/IPv6ToBinary.h>
@@ -8,6 +9,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
+#include <Common/Exception.h>
 
 namespace DB
 {
@@ -35,7 +37,7 @@ static inline bool tryParseIPv4(const char * pos, const char * end, UInt32 & res
 namespace detail
 {
     template <IPStringToNumExceptionMode exception_mode, typename ToColumn = ColumnIPv6, typename StringColumnType>
-    ColumnPtr convertToIPv6(const StringColumnType & string_column, const PaddedPODArray<UInt8> * null_map = nullptr)
+    ColumnPtr convertToIPv6(const StringColumnType & string_column, std::optional<NullMapView> null_map = std::nullopt)
     {
         if constexpr (!std::is_same_v<ToColumn, ColumnFixedString> && !std::is_same_v<ToColumn, ColumnIPv6>)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN,
@@ -121,8 +123,7 @@ namespace detail
         auto col_res = column_create();
         auto & vec_res = get_vector(col_res, column_size);
 
-        using Chars = typename StringColumnType::Chars;
-        const Chars & vec_src = string_column.getChars();
+        const auto vec_src = string_column.getChars();
 
         size_t src_offset = 0;
 
@@ -196,7 +197,7 @@ namespace detail
 }
 
 template <IPStringToNumExceptionMode exception_mode, typename ToColumn = ColumnIPv6>
-ColumnPtr convertToIPv6(ColumnPtr column, const PaddedPODArray<UInt8> * null_map = nullptr)
+ColumnPtr convertToIPv6(ColumnPtr column, std::optional<NullMapView> null_map = std::nullopt)
 {
     if (const auto * column_input_string = checkAndGetColumn<ColumnString>(column.get()))
     {
@@ -211,7 +212,7 @@ ColumnPtr convertToIPv6(ColumnPtr column, const PaddedPODArray<UInt8> * null_map
 }
 
 template <IPStringToNumExceptionMode exception_mode, typename ToColumn = ColumnIPv4>
-ColumnPtr convertToIPv4(ColumnPtr column, const PaddedPODArray<UInt8> * null_map = nullptr)
+ColumnPtr convertToIPv4(ColumnPtr column, std::optional<NullMapView> null_map = std::nullopt)
 {
     const ColumnString * column_string = checkAndGetColumn<ColumnString>(column.get());
 
@@ -236,8 +237,8 @@ ColumnPtr convertToIPv4(ColumnPtr column, const PaddedPODArray<UInt8> * null_map
     auto & vec_res = col_res->getData();
     vec_res.resize(column_size);
 
-    const ColumnString::Chars & vec_src = column_string->getChars();
-    const ColumnString::Offsets & offsets_src = column_string->getOffsets();
+    ColumnString::CharsView vec_src = column_string->getChars();
+    ColumnString::OffsetsView offsets_src = column_string->getOffsets();
     size_t prev_offset = 0;
 
     for (size_t i = 0; i < vec_res.size(); ++i)
@@ -284,7 +285,7 @@ ColumnPtr convertToIPv4(ColumnPtr column, const PaddedPODArray<UInt8> * null_map
 }
 
 template <IPStringToNumExceptionMode exception_mode, typename ToColumn = ColumnIPv4>
-ColumnPtr convertIPv6ToIPv4(ColumnPtr column, const PaddedPODArray<UInt8> * null_map = nullptr)
+ColumnPtr convertIPv6ToIPv4(ColumnPtr column, std::optional<NullMapView> null_map = std::nullopt)
 {
     const ColumnIPv6 * column_ipv6 = checkAndGetColumn<ColumnIPv6>(column.get());
 

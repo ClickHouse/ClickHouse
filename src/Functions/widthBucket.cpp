@@ -41,10 +41,10 @@ class FunctionWidthBucket final : public IFunction
     void throwIfInvalid(
         const size_t argument_index,
         const ColumnConst * col_const,
-        const typename ColumnVector<TDataType>::Container * col_vec,
+        std::optional<typename ColumnVector<TDataType>::ContainerView> col_vec,
         const size_t expected_size) const
     {
-        if ((nullptr == col_const) ^ (nullptr != col_vec && col_vec->size() == expected_size))
+        if ((nullptr == col_const) ^ (col_vec.has_value() && col_vec->size() == expected_size))
         {
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
@@ -55,18 +55,18 @@ class FunctionWidthBucket final : public IFunction
     }
 
     template <typename TDataType>
-    const typename ColumnVector<TDataType>::Container * getDataIfNotNull(const ColumnVector<TDataType> * col_vec) const
+    std::optional<typename ColumnVector<TDataType>::ContainerView> getDataIfNotNull(const ColumnVector<TDataType> * col_vec) const
     {
         if (nullptr == col_vec)
         {
-            return nullptr;
+            return std::nullopt;
         }
-        return &col_vec->getData();
+        return col_vec->getData();
     }
 
     template <typename TDataType>
     static TDataType
-    getValue(const ColumnConst * col_const, const typename ColumnVector<TDataType>::Container * col_vec, const size_t index)
+    getValue(const ColumnConst * col_const, std::optional<typename ColumnVector<TDataType>::ContainerView> col_vec, const size_t index)
     {
         if (nullptr != col_const)
         {
@@ -81,7 +81,7 @@ class FunctionWidthBucket final : public IFunction
     }
 
     template <typename TResultType, typename TCountType>
-    std::optional<TResultType> checkArguments(const Float64 operand, const Float64 low, const Float64 high, const TCountType count) const
+    [[nodiscard]] std::optional<TResultType> checkArguments(const Float64 operand, const Float64 low, const Float64 high, const TCountType count) const
     {
         if (count == 0)
         {
@@ -121,7 +121,7 @@ class FunctionWidthBucket final : public IFunction
     }
 
     template <typename TResultType, typename TCountType>
-    TResultType NO_SANITIZE_UNDEFINED calculate(const Float64 operand, const Float64 low, const Float64 high, const TCountType count) const
+    [[nodiscard]] TResultType NO_SANITIZE_UNDEFINED calculate(const Float64 operand, const Float64 low, const Float64 high, const TCountType count) const
     {
         if (const auto maybe_early_return = checkArguments<TResultType>(operand, low, high, count); maybe_early_return.has_value())
         {
@@ -139,10 +139,10 @@ class FunctionWidthBucket final : public IFunction
     }
 
     template <is_any_of<UInt8, UInt16, UInt32, UInt64> TCountType>
-    ColumnPtr executeForResultType(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
+    [[nodiscard]] ColumnPtr executeForResultType(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
     {
         using ResultType = typename NumberTraits::Construct<false, false, NumberTraits::nextSize(sizeof(TCountType))>::Type;
-        auto common_type = std::make_shared<DataTypeNumber<Float64>>();
+        auto common_type = make_intrusive<DataTypeNumber<Float64>>();
 
         VectorWithMemoryTracking<ColumnPtr> cast_columns;
         cast_columns.reserve(3);
@@ -151,10 +151,10 @@ class FunctionWidthBucket final : public IFunction
             cast_columns.push_back(castColumn(arguments[argument_index], common_type));
         }
 
-        const auto * operands_vec = getDataIfNotNull(checkAndGetColumn<ColumnVector<Float64>>(cast_columns[0].get()));
-        const auto * lows_vec = getDataIfNotNull(checkAndGetColumn<ColumnVector<Float64>>(cast_columns[1].get()));
-        const auto * highs_vec = getDataIfNotNull(checkAndGetColumn<ColumnVector<Float64>>(cast_columns[2].get()));
-        const auto * counts_vec = getDataIfNotNull(checkAndGetColumn<ColumnVector<TCountType>>(arguments[3].column.get()));
+        const auto operands_vec = getDataIfNotNull(checkAndGetColumn<ColumnVector<Float64>>(cast_columns[0].get()));
+        const auto lows_vec = getDataIfNotNull(checkAndGetColumn<ColumnVector<Float64>>(cast_columns[1].get()));
+        const auto highs_vec = getDataIfNotNull(checkAndGetColumn<ColumnVector<Float64>>(cast_columns[2].get()));
+        const auto counts_vec = getDataIfNotNull(checkAndGetColumn<ColumnVector<TCountType>>(arguments[3].column.get()));
 
         const auto * operands_col_const = checkAndGetColumnConst<ColumnVector<Float64>>(cast_columns[0].get());
         const auto * lows_col_const = checkAndGetColumnConst<ColumnVector<Float64>>(cast_columns[1].get());
@@ -199,11 +199,11 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionWidthBucket>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return 4; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 4; }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         return
             "(NativeNumber, NativeNumber, NativeNumber, UInt8) -> UInt16"
@@ -211,9 +211,9 @@ public:
             " OR (NativeNumber, NativeNumber, NativeNumber, UInt32 | UInt64) -> UInt64";
     }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    ColumnPtr
+    [[nodiscard]] ColumnPtr
     executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         switch (arguments[3].type->getTypeId())
@@ -233,7 +233,9 @@ public:
         UNREACHABLE();
     }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    /// A zero bucket count is not valid.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
 };
 
 REGISTER_FUNCTION(WidthBucket)

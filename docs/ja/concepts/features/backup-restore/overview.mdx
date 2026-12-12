@@ -84,28 +84,27 @@ PB のデータには通用しない可能性があります。考えられる�
 コマンドに `ASYNC` を指定しない場合、バックアップ処理は同期的に実行され、
 バックアップが完了するまでコマンドは待機します。
 
-## 同時実行バックアップと非同時実行バックアップ {#concurrent-vs-non-concurrent}
+## 同時実行バックアップと non-concurrent バックアップ {#concurrent-vs-non-concurrent}
 
-デフォルトでは、ClickHouse はバックアップと復元の同時実行を許可しています。つまり、
-複数のバックアップまたは復元操作を同時に開始できます。ただし、この動作を
-無効にできるサーバーレベルの設定もあります。これらの設定を false にすると、
-クラスター上で同時に実行できるバックアップまたは復元操作は 1 つだけになります。
-これにより、リソースの競合や、操作間で発生しうる競合を回避しやすくなります。
+デフォルトでは、同時に実行できる `BACKUP` と `RESTORE` はそれぞれ 1 つだけです。
 
-バックアップ/復元の同時実行を無効にするには、それぞれ次の設定を使用できます:
+別の `BACKUP` の実行中に 2 つ目の `BACKUP` を開始すると、`CONCURRENT_ACCESS_NOT_SUPPORTED` エラーで失敗します。
+`RESTORE` も同様です。
+
+`ON CLUSTER` 操作の場合、この制限は同じ Keeper パス (`backups.zookeeper_path`、デフォルトは `/clickhouse/backups`) を使用するすべてのクラスターに適用されます。
+
+バックアップと復元の同時実行を許可するには、次の 2 つのサーバー設定をいずれも `true` に設定し、サーバーを再起動します。
 
 ```xml
 <clickhouse>
     <backups>
-        <allow_concurrent_backups>false</allow_concurrent_backups>
-        <allow_concurrent_restores>false</allow_concurrent_restores>
+        <allow_concurrent_backups>true</allow_concurrent_backups>
+        <allow_concurrent_restores>true</allow_concurrent_restores>
     </backups>
 </clickhouse>
 ```
 
-両方のデフォルト値は true であるため、デフォルトではバックアップ/復元の同時実行が
-許可されています。クラスターでこれらの設定が false の場合、そのクラスターでは一度に
-実行できるバックアップ/復元は 1 つだけです。
+サーバーはこれらの設定を一度しか読み込まないため、`SYSTEM RELOAD CONFIG` を実行しても変更は反映されません。
 
 ## 圧縮バックアップと非圧縮バックアップ {#compressed-vs-uncompressed}
 
@@ -119,9 +118,9 @@ BACKUP TABLE test.table
   SETTINGS compression_method='lzma', compression_level=3
 ```
 
-## named collections の使用 {#using-named-collections}
+## 名前付きコレクション の使用 {#using-named-collections}
 
-named collections を使用すると、バックアップ/復元操作で再利用できるキー・バリューの組 (S3 の認証情報、エンドポイント、設定など) を保存できます。
+名前付きコレクション を使用すると、バックアップ/復元操作で再利用できるキー・バリューの組 (S3 の認証情報、エンドポイント、設定など) を保存できます。
 これにより、次のことが可能になります。
 
 * 管理者アクセス権のないユーザーに認証情報を見せない
@@ -129,7 +128,11 @@ named collections を使用すると、バックアップ/復元操作で再利�
 * 操作間の一貫性を保つ
 * クエリログに認証情報が露出するのを防ぐ
 
-詳細については、[&quot;named collections&quot;](/ja/concepts/features/configuration/server-config/named-collections) を参照してください。
+詳細については、[&quot;名前付きコレクション&quot;](/ja/concepts/features/configuration/server-config/named-collections) を参照してください。
+
+DDL で作成した 名前付きコレクション 自体も、`system.named_collections` テーブルを介してバックアップにエクスポートし、そこから
+復元できます。詳しくは
+[&quot;名前付きコレクションのバックアップと復元&quot;](/ja/concepts/features/backup-restore/named-collections) を参照してください。
 
 ## システム、ログ、またはアクセス管理テーブルのバックアップ {#system-backups}
 
@@ -159,6 +162,13 @@ ClickHouse クラスターのアクセス制御設定を、
 ([&quot;SQL-driven Access Control and Account Management&quot;](/ja/concepts/features/security/access-rights#enabling-access-control) と呼ばれます) 。
 ClickHouse server の設定ファイル (例: `users.xml`) で定義されたアクセス設定は
 バックアップに含まれず、この方法では復元できません。
+
+<Note>
+  ClickHouse 26.10 より前のバージョンでは、`RESTORE` で復元した行ポリシー、設定プロファイル、クォータは
+  `system.row_policies`、`system.settings_profiles`、`system.quotas` には表示されますが、クエリにはすぐに
+  適用されません。適用するには、復元の完了後に [`SYSTEM RELOAD USERS`](/ja/reference/statements/system#reload-users) を
+  実行してください。
+</Note>
 
 ## 基本構文 {#syntax}
 

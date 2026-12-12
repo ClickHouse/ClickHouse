@@ -1,3 +1,4 @@
+SET min_marks_per_part_to_load_statistics = 0;
 SET use_statistics_for_part_pruning = 0;
 SET use_query_cache = 0, use_query_condition_cache = 0;
 SET materialize_statistics_on_insert = 1, max_threads = 1;
@@ -29,8 +30,10 @@ SETTINGS use_statistics = 1, force_index_by_date = 1, max_rows_to_read = 2001;
 
 SET enable_parallel_replicas = 0;
 SYSTEM FLUSH LOGS query_log;
+-- Statistics of the selected partition only, loaded once: the read of the plan with parallel replicas orders its
+-- `PREWHERE` by what the single-node read loaded, so that the two plans match.
 SELECT
-    maxIf(stats, log_comment = '05210_probe_on') = 2
+    maxIf(stats, log_comment = '05210_probe_on') = 1
 FROM
 (
     SELECT log_comment, toInt64(ProfileEvents['LoadedStatistics']) AS stats

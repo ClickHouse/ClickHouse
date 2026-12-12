@@ -7,11 +7,13 @@
 #include <Interpreters/Context.h>
 #include <Access/ContextAccess.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Storages/System/MutableColumnsAndConstraints.h>
 #include <Storages/System/StorageSystemObjectStorageQueueSettings.h>
 #include <Access/SettingsConstraintsAndProfileIDs.h>
 #include <Storages/ObjectStorageQueue/StorageObjectStorageQueue.h>
 #include <Storages/StorageProxy.h>
+#include <Databases/IDatabase.h>
 
 
 namespace DB
@@ -23,14 +25,14 @@ ColumnsDescription StorageSystemObjectStorageQueueSettings<type>::getColumnsDesc
     constexpr auto engine_name = (type == ObjectStorageType::S3) ? "S3Queue" : "AzureQueue";
     return ColumnsDescription
     {
-        {"database", std::make_shared<DataTypeString>(), fmt::format("Database of the table with {} engine.", engine_name)},
-        {"table", std::make_shared<DataTypeString>(), fmt::format("Name of the table with {} engine.", engine_name)},
-        {"name",        std::make_shared<DataTypeString>(), "Setting name."},
-        {"value",       std::make_shared<DataTypeString>(), "Setting value."},
-        {"type",        std::make_shared<DataTypeString>(), "Setting type (implementation specific string value)."},
-        {"changed",     std::make_shared<DataTypeUInt8>(), "1 if the setting was explicitly defined in the config or explicitly changed."},
-        {"description", std::make_shared<DataTypeString>(), "Setting description."},
-        {"alterable",    std::make_shared<DataTypeUInt8>(),
+        {"database", make_intrusive<DataTypeString>(), fmt::format("Database of the table with {} engine.", engine_name)},
+        {"table", make_intrusive<DataTypeString>(), fmt::format("Name of the table with {} engine.", engine_name)},
+        {"name",        make_intrusive<DataTypeString>(), "Setting name."},
+        {"value",       make_intrusive<DataTypeString>(), "Setting value."},
+        {"type",        make_intrusive<DataTypeString>(), "Setting type (implementation specific string value)."},
+        {"changed",     make_intrusive<DataTypeUInt8>(), "1 if the setting was explicitly defined in the config or explicitly changed."},
+        {"description", make_intrusive<DataTypeString>(), "Setting description."},
+        {"alterable",    make_intrusive<DataTypeUInt8>(),
             "Shows whether the current user can change the setting via ALTER TABLE MODIFY SETTING: "
             "0 — Current user can't change the setting, "
             "1 — Current user can change the setting."
@@ -45,6 +47,7 @@ void StorageSystemObjectStorageQueueSettings<type>::fillData(
     const ActionsDAG::Node *,
     std::vector<UInt8>) const
 {
+    const bool display_secrets = canDisplaySecrets(context);
     auto add_table = [&](
         const DatabaseTablesIteratorPtr & it, StorageObjectStorageQueue & storage)
     {
@@ -54,7 +57,7 @@ void StorageSystemObjectStorageQueueSettings<type>::fillData(
         auto constraints_and_current_profiles = context->getSettingsConstraintsAndCurrentProfiles();
         const auto & constraints = constraints_and_current_profiles->constraints;
         MutableColumnsAndConstraints params(res_columns, constraints);
-        storage.getSettings().dumpToSystemEngineSettingsColumns(params, it->name(), it->databaseName(), storage);
+        storage.getSettings().dumpToSystemEngineSettingsColumns(params, it->name(), it->databaseName(), storage, display_secrets);
     };
 
     const auto access = context->getAccess();

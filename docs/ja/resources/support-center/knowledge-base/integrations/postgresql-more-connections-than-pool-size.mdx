@@ -1,0 +1,120 @@
+---
+title: 'PostgreSQL 上の ClickHouse からの接続数が postgresql_connection_pool_size を超えるのはなぜですか？'
+sidebarTitle: 'poolサイズを超える PostgreSQL 接続'
+slug: /resources/support-center/knowledge-base/integrations/postgresql-more-connections-than-pool-size
+description: 'poolサイズ 16 は 1 つのpool単位の値であり、PostgreSQL テーブル、データベース、辞書、ClickHouse レプリカごとに個別のpoolが存在します。pool数の数え方と接続数の削減方法を説明します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Sources', 'Settings', 'Troubleshooting']
+keywords: ['PostgreSQL', 'postgresql_connection_pool_size', 'connection pool', 'too many connections', 'pg_stat_activity']
+---
+
+[`postgresql_connection_pool_size`](/ja/reference/settings/session-settings/postgresql-connection#postgresql_connection_pool_size) (デフォルト `16`) が制限するのは、ClickHouseサーバー全体ではなく、1 つのpoolあたりの接続数です。
+ClickHouse は PostgreSQL を参照するテーブル、データベース、辞書 ごとに個別のpoolを作成し、さらに ClickHouseサーバーごとにそれぞれ独自のpool群を持ちます。
+PostgreSQL 側には、これらすべての接続の合計が表示されます。
+
+## 独自のpoolを持つもの {#what-has-its-own-pool}
+
+| ClickHouse のオブジェクト                     | pool                                   |
+| -------------------------------------- | ------------------------------------- |
+| `ENGINE = PostgreSQL` のテーブル            | テーブルごとに 1 つ                           |
+| `ENGINE = PostgreSQL` のデータベース          | データベースごとに 1 つ (そのデータベース内のすべてのテーブルで共有) |
+| `SOURCE(POSTGRESQL(...))` の 辞書 | 辞書 ごとに 1 つ                    |
+| `postgresql` テーブル関数                    | 呼び出しのたびに新たに 1 つ                       |
+
+さらに、次の 2 つの認証要素ではなく要因によって、この数は掛け算で増えます。
+
+* **PostgreSQL のアドレス。** オブジェクトに複数の PostgreSQL ホストが指定されている場合 (アドレス内の `host1|host2`、または 辞書 ソース内の複数の `replica` エントリ)、アドレスごとに `postgresql_connection_pool_size` 個の接続からなるpoolが保持されます。
+* **ClickHouse のレプリカ。** 各 ClickHouseサーバーはそれぞれ独自のpoolを保持します。クラスターや、複数のレプリカを持つ ClickHouse Cloud サービスでは、PostgreSQL に対してクエリを実行するレプリカごとに、それぞれ独自の接続が開かれます。
+
+したがって、上限は `pool size x pools x PostgreSQL addresses x ClickHouse replicas` となります。
+例えば、3 つのレプリカ上でデフォルトのpoolサイズの `PostgreSQL` テーブルを 5 つ使用する場合、接続数は最大で 5 x 16 x 3 = 240 になります。
+
+## poolが接続を開いて保持する仕組み {#how-a-pool-opens-and-keeps-connections}
+
+* poolは空の状態から始まります。クエリは、読み取りまたは挿入の対象となる PostgreSQLテーブルごとに 1 つの接続を使用します。新規接続が開かれるのは、pool内のすべての接続が使用中の場合に限られます。
+* クエリが終了すると、接続はpoolに戻り、次のクエリに備えて開いたまま保持されます。poolはアイドル状態の接続を閉じないため、poolが保持する接続数は、そのpoolを同時に使用したクエリ数の最大値(上限はpoolサイズ)になります。これらの接続は、PostgreSQL 上ではアイドル状態のセッションとして表示されます。
+* pool内のすべての接続が使用中の場合、クエリは接続が空くまで待機します。1 回の試行につき [`postgresql_connection_pool_wait_timeout`](/ja/reference/settings/session-settings/postgresql-connection#postgresql_connection_pool_wait_timeout) ミリ秒(デフォルトは `5000`)待機し、[`postgresql_connection_pool_retries`](/ja/reference/settings/session-settings/postgresql-connection#postgresql_connection_pool_retries) 回(デフォルトは `2`)試行しても取得できなければ失敗します。
+* ClickHouse は、poolされた接続が閉じているか破損していることを検出すると、代わりに新しい接続を開きます。PostgreSQL に通知されないまま古い接続がネットワーク上で失われた場合、PostgreSQL 側のキープアライブまたはセッションのタイムアウトによって削除されるまで、PostgreSQL には古いセッションが表示され続けることがあります。
+
+## pool と接続の数を確認する {#count-the-pools-and-the-connections}
+
+次のクエリは、実行したサーバー上で pool を持つテーブルと 辞書 を一覧表示します。
+この例では、サーバーに `PostgreSQL` テーブルが 2 つと、PostgreSQL をソースとする 辞書 が 1 つあります。
+
+```sql
+SELECT
+    database,
+    name,
+    engine
+FROM system.tables
+WHERE (engine = 'PostgreSQL'
+        AND database NOT IN (SELECT name FROM system.databases WHERE engine = 'PostgreSQL'))
+    OR (engine = 'Dictionary' AND create_table_query ILIKE '%SOURCE(POSTGRESQL(%')
+ORDER BY database, name;
+```
+
+```text
+   ┌─database─┬─name─────────────┬─engine─────┐
+1. │ default  │ pg_customers     │ PostgreSQL │
+2. │ default  │ pg_orders        │ PostgreSQL │
+3. │ default  │ pg_products_dict │ Dictionary │
+   └──────────┴──────────────────┴────────────┘
+```
+
+このサブクエリでは、`PostgreSQL` エンジンを使用するデータベースのテーブルは除外されます。これらのテーブルもテーブルエンジンとして `PostgreSQL` が報告されますが、所属するデータベースの 1 つの pool を共有しています。このようなデータベースは、それぞれ 1 回だけカウントしてください。対象のデータベースは `SELECT name FROM system.databases WHERE engine = 'PostgreSQL'` で一覧表示できます。
+
+PostgreSQL 側では、ClickHouse が接続時に使用するユーザーのセッション数を、クライアントアドレスと状態ごとにカウントします。
+
+```sql
+SELECT client_addr, state, count(*) AS connections
+FROM pg_stat_activity
+WHERE usename = 'pg_user'
+GROUP BY client_addr, state
+ORDER BY connections DESC;
+```
+
+## 接続数を削減する {#reduce-the-number-of-connections}
+
+**テーブルのpoolサイズを小さくします。** ClickHouse 26.7 以降、`PostgreSQL` テーブルエンジンでは `SETTINGS` 句で pool 設定を指定できます。このエンジンは `ALTER TABLE ... MODIFY SETTING` をサポートしていないため、既存のテーブルは再作成してください:
+
+```sql
+CREATE OR REPLACE TABLE pg_orders
+(
+    id Int32,
+    amount Float64
+)
+ENGINE = PostgreSQL('postgres-host:5432', 'shop', 'orders', 'pg_user', 'pg_password')
+SETTINGS
+    postgresql_connection_pool_size = 4,
+    postgresql_connection_pool_auto_close_connection = 1;
+
+SHOW CREATE TABLE pg_orders;
+```
+
+```text
+CREATE TABLE default.pg_orders
+(
+    `id` Int32,
+    `amount` Float64
+)
+ENGINE = PostgreSQL('postgres-host:5432', 'shop', 'orders', 'pg_user', '[HIDDEN]')
+SETTINGS postgresql_connection_pool_size = 4, postgresql_connection_pool_auto_close_connection = 1
+```
+
+`postgresql` テーブル関数は、最後の引数として同じ設定を受け付けます (例: `SETTINGS postgresql_connection_pool_size = 2`) 。
+この句を指定せずに作成したテーブルには、作成時点で有効なクエリレベルの `postgresql_connection_pool_*` 設定が適用されます。
+
+`PostgreSQL` データベースと辞書は、pool設定を定義内に保存しません。再起動後にサーバーがこれらを読み込む際は、デフォルトの設定プロファイルにあるクエリレベルの設定が適用されるため、poolサイズはそちらで変更してください。[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections#named-collections-for-accessing-postgresql-database)から作成したテーブルやデータベースでは、コレクション側にpool設定を含めることもできます。
+
+**アイドル状態の接続を閉じる。** [`postgresql_connection_pool_auto_close_connection`](/ja/reference/settings/session-settings/postgresql-connection#postgresql_connection_pool_auto_close_connection) を `1` に設定すると、クエリが接続をpoolに返却した時点でその接続が閉じられるため、PostgreSQL 側にアイドル状態のセッションが残りません。ただし、クエリごとに PostgreSQL への新規接続が発生します。
+
+**poolの数を減らす。** [`PostgreSQL` データベース](/ja/reference/engines/database-engines/postgresql)内のすべてのテーブルはデータベースのpoolを共有します。そのため、個別の `PostgreSQL` テーブルを多数作成する代わりに 1 つのデータベースを使えば、poolも 1 つで済みます。
+
+poolを小さくすると、同じオブジェクトに対する同時実行クエリが互いを待つことになります。PostgreSQL から同時に読み取るクエリの数に合わせてpoolサイズを設定してください。
+
+## 関連ページ {#related-pages}
+
+* [`PostgreSQL` テーブルエンジン](/ja/reference/engines/table-engines/integrations/postgresql#settings): pool の設定項目とそのデフォルト値
+* [`postgresql` テーブル関数](/ja/reference/functions/table-functions/postgresql)
+* [PostgreSQL Dictionary ソース](/ja/reference/statements/create/dictionary/sources/postgresql)

@@ -10,6 +10,7 @@
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 using namespace DB;
 using namespace DB::QueryPlanOptimizations;
@@ -19,7 +20,7 @@ namespace
 
 ColumnWithTypeAndName column(const String & name)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = DB::make_intrusive<DataTypeUInt64>();
     return {type->createColumn(), type, name};
 }
 
@@ -292,7 +293,7 @@ TEST(LazyFrontier, ComputesAValueWithSideEffectsWhereThePlanDoes)
     ActionsDAG dag(header.getColumnsWithTypeAndName());
     const auto * a = dag.getOutputs()[0];
     const auto * heavy = dag.getOutputs()[2];
-    const auto seconds_type = std::make_shared<DataTypeFloat64>();
+    const auto seconds_type = DB::make_intrusive<DataTypeFloat64>();
     const auto & seconds = dag.addColumn(seconds_type->createColumnConst(1, 0.0), seconds_type, "0");
     const auto & sleep = addFunction(dag, "sleepEachRow", {&seconds});
     dag.getOutputs() = {a, &dag.addAlias(sleep, "z"), heavy};
@@ -343,7 +344,7 @@ TEST(LazyFrontier, RecomputesAGatedValueOnlyUnderAMaskAndWhenItCannotThrow)
     const auto * quotient_in_merged = findNodeContaining(merged, "intDiv(");
     ASSERT_TRUE(sum_in_merged != nullptr);
     ASSERT_TRUE(quotient_in_merged != nullptr);
-    const std::vector<size_t> sort_keys{outputPosition(merged, "a")};
+    const VectorWithMemoryTracking<size_t> sort_keys{outputPosition(merged, "a")};
 
     /// With no mask, neither can be recomputed: both are computed below the LIMIT, where the join pads them.
     {

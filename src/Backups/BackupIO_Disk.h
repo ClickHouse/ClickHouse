@@ -24,6 +24,8 @@ public:
     UInt64 getFileSize(const String & file_name) override;
 
     std::unique_ptr<ReadBufferFromFileBase> readFile(const String & file_name) override;
+    std::unique_ptr<ReadBufferFromFileBase> readFileForPackedMember(const String & file_name) override;
+    [[nodiscard]] bool isRemote() const override;
 
     void copyFileToDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
                         DiskPtr destination_disk, const String & destination_path, WriteMode write_mode) override;
@@ -44,8 +46,9 @@ public:
     UInt64 getFileSize(const String & file_name) override;
 
     std::unique_ptr<WriteBuffer> writeFile(const String & file_name) override;
+    bool isCaseInsensitive() override { return probeCaseInsensitivity(); }
 
-    void copyFileFromDisk(
+    void copyFileFromDiskWithFallback(
         const String & path_in_backup, DiskPtr src_disk, const String & src_path, bool copy_encrypted, UInt64 start_pos, UInt64 length)
         override;
 
@@ -53,6 +56,7 @@ public:
 
     void removeFile(const String & file_name) override;
     void removeEmptyDirectories() override;
+    void removeEmptyRootDirectory() override;
 
     void syncFileToDisk(const String & file_name) override;
     void syncDirectoriesToDisk() override;
@@ -60,7 +64,7 @@ public:
 private:
     std::unique_ptr<ReadBuffer> readFile(const String & file_name, size_t expected_file_size) override;
     void removeEmptyDirectoriesImpl(const std::filesystem::path & current_dir);
-    std::optional<std::filesystem::path> getLocalPathToSync(const std::filesystem::path & path) const;
+    [[nodiscard]] std::optional<std::filesystem::path> getLocalPathToSync(const std::filesystem::path & path) const;
 
     const DiskPtr disk;
     const std::filesystem::path root_path;

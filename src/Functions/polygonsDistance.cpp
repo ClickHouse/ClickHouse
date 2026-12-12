@@ -1,8 +1,8 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/geometryConverters.h>
 
-#include <boost/geometry.hpp>
-#include <boost/geometry/geometries/point_xy.hpp>
+#include <Common/Geometry/Distance.h>
+
 
 #include <Common/logger_useful.h>
 
@@ -17,15 +17,10 @@
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-}
-
 namespace
 {
 
-template <typename Point>
+template <typename CoordinateSystem>
 class FunctionPolygonsDistance final : public IFunction
 {
 public:
@@ -38,75 +33,64 @@ public:
         return std::make_shared<FunctionPolygonsDistance>();
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    bool isVariadic() const override
+    [[nodiscard]] bool isVariadic() const override
     {
         return false;
     }
 
-    size_t getNumberOfArguments() const override
+    [[nodiscard]] size_t getNumberOfArguments() const override
     {
         return 2;
     }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         return "(Any, Any) -> Float64";
     }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeFloat64>();
+        return make_intrusive<DataTypeFloat64>();
     }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto res_column = ColumnFloat64::create();
         auto & res_data = res_column->getData();
         res_data.reserve(input_rows_count);
 
-        callOnTwoGeometryDataTypes<Point>(arguments[0].type, arguments[1].type, [&](const auto & left_type, const auto & right_type)
-        {
-            using LeftConverterType = std::decay_t<decltype(left_type)>;
-            using RightConverterType = std::decay_t<decltype(right_type)>;
+        const GeometryKind left_kind = getGeometryKind(arguments[0].type);
+        const GeometryKind right_kind = getGeometryKind(arguments[1].type);
+        checkGeometryArgumentsAreNotPoints(left_kind, right_kind, getName());
 
-            using LeftConverter = typename LeftConverterType::Type;
-            using RightConverter = typename RightConverterType::Type;
+        const RingCorrection correction = ringCorrectionFor<CoordinateSystem>();
+        ColumnGeometries first(arguments[0].column, left_kind, correction, input_rows_count);
+        ColumnGeometries second(arguments[1].column, right_kind, correction, input_rows_count);
 
-            if constexpr (std::is_same_v<ColumnToPointsConverter<Point>, LeftConverter> || std::is_same_v<ColumnToPointsConverter<Point>, RightConverter>)
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be Point", getName());
-            else
-            {
-                CorrectedGeometries<LeftConverter> first(arguments[0].column);
-                CorrectedGeometries<RightConverter> second(arguments[1].column);
-
-                for (size_t i = 0; i < input_rows_count; ++i)
-                {
-                    res_data.emplace_back(boost::geometry::distance(first.get(i), second.get(i)));
-                }
-            }
-        });
+        for (size_t i = 0; i < input_rows_count; ++i)
+            res_data.push_back(Geo::distance<CoordinateSystem>(first.get(i), second.get(i)));
 
         return res_column;
     }
 
-    bool useDefaultImplementationForConstants() const override
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override
     {
         return true;
     }
 };
 
 template <>
-const char * FunctionPolygonsDistance<CartesianPoint>::name = "polygonsDistanceCartesian";
+const char * FunctionPolygonsDistance<Geo::Cartesian>::name = "polygonsDistanceCartesian";
 
 template <>
-const char * FunctionPolygonsDistance<SphericalPoint>::name = "polygonsDistanceSpherical";
+const char * FunctionPolygonsDistance<Geo::Spherical>::name = "polygonsDistanceSpherical";
 
 }
 
@@ -137,7 +121,7 @@ SELECT polygonsDistanceCartesian([[[(0, 0), (0, 0.1), (0.1, 0.1), (0.1, 0)]]], [
     FunctionDocumentation::Category category_cartesian = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_cartesian = {description_cartesian, syntax_cartesian, arguments_cartesian, {}, returned_value_cartesian, examples_cartesian, introduced_in_cartesian, category_cartesian};
 
-    factory.registerFunction<FunctionPolygonsDistance<CartesianPoint>>(function_documentation_cartesian);
+    factory.registerFunction<FunctionPolygonsDistance<Geo::Cartesian>>(function_documentation_cartesian);
 
     FunctionDocumentation::Description description_spherical = R"(
 Calculates the minimal distance between two points where one point belongs to the first polygon and the second to another polygon.
@@ -166,7 +150,7 @@ SELECT polygonsDistanceSpherical([[[(0, 0), (0, 0.1), (0.1, 0.1), (0.1, 0)]]], [
     FunctionDocumentation::Category category_spherical = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_spherical = {description_spherical, syntax_spherical, arguments_spherical, {}, returned_value_spherical, examples_spherical, introduced_in_spherical, category_spherical};
 
-    factory.registerFunction<FunctionPolygonsDistance<SphericalPoint>>(function_documentation_spherical);
+    factory.registerFunction<FunctionPolygonsDistance<Geo::Spherical>>(function_documentation_spherical);
 }
 
 }

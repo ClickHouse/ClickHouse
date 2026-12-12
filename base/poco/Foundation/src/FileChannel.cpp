@@ -25,6 +25,7 @@
 #include "Poco/Exception.h"
 #include "Poco/Ascii.h"
 #include "Poco/CombinedRotateStrategy.h"
+#include <utility>
 
 
 namespace Poco {
@@ -107,23 +108,28 @@ void FileChannel::log(const Message& msg)
 {
 	FastMutex::ScopedLock lock(_mutex);
 
-	unsafeOpen();
+	/// Opening the file failed recently (e.g. the disk is full): drop messages instead of retrying for each of them.
+	if (!_pFile && std::chrono::steady_clock::now() - _lastOpenFailure < std::chrono::seconds(1))
+		return;
 
-	if (_pRotateStrategy && _pArchiveStrategy && _pRotateStrategy->mustRotate(_pFile))
+	try
 	{
-		try
+		unsafeOpen();
+
+		if (_pRotateStrategy && _pArchiveStrategy && _pRotateStrategy->mustRotate(_pFile))
 		{
-			_pFile = _pArchiveStrategy->archive(_pFile, _streamCompress);
-			purge();
+			unsafeRotate();
+			// we must call mustRotate() again to give the
+			// RotateByIntervalStrategy a chance to write its timestamp
+			// to the new file.
+			_pRotateStrategy->mustRotate(_pFile);
 		}
-		catch (...)
-		{
-			_pFile = newLogFile();
-		}
-		// we must call mustRotate() again to give the
-		// RotateByIntervalStrategy a chance to write its timestamp
-		// to the new file.
-		_pRotateStrategy->mustRotate(_pFile);
+	}
+	catch (...)
+	{
+		if (!_pFile)
+			_lastOpenFailure = std::chrono::steady_clock::now();
+		throw;
 	}
 
 	try
@@ -340,17 +346,24 @@ void FileChannel::unsafeOpen()
 	{
 		_pFile = newLogFile();
 		if (_rotateOnOpen && _pFile->size() > 0)
-		{
-			try
-			{
-				_pFile = _pArchiveStrategy->archive(_pFile, _streamCompress);
-				purge();
-			}
-			catch (...)
-			{
-				_pFile = newLogFile();
-			}
-		}
+			unsafeRotate();
+	}
+}
+
+
+void FileChannel::unsafeRotate()
+{
+	/// `archive` deletes the current file, so `_pFile` must not dangle if opening the new one fails.
+	/// The raw pointer is intentional: `archive` owns `pFile` and deletes it, so it must not be deleted here.
+	LogFile * pFile = std::exchange(_pFile, nullptr);
+	try
+	{
+		_pFile = _pArchiveStrategy->archive(pFile, _streamCompress);
+		purge();
+	}
+	catch (...)
+	{
+		_pFile = newLogFile();
 	}
 }
 
@@ -428,7 +441,7 @@ void FileChannel::archiveCorrupted(const std::string& path)
 				istr.seekg(-4, std::ios_base::end);
 				istr.read(buffer.begin(), 4);
 
-				if (istr.gcount() != size)
+				if (istr.gcount() != 4)
 					err = true;
 
 				if (std::memcmp(buffer.begin(), "\0\0\0\0", 4) != 0)

@@ -21,6 +21,7 @@ import socket
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -42,9 +43,10 @@ USER_AGENT = (
     "Chrome/120.0 Safari/537.36"
 )
 
-# Test data and third-party code are full of fake or placeholder URLs.
-EXCLUDED_PATH_PREFIXES = ("contrib/", "tests/")
-EXCLUDED_PATH_PATTERNS = ("/tests/", "/gtest", "/examples/")
+# Test data and third-party code are full of fake or placeholder URLs. Vendored copies of
+# third-party libraries are kept identical to upstream, so their links cannot be fixed here.
+EXCLUDED_PATH_PREFIXES = ("contrib/", "tests/", "programs/server/js/")
+EXCLUDED_PATH_PATTERNS = ("/tests/", "/gtest", "/examples/", "/vendor/")
 
 # In documentation, bare URLs are mostly placeholders in code blocks; check only the actual links.
 DOCS_PATH_PREFIX = "docs/"
@@ -56,7 +58,9 @@ APT_SOURCE_RE = re.compile(r"\bdeb(?:-src)?\s+(?:\[[^\]]*\]\s+)?$")
 BROKEN_STATUSES = {404, 410}
 DEFINITE_ERRORS = {f"HTTP {status}" for status in BROKEN_STATUSES}
 
-URL_RE = re.compile(r"https?://[^\s\"'<>`\\^{}|\[\]]+")
+# Keep the opening brace of an attached replacement field for the template filter.
+# Leave closing braces as delimiters so they can enclose an otherwise concrete URL.
+URL_RE = re.compile(r"https?://[^\s\"'<>`\\^{}|\[\]]+(?:\{(?=[^}\n]*\}))?")
 TEMPLATE_MARKERS = ("$", "*", "%s", "%d", "...", "{", "}")
 TRAILING_PUNCTUATION = ".,;:!?'\""
 RESERVED_SUFFIXES = (
@@ -73,12 +77,31 @@ SAME_REPO_FILE_RE = re.compile(
 )
 
 
+def is_trailing_punctuation(char):
+    return char in TRAILING_PUNCTUATION + ")" or (
+        ord(char) > 127 and unicodedata.category(char).startswith("P")
+    )
+
+
 def trim_url(url):
-    while url and url[-1] in TRAILING_PUNCTUATION + ")":
+    depth = 0
+    for index, char in enumerate(url):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            if depth == 0:
+                url = url[:index]
+                break
+            depth -= 1
+    while url and is_trailing_punctuation(url[-1]):
         if url[-1] == ")" and url.count("(") >= url.count(")"):
             break
         url = url[:-1]
     return url
+
+
+def is_explicitly_delimited_url(prefix):
+    return prefix.endswith(('href="', "href='", "<"))
 
 
 def extract_urls(path, line):
@@ -90,7 +113,9 @@ def extract_urls(path, line):
             continue
         if APT_SOURCE_RE.search(prefix):
             continue
-        url = trim_url(match.group(0))
+        url = match.group(0)
+        if not is_explicitly_delimited_url(prefix):
+            url = trim_url(url)
         if url:
             urls.append(url)
     return urls
@@ -129,14 +154,24 @@ def load_ignore_list():
         for line in f:
             line = line.strip()
             if line and not line.startswith("#"):
-                ignored.append(line)
+                ignored.append(line.lower())
     return ignored
+
+
+def split_lines(text):
+    """The lines of `text`, separated by a line feed only.
+
+    `str.splitlines` also splits on the other line boundaries of Unicode (U+2028, U+2029, U+0085)
+    and on a few control characters. A diff can contain them inside a line, and JSON does not
+    escape U+2028, so a JSON document on one line would be cut in the middle.
+    """
+    return [line.removesuffix("\r") for line in text.split("\n")]
 
 
 def added_lines_from_unified_diff(text):
     """Yield (path, line) for every added line of a `git diff` output."""
     path = None
-    for line in text.splitlines():
+    for line in split_lines(text):
         if line.startswith("+++ "):
             target = line[4:]
             path = target[2:] if target.startswith("b/") else None
@@ -146,7 +181,7 @@ def added_lines_from_unified_diff(text):
 
 def added_lines_from_patch(path, patch):
     """Yield (path, line) for every added line of a per-file patch from the GitHub API."""
-    for line in patch.splitlines():
+    for line in split_lines(patch):
         if line.startswith("+"):
             yield path, line[1:]
 
@@ -161,7 +196,7 @@ def collect_urls(added_lines):
         for url in extract_urls(path, line):
             if url in urls or not is_checkable(url):
                 continue
-            if any(url.startswith(prefix) for prefix in ignored):
+            if any(url.lower().startswith(prefix) for prefix in ignored):
                 continue
             # A link to a file of this repository that the change itself adds.
             same_repo = SAME_REPO_FILE_RE.match(url)
@@ -287,7 +322,7 @@ def check_pr(repo_name, pr_number):
         strict=True,
     )
     added_lines = []
-    for line in out.splitlines():
+    for line in split_lines(out):
         if not line.strip():
             continue
         entry = json.loads(line)

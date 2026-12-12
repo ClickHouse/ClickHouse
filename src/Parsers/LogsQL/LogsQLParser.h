@@ -7,6 +7,8 @@
 #include <functional>
 #include <optional>
 #include <unordered_set>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -39,7 +41,7 @@ public:
     ASTPtr parse();
 
     /// The position right after the parsed query (before the trailing semicolon, if any).
-    const char * getParsedEnd() const { return parsed_end; }
+    [[nodiscard]] const char * getParsedEnd() const { return parsed_end; }
 
 private:
     /// An intermediate representation of one SELECT level.
@@ -56,11 +58,11 @@ private:
         bool has_aggregation = false;
         bool has_projection = false;
         /// Numeric bucket keys represented as strings to preserve an exact Int128 value.
-        std::unordered_set<String> numeric_bucket_fields;
+        UnorderedSetWithMemoryTracking<String> numeric_bucket_fields;
 
         /// Set by the join pipe.
         ASTPtr join_subquery;                /// ASTSelectWithUnionQuery of the right side.
-        std::vector<String> join_using;      /// The `by (...)` fields.
+        VectorWithMemoryTracking<String> join_using;      /// The `by (...)` fields.
         bool join_inner = false;             /// LEFT JOIN by default.
     };
 
@@ -146,13 +148,13 @@ private:
     [[noreturn]] void throwNotImplemented(const String & what) const;
 
     /// The identifier for the column backing the given LogsQL field.
-    ASTPtr columnExpr(const String & field_name) const;
+    [[nodiscard]] ASTPtr columnExpr(const String & field_name) const;
     /// The numeric value of the field, for the numeric stats functions.
-    ASTPtr numericValueExpr(const String & field_name) const;
+    [[nodiscard]] ASTPtr numericValueExpr(const String & field_name) const;
     /// The LogsQL string value of the field, with a missing Nullable value treated as empty.
-    ASTPtr stringValueExpr(const String & field_name) const;
-    ASTPtr makeNumericComparison(const String & field_name, const String & function_name, ASTPtr literal, const String & original_text = {}) const;
-    String columnName(const String & field_name) const;
+    [[nodiscard]] ASTPtr stringValueExpr(const String & field_name) const;
+    [[nodiscard]] ASTPtr makeNumericComparison(const String & field_name, const String & function_name, ASTPtr literal, const String & original_text = {}) const;
+    [[nodiscard]] String columnName(const String & field_name) const;
 
     String parseFieldName();
 
@@ -199,7 +201,7 @@ private:
 
     /// Parses `(arg1, ..., argN)`. Returns the decoded arguments.
     /// `wildcard` is set if one of the arguments is `*`.
-    std::vector<String> parseArgsInParens(bool * wildcard = nullptr);
+    VectorWithMemoryTracking<String> parseArgsInParens(bool * wildcard = nullptr);
 
     /// Builders for the primitive filters.
     ASTPtr makePhraseFilter(const String & field_name, const String & phrase, bool case_insensitive = false);
@@ -279,11 +281,11 @@ private:
         String field;      /// Empty for anonymous placeholders (<>, <_>, <*>) and for the trailing literal.
         bool plain = false;
     };
-    std::vector<PatternStep> parsePatternSteps(const String & pattern);
+    VectorWithMemoryTracking<PatternStep> parsePatternSteps(const String & pattern);
 
     /// Applies extracted/formatted values to the layer: replaces existing columns
     /// (when `use_replace`) or appends new computed columns.
-    void applyComputedFields(Layer & layer, const std::vector<std::pair<String, ASTPtr>> & fields, bool use_replace);
+    void applyComputedFields(Layer & layer, const VectorWithMemoryTracking<std::pair<String, ASTPtr>> & fields, bool use_replace);
 
     /// Parses the optional `if (<filters>)` clause used by several pipes. Returns nullptr if absent or empty.
     ASTPtr parseOptionalIfCondition();
@@ -297,15 +299,15 @@ private:
     /// Appends `expression AS alias` to the current layer's select list (keeping `*` as the base).
     void appendComputedColumn(Layer & layer, ASTPtr expression, const String & alias);
 
-    std::vector<SortField> parseSortFields();
+    VectorWithMemoryTracking<SortField> parseSortFields();
     UInt64 parseLimitValue();
 
     /// Applies sorting with the optional rank column and per-partition top-N.
     void applySortWithExtras(
         Layer & layer,
-        const std::vector<SortField> & fields,
+        const VectorWithMemoryTracking<SortField> & fields,
         bool global_desc,
-        const std::vector<String> & partition_fields,
+        const VectorWithMemoryTracking<String> & partition_fields,
         const String & rank_name,
         std::optional<UInt64> sort_limit,
         std::optional<UInt64> sort_offset);
@@ -314,7 +316,7 @@ private:
     /// has an expression aliased with this name, the expression itself is used: `ORDER BY alias`
     /// would otherwise resolve to the source table column when a column with the same name exists
     /// (e.g. the bucketed `_time` in `stats by (_time:1d)`).
-    ASTPtr sortKeyExpr(const Layer & layer, const String & field_name) const;
+    [[nodiscard]] ASTPtr sortKeyExpr(const Layer & layer, const String & field_name) const;
 
     StatsFunc parseStatsFunc();
     ASTPtr parseMathExpr(int max_priority);

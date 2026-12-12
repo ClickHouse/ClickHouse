@@ -25,7 +25,12 @@
 #include <base/extended_types.h>
 
 #include <limits>
+#include <optional>
 #include <type_traits>
+
+#if USE_EMBEDDED_COMPILER
+#    include <llvm/IR/IRBuilder.h>
+#endif
 
 namespace DB
 {
@@ -44,14 +49,14 @@ public:
     explicit FunctionMidpoint(ContextPtr) { }
 
 private:
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool isVariadic() const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         return "(T1, ...) -> leastSupertype(T1, ...)";
     }
@@ -109,7 +114,7 @@ private:
     static void calculateForNumericType(
         auto & result_data,
         const Columns & input_columns,
-        const VectorWithMemoryTracking<const ColumnUInt8::Container *> & input_null_maps,
+        const VectorWithMemoryTracking<std::optional<NullMapView>> & input_null_maps,
         ColumnUInt8::Container & result_null_map_data,
         size_t input_rows_count)
     {
@@ -130,7 +135,7 @@ private:
 
             for (size_t i = 0; i < input_columns.size(); ++i)
             {
-                chassert(input_null_maps[i] != nullptr);
+                chassert(input_null_maps[i].has_value());
 
                 /// Ignore the entries that are NULL so that we can compute average over non-NULLs only.
                 if ((*input_null_maps[i])[row])
@@ -181,7 +186,7 @@ private:
     static void calculateForDecimalType(
         auto & result_data,
         const Columns & input_columns,
-        const VectorWithMemoryTracking<const ColumnUInt8::Container *> & input_null_maps,
+        const VectorWithMemoryTracking<std::optional<NullMapView>> & input_null_maps,
         ColumnUInt8::Container & result_null_map_data,
         size_t input_rows_count)
     {
@@ -199,7 +204,7 @@ private:
 
             for (size_t i = 0; i < input_columns.size(); ++i)
             {
-                chassert(input_null_maps[i] != nullptr);
+                chassert(input_null_maps[i].has_value());
                 if ((*input_null_maps[i])[row])
                     continue;
 
@@ -222,7 +227,7 @@ private:
     }
 
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const bool result_is_nullable = result_type->isNullable();
         const DataTypePtr nested_result_type = result_is_nullable ? removeNullable(result_type) : result_type;
@@ -250,7 +255,7 @@ private:
         Columns columns;
         columns.reserve(converted_columns.size());
 
-        VectorWithMemoryTracking<const ColumnUInt8::Container *> input_null_maps;
+        VectorWithMemoryTracking<std::optional<NullMapView>> input_null_maps;
         ColumnUInt8::MutablePtr result_null_map;
         ColumnUInt8::Container * result_null_map_data = nullptr;
 
@@ -266,7 +271,7 @@ private:
             {
                 const auto * col_nullable = assert_cast<const ColumnNullable *>(col.get());
                 columns.emplace_back(col_nullable->getNestedColumnPtr());
-                input_null_maps.emplace_back(&col_nullable->getNullMapData());
+                input_null_maps.emplace_back(col_nullable->getNullMapData());
             }
         }
         else
@@ -281,6 +286,7 @@ private:
                 DataTypeDecimal64,
                 DataTypeDecimal128,
                 DataTypeDecimal256,
+                DataTypeDecimal512,
                 DataTypeDateTime64,
                 DataTypeTime64>; /// these temporal types behave like decimals
 
@@ -315,12 +321,14 @@ private:
                 DataTypeUInt64,
                 DataTypeUInt128,
                 DataTypeUInt256,
+                DataTypeUInt512,
                 DataTypeInt8,
                 DataTypeInt16,
                 DataTypeInt32,
                 DataTypeInt64,
                 DataTypeInt128,
                 DataTypeInt256,
+                DataTypeInt512,
                 DataTypeBFloat16,
                 DataTypeFloat32,
                 DataTypeFloat64,
@@ -365,6 +373,13 @@ private:
     }
 };
 
+#if USE_EMBEDDED_COMPILER
+/// The code of the JIT of `MidpointImpl`, in `midpoint.cpp`. It is not in the method of the struct, which is a function
+/// for every pair of types of the arguments: the code does not depend on them, and the linker does not fold
+/// the copies of such a function.
+llvm::Value * compileMidpoint(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed);
+#endif
+
 /// Two-arg midpoint used by FunctionBinaryArithmetic fast-path.
 /// Integer rounding is trunc-toward-zero.
 template <typename A, typename B>
@@ -376,6 +391,9 @@ struct MidpointImpl
     using ResultType = typename NumberTraits::ResultOfIf<A, B>::Type;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
+    /// `apply` converts both arguments to the result type and only then calculates, so the kernel of the result type
+    /// gives the same on the columns converted in advance (see `FunctionBinaryArithmetic::executeNumeric`).
+    static constexpr bool is_computed_in_result_type = true;
 
     template <typename Result = ResultType>
     static Result apply(A a, B b)
@@ -421,43 +439,7 @@ struct MidpointImpl
 
     static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
     {
-        auto * ty = left->getType();
-
-        /// Floating point
-        if (!ty->isIntegerTy())
-        {
-            auto * sum = b.CreateFAdd(left, right);
-            auto * two = llvm::ConstantFP::get(ty, 2.0);
-            return b.CreateFDiv(sum, two);
-        }
-
-        /// Integer: overflow-safe midpoint at the operand width, mirroring `apply`.
-        /// `(x & y) + ((x ^ y) >> 1)` is floor((x + y) / 2) and cannot overflow.
-        auto * and_xy = b.CreateAnd(left, right);
-        auto * xor_xy = b.CreateXor(left, right);
-        auto * half = is_signed ? b.CreateAShr(xor_xy, 1) : b.CreateLShr(xor_xy, 1);
-        auto * floor_avg = b.CreateAdd(and_xy, half);
-
-        /// Unsigned: trunc-toward-zero and floor coincide.
-        if (!is_signed)
-            return floor_avg;
-
-        /// Signed: `midpoint` rounds toward zero, which exceeds floor by one exactly when the
-        /// sum is odd and negative. The low bit of `x ^ y` is the low bit of the sum.
-        auto * zero = llvm::ConstantInt::get(ty, 0);
-        auto * one = llvm::ConstantInt::get(ty, 1);
-        auto * sum_odd = b.CreateICmpNE(b.CreateAnd(xor_xy, one), zero);
-        auto * left_negative = b.CreateICmpSLT(left, zero);
-        auto * right_negative = b.CreateICmpSLT(right, zero);
-        /// Equal signs: the sum has that sign. Opposite signs: `left + right` cannot overflow, so
-        /// its sign bit is the sign of the sum. IR is not lazy, so this add is evaluated even when
-        /// the signs are equal and must be allowed to wrap: no `nsw`/`nuw`.
-        auto * sum_negative = b.CreateSelect(
-            b.CreateICmpEQ(left_negative, right_negative),
-            left_negative,
-            b.CreateICmpSLT(b.CreateAdd(left, right), zero));
-
-        return b.CreateAdd(floor_avg, b.CreateZExt(b.CreateAnd(sum_odd, sum_negative), ty));
+        return compileMidpoint(b, left, right, is_signed);
     }
 #endif
 };

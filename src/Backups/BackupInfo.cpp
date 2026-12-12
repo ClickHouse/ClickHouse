@@ -34,10 +34,10 @@ String BackupInfo::toString() const
 }
 
 
-BackupInfo BackupInfo::fromString(const String & str)
+BackupInfo BackupInfo::fromString(std::string_view str)
 {
     ParserIdentifierWithOptionalParameters parser;
-    ASTPtr ast = parseQuery(parser, str, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    ASTPtr ast = parseQuery(parser, str.data(), str.data() + str.size(), "", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
     return fromAST(*ast);
 }
 
@@ -436,7 +436,8 @@ BackupInfo BackupInfo::withoutS3Credentials(ContextPtr context) const
                 return key
                     && (*key == "access_key_id" || *key == "secret_access_key" || *key == "session_token"
                         || *key == "external_id"
-                        || *key == "google_adc_client_secret" || *key == "google_adc_refresh_token");
+                        || *key == "google_adc_client_secret" || *key == "google_adc_refresh_token"
+                        || *key == "google_service_account_key");
             }),
         res.kv_args.end());
 
@@ -494,15 +495,9 @@ NamedCollectionPtr BackupInfo::getNamedCollection(ContextPtr context) const
         return frozen_named_collection;
     }
 
-    /// Load named collections (both from config and SQL-defined)
-    NamedCollectionFactory::instance().loadIfNot();
-
-    auto collection = NamedCollectionFactory::instance().tryGet(id_arg);
+    auto collection = NamedCollectionFactory::instance().tryGet(id_arg, context);
     if (!collection)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "There is no named collection `{}`", id_arg);
-
-    /// Check access rights for the named collection
-    context->checkAccess(AccessType::NAMED_COLLECTION, id_arg);
 
     /// Apply key-value overrides from the query (e.g., url='...', blob_path='...')
     if (!kv_args.empty())

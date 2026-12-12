@@ -34,7 +34,7 @@ import { HyperDXRum } from '@hyperdx/otel-react-native';
 HyperDXRum.init({
   url: '<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT>',
   service: 'my-rn-app',
-  apiKey: '<YOUR_INGESTION_API_KEY>', // Omit for Managed ClickStack
+  apiKey: '<YOUR_INGESTION_API_KEY>',
   tracePropagationTargets: [/api.myapp.domain/i], // Set to link traces from frontend to backend requests
 });
 ```
@@ -42,7 +42,7 @@ HyperDXRum.init({
 ### إرفاق معلومات المستخدم أو البيانات الوصفية (اختياري) {#attach-user-information-metadata}
 
 يتيح لك إرفاق معلومات المستخدم البحث في الجلسات والأحداث وتصفيتها
-في HyperDX. يمكن استدعاء ذلك في أي وقت أثناء جلسة العميل. وسترتبط
+في واجهة مستخدم ClickStack. يمكن استدعاء ذلك في أي وقت أثناء جلسة العميل. وسترتبط
 جلسة العميل الحالية وجميع الأحداث المُرسلة بعد هذا الاستدعاء
 بمعلومات المستخدم.
 

@@ -188,6 +188,7 @@
     {"prefix":"send_logs","mode":"token","target":"/reference/settings/session-settings/send-logs"},
     {"prefix":"serialize","mode":"token","target":"/reference/settings/session-settings/serialize"},
     {"prefix":"use_query","mode":"token","target":"/reference/settings/session-settings/use-query"},
+    {"prefix":"bigquery","mode":"token","target":"/reference/settings/session-settings/bigquery"},
     {"prefix":"database","mode":"token","target":"/reference/settings/session-settings/database"},
     {"prefix":"function","mode":"token","target":"/reference/settings/session-settings/function"},
     {"prefix":"group_by","mode":"token","target":"/reference/settings/session-settings/group-by"},

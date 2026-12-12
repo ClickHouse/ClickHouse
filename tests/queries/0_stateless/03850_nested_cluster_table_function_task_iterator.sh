@@ -61,7 +61,8 @@ SETTINGS prefer_localhost_replica = 0
 # The initiator builds a parallel-replicas executor (it has a parallel-reading coordinator but no
 # task iterator), and the inner urlCluster on a replica sends a read-task request to it. This is a
 # different, also unsupported, configuration and gets its own message.
-# The cluster-function subquery is shipped to the replicas as a secondary query that hits the gate.
+# The cluster-function subquery is shipped to the replicas as a secondary query that hits the gate. The gate is that of
+# query-based parallel replicas, which is pinned: plan-based parallel replicas does not reach it.
 # parallel_replicas_for_non_replicated_merge_tree=1 makes parallel replicas actually distribute the
 # MergeTree scan; parallel_replicas_local_plan=0 keeps the initiator from finishing locally and
 # cancelling the replicas before they evaluate the inner function.
@@ -76,7 +77,7 @@ WHERE x IN (SELECT toUInt32(x) FROM urlCluster('test_cluster_two_shards', 'http:
 SETTINGS enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 0,
     max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 0,
-    parallel_replicas_for_cluster_engines = 0
+    parallel_replicas_for_cluster_engines = 0, parallel_replicas_plan_based = 0
 " 2>&1 | grep -o -m1 "cannot use distributed processing inside a query that runs with parallel replicas"
 
 $CLICKHOUSE_CLIENT --query "DROP TABLE mt_03850 SYNC"

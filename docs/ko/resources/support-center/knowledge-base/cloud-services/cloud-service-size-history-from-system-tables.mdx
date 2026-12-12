@@ -1,0 +1,111 @@
+---
+title: '시스템 테이블에서 ClickHouse Cloud 서비스 크기 이력을 조회하는 방법'
+sidebarTitle: 'Cloud 서비스 크기 이력'
+slug: /resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables
+description: 'system.asynchronous_metric_log를 쿼리하여 ClickHouse Cloud 서비스의 복제본(replicas) 수, 총 CPU, 총 메모리의 시간별 추이와 변경 시점을 확인합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Cloud', 'System Tables', 'Deployments and Scaling']
+keywords: ['service size', 'scaling history', 'replicas', 'CGroupMaxCPU', 'CGroupMemoryTotal', 'asynchronous_metric_log', 'clusterAllReplicas']
+---
+
+ClickHouse Cloud 서비스의 각 레플리카는 자신에게 할당된 CPU와 메모리를 `CGroupMaxCPU` 및 `CGroupMemoryTotal` 메트릭으로 [`system.asynchronous_metric_log`](/ko/reference/system-tables/asynchronous_metric_log)에 기록합니다. 이 행을 분 단위로 집계하면 서비스의 복제본(replicas) 수, 총 CPU, 총 메모리의 시간별 추이를 확인할 수 있습니다. 또한 각 분을 직전 분과 비교하면 크기가 변경된 시점의 목록을 얻을 수 있습니다.
+
+## 분당 복제본(replicas), CPU 및 메모리 {#replicas-cpu-and-memory-per-minute}
+
+조회하려는 기간에 맞게 `start_time`과 `end_time`을 설정하십시오.
+
+```sql
+WITH
+    toDateTime('2026-11-30 00:00:00') AS start_time,
+    toDateTime('2026-12-01 00:00:00') AS end_time
+SELECT
+    t,
+    count() AS replicas,
+    sum(cpu_cores) AS total_cpu_cores,
+    formatReadableSize(sum(memory_bytes)) AS total_memory
+FROM
+(
+    SELECT
+        toStartOfMinute(event_time) AS t,
+        hostname,
+        maxIf(value, metric = 'CGroupMaxCPU') AS cpu_cores,
+        maxIf(value, metric = 'CGroupMemoryTotal') AS memory_bytes
+    FROM clusterAllReplicas('default', merge('system', '^asynchronous_metric_log'))
+    WHERE metric IN ('CGroupMaxCPU', 'CGroupMemoryTotal')
+        AND event_date BETWEEN toDate(start_time) AND toDate(end_time)
+        AND event_time >= start_time AND event_time < end_time
+    GROUP BY t, hostname
+)
+GROUP BY t
+ORDER BY t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+내부 쿼리는 분 단위로 각 레플리카의 할당량을 반환합니다. `hostname` 컬럼은 해당 행을 기록한 서버의 이름이므로, 외부 쿼리는 해당 분에 실행 중이던 복제본(replicas) 수를 세고 이들의 CPU 코어와 메모리를 합산합니다.
+
+## 크기가 변경된 시점만 조회 {#only-the-moments-when-the-size-changed}
+
+장기간을 조회할 때는 복제본(replicas) 수, CPU 또는 메모리가 직전 분과 달라진 분만 남깁니다:
+
+```sql
+WITH
+    toDateTime('2026-11-01 00:00:00') AS start_time,
+    toDateTime('2026-12-01 00:00:00') AS end_time
+SELECT
+    t,
+    replicas,
+    total_cpu_cores,
+    formatReadableSize(total_memory_bytes) AS total_memory
+FROM
+(
+    SELECT
+        *,
+        lagInFrame((replicas, total_cpu_cores, total_memory_bytes)) OVER (ORDER BY t ASC) AS previous
+    FROM
+    (
+        SELECT
+            t,
+            count() AS replicas,
+            sum(cpu_cores) AS total_cpu_cores,
+            sum(memory_bytes) AS total_memory_bytes
+        FROM
+        (
+            SELECT
+                toStartOfMinute(event_time) AS t,
+                hostname,
+                maxIf(value, metric = 'CGroupMaxCPU') AS cpu_cores,
+                maxIf(value, metric = 'CGroupMemoryTotal') AS memory_bytes
+            FROM clusterAllReplicas('default', merge('system', '^asynchronous_metric_log'))
+            WHERE metric IN ('CGroupMaxCPU', 'CGroupMemoryTotal')
+                AND event_date BETWEEN toDate(start_time) AND toDate(end_time)
+                AND event_time >= start_time AND event_time < end_time
+            GROUP BY t, hostname
+        )
+        GROUP BY t
+        ORDER BY t ASC WITH FILL FROM toStartOfMinute(start_time) TO end_time STEP INTERVAL 1 MINUTE
+    )
+)
+WHERE (replicas, total_cpu_cores, total_memory_bytes) != previous
+ORDER BY t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+`WITH FILL`은 기간 중 데이터가 없는 매 분마다 0으로 채워진 행을 추가하며, 여기에는 로그의 첫 번째 행 이전과 마지막 행 이후의 분도 포함됩니다. [`lagInFrame`](/ko/reference/functions/window-functions/lagInFrame)은 직전 분의 값을 반환합니다. 결과의 첫 번째 행(First row)은 기간 시작 시점의 크기이며, 그 시점에 서비스가 실행 중이 아니었다면 서비스가 처음 시작된 시점의 크기입니다. 그 이후의 각 행은 변경을 나타내며, 기간이 끝날 때까지 이어지는 중지는 마지막 행으로 표시됩니다.
+
+두 쿼리 모두 `end_time`을 현재 시각보다 최소 1분 이전으로 설정하십시오. 서버는 몇 초의 지연을 두고 로그 테이블(Log Tables)에 행(rows)을 기록하므로, 최근 몇 분은 아직 행이 없거나 일부만 기록되어 있을 수 있습니다. 이 경우 결과에서 해당 분이 중지 또는 실제보다 작은 크기로 표시됩니다.
+
+## 결과 해석 방법 {#how-to-read-the-result}
+
+* 숫자는 모든 복제본(replicas)의 합계입니다. 각 레플리카를 개별적으로 확인하려면 첫 번째 예시의 내부 `SELECT`를 해당 `WITH` 절과 함께 실행하십시오.
+* ClickHouse Cloud는 기존 복제본(replicas)을 제거하기 전에 새 복제본(replicas)을 추가하는 방식으로 서비스를 스케일링하고 업그레이드합니다. 자세한 내용은 [make before break](/ko/products/cloud/features/autoscaling/make-before-break)를 참조하십시오. 기존 복제본(replicas)과 새 복제본(replicas)이 함께 존재하는 동안에는 서비스에 구성된 것보다 더 많은 복제본(replicas), CPU, 메모리가 결과에 표시됩니다.
+* 복제본(replicas) 수가 0인 행은 실제로 측정된 크기가 아닙니다. 해당 분(minute)에 로그 테이블(Log Tables)에 기록된 행이 없다는 뜻입니다. 대개 서비스가 유휴 상태였거나 중지된 경우이지만, 쿼리는 이를 실행 중인 복제본(replicas)이 메트릭을 기록하지 않은 분과 구별할 수 없으며, 행이 있는 다음 분을 시작 시점으로 보고합니다.
+* 쿼리는 실행 시점에 존재하는 복제본(replicas)의 로그 테이블을 읽습니다. make before break 페이지에 따르면 복제본(replicas)이 대체될 때 시스템 테이블 데이터는 30일 분량만 유지되므로, 그보다 오래된 이력은 조회되지 않습니다.
+* 시스템 테이블에 대한 쿼리는 [서비스의 유휴 상태 전환을 막으므로](/ko/products/cloud/features/monitoring/system-tables#system-considerations) 너무 짧은 간격으로 실행하지 마십시오.
+
+## 관련 페이지 {#related-pages}
+
+* [SQL로 ClickHouse Cloud 서비스에 할당된 CPU 및 메모리와 사용량을 확인하는 방법](/ko/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql)
+* [예약된 스케일링](/ko/products/cloud/features/autoscaling/scheduled-scaling#handling-bursty-workloads): 모든 레플리카의 현재 크기를 조회하는 쿼리가 포함되어 있습니다.
+* [자동 확장](/ko/products/cloud/features/autoscaling/overview)
+* [ClickHouse의 system 데이터베이스 쿼리하기](/ko/products/cloud/features/monitoring/system-tables)

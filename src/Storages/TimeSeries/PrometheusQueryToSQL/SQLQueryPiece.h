@@ -55,8 +55,7 @@ enum class StoreMethod
     /// Data are stored in two columns:
     /// - `group` (UInt64),
     /// - `samples` (Array(Tuple(timestamp, value)): the samples of a time series sorted by timestamp, where `timestamp` has
-    ///   the type of the timestamps in the TimeSeries table (or `ConverterContext::result_timestamp_type` after applying an offset)
-    ///   and `value` has the type of the values in the table (Float64 or Float32)).
+    ///   the type of the timestamps in the TimeSeries table and `value` has the type of the values in the table (Float64 or Float32)).
     /// A row usually holds one time bucket of the samples table.
     /// SAMPLES is produced by selectors over a table storing buckets of samples.
     SAMPLES,
@@ -83,8 +82,12 @@ struct SQLQueryPiece
     ResultType type = ResultType::SCALAR;
     StoreMethod store_method = StoreMethod::EMPTY;
 
-    /// Operators and functions drop the metric name, i.e. the tag named '__name__.
+    /// Operators and functions drop the metric name, i.e. the tag named '__name__'.
     bool metric_name_dropped = false;
+
+    /// All series in this piece share the same metric name (`__name__`), so dropping `__name__` cannot create duplicate series.
+    /// Mutually exclusive with `metric_name_dropped`.
+    bool single_metric_name = false;
 
     /// `start_time`, `end_time`, `step` are used only if `store_method` is one of
     /// [CONST_SCALAR, CONST_STRING, SCALAR_GRID, VECTOR_GRID].

@@ -7,6 +7,7 @@ select * from file(currentDatabase() || '_data_02302.orc', auto, 'x UInt8, xx UI
 insert into function file(currentDatabase() || '_data_02302.arrow') select 1 as x, null::Nullable(UInt8) as xx settings engine_file_truncate_on_insert=1;
 select * from file(currentDatabase() || '_data_02302.arrow', auto, 'x UInt8, xx UInt8 default 10, y default 42, z default x + xx + y') settings input_format_arrow_allow_missing_columns=1;
 
+-- The next two queries test the native Parquet reader, so they pin it (some release branches still randomize it off).
 -- A count-only read reads just the single smallest declared column, so `d` must stay strictly
 -- narrower than every other column for this to exercise a defaulted one. The count cache would
 -- answer before a reader exists, and the two count-only optimizations are randomized off in some runs, so all three are pinned.

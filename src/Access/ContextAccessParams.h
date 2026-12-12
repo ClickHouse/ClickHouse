@@ -30,7 +30,8 @@ public:
         const Settings & settings_,
         const String & current_database_,
         const ClientInfo & client_info_,
-        const std::optional<UUID> & initial_user_id_);
+        const std::optional<UUID> & initial_user_id_,
+        const std::shared_ptr<const AccessRightsElements> & replay_named_collection_rights_ = nullptr);
 
     const std::optional<UUID> user_id;
 
@@ -45,6 +46,11 @@ public:
     /// If not null, the access rights are limited to the intersection with these elements.
     /// This comes from the GRANTS clause of the authentication method the user logged in with.
     const std::shared_ptr<const AccessRightsElements> authentication_grants;
+
+    /// If not null, `full_access` does not include the rights to use and to see named collections, but only these
+    /// elements of them. Set for a query that a host replays without its user (`ON CLUSTER`, a `Replicated` database),
+    /// see `Context::setReplayNamedCollectionRights`.
+    const std::shared_ptr<const AccessRightsElements> replay_named_collection_rights;
 
     const UInt64 readonly;
     const bool allow_ddl;
@@ -65,8 +71,12 @@ public:
     /// Initial user is used to combine row policies with.
     const std::optional<UUID> initial_user_id;
 
+    /// Names of the roles the initial query was running with (set by `SET ROLE`), as forwarded by the initiator.
+    /// If not null, the row policies of the initial user are taken for these roles instead of the default roles.
+    const std::optional<std::vector<String>> initial_user_current_roles;
+
     /// Outputs `ContextAccessParams` to string for logging.
-    String toString() const;
+    [[nodiscard]] String toString() const;
 
     friend bool operator <(const ContextAccessParams & left, const ContextAccessParams & right);
     friend bool operator ==(const ContextAccessParams & left, const ContextAccessParams & right);

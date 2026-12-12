@@ -32,8 +32,8 @@ public:
 
     void startup() override;
 
-    void setRestoreQueryIsSentToOtherHosts() override;
-    bool isRestoreQuerySentToOtherHosts() const override;
+    void setQueryIsSentToOtherHosts() override;
+    bool isQuerySentToOtherHosts() const override;
     Strings setStage(const String & new_stage, const String & message, bool sync) override;
     void setError(std::exception_ptr exception, bool throw_if_error) override;
     bool isErrorSet() const override;
@@ -64,6 +64,14 @@ public:
     /// Sets that this replica is going to restore replicated workload entities (WORKLOAD and RESOURCE).
     /// The function returns false if workload entities at a specified zk path are being already restored by another replica.
     bool acquireReplicatedWorkloadEntities(const String & loader_zk_path) override;
+    bool acquireReplicatedNamedCollections(const String & replication_id) override;
+    void addReplicatedNamedCollectionsDir(const String & replication_id, const String & dir_path) override;
+    Strings getReplicatedNamedCollectionsDirs(const String & replication_id) const override;
+    bool doesInitiatorCheckNamedCollectionsRestoreRights() const override;
+    bool acquireReplicatedSQLDefinedHandlers(const String & replication_id) override;
+    void addReplicatedSQLDefinedHandlersDir(const String & replication_id, const String & dir_path) override;
+    Strings getReplicatedSQLDefinedHandlersDirs(const String & replication_id) const override;
+    bool doesInitiatorCheckSQLDefinedHandlersRestoreRights() const override;
 
     /// Sets that this table is going to restore data into Keeper for all KeeperMap tables defined on root_zk_path.
     /// The function returns false if data for this specific root path is already being restored by another table.

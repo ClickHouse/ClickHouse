@@ -1,0 +1,17 @@
+<test>
+    <!-- `GROUP BY` top-K with `count()` alone over a single `LowCardinality` key: the kept rows of each dictionary
+         position are counted together. Almost every row of `v` is skipped. -->
+    <create_query>CREATE TABLE group_by_top_k_lc_count (s LowCardinality(String), sn LowCardinality(Nullable(String)), w LowCardinality(String), v LowCardinality(String)) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <fill_query>INSERT INTO group_by_top_k_lc_count SELECT concat(if(cityHash64(number) % 2 = 0, 'Key', 'key'), toString(cityHash64(number) % 100)) AS k, if(number % 1000 = 7, NULL, k), toString(cityHash64(number, 1) % 2000), toString(cityHash64(number, 2) % 50000) FROM numbers_mt(50000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE group_by_top_k_lc_count FINAL</fill_query>
+
+    <query>SELECT s, count() FROM group_by_top_k_lc_count GROUP BY s ORDER BY s LIMIT 10 FORMAT Null</query>
+    <query>SELECT s, count() FROM group_by_top_k_lc_count GROUP BY s ORDER BY s DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT s, count() FROM group_by_top_k_lc_count GROUP BY s ORDER BY s LIMIT 10 SETTINGS max_threads = 1 FORMAT Null</query>
+    <query>SELECT sn, count() FROM group_by_top_k_lc_count GROUP BY sn ORDER BY sn LIMIT 10 FORMAT Null</query>
+    <query>SELECT w, count() FROM group_by_top_k_lc_count GROUP BY w ORDER BY w LIMIT 10 FORMAT Null</query>
+    <query>SELECT w, count() FROM group_by_top_k_lc_count GROUP BY w ORDER BY w LIMIT 1000 FORMAT Null</query>
+    <query>SELECT v, count() FROM group_by_top_k_lc_count GROUP BY v ORDER BY v LIMIT 10 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS group_by_top_k_lc_count</drop_query>
+</test>

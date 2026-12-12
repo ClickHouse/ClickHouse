@@ -2,6 +2,7 @@
 
 #include <base/arithmeticOverflow.h>
 #include <base/types.h>
+#include <base/sanitizer_defs.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Functions/GatherUtils/Sources.h>
@@ -10,13 +11,15 @@
 #include <Functions/GatherUtils/GatherUtils.h>
 #include <Functions/GatherUtils/sliceEqualElements.h>
 #include <Functions/GatherUtils/sliceHasImplAnyAll.h>
+#include <Common/PaddedSpan.h>
+
+#include <optional>
 
 
 namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int TOO_LARGE_ARRAY_SIZE;
-    extern const int ARGUMENT_OUT_OF_BOUND;
 }
 
 namespace DB::GatherUtils
@@ -274,6 +277,7 @@ void NO_INLINE sliceFromLeftConstantOffsetUnbounded(Source && src, Sink && sink,
 }
 
 template <typename Source, typename Sink>
+NO_SANITIZE_UNSIGNED_OVERFLOW
 void NO_INLINE sliceFromLeftConstantOffsetBounded(Source && src, Sink && sink, size_t offset, ssize_t length)
 {
     while (!src.isEnd())
@@ -302,6 +306,7 @@ void NO_INLINE sliceFromRightConstantOffsetUnbounded(Source && src, Sink && sink
 }
 
 template <typename Source, typename Sink>
+NO_SANITIZE_UNSIGNED_OVERFLOW
 void NO_INLINE sliceFromRightConstantOffsetBounded(Source && src, Sink && sink, size_t offset, ssize_t length)
 {
     while (!src.isEnd())
@@ -319,11 +324,14 @@ void NO_INLINE sliceFromRightConstantOffsetBounded(Source && src, Sink && sink, 
 }
 
 template <typename Source, typename Sink>
+NO_SANITIZE_UNSIGNED_OVERFLOW
 void NO_INLINE sliceDynamicOffsetUnbounded(Source && src, Sink && sink, const IColumn & offset_column)
 {
     const bool is_null = offset_column.onlyNull();
     const auto * nullable = typeid_cast<const ColumnNullable *>(&offset_column);
-    const ColumnUInt8::Container * null_map = nullable ? &nullable->getNullMapData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (nullable)
+        null_map = nullable->getNullMapData();
     const IColumn * nested_column = nullable ? &nullable->getNestedColumn() : &offset_column;
 
     while (!src.isEnd())
@@ -339,7 +347,7 @@ void NO_INLINE sliceDynamicOffsetUnbounded(Source && src, Sink && sink, const IC
             if (offset > 0)
                 slice = src.getSliceFromLeft(offset - 1);
             else
-                slice = src.getSliceFromRight(-static_cast<UInt64>(offset));
+                slice = src.getSliceFromRight(common::negateIgnoreOverflow(static_cast<UInt64>(offset)));
 
             writeSlice(slice, sink);
         }
@@ -351,27 +359,30 @@ void NO_INLINE sliceDynamicOffsetUnbounded(Source && src, Sink && sink, const IC
 
 
 template <bool inverse, typename Source, typename Sink>
+NO_SANITIZE_UNSIGNED_OVERFLOW
 static void sliceDynamicOffsetBoundedImpl(Source && src, Sink && sink, const IColumn * offset_column, const IColumn * length_column)
 {
     const bool is_offset_null = !offset_column || offset_column->onlyNull();
-    const ColumnUInt8::Container * offset_null_map = nullptr;
+    std::optional<NullMapView> offset_null_map;
     const IColumn * offset_nested_column = nullptr;
 
     if (!is_offset_null)
     {
         const auto * offset_nullable = typeid_cast<const ColumnNullable *>(offset_column);
-        offset_null_map = offset_nullable ? &offset_nullable->getNullMapData() : nullptr;
+        if (offset_nullable)
+            offset_null_map = offset_nullable->getNullMapData();
         offset_nested_column = offset_nullable ? &offset_nullable->getNestedColumn() : offset_column;
     }
 
     const bool is_length_null = !length_column || length_column->onlyNull();
-    const ColumnUInt8::Container * length_null_map = nullptr;
+    std::optional<NullMapView> length_null_map;
     const IColumn * length_nested_column = nullptr;
 
     if (!is_length_null)
     {
         const auto * length_nullable = typeid_cast<const ColumnNullable *>(length_column);
-        length_null_map = length_nullable ? &length_nullable->getNullMapData() : nullptr;
+        if (length_nullable)
+            length_null_map = length_nullable->getNullMapData();
         length_nested_column = length_nullable ? &length_nullable->getNestedColumn() : length_column;
     }
 
@@ -385,26 +396,13 @@ static void sliceDynamicOffsetBoundedImpl(Source && src, Sink && sink, const ICo
 
         if (size < 0)
         {
-            Int64 abs_size = 0;
-            if (common::subOverflow(Int64(0), size, abs_size))
-                throw Exception(DB::ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-                    "Overflow in length argument of substring-like function: {}", size);
-            Int64 adjustment = 0;
-            if (offset > 0)
-            {
-                adjustment = static_cast<Int64>(src.getElementSize()) - (offset - 1);
-            }
-            else
-            {
-                if (common::subOverflow(Int64(0), offset, adjustment))
-                    throw Exception(DB::ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-                        "Overflow in offset argument of substring-like function: {}", offset);
-            }
-            Int64 new_size = 0;
-            if (common::addOverflow(size, adjustment, new_size))
-                throw Exception(DB::ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-                    "Overflow when computing slice size in substring-like function: size={}, adjustment={}", size, adjustment);
-            size = new_size;
+            /// Compute in 128 bits and saturate: a negative length reaching past the start gives an empty slice
+            /// instead of an overflow error.
+            Int128 adjustment = offset > 0
+                ? static_cast<Int128>(src.getElementSize()) - (static_cast<Int128>(offset) - 1)
+                : -static_cast<Int128>(offset);
+            Int128 new_size = static_cast<Int128>(size) + adjustment;
+            size = new_size < 0 ? 0 : new_size > std::numeric_limits<Int64>::max() ? std::numeric_limits<Int64>::max() : static_cast<Int64>(new_size);
         }
 
         if (offset != 0 && size > 0)
@@ -456,7 +454,7 @@ void NO_INLINE sliceFromRightDynamicLength(Source && src, Sink && sink, const IC
 
 
 template <typename SourceA, typename SourceB, typename Sink>
-void NO_INLINE conditional(SourceA && src_a, SourceB && src_b, Sink && sink, const PaddedPODArray<UInt8> & condition)
+void NO_INLINE conditional(SourceA && src_a, SourceB && src_b, Sink && sink, PaddedSpan<const UInt8> condition)
 {
     sink.reserve(std::max(src_a.getSizeForReserve(), src_b.getSizeForReserve()));
 
@@ -683,11 +681,23 @@ void NO_INLINE arrayAllAny(FirstSource && first, SecondSource && second, UInt8 *
     }
 }
 
+[[noreturn]] inline NO_INLINE void throwTooLargeArraySize(size_t size)
+{
+    throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}", size, MAX_ARRAY_SIZE);
+}
+
+/// `resizeDynamicSize` and `resizeConstantSize` are not inlined into their callers, which are specific to the type
+/// of the sink: the code of these functions is the same for the element types of the same size, and the linker
+/// keeps one copy of identical functions. For the same reason they throw the exception in a separate function:
+/// the linker does not merge the functions that have exception tables.
 template <typename ArraySource, typename ValueSource, typename Sink>
-void resizeDynamicSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const IColumn & size_column)
+NO_SANITIZE_UNSIGNED_OVERFLOW
+void NO_INLINE resizeDynamicSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const IColumn & size_column)
 {
     const auto * size_nullable = typeid_cast<const ColumnNullable *>(&size_column);
-    const NullMap * size_null_map = size_nullable ? &size_nullable->getNullMapData() : nullptr;
+    std::optional<NullMapView> size_null_map;
+    if (size_nullable)
+        size_null_map = size_nullable->getNullMapData();
     const IColumn * size_nested_column = size_nullable ? &size_nullable->getNestedColumn() : &size_column;
 
     while (!sink.isEnd())
@@ -704,8 +714,7 @@ void resizeDynamicSize(ArraySource && array_source, ValueSource && value_source,
             {
                 size_t length = static_cast<size_t>(size);
                 if (length > MAX_ARRAY_SIZE)
-                    throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}",
-                        length, MAX_ARRAY_SIZE);
+                    throwTooLargeArraySize(length);
 
                 if (array_size <= length)
                 {
@@ -718,10 +727,9 @@ void resizeDynamicSize(ArraySource && array_source, ValueSource && value_source,
             }
             else
             {
-                size_t length = -static_cast<size_t>(size);
+                size_t length = common::negateIgnoreOverflow(static_cast<size_t>(size));
                 if (length > MAX_ARRAY_SIZE)
-                    throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}",
-                        length, MAX_ARRAY_SIZE);
+                    throwTooLargeArraySize(length);
 
                 if (array_size <= length)
                 {
@@ -743,7 +751,7 @@ void resizeDynamicSize(ArraySource && array_source, ValueSource && value_source,
 }
 
 template <typename ArraySource, typename ValueSource, typename Sink>
-void resizeConstantSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const ssize_t size)
+void NO_INLINE resizeConstantSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const ssize_t size)
 {
     while (!sink.isEnd())
     {
@@ -753,8 +761,7 @@ void resizeConstantSize(ArraySource && array_source, ValueSource && value_source
         {
             size_t length = static_cast<size_t>(size);
             if (length > MAX_ARRAY_SIZE)
-                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}",
-                    length, MAX_ARRAY_SIZE);
+                throwTooLargeArraySize(length);
 
             if (array_size <= length)
             {
@@ -767,10 +774,9 @@ void resizeConstantSize(ArraySource && array_source, ValueSource && value_source
         }
         else
         {
-            size_t length = -static_cast<size_t>(size);
+            size_t length = common::negateIgnoreOverflow(static_cast<size_t>(size));
             if (length > MAX_ARRAY_SIZE)
-                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}",
-                    length, MAX_ARRAY_SIZE);
+                throwTooLargeArraySize(length);
 
             if (array_size <= length)
             {

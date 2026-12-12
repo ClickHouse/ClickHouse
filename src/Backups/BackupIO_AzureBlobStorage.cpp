@@ -4,6 +4,7 @@
 #if USE_AZURE_BLOB_STORAGE
 #include <Common/maskURIPassword.h>
 #include <Common/threadPoolCallbackRunner.h>
+#include <Common/typeid_cast.h>
 #include <Interpreters/Context.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/HTTPHeaderEntries.h>
@@ -67,7 +68,7 @@ namespace
         };
     }
 
-    /// An Azure disk configured with `connection_string` is described by that whole string.
+    /// The other disk of a copy can be of any type, and its description can carry credentials, such as a password in a URL.
     String maskedDescription(const DataSourceDescription & description)
     {
         String result = description.description;
@@ -293,7 +294,7 @@ BackupWriterAzureBlobStorage::BackupWriterAzureBlobStorage(
     }
 }
 
-void BackupWriterAzureBlobStorage::copyFileFromDisk(
+bool BackupWriterAzureBlobStorage::copyFileFromDiskNatively(
     const String & path_in_backup, DiskPtr src_disk, const String & src_path, bool copy_encrypted, UInt64 start_pos, UInt64 length)
 {
     /// Use the native copy as a more optimal way to copy a file from AzureBlobStorage to AzureBlobStorage if it's possible.
@@ -316,7 +317,7 @@ void BackupWriterAzureBlobStorage::copyFileFromDisk(
             if ((start_pos == 0) && (length == source_size))
             {
                 LOG_TRACE(log, "Copying file {} from disk {} to AzureBlobStorage", src_path, src_disk->getName());
-                copyAzureBlobStorageFile(
+                return copyAzureBlobStorageFile(
                     src_disk->getObjectStorage()->getAzureBlobStorageClient(),
                     client,
                     /* src_container */ src_blob_path[1],
@@ -328,8 +329,8 @@ void BackupWriterAzureBlobStorage::copyFileFromDisk(
                     read_settings,
                     std::optional<ObjectAttributes>(),
                     threadPoolCallbackRunnerUnsafe<void>(getBackupsIOThreadPool().get(), ThreadName::AZURE_BACKUP_WRITER),
-                    blob_storage_log);
-                return; /// copied!
+                    blob_storage_log,
+                    /* allow_copy_through_buffers= */ false);
             }
 
             LOG_TRACE(
@@ -340,8 +341,67 @@ void BackupWriterAzureBlobStorage::copyFileFromDisk(
         }
     }
 
-    /// Fallback to copy through buffers.
-    BackupWriterDefault::copyFileFromDisk(path_in_backup, src_disk, src_path, copy_encrypted, start_pos, length);
+    return false;
+}
+
+bool BackupWriterAzureBlobStorage::copyFileFromBlobPath(
+    const String & path_in_backup,
+    DiskPtr src_disk,
+    const String & src_blob_key,
+    const String & src_blob_namespace,
+    bool copy_encrypted,
+    UInt64 start_pos,
+    UInt64 length,
+    UInt64 src_object_size,
+    const CreateReadBufferFunction & /* create_fallback_read_buffer */)
+{
+    if (src_disk->getDataSourceDescription().is_encrypted != copy_encrypted)
+        return false;
+
+    /// The copy reads from the container the client of the disk reaches (`src_blob_namespace` is passed to
+    /// `copyAzureBlobStorageFile` only for logging), so the type and the namespace are checked on the object
+    /// storage whose client the copy uses: a reload can replace the client, or switch the local location of the
+    /// disk, between two separate reads. The account is checked earlier by the caller and can still change in between.
+    auto src_object_storage = src_disk->getObjectStorage();
+    while (auto inner = src_object_storage->getUnderlying())
+        src_object_storage = std::move(inner);
+    const auto * azure_object_storage = typeid_cast<const AzureObjectStorage *>(src_object_storage.get());
+    if (!azure_object_storage)
+        return false;
+    const auto source = azure_object_storage->getClientAndNamespace();
+    if (source.objects_namespace != src_blob_namespace)
+        return false;
+
+    /// The Azure-to-Azure copy transfers the whole source blob and cannot copy a byte range, so it is
+    /// usable only when the request covers the entire source. `start_pos != 0` is not a sound test,
+    /// because a prefix [0, length) of a bigger blob is a range too. Anything else must go through
+    /// buffers, which the caller does when we return false.
+    if ((start_pos != 0) || (length != src_object_size))
+    {
+        LOG_TRACE(
+            log,
+            "Cannot copy the range [{}, {}) of blob {} of size {} from disk {} with the Azure-to-Azure copy, "
+            "which cannot copy a part of a blob",
+            start_pos, start_pos + length, src_blob_key, src_object_size, src_disk->getName());
+        return false;
+    }
+
+    LOG_TRACE(log, "Copying blob {} from disk {} to AzureBlobStorage", src_blob_key, src_disk->getName());
+
+    return copyAzureBlobStorageFile(
+        source.client,
+        client,
+        /* src_container */ src_blob_namespace,
+        /* src_path */ src_blob_key,
+        length,
+        connection_params.getContainer(),
+        fs::path(blob_path) / path_in_backup,
+        settings,
+        read_settings,
+        std::optional<ObjectAttributes>(),
+        threadPoolCallbackRunnerUnsafe<void>(getBackupsIOThreadPool().get(), ThreadName::AZURE_BACKUP_WRITER),
+        blob_storage_log,
+        /* allow_copy_through_buffers= */ false);
 }
 
 void BackupWriterAzureBlobStorage::copyFile(const String & destination, const String & source, size_t size)
@@ -411,28 +471,24 @@ std::unique_ptr<ReadBuffer> BackupWriterAzureBlobStorage::readFile(const String 
 
 std::unique_ptr<WriteBuffer> BackupWriterAzureBlobStorage::writeFile(const String & file_name)
 {
-    String key = fs::path(blob_path) / file_name;
-    return std::make_unique<WriteBufferFromAzureBlobStorage>(
-        client,
-        key,
-        DBMS_DEFAULT_BUFFER_SIZE,
-        write_settings,
-        settings,
-        connection_params.getContainer(),
-        blob_storage_log,
-        threadPoolCallbackRunnerUnsafe<void>(getBackupsIOThreadPool().get(), ThreadName::AZURE_BACKUP_WRITER));
+    return writeFileImpl(file_name, write_settings);
 }
 
 std::unique_ptr<WriteBuffer> BackupWriterAzureBlobStorage::writeFileIfNotExists(const String & file_name)
 {
-    String key = fs::path(blob_path) / file_name;
     WriteSettings conditional_write_settings = write_settings;
     conditional_write_settings.object_storage_write_if_none_match = "*";
+    return writeFileImpl(file_name, conditional_write_settings);
+}
+
+std::unique_ptr<WriteBuffer> BackupWriterAzureBlobStorage::writeFileImpl(const String & file_name, const WriteSettings & file_write_settings)
+{
+    String key = fs::path(blob_path) / file_name;
     return std::make_unique<WriteBufferFromAzureBlobStorage>(
         client,
         key,
         DBMS_DEFAULT_BUFFER_SIZE,
-        conditional_write_settings,
+        file_write_settings,
         settings,
         connection_params.getContainer(),
         blob_storage_log,

@@ -245,7 +245,7 @@ Lista de tags disponíveis:
 | `replica`                      | Igual a `zookeeper`. Prefira `zookeeper`                                         |                                                                                                          |
 | `no-fasttest`                  | O teste não é executado no [teste rápido](#test-types)                           | O teste usa o table engine `MySQL`, que é desabilitado no teste rápido                                   |
 | `fasttest-only`                | O teste é executado apenas no [teste rápido](#test-types)                        |                                                                                                          |
-| `no-[asan, tsan, msan, ubsan]` | Desabilita testes em builds com [sanitizers](#sanitizers)                        | O teste é executado no QEMU, que não funciona com sanitizers                                             |
+| `no-[asan, tsan, msan, ubsan]` | Desabilita testes em builds com [sanitizadores](#sanitizers)                        | O teste é executado no QEMU, que não funciona com sanitizadores                                             |
 | `no-replicated-database`       | Desabilita o teste quando o banco de dados padrão usa `ReplicatedDatabaseEngine` |                                                                                                          |
 | `no-ordinary-database`         | Desabilita o teste quando o database engine padrão é `Ordinary`                  |                                                                                                          |
 | `no-parallel`                  | Desabilita a execução de outros testes em paralelo com este                      | O teste lê tabelas `system`, e os invariantes podem ser violados                                         |
@@ -254,7 +254,7 @@ Lista de tags disponíveis:
 | `no-release`                   | Desabilita testes em builds Release                                              |                                                                                                          |
 | `no-darwin`                    | Desabilita o teste no macOS (Darwin)                                             | O teste depende de recursos específicos do Linux, como consultas distribuídas, `procfs` ou servidor HTTP |
 
-As opções a seguir também são compatíveis: `no-polymorphic-parts`, `no-random-settings`, `no-random-merge-tree-settings`, `no-backward-compatibility-check`, `no-cpu-x86_64`, `no-cpu-aarch64`, `no-cpu-ppc64le`, `no-s3-storage`.
+As opções a seguir também são compatíveis: `no-polymorphic-parts`, `no-random-settings`, `no-random-merge-tree-settings`, `no-cpu-x86_64`, `no-cpu-aarch64`, `no-cpu-ppc64le`, `no-s3-storage`.
 
 Além das configurações acima, você pode usar flags `USE_*` de `system.build_options` para definir o uso de recursos específicos do ClickHouse.
 Por exemplo, se seu teste usa uma tabela MySQL, você deve adicionar a tag `use-mysql`.
@@ -488,6 +488,14 @@ Executamos testes funcionais, de integração, de estresse e unitários com o MS
 Executamos testes funcionais, de integração, de estresse e unitários com o UBSan a cada commit.
 O código de algumas bibliotecas de terceiros não é instrumentado para detectar UB.
 
+Também habilitamos a verificação `unsigned-integer-overflow`, que não faz parte de
+`-fsanitize=undefined`, porque o overflow de um inteiro sem sinal é um comportamento bem definido: o valor é reduzido
+módulo 2<sup>N</sup> (wraparound). Ainda assim, um wraparound *não intencional* é um bug; por isso, os locais do código que
+fazem wraparound de propósito (funções hash, checksums, geradores de números pseudoaleatórios, a semântica da
+aritmética do ClickHouse sobre tipos sem sinal) são anotados com o atributo `NO_SANITIZE_UNSIGNED_OVERFLOW`
+(consulte `base/base/sanitizer_defs.h`). Já para arquivos inteiros e para código de terceiros composto apenas por cabeçalhos,
+a verificação é desativada em `tests/ubsan_ignorelist.txt`.
+
 ### Valgrind (memcheck) {#valgrind-memcheck}
 
 Costumávamos executar os testes funcionais no Valgrind durante a noite, mas isso não é mais feito.
@@ -563,7 +571,7 @@ Na compilação de depuração, usamos um allocator personalizado que aplica ASL
 
 Também protegemos manualmente regiões de memória que devem permanecer somente leitura após a alocação.
 
-Na compilação de depuração, também incluímos uma customização da libc que garante que nenhuma função &quot;prejudicial&quot; (obsoleta, insegura, não segura para threads) seja chamada.
+Em todas as compilações, também incluímos uma customização da libc que garante que nenhuma função &quot;prejudicial&quot; (obsoleta, insegura, não segura para threads) seja chamada: qualquer chamada a uma dessas funções encerra o programa. A libc que vinculamos estaticamente no Linux (musl) nem sequer possui essas funções.
 
 Asserções de depuração são amplamente usadas.
 

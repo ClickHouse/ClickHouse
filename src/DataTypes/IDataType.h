@@ -4,8 +4,12 @@
 #include <Core/TypeId.h>
 #include <Common/COW.h>
 #include <DataTypes/IDataType_fwd.h>
-#include <DataTypes/Serializations/ISerialization.h>
+#include <DataTypes/Serializations/SerializationSubstream.h>
+#include <Core/Types.h>
+#include <Common/typeid_cast.h>
+#include <base/demangle.h>
 
+#include <atomic>
 #include <memory>
 #include <optional>
 
@@ -56,7 +60,7 @@ struct SerializationInfoSettings;
   *
   * DataType is totally immutable object. You can always share them.
   */
-class IDataType : private boost::noncopyable, public std::enable_shared_from_this<IDataType>
+class IDataType : private boost::noncopyable
 {
 public:
     IDataType();
@@ -73,7 +77,7 @@ public:
 
     String getPrettyName(size_t indent = 0) const;
 
-    DataTypePtr getPtr() const { return shared_from_this(); }
+    DataTypePtr getPtr() const { return DataTypePtr(this); }
 
     /// Returns the normalized form of the current type, currently handling the
     /// conversion of named tuples to unnamed tuples.
@@ -82,7 +86,7 @@ public:
     /// normalized argument types. E.g, `AggregateFunction(uniq, Tuple(a int, b int))`
     /// should be convertible to `AggregateFunction(uniq, Tuple(int, int))`, as both
     /// have same memory layouts for state representation and the same serialization.
-    virtual DataTypePtr getNormalizedType() const { return shared_from_this(); }
+    virtual DataTypePtr getNormalizedType() const { return getPtr(); }
 
     /// Name of data type family (example: FixedString, Array).
     virtual const char * getFamilyName() const = 0;
@@ -104,12 +108,15 @@ public:
     DataTypePtr tryGetSubcolumnType(std::string_view subcolumn_name, const SerializationPtr & serialization) const;
 
     ColumnPtr tryGetSubcolumn(std::string_view subcolumn_name, const ColumnPtr & column) const;
-    ColumnPtr getSubcolumn(std::string_view subcolumn_name, const ColumnPtr & column) const;
 
-    SerializationPtr getSubcolumnSerialization(std::string_view subcolumn_name, const SerializationPtr & serialization) const;
+    /// `initial_array_level` is the number of `Array` wrappers above this type in the column the name was resolved
+    /// against, which is what `sizeN` counts from.
+    ColumnPtr getSubcolumn(std::string_view subcolumn_name, const ColumnPtr & column, size_t initial_array_level = 0) const;
+    SerializationPtr getSubcolumnSerialization(
+        std::string_view subcolumn_name, const SerializationPtr & serialization, size_t initial_array_level = 0) const;
 
-    using SubstreamData = ISerialization::SubstreamData;
-    using SubstreamPath = ISerialization::SubstreamPath;
+    using SubstreamData = SerializationSubstreamData;
+    using SubstreamPath = SerializationSubstreamPath;
 
     /// A resolved subcolumn: everything needed to read it, plus the path saying which substream it is.
     /// The name alone does not, because subcolumn names are flat and several substreams can claim one -
@@ -130,6 +137,8 @@ public:
         const String &,
         const SubstreamData &)>;
 
+    /// Emits every subcolumn the type exposes, one entry per name. Which substream a name resolves to
+    /// is decided the same way as in getSubcolumnInfo, so a listing cannot contradict a read.
     static void forEachSubcolumn(
         const SubcolumnCallback & callback,
         const SubstreamData & data,
@@ -188,7 +197,7 @@ public:
 
     SerializationPtr getSerialization(const SerializationInfoSettings & settings) const;
 
-    SerializationPtr wrapSerializationBasedOnKindStack(SerializationPtr serialization, const ISerialization::KindStack & kind_stack, const SerializationInfoSettings & settings) const;
+    SerializationPtr wrapSerializationBasedOnKindStack(SerializationPtr serialization, const SerializationKindStack & kind_stack, const SerializationInfoSettings & settings) const;
 
     /// Chooses between subcolumn serialization and regular serialization according to @column.
     /// This method typically should be used to get serialization for reading column or subcolumn.
@@ -386,6 +395,23 @@ public:
     /// Checks if column can create dynamic subcolumns data and getDynamicSubcolumnInfo can be called.
     virtual bool hasDynamicSubcolumnsData() const { return false; }
 
+    /// Whether the type would resolve this name from the data as a dynamic subcolumn, answered without building anything.
+    virtual bool canResolveDynamicSubcolumn(std::string_view /*subcolumn_name*/) const { return false; }
+
+    /// Resolves a subcolumn the data provides rather than the type, e.g. a path of a JSON column.
+    virtual std::unique_ptr<SubcolumnInfo> getDynamicSubcolumnInfo(
+        std::string_view subcolumn_name,
+        const SubstreamData & data,
+        size_t initial_array_level,
+        bool throw_if_null) const;
+
+    /// Resolves only the names forEachKnownDynamicSubcolumnName offers, nullptr for any other name.
+    virtual std::unique_ptr<SubcolumnInfo> getKnownDynamicSubcolumnInfo(
+        std::string_view /*subcolumn_name*/, const SubstreamData & /*data*/, size_t /*initial_array_level*/) const
+    {
+        return nullptr;
+    }
+
     /// Checks if this type or any nested type has dynamic internal structure (like JSON or Dynamic).
     virtual bool hasDynamicStructure() const { return false; }
 
@@ -409,26 +435,20 @@ public:
     const ISerialization * getCustomSerialization() const { return custom_serialization.get(); }
 
 protected:
+    /// With `allow_dynamic_subcolumns` false, only the subcolumns the type knows are resolved, none from the data.
     static std::unique_ptr<SubcolumnInfo> getSubcolumnInfo(
         std::string_view subcolumn_name,
         const SubstreamData & data,
         size_t initial_array_level,
-        bool throw_if_null);
+        bool throw_if_null,
+        bool allow_dynamic_subcolumns = true);
 
-    /// "sizeN" counts `Array` wrappers from the root of the column, so the array sizes get a
-    /// different number once the name is resolved against the type of a dynamically typed value
-    /// alone, which is what a serialization keeping the name does later: the inner sizes of an
-    /// element of type `Array(Array(Int64))` are "size2" below one wrapper and "size1" there. No
-    /// other name depends on the level, hence `resolved_path` rather than the name alone.
-    static String getSubcolumnNameForZeroArrayLevel(
-        std::string_view subcolumn_name,
-        const SubstreamPath & resolved_path);
+private:
+    /// Intrusive reference count of `DataTypePtr`.
+    mutable std::atomic<UInt32> ref_counter{0};
 
-    virtual std::unique_ptr<SubcolumnInfo> getDynamicSubcolumnInfo(
-        std::string_view subcolumn_name,
-        const SubstreamData & data,
-        size_t initial_array_level,
-        bool throw_if_null) const;
+    friend void intrusive_ptr_add_ref(const IDataType * p) noexcept;
+    friend void intrusive_ptr_release(const IDataType * p) noexcept;
 };
 
 
@@ -441,87 +461,90 @@ struct WhichDataType
     constexpr WhichDataType(const IDataType & data_type) : idx(data_type.getTypeId()) {} /// NOLINT
     constexpr WhichDataType(const IDataType * data_type) : idx(data_type->getTypeId()) {} /// NOLINT
 
-    // shared ptr -> is non-constexpr in gcc
+    // `shared_ptr::operator->` is not constexpr
     WhichDataType(const DataTypePtr & data_type) : idx(data_type->getTypeId()) {} /// NOLINT
 
-    constexpr bool isUInt8() const { return idx == TypeIndex::UInt8; }
-    constexpr bool isUInt16() const { return idx == TypeIndex::UInt16; }
-    constexpr bool isUInt32() const { return idx == TypeIndex::UInt32; }
-    constexpr bool isUInt64() const { return idx == TypeIndex::UInt64; }
-    constexpr bool isUInt128() const { return idx == TypeIndex::UInt128; }
-    constexpr bool isUInt256() const { return idx == TypeIndex::UInt256; }
-    constexpr bool isNativeUInt() const { return isUInt8() || isUInt16() || isUInt32() || isUInt64(); }
-    constexpr bool isUInt() const { return isNativeUInt() || isUInt128() || isUInt256(); }
+    [[nodiscard]] constexpr bool isUInt8() const { return idx == TypeIndex::UInt8; }
+    [[nodiscard]] constexpr bool isUInt16() const { return idx == TypeIndex::UInt16; }
+    [[nodiscard]] constexpr bool isUInt32() const { return idx == TypeIndex::UInt32; }
+    [[nodiscard]] constexpr bool isUInt64() const { return idx == TypeIndex::UInt64; }
+    [[nodiscard]] constexpr bool isUInt128() const { return idx == TypeIndex::UInt128; }
+    [[nodiscard]] constexpr bool isUInt256() const { return idx == TypeIndex::UInt256; }
+    [[nodiscard]] constexpr bool isUInt512() const { return idx == TypeIndex::UInt512; }
+    [[nodiscard]] constexpr bool isNativeUInt() const { return isUInt8() || isUInt16() || isUInt32() || isUInt64(); }
+    [[nodiscard]] constexpr bool isUInt() const { return isNativeUInt() || isUInt128() || isUInt256() || isUInt512(); }
 
-    constexpr bool isInt8() const { return idx == TypeIndex::Int8; }
-    constexpr bool isInt16() const { return idx == TypeIndex::Int16; }
-    constexpr bool isInt32() const { return idx == TypeIndex::Int32; }
-    constexpr bool isInt64() const { return idx == TypeIndex::Int64; }
-    constexpr bool isInt128() const { return idx == TypeIndex::Int128; }
-    constexpr bool isInt256() const { return idx == TypeIndex::Int256; }
-    constexpr bool isNativeInt() const { return isInt8() || isInt16() || isInt32() || isInt64(); }
-    constexpr bool isInt() const { return isNativeInt() || isInt128() || isInt256(); }
+    [[nodiscard]] constexpr bool isInt8() const { return idx == TypeIndex::Int8; }
+    [[nodiscard]] constexpr bool isInt16() const { return idx == TypeIndex::Int16; }
+    [[nodiscard]] constexpr bool isInt32() const { return idx == TypeIndex::Int32; }
+    [[nodiscard]] constexpr bool isInt64() const { return idx == TypeIndex::Int64; }
+    [[nodiscard]] constexpr bool isInt128() const { return idx == TypeIndex::Int128; }
+    [[nodiscard]] constexpr bool isInt256() const { return idx == TypeIndex::Int256; }
+    [[nodiscard]] constexpr bool isInt512() const { return idx == TypeIndex::Int512; }
+    [[nodiscard]] constexpr bool isNativeInt() const { return isInt8() || isInt16() || isInt32() || isInt64(); }
+    [[nodiscard]] constexpr bool isInt() const { return isNativeInt() || isInt128() || isInt256() || isInt512(); }
 
-    constexpr bool isNativeInteger() const { return isNativeInt() || isNativeUInt(); }
-    constexpr bool isInteger() const { return isInt() || isUInt(); }
+    [[nodiscard]] constexpr bool isNativeInteger() const { return isNativeInt() || isNativeUInt(); }
+    [[nodiscard]] constexpr bool isInteger() const { return isInt() || isUInt(); }
 
-    constexpr bool isDecimal32() const { return idx == TypeIndex::Decimal32; }
-    constexpr bool isDecimal64() const { return idx == TypeIndex::Decimal64; }
-    constexpr bool isDecimal128() const { return idx == TypeIndex::Decimal128; }
-    constexpr bool isDecimal256() const { return idx == TypeIndex::Decimal256; }
-    constexpr bool isDecimal() const { return isDecimal32() || isDecimal64() || isDecimal128() || isDecimal256(); }
+    [[nodiscard]] constexpr bool isDecimal32() const { return idx == TypeIndex::Decimal32; }
+    [[nodiscard]] constexpr bool isDecimal64() const { return idx == TypeIndex::Decimal64; }
+    [[nodiscard]] constexpr bool isDecimal128() const { return idx == TypeIndex::Decimal128; }
+    [[nodiscard]] constexpr bool isDecimal256() const { return idx == TypeIndex::Decimal256; }
+    [[nodiscard]] constexpr bool isDecimal512() const { return idx == TypeIndex::Decimal512; }
+    [[nodiscard]] constexpr bool isDecimal() const { return isDecimal32() || isDecimal64() || isDecimal128() || isDecimal256() || isDecimal512(); }
 
-    constexpr bool isBFloat16() const { return idx == TypeIndex::BFloat16; }
-    constexpr bool isFloat32() const { return idx == TypeIndex::Float32; }
-    constexpr bool isFloat64() const { return idx == TypeIndex::Float64; }
-    constexpr bool isNativeFloat() const { return isFloat32() || isFloat64(); }
-    constexpr bool isFloat() const { return isNativeFloat() || isBFloat16(); }
+    [[nodiscard]] constexpr bool isBFloat16() const { return idx == TypeIndex::BFloat16; }
+    [[nodiscard]] constexpr bool isFloat32() const { return idx == TypeIndex::Float32; }
+    [[nodiscard]] constexpr bool isFloat64() const { return idx == TypeIndex::Float64; }
+    [[nodiscard]] constexpr bool isNativeFloat() const { return isFloat32() || isFloat64(); }
+    [[nodiscard]] constexpr bool isFloat() const { return isNativeFloat() || isBFloat16(); }
 
-    constexpr bool isIntegerOrDecimal() const { return isInteger() || isDecimal(); }
-    constexpr bool isNativeNumber() const { return isNativeInteger() || isNativeFloat(); }
-    constexpr bool isNumber() const { return isInteger() || isFloat() || isDecimal(); }
+    [[nodiscard]] constexpr bool isIntegerOrDecimal() const { return isInteger() || isDecimal(); }
+    [[nodiscard]] constexpr bool isNativeNumber() const { return isNativeInteger() || isNativeFloat(); }
+    [[nodiscard]] constexpr bool isNumber() const { return isInteger() || isFloat() || isDecimal(); }
 
-    constexpr bool isEnum8() const { return idx == TypeIndex::Enum8; }
-    constexpr bool isEnum16() const { return idx == TypeIndex::Enum16; }
-    constexpr bool isEnum() const { return isEnum8() || isEnum16(); }
+    [[nodiscard]] constexpr bool isEnum8() const { return idx == TypeIndex::Enum8; }
+    [[nodiscard]] constexpr bool isEnum16() const { return idx == TypeIndex::Enum16; }
+    [[nodiscard]] constexpr bool isEnum() const { return isEnum8() || isEnum16(); }
 
-    constexpr bool isDate() const { return idx == TypeIndex::Date; }
-    constexpr bool isDate32() const { return idx == TypeIndex::Date32; }
-    constexpr bool isDateOrDate32() const { return isDate() || isDate32(); }
-    constexpr bool isDateTime() const { return idx == TypeIndex::DateTime; }
-    constexpr bool isDateTime64() const { return idx == TypeIndex::DateTime64; }
-    constexpr bool isDateTimeOrDateTime64() const { return isDateTime() || isDateTime64(); }
-    constexpr bool isDateOrDate32OrDateTimeOrDateTime64() const { return isDateOrDate32() || isDateTimeOrDateTime64(); }
-    constexpr bool isTime() const { return idx == TypeIndex::Time; }
-    constexpr bool isTime64() const { return idx == TypeIndex::Time64; }
-    constexpr bool isTimeOrTime64() const { return isTime() || isTime64(); }
-    constexpr bool isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64() const { return isDateOrDate32() || isTimeOrTime64() || isDateTimeOrDateTime64(); }
+    [[nodiscard]] constexpr bool isDate() const { return idx == TypeIndex::Date; }
+    [[nodiscard]] constexpr bool isDate32() const { return idx == TypeIndex::Date32; }
+    [[nodiscard]] constexpr bool isDateOrDate32() const { return isDate() || isDate32(); }
+    [[nodiscard]] constexpr bool isDateTime() const { return idx == TypeIndex::DateTime; }
+    [[nodiscard]] constexpr bool isDateTime64() const { return idx == TypeIndex::DateTime64; }
+    [[nodiscard]] constexpr bool isDateTimeOrDateTime64() const { return isDateTime() || isDateTime64(); }
+    [[nodiscard]] constexpr bool isDateOrDate32OrDateTimeOrDateTime64() const { return isDateOrDate32() || isDateTimeOrDateTime64(); }
+    [[nodiscard]] constexpr bool isTime() const { return idx == TypeIndex::Time; }
+    [[nodiscard]] constexpr bool isTime64() const { return idx == TypeIndex::Time64; }
+    [[nodiscard]] constexpr bool isTimeOrTime64() const { return isTime() || isTime64(); }
+    [[nodiscard]] constexpr bool isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64() const { return isDateOrDate32() || isTimeOrTime64() || isDateTimeOrDateTime64(); }
 
-    constexpr bool isString() const { return idx == TypeIndex::String; }
-    constexpr bool isFixedString() const { return idx == TypeIndex::FixedString; }
-    constexpr bool isStringOrFixedString() const { return isString() || isFixedString(); }
+    [[nodiscard]] constexpr bool isString() const { return idx == TypeIndex::String; }
+    [[nodiscard]] constexpr bool isFixedString() const { return idx == TypeIndex::FixedString; }
+    [[nodiscard]] constexpr bool isStringOrFixedString() const { return isString() || isFixedString(); }
 
-    constexpr bool isUUID() const { return idx == TypeIndex::UUID; }
-    constexpr bool isIPv4() const { return idx == TypeIndex::IPv4; }
-    constexpr bool isIPv6() const { return idx == TypeIndex::IPv6; }
-    constexpr bool isArray() const { return idx == TypeIndex::Array; }
-    constexpr bool isTuple() const { return idx == TypeIndex::Tuple; }
-    constexpr bool isQBit() const { return idx == TypeIndex::QBit; }
-    constexpr bool isMap() const {return idx == TypeIndex::Map; }
-    constexpr bool isSet() const { return idx == TypeIndex::Set; }
-    constexpr bool isInterval() const { return idx == TypeIndex::Interval; }
+    [[nodiscard]] constexpr bool isUUID() const { return idx == TypeIndex::UUID; }
+    [[nodiscard]] constexpr bool isIPv4() const { return idx == TypeIndex::IPv4; }
+    [[nodiscard]] constexpr bool isIPv6() const { return idx == TypeIndex::IPv6; }
+    [[nodiscard]] constexpr bool isArray() const { return idx == TypeIndex::Array; }
+    [[nodiscard]] constexpr bool isTuple() const { return idx == TypeIndex::Tuple; }
+    [[nodiscard]] constexpr bool isQBit() const { return idx == TypeIndex::QBit; }
+    [[nodiscard]] constexpr bool isMap() const {return idx == TypeIndex::Map; }
+    [[nodiscard]] constexpr bool isSet() const { return idx == TypeIndex::Set; }
+    [[nodiscard]] constexpr bool isInterval() const { return idx == TypeIndex::Interval; }
 
-    constexpr bool isNothing() const { return idx == TypeIndex::Nothing; }
-    constexpr bool isNullable() const { return idx == TypeIndex::Nullable; }
-    constexpr bool isFunction() const { return idx == TypeIndex::Function; }
-    constexpr bool isAggregateFunction() const { return idx == TypeIndex::AggregateFunction; }
-    constexpr bool isSimple() const  { return isInt() || isUInt() || isFloat() || isString(); }
+    [[nodiscard]] constexpr bool isNothing() const { return idx == TypeIndex::Nothing; }
+    [[nodiscard]] constexpr bool isNullable() const { return idx == TypeIndex::Nullable; }
+    [[nodiscard]] constexpr bool isFunction() const { return idx == TypeIndex::Function; }
+    [[nodiscard]] constexpr bool isAggregateFunction() const { return idx == TypeIndex::AggregateFunction; }
+    [[nodiscard]] constexpr bool isSimple() const  { return isInt() || isUInt() || isFloat() || isString(); }
 
-    constexpr bool isLowCardinality() const { return idx == TypeIndex::LowCardinality; }
+    [[nodiscard]] constexpr bool isLowCardinality() const { return idx == TypeIndex::LowCardinality; }
 
-    constexpr bool isVariant() const { return idx == TypeIndex::Variant; }
-    constexpr bool isDynamic() const { return idx == TypeIndex::Dynamic; }
-    constexpr bool isObject() const { return idx == TypeIndex::Object; }
+    [[nodiscard]] constexpr bool isVariant() const { return idx == TypeIndex::Variant; }
+    [[nodiscard]] constexpr bool isDynamic() const { return idx == TypeIndex::Dynamic; }
+    [[nodiscard]] constexpr bool isObject() const { return idx == TypeIndex::Object; }
 };
 
 /// IDataType helpers (alternative for IDataType virtual methods with single point of truth)
@@ -539,6 +562,7 @@ bool isUInt32(TYPE data_type); \
 bool isUInt64(TYPE data_type);\
 bool isUInt128(TYPE data_type);\
 bool isUInt256(TYPE data_type); \
+bool isUInt512(TYPE data_type); \
 bool isNativeUInt(TYPE data_type); \
 bool isUInt(TYPE data_type); \
 \
@@ -548,6 +572,7 @@ bool isInt32(TYPE data_type); \
 bool isInt64(TYPE data_type); \
 bool isInt128(TYPE data_type); \
 bool isInt256(TYPE data_type); \
+bool isInt512(TYPE data_type); \
 bool isNativeInt(TYPE data_type); \
 bool isInt(TYPE data_type); \
 \
@@ -710,12 +735,14 @@ template <typename T> inline constexpr bool IsDataTypeEnum<DataTypeEnum<T>> = tr
     M(UInt64) \
     M(UInt128) \
     M(UInt256) \
+    M(UInt512) \
     M(Int8) \
     M(Int16) \
     M(Int32) \
     M(Int64) \
     M(Int128) \
     M(Int256) \
+    M(Int512) \
     M(BFloat16) \
     M(Float32) \
     M(Float64)

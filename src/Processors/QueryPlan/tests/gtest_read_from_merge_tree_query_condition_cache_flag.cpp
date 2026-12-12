@@ -77,7 +77,7 @@ struct TableFixture
         StorageInMemoryMetadata metadata;
 
         ColumnsDescription columns;
-        columns.add(ColumnDescription("k", std::make_shared<DataTypeUInt64>()));
+        columns.add(ColumnDescription("k", make_intrusive<DataTypeUInt64>()));
         metadata.setColumns(columns);
 
         auto order_by_ast = makeASTFunction("tuple");
@@ -89,7 +89,7 @@ struct TableFixture
         auto minmax_columns = metadata.getColumnsRequiredForPartitionKey();
         auto partition_key = metadata.partition_key.expression_list_ast->clone();
         metadata.minmax_count_projection.emplace(ProjectionDescription::getMinMaxCountProjection(
-            columns, partition_key, minmax_columns, metadata.primary_key, &metadata.partition_key, context));
+            columns, partition_key, minmax_columns, metadata.primary_key, metadata.sorting_key, &metadata.partition_key, context));
 
         auto storage_settings = std::make_unique<MergeTreeSettings>(context->getMergeTreeSettings());
 
@@ -134,7 +134,7 @@ struct TableFixture
 
     void insertOneRow() const
     {
-        auto type = std::make_shared<DataTypeUInt64>();
+        auto type = make_intrusive<DataTypeUInt64>();
         auto column = type->createColumn();
         column->insert(Field(UInt64(1)));
         Block block{ColumnWithTypeAndName(std::move(column), type, "k")};
@@ -157,7 +157,7 @@ struct TableFixture
 
     /// A read of the (empty) table, built through the same `readFromParts` entry point the
     /// deserializer uses, so both sides of the round-trip are shaped identically.
-    std::unique_ptr<ReadFromMergeTree> makeRead() const
+    [[nodiscard]] std::unique_ptr<ReadFromMergeTree> makeRead() const
     {
         const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
 
@@ -227,7 +227,7 @@ QueryPlanStepPtr deserializeStep(const String & bytes, const TableFixture & fixt
     QueryPlanSerializationSettings settings;
     SharedHeaders input_headers;
     SharedHeader output_header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>()->createColumn(), std::make_shared<DataTypeUInt64>(), "k")});
+        Block{ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>()->createColumn(), make_intrusive<DataTypeUInt64>(), "k")});
     ContextPtr context = fixture.context;
 
     const UInt64 step_version = stepVersionFor(version);
