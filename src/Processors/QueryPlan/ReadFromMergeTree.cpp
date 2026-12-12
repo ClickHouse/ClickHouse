@@ -1153,6 +1153,8 @@ Pipe ReadFromMergeTree::readFromPool(
             read_pool->setReadRangesRefiner(seal_gate_refiner);
         else
             read_pool->setReadRangesRefiner(createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, settings));
+        read_pool->allowSharesByBytes(
+            !index_build_context && !lazy_materializing_rows && query_info.trivial_limit == 0 && !query_info.small_limit_above_array_join);
         pool = std::move(read_pool);
     }
 
