@@ -67,8 +67,9 @@ ${CH} -q "ALTER TABLE ta DELETE WHERE id = 1"
 ${CH} -q "ALTER TABLE ta DROP PARTITION 0"
 ${CH} --allow_experimental_expire_snapshots 1 -q "ALTER TABLE ta EXECUTE expire_snapshots(snapshot_ids = [${ROOT_ID}])" > /dev/null
 ${CH_OPTIMIZE} -q "OPTIMIZE TABLE ta MANIFEST SETTINGS iceberg_manifest_min_count_to_compact = 1"
-dump "file('${A_DIR}/metadata/*.metadata.json', 'JSONAsString')"
 ${CH} -q "SELECT * FROM ta ORDER BY id"
+${CH} -q "TRUNCATE TABLE ta"
+dump "file('${A_DIR}/metadata/*.metadata.json', 'JSONAsString')"
 orphan_metadata_files ta
 
 echo 'Part B: IcebergS3'
