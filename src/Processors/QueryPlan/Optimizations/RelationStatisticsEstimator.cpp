@@ -305,7 +305,6 @@ NameSet getRequiredInputColumns(const IQueryPlanStep & step, const NameSet & req
     return required_outputs;
 }
 
-/// Inserts the names of `node` and of all nodes below it into `names`.
 void collectNodeNames(const ActionsDAG::Node * node, NameSet & names)
 {
     if (!node)

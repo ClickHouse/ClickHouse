@@ -643,8 +643,7 @@ static size_t addChildQueryGraph(
                 uniteGraphs(graph, std::move(child_graph));
                 return count;
             }
-            /// Optimize child subplan before continuing to get size estimation. The columns this graph reads from its result
-            /// statistics are known only once the graph is built, so the child keeps the statistics of every column.
+            /// Optimize child subplan before continuing to get size estimation
             optimizeJoinLogicalImpl(
                 child_join_step, *join_node, nodes, graph.context->optimization_settings, /*narrow_relation_statistics=*/false);
         }
@@ -1356,8 +1355,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
     auto join_settings = std::move(query_graph_builder.context->join_settings);
     auto sorting_settings = std::move(query_graph_builder.context->sorting_settings);
 
-    /// The row store of a hash join reads the average widths of the `String` columns of its right side, which the relations
-    /// estimated for the join conditions only do not have. Joins do not change these widths.
+    /// A hash join row store reads `avg_bytes` of its right `String` columns, which joins do not change and narrowed relations lack.
     const bool add_right_string_column_stats
         = query_graph_builder.context->join_condition_columns.has_value() && join_settings.enable_hash_join_row_store;
     UnorderedMapWithMemoryTracking<size_t, UnorderedMapWithMemoryTracking<String, ColumnStats>> string_column_stats_of_relations;
