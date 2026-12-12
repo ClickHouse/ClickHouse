@@ -5729,16 +5729,21 @@ void registerConstantConditionBranchColumns(const QueryTreeNodePtr & node, Ident
         return;
 
     const auto & arguments = function_node->getArguments().getNodes();
-    if (arguments.size() != 3)
+    if (arguments.size() < 3 || arguments.size() % 2 == 0)
         return;
 
-    for (size_t i = 1; i < 3; ++i)
+    const auto register_branch = [&](const QueryTreeNodePtr & branch)
     {
-        if (arguments[i]->getNodeType() == QueryTreeNodeType::COLUMN)
-            scope.nullable_collapsed_group_by_key_columns.insert(arguments[i]->clone());
+        if (branch->getNodeType() == QueryTreeNodeType::COLUMN)
+            scope.nullable_collapsed_group_by_key_columns.insert(branch->clone());
         else
-            registerConstantConditionBranchColumns(arguments[i], scope);
-    }
+            registerConstantConditionBranchColumns(branch, scope);
+    };
+
+    /// The values of `multiIf(condition, value, ..., else)`.
+    for (size_t i = 1; i + 1 < arguments.size(); i += 2)
+        register_branch(arguments[i]);
+    register_branch(arguments.back());
 }
 
 void registerCollapsedGroupByKeyColumns(const QueryTreeNodes & group_by_keys, IdentifierResolveScope & scope)

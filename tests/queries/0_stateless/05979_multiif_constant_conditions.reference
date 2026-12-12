@@ -1,0 +1,70 @@
+first condition is true
+SELECT toUInt64(7) AS x\nFROM numbers(3) AS __table1
+false condition, then true condition
+SELECT __table1.number AS x\nFROM numbers(3) AS __table1
+all conditions are false
+SELECT __table1.number AS x\nFROM numbers(3) AS __table1
+no window step
+0
+values
+0	a	a	b	0	b
+1	a	b	d	1	c
+2	a	b	e	2	c
+the result type does not change
+UInt64	1
+UInt64	2
+aggregate functions and arrayJoin stay
+1
+1
+6
+group_by_use_nulls
+true
+\N
+true
+\N
+a	1
+b	2
+\N	3
+an unreachable branch gives the common type
+x	Dynamic
+1	Dynamic
+an unreachable branch gives the time zone
+1970-01-01 00:00:00	DateTime(\'UTC\')
+short circuit
+42
+100
+43
+33
+the reachable branch has a different time zone
+1970-01-01 00:00:00	DateTime(\'UTC\')
+1970-01-01 00:00:00	DateTime(\'UTC\')
+a key stays an expression with ROLLUP and with totals
+0	2
+4	2
+4	2
+\N	2
+4	2
+\N	2
+4	2
+
+0	2
+a key that contains multiIf stays an expression
+0	2
+5	2
+5	2
+\N	2
+5	2
+5	2
+
+0	2
+a condition reads a key
+1	7	2
+0	8	2
+1	7	2
+\N	8	2
+1	7	2
+
+0	8	2
+short-circuit evaluation skips a wide unreachable branch
+65536
+65536
