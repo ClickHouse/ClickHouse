@@ -1,3 +1,4 @@
+import dataclasses
 import os
 
 from praktika import Job
@@ -144,12 +145,16 @@ PERF_SELECT_TESTS_HOOK = "python3 ./ci/jobs/scripts/job_hooks/perf_select_tests_
 # that is not a targeted check.
 SELECT_TESTS_HOOK = "python3 ./ci/jobs/scripts/job_hooks/select_tests_hook.py"
 
-BINARY_DOCKER_COMMAND = (
-    f"clickhouse/binary-builder{HOST_NETWORK}"
+BINARY_DOCKER_OPTIONS = (
+    f"{HOST_NETWORK}"
     f"+--memory={BINARY_DOCKER_MEM * 95 // 100}"
     f"+--memory-reservation={BINARY_DOCKER_MEM * 9 // 10}"
     f"+--volume=.:/ClickHouse"
 )
+BINARY_DOCKER_COMMAND = "clickhouse/binary-builder" + BINARY_DOCKER_OPTIONS
+# The builds that need the macOS SDK or Emscripten, which only `clickhouse/binary-builder-special` has.
+DARWIN_WASM_BUILD_TYPES = (BuildTypes.AMD_DARWIN, BuildTypes.ARM_DARWIN, BuildTypes.WASM64)
+DARWIN_WASM_DOCKER_COMMAND = "clickhouse/binary-builder-special" + BINARY_DOCKER_OPTIONS
 
 if Utils.is_arm():
     docker_sock_mount = "--volume=/var/run:/run/host:ro"
@@ -824,6 +829,14 @@ class JobConfigs:
                 )
             )
             if job.parameter in special_build_digest_paths
+            else job
+        )
+        for job in special_build_jobs
+    ]
+    special_build_jobs = [
+        (
+            dataclasses.replace(job, run_in_docker=DARWIN_WASM_DOCKER_COMMAND)
+            if job.parameter in DARWIN_WASM_BUILD_TYPES
             else job
         )
         for job in special_build_jobs
