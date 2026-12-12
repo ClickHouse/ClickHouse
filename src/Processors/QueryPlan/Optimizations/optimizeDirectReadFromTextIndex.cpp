@@ -1226,6 +1226,7 @@ void processAndOptimizeTextIndexFunctions(
     const Stack & stack,
     QueryPlan::Nodes & nodes,
     bool direct_read_from_text_index,
+    bool defer_direct_read_to_replicas,
     const FindSingleNodeRead & find_single_node_read,
     const Optimization::ExtraSettings & settings)
 {
@@ -1242,6 +1243,18 @@ void processAndOptimizeTextIndexFunctions(
     collectTextIndexInjectInfos(read_from_merge_tree_step, text_index_infos);
     if (text_index_infos.empty())
         return;
+
+    /// A replica finds the functions rewritten for the index (preprocessor, tokenizer) in the shipped plan, and can use the
+    /// direct read only if it can match them to the index (`canMatchRewrittenFunctions`). Otherwise the direct read is applied
+    /// here, and keeps the read local (`mergeTreeReadCanBeShipped`). Only the indexes the direct read can use for this read
+    /// matter (`index`), not the others of the table.
+    if (defer_direct_read_to_replicas
+        && std::ranges::all_of(text_index_infos, [](const auto & entry)
+        {
+            return !entry.second.index
+                || typeid_cast<const MergeTreeIndexConditionText &>(*entry.second.condition).canMatchRewrittenFunctions();
+        }))
+        direct_read_from_text_index = false;
 
     /// This step can be visited by the pass more than once, because a Merge child plan is optimized
     /// again after ReadFromMerge pushes a filter down into it (StorageMerge), and because the same

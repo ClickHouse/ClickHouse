@@ -357,10 +357,13 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack);
 /// Register the applied `__applyFilter` conjuncts on the reading step at the top of the stack.
 void collectAppliedJoinRuntimeFilters(const Stack & stack);
 void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids);
+/// `defer_direct_read_to_replicas`: the read may be shipped to the replicas of plan-based parallel replicas, which apply
+/// the direct read themselves, so it is not applied here if every text index of the read allows it.
 void processAndOptimizeTextIndexFunctions(
     const Stack & stack,
     QueryPlan::Nodes & nodes,
     bool direct_read_from_text_index,
+    bool defer_direct_read_to_replicas,
     const FindSingleNodeRead & find_single_node_read,
     const Optimization::ExtraSettings & settings);
 void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);

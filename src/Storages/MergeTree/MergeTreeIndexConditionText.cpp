@@ -539,6 +539,60 @@ bool MergeTreeIndexConditionText::canAnswerFunctionNode(const ActionsDAG::Node &
     return tokenizerArgumentMatchesIndex(function_name, function_node.getArgumentAt(2));
 }
 
+bool MergeTreeIndexConditionText::canMatchRewrittenFunctions() const
+{
+    /// A postprocessor would also have to be matched, so it is not supported.
+    if (has_postprocessor || header.columns() != 1)
+        return false;
+
+    /// Only an index on a string column. On an array or a map the rewrite also changes how the function is matched to the
+    /// index (`arrayMap` for the preprocessor, an array needle for a map value). A `Nullable` column is not read directly
+    /// on the replicas now, which keeps https://github.com/ClickHouse/ClickHouse/issues/106922 from reaching them.
+    if (!isStringOrFixedString(removeLowCardinality(header.getByPosition(0).type)))
+        return false;
+
+    /// Only `lower` and `upper` of the index column: they give the same result when applied again, so the index stores the
+    /// tokens of the preprocessed column itself.
+    return !has_preprocessor || preprocessor->isASCIILowerOrUpper();
+}
+
+bool MergeTreeIndexConditionText::isPreprocessedIndexColumn(
+    const RPNBuilderFunctionTreeNode & function_node, const String & function_name, const RPNBuilderTreeNode & node, const Field & value) const
+{
+    if (!has_preprocessor || !canMatchRewrittenFunctions() || !node.isFunction())
+        return false;
+
+    /// Only the functions the rewrite gives the preprocessor of the index.
+    const bool takes_tokenizer = function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
+    if (!takes_tokenizer && function_name != "hasToken")
+        return false;
+
+    /// The rewrite gives these functions the tokenizer of the index. A call without it uses its own tokenizer, which the
+    /// index does not answer for.
+    if (takes_tokenizer && (function_node.getArgumentsSize() != 3 || !tokenizerArgumentMatchesIndex(function_name, function_node.getArgumentAt(2))))
+        return false;
+
+    const auto preprocessed_node = node.toFunctionNode();
+    if (preprocessed_node.getArgumentsSize() != 1)
+        return false;
+
+    const auto argument_name = preprocessed_node.getArgumentAt(0).getColumnName();
+    if (!hasIndexForColumn(argument_name))
+        return false;
+
+    const auto expression = preprocessor->getExpressionAST(argument_name);
+    if (!expression || expression->getColumnName() != node.getColumnName())
+        return false;
+
+    /// The tokens of an array needle are taken as they are, by the function and by the index alike.
+    if (value.getType() == Field::Types::Array)
+        return true;
+
+    /// A lookup in the index applies the preprocessor to a string needle, the function does not. They agree only on a needle
+    /// that the preprocessor leaves as it is: `hasToken(lower(s), 'X')` is always false, while the index has the token `x`.
+    return value.getType() == Field::Types::String && preprocessor->processConstant(value.safeGet<String>()) == value.safeGet<String>();
+}
+
 bool MergeTreeIndexConditionText::isIndexExpression(const ActionsDAG::Node & node) const
 {
     return hasIndexForColumn(unwrapLosslessConversion(RPNBuilderTreeNode(&node, getContext())).getColumnName());
@@ -1338,6 +1392,11 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
     /// The index knows the expression under the conversion, e.g. `m.key_<key>` in `equals(_CAST(m.key_<key>, 'String'), 'value')`.
     auto index_column_node = unwrapLosslessConversion(argument_node);
+
+    /// A function that the text index rewrite has already given the preprocessor of the index, e.g. on a replica of parallel
+    /// replicas, which optimizes a shipped plan again: the index is used as for the function on the index column.
+    if (isPreprocessedIndexColumn(function_node, function_name, index_column_node, value_field))
+        index_column_node = index_column_node.toFunctionNode().getArgumentAt(0);
 
     /// The builders below tokenize a string needle or expect an index on `mapKeys` / `mapValues` / a JSON
     /// path. Partition hard, so none of them can emit a token in the pair format.

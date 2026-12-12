@@ -189,6 +189,10 @@ public:
     /// Whether `node` is the index expression itself, not an expression the index answers through it,
     /// such as an element of an indexed `mapValues` or a JSON path.
     [[nodiscard]] bool isIndexExpression(const ActionsDAG::Node & node) const;
+    /// Whether a function that the text index rewrite has already given the preprocessor and the tokenizer of the index can
+    /// still be matched to the index, as on a replica of parallel replicas that optimizes a shipped plan again
+    /// (see `isPreprocessedIndexColumn`).
+    [[nodiscard]] bool canMatchRewrittenFunctions() const;
     /// Returns the name of the virtual column that replaces the function node of the query,
     /// or nothing if the query is not one of this condition or cannot be read directly.
     [[nodiscard]] std::optional<String> tryGetVirtualColumnName(const TextSearchQuery & query, const String & index_name) const;
@@ -307,6 +311,12 @@ private:
     bool tryPrepareSetForTextSearch(const RPNBuilderTreeNode & lhs, const RPNBuilderTreeNode & rhs, const String & function_name, RPNElement & out) const;
 
     [[nodiscard]] bool hasIndexForColumn(const String & column_name) const { return header.has(column_name) || column_name == normalized_index_column_name; }
+
+    /// Whether `node` is the index column under the preprocessor of the index, e.g. `lower(s)`, as in a function that the
+    /// text index rewrite has already given the preprocessor of the index (`hasToken(lower(s), 'x')`), and the index
+    /// answers the function on it the same way as it answers the function on the index column.
+    [[nodiscard]] bool isPreprocessedIndexColumn(
+        const RPNBuilderFunctionTreeNode & function_node, const String & function_name, const RPNBuilderTreeNode & node, const Field & value) const;
 
     /// The argument of `arrayJoin` that has the index. LEFT ARRAY JOIN is `arrayJoin(emptyArrayToSingle(arr))`:
     /// `padded` is set when the index is on `arr`, which does not have the element added for an empty array.
