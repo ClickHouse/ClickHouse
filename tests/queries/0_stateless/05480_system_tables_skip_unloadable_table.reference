@@ -1,5 +1,9 @@
 Unexpected value of MergeTreeObjectSharedDataSerializationVersion: 'from_a_newer_version'
 ASYNC_LOAD_WAIT_FAILED
+ASYNC_LOAD_WAIT_FAILED
+ASYNC_LOAD_WAIT_FAILED
+ASYNC_LOAD_WAIT_FAILED
+ASYNC_LOAD_WAIT_FAILED
 2
 failed		\N	\N	1
 lazy	TableProxy	\N	\N	0
@@ -74,6 +78,7 @@ root_cause	broken_families
 root_cause	mv
 root_cause	rmv
 root_cause	source
+no_stack_trace	0
 no_engine	broken
 no_engine	broken_families
 no_engine	mv
@@ -87,8 +92,33 @@ no_uuid	source
 by_name	broken	\N
 default	broken_in_default		1
 default	good_in_default	MergeTree	0
+ordinary	.inner.metricfamilies.ts	ReplacingMergeTree	ts
 ordinary	.inner.mv	MergeTree	
+ordinary	.inner.recentsamples.ts	AggregatingMergeTree	ts
+ordinary	.inner.samples.ts		
+ordinary	.inner.tags.ts	ReplacingMergeTree	ts
 ordinary	mv		
 ordinary	src		
+ordinary	ts	TimeSeries	
+remote	alias	
+remote	alias_merge	Distributed
+remote	broken	
+remote	broken_families	
+remote	good	Distributed
+remote	merge	Distributed
+remote	mv	
+remote	rmv	
+remote	slow	Distributed
+remote	source	
+alias
+alias_merge
+broken
+broken_families
+good
+merge
+mv
+rmv
+slow
+source
 restricted	broken		
 restricted	mv		

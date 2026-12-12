@@ -27,7 +27,21 @@ bool ownsInnerTable(const IStorage & owner, const StorageID & table_id, const Co
     {
         for (auto target_kind : StorageTimeSeries::getTargetKinds())
         {
-            if (time_series->isInnerTable(target_kind) && table_id == time_series->tryGetTargetTableID(target_kind, context))
+            if (!time_series->isInnerTable(target_kind))
+                continue;
+            StorageID target_id = StorageID::createEmpty();
+            try
+            {
+                target_id = time_series->tryGetTargetTableID(target_kind, context);
+            }
+            catch (const Exception & e)
+            {
+                /// A target that failed to load or start up is not the loaded table being checked.
+                if (e.code() != ErrorCodes::ASYNC_LOAD_WAIT_FAILED)
+                    throw;
+                continue;
+            }
+            if (table_id == target_id)
                 return true;
         }
     }

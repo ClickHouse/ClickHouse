@@ -44,6 +44,8 @@ $CLICKHOUSE_LOCAL --path "$data_dir" --query "
     CREATE DATABASE ord ENGINE = Ordinary;
     CREATE TABLE ord.src (x UInt64) ENGINE = MergeTree ORDER BY x;
     CREATE MATERIALIZED VIEW ord.mv ENGINE = MergeTree ORDER BY x AS SELECT x FROM ord.src;
+    CREATE TABLE ord.ts ENGINE = TimeSeries;
+    CREATE DATABASE r ENGINE = Remote('127.0.0.1', 'a');
 "
 
 # A value this version does not know, as in a table created by a newer version. The startup of the views writing
@@ -57,10 +59,15 @@ for f in $(find "$data_dir/store" -name 'failed.sql'); do
 done
 # Only the view fails to load, its inner table `.inner.mv` loads.
 sed -i 's/UInt64/NoSuchType/' "$data_dir/metadata/ord/mv.sql"
+# Only the samples inner table of `ord.ts` fails to load, the other inner tables and `ord.ts` itself load.
+sed -i 's/value Float64/value NoSuchType/' "$data_dir/metadata/ord/%2Einner%2Esamples%2Ets.sql"
 
 error=$($CLICKHOUSE_LOCAL --path "$data_dir" --query "SELECT * FROM a.broken" 2>&1)
 echo "$error" | grep -o -m1 "Unexpected value of MergeTreeObjectSharedDataSerializationVersion: 'from_a_newer_version'"
 echo "$error" | grep -o -m1 'ASYNC_LOAD_WAIT_FAILED'
+for query in "SELECT * FROM a.alias" "SELECT * FROM a.merge" "SELECT * FROM a.alias_merge" "SELECT * FROM timeSeriesMetricFamilies(b.ts)"; do
+    $CLICKHOUSE_LOCAL --path "$data_dir" --query "$query" 2>&1 | grep -o -m1 'ASYNC_LOAD_WAIT_FAILED'
+done
 
 # A table that is not loaded yet and a table that failed to load, both listed with `NULL` sizes.
 $CLICKHOUSE_LOCAL --path "$data_dir" --query "
@@ -101,12 +108,15 @@ $CLICKHOUSE_LOCAL --path "$data_dir" --query "
     SELECT count() FROM system.tables WHERE database = 'a';
     SELECT name, engine, total_rows, total_bytes IS NULL, loading_error_message != '' FROM system.tables WHERE database = 'a' ORDER BY name;
     SELECT 'root_cause', name FROM system.tables WHERE database = 'a' AND loading_error_message LIKE '%MergeTreeObjectSharedDataSerializationVersion%' ORDER BY name;
+    SELECT 'no_stack_trace', countIf(loading_error_message LIKE '%Stack trace%') FROM system.tables WHERE database = 'a';
     SELECT 'no_engine', name FROM system.tables WHERE database = 'a' AND engine = '' ORDER BY name;
     SELECT 'no_uuid', name FROM system.tables WHERE database = 'a' AND uuid = toUUID('00000000-0000-0000-0000-000000000000') ORDER BY name;
     SELECT 'by_name', name, total_rows FROM system.tables WHERE database = 'a' AND name = 'broken';
     SELECT 'default', name, engine, loading_error_message != '' FROM system.tables WHERE database = 'default' ORDER BY name;
     SELECT 'ordinary', name, engine, owner_table FROM system.tables WHERE database = 'ord' ORDER BY name;
     SELECT * FROM system.tables WHERE database = 'ord' FORMAT Null;
+    SELECT 'remote', name, engine FROM system.tables WHERE database = 'r' ORDER BY name;
+    SHOW TABLES FROM r;
     SELECT * FROM system.iceberg_history FORMAT Null;
     SELECT * FROM system.iceberg_metadata_log_entries FORMAT Null;
 "

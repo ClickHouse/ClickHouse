@@ -1014,7 +1014,9 @@ std::vector<std::pair<String, String>> DatabaseOrdinary::getTablesFailedToStart(
             if (auto status = job->status(); status == LoadStatus::FAILED || status == LoadStatus::CANCELED)
             {
                 auto exception = job->exception();
-                failed.emplace_back(table_name, exception ? getExceptionMessage(exception, /* with_stacktrace */ false) : String{});
+                failed.emplace_back(
+                    table_name,
+                    exception ? getExceptionMessage(exception, /* with_stacktrace */ false, /* check_embedded_stacktrace */ true) : String{});
                 break;
             }
         }
