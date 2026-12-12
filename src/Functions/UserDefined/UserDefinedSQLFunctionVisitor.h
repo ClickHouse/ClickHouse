@@ -9,6 +9,7 @@ namespace DB
 {
 
 class ASTFunction;
+class ASTColumnsApplyTransformer;
 class ExpandedASTBudget;
 
 /** Visits ASTFunction nodes and if it is user-defined function replace it with function body.
@@ -32,17 +33,40 @@ public:
     static void visit(ASTPtr & ast, ContextPtr context_);
 
 private:
+    /// The type of `collectLambdaNames`.
+    using LambdaNames = UnorderedSetWithMemoryTracking<String>;
+
     /// What the names of the parameters of a SQL function mean in a part of its body.
     struct Scope;
 
-    /// Returns whether a call was replaced.
-    static bool visit(ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget);
+    /// The lambdas that take precedence over the SQL functions of the same name. The analyzer resolves a lambda before
+    /// a SQL function of the same name in the expressions of an `APPLY` transformer, which used not to be expanded here.
+    struct LambdaPrecedence
+    {
+        /// The names of the lambdas declared in the whole query (see `collectLambdaNames`).
+        const LambdaNames & query_lambda_names;
+        /// If not null, the names of the functions that are not expanded here, because a lambda of the same name
+        /// takes precedence over them: inside `APPLY`.
+        const LambdaNames * shadowed_names = nullptr;
+        /// The names of the functions that are not expanded in the expressions of an `APPLY` transformer in this place.
+        const LambdaNames & apply_shadowed_names;
+    };
+
+    /// Expands the SQL functions in the expressions of an `APPLY` transformer of the query, see the comment there.
+    /// Returns whether the transformer was changed.
+    static bool visitApplyTransformer(
+        ASTColumnsApplyTransformer & apply_transformer, ContextPtr context_, const LambdaNames & lambda_names, ExpandedASTBudget & budget);
+
+    /// `inside_apply` tells whether `ast` is in the expression of an `APPLY` transformer. Returns whether a call was replaced.
+    static bool visitImpl(ASTPtr & ast, ContextPtr context_, const LambdaNames & lambda_names, bool inside_apply, ExpandedASTBudget & budget);
 
     /// `outer_scope` is the scope of the place of the call, if the call is in the body of another SQL function.
+    /// `precedence` is for the place of the call.
     static ASTPtr tryToReplaceFunction(
         const ASTFunction & function,
         UnorderedSetWithMemoryTracking<std::string> & udf_in_replace_process,
         ContextPtr context_,
+        const LambdaPrecedence & precedence,
         ExpandedASTBudget & budget,
         const Scope * outer_scope = nullptr);
 
@@ -52,6 +76,7 @@ private:
         const Scope & scope,
         UnorderedSetWithMemoryTracking<std::string> & udf_in_replace_process,
         ContextPtr context_,
+        const LambdaPrecedence & precedence,
         ExpandedASTBudget & budget);
 };
 

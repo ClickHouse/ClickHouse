@@ -57,6 +57,7 @@ std::optional<DataTypePtr> getCastType(const DataTypePtr & type)
         case TypeIndex::String:
         case TypeIndex::FixedString:
         case TypeIndex::UUID:
+        case TypeIndex::UUID2:
         case TypeIndex::Decimal32:
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
@@ -119,7 +120,9 @@ ColumnPtr encodeDecimals(const IColumn & column)
     return result;
 }
 
-ColumnPtr encodeUUIDs(const IColumn & column)
+/// The canonical 16 bytes of each identifier. `UUID2` stores the two 64-bit halves in the opposite order to `UUID`
+/// (in the same column type), so they are swapped back to give the same bytes for the same identifier.
+ColumnPtr encodeUUIDs(const IColumn & column, bool is_uuid2)
 {
     const auto & data = assert_cast<const ColumnUUID &>(column).getData();
     auto result = ColumnFixedString::create(sizeof(UUID));
@@ -127,8 +130,9 @@ ColumnPtr encodeUUIDs(const IColumn & column)
     chars.resize(data.size() * sizeof(UUID));
     for (size_t i = 0; i < data.size(); ++i)
     {
-        unalignedStoreBigEndian<UInt64>(&chars[i * sizeof(UUID)], UUIDHelpers::getHighBytes(data[i]));
-        unalignedStoreBigEndian<UInt64>(&chars[i * sizeof(UUID) + sizeof(UInt64)], UUIDHelpers::getLowBytes(data[i]));
+        const UUID value = is_uuid2 ? UUIDHelpers::swapHalves(data[i]) : data[i];
+        unalignedStoreBigEndian<UInt64>(&chars[i * sizeof(UUID)], UUIDHelpers::getHighBytes(value));
+        unalignedStoreBigEndian<UInt64>(&chars[i * sizeof(UUID) + sizeof(UInt64)], UUIDHelpers::getLowBytes(value));
     }
     return result;
 }
@@ -158,7 +162,8 @@ struct PuffinColumnThetaSketch::Impl
             case TypeIndex::Decimal64: return encodeDecimals<Decimal64>(*column);
             case TypeIndex::Decimal128: return encodeDecimals<Decimal128>(*column);
             case TypeIndex::Decimal256: return encodeDecimals<Decimal256>(*column);
-            case TypeIndex::UUID: return encodeUUIDs(*column);
+            case TypeIndex::UUID: return encodeUUIDs(*column, /* is_uuid2 = */ false);
+            case TypeIndex::UUID2: return encodeUUIDs(*column, /* is_uuid2 = */ true);
             default: return column;
         }
     }

@@ -1,0 +1,6 @@
+v	Variant(String, UUID)
+u	UUID
+7
+[1,2,3]
+0	[2,4]
+1	[1,3]

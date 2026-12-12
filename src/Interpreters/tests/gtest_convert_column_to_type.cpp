@@ -416,8 +416,8 @@ TEST(ConvertColumnToType, OrThrow)
 }
 
 /// `Dynamic` hides its payload type from the type tree, so a `Bool` row inside it must not take the
-/// identity fast path either: a raw `Bool` byte (2 here) is normalized through the `Field` path, as it
-/// is for a plain `Bool`, and the result compares equal to a genuine `true`.
+/// identity fast path untouched either: a raw `Bool` byte (2 here) is normalized, as it is for a plain
+/// `Bool`, and the result compares equal to a genuine `true`.
 TEST(ConvertColumnToType, DynamicHoldingRawBoolIsNormalized)
 {
     const auto dynamic = DataTypeFactory::instance().get("Dynamic");
