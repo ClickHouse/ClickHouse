@@ -1247,7 +1247,7 @@ void processAndOptimizeTextIndexFunctions(
     const Stack & stack,
     QueryPlan::Nodes & nodes,
     bool direct_read_from_text_index,
-    bool defer_direct_read_to_replicas,
+    bool keep_read_filters_as_written,
     const FindSingleNodeRead & find_single_node_read,
     const Optimization::ExtraSettings & settings)
 {
@@ -1265,18 +1265,6 @@ void processAndOptimizeTextIndexFunctions(
     if (text_index_infos.empty())
         return;
 
-    /// A replica finds the functions rewritten for the index (preprocessor, tokenizer) in the shipped plan, and can use the
-    /// direct read only if it can match them to the index (`canMatchRewrittenFunctions`). Otherwise the direct read is applied
-    /// here, and keeps the read local (`mergeTreeReadCanBeShipped`). Only the indexes the direct read can use for this read
-    /// matter (`index`), not the others of the table.
-    if (defer_direct_read_to_replicas
-        && std::ranges::all_of(text_index_infos, [](const auto & entry)
-        {
-            return !entry.second.index
-                || typeid_cast<const MergeTreeIndexConditionText &>(*entry.second.condition).canMatchRewrittenFunctions();
-        }))
-        direct_read_from_text_index = false;
-
     /// This step can be visited by the pass more than once, because a Merge child plan is optimized
     /// again after ReadFromMerge pushes a filter down into it (StorageMerge), and because the same
     /// text-index predicate can reach the step from several filter stages. Direct read replaces a
@@ -1290,9 +1278,14 @@ void processAndOptimizeTextIndexFunctions(
     /// register any read column.
     bool already_has_direct_read = !read_from_merge_tree_step->getIndexReadTasks().empty();
 
+    /// The filters of the read itself, its PREWHERE and the filter right above it, are where the direct read applies. For a read
+    /// that may be shipped to the replicas of plan-based parallel replicas they are left as written: each replica rewrites them
+    /// when it optimizes the plan fragment, as for a read of its own, and so does the pass after `applyParallelReplicas` for a
+    /// read that stays local. The steps above the read are rewritten here, as they may stay on this server.
+
     /// --- PREWHERE ---
     bool prewhere_optimized = false;
-    if (auto prewhere_info = read_from_merge_tree_step->getPrewhereInfo())
+    if (auto prewhere_info = read_from_merge_tree_step->getPrewhereInfo(); prewhere_info && !keep_read_filters_as_written)
     {
         /// virtual-column/direct-read rewrite is pointless for a deferred PREWHERE (the filter never runs during reading)
         bool direct_read_allowed = direct_read_from_text_index && !already_has_direct_read && !read_from_merge_tree_step->isPrewhereDeferredAfterFinal();
@@ -1366,6 +1359,12 @@ void processAndOptimizeTextIndexFunctions(
         }
 
         /// Direct read only for the WHERE filter directly above the scan (its rebuild uses the scan's header).
+        if (filter_step && it == walk_begin && keep_read_filters_as_written)
+        {
+            update_source_columns(filter_step->getExpression());
+            continue;
+        }
+
         if (filter_step && it == walk_begin)
         {
             ActionsDAG & filter_dag = filter_step->getExpression();

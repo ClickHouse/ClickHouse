@@ -342,13 +342,13 @@ void optimizeTreeSecondPass(
         updateQueryConditionCache(stack, optimization_settings);
 
         /// Must be executed after index analysis and before PREWHERE optimization.
-        /// The direct read from a text index is applied by whoever reads the parts: a read that plan-based parallel replicas
-        /// may ship gets it on the replicas, and below if it stays local.
+        /// The filters of a read that plan-based parallel replicas may ship are rewritten by whoever reads the parts: by the
+        /// replicas, or below if the read stays local.
         processAndOptimizeTextIndexFunctions(
             stack,
             nodes,
             optimization_settings.direct_read_from_text_index,
-            /*defer_direct_read_to_replicas=*/ optimization_settings.enable_parallel_replicas,
+            /*keep_read_filters_as_written=*/ optimization_settings.enable_parallel_replicas,
             optimization_settings.find_single_node_read,
             extra_settings);
 
@@ -529,9 +529,10 @@ void optimizeTreeSecondPass(
 
     applyParallelReplicas(query_plan, nodes, optimization_settings, extra_settings);
 
-    /// The direct read from a text index for the reads that have stayed local. A shipped read is not in the plan anymore:
-    /// each replica applies it when it optimizes the plan fragment, and the local replica when its plan is optimized.
-    if (optimization_settings.direct_read_from_text_index && optimization_settings.enable_parallel_replicas)
+    /// The text index rewrite of the filters of the reads that have stayed local, which the results depend on, and the
+    /// direct read. A shipped read is not in the plan anymore: each replica rewrites its filters when it optimizes the plan
+    /// fragment, and so does the local replica when its plan is optimized.
+    if (optimization_settings.enable_parallel_replicas)
     {
         traverseQueryPlan(stack, root,
             [&](auto &)
@@ -539,8 +540,8 @@ void optimizeTreeSecondPass(
                 processAndOptimizeTextIndexFunctions(
                     stack,
                     nodes,
-                    /*direct_read_from_text_index=*/ true,
-                    /*defer_direct_read_to_replicas=*/ false,
+                    optimization_settings.direct_read_from_text_index,
+                    /*keep_read_filters_as_written=*/ false,
                     optimization_settings.find_single_node_read,
                     extra_settings);
             });

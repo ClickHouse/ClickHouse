@@ -1,5 +1,5 @@
--- Plan-based parallel replicas distribute a read that uses direct read from a text index: the initiator ships the read with the
--- text-search functions rewritten for the index, but without the direct read, which each replica applies when it optimizes the plan.
+-- Plan-based parallel replicas distribute a read that uses direct read from a text index: the initiator ships the filters of the
+-- read as written, and each replica rewrites them for the index and applies the direct read when it optimizes the plan.
 -- https://github.com/ClickHouse/ClickHouse/issues/116360
 
 DROP TABLE IF EXISTS t_text;
@@ -34,22 +34,16 @@ SELECT count(), sum(k) FROM t_text_lower PREWHERE hasToken(s, 'disk') WHERE hasT
 SELECT count(), sum(k) FROM t_text_lower WHERE hasToken(lower(s), 'ERROR');
 SELECT count(), sum(k) FROM t_text_lower WHERE hasToken(lower(s), 'error');
 
--- A replica does not find the functions rewritten for an index with another preprocessor, so the read stays local and keeps
--- the direct read, as `force_data_skipping_indices` requires.
+-- The replicas rewrite the filters of the read as a single server does, so every kind of text index is used there:
+-- another preprocessor, an array column, map values, a `Nullable` column. `force_data_skipping_indices` checks it.
 DROP TABLE IF EXISTS t_text_reverse;
 CREATE TABLE t_text_reverse (k UInt64, s String, INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = reverse(s)))
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1024;
 INSERT INTO t_text_reverse SELECT number, if(number % 3 = 0, 'Disk ERROR on node', 'all good') FROM numbers(100000);
-SELECT count(), sum(k) FROM t_text_reverse WHERE hasToken(s, 'ERROR') SETTINGS force_data_skipping_indices = 'idx';
--- Another index of the table does not matter, only the one the read uses.
-ALTER TABLE t_text_reverse ADD COLUMN s2 String DEFAULT s, ADD INDEX idx2 s2 TYPE text(tokenizer = 'splitByNonAlpha');
-ALTER TABLE t_text_reverse MATERIALIZE COLUMN s2 SETTINGS mutations_sync = 2;
-ALTER TABLE t_text_reverse MATERIALIZE INDEX idx2 SETTINGS mutations_sync = 2;
-SELECT count() > 0 FROM (EXPLAIN SELECT count() FROM t_text_reverse WHERE hasToken(s2, 'ERROR')) WHERE explain LIKE '%ReadFromParallelReplicas%';
-SELECT count(), sum(k) FROM t_text_reverse WHERE hasToken(s2, 'ERROR') SETTINGS force_data_skipping_indices = 'idx2';
+SELECT count() > 0 FROM (EXPLAIN SELECT count() FROM t_text_reverse WHERE hasToken(s, 'ERROR')) WHERE explain LIKE '%ReadFromParallelReplicas%';
+SELECT count(), sum(k) FROM t_text_reverse WHERE hasToken(s, 'ERROR') SETTINGS force_data_skipping_indices = 'idx', log_comment = '06135_replicas';
 DROP TABLE t_text_reverse;
 
--- Nor for an array column, whose preprocessor is applied through `arrayMap`.
 DROP TABLE IF EXISTS t_text_array;
 CREATE TABLE t_text_array (k UInt64, s Array(String), INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(s)))
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1024;
@@ -57,18 +51,16 @@ INSERT INTO t_text_array SELECT number, [if(number % 3 = 0, 'Disk ERROR on node'
 SELECT count(), sum(k) FROM t_text_array WHERE hasAllTokens(s, 'ERROR') SETTINGS force_data_skipping_indices = 'idx';
 DROP TABLE t_text_array;
 
--- Array needles are taken as they are: the replicas use the index for the rewritten function as well.
 SELECT count(), sum(k) FROM t_text_lower WHERE hasAnyTokens(s, ['error', 'ERROR']) SETTINGS force_data_skipping_indices = 'idx';
 
--- An index on map values keeps the read local: the rewrite gives the function an array needle. The direct read of a map
--- value is only a hint, so it needs `query_plan_text_index_add_hint`: without the direct read the read is shipped, and the
--- replicas do not match the rewritten function to the index, the same as before this change.
+-- Also without the direct read: the direct read of a map value is only a hint, which `query_plan_text_index_add_hint` turns off.
 DROP TABLE IF EXISTS t_text_map;
 CREATE TABLE t_text_map (k UInt64, m Map(String, String), INDEX idx mapValues(m) TYPE text(tokenizer = 'splitByNonAlpha'))
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1024;
 INSERT INTO t_text_map SELECT number, map('key', if(number % 3 = 0, 'disk error', 'all good')) FROM numbers(100000);
+SELECT count(), sum(k) FROM t_text_map WHERE hasAllTokens(m['key'], 'error') SETTINGS force_data_skipping_indices = 'idx';
 SELECT count(), sum(k) FROM t_text_map WHERE hasAllTokens(m['key'], 'error')
-SETTINGS force_data_skipping_indices = 'idx', query_plan_text_index_add_hint = 1;
+SETTINGS force_data_skipping_indices = 'idx', query_plan_text_index_add_hint = 0;
 DROP TABLE t_text_map;
 
 -- A function written on `lower(s)` without the tokenizer of the index uses its own tokenizer, not the one of the index.
@@ -81,7 +73,7 @@ SELECT groupArray(k) FROM t_text_ngrams WHERE NOT hasAnyTokens(lower(s), ['error
 SELECT groupArray(k) FROM t_text_ngrams WHERE hasAnyTokens(lower(s), ['error']) SETTINGS use_skip_indexes = 0;
 DROP TABLE t_text_ngrams;
 
--- The function on the preprocessed `Nullable` column is not read directly: the direct read does not keep the NULLs.
+-- A `Nullable` column: the same rows as without parallel replicas.
 DROP TABLE IF EXISTS t_text_nullable;
 CREATE TABLE t_text_nullable (k UInt8, s Nullable(String), INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(s)))
 ENGINE = MergeTree ORDER BY k;
