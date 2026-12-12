@@ -95,10 +95,16 @@ static DatabasePtr tryGetDatabase(const String & database_name, bool if_exists)
     return if_exists ? DatabaseCatalog::instance().tryGetDatabase(database_name) : DatabaseCatalog::instance().getDatabase(database_name);
 }
 
+/// Whether a stored definition is of a table with an engine, not of a view, a dictionary or a table function.
+static bool isTableWithEngine(const ASTCreateQuery & create)
+{
+    return !create.isView() && !create.is_dictionary && !create.as_table_function && create.storage && create.storage->engine;
+}
+
 /// Whether a table that failed to load can be dropped by its definition, i.e. its DROP involves only its own data directory.
 static bool canBeDroppedWithoutLoading(const ASTCreateQuery & create, const ContextPtr & context)
 {
-    if (create.isView() || create.is_dictionary || create.as_table_function || !create.storage || !create.storage->engine)
+    if (!isTableWithEngine(create))
         return false;
 
     const auto & storages = StorageFactory::instance().getAllStorages();
@@ -216,13 +222,19 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
 
     auto ddl_guard = (!query.no_ddl_lock ? DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, nullptr) : nullptr);
 
-    if (query.kind == ASTDropQuery::Kind::Drop && !query.if_empty && !context_->getCurrentTransaction())
+    bool is_drop = query.kind == ASTDropQuery::Kind::Drop && !query.if_empty;
+    if ((is_drop || query.kind == ASTDropQuery::Kind::Detach) && !context_->getCurrentTransaction())
     {
         if (auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name))
         {
             auto create_query = database->tryGetCreateQueryOfTableFailedToLoad(table_id.table_name);
-            if (create_query && canBeDroppedWithoutLoading(create_query->as<const ASTCreateQuery &>(), getContext()))
-                return executeToTableFailedToLoad(context_, query, database, create_query->as<const ASTCreateQuery &>(), db, uuid_to_wait);
+            if (create_query)
+            {
+                const auto & create = create_query->as<const ASTCreateQuery &>();
+                /// DETACH does not touch the data, so it needs no support from the engine.
+                if (is_drop ? canBeDroppedWithoutLoading(create, getContext()) : isTableWithEngine(create))
+                    return executeToTableFailedToLoad(context_, query, database, create, db, uuid_to_wait);
+            }
         }
     }
 
@@ -510,7 +522,7 @@ BlockIO InterpreterDropQuery::executeToTableFailedToLoad(
 
     const auto & settings = getContext()->getSettingsRef();
 
-    if (create.storage->engine->name.ends_with("MergeTree"))
+    if (query.kind == ASTDropQuery::Kind::Drop && create.storage->engine->name.ends_with("MergeTree"))
     {
         size_t max_table_size_to_drop = settings[Setting::max_table_size_to_drop].changed ? settings[Setting::max_table_size_to_drop].value
                                                                                             : getContext()->getMaxTableSizeToDrop();
@@ -523,14 +535,28 @@ BlockIO InterpreterDropQuery::executeToTableFailedToLoad(
                 max_table_size_to_drop);
     }
 
-    bool check_ref_deps = settings[Setting::check_referential_table_dependencies];
-    bool check_loading_deps = !check_ref_deps && settings[Setting::check_table_dependencies];
-    DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
-    StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(table_id, context_, is_drop_or_detach_database);
+    bool removes_table = query.kind == ASTDropQuery::Kind::Drop || query.permanently;
+    bool check_ref_deps = removes_table && settings[Setting::check_referential_table_dependencies];
+    bool check_loading_deps = removes_table && !check_ref_deps && settings[Setting::check_table_dependencies];
+    if (removes_table)
+    {
+        DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
+        StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(table_id, context_, is_drop_or_detach_database);
+    }
 
     context_->onQueryExecutionStarted();
-    DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
-    NamedCollectionFactory::instance().removeDependencies(table_id);
+    if (removes_table)
+    {
+        DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
+        NamedCollectionFactory::instance().removeDependencies(table_id);
+    }
+
+    if (query.kind == ASTDropQuery::Kind::Detach)
+    {
+        database->detachTableFailedToLoad(context_, table_id.table_name, query.permanently);
+        return {};
+    }
+
     database->dropTableFailedToLoad(context_, table_id.table_name, query.sync);
 
     db = database;

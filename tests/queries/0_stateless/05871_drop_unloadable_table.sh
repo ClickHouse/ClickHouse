@@ -4,7 +4,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# A table whose loading fails at startup can still be dropped. Every clickhouse-local run below is a restart.
+# A table whose loading fails at startup can still be dropped or detached. Every clickhouse-local run below is a restart.
 
 data_dir="${CLICKHOUSE_TMP}/data_${CLICKHOUSE_DATABASE}"
 rm -rf "$data_dir"
@@ -18,6 +18,8 @@ uuid=$(local_run --query "
     CREATE DATABASE d;
     CREATE TABLE d.broken (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS object_shared_data_serialization_version = 'advanced';
     INSERT INTO d.broken VALUES (1);
+    CREATE TABLE d.detach_broken (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS object_shared_data_serialization_version = 'advanced';
+    INSERT INTO d.detach_broken VALUES (2);
     CREATE TABLE d.set_broken (x UInt64) ENGINE = Set SETTINGS persistent = 0;
     CREATE TABLE memory_broken (x UInt8) ENGINE = Memory SETTINGS max_rows_to_keep = 100;
     CREATE TABLE d.inc_source (k UInt64) ENGINE = MergeTree ORDER BY k
@@ -32,6 +34,7 @@ sed -i "s/'advanced'/'from_a_newer_version'/" "$(find "$data_dir/store" -name 'b
 sed -i "s/max_rows_to_keep = 100/max_rows_to_keep = 'from_a_newer_version'/" "$(find "$data_dir/store" -name 'memory_broken.sql')"
 sed -i "s/persistent = 0/persistent = 'from_a_newer_version'/" "$(find "$data_dir/store" -name 'set_broken.sql')"
 sed -i "s/'advanced'/'from_a_newer_version'/" "$(find "$data_dir/store" -name 'inc_source.sql')"
+sed -i "s/'advanced'/'from_a_newer_version'/" "$(find "$data_dir/store" -name 'detach_broken.sql')"
 
 local_run --query "
     SELECT * FROM d.broken; -- { serverError ASYNC_LOAD_WAIT_FAILED }
@@ -46,8 +49,15 @@ local_run --query "
     DROP TABLE d.inc_source SYNC;
     -- Set does not support dropping without loading.
     DROP TABLE d.set_broken SYNC; -- { serverError ASYNC_LOAD_WAIT_FAILED }
+    -- A table that failed to load can be detached, whatever its engine, and ATTACH loads it again.
+    DETACH TABLE d.set_broken;
+    DETACH TABLE memory_broken;
+    DETACH TABLE d.detach_broken PERMANENTLY;
+    SELECT table, is_permanently FROM system.detached_tables WHERE database = 'd' ORDER BY table;
+    ATTACH TABLE d.detach_broken; -- { serverError BAD_ARGUMENTS }
 "
 sed -i "s/persistent = 'from_a_newer_version'/persistent = 0/" "$(find "$data_dir/store" -name 'set_broken.sql')"
+sed -i "s/'from_a_newer_version'/'advanced'/" "$(find "$data_dir/store" -name 'detach_broken.sql')"
 
 # The user may drop d.broken only.
 users_xml="$(realpath "${CLICKHOUSE_TMP}")/users_${CLICKHOUSE_DATABASE}.xml"
@@ -67,6 +77,7 @@ cat > "$users_xml" <<'EOF'
 </clickhouse>
 EOF
 local_run --query "
+    DETACH TABLE memory_broken; -- { serverError ACCESS_DENIED }
     DROP TABLE memory_broken SYNC; -- { serverError ACCESS_DENIED }
     SET max_table_size_to_drop = 0;
     DROP TABLE d.broken SYNC;
@@ -79,6 +90,8 @@ local_run --query "
     CREATE TABLE d.broken (s String) ENGINE = Memory;
     CREATE TABLE memory_broken (x UInt8) ENGINE = Memory;
     DROP TABLE d.set_broken SYNC;
+    ATTACH TABLE d.detach_broken;
+    SELECT x FROM d.detach_broken;
     SELECT database, name FROM system.tables WHERE name IN ('broken', 'memory_broken') ORDER BY name;
 "
 ls "$data_dir/metadata_dropped" | wc -l

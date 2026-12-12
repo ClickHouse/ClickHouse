@@ -198,6 +198,11 @@ void IDatabase::dropTableFailedToLoad(ContextPtr /*context*/, const String & /*n
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot drop a table that failed to load in Database{}", getEngineName());
 }
 
+void IDatabase::detachTableFailedToLoad(ContextPtr /*context*/, const String & /*name*/, bool /*permanently*/)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot detach a table that failed to load in Database{}", getEngineName());
+}
+
 void IDatabase::attachTable(ContextPtr /* context */, const String & /*name*/, const StoragePtr & /*table*/, [[maybe_unused]] const String & relative_table_path) /// NOLINT
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "There is no ATTACH TABLE query for Database{}", getEngineName());

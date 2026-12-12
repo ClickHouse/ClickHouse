@@ -311,6 +311,9 @@ public:
     /// Drops a table for which `tryGetCreateQueryOfTableFailedToLoad` returns its definition.
     virtual void dropTableFailedToLoad(ContextPtr context, const String & name, bool sync);
 
+    /// Detaches a table for which `tryGetCreateQueryOfTableFailedToLoad` returns its definition.
+    virtual void detachTableFailedToLoad(ContextPtr context, const String & name, bool permanently);
+
     /// Waits for the database to be started up, i.e. task returned by `startupDatabaseAsync()` is done
     virtual void waitDatabaseStarted() const {}
 

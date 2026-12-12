@@ -299,6 +299,30 @@ void DatabaseAtomic::dropTableFailedToLoad(ContextPtr /*context*/, const String 
     DatabaseCatalog::instance().enqueueDroppedTableCleanup(table_id, nullptr, db_disk, table_metadata_path_drop, /*ignore_delay*/ true);
 }
 
+void DatabaseAtomic::detachTableFailedToLoad(ContextPtr /*context*/, const String & table_name, bool permanently)
+{
+    if (permanently)
+        waitDatabaseStarted();
+    auto create_query = tryGetCreateQueryOfTableFailedToLoad(table_name);
+    if (!create_query)
+        throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table {}.{} doesn't exist", backQuote(getDatabaseName()), backQuote(table_name));
+
+    SnapshotDetachedTable snapshot{
+        .database = getDatabaseName(),
+        .table = table_name,
+        .uuid = create_query->as<const ASTCreateQuery &>().uuid,
+        .metadata_path = getObjectMetadataPath(table_name),
+        .is_permanently = false};
+    {
+        std::lock_guard lock(mutex);
+        snapshot_detached_tables.emplace(table_name, std::move(snapshot));
+        eraseAsyncLoadState(table_name);
+    }
+
+    if (permanently)
+        markTableDetachedPermanently(table_name);
+}
+
 void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_name, IDatabase & to_database,
                                  const String & to_table_name, bool exchange, bool dictionary)
     TSA_NO_THREAD_SAFETY_ANALYSIS   /// TSA does not support conditional locking
