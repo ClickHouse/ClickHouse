@@ -202,7 +202,10 @@ TextIndexAnalyzer::TextIndexAnalyzer(const MergeTreeIndexConditionText & conditi
         for (const auto & automaton : query->getPatternAutomata())
         {
             if (automaton)
+            {
+                pattern_automata.push_back(automaton.get());
                 pattern_cursors.emplace_back(*automaton);
+            }
             else
                 all_patterns_have_automata = false;
         }
@@ -211,7 +214,10 @@ TextIndexAnalyzer::TextIndexAnalyzer(const MergeTreeIndexConditionText & conditi
     /// Prefix and exact literals already have a cheaper contiguous block-range scan.
     /// Infix patterns without a rejecting prefix retain the SIMD literal filter.
     if (!all_patterns_have_automata || !has_general_pattern)
+    {
+        pattern_automata.clear();
         pattern_cursors.clear();
+    }
 }
 
 TextIndexDictionaryDFA::Cursor::Result TextIndexAnalyzer::nextPatternToken(std::string_view token, String & lower_bound)
