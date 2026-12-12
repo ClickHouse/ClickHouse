@@ -357,7 +357,8 @@ Escape special symbols in filenames created for subcolumns of Variant data type 
     DECLARE(Bool, share_nested_offsets, true, R"(
 When enabled (default), Array columns with dotted names that share a common prefix (e.g. n.a and n.b)
 are treated as part of a Nested structure: they share a single offsets file on disk (e.g. n.size0),
-and their array sizes are validated to be equal during INSERT.
+and their array sizes are validated to be equal during INSERT. As n.size0 names the shared array sizes,
+no Array column can be named n.size0 then.
 When disabled, each Array column gets its own independent offset file, dotted names carry no special
 semantics, and a scalar column may coexist with dotted Array columns sharing the same prefix
 (e.g. n UInt32 alongside n.a Array(String)). This setting is immutable after table creation.
@@ -964,6 +965,13 @@ ALTER TABLE tab MODIFY SETTING exclude_materialize_skip_indexes_on_merge = '';
 ```
 )", 0, \
         {"25.10", "", "", "New setting."}) \
+    DECLARE(Bool, merge_text_indexes_and_projections_on_delete_only_merges, true, R"(
+When enabled, merges that can only delete source rows (e.g. merges in `ReplacingMergeTree` and `CollapsingMergeTree`,
+merges applying lightweight deletes or `TTL ... DELETE`) merge text indexes and projections with the `_part_offset` column
+instead of rebuilding them for the resulting part. A text index of a column is still built for the resulting part
+when a vertical merge keeps at most a tenth of the source rows.
+)", 0, \
+        {"26.12", false, true, "New setting to merge text indexes and projections with the `_part_offset` column instead of rebuilding them in merges that can only delete rows"}) \
     DECLARE(NonZeroUInt64, text_index_dictionary_block_size, 8192, R"(
 Default dictionary block size for text indexes.
 Can be overridden by explicit `dictionary_block_size` index argument.
@@ -994,10 +1002,11 @@ Can be overridden by explicit `posting_list_codec` index argument.
 )", 0, \
         {"26.11", "none", "pfor", "Use the `pfor` posting list codec for text indexes by default"}, \
         {"26.6", "none", "none", "New setting"}) \
-    DECLARE(Bool, allow_experimental_text_index_phrase_search, false, R"(
-Allow creating text indexes with the experimental `support_phrase_search` argument
+    DECLARE_WITH_ALIAS(Bool, enable_text_index_phrase_search, true, R"(
+Allow creating text indexes with the `support_phrase_search` argument,
 which stores token positions to support exact phrase matching.
-)", EXPERIMENTAL, \
+)", BETA, allow_experimental_text_index_phrase_search, \
+        {"26.12", false, true, "Make phrase search Beta and enable it by default. Added an alias for setting `allow_experimental_text_index_phrase_search`."}, \
         {"26.7", false, false, "New setting"}) \
     DECLARE(MergeTreeTextIndexSerializationVersion, text_index_serialization_version, MergeTreeTextIndexSerializationVersion::V2_WithPositions, R"(
 The preferred on-disk serialization format version for writing text indexes.
@@ -3166,6 +3175,9 @@ All foreground operations that would modify the table are rejected: inserts, mut
 (`ATTACH`/`MOVE`/`DROP`/`DROP DETACHED`/`FETCH`/`REPLACE PARTITION`, as well as `MOVE PARTITION ... TO TABLE` targeting this table). Operations
 that do not modify the table's data, such as `FREEZE`/`UNFREEZE` and `FORGET PARTITION`, remain allowed.
 
+Since version 26.12, a `RESTORE` of data into the table is rejected as well. Only a `RESTORE` with the setting
+`create_table = 'create'` is allowed, because it creates the table. Use that setting to restore a backup of a read-only table.
+
 Background work that modifies table data is not scheduled: regular merges, TTL merges (`DELETE`/`MOVE`/recompression), recompression merges, background mutations,
 and background part moves are all suppressed. As a consequence, a table with a TTL no longer reclaims or moves its expired data while this setting
 is enabled. Cleanup is stopped, waiting for an active cleanup iteration to finish. The asynchronous loading of outdated (inactive) parts that a
@@ -3811,7 +3823,7 @@ void MergeTreeSettings::dumpToSystemMergeTreeSettingsColumns(MutableColumnsAndCo
         res_columns[col++]->insert(setting.getDescription());
         Field min;
         Field max;
-        std::vector<Field> disallowed_values;
+        VectorWithMemoryTracking<Field> disallowed_values;
         SettingConstraintWritability writability = SettingConstraintWritability::WRITABLE;
         constraints.get(*this, setting_name, min, max, disallowed_values, writability);
 

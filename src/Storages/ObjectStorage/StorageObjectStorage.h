@@ -204,8 +204,8 @@ public:
         const std::shared_ptr<DataLake::ICatalog> & catalog,
         const StorageID & storage_id);
 
-    /// No object storage engine removes rows in `OPTIMIZE`, so the modifiers that ask for it are refused.
-    static void checkOptimizeModifiers(bool deduplicate, bool cleanup, const String & engine_name);
+    /// `OPTIMIZE` of an object storage table compacts the whole table and removes no rows, so the modifiers that ask otherwise are refused.
+    static void checkOptimizeModifiers(const ASTPtr & partition, bool deduplicate, bool cleanup, const String & engine_name);
 
     /// True when the target commits the refresh cursor atomically with the data (Iceberg on a CAS catalog),
     /// so the refresh reads/persists the cursor here instead of in the Keeper znode.

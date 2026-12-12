@@ -466,7 +466,7 @@ static void appendAggregateFunctions(
     {
         const auto & aggregate = aggregates[i];
         const auto & match = matched_aggregates[i];
-        auto type = std::make_shared<DataTypeAggregateFunction>(aggregate.function, match.argument_types, aggregate.parameters);
+        auto type = make_intrusive<DataTypeAggregateFunction>(aggregate.function, match.argument_types, aggregate.parameters);
 
         /// The type of the state stored in the projection, as the aggregation header builds it. It can differ from the
         /// query's (e.g. `quantile(0.3)` in projection and `quantile(0.5)` in query), and then the cast below makes
@@ -475,7 +475,7 @@ static void appendAggregateFunctions(
         if (!input)
             input = &proj_dag.addInput(
                 match.description->column_name,
-                std::make_shared<DataTypeAggregateFunction>(match.description->function, match.argument_types, match.description->parameters));
+                make_intrusive<DataTypeAggregateFunction>(match.description->function, match.argument_types, match.description->parameters));
 
         const auto * node = input;
 
@@ -1299,7 +1299,7 @@ static Block makeBlockFromStatistics(
 
         block.insert(ColumnWithTypeAndName(
             std::move(column),
-            std::make_shared<DataTypeAggregateFunction>(function, function->getArgumentTypes(), stats_aggregate.aggregate->parameters),
+            make_intrusive<DataTypeAggregateFunction>(function, function->getArgumentTypes(), stats_aggregate.aggregate->parameters),
             stats_aggregate.aggregate->column_name));
     }
 
@@ -1639,7 +1639,10 @@ UseProjectionsResult optimizeUseAggregateProjections(
 
                 size_t parent_reading_marks = parent_reading_select_result->selected_marks;
                 if (candidate.projection == hypothetical_projection)
+                {
                     hypothetical->outcome.forced = relax_projection_checks && candidate.sum_marks > parent_reading_marks;
+                    hypothetical->outcome.parent_marks = parent_reading_marks;
+                }
                 if (!relax_projection_checks && candidate.sum_marks > parent_reading_marks)
                 {
                     auto message = PreformattedMessage::create(
@@ -1777,7 +1780,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
 
         Block block_with_count{
             {createSingleCountStateColumn(agg_count, exact_count),
-             std::make_shared<DataTypeAggregateFunction>(agg_count, DataTypes{}, Array{}),
+             make_intrusive<DataTypeAggregateFunction>(agg_count, DataTypes{}, Array{}),
              candidates.only_count_column}};
 
         /// The exact count optimization may modify the `ReadFromMergeTree` to use `ReadFromPreparedSource`.
