@@ -12509,7 +12509,7 @@ Enable table function `eval`.
         {"26.11", false, false, "Added an alias for setting `allow_experimental_eval_table_function`."}, \
         {"26.7", false, false, "New setting to enable the experimental table function `eval`."}) \
     DECLARE(Bool, allow_experimental_modify_sorting_key, false, R"(
-Allows `ALTER TABLE ... MODIFY ORDER BY` to change the sorting key of a `MergeTree` table to an arbitrary expression, and enables `ALTER TABLE ... MODIFY PRIMARY KEY`.
+Allows `ALTER TABLE ... MODIFY ORDER BY` to change the sorting key of a table of any engine of the `MergeTree` family (such as `ReplacingMergeTree` or `SummingMergeTree`, and the `Replicated` ones) to an arbitrary expression, and enables `ALTER TABLE ... MODIFY PRIMARY KEY`.
 
 Without this setting, `MODIFY ORDER BY` can only append expressions over columns added by the same `ALTER` to the sorting key, and the primary key cannot be changed.
 
