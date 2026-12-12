@@ -43,6 +43,13 @@ public:
         const MarkRanges * readable_ranges,
         const IndexReadTask * index_read_task);
     void read(size_t mark, size_t current_granule_num, MergeTreeIndexBulkGranulesPtr & granules);
+
+    /// Read up to `max_granules` consecutive granules starting from the index mark `mark_begin` using bulk
+    /// deserialization, and append them to `granules` under the numbers starting from `first_granule_num`.
+    /// Returns the number of granules read. It is less than `max_granules` when the granules hold enough
+    /// values for one batch, see `IMergeTreeIndexBulkGranules::deserializeBinaryBulk`.
+    [[nodiscard]] size_t readRange(size_t mark_begin, size_t max_granules, size_t first_granule_num, IMergeTreeIndexBulkGranules & granules);
+
     void adjustRightMark(size_t right_mark);
     void prefetchBeginOfRange(size_t from_mark, Priority priority);
     const StreamMap & getStreams() { return streams; }
