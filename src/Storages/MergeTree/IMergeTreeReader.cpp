@@ -264,7 +264,20 @@ bool IMergeTreeReader::isOnlyNestedLeafDroppedByPendingMutation(size_t pos) cons
 
     const auto & column = columns_to_read[pos];
     bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
-    return !alter_conversions->isColumnDropped(column.getNameInStorage(), share_nested) && isNestedLeafDropped(column);
+    if (alter_conversions->isColumnDropped(column.getNameInStorage(), share_nested) || !isNestedLeafDropped(column))
+        return false;
+
+    /// The shared sizes are kept for the siblings of the dropped leaf. The mutation removes them together with the last
+    /// member of the group, so when no member survives, they are stale too and the leaf is read as an ordinary dropped column.
+    for (const auto & part_column : data_part_info_for_read->getColumns())
+    {
+        auto split = Nested::splitName(part_column.name);
+        if (!split.second.empty() && split.first == column.getNameInStorage()
+            && !alter_conversions->isColumnDropped(part_column.name, share_nested))
+            return true;
+    }
+
+    return false;
 }
 
 bool IMergeTreeReader::isSystemColumnInvalidated(size_t pos) const

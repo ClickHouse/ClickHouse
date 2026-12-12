@@ -45,3 +45,42 @@ ALTER TABLE t_readd_nested_tuple DELETE WHERE 0 SETTINGS mutations_sync = 2;
 SELECT 'tuple, after it materialized', `n.a`, `n.d` FROM t_readd_nested_tuple;
 
 DROP TABLE t_readd_nested_tuple;
+
+-- No member of the group survives the drop (the only leaf, or all of them): the old lengths must not be kept.
+DROP TABLE IF EXISTS t_readd_nested_only;
+CREATE TABLE t_readd_nested_only (id UInt64, `n.d` Array(String))
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO t_readd_nested_only VALUES (1, ['old1', 'old2']);
+
+SYSTEM STOP MERGES t_readd_nested_only;
+ALTER TABLE t_readd_nested_only DROP COLUMN `n.d` SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_readd_nested_only ADD COLUMN `n.d` Array(String);
+
+SELECT 'only leaf, while the drop is pending', `n.d` FROM t_readd_nested_only;
+
+SYSTEM START MERGES t_readd_nested_only;
+ALTER TABLE t_readd_nested_only DELETE WHERE 0 SETTINGS mutations_sync = 2;
+
+SELECT 'only leaf, after it materialized', `n.d` FROM t_readd_nested_only;
+
+DROP TABLE t_readd_nested_only;
+
+DROP TABLE IF EXISTS t_readd_nested_all;
+CREATE TABLE t_readd_nested_all (id UInt64, `n.a` Array(String), `n.d` Array(String))
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO t_readd_nested_all VALUES (1, ['a', 'b'], ['old1', 'old2']);
+
+SYSTEM STOP MERGES t_readd_nested_all;
+ALTER TABLE t_readd_nested_all DROP COLUMN `n.a`, DROP COLUMN `n.d` SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_readd_nested_all ADD COLUMN `n.a` Array(String), ADD COLUMN `n.d` Array(String);
+
+SELECT 'all leaves, while the drop is pending', `n.a`, `n.d` FROM t_readd_nested_all;
+
+SYSTEM START MERGES t_readd_nested_all;
+ALTER TABLE t_readd_nested_all DELETE WHERE 0 SETTINGS mutations_sync = 2;
+
+SELECT 'all leaves, after it materialized', `n.a`, `n.d` FROM t_readd_nested_all;
+
+DROP TABLE t_readd_nested_all;
