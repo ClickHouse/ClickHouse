@@ -299,7 +299,9 @@ static bool canBeDeserializedFromFixed(const DataTypePtr & target_type, size_t f
         case TypeIndex::Int128: [[fallthrough]];
         case TypeIndex::UInt128: [[fallthrough]];
         case TypeIndex::Int256: [[fallthrough]];
-        case TypeIndex::UInt256:
+        case TypeIndex::UInt256: [[fallthrough]];
+        case TypeIndex::Int512: [[fallthrough]];
+        case TypeIndex::UInt512:
             return target_type->getSizeOfValueInMemory() == fixed_size;
         default:
             return false;
@@ -443,6 +445,8 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 return createDecimalDeserializeFn<DataTypeDecimal128>(root_node, target_type, false);
             if (target.isDecimal256())
                 return createDecimalDeserializeFn<DataTypeDecimal256>(root_node, target_type, false);
+            if (target.isDecimal512())
+                return createDecimalDeserializeFn<DataTypeDecimal512>(root_node, target_type, false);
             if (target.isDateTime64())
                 return createDecimalDeserializeFn<DataTypeDateTime64>(root_node, target_type, false);
             if (target.isTime64())
@@ -968,6 +972,8 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 return createDecimalDeserializeFn<DataTypeDecimal128>(root_node, target_type, true);
             if (target.isDecimal256())
                 return createDecimalDeserializeFn<DataTypeDecimal256>(root_node, target_type, true);
+            if (target.isDecimal512())
+                return createDecimalDeserializeFn<DataTypeDecimal512>(root_node, target_type, true);
             if (target.isDateTime64())
                 return createDecimalDeserializeFn<DataTypeDateTime64>(root_node, target_type, true);
             break;
@@ -1816,43 +1822,43 @@ DataTypePtr AvroSchemaReader::avroNodeToDataTypeImpl(const avro::NodePtr & node,
         {
             auto logical_type = node->logicalType();
             if (logical_type.type() == avro::LogicalType::DATE)
-                return {std::make_shared<DataTypeDate32>()};
+                return {make_intrusive<DataTypeDate32>()};
             if (logical_type.type() == avro::LogicalType::TIME_MILLIS)
-                return {std::make_shared<DataTypeTime64>(3)};
+                return {make_intrusive<DataTypeTime64>(3)};
 
-            return {std::make_shared<DataTypeInt32>()};
+            return {make_intrusive<DataTypeInt32>()};
         }
         case avro::Type::AVRO_LONG:
         {
             auto logical_type = node->logicalType();
             if (logical_type.type() == avro::LogicalType::TIMESTAMP_MILLIS)
-                return {std::make_shared<DataTypeDateTime64>(3)};
+                return {make_intrusive<DataTypeDateTime64>(3)};
             if (logical_type.type() == avro::LogicalType::TIMESTAMP_MICROS)
-                return {std::make_shared<DataTypeDateTime64>(6)};
+                return {make_intrusive<DataTypeDateTime64>(6)};
             if (logical_type.type() == avro::LogicalType::TIME_MILLIS)
-                return {std::make_shared<DataTypeTime64>(3)};
+                return {make_intrusive<DataTypeTime64>(3)};
             if (logical_type.type() == avro::LogicalType::TIME_MICROS)
-                return {std::make_shared<DataTypeTime64>(6)};
+                return {make_intrusive<DataTypeTime64>(6)};
 
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         }
         case avro::Type::AVRO_BOOL:
             return DataTypeFactory::instance().get("Bool");
         case avro::Type::AVRO_FLOAT:
-            return std::make_shared<DataTypeFloat32>();
+            return make_intrusive<DataTypeFloat32>();
         case avro::Type::AVRO_DOUBLE:
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         case avro::Type::AVRO_STRING: [[fallthrough]];
         case avro::Type::AVRO_BYTES:
         {
             auto logical_type = node->logicalType();
             if (logical_type.type() == avro::LogicalType::UUID)
-                return std::make_shared<DataTypeUUID>();
+                return make_intrusive<DataTypeUUID>();
 
             if (logical_type.type() == avro::LogicalType::DECIMAL)
                 return createDecimal<DataTypeDecimal>(logical_type.precision(), logical_type.scale());
 
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         }
         case avro::Type::AVRO_ENUM:
         {
@@ -1861,14 +1867,14 @@ DataTypePtr AvroSchemaReader::avroNodeToDataTypeImpl(const avro::NodePtr & node,
                 EnumValues<Int8>::Values values;
                 for (int i = 0; i != static_cast<int>(node->names()); ++i)
                     values.emplace_back(node->nameAt(i), i);
-                return std::make_shared<DataTypeEnum8>(std::move(values));
+                return make_intrusive<DataTypeEnum8>(std::move(values));
             }
             if (node->names() < 32768)
             {
                 EnumValues<Int16>::Values values;
                 for (int i = 0; i != static_cast<int>(node->names()); ++i)
                     values.emplace_back(node->nameAt(i), i);
-                return std::make_shared<DataTypeEnum16>(std::move(values));
+                return make_intrusive<DataTypeEnum16>(std::move(values));
             }
 
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "ClickHouse supports only 8 and 16-bit Enum.");
@@ -1877,17 +1883,17 @@ DataTypePtr AvroSchemaReader::avroNodeToDataTypeImpl(const avro::NodePtr & node,
         {
             auto logical_type = node->logicalType();
             if (logical_type.type() == avro::LogicalType::UUID)
-                return std::make_shared<DataTypeUUID>();
+                return make_intrusive<DataTypeUUID>();
 
             if (logical_type.type() == avro::LogicalType::DECIMAL)
                 return createDecimal<DataTypeDecimal>(logical_type.precision(), logical_type.scale());
 
-            return std::make_shared<DataTypeFixedString>(node->fixedSize());
+            return make_intrusive<DataTypeFixedString>(node->fixedSize());
         }
         case avro::Type::AVRO_ARRAY:
-            return std::make_shared<DataTypeArray>(avroNodeToDataTypeImpl(node->leafAt(0), seen_names, allow_nullable_tuple_type));
+            return make_intrusive<DataTypeArray>(avroNodeToDataTypeImpl(node->leafAt(0), seen_names, allow_nullable_tuple_type));
         case avro::Type::AVRO_NULL:
-            return std::make_shared<DataTypeNothing>();
+            return make_intrusive<DataTypeNothing>();
         case avro::Type::AVRO_UNION:
         {
             // Treat union[T] as just T
@@ -1922,7 +1928,7 @@ DataTypePtr AvroSchemaReader::avroNodeToDataTypeImpl(const avro::NodePtr & node,
                 const auto & avro_node = node->leafAt(i);
                 nested_types.push_back(avroNodeToDataTypeImpl(avro_node, seen_names, allow_nullable_tuple_type));
             }
-            return std::make_shared<DataTypeVariant>(nested_types);
+            return make_intrusive<DataTypeVariant>(nested_types);
         }
         case avro::Type::AVRO_SYMBOLIC:
         {
@@ -1947,10 +1953,10 @@ DataTypePtr AvroSchemaReader::avroNodeToDataTypeImpl(const avro::NodePtr & node,
             }
 
             seen_names.erase(name);
-            return std::make_shared<DataTypeTuple>(nested_types, nested_names);
+            return make_intrusive<DataTypeTuple>(nested_types, nested_names);
         }
         case avro::Type::AVRO_MAP:
-            return std::make_shared<DataTypeMap>(avroNodeToDataTypeImpl(node->leafAt(0), seen_names, allow_nullable_tuple_type), avroNodeToDataTypeImpl(node->leafAt(1), seen_names, allow_nullable_tuple_type));
+            return make_intrusive<DataTypeMap>(avroNodeToDataTypeImpl(node->leafAt(0), seen_names, allow_nullable_tuple_type), avroNodeToDataTypeImpl(node->leafAt(1), seen_names, allow_nullable_tuple_type));
         default:
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Avro column {} is not supported for inserting.", nodeName(node));
     }

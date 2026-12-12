@@ -6,9 +6,9 @@
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapCache.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
+#include <Common/iota.h>
 
 #include <algorithm>
-#include <numeric>
 #include <random>
 #include <string>
 #include <vector>
@@ -661,7 +661,7 @@ TEST(DeleteBitmapTest, ClearInFilterOverDenseRows)
 {
     DeleteBitmap bm;
     std::vector<UInt64> rows(10'000);
-    std::iota(rows.begin(), rows.end(), 0);
+    iota(rows.data(), rows.size(), UInt64{0});
     bm.addMany(rows);
 
     std::vector<UInt8> whole(rows.size(), 1);

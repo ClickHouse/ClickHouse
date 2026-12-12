@@ -192,6 +192,10 @@ AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeF
             return createBigIntegerSchemaWithSerializeFn<Int256>(data_type, type_name_increment);
         case TypeIndex::UInt256:
             return createBigIntegerSchemaWithSerializeFn<UInt256>(data_type, type_name_increment);
+        case TypeIndex::Int512:
+            return createBigIntegerSchemaWithSerializeFn<Int512>(data_type, type_name_increment);
+        case TypeIndex::UInt512:
+            return createBigIntegerSchemaWithSerializeFn<UInt512>(data_type, type_name_increment);
         case TypeIndex::Date:
         {
             auto schema = avro::IntSchema();
@@ -280,6 +284,10 @@ AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeF
         case TypeIndex::Decimal256:
         {
             return createDecimalSchemaWithSerializeFn<DataTypeDecimal256>(data_type);
+        }
+        case TypeIndex::Decimal512:
+        {
+            return createDecimalSchemaWithSerializeFn<DataTypeDecimal512>(data_type);
         }
         case TypeIndex::String:
         {
@@ -382,7 +390,7 @@ AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeF
                 [nested_mapping](const IColumn & column, size_t row_num, avro::Encoder & encoder)
                 {
                     const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
-                    const ColumnArray::Offsets & offsets = column_array.getOffsets();
+                    ColumnArray::OffsetsView offsets = column_array.getOffsets();
                     size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
                     size_t next_offset = offsets[row_num];
                     size_t row_count = next_offset - offset;
@@ -527,7 +535,7 @@ AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeF
             {
                 const ColumnMap & column_map = assert_cast<const ColumnMap &>(column);
                 const ColumnArray & column_array = column_map.getNestedColumn();
-                const ColumnArray::Offsets & offsets = column_array.getOffsets();
+                ColumnArray::OffsetsView offsets = column_array.getOffsets();
                 size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
                 size_t next_offset = offsets[row_num];
                 size_t row_count = next_offset - offset;

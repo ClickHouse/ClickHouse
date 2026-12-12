@@ -188,6 +188,8 @@ void validateTableMetadata(const Poco::JSON::Object & metadata, const String & m
 
 Poco::JSON::Object::Ptr deepCopy(const Poco::JSON::Object::Ptr & object);
 
+/// The `manifest-list` of a snapshot that a writer builds on; writing on top of a snapshot that lists its `manifests` itself is not supported.
+String getManifestListPathForWrite(const Poco::JSON::Object::Ptr & snapshot);
 
 std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & iter);
 bool isIcebergVariantType(const DataTypePtr & type);
@@ -206,6 +208,9 @@ void validateIcebergTimeOfDayMicroseconds(Int64 microseconds);
 /// file (`write_format`), as the Avro writer cannot write the keys the way Iceberg requires.
 void checkIcebergTimeColumnsAreWritable(const ColumnMapper & column_mapper, const Block & header, const String & write_format);
 
+/// Whether `getAvroType` supports the type, i.e. a manifest partition field of this type can be written.
+bool canGetAvroType(const DataTypePtr & type);
+
 /// Spec: https://iceberg.apache.org/spec/?h=metadata.json#table-metadata-fields
 std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
     String path_location,
@@ -220,8 +225,14 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
 /// Returns the compression method.
 CompressionMethod setMetadataCompressionCodecProperty(Poco::JSON::Object::Ptr metadata_object, const ContextPtr & context);
 
+/// The default partition spec, an object with `spec-id` and `fields`. Throws ICEBERG_SPECIFICATION_VIOLATION if it can't be resolved.
+Poco::JSON::Object::Ptr getDefaultPartitionSpec(const Poco::JSON::Object::Ptr & metadata);
+
 /// Format version 1 requires `schema` (the current schema) and `partition-spec` (the default spec's fields) next to `schemas` and `partition-specs`.
 void setFormatVersion1SchemaAndPartitionSpec(Poco::JSON::Object::Ptr metadata);
+
+/// Version in a metadata file name: `N` of `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
+std::optional<Int32> tryGetMetadataFileVersion(const String & file_name);
 
 /// Parses the version out of a metadata file name: `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
 /// Any other name gets version -1, so the metadata file written after it gets version 0.

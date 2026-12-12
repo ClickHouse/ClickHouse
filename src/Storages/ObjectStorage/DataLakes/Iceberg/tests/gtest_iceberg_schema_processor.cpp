@@ -159,20 +159,20 @@ static String avroTypeToJson(DB::DataTypePtr type)
 TEST(IcebergAvroType, TimePartitionFieldType)
 {
     EXPECT_EQ(
-        avroTypeToJson(std::make_shared<DB::DataTypeTime>()),
+        avroTypeToJson(DB::make_intrusive<DB::DataTypeTime>()),
         R"({"logicalType":"time-micros","type":"long"})");
     EXPECT_EQ(
-        avroTypeToJson(std::make_shared<DB::DataTypeTime64>(6)),
+        avroTypeToJson(DB::make_intrusive<DB::DataTypeTime64>(6)),
         R"({"logicalType":"time-micros","type":"long"})");
 }
 
 TEST(IcebergAvroType, NullableTimePartitionFieldType)
 {
     EXPECT_EQ(
-        avroTypeToJson(std::make_shared<DB::DataTypeNullable>(std::make_shared<DB::DataTypeTime>())),
+        avroTypeToJson(DB::make_intrusive<DB::DataTypeNullable>(DB::make_intrusive<DB::DataTypeTime>())),
         R"(["null",{"logicalType":"time-micros","type":"long"}])");
     EXPECT_EQ(
-        avroTypeToJson(std::make_shared<DB::DataTypeNullable>(std::make_shared<DB::DataTypeTime64>(3))),
+        avroTypeToJson(DB::make_intrusive<DB::DataTypeNullable>(DB::make_intrusive<DB::DataTypeTime64>(3))),
         R"(["null",{"logicalType":"time-micros","type":"long"}])");
 }
 
@@ -667,7 +667,7 @@ TEST(IcebergSchemaProcessor, MetadataSchemaWithInitialDefaultReplacesIdenticalMa
     ASSERT_NE(dag, nullptr);
     EXPECT_NE(dag.get(), stale_dag.get());
 
-    auto type = std::make_shared<DB::DataTypeNullable>(std::make_shared<DB::DataTypeInt32>());
+    auto type = DB::make_intrusive<DB::DataTypeNullable>(DB::make_intrusive<DB::DataTypeInt32>());
     auto column = type->createColumn();
     column->insert(DB::Field(1));
     DB::Block block{{std::move(column), type, "i"}};
