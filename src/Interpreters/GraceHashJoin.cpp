@@ -1162,10 +1162,15 @@ bool GraceHashJoin::addToInMemoryJoin(const Block & block, JoinBuildContext cont
     return !refused && (hash_join->getRawByteCount() != raw_before || hash_join->getTotalRowCount() != rows_before);
 }
 
-std::optional<UInt32> GraceHashJoin::commonScatterHash(const Block & block) const
+bool GraceHashJoin::needsScatterHash() const
 {
     /// Without `spill_budget` nothing reads it, and once the bucket holds rows of two hashes no block changes that.
-    if (!spill_budget || bucket_scatter_hash.load(std::memory_order_relaxed) == mixed_scatter_hashes)
+    return spill_budget && bucket_scatter_hash.load(std::memory_order_relaxed) != mixed_scatter_hashes;
+}
+
+std::optional<UInt32> GraceHashJoin::commonScatterHash(const Block & block) const
+{
+    if (!needsScatterHash())
         return {};
     return JoinCommon::oneScatterHash(right_key_names, block);
 }
@@ -1360,6 +1365,18 @@ void GraceHashJoin::addBlockToJoinImpl(
     size_t bucket_index = current_bucket->idx;
     const bool parallel_load = source == RightBlockSource::ParallelBucketFile;
     Block current_block;
+    /// `commonScatterHash` of `current_block`, from the hashes of the scatter that made it.
+    std::optional<JoinCommon::ShardHash> scattered;
+    const auto scatter = [&](Block && from, const Buckets & to)
+    {
+        scattered.reset();
+        if (needsScatterHash())
+            scattered.emplace(JoinCommon::ShardHash{.shard = bucket_index, .hash = {}});
+        Blocks blocks = JoinCommon::scatterBlockByHash(right_key_names, std::move(from), to.size(), scattered ? &*scattered : nullptr);
+        flushBlocksToBuckets<JoinTableSide::Right>(blocks, to, bucket_index);
+        return std::move(blocks[bucket_index]);
+    };
+    const auto current_block_hash = [&] { return scattered ? scattered->hash : commonScatterHash(current_block); };
 
     /// The bucket count only grows. While it is still the initial one, every row in the file of a bucket was scattered there by
     /// this count, so all rows of a block read back from the file stay in the bucket. A split after the snapshot reroutes the
@@ -1369,11 +1386,7 @@ void GraceHashJoin::addBlockToJoinImpl(
         current_block = std::move(block);
     }
     else
-    {
-        Blocks blocks = JoinCommon::scatterBlockByHash(right_key_names, std::move(block), buckets_snapshot.size());
-        flushBlocksToBuckets<JoinTableSide::Right>(blocks, buckets_snapshot, bucket_index);
-        current_block = std::move(blocks[bucket_index]);
-    }
+        current_block = scatter(std::move(block), buckets_snapshot);
 
     if (current_block.rows() == 0)
         return;
@@ -1402,7 +1415,7 @@ void GraceHashJoin::addBlockToJoinImpl(
                 if (hash_join->tryAddBlockToJoin(current_block, context.callerChecksLimits(), spill_check)
                     != HashJoin::AddBlockResult::Refused)
                 {
-                    updateBucketScatterHash(commonScatterHash(current_block), /*stored=*/true);
+                    updateBucketScatterHash(current_block_hash(), /*stored=*/true);
                     if (!overflows())
                         return;
                     block_added = true;
@@ -1432,9 +1445,7 @@ void GraceHashJoin::addBlockToJoinImpl(
             if (block_added)
                 return;
             LOG_TRACE(log, "mismatch buckets size. previous:{}, current:{}", buckets_snapshot.size(), current_buckets.size());
-            Blocks blocks = JoinCommon::scatterBlockByHash(right_key_names, std::move(current_block), current_buckets.size());
-            flushBlocksToBuckets<JoinTableSide::Right>(blocks, current_buckets, bucket_index);
-            current_block = std::move(blocks[bucket_index]);
+            current_block = scatter(std::move(current_block), current_buckets);
         }
 
         if (taken_block)
@@ -1450,7 +1461,7 @@ void GraceHashJoin::addBlockToJoinImpl(
         }
 
         /// Only let the store refuse a block if the bucket can split. `CountOnly` still charges stored bytes to the spill budget.
-        const auto block_hash = commonScatterHash(current_block);
+        const auto block_hash = current_block_hash();
         const UInt64 scatter_hash = bucket_scatter_hash.load(std::memory_order_relaxed);
         const bool split_cannot_separate = block_hash && (scatter_hash == no_scatter_hash || scatter_hash == *block_hash);
         const bool can_split

@@ -214,6 +214,8 @@ private:
     /// Whether a split can make room in the bucket: the empty tables of its join leave room under the spill threshold and, in
     /// legacy mode, `max_bytes_in_join`, or the split frees memory. Requires the same locks as `memoryFreedBySplit`.
     bool splitCanMakeRoom() const;
+    /// Whether `bucket_scatter_hash` still needs the scatter hash of a block.
+    bool needsScatterHash() const;
     /// The scatter hash that all rows of `block` share, if they share one and `bucket_scatter_hash` still needs it.
     std::optional<UInt32> commonScatterHash(const Block & block) const;
     void updateBucketScatterHash(std::optional<UInt32> block_hash, bool stored);
