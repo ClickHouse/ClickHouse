@@ -148,6 +148,13 @@ public:
         if (requests.empty())
             system_vruntime = std::max(system_vruntime, max_vruntime);
         auto & state = *request->scheduling.state;
+        // A live query may not have had a queued request when the algorithm
+        // changed. Initialize its virtual runtime lazily in the new epoch.
+        if (state.fair.scheduler_epoch != epoch)
+        {
+            state.fair.scheduler_epoch = epoch;
+            state.fair.vruntime = 0.0;
+        }
         double effective_weight = updateEffectiveWeight(*request->scheduling.context, state);
         // Charge the declared cost plus any pending real-vs-estimate correction — folded here from
         // fair's own accumulator, independent of attained_cost; never negative, so vruntime only
@@ -211,6 +218,7 @@ public:
         system_vruntime = 0.0;
         max_vruntime = 0.0;
         next_seq = 0;
+        epoch = next_epoch.fetch_add(1, std::memory_order_relaxed);
     }
 
     [[nodiscard]] bool empty() const override { return requests.empty(); }
@@ -297,6 +305,8 @@ private:
     using Set = boost::intrusive::set<ResourceRequest, ResourceRequest::SchedulingHook, boost::intrusive::compare<ByKey>>;
 
     const CostUnit unit;
+    inline static std::atomic<UInt64> next_epoch{1};
+    UInt64 epoch = next_epoch.fetch_add(1, std::memory_order_relaxed);
     double system_vruntime = 0.0;
     // Max finish tag assigned so far (max `vstart + charge/weight` over pushed requests). At a
     // busy-period boundary system virtual time rolls forward to this (SFQ rollover; mirrors
@@ -692,11 +702,9 @@ public:
         algorithm = new_algorithm;
         algo = &algorithmFor(new_algorithm);
         algo->reset();
-        // `reset` restarts the `fair` system virtual time at 0, so the moved queries' vruntime restarts
-        // too; a stale projection would be counted twice. `attained_cost` is real service and is kept.
-        if (new_algorithm == SchedulerAlgorithm::Fair)
-            for (ResourceRequest & request : pending)
-                request.scheduling.state->fair.vruntime = 0.0;
+        // FairAlgorithm initializes every query's virtual runtime lazily in the
+        // new epoch, including queries that are not currently queued.
+        // attained_cost and outstanding service corrections are preserved.
         while (!pending.empty())
         {
             ResourceRequest & request = pending.front();
