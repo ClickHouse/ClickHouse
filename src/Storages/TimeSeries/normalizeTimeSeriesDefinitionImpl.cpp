@@ -97,31 +97,38 @@ namespace ErrorCodes
 
 namespace
 {
-    /// Applies `rewrite` to the expression of the `id_generator` setting, which is stored as a string.
-    /// The setting is rewritten only if the rewrite changed something. An unparsable expression is left as is.
+    /// The settings which hold an expression as a string (see `SettingFieldASTFunction`).
+    constexpr std::array<std::string_view, 4> expression_setting_names
+        = {"id_generator", "samples_partition_by", "recent_samples_partition_by", "tags_partition_by"};
+
+    /// Applies `rewrite` to the expressions of the settings which are stored as strings (`expression_setting_names`).
+    /// A setting is rewritten only if the rewrite changed something. An unparsable expression is left as is.
     template <typename Rewrite>
-    void rewriteIdGeneratorSetting(SettingsChanges & changes, Rewrite && rewrite)
+    void rewriteExpressionSettings(SettingsChanges & changes, Rewrite && rewrite)
     {
-        const Field * id_generator_field = changes.tryGet("id_generator");
-        if (!id_generator_field || (id_generator_field->getType() != Field::Types::String))
-            return;
+        for (const auto setting_name : expression_setting_names)
+        {
+            const Field * expression_field = changes.tryGet(setting_name);
+            if (!expression_field || (expression_field->getType() != Field::Types::String))
+                continue;
 
-        const auto & id_generator = id_generator_field->safeGet<String>();
-        Tokens tokens(id_generator.data(), id_generator.data() + id_generator.size());
-        IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-        Expected expected;
-        ASTPtr id_generator_ast;
-        if (!ParserFunction{}.parse(pos, id_generator_ast, expected) || !id_generator_ast || (pos->type != TokenType::EndOfStream))
-            return;
+            const auto & expression = expression_field->safeGet<String>();
+            Tokens tokens(expression.data(), expression.data() + expression.size());
+            IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+            Expected expected;
+            ASTPtr expression_ast;
+            if (!ParserFunction{}.parse(pos, expression_ast, expected) || !expression_ast || (pos->type != TokenType::EndOfStream))
+                continue;
 
-        if (rewrite(*id_generator_ast))
-            changes.setSetting("id_generator", Field(id_generator_ast->formatWithSecretsOneLine()));
+            if (rewrite(*expression_ast))
+                changes.setSetting(setting_name, Field(expression_ast->formatWithSecretsOneLine()));
+        }
     }
 }
 
-void materializeUUIDTypeVersionInIdGeneratorSetting(SettingsChanges & changes, UInt64 uuid_type_version)
+void materializeUUIDTypeVersionInExpressionSettings(SettingsChanges & changes, UInt64 uuid_type_version)
 {
-    rewriteIdGeneratorSetting(changes, [&](IAST & ast) { return applyUUIDTypeVersionInPlace(ast, uuid_type_version); });
+    rewriteExpressionSettings(changes, [&](IAST & ast) { return applyUUIDTypeVersionInPlace(ast, uuid_type_version); });
 }
 
 namespace
@@ -3033,7 +3040,7 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
             materializeUUIDTypeVersionInInnerTarget(create_query, kind, params.uuid_type_version);
         rewriteIdTypeSetting(create_query, [&](IAST & type_ast) { return applyUUIDTypeVersionInPlace(type_ast, params.uuid_type_version); });
         if (create_query.storage && create_query.storage->settings)
-            materializeUUIDTypeVersionInIdGeneratorSetting(create_query.storage->settings->changes, params.uuid_type_version);
+            materializeUUIDTypeVersionInExpressionSettings(create_query.storage->settings->changes, params.uuid_type_version);
     }
 
     /// Resolve types timestamp_type, value_type, id_type.
@@ -3224,14 +3231,14 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
         /// The recorded `id_type` is the name of the resolved type, which spells the historical type as a bare `UUID`
         /// (e.g. the type of the `id` column of an external tags table). Pin it the same way as the inner columns,
         /// otherwise the materialization above would flip it to `UUID2` on a second pass.
-        /// The same for the `id_generator` setting: a newly supplied generator was materialized above, so a bare `UUID`
-        /// left in it comes from the generator copied from the `AS <other_table>` clause or captured from the defaults of
-        /// an external tags table, and it must keep computing the same identifiers.
+        /// The same for the `id_generator` setting and the partition key settings: a newly supplied expression was
+        /// materialized above, so a bare `UUID` left in it comes from the expression copied from the `AS <other_table>`
+        /// clause or captured from the defaults of an external tags table, and it must keep its historical meaning.
         if (materialize_uuid2)
         {
             rewriteIdTypeSetting(create_query, [](IAST & type_ast) { return pinHistoricalUUIDTypeName(type_ast); });
             if (create_query.storage && create_query.storage->settings)
-                rewriteIdGeneratorSetting(create_query.storage->settings->changes, [](IAST & ast) { return pinHistoricalUUIDTypeName(ast); });
+                rewriteExpressionSettings(create_query.storage->settings->changes, [](IAST & ast) { return pinHistoricalUUIDTypeName(ast); });
         }
     }
     else if (params.is_restore_from_backup && isFreshDefinition(params.mode))

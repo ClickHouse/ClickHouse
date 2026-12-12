@@ -308,13 +308,13 @@ void materializeUUIDTypeVersion(ASTAlterQuery & alter, UInt64 uuid_type_version)
 
     applyUUIDTypeVersionInPlace(*alter.command_list, uuid_type_version);
 
-    /// The `id_generator` setting of `TimeSeries` holds an expression as a string, which the AST pass above does not see.
-    /// No other engine has a setting with this name, so the table does not need to be resolved here.
+    /// The `id_generator` and `*_partition_by` settings of `TimeSeries` hold expressions as strings, which the AST pass
+    /// above does not see. No other engine has settings with these names, so the table does not need to be resolved here.
     for (const auto & child : alter.command_list->children)
     {
         const auto * command = child->as<ASTAlterCommand>();
         if (command && command->type == ASTAlterCommand::MODIFY_SETTING && command->settings_changes)
-            materializeUUIDTypeVersionInIdGeneratorSetting(command->settings_changes->as<ASTSetQuery &>().changes, uuid_type_version);
+            materializeUUIDTypeVersionInExpressionSettings(command->settings_changes->as<ASTSetQuery &>().changes, uuid_type_version);
     }
 }
 

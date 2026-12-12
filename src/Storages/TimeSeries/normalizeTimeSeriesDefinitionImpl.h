@@ -63,11 +63,13 @@ struct NormalizeTimeSeriesDefinitionParams
 /// and the query context, then calls this function.
 void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const NormalizeTimeSeriesDefinitionParams & params);
 
-/// Materializes the `uuid_type_version` setting into the expression of the `id_generator` setting, which is stored as a
-/// string: a type named in it, as in `CAST(..., 'UUID')`, is rewritten the same way as in a `DEFAULT` expression, so the
-/// expression keeps computing the same identifiers when the definition is replayed. Used for the SETTINGS clause of
-/// `CREATE` and for `ALTER TABLE ... MODIFY SETTING`. The setting is rewritten only if the rewrite changed something.
-/// An unparsable expression is left as is: `TimeSeriesSettings::loadFromQuery` reports it properly later.
-void materializeUUIDTypeVersionInIdGeneratorSetting(SettingsChanges & changes, UInt64 uuid_type_version);
+/// Materializes the `uuid_type_version` setting into the expressions of the settings which are stored as strings: the
+/// `id_generator` setting and the partition keys `samples_partition_by`, `recent_samples_partition_by` and
+/// `tags_partition_by`. A type named in them, as in `CAST(..., 'UUID')`, is rewritten the same way as in a `DEFAULT`
+/// expression or in an explicit `PARTITION BY` clause, so the expressions keep the same meaning when the definition is
+/// replayed. Used for the SETTINGS clause of `CREATE` and for `ALTER TABLE ... MODIFY SETTING`. A setting is rewritten
+/// only if the rewrite changed something. An unparsable expression is left as is: `TimeSeriesSettings::loadFromQuery`
+/// reports it properly later.
+void materializeUUIDTypeVersionInExpressionSettings(SettingsChanges & changes, UInt64 uuid_type_version);
 
 }
