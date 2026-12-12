@@ -20,6 +20,7 @@ namespace DB
 
 namespace FailPoints
 {
+    extern const char mt_merge_task_pause_in_prepare_with_patches[];
     extern const char mt_merge_task_pause_before_transaction_commit[];
 }
 
@@ -103,6 +104,9 @@ void MergePlainMergeTreeTask::prepare()
         future_part,
         task_context,
         thread_group);
+
+    if (!future_part->patch_parts.empty())
+        FailPointInjection::pauseFailPoint(FailPoints::mt_merge_task_pause_in_prepare_with_patches);
 
     storage.writePartLog(
         PartLogElement::MERGE_PARTS_START, {}, 0,
