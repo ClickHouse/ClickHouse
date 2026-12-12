@@ -2410,21 +2410,36 @@ ASTPtr parseMongoAggregateCondition(const rapidjson::Value & value)
     return makeTruthValue(parseMongoAggregateExpression(value));
 }
 
-ASTPtr makeMongoDynamicFieldMembership(const std::string & field, const ASTs & candidates, bool numbers, ASTPtr static_condition)
+ASTPtr makeMongoGroupKey(const ASTPtr & key)
+{
+    /// A constant is never a `Dynamic`, and keeping it as it is keeps the query short, such as the
+    /// one of `countDocuments`, which groups by a constant.
+    if (key->as<ASTLiteral>())
+        return key;
+    return makeValueWithCanonicalNumber(key);
+}
+
+ASTPtr makeMongoDynamicFieldElements(const std::string & field)
 {
     const auto type = [](const char * name) { return makeLiteral(Field(String(name))); };
     auto identifier = make_intrusive<ASTIdentifier>(field);
-
-    /// The elements of a `Dynamic` field: the elements of an array it holds, and the value itself
-    /// otherwise. A `Dynamic` cannot be converted to an array while it also holds values that are not
-    /// arrays, so each of those is wrapped into an array of itself first.
-    auto held_elements = withValue(makeASTFunction("CAST", identifier->clone(), type("Dynamic")), [&](const ASTPtr & dynamic)
+    /// A `Dynamic` cannot be converted to an array while it also holds values that are not arrays,
+    /// so each of those is wrapped into an array of itself first.
+    return withValue(makeASTFunction("CAST", identifier->clone(), type("Dynamic")), [&](const ASTPtr & dynamic)
     {
         auto is_array = makeASTFunction("startsWith", makeASTFunction("dynamicType", dynamic->clone()), type("Array("));
         auto wrapped = makeASTFunction("CAST", makeASTFunction("array", dynamic->clone()), type("Dynamic"));
         return makeASTFunction(
             "CAST", makeASTFunction("if", std::move(is_array), dynamic->clone(), std::move(wrapped)), type("Array(Dynamic)"));
     });
+}
+
+ASTPtr makeMongoDynamicFieldMembership(const std::string & field, const ASTs & candidates, bool numbers, ASTPtr static_condition)
+{
+    const auto type = [](const char * name) { return makeLiteral(Field(String(name))); };
+    auto identifier = make_intrusive<ASTIdentifier>(field);
+
+    auto held_elements = makeMongoDynamicFieldElements(field);
     /// The elements of an `Array(Dynamic)` field, and of a field of any other type, where this only
     /// has to analyze.
     auto static_elements = makeASTFunction(
@@ -2461,8 +2476,18 @@ ASTPtr makeMongoDynamicFieldMembership(const std::string & field, const ASTs & c
           * decimal `7.0` are all `7`, and decimals of different scales lose their trailing zeros, the
           * same way `makeCanonicalDynamicNumber` takes a decimal for the `Float64` of the same shortest
           * text. An element that is not a number - a string `7` - has no text to compare. The text of a
-          * literal is written here, which keeps the query short for a long list of candidates.
+          * literal is written here, which keeps the query short for a long list of candidates. The
+          * negative zero of a float is the number zero, so its text `-0` is taken for `0`.
           */
+        const auto number_text = [](ASTPtr text)
+        {
+            return withValue(std::move(text), [](const ASTPtr & bound)
+            {
+                return makeASTFunction(
+                    "if", makeASTFunction("equals", bound->clone(), makeLiteral(Field(String("-0")))), makeLiteral(Field(String("0"))),
+                    bound->clone());
+            });
+        };
         auto candidate_texts = makeASTFunction("array");
         for (const auto & candidate : candidates)
         {
@@ -2473,16 +2498,19 @@ ASTPtr makeMongoDynamicFieldMembership(const std::string & field, const ASTs & c
             else if (value_type == Field::Types::UInt64)
                 candidate_texts->arguments->children.push_back(makeLiteral(Field(toString(literal->value.safeGet<UInt64>()))));
             else if (value_type == Field::Types::Float64)
-                candidate_texts->arguments->children.push_back(makeLiteral(Field(toString(literal->value.safeGet<Float64>()))));
+            {
+                Float64 number = literal->value.safeGet<Float64>();
+                candidate_texts->arguments->children.push_back(makeLiteral(Field(number == 0 ? String("0") : toString(number))));
+            }
             else
-                candidate_texts->arguments->children.push_back(makeASTFunction("toString", candidate->clone()));
+                candidate_texts->arguments->children.push_back(number_text(makeASTFunction("toString", candidate->clone())));
         }
         auto element = make_intrusive<ASTIdentifier>("__mongo_number_element");
         auto element_text = makeASTFunction(
             "if",
             makeASTFunction(
                 "match", makeASTFunction("dynamicType", element->clone()), makeLiteral(Field(String("^(U?Int|B?Float|Decimal)")))),
-            makeASTFunction("toString", element->clone()),
+            number_text(makeASTFunction("toString", element->clone())),
             makeLiteral(Field()));
         auto element_texts = makeASTFunction("arrayMap", makeLambda("__mongo_number_element", std::move(element_text)), std::move(elements));
         membership = makeASTFunction("hasAny", std::move(candidate_texts), std::move(element_texts));
@@ -2753,13 +2781,16 @@ ASTPtr parseMongoAccumulator(const rapidjson::Value & value, const MongoGroupOrd
     if (!order.empty() && (name == "$first" || name == "$last" || name == "$push"))
     {
         auto input = parseMongoAggregateExpression(member.value);
+        auto ordered = makeOrderedGroupValues(std::move(input), order, name);
         if (name == "$push")
-            return makeOrderedGroupValues(std::move(input), order, name);
+            return ordered;
 
-        auto [key, direction] = makeGroupOrderKey(order, name);
-        const bool takes_the_smallest_key = (name == "$first") == (direction == 1);
-        return unwrapFromTuple(
-            makeASTFunction(takes_the_smallest_key ? "argMin" : "argMax", wrapIntoTuple(std::move(input)), std::move(key)));
+        /** The first or the last of the values in the order of the stream. `argMin` and `argMax` of
+          * the sort key would be cheaper, but they cannot tell apart the documents with equal keys,
+          * such as the elements a `$unwind` made of one document, whose order is the order of the
+          * stream too, see `makeOrderedGroupValues`. A group is never empty.
+          */
+        return makeASTFunction("arrayElement", std::move(ordered), makeLiteral(Field(name == "$first" ? Int64(1) : Int64(-1))));
     }
 
     /// `stddevSamp` is `NaN` for a single value, while Mongo's `$stdDevSamp` is `null` for a sample

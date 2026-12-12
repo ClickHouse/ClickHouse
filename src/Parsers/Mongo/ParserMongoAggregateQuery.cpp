@@ -454,9 +454,10 @@ void translateGroup(SelectChain & chain, const rapidjson::Value & stage)
         expandMongoProjectedField("_id", id_it->value, key_fields);
         for (auto & field : key_fields)
         {
-            group_by->children.push_back(field.expression->clone());
+            auto key = makeMongoGroupKey(field.expression);
+            group_by->children.push_back(key->clone());
             names.push_back(field.name);
-            select_list->children.push_back(withAlias(field.expression, field.name));
+            select_list->children.push_back(withAlias(std::move(key), field.name));
         }
     }
 
@@ -768,7 +769,8 @@ void translateSortByCount(SelectChain & chain, const rapidjson::Value & stage)
     if (!chain.onlyFiltered())
         chain.wrap();
 
-    auto key = parseMongoAggregateExpression(stage);
+    /// Equal numbers are one group whatever their types, see `makeMongoGroupKey`.
+    auto key = makeMongoGroupKey(parseMongoAggregateExpression(stage));
 
     auto select_list = make_intrusive<ASTExpressionList>();
     select_list->children.push_back(withAlias(key->clone(), "_id"));

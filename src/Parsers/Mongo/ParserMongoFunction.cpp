@@ -111,22 +111,37 @@ ASTPtr makeEqualityCondition(const std::string & field, ASTPtr constant, Constan
   * instead of failing the query: `match` only accepts a string, so the element is converted with
   * `toString`, which analyzes for every type, and the match is guarded by the type of the element,
   * a constant for a typed column and the type of the value in each row for a `Dynamic`.
+  *
+  * The type of a `Dynamic` field is `Dynamic` whatever it holds, so `flatten` does not see an array
+  * it holds, and that array is tested by the elements of it, which `makeMongoDynamicFieldElements`
+  * makes, the same way `$eq` and `$in` test them.
   */
 ASTPtr makeRegularExpressionCondition(const std::string & field, const String & pattern)
 {
     const std::string element = "__mongo_regexp_element";
-    auto lambda = makeASTFunction(
-        "lambda",
-        makeASTFunction("tuple", make_intrusive<ASTIdentifier>(element)),
-        makeASTFunction(
-            "and",
-            makeIsRuntimeString(make_intrusive<ASTIdentifier>(element)),
+    auto make_lambda = [&]
+    {
+        return makeASTFunction(
+            "lambda",
+            makeASTFunction("tuple", make_intrusive<ASTIdentifier>(element)),
             makeASTFunction(
-                "match",
-                makeASTFunction("toString", make_intrusive<ASTIdentifier>(element)),
-                make_intrusive<ASTLiteral>(Field(pattern)))));
+                "and",
+                makeIsRuntimeString(make_intrusive<ASTIdentifier>(element)),
+                makeASTFunction(
+                    "match",
+                    makeASTFunction("toString", make_intrusive<ASTIdentifier>(element)),
+                    make_intrusive<ASTLiteral>(Field(pattern)))));
+    };
     auto field_elements = makeASTFunction("flatten", makeASTFunction("array", make_intrusive<ASTIdentifier>(field)));
-    return makeASTFunction("arrayExists", std::move(lambda), std::move(field_elements));
+    auto is_dynamic = makeASTFunction(
+        "startsWith",
+        makeASTFunction("toTypeName", make_intrusive<ASTIdentifier>(field)),
+        make_intrusive<ASTLiteral>(Field(String("Dynamic"))));
+    return makeASTFunction(
+        "if",
+        std::move(is_dynamic),
+        makeASTFunction("arrayExists", make_lambda(), makeMongoDynamicFieldElements(field)),
+        makeASTFunction("arrayExists", make_lambda(), std::move(field_elements)));
 }
 
 /** One `<field>: {<operator>: <argument>}` condition of a filter.

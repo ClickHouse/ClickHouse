@@ -32,6 +32,20 @@ ASTPtr parseMongoAggregateExpression(const rapidjson::Value & value);
   */
 ASTPtr parseMongoAggregateCondition(const rapidjson::Value & value);
 
+/** `key` as a key to group documents by. Mongo groups numbers by value whatever their types, while
+  * the values of a `Dynamic` - the type of a field whose first value was `null` - of different types
+  * are different keys, so the number a `Dynamic` holds is converted to one type for each value, see
+  * `makeCanonicalDynamicNumber`: the `Int64` `7` and the `Float64` `7` are one group. A key of any
+  * other type is kept as it is.
+  */
+ASTPtr makeMongoGroupKey(const ASTPtr & key);
+
+/** The elements of `field` as an `Array(Dynamic)`, for a `Dynamic` field: the elements of an array
+  * it holds, and the value itself otherwise. The expression analyzes for a field of any type, where
+  * it is the one element array of the field.
+  */
+ASTPtr makeMongoDynamicFieldElements(const std::string & field);
+
 /** The condition of a filter on `field` that matches when one of its elements - the field itself,
   * or its elements when it is an array - equals one of `candidates`, for a field whose elements are
   * `Dynamic`: a `Dynamic` field, which a wire insert infers for a field that starts with `null`, and
