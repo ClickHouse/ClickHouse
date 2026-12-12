@@ -688,7 +688,7 @@ void MergeTreeRangeReader::ReadResult::applyFilter(const FilterWithCachedCount &
     LOG_TEST(log, "ReadResult::applyFilter() num_rows after: {}", num_rows);
 }
 
-void MergeTreeRangeReader::ReadResult::optimize(const FilterWithCachedCount & current_filter, bool can_read_incomplete_granules_, bool must_apply_filter)
+void MergeTreeRangeReader::ReadResult::optimize(const FilterWithCachedCount & current_filter, bool can_read_incomplete_granules_, bool must_apply_filter, bool defer_filter)
 {
     checkInternalConsistency();
 
@@ -739,6 +739,11 @@ void MergeTreeRangeReader::ReadResult::optimize(const FilterWithCachedCount & cu
     {
         LOG_TEST(log, "ReadResult::optimize() combined filter is const True");
         setFilterConstTrue();
+        return;
+    }
+    if (defer_filter && !must_apply_filter && num_rows == total_rows_per_granule)
+    {
+        final_filter = std::move(filter);
         return;
     }
     /// Shrinking a tail ends the current delayed read and forces a fresh seek
@@ -1972,7 +1977,7 @@ void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(ReadResult & r
         const size_t rows_before_prewhere_filter
             = result.final_filter.present() ? result.final_filter.countBytesInFilter() : result.num_rows;
 
-        result.optimize(current_filter, can_read_incomplete_granules, false);
+        result.optimize(current_filter, can_read_incomplete_granules, false, prewhere_info->defer_filter_to_next_step);
         /// Null when predicate_statistics_sample_rate = 0 (default). Counts the rows that passed all steps so far.
         if (performance_counters)
             performance_counters->rows_passed_filter += result.final_filter.present() ? result.final_filter.countBytesInFilter() : result.num_rows;
@@ -2017,7 +2022,8 @@ std::string PrewhereExprInfo::dump() const
                 "nullptr") << "\n"
             << "  COLUMN: " << steps[i]->filter_column_name << "\n"
             << "  REMOVE_COLUMN: " << steps[i]->remove_filter_column << "\n"
-            << "  NEED_FILTER: " << steps[i]->need_filter << "\n\n";
+            << "  NEED_FILTER: " << steps[i]->need_filter << "\n"
+            << "  DEFER_FILTER: " << steps[i]->defer_filter_to_next_step << "\n\n";
     }
 
     return s.str();
