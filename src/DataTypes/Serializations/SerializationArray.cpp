@@ -3,6 +3,7 @@
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
+#include <Core/NamesAndTypes.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnArray.h>
@@ -49,6 +50,15 @@ SerializationPtr SerializationArray::create(const SerializationPtr & nested_, co
 bool SerializationArray::isArraySizesSubcolumn(const SubstreamPath & path)
 {
     return !path.empty() && path.back().type == Substream::ArraySizes;
+}
+
+bool SerializationArray::isTopLevelArraySizesSubcolumn(const NameAndTypePair & column)
+{
+    if (column.getSubcolumnName() != "size0")
+        return false;
+
+    auto info = column.getTypeInStorage()->tryGetSubcolumnInfo(column.getSubcolumnName());
+    return info && isArraySizesSubcolumn(info->substreams_path);
 }
 
 static constexpr size_t MAX_ARRAY_SIZE = 1ULL << 30;
@@ -263,7 +273,8 @@ void SerializationArray::enumerateStreams(
     const auto * column_array = data.column ? &assert_cast<const ColumnArray &>(*data.column) : nullptr;
     auto offsets = column_array ? column_array->getOffsetsPtr() : nullptr;
 
-    auto subcolumn_name = "size" + std::to_string(settings.array_level);
+    /// The name only describes the substream: its stream is named by the path it is read at.
+    auto subcolumn_name = "size" + std::to_string(getArrayLevel(settings.path));
     auto offsets_serialization = SerializationNamed::create(
         SerializationNumber<UInt64>::create(),
         subcolumn_name, SubstreamType::NamedOffsets);
@@ -283,7 +294,6 @@ void SerializationArray::enumerateStreams(
     settings.path.back() = Substream::ArrayElements;
     settings.path.back().data = data;
     settings.path.back().creator = std::make_shared<SubcolumnCreator>(offsets);
-    ++settings.array_level;
 
     auto next_data = SubstreamData(nested)
         .withType(type_array ? type_array->getNestedType() : nullptr)
@@ -292,7 +302,6 @@ void SerializationArray::enumerateStreams(
         .withDeserializeState(data.deserialize_state);
 
     nested->enumerateStreams(settings, callback, next_data);
-    --settings.array_level;
     settings.path.pop_back();
 }
 
@@ -692,31 +701,20 @@ static ReturnType deserializeTextImpl(IColumn & column, ReadBuffer & istr, Reade
     return ReturnType(finishArrayRow<throw_exception>(column, size));
 }
 
-void SerializationArray::readArraySafe(DB::IColumn & column, absl::FunctionRef<void()> read_func)
+void SerializationArray::restoreArrayAfterFailedRead(IColumn & column, size_t initial_size)
 {
-    size_t initial_size = column.size();
+    ColumnArray & column_array = assert_cast<ColumnArray &>(column);
+    ColumnArray::Offsets & offsets = column_array.getOffsets();
+    IColumn & nested_column = column_array.getData();
 
-    try
+    if (offsets.size() > initial_size)
     {
-        read_func();
+        chassert(offsets.size() - initial_size == 1);
+        offsets.pop_back();
     }
-    catch (...)
-    {
-        ColumnArray & column_array = assert_cast<ColumnArray &>(column);
-        ColumnArray::Offsets & offsets = column_array.getOffsets();
-        IColumn & nested_column = column_array.getData();
 
-        if (offsets.size() > initial_size)
-        {
-            chassert(offsets.size() - initial_size == 1);
-            offsets.pop_back();
-        }
-
-        if (nested_column.size() > offsets.back())
-            nested_column.popBack(nested_column.size() - offsets.back());
-
-        throw;
-    }
+    if (nested_column.size() > offsets.back())
+        nested_column.popBack(nested_column.size() - offsets.back());
 }
 
 void SerializationArray::serializeTextHive(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
