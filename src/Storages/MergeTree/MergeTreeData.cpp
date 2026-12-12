@@ -7141,7 +7141,11 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     return true;
                 if (auto subcolumn_type = type->tryGetSubcolumnType(subcolumn))
                 {
-                    if (subcolumn_type->hasDynamicSubcolumns())
+                    /// A dynamic subcolumn (a key `key_5` of a `Map`, a path of `JSON`, a type of `Dynamic`) resolves the
+                    /// names under it only as `may_resolve_dynamically` determines: the key `key_5` of a `Map(UInt64, JSON)`
+                    /// is terminal, the name `key_5.x` is no subcolumn `x` of its value. So the type of the subcolumn counts
+                    /// only for a regular subcolumn (an element `x` of type `JSON` of a `Tuple`).
+                    if (subcolumn_type->hasDynamicSubcolumns() && std::ranges::contains(type->getSubcolumnNames(), subcolumn))
                         return true;
                     /// The subcolumns of the type of the subcolumn are not necessarily subcolumns of the prefix type
                     /// under that name: `size1` of an `Array(Array(UInt64))` is an `Array(UInt64)` with `size0`, but
