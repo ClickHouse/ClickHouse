@@ -1,6 +1,5 @@
 #include <Server/KeeperTCPHandler.h>
 #include <Common/ErrnoException.h>
-#include <Common/saturatedWaitDuration.h>
 
 #if USE_NURAFT
 
@@ -14,14 +13,13 @@
 #    include <IO/WriteBufferFromPocoSocket.h>
 #    include <IO/LimitReadBuffer.h>
 #    include <base/defines.h>
-#    include <Common/Hex.h>
+#    include <base/hex.h>
 #    include <Poco/Net/NetException.h>
 #    include <Poco/Util/AbstractConfiguration.h>
 #    include <Common/CurrentThread.h>
 #    include <Common/NetException.h>
 #    include <Common/PipeFDs.h>
 #    include <Common/Stopwatch.h>
-#    include <Common/VectorWithMemoryTracking.h>
 #    include <Common/ZooKeeper/ZooKeeperCommon.h>
 #    include <Common/ZooKeeper/ZooKeeperConstants.h>
 #    include <Common/ZooKeeper/ZooKeeperIO.h>
@@ -48,11 +46,6 @@
 namespace ProfileEvents
 {
     extern const Event KeeperTotalElapsedMicroseconds;
-    extern const Event KeeperPacketsSent;
-    extern const Event KeeperPacketsReceived;
-    extern const Event KeeperRequestTotal;
-    extern const Event KeeperRequestTotalWithSubrequests;
-    extern const Event KeeperLatency;
 }
 
 namespace DB
@@ -147,13 +140,13 @@ struct SocketInterruptablePollWrapper
         return pipe.fds_rw[1];
     }
 
-    PollResult poll(Poco::Timespan remaining_time, ReadBuffer & in)
+    PollResult poll(Poco::Timespan remaining_time, const ReadBufferFromPocoSocket & in)
     {
 
         bool socket_ready = false;
         bool fd_ready = false;
 
-        if (in.poll(0))
+        if (in.available() != 0)
             socket_ready = true;
 
         if (response_in.available() != 0)
@@ -259,14 +252,8 @@ KeeperTCPHandler::KeeperTCPHandler(
     , log(getLogger("KeeperTCPHandler"))
     , keeper_dispatcher(keeper_dispatcher_)
     , keeper_context(keeper_dispatcher->getKeeperContext())
-    /// Poco::Timespan counts microseconds, so the ms value is multiplied by 1000. Saturate that
-    /// product: this value is the session TTL and is reported to the client, so its magnitude is
-    /// preserved up to the full Poco::Timespan::TimeDiff (Int64) range rather than clamped to a
-    /// wait bound. The wait itself is bounded inside KeeperDispatcher::getSessionID.
-    , min_session_timeout(saturatedMicrosecondsFromMilliseconds(
-          config_ref.getInt64("keeper_server.coordination_settings.min_session_timeout_ms", Coordination::DEFAULT_MIN_SESSION_TIMEOUT_MS)))
-    , max_session_timeout(saturatedMicrosecondsFromMilliseconds(
-          config_ref.getInt64("keeper_server.coordination_settings.session_timeout_ms", Coordination::DEFAULT_MAX_SESSION_TIMEOUT_MS)))
+    , min_session_timeout(config_ref.getInt64("keeper_server.coordination_settings.min_session_timeout_ms", Coordination::DEFAULT_MIN_SESSION_TIMEOUT_MS) * 1000)
+    , max_session_timeout(config_ref.getInt64("keeper_server.coordination_settings.session_timeout_ms", Coordination::DEFAULT_MAX_SESSION_TIMEOUT_MS) * 1000)
     , poll_wrapper(std::make_shared<SocketInterruptablePollWrapper>(socket_))
     , send_timeout(send_timeout_)
     , receive_timeout(receive_timeout_)
@@ -435,7 +422,7 @@ void KeeperTCPHandler::runImpl()
 
     if (in->eof())
     {
-        LOG_INFO(log, "Client has not sent any data. peer address = {} address = {}", socket().peerAddress().toString(), socket().address().toString());
+        LOG_INFO(log, "Client has not sent any data. peer address = {}  address = {}", socket().peerAddress().toString(), socket().address().toString());
         return;
     }
 
@@ -470,16 +457,6 @@ void KeeperTCPHandler::runImpl()
             client_timeout = Poco::Timespan(Coordination::DEFAULT_SESSION_TIMEOUT_MS * Poco::Timespan::MILLISECONDS);
         session_timeout = std::max(client_timeout, min_session_timeout);
         session_timeout = std::min(session_timeout, max_session_timeout);
-        if (session_timeout != client_timeout)
-            LOG_INFO(
-                log,
-                "Client requested session timeout {} ms was adjusted to {} ms by keeper settings "
-                "(min_session_timeout_ms={}, session_timeout_ms={}). "
-                "If this is unintended, adjust keeper_server.coordination_settings on the server side",
-                client_timeout.totalMilliseconds(),
-                session_timeout.totalMilliseconds(),
-                min_session_timeout.totalMilliseconds(),
-                max_session_timeout.totalMilliseconds());
     }
     catch (const Exception & e) /// Typical for an incorrect username, password, or address.
     {
@@ -600,50 +577,13 @@ void KeeperTCPHandler::runImpl()
         }
     });
 
-    /// Requests of the responses that are written to the buffers, but not yet flushed to the socket.
-    VectorWithMemoryTracking<Coordination::ZooKeeperRequestPtr> unflushed_requests;
-    bool has_unflushed_responses = false;
-
-    /// Ends the `SendResponse` span (and observes `KeeperSendResponseTime`) of each unflushed request at most once.
-    const auto finalize_unflushed_spans = [&](OpenTelemetry::SpanStatus status, const std::string & error_message)
-    {
-        SCOPE_EXIT({ unflushed_requests.clear(); });
-        for (const auto & request : unflushed_requests)
-        {
-            request->spans.maybeFinalize(
-                KeeperSpan::SendResponse,
-                [&]
-                {
-                    return std::vector<OpenTelemetry::SpanAttribute>{
-                        {"keeper.operation", Coordination::opNumToString(request->getOpNum())},
-                        {"keeper.session_id", session_id},
-                        {"keeper.xid", request->xid},
-                    };
-                },
-                status,
-                error_message);
-        }
-    };
-
-    /// Sends everything that was written in this wake-up with a single flush of the socket.
-    const auto flush_responses = [&]
-    {
-        if (!has_unflushed_responses)
-            return;
-
-        flushWriteBuffer();
-        has_unflushed_responses = false;
-        finalize_unflushed_spans(OpenTelemetry::SpanStatus::OK, "");
-        log_long_operation("Sending responses");
-    };
-
     try
     {
         while (true)
         {
             using namespace std::chrono_literals;
 
-            PollResult result = poll_wrapper->poll(session_timeout, getReadBuffer());
+            PollResult result = poll_wrapper->poll(session_timeout, *in);
 
             if (keeper_dispatcher->isTCPConnectionDrainStarted() || keeper_dispatcher->isShuttingDown())
             {
@@ -657,7 +597,7 @@ void KeeperTCPHandler::runImpl()
             logging_stopwatch.restart();
             if (result.has_requests && !close_received)
             {
-                if (getReadBuffer().eof())
+                if (in->eof())
                 {
                     LOG_DEBUG(log, "Client closed connection, session id #{}", session_id);
                     break;
@@ -687,8 +627,6 @@ void KeeperTCPHandler::runImpl()
             /// Process exact amount of responses from pipe
             /// otherwise state of responses queue and signaling pipe
             /// became inconsistent and race condition is possible.
-            ///
-            /// The responses are written to the buffers one by one, but the socket is flushed once for all of them.
             while (result.responses_count != 0)
             {
                 RequestWithResponse request_with_response;
@@ -707,34 +645,53 @@ void KeeperTCPHandler::runImpl()
                 if (response->xid == close_xid)
                 {
                     LOG_DEBUG(log, "Session #{} successfully closed", session_id);
-                    /// The write buffers are canceled in the destructor, so the responses of this wake-up must be sent now.
-                    flush_responses();
                     return;
                 }
 
                 updateStats(response, request_with_response.request);
                 packageSent();
 
-                /// The span ends when the socket is flushed, or with an error if writing or flushing throws.
-                if (request)
-                    unflushed_requests.push_back(std::move(request));
+                const auto maybe_finalize_opentelemetry_span = [&](OpenTelemetry::SpanStatus status, const std::string & error_message)
+                {
+                    if (!request)
+                        return;
 
-                response->write(getWriteBuffer(), use_xid_64);
-                endCompressedBlock();
-                has_unflushed_responses = true;
+                    request->spans.maybeFinalize(
+                        KeeperSpan::SendResponse,
+                        [&]
+                        {
+                            return std::vector<OpenTelemetry::SpanAttribute>{
+                                {"keeper.operation", Coordination::opNumToString(request->getOpNum())},
+                                {"keeper.session_id", session_id},
+                                {"keeper.xid", request->xid},
+                            };
+                        },
+                        status,
+                        error_message);
+                };
 
-                log_long_operation("Writing response");
+                try
+                {
+                    response->write(getWriteBuffer(), use_xid_64);
+                    flushWriteBuffer();
+                }
+                catch (...)
+                {
+                    maybe_finalize_opentelemetry_span(OpenTelemetry::SpanStatus::ERROR, getCurrentExceptionMessage(true));
+                    throw;
+                }
+
+                maybe_finalize_opentelemetry_span(OpenTelemetry::SpanStatus::OK, "");
+
+                log_long_operation("Sending response");
                 if (response->error == Coordination::Error::ZSESSIONEXPIRED)
                 {
                     LOG_DEBUG(log, "Session #{} expired because server shutting down or quorum is not alive", session_id);
-                    flush_responses();
                     return;
                 }
 
                 result.responses_count--;
             }
-
-            flush_responses();
 
             if (result.error)
                 throw Exception(ErrorCodes::SYSTEM_ERROR, "Exception happened while reading from socket");
@@ -749,17 +706,10 @@ void KeeperTCPHandler::runImpl()
     }
     catch (const Exception & ex)
     {
-        const auto message = getExceptionMessage(ex, true);
-        finalize_unflushed_spans(OpenTelemetry::SpanStatus::ERROR, message);
         log_long_operation("Unknown operation");
         LOG_TRACE(log, "Has {} responses in the queue", responses->size());
-        LOG_INFO(log, "Got exception processing session #{}: {}", session_id, message);
+        LOG_INFO(log, "Got exception processing session #{}: {}", session_id, getExceptionMessage(ex, true));
         cancelWriteBuffer();
-    }
-    catch (...)
-    {
-        finalize_unflushed_spans(OpenTelemetry::SpanStatus::ERROR, getCurrentExceptionMessage(true));
-        throw;
     }
 }
 
@@ -822,15 +772,10 @@ WriteBuffer & KeeperTCPHandler::getWriteBuffer()
     return *out;
 }
 
-void KeeperTCPHandler::endCompressedBlock()
+void KeeperTCPHandler::flushWriteBuffer()
 {
     if (compressed_out)
         compressed_out->next();
-}
-
-void KeeperTCPHandler::flushWriteBuffer()
-{
-    endCompressedBlock();
     out->next();
 }
 
@@ -947,14 +892,12 @@ void KeeperTCPHandler::packageSent()
 {
     conn_stats.incrementPacketsSent();
     keeper_dispatcher->incrementPacketsSent();
-    ProfileEvents::increment(ProfileEvents::KeeperPacketsSent);
 }
 
 void KeeperTCPHandler::packageReceived()
 {
     conn_stats.incrementPacketsReceived();
     keeper_dispatcher->incrementPacketsReceived();
-    ProfileEvents::increment(ProfileEvents::KeeperPacketsReceived);
 }
 
 void KeeperTCPHandler::updateStats(Coordination::ZooKeeperResponsePtr & response, const Coordination::ZooKeeperRequestPtr & request)
@@ -984,13 +927,10 @@ void KeeperTCPHandler::updateStats(Coordination::ZooKeeperResponsePtr & response
                 subrequest_count = static_cast<const Coordination::ZooKeeperMultiRequest &>(*request).requests.size();
         }
 
-        conn_stats.updateLatency(elapsed_ms);
+        conn_stats.updateLatency(elapsed_ms, subrequest_count);
 
         operations.erase(response->xid);
-        keeper_dispatcher->updateKeeperStatLatency(elapsed_ms);
-        ProfileEvents::increment(ProfileEvents::KeeperLatency, elapsed_ms);
-        ProfileEvents::increment(ProfileEvents::KeeperRequestTotal);
-        ProfileEvents::increment(ProfileEvents::KeeperRequestTotalWithSubrequests, subrequest_count);
+        keeper_dispatcher->updateKeeperStatLatency(elapsed_ms, subrequest_count);
 
         last_op.set(std::make_unique<LastOp>(LastOp{
             .name = Coordination::toString(response->getOpNum()),
@@ -1072,7 +1012,7 @@ KeeperTCPHandler::~KeeperTCPHandler()
 }
 
 std::mutex KeeperTCPHandler::conns_mutex;
-[[clang::no_destroy]] std::unordered_set<KeeperTCPHandler *> KeeperTCPHandler::connections;
+std::unordered_set<KeeperTCPHandler *> KeeperTCPHandler::connections;
 
 void KeeperTCPHandler::registerConnection(KeeperTCPHandler * conn)
 {

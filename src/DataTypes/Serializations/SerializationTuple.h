@@ -1,10 +1,7 @@
 #pragma once
 
-#include <DataTypes/IDataType_fwd.h>
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
-
-#include <absl/functional/function_ref.h>
 
 namespace DB
 {
@@ -16,15 +13,11 @@ public:
     using ElementSerializations = std::vector<ElementSerializationPtr>;
 
 private:
-    SerializationTuple(ElementSerializations elems_, DataTypes elem_types_, bool has_explicit_names_);
+    SerializationTuple(ElementSerializations elems_, bool has_explicit_names_);
 
 public:
     static UInt128 getHash(const ElementSerializations & elems_, bool has_explicit_names_);
-    static SerializationPtr create(ElementSerializations elems_, DataTypes elem_types_, bool has_explicit_names_);
-
-    /// Whether a resolved subcolumn is really this element, which its name alone cannot tell: a
-    /// sibling element can flatten to the same name. `QBit` elements are the same substream.
-    static bool isElementSubcolumn(const SubstreamPath & path, const String & element_name);
+    static SerializationPtr create(ElementSerializations elems_, bool has_explicit_names_);
     size_t allocatedBytes() const override;
     bool supportsPooling() const override;
 
@@ -88,13 +81,10 @@ public:
 
     const ElementSerializations & getElementsSerializations() const { return elems; }
 
-    static void readElementsSafe(IColumn & column, absl::FunctionRef<void()> read_func);
+    static void readElementsSafe(IColumn & column, std::function<void()> && read_func);
 
 private:
     ElementSerializations elems;
-    /// Used only for the defaults of missing elements. Not part of the pool key: the key of each element
-    /// serialization already determines the default of its type.
-    DataTypes elem_types;
     bool has_explicit_names;
     /// Cached result of `supportsPooling` of all elements, see `SerializationArray`.
     bool elems_support_pooling;

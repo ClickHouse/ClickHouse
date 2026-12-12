@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/Types_fwd.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 
@@ -11,9 +10,8 @@
 namespace DB
 {
 
-/// CREATE [IF NOT EXISTS] HANDLER name [PROTOCOL p] URL [PREFIX|REGEXP] '/x' [METHODS (GET, POST)] [TYPE query]
-///     [DEFINER = user] [SQL SECURITY DEFINER|INVOKER|NONE] AS SELECT ...
-/// ALTER HANDLER name [PROTOCOL p|ANY] [URL ...] [METHODS ...] [TYPE ...] [DEFINER = ...] [SQL SECURITY ...] [AS ...]
+/// CREATE [IF NOT EXISTS] HANDLER name [PROTOCOL p] URL [PREFIX|REGEXP] '/x' [METHODS (GET, POST)] [TYPE query] AS SELECT ...
+/// ALTER HANDLER name [PROTOCOL p|ANY] [URL ...] [METHODS ...] [TYPE ...] [AS ...]
 ///
 /// The same AST is used for CREATE and ALTER. For ALTER (is_alter == true) the clauses are optional and
 /// only the specified ones are updated; the unspecified clauses keep their previous values.
@@ -47,16 +45,13 @@ public:
     String url;
 
     /// Optional METHODS clause. std::nullopt - not specified (defaults to GET on CREATE).
-    std::optional<Strings> methods;
+    std::optional<std::vector<String>> methods;
 
     /// Optional TYPE clause. Only "query" is supported. std::nullopt - not specified.
     std::optional<String> handler_type;
 
     /// The query to be executed by the handler (the part after AS). Stored as a child.
     ASTPtr query;
-
-    /// Optional `DEFINER = ... SQL SECURITY ...` clause (an `ASTSQLSecurity`), absent means INVOKER. Stored as a child.
-    ASTPtr sql_security;
 
     String getID(char) const override { return "CreateHandlerQuery"; }
 

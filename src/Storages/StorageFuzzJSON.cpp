@@ -483,9 +483,6 @@ public:
     }
     String getName() const override { return "FuzzJSON"; }
 
-    /// Every call generates a block: only a consumer that stops reading ends the source.
-    bool isUnboundedSource() const override { return true; }
-
 protected:
     Chunk generate() override
     {
@@ -752,8 +749,7 @@ void registerStorageFuzzJSON(StorageFactory & factory)
 
             return std::make_shared<StorageFuzzJSON>(args.table_id, args.columns, args.comment, configuration);
         },
-        SecretArgumentsSpec{},
-        {.named_collection_argument = true},
+        {},
         Documentation{
             .description = "Generates random JSON strings by mutating a supplied JSON template. Useful for producing fuzzed JSON input for testing. The table must consist solely of columns of type `String`.",
             .syntax = "ENGINE = FuzzJSON(json_template[, random_seed])",

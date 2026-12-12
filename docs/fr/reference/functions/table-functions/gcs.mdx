@@ -16,7 +16,9 @@ Il s&#39;agit d&#39;un alias de la [fonction de table s3](/fr/reference/function
 
 Si votre cluster comporte plusieurs répliques, vous pouvez utiliser la [fonction s3Cluster](/fr/reference/functions/table-functions/s3Cluster) (compatible avec GCS) à la place pour paralléliser les insertions.
 
-## Syntaxe {#syntax}
+<div id="syntax">
+  ## Syntaxe
+</div>
 
 ```sql
 gcs(url [, NOSIGN | hmac_key, hmac_secret] [,format] [,structure] [,compression_method] [,partition_strategy])
@@ -30,50 +32,24 @@ gcs(named_collection[, option=value [,..]])
   Consultez la [documentation sur l’interopérabilité de Google](https://cloud.google.com/storage/docs/interoperability) pour plus de détails sur l’endpoint et le HMAC.
 </Tip>
 
-## Intégration GCS native {#native-gcs}
+<div id="arguments">
+  ## Arguments
+</div>
 
-<Note>
-  **Fonctionnalité expérimentale**
-
-  L&#39;intégration GCS native est une fonctionnalité expérimentale (le paramètre `use_native_gcs` relève du niveau expérimental et est désactivé par défaut). Son comportement est susceptible d&#39;évoluer dans les versions futures.
-</Note>
-
-Par défaut, `gcs` communique avec Google Cloud Storage via son API XML compatible S3 (au moyen de l&#39;AWS SDK et de clés HMAC). Activez le paramètre [`use_native_gcs`](/fr/reference/settings/session-settings/use#use_native_gcs) pour utiliser à la place le SDK Google Cloud natif (`google-cloud-cpp`, l&#39;API JSON de GCS) :
-
-```sql
-SELECT * FROM gcs('https://storage.googleapis.com/my-bucket/data.parquet')
-SETTINGS use_native_gcs = 1;
-```
-
-En mode natif, les identifiants sont résolus au moyen des mécanismes propres à Google plutôt que par des clés HMAC S3 :
-
-* **Application Default Credentials** (le comportement par défaut lorsqu’aucun identifiant n’est fourni) : `GOOGLE_APPLICATION_CREDENTIALS`, le serveur de métadonnées GCE/GKE ou la configuration du SDK `gcloud`.
-* **`NOSIGN`** et **`use_environment_credentials = 0`** — accès anonyme (buckets publics et émulateur GCS). Une collection nommée qui ne spécifie qu’une `url` est anonyme, car c’est précisément ce que signifie `use_environment_credentials = 0` et les collections nommées lui attribuent la valeur `0` par défaut.
-* **`google_adc_client_id`, `google_adc_client_secret`, `google_adc_refresh_token`** — un triplet de jeton d’actualisation Google de type « authorized user ». Le jeton d’accès généré à partir de celui-ci est renouvelé à l’approche de son expiration ; il peut donc également être utilisé par un disque de longue durée.
-* Ce sont les modes d’authentification pris en charge par l’interface SQL. Les clés de compte de service sont prises en charge par les disques GCS configurés côté serveur.
-
-Les arguments positionnels HMAC `access_key_id`/`secret_access_key` ne s’appliquent qu’au chemin de compatibilité S3 par défaut ; pour continuer à les utiliser, laissez `use_native_gcs` non défini (valeur par défaut).
-
-Le backend natif téléverse les objets dans la classe de stockage par défaut du bucket ; `storage_class_name` est donc rejeté lorsque `use_native_gcs` est activé.
-
-GCS natif est également disponible comme disque de stockage MergeTree via `object_storage_type: gcs` (ou `type: gcs`). `use_native_gcs` contrôle la fonction de table `gcs` et les définitions dynamiques `disk(...)`, tandis qu’un disque défini dans la configuration du serveur est sélectionné par cette seule configuration et ne nécessite aucun paramètre de session. Le table engine `GCS` reste toujours sur le backend compatible S3, car les métadonnées de la table doivent décrire un backend stable d’un `ATTACH` à l’autre et entre les redémarrages du serveur, et le choix du backend n’y est pas encore persisté. Pour la même raison, il est impossible de créer une table avec `CREATE TABLE ... AS gcs(...)` lorsque `use_native_gcs` est activé. Un tel disque peut servir de support à une table [`Iceberg`](/fr/reference/engines/table-engines/integrations/iceberg) via le paramètre `disk`.
-
-## Arguments {#arguments}
-
-| Argument                     | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `url`                        | Chemin du bucket vers le fichier. Prend en charge les caractères génériques suivants en mode `readonly` : `*`, `**`, `?`, `{abc,def}` et `{N..M}`, où `N` et `M` sont des nombres, et `'abc'` et `'def'` des chaînes.                                                                                                                                                                                                                                                                          |
-| `NOSIGN`                     | Si ce keyword est fourni à la place des identifiants, aucune requête ne sera signée.                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `hmac_key` and `hmac_secret` | Clés indiquant les identifiants à utiliser avec l&#39;endpoint spécifié. Facultatif.                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `format`                     | Le [format](/fr/reference/formats/index) du fichier.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `structure`                  | Structure de la table. Format : `'column1_name column1_type, column2_name column2_type, ...'`.                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `compression_method`         | Ce paramètre est facultatif. Valeurs prises en charge : `none`, `gzip` ou `gz`, `deflate`, `brotli` ou `br`, `xz` ou `LZMA`, `zstd` ou `zst`, `lz4`, `bz2`, `snappy`. Par défaut, la méthode de compression est détectée automatiquement à partir de l&#39;extension du fichier. Pour `snappy`, le format filaire est sélectionné par le paramètre [snappy&#95;mode](/fr/reference/settings/session-settings/other#snappy_mode) (`basic` par défaut).                                          |
-| `partition_strategy`         | Facultatif. Valeurs prises en charge : `wildcard` ou `hive`. `wildcard` nécessite `{_partition_id}` dans le chemin. Sans stratégie explicite, un chemin contenant `{_partition_id}` utilise `wildcard`. Un chemin avec un autre glob n&#39;utilise aucune stratégie de partitionnement et ignore `PARTITION BY`. Un chemin sans glob utilise `hive` lorsque `file_like_engine_default_partition_strategy` est défini sur `hive` ; sinon, il n&#39;utilise aucune stratégie de partitionnement. |
+| Argument                     | Description                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`                        | Chemin du bucket vers le fichier. Prend en charge les caractères génériques suivants en mode `readonly` : `*`, `**`, `?`, `{abc,def}` et `{N..M}`, où `N` et `M` sont des nombres, et `'abc'` et `'def'` des chaînes.                                                                                                                                                                                                 |
+| `NOSIGN`                     | Si ce keyword est fourni à la place des credentials, aucune request ne sera signée.                                                                                                                                                                                                                                                                                                                                   |
+| `hmac_key` and `hmac_secret` | Clés indiquant les credentials à utiliser avec l&#39;endpoint spécifié. Facultatif.                                                                                                                                                                                                                                                                                                                                   |
+| `format`                     | Le [format](/fr/reference/formats/index) du fichier.                                                                                                                                                                                                                                                                                                                                                                     |
+| `structure`                  | Structure de la table. Format : `'column1_name column1_type, column2_name column2_type, ...'`.                                                                                                                                                                                                                                                                                                                        |
+| `compression_method`         | Ce parameter est facultatif. Valeurs prises en charge : `none`, `gzip` ou `gz`, `brotli` ou `br`, `xz` ou `LZMA`, `zstd` ou `zst`. Par défaut, la méthode de compression est détectée automatiquement à partir de l&#39;extension du fichier.                                                                                                                                                                         |
+| `partition_strategy`         | Facultatif. Valeurs prises en charge : `wildcard` ou `hive`. `wildcard` nécessite `{_partition_id}` dans le chemin. C&#39;est la valeur par défaut lorsque le chemin contient `{_partition_id}` (la seule stratégie compatible avec un tel chemin), ou lorsque `compatibility` est antérieure à `26.6` ; sinon, y compris lorsque les valeurs par défaut actuelles s&#39;appliquent, la valeur par défaut est `hive`. |
 
 <Info>
   **GCS**
 
-  Le chemin GCS se présente sous ce format, car l&#39;endpoint de l&#39;API XML de Google est différent de celui de l&#39;API JSON :
+  Le chemin GCS se présente sous ce format, car l&#39;endpoint de l&#39;API XML de Google est différent de celui de l&#39;API JSON :
 
   ```text
     https://storage.googleapis.com/<bucket>/<folder>/<filename(s)>
@@ -82,22 +58,26 @@ GCS natif est également disponible comme disque de stockage MergeTree via `obje
   et non ~~https://storage.cloud.google.com~~.
 </Info>
 
-Les arguments peuvent également être transmis à l&#39;aide de [collections nommées](/fr/concepts/features/configuration/server-config/named-collections). Dans ce cas, `url`, `format`, `structure`, `compression_method` et `partition_strategy` fonctionnent de la même manière, et quelques paramètres supplémentaires sont pris en charge :
+Les arguments peuvent également être transmis à l&#39;aide de [collections nommées](/fr/concepts/features/configuration/server-config/named-collections). Dans ce cas, `url`, `format`, `structure`, `compression_method` et `partition_strategy` fonctionnent de la même manière, et quelques paramètres supplémentaires sont pris en charge :
 
-| Paramètre                     | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `access_key_id`               | `hmac_key`, facultatif.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `secret_access_key`           | `hmac_secret`, facultatif.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `filename`                    | Ajouté à l&#39;URL s&#39;il est spécifié.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `use_environment_credentials` | Indique si une requête dépourvue de ses propres identifiants peut recourir à ceux du serveur : les variables d&#39;environnement `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, `AWS_CONTAINER_CREDENTIALS_FULL_URI`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`, `AWS_EC2_METADATA_DISABLED` pour l&#39;accès compatible S3, et les Application Default Credentials avec `use_native_gcs`. **Les collections nommées le définissent par défaut sur `0`**, ce qui explique pourquoi une collection qui ne spécifie qu&#39;une `url` effectue des lectures anonymes ; dans les autres cas, la valeur par défaut intégrée `1` s&#39;applique. C&#39;est le paramètre [`s3_allow_server_credentials_in_user_queries`](/fr/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) qui détermine si la valeur `1` est effectivement prise en compte pour une requête utilisateur. |
-| `no_sign_request`             | Désactivé par défaut.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `expiration_window_seconds`   | La valeur par défaut est 120.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Parameter                     | Description                                                                                                                                                                                                                                                              |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `access_key_id`               | `hmac_key`, facultatif.                                                                                                                                                                                                                                                  |
+| `secret_access_key`           | `hmac_secret`, facultatif.                                                                                                                                                                                                                                               |
+| `filename`                    | Ajouté à l&#39;URL s&#39;il est spécifié.                                                                                                                                                                                                                                |
+| `use_environment_credentials` | Activé par défaut, permet de transmettre des paramètres supplémentaires à l&#39;aide des variables d&#39;environnement `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, `AWS_CONTAINER_CREDENTIALS_FULL_URI`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`, `AWS_EC2_METADATA_DISABLED`. |
+| `no_sign_request`             | Désactivé par défaut.                                                                                                                                                                                                                                                    |
+| `expiration_window_seconds`   | La valeur par défaut est 120.                                                                                                                                                                                                                                            |
 
-## Valeur renvoyée {#returned-value}
+<div id="returned-value">
+  ## Valeur renvoyée
+</div>
 
 Une table dotée de la structure spécifiée pour lire ou écrire des données dans le fichier indiqué.
 
-## Exemples {#examples}
+<div id="examples">
+  ## Exemples
+</div>
 
 Sélection des deux premières lignes depuis le fichier GCS `https://storage.googleapis.com/clickhouse_public_datasets/my-test-bucket-768/data.csv.gz`. La méthode de compression est détectée automatiquement à partir de l’extension de fichier `.gz` :
 
@@ -129,7 +109,9 @@ LIMIT 2;
 └─────────┴─────────┴─────────┘
 ```
 
-## Utilisation {#usage}
+<div id="usage">
+  ## Utilisation
+</div>
 
 Supposons que nous disposions de plusieurs fichiers avec les URI suivantes sur GCS :
 
@@ -222,11 +204,13 @@ SELECT count(*)
 FROM gcs(creds, url='https://s3-object-url.csv')
 ```
 
-## Écriture partitionnée {#partitioned-write}
+<div id="partitioned-write">
+  ## Écriture partitionnée
+</div>
 
 Si vous spécifiez une expression `PARTITION BY` lors de l’insertion de données dans la table `GCS`, un fichier distinct est créé pour chaque valeur de partition. Répartir les données dans des fichiers distincts permet d’améliorer l’efficacité des opérations de lecture.
 
-Un chemin contenant `{_partition_id}` implique la stratégie de partitionnement `wildcard`, donc la définition explicite de `partition_strategy='wildcard'` dans les exemples ci-dessous est facultative. Un chemin avec un autre glob n’utilise aucune stratégie de partitionnement et ignore `PARTITION BY`. Un chemin sans glob utilise `hive` lorsque `file_like_engine_default_partition_strategy` est défini sur `hive` ; sinon, il n’utilise aucune stratégie de partitionnement.
+Un chemin contenant `{_partition_id}` implique la stratégie de partitionnement `wildcard`, donc la définition explicite de `partition_strategy='wildcard'` dans les exemples ci-dessous est facultative. Pour les chemins sans l’espace réservé, la valeur par défaut est `hive` lorsque `compatibility` est défini sur `26.6` ou une version ultérieure (y compris les valeurs par défaut actuelles) ; consultez le paramètre `file_like_engine_default_partition_strategy`.
 
 **Exemples**
 
@@ -250,7 +234,9 @@ INSERT INTO TABLE FUNCTION
 
 Par conséquent, les données sont écrites dans trois fichiers répartis dans différents buckets : `my_bucket_1/file.csv`, `my_bucket_10/file.csv` et `my_bucket_20/file.csv`.
 
-## Voir aussi {#related}
+<div id="related">
+  ## Voir aussi
+</div>
 
 * [fonction de table S3](/fr/reference/functions/table-functions/s3)
 * [moteur S3](/fr/reference/engines/table-engines/integrations/s3)

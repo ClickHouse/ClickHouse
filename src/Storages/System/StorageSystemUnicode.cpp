@@ -305,7 +305,7 @@ ColumnsDescription StorageSystemUnicode::getColumnsDescription()
 
     result.modify("code_point", [](ColumnDescription & col) { col.comment = "The Unicode code point represented as U+XXXX."; });
     result.modify("code_point_value", [](ColumnDescription & col) { col.comment = "The integer value of the Unicode code point."; });
-    result.modify("notation", [](ColumnDescription & col) { col.comment = "The code point in `U+XXXX` notation, e.g. `U+0041`."; });
+    result.modify("notation", [](ColumnDescription & col) { col.comment = "The character notation (visual representation of the code point)."; });
 
     return result;
 }
@@ -375,14 +375,15 @@ void StorageSystemUnicode::fillData(
         res_columns[column_index++] = IColumn::mutate(std::move(filtered_block.getByPosition(0).column));
     }
 
-    ColumnInt32::ContainerView filtered_code_points
-        = assert_cast<const ColumnInt32 &>(*filtered_block.getByPosition(1).column).getData();
+    const ColumnInt32::Container * filtered_code_points_ptr
+        = &assert_cast<const ColumnInt32 &>(*filtered_block.getByPosition(1).column).getData();
     if (columns_mask[mask_index++])
     {
         res_columns[column_index] = IColumn::mutate(std::move(filtered_block.getByPosition(1).column));
-        filtered_code_points = assert_cast<const ColumnInt32 &>(*res_columns[column_index]).getData();
+        filtered_code_points_ptr = &assert_cast<const ColumnInt32 &>(*res_columns[column_index]).getData();
         ++column_index;
     }
+    const ColumnInt32::Container & filtered_code_points = *filtered_code_points_ptr;
 
     // First, process U+XXXX notation for all code points
     if (columns_mask[mask_index++])
@@ -396,7 +397,7 @@ void StorageSystemUnicode::fillData(
             ColumnString::Offset offset = col_notation_offsets.back();
             if (code <= 0xFFFF)
             {
-                col_notation_chars.resize(offset + 6);
+                col_notation_chars.resize(offset + 7);
                 col_notation_chars[offset] = 'U';
                 ++offset;
                 col_notation_chars[offset] = '+';
@@ -405,11 +406,13 @@ void StorageSystemUnicode::fillData(
                 offset += 2;
                 writeHexByteUppercase(code & 0xFF, &col_notation_chars[offset]);
                 offset += 2;
+                col_notation_chars[offset] = 0;
+                ++offset;
                 col_notation_offsets.push_back(offset);
             }
             else if (code <= 0xFFFFF)
             {
-                col_notation_chars.resize(offset + 7);
+                col_notation_chars.resize(offset + 8);
                 col_notation_chars[offset] = 'U';
                 ++offset;
                 col_notation_chars[offset] = '+';
@@ -420,11 +423,13 @@ void StorageSystemUnicode::fillData(
                 offset += 2;
                 writeHexByteUppercase(code & 0xFF, &col_notation_chars[offset]);
                 offset += 2;
+                col_notation_chars[offset] = 0;
+                ++offset;
                 col_notation_offsets.push_back(offset);
             }
             else if (code <= 0x10FFFF)
             {
-                col_notation_chars.resize(offset + 8);
+                col_notation_chars.resize(offset + 9);
                 col_notation_chars[offset] = 'U';
                 ++offset;
                 col_notation_chars[offset] = '+';
@@ -435,6 +440,8 @@ void StorageSystemUnicode::fillData(
                 offset += 2;
                 writeHexByteUppercase(code & 0xFF, &col_notation_chars[offset]);
                 offset += 2;
+                col_notation_chars[offset] = 0;
+                ++offset;
                 col_notation_offsets.push_back(offset);
             }
             else

@@ -40,14 +40,13 @@
 #include <Storages/StoragePostgreSQL.h>
 
 #include <QueryPipeline/Pipe.h>
-#include <Storages/NamedCollectionsHelpers.h>
 
 
 namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool enable_materialized_postgresql_table;
+    extern const SettingsBool allow_experimental_materialized_postgresql_table;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 postgresql_connection_attempt_timeout;
 }
@@ -85,7 +84,7 @@ StorageMaterializedPostgreSQL::StorageMaterializedPostgreSQL(
     , nested_context(makeNestedTableContext(context_->getGlobalContext()))
     , nested_table_id(StorageID(table_id_.database_name, getNestedTableName()))
     , remote_table_name(remote_table_name_)
-    , is_attach(expectsExistingState(mode))
+    , is_attach(mode >= LoadingStrictnessLevel::ATTACH)
 {
     if (table_id_.uuid == UUIDHelpers::Nil)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Storage MaterializedPostgreSQL is allowed only for Atomic database");
@@ -258,17 +257,11 @@ void StorageMaterializedPostgreSQL::set(StoragePtr nested_storage)
 
 void StorageMaterializedPostgreSQL::shutdown(bool)
 {
-    stopBackgroundWrites();
+    if (replication_handler)
+        replication_handler->shutdown();
     auto nested = tryGetNested();
     if (nested)
         nested->shutdown();
-}
-
-void StorageMaterializedPostgreSQL::stopBackgroundWrites()
-{
-    std::lock_guard lock(replication_handler_mutex);
-    if (replication_handler)
-        replication_handler->shutdown();
 }
 
 
@@ -279,11 +272,8 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
     if (is_materialized_postgresql_database)
         return;
 
-    {
-        std::lock_guard lock(replication_handler_mutex);
-        replication_handler->shutdownFinal();
-        replication_handler.reset();
-    }
+    replication_handler->shutdownFinal();
+    replication_handler.reset();
 
     auto nested_table = tryGetNested() != nullptr;
     if (nested_table)
@@ -355,13 +345,6 @@ bool StorageMaterializedPostgreSQL::supportsOptimizationToSubcolumns() const
     return false;
 }
 
-
-bool StorageMaterializedPostgreSQL::supportsSubcolumnOptimizationWithFinal() const
-{
-    if (auto nested = tryGetNested())
-        return nested->supportsSubcolumnOptimizationWithFinal();
-    return false;
-}
 
 bool StorageMaterializedPostgreSQL::hasBucketedMapSerialization() const
 {
@@ -726,14 +709,10 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
         metadata.setConstraints(args.constraints);
         metadata.setComment(args.comment);
 
-        if (isFreshDefinition(args.mode)
-            && !args.getLocalContext()->getSettingsRef()[Setting::enable_materialized_postgresql_table])
+        if (args.mode <= LoadingStrictnessLevel::CREATE
+            && !args.getLocalContext()->getSettingsRef()[Setting::allow_experimental_materialized_postgresql_table])
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaterializedPostgreSQL is an experimental table engine."
-                                " You can enable it with the `enable_materialized_postgresql_table` setting");
-
-        /// Checked before the storage is constructed: the constructor starts replication, which creates the publication
-        /// and the replication slot in PostgreSQL and the nested table, and a rejected `CREATE` would not remove them.
-        throwIfUnreplicatedTableDataNotAllowed(args);
+                                " You can enable it with the `allow_experimental_materialized_postgresql_table` setting");
 
         if (!args.storage_def->order_by && args.storage_def->primary_key)
             args.storage_def->set(args.storage_def->order_by, args.storage_def->primary_key->clone());
@@ -748,9 +727,7 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
 
         /// The `PostgreSQLSettings` are not passed: this engine does not use a connection pool,
         /// so the `postgresql_*` pool settings are rejected instead of being silently ignored.
-        auto configuration = StoragePostgreSQL::getConfiguration(
-            args.engine_args, args.getContext(), /*storage_settings=*/ nullptr,
-            globCaller("Table engine 'MaterializedPostgreSQL'"));
+        auto configuration = StoragePostgreSQL::getConfiguration(args.engine_args, args.getContext(), /*storage_settings=*/ nullptr);
 
         /// A named collection may specify the endpoint as `addresses_expr`, which fills only
         /// `configuration.addresses` and leaves `host` / `port` empty, while the connection string
@@ -795,14 +772,10 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
         if (has_settings)
             postgresql_replication_settings->loadFromQuery(*args.storage_def);
 
-        /// A definition stored by an older version, which did not check it, must still be loaded.
-        if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
-            postgresql_replication_settings->checkConsistencyForFreshDefinition();
-
         /// For the table engine the user declares the column types explicitly, so this setting cannot
         /// affect anything (it would be a silent no-op). It is only meaningful for the database engine,
         /// where the nested table structure is derived from PostgreSQL.
-        if (isFreshDefinition(args.mode)
+        if (args.mode <= LoadingStrictnessLevel::CREATE
             && (*postgresql_replication_settings)[MaterializedPostgreSQLSetting::materialized_postgresql_use_extended_date_and_time_types].isChanged())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "Setting `materialized_postgresql_use_extended_date_and_time_types` is not applicable to the "
@@ -819,34 +792,35 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
     factory.registerStorage(
         "MaterializedPostgreSQL",
         creator_fn,
-        mysqlPostgreSQLSecretArguments(4),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .supports_sort_order = true,
             .source_access_type = AccessTypeObjects::Source::POSTGRES,
-            .named_collection_argument = true,
             .has_builtin_setting_fn = MaterializedPostgreSQLSettings::hasBuiltin,
         },
         Documentation{
             .description = R"DOCS_MD(
+import ExperimentalBadge from '@theme/badges/ExperimentalBadge';
+import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
+
 # MaterializedPostgreSQL table engine
 
 <ExperimentalBadge/>
 <CloudNotSupportedBadge/>
 
-<Note>
+:::note
 ClickHouse Cloud users are recommended to use [ClickPipes](/integrations/clickpipes/home) for PostgreSQL replication to ClickHouse. This natively supports high-performance Change Data Capture (CDC) for PostgreSQL.
-</Note>
+:::
 
 Creates ClickHouse table with an initial data dump of PostgreSQL table and starts the replication process, i.e. it executes a background job to apply new changes as they happen on PostgreSQL table in the remote PostgreSQL database.
 
-<Note>
-This table engine is experimental. To use it, set `enable_materialized_postgresql_table` to 1 in your configuration files or by using the `SET` command:
+:::note
+This table engine is experimental. To use it, set `allow_experimental_materialized_postgresql_table` to 1 in your configuration files or by using the `SET` command:
 
 ```sql
-SET enable_materialized_postgresql_table=1
+SET allow_experimental_materialized_postgresql_table=1
 ```
-</Note>
+:::
 
 If more than one table is required, it is highly recommended to use the [MaterializedPostgreSQL](/reference/engines/database-engines/materialized-postgresql) database engine instead of the table engine and use the `materialized_postgresql_tables_list` setting, which specifies the tables to be replicated (will also be possible to add database `schema`). It will be much better in terms of CPU, fewer connections and fewer replication slots inside the remote PostgreSQL database.
 
@@ -868,7 +842,7 @@ PRIMARY KEY key;
 
 ## TLS/SSL {#tls-ssl}
 
-TLS/SSL parameters are forwarded to `libpq` and can be supplied through a [named collection](/concepts/features/configuration/server-config/named-collections) or as trailing key-value arguments of the engine: `sslmode` (`disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`; when unset, the `libpq` default of `prefer` applies), and the certificates and the key in one of two forms. `sslrootcert` (CA certificate), `sslcert` (client certificate) and `sslkey` (client private key) are paths to server-local files, accepted only from a named collection defined in the server configuration file. `sslrootcert_pem`, `sslcert_pem` and `sslkey_pem` accept the literal contents of the corresponding file instead, can be specified from SQL, and are masked in logs and `SHOW` queries like a password. Unless both a client certificate (`sslcert` or `sslcert_pem`) and a client key (`sslkey` or `sslkey_pem`) are configured, ClickHouse sends `sslcertmode=disable`, so `libpq` does not authenticate with the service account's ambient default certificate or key (`~/.postgresql/postgresql.{crt,key}`).
+TLS/SSL parameters are forwarded to `libpq` and can be supplied through a [named collection](/operations/named-collections) or as trailing key-value arguments of the engine: `sslmode` (`disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`; when unset, the `libpq` default of `prefer` applies), and the certificates and the key in one of two forms. `sslrootcert` (CA certificate), `sslcert` (client certificate) and `sslkey` (client private key) are paths to server-local files, accepted only from a named collection defined in the server configuration file. `sslrootcert_pem`, `sslcert_pem` and `sslkey_pem` accept the literal contents of the corresponding file instead, can be specified from SQL, and are masked in logs and `SHOW` queries like a password.
 
 ```sql
 CREATE TABLE postgresql_db.postgresql_replica (key UInt64, value UInt64)
@@ -910,9 +884,9 @@ PRIMARY KEY key;
 SELECT key, value, _version FROM postgresql_db.postgresql_replica;
 ```
 
-<Note>
+:::note
 [**TOAST**](https://www.postgresql.org/docs/current/storage-toast.html) values are replicated. When PostgreSQL sends an unchanged TOAST reference during an update, the existing value is preserved. An unchanged TOAST replica identity column requires PostgreSQL to send an old key tuple, otherwise the row cannot be identified.
-</Note>
+:::
 )DOCS_MD",
             .syntax = "ENGINE = MaterializedPostgreSQL('host:port', 'database', 'table', 'user', 'password') ORDER BY key",
             .related = {"PostgreSQL"}});

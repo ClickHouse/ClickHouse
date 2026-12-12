@@ -27,7 +27,6 @@ SELECT s, isNull(s) FROM format(ProtobufSingle, 's LowCardinality(Nullable(Strin
 SELECT s FROM format(ProtobufSingle, 's LowCardinality(Nullable(String)), k Int32', '\x0a\x03\x0a\x01\x61\x0a\x00\x10\x01');
 SELECT s FROM format(ProtobufSingle, 's LowCardinality(Nullable(String)), k Int32', '\x0a\x00\x0a\x03\x0a\x01\x61\x10\x01');
 SELECT s FROM format(ProtobufSingle, 's Nullable(String), k Int32', '\x0a\x03\x0a\x01\x61\x0a\x00\x10\x01');
-SELECT s FROM format(ProtobufSingle, 's Nullable(String), k Int32', '\x0a\x00\x0a\x03\x0a\x01\x61\x10\x01');
 
 -- A repeated wrapper.
 SELECT r FROM format(ProtobufSingle, 'r Array(LowCardinality(Nullable(String))), k Int32', '\x22\x00\x22\x03\x0a\x01\x61\x10\x01');
