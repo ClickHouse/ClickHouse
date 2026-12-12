@@ -25,6 +25,8 @@ To connect to the glue catalog, you will need:
 
 For AWS Role auth, AWS Role Session Name is an additional optional field. 
 
+To create tables with `CREATE TABLE`, the principal also needs the `glue:GetDatabase` permission, even when the table location is given explicitly in the table engine arguments: ClickHouse reads the location of the Glue database to validate the engine arguments that tables in the database inherit from its definition.
+
 <Note>
 This catalog is enabled by default from version 26.12. On earlier versions, or when the `compatibility` setting is set to a version older than 26.12, enable it with:
 `SET allow_database_glue_catalog = 1;`
