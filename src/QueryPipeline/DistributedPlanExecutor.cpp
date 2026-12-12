@@ -59,6 +59,8 @@
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/QuerySchedulingGroup.h>
 #include <Interpreters/ProcessorsProfileLog.h>
+#include <Interpreters/QueryLog.h>
+#include <Interpreters/ForwardedQueryLog.h>
 #include <Interpreters/executeQuery.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -88,6 +90,8 @@ namespace ProfileEvents
     extern const Event DistributedPlanRemoteTasks;
     extern const Event DistributedPlanLocalExecution;
     extern const Event DistributedPlanHostsUsed;
+    extern const Event DistributedPlanForwardedQueryLogRows;
+    extern const Event DistributedPlanForwardedQueryLogRejectedPayloads;
     extern const Event RuntimeFilterReceiveBranchFailures;
 }
 
@@ -101,6 +105,8 @@ static_assert(MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES == StreamingExchangePro
 namespace Setting
 {
     extern const SettingsBool distributed_plan_execute_locally;
+    extern const SettingsBool distributed_plan_forward_worker_query_log;
+    extern const SettingsBool log_queries;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsUInt64 distributed_plan_workers_num;
     extern const SettingsUInt64 distributed_plan_exchange_max_held_state_packet_bytes;
@@ -1180,6 +1186,27 @@ ContextMutablePtr makeLocalTaskContext(const ContextPtr & context)
     return task_context;
 }
 
+/// Adds the rows of `system.query_log` a stateless worker sent for an ended task to this server's `system.query_log`,
+/// and returns their number. Throws if they are not the task's rows, or cannot be converted to this server's layout.
+static size_t writeForwardedQueryLog(
+    const Block & worker_rows, const String & task_query_id, const String & initial_query_id, QueryLog & query_log)
+{
+    const Block block = convertForwardedQueryLogRows(worker_rows, task_query_id, initial_query_id);
+    const size_t num_rows = block.rows();
+    for (size_t row = 0; row < num_rows; ++row)
+    {
+        /// The element owns its values, built inside the callback, as `SystemLog::add` requires.
+        query_log.add([&](QueryLogElement & e)
+        {
+            e.forwarded_row.reserve(block.columns());
+            for (const auto & column : block)
+                e.forwarded_row.push_back((*column.column)[row]);
+        });
+    }
+
+    return num_rows;
+}
+
 static void executeTask(const UUID & unique_query_id, const DistributedQueryTaskDescription & task, ContextPtr context, DistributedQueryCancellationPtr cancellation)
 {
     auto [object_storage, object_storage_path] = getObjectStorageForTemporaryFiles(toString(unique_query_id), context);
@@ -1797,6 +1824,44 @@ protected:
                     newly_dropped, task.endpoint_uri));
         }
 
+        /// Writes the rows of `system.query_log` of an ended task into this server's `system.query_log`, once per task: a
+        /// retried poll, and the cleanup polls after `cancel`, get the same rows again. A payload that cannot be written
+        /// is counted and logged, and does not fail the query.
+        void handleWorkerQueryLog(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status)
+        {
+            if (!task_status.query_log && task_status.query_log_error.empty())
+                return;
+
+            {
+                std::lock_guard g(lock);
+                if (!tasks_with_query_log.insert(task.task_id).second)
+                    return;
+            }
+
+            auto query_log = context->getQueryLog();
+            if (!query_log)
+                return;
+
+            String error = task_status.query_log_error;
+            if (error.empty())
+            {
+                try
+                {
+                    const size_t num_rows = writeForwardedQueryLog(
+                        *task_status.query_log, task.task_id, logicalQueryId(context->getClientInfo()), *query_log);
+                    ProfileEvents::increment(ProfileEvents::DistributedPlanForwardedQueryLogRows, num_rows);
+                    return;
+                }
+                catch (...)
+                {
+                    error = getCurrentExceptionMessage(/*with_stacktrace=*/ false);
+                }
+            }
+
+            ProfileEvents::increment(ProfileEvents::DistributedPlanForwardedQueryLogRejectedPayloads);
+            LOG_WARNING(logger, "The rows of system.query_log of task {} on {} are not written: {}", task.task_id, task.endpoint_uri, error);
+        }
+
         /// Thead function to check one task. If the task is not finished, adds the task back to the queue for checking.
         void checkStatusFunc(const String & stage_name, const RunningTaskInfo & task)
         {
@@ -1807,6 +1872,7 @@ protected:
             auto task_status = getTaskStatus(task.endpoint_uri, task.task_id, wait_milliseconds, context);
 
             handleWorkerLogs(task, task_status);
+            handleWorkerQueryLog(task, task_status);
 
             auto progress_callback = context->getProgressCallback();
             if (progress_callback)
@@ -1866,6 +1932,7 @@ protected:
                     /// A task cancelled early (e.g. LIMIT satisfied) still delivers its logs
                     /// through the cleanup polls.
                     handleWorkerLogs(task, task_status);
+                    handleWorkerQueryLog(task, task_status);
 
                     if (isTerminalTaskStatus(task_status.status))
                         return task_status;
@@ -2035,6 +2102,8 @@ protected:
         bool cancel_started TSA_GUARDED_BY(lock) = false;
         /// Tasks whose failure is recorded, see `recordTaskFailureOnce`.
         UnorderedSetWithMemoryTracking<String> tasks_with_recorded_failure TSA_GUARDED_BY(lock);
+        /// Tasks whose rows of `system.query_log` were handled, see `handleWorkerQueryLog`.
+        UnorderedSetWithMemoryTracking<String> tasks_with_query_log TSA_GUARDED_BY(lock);
         std::atomic<Int64> in_flight_request_count = 0;
         /// Queue of stages that have unfinished tasks to be checked
         DequeWithMemoryTracking<StageInfoPtr> stages_to_check TSA_GUARDED_BY(lock);
@@ -2080,6 +2149,9 @@ protected:
         /// HTTP without a framing format); the worker attaches its log collector accordingly.
         TaskCollectors collectors;
         collectors.logs = running_tasks.receivesWorkerLogs();
+        /// The worker sends the rows of an ended task only if this server writes them.
+        collectors.query_log = context->getSettingsRef()[Setting::distributed_plan_forward_worker_query_log]
+            && context->getSettingsRef()[Setting::log_queries] && context->getQueryLog();
 
         const String unique_temp_file_path = toString(unique_query_id);
 

@@ -150,6 +150,9 @@ StatelessTaskExecutor::Result StatelessTaskExecutor::startTask(const String & un
         task_state->logs_queue->setSourceRegexp(query_context->getSettingsRef()[Setting::send_logs_source_regexp]);
     }
 
+    if (collectors.query_log)
+        task_state->query_log_rows = std::make_shared<ForwardedQueryLogRows>();
+
     {
         std::lock_guard lock(tasks_mutex);
         /// If two starts of the same id race, keep the first; overwriting would orphan the running task.
@@ -183,8 +186,8 @@ StatelessTaskExecutor::Result StatelessTaskExecutor::startTask(const String & un
         failure_slot->set(std::move(failure));
     };
 
-    auto task_function = [task_description, object_storage, object_storage_path, distributed_query_id = unique_temp_file_path, query_context, task_promise, is_task_cancelled, update_progress,
-        report_failure, logs_queue = task_state->logs_queue, client_logs_level] mutable
+    auto task_function = [unique_task_id, task_description, object_storage, object_storage_path, distributed_query_id = unique_temp_file_path, query_context, task_promise, is_task_cancelled, update_progress,
+        report_failure, logs_queue = task_state->logs_queue, client_logs_level, query_log_rows = task_state->query_log_rows] mutable
     {
         /// The promise must be fulfilled strictly after the last log line of this task:
         /// `getStatus` treats a ready future as a terminal state
@@ -193,6 +196,11 @@ StatelessTaskExecutor::Result StatelessTaskExecutor::startTask(const String & un
         {
             /// QueryScope creation can throw, hence outer try-catch
             auto query_scope = QueryScope::create(query_context);
+
+            /// The task's rows of `system.query_log` are logged under its query id, `unique_task_id`, in `doExecuteTask`.
+            /// Unregistered before the promise is fulfilled, so `getStatus` renders them only when no row can follow.
+            if (query_log_rows)
+                ForwardedQueryLogRegistry::instance().registerTask(unique_task_id, query_log_rows);
 
             if (logs_queue)
                 CurrentThread::attachInternalTextLogsQueue(logs_queue, client_logs_level);
@@ -229,6 +237,8 @@ StatelessTaskExecutor::Result StatelessTaskExecutor::startTask(const String & un
             tryLogCurrentException(__PRETTY_FUNCTION__);
             task_failure = currentTaskFailure();
         }
+        if (query_log_rows)
+            ForwardedQueryLogRegistry::instance().unregisterTask(unique_task_id);
         task_promise->set_value(task_failure);
     };
 
@@ -292,17 +302,19 @@ StatelessTaskExecutor::TaskStatus StatelessTaskExecutor::getStatus(const String 
     InternalTextLogsQueuePtr logs_queue;
     std::shared_ptr<ForwardedLogsCounter> forwarded_logs;
     std::shared_ptr<FailureSlot> failure_slot;
+    ForwardedQueryLogRowsPtr query_log_rows;
     TaskCollectors collectors;
     {
         std::lock_guard lock(tasks_mutex);
         auto it = tasks.find(task_id);
         if (it == tasks.end())
-            return TaskStatus{Result::UnknownTaskId, "", {}, 0, std::nullopt, {}};
+            return TaskStatus{Result::UnknownTaskId, "", {}, 0, std::nullopt, nullptr, {}};
         completion_future = it->second->completion_future;
         progress = it->second->progress;
         logs_queue = it->second->logs_queue;
         forwarded_logs = it->second->forwarded_logs;
         failure_slot = it->second->failure;
+        query_log_rows = it->second->query_log_rows;
         collectors = it->second->collectors;
     }
 
@@ -311,19 +323,21 @@ StatelessTaskExecutor::TaskStatus StatelessTaskExecutor::getStatus(const String 
         auto logs = drainLogs(logs_queue, *forwarded_logs);
         Progress progress_delta = progress->fetchAndResetPiecewiseAtomically();
         if (auto failure = failure_slot->get())
-            return TaskStatus{Result::TaskFailing, failure->message, std::move(progress_delta), failure->code, std::move(logs), collectors};
-        return TaskStatus{Result::TaskRunnig, "", std::move(progress_delta), 0, std::move(logs), collectors};
+            return TaskStatus{Result::TaskFailing, failure->message, std::move(progress_delta), failure->code, std::move(logs), nullptr, collectors};
+        return TaskStatus{Result::TaskRunnig, "", std::move(progress_delta), 0, std::move(logs), nullptr, collectors};
     }
 
     /// Drain only after the future is ready
     auto logs = drainLogs(logs_queue, *forwarded_logs);
     Progress progress_delta = progress->fetchAndResetPiecewiseAtomically();
     const auto & failure = completion_future.get();
+    /// Rendered on the first status of the ended task; a retried or overlapping poll gets the same rows again.
+    ConstBlockPtr query_log = query_log_rows ? query_log_rows->render() : nullptr;
 
     if (!failure)
-        return TaskStatus{Result::TaskFinished, "", std::move(progress_delta), 0, std::move(logs), collectors};
+        return TaskStatus{Result::TaskFinished, "", std::move(progress_delta), 0, std::move(logs), std::move(query_log), collectors};
     else
-        return TaskStatus{Result::TaskFailed, failure->message, std::move(progress_delta), failure->code, std::move(logs), collectors};
+        return TaskStatus{Result::TaskFailed, failure->message, std::move(progress_delta), failure->code, std::move(logs), std::move(query_log), collectors};
 }
 
 StatelessTaskExecutor::Result StatelessTaskExecutor::cancelTask(const String & task_id)

@@ -6,6 +6,7 @@ https://github.com/ClickHouse/ClickHouse/issues/109452
 """
 
 import re
+import uuid
 
 import pytest
 
@@ -15,7 +16,7 @@ cluster = ClickHouseCluster(__file__)
 
 node1 = cluster.add_instance(
     "node1",
-    main_configs=["configs/config.d/stateless_worker.xml"],
+    main_configs=["configs/config.d/coordinator.xml"],
     stay_alive=True,
 )
 node2 = cluster.add_instance(
@@ -129,3 +130,90 @@ def test_no_logs_forwarded_without_send_logs_level(started_cluster):
     assert not TASK_LOG_LINE.search(out), (
         "worker task logs were forwarded although send_logs_level was not set: " + out[-2000:]
     )
+
+
+def run_query(query_id, query, settings):
+    """Runs a query on the coordinator node1 and flushes its query log."""
+    node1.query(f"{query} SETTINGS {settings}", query_id=query_id)
+    node1.query("SYSTEM FLUSH LOGS query_log")
+
+
+def task_rows(query_id):
+    """The rows of `system.query_log` of the tasks of a distributed query on the coordinator: (task, type, hostname, read_rows, exception_code)."""
+    return node1.query(
+        f"""
+        SELECT splitByString('::', query_id)[2] AS task, type, hostname, read_rows, exception_code
+        FROM system.query_log
+        WHERE initial_query_id = '{query_id}' AND is_initial_query = 0
+        ORDER BY task, type
+        """
+    )
+
+
+def test_worker_query_log_reaches_coordinator(started_cluster):
+    """The rows of `system.query_log` of the tasks on the worker node2 are added to the coordinator's
+    `system.query_log`, with the worker's hostname, and match the rows of the same query executed locally."""
+    query = "SELECT sum(id) FROM t_worker_logs"
+    workers_query_id = f"qlog_workers_{uuid.uuid4().hex}"
+    local_query_id = f"qlog_local_{uuid.uuid4().hex}"
+    run_query(workers_query_id, query, DISTRIBUTED_SETTINGS)
+    run_query(local_query_id, query, f"{DISTRIBUTED_SETTINGS}, distributed_plan_execute_locally = 1")
+
+    worker_hostname = node2.query("SELECT FQDN()").strip()
+    rows = [line.split("\t") for line in task_rows(workers_query_id).splitlines()]
+    assert rows, "no task row reached the coordinator"
+    # Every task, `main` included, runs on the only worker node2.
+    assert {row[2] for row in rows} == {worker_hostname}, rows
+
+    # Each task has a start row and a finish row.
+    types_by_task = {}
+    for task, type_, _, _, _ in rows:
+        types_by_task.setdefault(task, []).append(type_)
+    assert all(sorted(types) == ["QueryFinish", "QueryStart"] for types in types_by_task.values()), types_by_task
+
+    # Same tasks, rows and counters as with local execution, apart from the host.
+    def without_host(text):
+        return [(task, type_, read_rows, code) for task, type_, _, read_rows, code in (line.split("\t") for line in text.splitlines())]
+
+    assert without_host(task_rows(workers_query_id)) == without_host(task_rows(local_query_id))
+
+    # The coordinator's own row is counted the same way with and without workers.
+    initial_read_rows = node1.query(
+        "SELECT query_id, read_rows FROM system.query_log "
+        f"WHERE query_id IN ('{workers_query_id}', '{local_query_id}') AND type = 'QueryFinish' ORDER BY query_id"
+    ).splitlines()
+    assert len(initial_read_rows) == 2, initial_read_rows
+    assert initial_read_rows[0].split("\t")[1] == initial_read_rows[1].split("\t")[1], initial_read_rows
+
+
+def test_worker_query_log_of_failed_task(started_cluster):
+    """A task that fails on the worker has its `ExceptionWhileProcessing` row on the coordinator. The coordinator writes
+    the rows of a task before it records the task's failure, so they are queued before the query returns its error."""
+    query_id = f"qlog_failed_{uuid.uuid4().hex}"
+    error = node1.query_and_get_error(
+        "SELECT sum(id + throwIf(id = 999999, 'boom on worker')) FROM t_worker_logs "
+        f"SETTINGS {DISTRIBUTED_SETTINGS}",
+        query_id=query_id,
+    )
+    assert "boom on worker" in error
+    node1.query("SYSTEM FLUSH LOGS query_log")
+
+    worker_hostname = node2.query("SELECT FQDN()").strip()
+    failed = node1.query(
+        f"""
+        SELECT count() FROM system.query_log
+        WHERE initial_query_id = '{query_id}' AND is_initial_query = 0 AND type = 'ExceptionWhileProcessing'
+            AND hostname = '{worker_hostname}' AND exception LIKE '%boom on worker%'
+        """
+    ).strip()
+    assert int(failed) >= 1, task_rows(query_id)
+
+
+def test_worker_query_log_not_forwarded_when_disabled(started_cluster):
+    query_id = f"qlog_disabled_{uuid.uuid4().hex}"
+    run_query(
+        query_id,
+        "SELECT sum(id) FROM t_worker_logs",
+        f"{DISTRIBUTED_SETTINGS}, distributed_plan_forward_worker_query_log = 0",
+    )
+    assert task_rows(query_id) == ""

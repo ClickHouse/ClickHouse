@@ -43,6 +43,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 ColumnsDescription QueryLogElement::getColumnsDescription()
 {
     auto query_status_datatype = make_intrusive<DataTypeEnum8>(
@@ -201,6 +206,16 @@ NamesAndAliases QueryLogElement::getNamesAndAliases()
 
 void QueryLogElement::appendToBlock(MutableColumns & columns) const
 {
+    if (!forwarded_row.empty())
+    {
+        if (forwarded_row.size() != columns.size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A forwarded row of system.query_log has {} columns, expected {}",
+                forwarded_row.size(), columns.size());
+        for (size_t col = 0; col < columns.size(); ++col)
+            columns[col]->insert(forwarded_row[col]);
+        return;
+    }
+
     size_t i = 0;
 
     const auto & hostname = getFQDNOrHostName();
