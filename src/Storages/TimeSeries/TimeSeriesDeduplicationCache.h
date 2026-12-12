@@ -24,7 +24,8 @@ class Block;
 /// Remembers the rows recently written to a target table of a TimeSeries table, so that the same rows
 /// aren't written with every insert (the description of a metric family and the tags of a time series arrive with every scrape).
 ///
-/// A row is identified by its key column, and the cache remembers the latest row of each key as the hash of all its values.
+/// A row is identified by its key column, and the cache remembers the latest row of each key as the hash of all its values
+/// (or just of the key, if the key determines the other values, see `filterOutWrittenRows`).
 /// A row with a changed value is written and replaces the remembered one, so the target table gets the changes in their order.
 /// Collapsing the duplicates is the job of the target table's engine (`ReplacingMergeTree` or `AggregatingMergeTree`).
 ///
@@ -68,11 +69,21 @@ public:
     /// only if all its values are equal. The other rows are added to `pending_rows`, pass them to `markRowsAsWritten`
     /// after they are written.
     /// The rows with `filter[row] == 0` (if `filter` is passed) are removed too, without being looked up.
-    Block filterOutWrittenRows(const Block & block, size_t key_column_index, PendingRows & pending_rows, PaddedPODArray<UInt8> filter = {});
+    /// If `key_identifies_row` is set, the other values of a row are determined by its key, so only the keys are compared.
+    Block filterOutWrittenRows(
+        const Block & block,
+        size_t key_column_index,
+        PendingRows & pending_rows,
+        PaddedPODArray<UInt8> filter = {},
+        bool key_identifies_row = false);
 
     /// The same for rows identified by two columns together.
     Block filterOutWrittenRows(
-        const Block & block, std::pair<size_t, size_t> key_column_indices, PendingRows & pending_rows, PaddedPODArray<UInt8> filter = {});
+        const Block & block,
+        std::pair<size_t, size_t> key_column_indices,
+        PendingRows & pending_rows,
+        PaddedPODArray<UInt8> filter = {},
+        bool key_identifies_row = false);
 
     /// Moves the pending rows to the cache, so that `filterOutWrittenRows` skips them next time, and leaves `pending_rows` empty.
     /// Called after the pending rows have been written to the table.
@@ -112,15 +123,24 @@ private:
 
     /// Implements `filterOutWrittenRows` for rows identified by the columns `key_column_indices` together.
     Block filterOutWrittenRowsImpl(
-        const Block & block, std::span<const size_t> key_column_indices, PendingRows & pending_rows, PaddedPODArray<UInt8> filter);
+        const Block & block,
+        std::span<const size_t> key_column_indices,
+        PendingRows & pending_rows,
+        PaddedPODArray<UInt8> filter,
+        bool key_identifies_row);
 
     /// Resets `filter` for the rows of `block` already written or pending, and adds the other rows passing the filter
     /// to `pending_rows`, which is then trimmed to the capacity of the cache. Returns the number of rows passing the filter.
     size_t excludeWrittenRowsFromFilter(
-        const Block & block, std::span<const size_t> key_column_indices, PaddedPODArray<UInt8> & filter, PendingRows & pending_rows);
+        const Block & block,
+        std::span<const size_t> key_column_indices,
+        PaddedPODArray<UInt8> & filter,
+        PendingRows & pending_rows,
+        bool key_identifies_row);
 
-    /// Calculates the hashes of the rows of `block` passing `filter`.
-    static HashedRows hashRows(const Block & block, std::span<const size_t> key_column_indices, PaddedSpan<const UInt8> filter);
+    /// Calculates the hashes of the rows of `block` passing `filter`. With `key_identifies_row` the hash of a row is the hash of its key.
+    static HashedRows hashRows(
+        const Block & block, std::span<const size_t> key_column_indices, PaddedSpan<const UInt8> filter, bool key_identifies_row);
 
     /// Resets `filter` for the duplicate rows and returns the number of such duplicate rows.
     /// A row is considered a duplicate in one of the following cases:

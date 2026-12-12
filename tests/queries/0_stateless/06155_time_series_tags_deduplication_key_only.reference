@@ -1,0 +1,78 @@
+--- default UUID id with tags_to_columns, buckets of one hour ---
+3
+3
+4
+7
+11
+15
+down	y		{'__name__':'down','job':'y'}	0	1
+down	y		{'__name__':'down','job':'y'}	3600	1
+down	z		{'__name__':'down','job':'z'}	0	1
+down	z		{'__name__':'down','job':'z'}	3600	1
+hist	h0		{'__name__':'hist','job':'h0'}	0	1
+hist	h1		{'__name__':'hist','job':'h1'}	0	1
+hist	h1		{'__name__':'hist','job':'h1'}	3600	1
+hist	h2		{'__name__':'hist','job':'h2'}	7200	1
+up	api	a	{'__name__':'up','instance':'a','job':'api'}	0	1
+up	api	a	{'__name__':'up','instance':'a','job':'api'}	3600	1
+up	api	a	{'__name__':'up','instance':'a','job':'api'}	7200	1
+up	api	b	{'__name__':'up','instance':'b','job':'api'}	0	1
+up	cron	c	{'__name__':'up','instance':'c','job':'cron'}	0	1
+up	web		{'__name__':'up','job':'web'}	0	1
+up	web		{'__name__':'up','job':'web'}	3600	1
+0	9
+0
+--- the cache is cleared, then disabled ---
+16
+up	api	a	{'__name__':'up','instance':'a','job':'api'}	0	5
+up	api	a	{'__name__':'up','instance':'a','job':'api'}	3600	2
+up	api	a	{'__name__':'up','instance':'a','job':'api'}	7200	1
+0	20
+--- default Tuple id, the generator uses metric_name ---
+3
+4
+5
+down	api	{'__name__':'down','job':'api'}	0	1
+up	api	{'__name__':'up','job':'api'}	0	1
+up	web	{'__name__':'up','job':'web'}	0	1
+up	web	{'__name__':'up','job':'web'}	3600	1
+up	web	{'__name__':'up','job':'web'}	7200	1
+0	3
+0
+--- a custom id generator hashing one tag: the series with the same id are all written ---
+3
+5
+7
+down	api	a	{'__name__':'down','instance':'a','job':'api'}	0	1
+down	api	a	{'__name__':'down','instance':'a','job':'api'}	3600	1
+up	api	a	{'__name__':'up','instance':'a','job':'api'}	0	3
+up	api	b	{'__name__':'up','instance':'b','job':'api'}	0	2
+0	1
+--- a custom id generator using a column of tags_to_columns ---
+2
+4
+up		{'__name__':'up','instance':'c'}	0	1
+up	api	{'__name__':'up','instance':'a','job':'api'}	0	1
+up	api	{'__name__':'up','instance':'b','job':'api'}	0	1
+up	web	{'__name__':'up','instance':'a','job':'web'}	0	1
+0	3
+--- a custom id generator using metric_name ---
+2
+5
+down	api	{'__name__':'down','job':'api'}	0	1
+up	api	{'__name__':'up','job':'api'}	0	2
+up	api	{'__name__':'up','job':'api'}	3600	1
+up	web	{'__name__':'up','job':'web'}	0	1
+0	2
+--- version 12, the tags table without buckets: default UUID id ---
+2
+3
+up	api	{'__name__':'up','job':'api'}	1
+up	db	{'__name__':'up','job':'db'}	1
+up	web	{'__name__':'up','job':'web'}	1
+0	3
+--- version 12: a custom id generator hashing one tag ---
+4
+up	api	{'__name__':'up','instance':'a','job':'api'}	2
+up	api	{'__name__':'up','instance':'b','job':'api'}	2
+0	1
