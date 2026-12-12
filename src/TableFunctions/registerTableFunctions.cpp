@@ -16,7 +16,6 @@ void registerTableFunctions()
     registerTableFunctionNull(factory);
     registerTableFunctionZeros(factory);
     registerTableFunctionExecutable(factory);
-    registerTableFunctionEval(factory);
     registerTableFunctionFile(factory);
     registerTableFunctionFileCluster(factory);
     registerTableFunctionURL(factory);
@@ -24,14 +23,10 @@ void registerTableFunctions()
     registerTableFunctionValues(factory);
     registerTableFunctionInput(factory);
     registerTableFunctionGenerate(factory);
-    registerTableFunctionFilesystem(factory);
 #if USE_MONGODB
     registerTableFunctionMongoDB(factory);
 #endif
     registerTableFunctionRedis(factory);
-    registerTableFunctionBigQuery(factory);
-    registerTableFunctionElasticsearch(factory);
-    registerTableFunctionMSSQL(factory);
 
 #if USE_ARROWFLIGHT
     registerTableFunctionArrowFlight(factory);
@@ -41,7 +36,6 @@ void registerTableFunctions()
     registerTableFunctionMergeTreeAnalyzeIndexes(factory);
     registerTableFunctionMergeTreeProjection(factory);
     registerTableFunctionMergeTreeTextIndex(factory);
-    registerTableFunctionMergeTreeCodecBlockCounts(factory);
     registerTableFunctionFuzzQuery(factory);
 #if USE_RAPIDJSON || USE_SIMDJSON
     registerTableFunctionFuzzJSON(factory);
@@ -57,8 +51,6 @@ void registerTableFunctions()
     registerTableFunctionView(factory);
     registerTableFunctionViewIfPermitted(factory);
 
-    registerTableFunctionObfuscate(factory);
-
 #if USE_MYSQL
     registerTableFunctionMySQL(factory);
 #endif
@@ -71,13 +63,10 @@ void registerTableFunctions()
     registerTableFunctionSQLite(factory);
 #endif
 
-    registerTableFunctionOracle(factory);
-
     registerTableFunctionDictionary(factory);
 
     registerTableFunctionFormat(factory);
     registerTableFunctionExplain(factory);
-    registerTableFunctionTraceView(factory);
     registerTableFunctionTimeSeries(factory);
 
     registerTableFunctionObjectStorage(factory);

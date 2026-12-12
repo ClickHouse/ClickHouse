@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel-replicas, no-replicated-database
+# Tags: no-fasttest
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
 # Tag no-fasttest: Depends on Minio
-# Tag no-replicated-database: a query replayed by a `Replicated` database has no user, so it cannot use `s3Cluster` over the interserver secret
 
 set -eu
 
@@ -32,6 +31,7 @@ do
     echo "Testing with parallel_replicas_for_cluster_engines=$parallel_replicas_for_cluster_engines"
 
     $CLICKHOUSE_CLIENT <<EOF
+    SET enable_analyzer=1;
     SET enable_parallel_replicas=1, automatic_parallel_replicas_mode = 0;
     SET max_parallel_replicas=4;
     SET cluster_for_parallel_replicas='test_cluster_two_shards';
@@ -83,6 +83,7 @@ SELECT count() FROM ${replicated_db}.table_s30;
 EOF
 
 $CLICKHOUSE_CLIENT <<EOF
+SET enable_analyzer=1;
 SET enable_parallel_replicas=1, automatic_parallel_replicas_mode = 0;
 SET max_parallel_replicas=4;
 SET cluster_for_parallel_replicas='test_cluster_one_shard_three_replicas_localhost';

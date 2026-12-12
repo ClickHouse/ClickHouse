@@ -7,8 +7,6 @@
 #include <Storages/MergeTree/ReplicatedMergeTreeAddress.h>
 #include <Interpreters/Context.h>
 #include <Common/FailPoint.h>
-#include <Common/Jemalloc.h>
-#include <Common/JemallocMergeTreeArena.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Core/BackgroundSchedulePool.h>
@@ -25,6 +23,11 @@ namespace CurrentMetrics
 
 namespace DB
 {
+
+namespace ServerSetting
+{
+    extern const ServerSettingsInsertDeduplicationVersions insert_deduplication_version;
+}
 
 namespace MergeTreeSetting
 {
@@ -58,11 +61,7 @@ ReplicatedMergeTreeRestartingThread::ReplicatedMergeTreeRestartingThread(Storage
     const auto storage_settings = storage.getSettings();
     check_period_ms = (*storage_settings)[MergeTreeSetting::zookeeper_session_expiration_check_period].totalSeconds() * 1000;
 
-    task = storage.getContext()->getSchedulePool()->createTask(storage.getStorageID(), log_name, [this]{ run(); });
-
-    /// Not schedulable until `start`: the attach path calls `run` inline, and a pool execution of
-    /// `run` must not overlap that call.
-    task->deactivate();
+    task = storage.getContext()->getSchedulePool().createTask(storage.getStorageID(), log_name, [this]{ run(); });
 }
 
 void ReplicatedMergeTreeRestartingThread::start(bool schedule)
@@ -135,7 +134,7 @@ bool ReplicatedMergeTreeRestartingThread::runImpl()
     if (first_time)
     {
         LOG_DEBUG(log, "Activating replica.");
-        chassert(storage.is_readonly);
+        assert(storage.is_readonly);
     }
     else if (storage.is_readonly)
     {
@@ -159,7 +158,7 @@ bool ReplicatedMergeTreeRestartingThread::runImpl()
     {
         /// The exception when you try to zookeeper_init usually happens if DNS does not work or the connection with ZK fails
         tryLogCurrentException(log, "Failed to establish a new ZK connection. Will try again");
-        chassert(storage.is_readonly);
+        assert(storage.is_readonly);
         return false;
     }
 
@@ -168,7 +167,7 @@ bool ReplicatedMergeTreeRestartingThread::runImpl()
 
     if (!tryStartup())
     {
-        chassert(storage.is_readonly);
+        assert(storage.is_readonly);
         return false;
     }
 
@@ -176,15 +175,16 @@ bool ReplicatedMergeTreeRestartingThread::runImpl()
 
     /// Start queue processing
     storage.background_operations_assignee.start();
-    storage.background_streaming_assignee.start();
     storage.queue_updating_task->activateAndSchedule();
     storage.mutations_updating_task->activateAndSchedule();
     storage.mutations_finalizing_task->activateAndSchedule();
     storage.merge_selecting_task->activateAndSchedule();
     storage.cleanup_thread.start();
+    storage.async_block_ids_cache.start();
     storage.part_check_thread.start();
 
-    storage.deduplication_hashes_cache.start();
+    if (storage.getContext()->getServerSettings()[ServerSetting::insert_deduplication_version].value != InsertDeduplicationVersions::OLD_SEPARATE_HASHES)
+        storage.deduplication_hashes_cache.start();
 
     LOG_DEBUG(log, "Table started successfully");
     return true;
@@ -225,12 +225,7 @@ bool ReplicatedMergeTreeRestartingThread::tryStartup()
         const bool replica_metadata_version_exists = replica_metadata_version != -1;
         if (replica_metadata_version_exists)
         {
-            auto storage_metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
-            /// This metadata snapshot lives for the table's lifetime, so route the clone into the
-            /// dedicated MergeTree arena like the ALTER paths (this runs on the restarting thread,
-            /// outside the constructor's arena scope).
-            ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
-            storage.setInMemoryMetadata(storage_metadata_snapshot->withMetadataVersion(replica_metadata_version));
+            storage.setInMemoryMetadata(storage.getInMemoryMetadataPtr()->withMetadataVersion(replica_metadata_version));
         }
         else
         {
@@ -309,7 +304,7 @@ void ReplicatedMergeTreeRestartingThread::updateQuorumIfWeHavePart()
     auto zookeeper = storage.getZooKeeper();
 
     String quorum_str;
-    if (zookeeper->tryGet(zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "status"), quorum_str))
+    if (zookeeper->tryGet(fs::path(storage.zookeeper_path) / "quorum" / "status", quorum_str))
     {
         ReplicatedMergeTreeQuorumEntry quorum_entry(quorum_str);
 
@@ -322,12 +317,12 @@ void ReplicatedMergeTreeRestartingThread::updateQuorumIfWeHavePart()
     }
 
     Strings part_names;
-    String parallel_quorum_parts_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "parallel");
+    String parallel_quorum_parts_path = fs::path(storage.zookeeper_path) / "quorum" / "parallel";
     if (zookeeper->tryGetChildren(parallel_quorum_parts_path, part_names) == Coordination::Error::ZOK)
     {
         for (auto & part_name : part_names)
         {
-            if (zookeeper->tryGet(zkutil::joinZooKeeperPath(parallel_quorum_parts_path, part_name), quorum_str))
+            if (zookeeper->tryGet(fs::path(parallel_quorum_parts_path) / part_name, quorum_str))
             {
                 ReplicatedMergeTreeQuorumEntry quorum_entry(quorum_str);
                 if (!quorum_entry.replicas.contains(storage.replica_name)
@@ -349,13 +344,13 @@ void ReplicatedMergeTreeRestartingThread::activateReplica()
     /// How other replicas can access this one.
     ReplicatedMergeTreeAddress address = storage.getReplicatedMergeTreeAddress();
 
-    String is_active_path = zkutil::joinZooKeeperPath(storage.replica_path, "is_active");
+    String is_active_path = fs::path(storage.replica_path) / "is_active";
     zookeeper->deleteEphemeralNodeIfContentMatches(is_active_path, active_node_identifier);
 
     /// Simultaneously declare that this replica is active, and update the host.
     Coordination::Requests ops;
     ops.emplace_back(zkutil::makeCreateRequest(is_active_path, active_node_identifier, zkutil::CreateMode::Ephemeral));
-    ops.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(storage.replica_path, "host"), address.toString(), -1));
+    ops.emplace_back(zkutil::makeSetRequest(fs::path(storage.replica_path) / "host", address.toString(), -1));
 
     try
     {
@@ -364,7 +359,7 @@ void ReplicatedMergeTreeRestartingThread::activateReplica()
     catch (const Coordination::Exception & e)
     {
         String existing_replica_host;
-        zookeeper->tryGet(zkutil::joinZooKeeperPath(storage.replica_path, "host"), existing_replica_host);
+        zookeeper->tryGet(fs::path(storage.replica_path) / "host", existing_replica_host);
 
         if (existing_replica_host.empty())
             existing_replica_host = "without host node";
@@ -477,7 +472,7 @@ Int32 ReplicatedMergeTreeRestartingThread::fixReplicaMetadataVersionIfNeeded(zku
             return metadata_version;
 
         Coordination::Stat table_stat;
-        zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_path, "metadata"), &table_stat);
+        zookeeper->get(fs::path(zookeeper_path) / "metadata", &table_stat);
         if (table_stat.version == 0)
             return metadata_version;
 
@@ -490,8 +485,8 @@ Int32 ReplicatedMergeTreeRestartingThread::fixReplicaMetadataVersionIfNeeded(zku
         }
 
         const Coordination::Requests ops = {
-            zkutil::makeSetRequest(zkutil::joinZooKeeperPath(replica_path, "metadata_version"), std::to_string(table_stat.version), replica_stat.version),
-            zkutil::makeCheckRequest(zkutil::joinZooKeeperPath(zookeeper_path, "metadata"), table_stat.version),
+            zkutil::makeSetRequest(fs::path(replica_path) / "metadata_version", std::to_string(table_stat.version), replica_stat.version),
+            zkutil::makeCheckRequest(fs::path(zookeeper_path) / "metadata", table_stat.version),
         };
         Coordination::Responses ops_responses;
         const Coordination::Error code = zookeeper->tryMulti(ops, ops_responses);

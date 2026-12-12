@@ -1,16 +1,16 @@
 <clickhouse>
     <background_message_broker_schedule_pool_size>128</background_message_broker_schedule_pool_size>
     <kafka>
-        <!-- With librdkafka, the `debug` property was for debugging of possible issues, like:
+        <!-- Debugging of possible issues, like:
              - https://github.com/edenhill/librdkafka/issues/2077
              - https://github.com/edenhill/librdkafka/issues/1778
              - #5615
 
-             The Kafka engine accepts the property and does not use it.
+             XXX: for now this messages will appears in stderr.
         -->
         <debug>cgrp,consumer,topic,protocol</debug>
 
-        <!-- The statistics in the format of librdkafka in `system.kafka_consumers` -->
+        <!-- librdkafka stat in system.kafka_consumers -->
         <!-- default 3000 (every three second) seems too long for test -->
         <statistics_interval_ms>600</statistics_interval_ms>
 
@@ -25,8 +25,8 @@
             <heartbeat_interval_ms>302</heartbeat_interval_ms>
         </kafka_separate_settings>
         <consumer>
-            <!-- The default value of `session.timeout.ms` is 45s (in librdkafka it was -->
-            <!-- 10s before 1.7.0). Let's keep the old behavior for the tests as some of -->
+            <!-- In librdkafka 1.7.0 the default value of session.timeout.ms was changed -->
+            <!-- from 10s to 45s. Let's keep the old behavior for the tests as some of -->
             <!-- are depending on this timing. It shouldn't cause any issues in normal -->
             <!-- use, only consumers should be more robust, see KIP-735. -->
             <session_timeout_ms>10000</session_timeout_ms>
@@ -52,7 +52,8 @@
             </kafka_separate_settings>
             <kafka_topic>
                 <name>separate_settings</name>
-                <!-- This is a setting of the producer only: it is not applied to the consumer. -->
+                <!-- This is only producer setting, if it was applied to consumer,
+                 it would create warning message in logs. -->
                 <!-- default 30000 -->
                 <request_timeout_ms>30001</request_timeout_ms>
             </kafka_topic>

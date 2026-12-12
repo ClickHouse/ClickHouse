@@ -121,7 +121,7 @@ DictionaryStructure::DictionaryStructure(const Poco::Util::AbstractConfiguration
 DataTypes DictionaryStructure::getKeyTypes() const
 {
     if (id)
-        return {make_intrusive<DataTypeUInt64>()};
+        return {std::make_shared<DataTypeUInt64>()};
 
     const auto & key_attributes = *key;
     size_t key_attributes_size = key_attributes.size();
@@ -401,34 +401,26 @@ void DictionaryStructure::parseRangeConfiguration(const Poco::Util::AbstractConf
     if (!range_min)
         return;
 
-    auto range_min_type = removeNullable(range_min->type);
-    auto range_max_type = removeNullable(range_max->type);
-
-    if (!range_min_type->equals(*range_max_type))
+    if (!range_min->type->equals(*range_max->type))
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Dictionary structure 'range_min' and 'range_max' should have same type, "
-            "'range_min' type: {}, "
+            "'range_min' type: {},"
             "'range_max' type: {}",
-            range_min_type->getName(),
-            range_max_type->getName());
+            range_min->type->getName(),
+            range_max->type->getName());
     }
-
-    range_min.emplace(DictionaryTypedSpecialAttribute{range_min->name, range_min->expression, range_min_type});
-    range_max.emplace(DictionaryTypedSpecialAttribute{range_max->name, range_max->expression, range_max_type});
 
     WhichDataType range_type(range_min->type);
 
-    /// The bounds of a range are stored as values of at most 256 bits, see `RangeStorageValues` in `RangeHashedDictionary.h`.
-    bool valid_range = (range_type.isInt() || range_type.isUInt() || range_type.isDecimal() || range_type.isFloat() || range_type.isEnum()
-        || range_type.isDate() || range_type.isDate32() || range_type.isDateTime() || range_type.isDateTime64())
-        && !range_type.isInt512() && !range_type.isUInt512() && !range_type.isDecimal512();
+    bool valid_range = range_type.isInt() || range_type.isUInt() || range_type.isDecimal() || range_type.isFloat() || range_type.isEnum()
+        || range_type.isDate() || range_type.isDate32() || range_type.isDateTime() || range_type.isDateTime64();
 
     if (!valid_range)
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Dictionary structure type of 'range_min' and 'range_max' should "
-                        "be an Integer, Float, Decimal, Date, Date32, DateTime DateTime64, or Enum, of at most 256 bits."
+                        "be an Integer, Float, Decimal, Date, Date32, DateTime DateTime64, or Enum."
                         " Actual 'range_min' and 'range_max' type is {}",
                         range_min->type->getName());
     }

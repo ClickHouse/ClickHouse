@@ -1,7 +1,6 @@
 #include <Interpreters/SessionLog.h>
 
 #include <base/getFQDNOrHostName.h>
-#include <Common/config_version.h>
 #include <Access/ContextAccess.h>
 #include <Access/User.h>
 #include <Access/EnabledRolesInfo.h>
@@ -30,6 +29,9 @@
 
 #include <Poco/Net/SocketAddress.h>
 
+#include <cassert>
+
+
 namespace
 {
 using namespace DB;
@@ -42,6 +44,7 @@ auto eventTime()
 }
 
 using AuthType = AuthenticationType;
+using Interface = ClientInfo::Interface;
 
 void fillColumnArray(const Strings & data, IColumn & column)
 {
@@ -57,27 +60,21 @@ void fillColumnArray(const Strings & data, IColumn & column)
     offsets.push_back(offsets.back() + size);
 }
 
-void fillCertificateInfo(SessionLogElement & log_entry, const std::optional<ClientCertificateInfo> & certificate_info)
-{
-    if (!certificate_info)
-        return;
-
-    log_entry.has_certificate = true;
-    log_entry.certificate_subjects = certificate_info->subjects;
-    log_entry.certificate_serial = certificate_info->serial;
-    log_entry.certificate_issuer = certificate_info->issuer;
-    log_entry.certificate_not_before = certificate_info->not_before;
-    log_entry.certificate_not_after = certificate_info->not_after;
-}
-
 }
 
 namespace DB
 {
 
+SessionLogElement::SessionLogElement(const UUID & auth_id_, Type type_)
+    : auth_id(auth_id_),
+      type(type_)
+{
+    std::tie(event_time, event_time_microseconds) = eventTime();
+}
+
 ColumnsDescription SessionLogElement::getColumnsDescription()
 {
-    auto event_type = make_intrusive<DataTypeEnum8>(
+    auto event_type = std::make_shared<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"LoginFailure",           static_cast<Int8>(SESSION_LOGIN_FAILURE)},
@@ -86,7 +83,7 @@ ColumnsDescription SessionLogElement::getColumnsDescription()
         });
 
 #define AUTH_TYPE_NAME_AND_VALUE(v) std::make_pair(toString(v), static_cast<Int8>(v))
-    auto identified_with_column = make_intrusive<DataTypeEnum8>(
+    auto identified_with_column = std::make_shared<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             AUTH_TYPE_NAME_AND_VALUE(AuthType::NO_PASSWORD),
@@ -106,69 +103,64 @@ ColumnsDescription SessionLogElement::getColumnsDescription()
 #undef AUTH_TYPE_NAME_AND_VALUE
     static_assert(static_cast<int>(AuthenticationType::MAX) == 13);
 
-    auto lc_string_datatype = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    auto interface_type_column = std::make_shared<DataTypeEnum8>(
+        DataTypeEnum8::Values
+        {
+            {"TCP",                    static_cast<Int8>(Interface::TCP)},
+            {"HTTP",                   static_cast<Int8>(Interface::HTTP)},
+            {"gRPC",                   static_cast<Int8>(Interface::GRPC)},
+            {"MySQL",                  static_cast<Int8>(Interface::MYSQL)},
+            {"PostgreSQL",             static_cast<Int8>(Interface::POSTGRESQL)},
+            {"Local",                  static_cast<Int8>(Interface::LOCAL)},
+            {"TCP_Interserver",        static_cast<Int8>(Interface::TCP_INTERSERVER)},
+            {"Prometheus",             static_cast<Int8>(Interface::PROMETHEUS)},
+            {"Background",             static_cast<Int8>(Interface::BACKGROUND)},
+        });
+    static_assert(magic_enum::enum_count<Interface>() == 10, "Please update the array above to match the enum.");
 
-    auto settings_type_column = make_intrusive<DataTypeArray>(
-        make_intrusive<DataTypeTuple>(
+    auto lc_string_datatype = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+
+    auto settings_type_column = std::make_shared<DataTypeArray>(
+        std::make_shared<DataTypeTuple>(
             DataTypes({
                 // setting name
                 lc_string_datatype,
                 // value
-                make_intrusive<DataTypeString>()
+                std::make_shared<DataTypeString>()
             })));
 
     return ColumnsDescription
     {
         {"hostname", lc_string_datatype, "Hostname of the server executing the query."},
-        {"clickhouse_version", lc_string_datatype, "Version of the ClickHouse server that produced the row."},
-        {"system_processor", lc_string_datatype, "CPU architecture of the ClickHouse server that produced the row."},
         {"type", std::move(event_type), "Login/logout result. Possible values: "
             "LoginFailure — Login error. "
             "LoginSuccess — Successful login. "
             "Logout — Logout from the system."},
-        {"auth_id", make_intrusive<DataTypeUUID>(), "Authentication ID, which is a UUID that is automatically generated each time user logins."},
-        {"session_id", make_intrusive<DataTypeString>(), "Session ID that is passed by client via HTTP interface."},
-        {"event_date", make_intrusive<DataTypeDate>(), "Login/logout date."},
-        {"event_time", make_intrusive<DataTypeDateTime>(), "Login/logout time."},
-        {"event_time_microseconds", make_intrusive<DataTypeDateTime64>(6), "Login/logout starting time with microseconds precision."},
+        {"auth_id", std::make_shared<DataTypeUUID>(), "Authentication ID, which is a UUID that is automatically generated each time user logins."},
+        {"session_id", std::make_shared<DataTypeString>(), "Session ID that is passed by client via HTTP interface."},
+        {"event_date", std::make_shared<DataTypeDate>(), "Login/logout date."},
+        {"event_time", std::make_shared<DataTypeDateTime>(), "Login/logout time."},
+        {"event_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "Login/logout starting time with microseconds precision."},
 
-        {"user", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "User name."},
-        {"auth_type", make_intrusive<DataTypeNullable>(std::move(identified_with_column)), "The authentication type."},
+        {"user", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "User name."},
+        {"auth_type", std::make_shared<DataTypeNullable>(std::move(identified_with_column)), "The authentication type."},
 
-        {"profiles", make_intrusive<DataTypeArray>(lc_string_datatype), "The list of profiles set for all roles and/or users."},
-        {"roles", make_intrusive<DataTypeArray>(lc_string_datatype), "The list of roles to which the profile is applied."},
+        {"profiles", std::make_shared<DataTypeArray>(lc_string_datatype), "The list of profiles set for all roles and/or users."},
+        {"roles", std::make_shared<DataTypeArray>(lc_string_datatype), "The list of roles to which the profile is applied."},
         {"settings", std::move(settings_type_column), "Settings that were changed when the client logged in/out."},
 
         {"client_address", DataTypeFactory::instance().get("IPv6"), "The IP address that was used to log in/out."},
-        {"client_port", make_intrusive<DataTypeUInt16>(), "The client port that was used to log in/out."},
-        {"interface", getClientInterfaceEnum(), "The interface from which the login was initiated."},
+        {"client_port", std::make_shared<DataTypeUInt16>(), "The client port that was used to log in/out."},
+        {"interface", std::move(interface_type_column), "The interface from which the login was initiated."},
 
-        {"client_hostname", make_intrusive<DataTypeString>(), "The hostname of the client machine where the clickhouse-client or another TCP client is run."},
-        {"client_name", make_intrusive<DataTypeString>(), "The clickhouse-client or another TCP client name."},
-        {"client_revision", make_intrusive<DataTypeUInt32>(), "Revision of the clickhouse-client or another TCP client."},
-        {"client_version_major", make_intrusive<DataTypeUInt32>(), "The major version of the clickhouse-client or another TCP client."},
-        {"client_version_minor", make_intrusive<DataTypeUInt32>(), "The minor version of the clickhouse-client or another TCP client."},
-        {"client_version_patch", make_intrusive<DataTypeUInt32>(), "Patch component of the clickhouse-client or another TCP client version."},
+        {"client_hostname", std::make_shared<DataTypeString>(), "The hostname of the client machine where the clickhouse-client or another TCP client is run."},
+        {"client_name", std::make_shared<DataTypeString>(), "The clickhouse-client or another TCP client name."},
+        {"client_revision", std::make_shared<DataTypeUInt32>(), "Revision of the clickhouse-client or another TCP client."},
+        {"client_version_major", std::make_shared<DataTypeUInt32>(), "The major version of the clickhouse-client or another TCP client."},
+        {"client_version_minor", std::make_shared<DataTypeUInt32>(), "The minor version of the clickhouse-client or another TCP client."},
+        {"client_version_patch", std::make_shared<DataTypeUInt32>(), "Patch component of the clickhouse-client or another TCP client version."},
 
-        {"failure_reason", make_intrusive<DataTypeString>(), "The exception message containing the reason for the login/logout failure."},
-
-        {"certificate_subjects", make_intrusive<DataTypeArray>(lc_string_datatype),
-            "The list of subjects (Common Name and Subject Alternative Names) of the TLS client certificate presented on the connection, in the form 'CN:...' / 'SAN:...'. Empty if no certificate was presented."},
-        {"certificate_serial", lc_string_datatype, "Serial number of the TLS client certificate. Empty if no certificate was presented."},
-        {"certificate_issuer", lc_string_datatype, "Issuer of the TLS client certificate. Empty if no certificate was presented."},
-        /// DateTime64(0) (not DateTime) because X.509 validity times can fall outside the 1970..2106 range
-        /// representable by DateTime (UInt32 epoch seconds), e.g. the "no expiration" value 99991231235959Z.
-        {"certificate_not_before", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime64>(0, "UTC")),
-            "Time from which the TLS client certificate is valid. NULL if no certificate was presented."},
-        {"certificate_not_after", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime64>(0, "UTC")),
-            "Time after which the TLS client certificate expires. NULL if no certificate was presented."},
-
-        {"tls_sni", lc_string_datatype,
-            "The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS handshake. "
-            "It shows which host name the client used to address the server. Empty if the connection was not secure or the client sent no SNI."},
-        {"http_host", lc_string_datatype,
-            "HTTP header `Host` of the HTTP request that logged in. It shows which host name (and, possibly, port) the client used to address the server. "
-            "Empty if the login was not over HTTP."},
+        {"failure_reason", std::make_shared<DataTypeString>(), "The exception message containing the reason for the login/logout failure."},
     };
 }
 
@@ -182,8 +174,6 @@ void SessionLogElement::appendToBlock(MutableColumns & columns) const
     size_t i = 0;
 
     columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
     columns[i++]->insert(type);
     columns[i++]->insert(auth_id);
     columns[i++]->insert(session_id);
@@ -219,7 +209,7 @@ void SessionLogElement::appendToBlock(MutableColumns & columns) const
 
     columns[i++]->insert(client_info.interface);
 
-    columns[i++]->insertData(client_info.getClientHostName().data(), client_info.getClientHostName().length());
+    columns[i++]->insertData(client_info.client_hostname.data(), client_info.client_hostname.length());
     columns[i++]->insertData(client_info.client_name.data(), client_info.client_name.length());
     columns[i++]->insert(client_info.client_tcp_protocol_version);
     columns[i++]->insert(client_info.client_version_major);
@@ -227,25 +217,6 @@ void SessionLogElement::appendToBlock(MutableColumns & columns) const
     columns[i++]->insert(client_info.client_version_patch);
 
     columns[i++]->insertData(auth_failure_reason.data(), auth_failure_reason.length());
-
-    fillColumnArray(certificate_subjects, *columns[i++]);
-    columns[i++]->insertData(certificate_serial.data(), certificate_serial.length());
-    columns[i++]->insertData(certificate_issuer.data(), certificate_issuer.length());
-    if (has_certificate)
-    {
-        /// The DateTime64(0) columns store seconds since epoch as Int64, so the full X.509 validity
-        /// range is preserved without the silent UInt32 narrowing that a DateTime column would do.
-        columns[i++]->insert(DecimalField<DateTime64>(certificate_not_before, 0));
-        columns[i++]->insert(DecimalField<DateTime64>(certificate_not_after, 0));
-    }
-    else
-    {
-        columns[i++]->insertDefault();
-        columns[i++]->insertDefault();
-    }
-
-    columns[i++]->insertData(client_info.tls_sni.data(), client_info.tls_sni.length());
-    columns[i++]->insertData(client_info.http_host.data(), client_info.http_host.length());
 }
 
 void SessionLog::addLoginSuccess(const UUID & auth_id,
@@ -254,87 +225,71 @@ void SessionLog::addLoginSuccess(const UUID & auth_id,
                                  const ContextAccessPtr & access,
                                  const ClientInfo & client_info,
                                  const UserPtr & login_user,
-                                 const AuthenticationData & user_authenticated_with,
-                                 const std::optional<ClientCertificateInfo> & certificate_info)
+                                 const AuthenticationData & user_authenticated_with)
 {
-    add([&](SessionLogElement & log_entry)
+    SessionLogElement log_entry(auth_id, SESSION_LOGIN_SUCCESS);
+    log_entry.client_info = client_info;
+
+    if (login_user)
     {
-        log_entry.auth_id = auth_id;
-        log_entry.type = SESSION_LOGIN_SUCCESS;
-        std::tie(log_entry.event_time, log_entry.event_time_microseconds) = eventTime();
+        log_entry.user = login_user->getName();
+        log_entry.user_identified_with = user_authenticated_with.getType();
+    }
 
-        log_entry.client_info = client_info;
-        fillCertificateInfo(log_entry, certificate_info);
+    log_entry.external_auth_server = user_authenticated_with.getLDAPServerName();
 
-        if (login_user)
-        {
-            log_entry.user = login_user->getName();
-            log_entry.user_identified_with = user_authenticated_with.getType();
-        }
 
-        log_entry.external_auth_server = user_authenticated_with.getLDAPServerName();
+    log_entry.session_id = session_id;
 
-        log_entry.session_id = session_id;
+    if (const auto roles_info = access->getRolesInfo())
+        log_entry.roles = roles_info->getCurrentRolesNames();
 
-        if (const auto roles_info = access->getRolesInfo())
-            log_entry.roles = roles_info->getCurrentRolesNames();
+    if (const auto profile_info = access->getDefaultProfileInfo())
+        log_entry.profiles = profile_info->getProfileNames();
 
-        if (const auto profile_info = access->getDefaultProfileInfo())
-            log_entry.profiles = profile_info->getProfileNames();
+    SettingsChanges changes = settings.changes();
+    for (const auto & change : changes)
+    {
+        String value = Settings::valueToStringUtil(change.name, change.value);
+        CoreSettings::maskSettingValue(change.name, change.value, value);
+        log_entry.settings.emplace_back(change.name, value);
+    }
 
-        SettingsChanges changes = settings.changes();
-        for (const auto & change : changes)
-        {
-            String value = Settings::valueToStringUtil(change.name, change.value);
-            CoreSettings::maskSettingValue(change.name, change.value, value);
-            log_entry.settings.emplace_back(change.name, value);
-        }
-    });
+    add(std::move(log_entry));
 }
 
 void SessionLog::addLoginFailure(
         const UUID & auth_id,
         const ClientInfo & info,
         const std::optional<String> & user,
-        const Exception & reason,
-        const std::optional<ClientCertificateInfo> & certificate_info)
+        const Exception & reason)
 {
-    add([&](SessionLogElement & log_entry)
-    {
-        log_entry.auth_id = auth_id;
-        log_entry.type = SESSION_LOGIN_FAILURE;
-        std::tie(log_entry.event_time, log_entry.event_time_microseconds) = eventTime();
+    SessionLogElement log_entry(auth_id, SESSION_LOGIN_FAILURE);
 
-        log_entry.user = user;
-        log_entry.auth_failure_reason = reason.message();
-        log_entry.client_info = info;
-        log_entry.user_identified_with = AuthenticationType::NO_PASSWORD;
-        fillCertificateInfo(log_entry, certificate_info);
-    });
+    log_entry.user = user;
+    log_entry.auth_failure_reason = reason.message();
+    log_entry.client_info = info;
+    log_entry.user_identified_with = AuthenticationType::NO_PASSWORD;
+
+    add(std::move(log_entry));
 }
 
 void SessionLog::addLogOut(
     const UUID & auth_id,
     const UserPtr & login_user,
     const AuthenticationData & user_authenticated_with,
-    const ClientInfo & client_info,
-    const std::optional<ClientCertificateInfo> & certificate_info)
+    const ClientInfo & client_info)
 {
-    add([&](SessionLogElement & log_entry)
+    auto log_entry = SessionLogElement(auth_id, SESSION_LOGOUT);
+    if (login_user)
     {
-        log_entry.auth_id = auth_id;
-        log_entry.type = SESSION_LOGOUT;
-        std::tie(log_entry.event_time, log_entry.event_time_microseconds) = eventTime();
+        log_entry.user = login_user->getName();
+        log_entry.user_identified_with = user_authenticated_with.getType();
+    }
+    log_entry.external_auth_server = user_authenticated_with.getLDAPServerName();
+    log_entry.client_info = client_info;
 
-        if (login_user)
-        {
-            log_entry.user = login_user->getName();
-            log_entry.user_identified_with = user_authenticated_with.getType();
-        }
-        log_entry.external_auth_server = user_authenticated_with.getLDAPServerName();
-        log_entry.client_info = client_info;
-        fillCertificateInfo(log_entry, certificate_info);
-    });
+    add(std::move(log_entry));
 }
 
 }

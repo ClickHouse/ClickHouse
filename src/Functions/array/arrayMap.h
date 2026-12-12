@@ -9,11 +9,6 @@ namespace DB
   */
 struct ArrayMapImpl
 {
-    /// Documentation-only declarative signature (lambda required, applied
-    /// element-wise to N parallel arrays; the result is an array of the
-    /// lambda's return type).
-    static constexpr auto signature_documentation = "(Function((Any, ...), R : Any), Array, ...) -> Array(R)";
-
     /// true if the expression (for an overload of f(expression, arrays)) or an array (for f(array)) should be boolean.
     static bool needBoolean() { return false; }
     /// true if the f(array) overload is unavailable.
@@ -23,7 +18,7 @@ struct ArrayMapImpl
 
     static DataTypePtr getReturnType(const DataTypePtr & expression_return, const DataTypePtr & /*array_element*/)
     {
-        return make_intrusive<DataTypeArray>(expression_return);
+        return std::make_shared<DataTypeArray>(expression_return);
     }
 
     static ColumnPtr execute(const ColumnArray & array, ColumnPtr mapped)

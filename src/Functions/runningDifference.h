@@ -1,18 +1,19 @@
 #pragma once
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnsNumber.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NumberTraits.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
 #include <Common/assert_cast.h>
 
-#include <optional>
 
 namespace DB
 {
@@ -47,13 +48,13 @@ struct FunctionRunningDifferenceName<false>
   * So, result of function depends on partition of data to columns and on order of data in columns.
   */
 template <bool is_first_line_zero>
-class FunctionRunningDifferenceImpl final : public IFunction
+class FunctionRunningDifferenceImpl : public IFunction
 {
 private:
     /// It is possible to track value from previous columns, to calculate continuously across all columns. Not implemented.
 
     template <typename Src, typename Dst>
-    static NO_SANITIZE_UNDEFINED void process(PaddedSpan<const Src> src, PaddedPODArray<Dst> & dst, std::optional<NullMapView> null_map)
+    static NO_SANITIZE_UNDEFINED void process(const PaddedPODArray<Src> & src, PaddedPODArray<Dst> & dst, const NullMap * null_map)
     {
         size_t size = src.size();
         dst.resize(size);
@@ -74,42 +75,17 @@ private:
                 continue;
             }
 
-            Src cur = src[i];
             if (!has_prev_value)
             {
-                dst[i] = is_first_line_zero ? Dst{} : static_cast<Dst>(cur);
-                prev = cur;
+                dst[i] = is_first_line_zero ? static_cast<Dst>(0) : static_cast<Dst>(src[i]);
+                prev = src[i];
                 has_prev_value = true;
             }
             else
             {
-                if constexpr (is_integer<Src> && is_unsigned_v<Src> && sizeof(Src) >= sizeof(Dst))
-                {
-                    /// `Src` is unsigned and `Dst` is no wider than `Src`
-                    /// (e.g. `UInt64 -> Int64`, `UInt128 -> Int128`,
-                    /// `UInt256 -> Int256`). Subtract in the source domain
-                    /// where wrapping is well defined, then reinterpret the
-                    /// result into `Dst`. This preserves the historical
-                    /// behaviour (which relied on usual arithmetic
-                    /// conversions promoting both operands to `Src`) and
-                    /// avoids signed-overflow undefined behaviour for
-                    /// values near the boundary of the signed range.
-                    Src diff = cur - prev;
-                    dst[i] = static_cast<Dst>(diff);
-                }
-                else
-                {
-                    /// `Dst` is strictly wider than `Src` (e.g. `UInt32 -> Int64`,
-                    /// `Int32 -> Int64`), or the types match (floating point,
-                    /// same-width signed integers). Subtraction in `Dst`
-                    /// preserves the mathematical result for widened cases
-                    /// and matches the pre-existing behaviour otherwise.
-                    /// Same-width signed overflow (e.g. `Int64 -> Int64`)
-                    /// remains tolerated under `NO_SANITIZE_UNDEFINED`. The
-                    /// explicit casts on both operands avoid the
-                    /// `-Wdouble-promotion` warning for floating sources.
-                    dst[i] = static_cast<Dst>(cur) - static_cast<Dst>(prev);
-                }
+                auto cur = src[i];
+                /// Overflow is Ok.
+                dst[i] = static_cast<Dst>(cur) - prev;
                 prev = cur;
             }
         }
@@ -137,8 +113,6 @@ private:
             f(UInt128());
         else if (which.isUInt256())
             f(UInt256());
-        else if (which.isUInt512())
-            f(UInt512());
         else if (which.isInt8())
             f(Int8());
         else if (which.isInt16())
@@ -151,8 +125,6 @@ private:
             f(Int128());
         else if (which.isInt256())
             f(Int256());
-        else if (which.isInt512())
-            f(Int512());
         else if (which.isFloat32())
             f(Float32());
         else if (which.isFloat64())
@@ -175,64 +147,48 @@ public:
         if (!context->getSettingsRef()[Setting::allow_deprecated_error_prone_window_functions])
             throw Exception(
                 ErrorCodes::DEPRECATED_FUNCTION,
-                "Function {} is deprecated since its usage is error-prone (see docs). "
+                "Function {} is deprecated since its usage is error-prone (see docs)."
                 "Please use proper window function or set `allow_deprecated_error_prone_window_functions` setting to enable it",
                 name);
 
         return std::make_shared<FunctionRunningDifferenceImpl<is_first_line_zero>>();
     }
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         return name;
     }
 
-    [[nodiscard]] bool isStateful() const override
+    bool isStateful() const override
     {
         return true;
     }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override
+    size_t getNumberOfArguments() const override
     {
         return 1;
     }
 
-    [[nodiscard]] bool isDeterministic() const override
+    bool isDeterministic() const override
     {
         return false;
     }
 
-    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override
+    bool isDeterministicInScopeOfQuery() const override
     {
         return false;
     }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    bool useDefaultImplementationForNulls() const override { return false; }
 
-    /// Documentation-only — pairwise difference of consecutive rows; result
-    /// widens to fit a signed difference (`UInt8` → `Int16`, `Date` → `Int32`,
-    /// `Float*` → `Float64`, …). The widening rule isn't expressible in the DSL.
-    [[nodiscard]] String getSignatureString() const override
-    {
-        return "(MaybeNullable(Number | Date | DateTime)) -> MaybeNullable(Number)";
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
-    {
-        DataTypes data_types(arguments.size());
-        for (size_t i = 0; i < arguments.size(); ++i)
-            data_types[i] = arguments[i].type;
-        return getReturnTypeImpl(data_types);
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         DataTypePtr res;
         dispatchForSourceType(*removeNullable(arguments[0]), [&](auto field_type_tag)
         {
-            res = make_intrusive<DataTypeNumber<DstFieldType<decltype(field_type_tag)>>>();
+            res = std::make_shared<DataTypeNumber<DstFieldType<decltype(field_type_tag)>>>();
         });
 
         if (arguments[0]->isNullable())
@@ -241,7 +197,7 @@ public:
         return res;
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const auto & src = arguments.at(0);
 
@@ -252,12 +208,12 @@ public:
         auto res_column = removeNullable(result_type)->createColumn();
         const auto * src_column = src.column.get();
         ColumnPtr null_map_column = nullptr;
-        std::optional<NullMapView> null_map;
+        const NullMap * null_map = nullptr;
         if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(src_column))
         {
             src_column = &nullable_column->getNestedColumn();
             null_map_column = nullable_column->getNullMapColumnPtr();
-            null_map = nullable_column->getNullMapData();
+            null_map = &nullable_column->getNullMapData();
         }
 
         dispatchForSourceType(*removeNullable(src.type), [&](auto field_type_tag)
