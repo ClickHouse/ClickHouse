@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <utility>
 
 #include <Columns/IColumn.h>
 #include <Columns/ColumnsNumber.h>
@@ -51,9 +52,9 @@ public:
     /// `dict_hash` by index and writes (or combines, when initial == false) into `hash_out`.
     /// `hash_out[i]` corresponds to row `row_begin + i`.
     void computeHashInto(
-        const PaddedPODArray<UInt32> & dict_hash, size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const;
+        PaddedSpan<const UInt32> dict_hash, size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const;
 
-    void collectSerializedValueSizes(PaddedPODArray<UInt64> & sizes, const PaddedPODArray<UInt64> & dict_sizes) const;
+    void collectSerializedValueSizes(PaddedPODArray<UInt64> & sizes, PaddedSpan<const UInt64> dict_sizes) const;
 
     /// Call specified callback on each pair (row, index) in the specified range.
     void callForIndexes(std::function<void(size_t, size_t)> && callback, size_t start, size_t end) const;
@@ -73,14 +74,14 @@ public:
     [[nodiscard]] CompactIndexedColumnsResult buildCompactIndexedColumns(const Columns & indexed_columns) const;
 
     /// Collect rows where mask[index] is 1.
-    void getIndexesByMask(IColumn::Offsets & result_indexes, const PaddedPODArray<UInt8> & mask, size_t start, size_t end) const;
+    void getIndexesByMask(IColumn::Offsets & result_indexes, PaddedSpan<const UInt8> mask, size_t start, size_t end) const;
 
-    void expand(const IColumn::Filter & mask, bool inverted);
+    void expand(IColumn::FilterView mask, bool inverted);
 
     /// Set the stored index to `value` for every row where `mask` is zero.
     /// When `offset` is given, only the rows in `[offset, offset + mask.size())` are affected and `mask`
     /// covers just that range; otherwise it must cover the whole column.
-    void setIndexesWhereMaskZero(const IColumn::Filter & mask, UInt64 value, size_t offset = 0);
+    void setIndexesWhereMaskZero(IColumn::FilterView mask, UInt64 value, size_t offset = 0);
 
 private:
     [[nodiscard]] size_t getMaxIndexForCurrentType() const;
@@ -94,16 +95,21 @@ private:
     typename ColumnVector<IndexType>::Container & getIndexesData();
 
     template <typename IndexType>
-    const typename ColumnVector<IndexType>::Container & getIndexesData() const;
+    typename ColumnVector<IndexType>::ContainerView getIndexesData() const;
 
-    void updateSizeOfType() { size_of_type = getSizeOfIndexType(*indexes, size_of_type); }
+    /// `indexes` may be shared with the source column when called from
+    /// `ColumnLowCardinality::create(const ColumnPtr &, const ColumnPtr &, bool)`,
+    /// so the non-const `WrappedPtr::operator*` would go through `assumeMutableRef`
+    /// and trip `chassert(use_count() == 1)`. Use the const overload — read access
+    /// is enough to inspect the index type.
+    void updateSizeOfType() { size_of_type = getSizeOfIndexType(*std::as_const(indexes), size_of_type); }
     void expandType();
 
     template <typename IndexType>
     void convertIndexes();
 
     [[nodiscard]] std::optional<IColumn::Filter> buildUsedRowsFilter(size_t indexed_data_size) const;
-    size_t compactIndexes(const IColumn::Filter & filter, size_t indexed_data_size);
+    size_t compactIndexes(IColumn::FilterView filter, size_t indexed_data_size);
 
     IColumn::WrappedPtr indexes;
     size_t size_of_type = 0;

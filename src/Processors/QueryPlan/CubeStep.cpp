@@ -66,6 +66,11 @@ CubeStep::CubeStep(const SharedHeader & input_header_, Aggregator::Params params
     , final(final_)
     , use_nulls(use_nulls_)
 {
+    /// The adaptive aggregation still runs in the `AggregatingStep` before this step, which aggregates the
+    /// rows. This step only merges the resulting states into the `CUBE` levels (see
+    /// `GroupByModifierTransform::merge`), and its aggregates carry no argument names, which the adaptive
+    /// setup in the `Aggregator` constructor needs. So the switch is off for this step's own aggregator only.
+    params.enable_adaptive_aggregator = false;
 }
 
 ProcessorPtr addGroupingSetForTotals(SharedHeader header, const Names & keys, bool use_nulls, const BuildQueryPipelineSettings & settings, UInt64 grouping_set_number);
@@ -90,7 +95,7 @@ ProcessorPtr addGroupingSetForTotals(SharedHeader header, const Names & keys, bo
 
     ColumnConst::Ptr grouping_col = ColumnConst::create(ColumnUInt64::create(1, grouping_set_number), 0);
     const auto * grouping_node = &dag.addColumn(
-        std::move(grouping_col), std::make_shared<DataTypeUInt64>(), "__grouping_set");
+        std::move(grouping_col), make_intrusive<DataTypeUInt64>(), "__grouping_set");
 
     grouping_node = &dag.materializeNode(*grouping_node);
     outputs.insert(outputs.begin(), grouping_node);
@@ -205,6 +210,7 @@ QueryPlanStepPtr CubeStep::deserialize(Deserialization & ctx)
 
     AggregateDescriptions aggregates;
     deserializeAggregateDescriptionsWithoutArguments(aggregates, ctx.in, ctx.max_type_complexity);
+    checkDeserializedGroupByModifierInput(keys, aggregates, final, *ctx.input_headers.front());
 
     const auto & query_settings = ctx.context->getSettingsRef();
 

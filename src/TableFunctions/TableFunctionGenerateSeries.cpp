@@ -11,6 +11,7 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/typeid_cast.h>
 #include <TableFunctions/registerTableFunctions.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -66,7 +67,7 @@ template <size_t alias_num>
 ColumnsDescription TableFunctionGenerateSeries<alias_num>::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
     /// NOTE: https://bugs.llvm.org/show_bug.cgi?id=47418
-    return ColumnsDescription{{{"generate_series", std::make_shared<DataTypeUInt64>()}}};
+    return ColumnsDescription{{{"generate_series", make_intrusive<DataTypeUInt64>()}}};
 }
 
 template <size_t alias_num>
@@ -128,7 +129,7 @@ UInt64 TableFunctionGenerateSeries<alias_num>::evaluateArgument(ContextPtr conte
     if (!isNativeNumber(type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} expression, must be numeric type", type->getName());
 
-    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeUInt64>());
+    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeUInt64>());
     if (!converted)
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -152,7 +153,7 @@ StepWithSign TableFunctionGenerateSeries<alias_num>::parseStep(ContextPtr contex
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} expression, must be numeric type", type->getName());
 
     /// Try converting to Int64 first to detect negative values.
-    ColumnPtr as_signed = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeInt64>());
+    ColumnPtr as_signed = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeInt64>());
     if (as_signed)
     {
         Int64 step_val = as_signed->getInt(0);
@@ -164,13 +165,13 @@ StepWithSign TableFunctionGenerateSeries<alias_num>::parseStep(ContextPtr contex
             /// Avoid signed overflow during conversion (e.g. -INT64_MIN overflows Int64).
             /// Instead, cast to UInt64 first (preserving the bit pattern), then negate in
             /// unsigned arithmetic where overflow is well-defined.
-            return {UInt64(0) - static_cast<UInt64>(step_val), true};
+            return {common::negateIgnoreOverflow(static_cast<UInt64>(step_val)), true};
         }
         return {static_cast<UInt64>(step_val), false};
     }
 
     /// Value too large for Int64 — must be a large positive UInt64.
-    ColumnPtr as_unsigned = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeUInt64>());
+    ColumnPtr as_unsigned = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeUInt64>());
     if (!as_unsigned)
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,

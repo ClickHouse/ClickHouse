@@ -362,9 +362,9 @@ CREATE WORKLOAD testing IN user SETTINGS precedence = 2
 
 请注意，system 工作负载的优先次序为 0 (default) ，高于 production、staging 和 testing 工作负载，但它们并不是同级工作负载。它们最近的共同祖先是工作负载 all，其两个子节点具有相同的优先次序。因此，处于等待状态的 system 工作负载 不能驱逐其中任何一个，反之亦然。这确保了 system 活动不容易被驱逐。
 
-### 溢写可回收内存 {#spilling-reclaimable-memory}
+### 落盘可回收内存 {#spilling-reclaimable-memory}
 
-除了硬性的 `max_memory` 限制之外，工作负载还可以定义一个更低的*软性*内存限制，在硬限制强制执行驱逐之前，先触发将可回收内存溢写到磁盘。可回收内存是指查询所分配的内存中，可由其运算符序列化到磁盘并按需重新加载的部分 (例如外部排序中已排序的连续序列，或中间聚合状态) ；与之相对的是必须保留在 RAM 中的不可回收内存。
+除了硬性的 `max_memory` 限制之外，工作负载还可以定义一个更低的*软性*内存限制，在硬限制强制执行驱逐之前，先触发将可回收内存落盘到磁盘。可回收内存是指查询所分配的内存中，可由其运算符序列化到磁盘并按需重新加载的部分 (例如外部排序中已排序的连续序列，或中间聚合状态) ；与之相对的是必须保留在 RAM 中的不可回收内存。
 
 软限制通过两个工作负载设置进行配置；若两者均已设置，则以计算得出的较小阈值为准：
 
@@ -376,12 +376,12 @@ CREATE WORKLOAD all SETTINGS max_memory = '10Gi', max_memory_before_spill = '7Gi
 CREATE OR REPLACE WORKLOAD all SETTINGS max_memory = '10Gi', max_memory_to_spill_ratio = 0.7
 ```
 
-当某个工作负载子树中已分配的内存超过其软限制时，调度器会要求持有可回收内存的查询将数据落盘。多个查询可以并发溢写，从而将内存使用量降至软限制以下。
+当某个工作负载子树中已分配的内存超过其软限制时，调度器会要求持有可回收内存的查询将数据落盘。多个查询可以并发落盘，从而将内存使用量降至软限制以下。
 
-超过软限制本身并不会阻塞或驱逐查询：溢写由选定的运算符在执行期间完成。请在软限制与硬限制之间留出一定差值，为溢写预留资源余量。如果该工作负载下没有任何可回收内存，则不会发出溢写请求，硬限制 `max_memory` 仍是唯一的兜底保障。请在涵盖所有待管控工作负载的上级工作负载上设置软限制。只有在单根层次结构中，根工作负载 `all` 上的限制才具有全局效力；同级的其他根不在其作用域内。嵌套的工作负载可以定义各自的软限制。
+超过软限制本身并不会阻塞或驱逐查询：落盘由选定的运算符在执行期间完成。请在软限制与硬限制之间留出一定差值，为落盘预留资源余量。如果该工作负载下没有任何可回收内存，则不会发出落盘请求，硬限制 `max_memory` 仍是唯一的兜底保障。请在涵盖所有待管控工作负载的上级工作负载上设置软限制。只有在单根层次结构中，根工作负载 `all` 上的限制才具有全局效力；同级的其他根不在其作用域内。嵌套的工作负载可以定义各自的软限制。
 
 :::note
-可回收内存的溢写是实验性功能，构建于内存预留调度之上 (后者本身也是实验性功能) 。已支持的运算符包括外部排序、聚合、可溢写的哈希连接、外部 `DISTINCT` 以及子查询 `IN` 集合。这些集合在构建和使用阶段均可溢写，即使已禁用单查询级别的外部集合阈值也不受影响。可回收的内存量取决于各运算符当前所处的执行阶段。低于查询设置 `min_bytes_to_spill` 的可回收内存估算值会被忽略。若未报告任何可回收内存，软限制将不起作用，其行为与仅使用硬限制 `max_memory` 时完全相同。
+可回收内存的落盘是实验性功能，构建于内存预留调度之上 (后者本身也是实验性功能) 。已支持的运算符包括外部排序、聚合、可落盘的哈希连接、外部 `DISTINCT` 和 `LIMIT BY`，以及子查询 `IN` 集合。这些集合在构建和使用阶段均可落盘，即使已禁用单查询级别的外部集合阈值也不受影响。可回收的内存量取决于各运算符当前所处的执行阶段。低于查询设置 `min_bytes_to_spill` 的可回收内存估算值会被忽略。若未报告任何可回收内存，软限制将不起作用，其行为与仅使用硬限制 `max_memory` 时完全相同。
 :::
 
 ## 查询槽位调度 {#query_scheduling}
@@ -403,9 +403,21 @@ CREATE WORKLOAD all SETTINGS max_concurrent_queries = 100, max_queries_per_secon
   被阻塞的查询会无限期等待，并且在所有约束条件都满足之前，不会出现在 `SHOW PROCESSLIST` 中。
 </Note>
 
+## 服务器级限制 {#server_wide_limits}
+
+服务器设置 `workloads_respect_server_cpu_limit` 和 `workloads_respect_server_memory_limit` 会通过工作负载调度器来应用服务器级限制 `concurrent_threads_soft_limit_num` 和 `max_server_memory_usage`。除非已为同一角色定义了资源，否则它们会创建资源 `__server_cpu__` (`MASTER THREAD, WORKER THREAD`) 和 `__server_memory__` (`MEMORY RESERVATION`) ，并设置根工作负载 (名称为空的工作负载) 的 `max_concurrent_threads` 和 `max_memory`，使所有工作负载共享同一份预算。
+
+启用 `workloads_respect_server_memory_limit` 后，根工作负载还会获得一个内存软限制：其 `max_memory_to_spill_ratio` 会被设置为服务器设置 `workloads_server_memory_to_spill_ratio` 的值 (默认为 `0.8`，设为 `0` 则禁用) 。当所有工作负载合计预留的内存超过预算的这一比例时，系统会要求查询将可回收内存落盘，参见 [溢写可回收内存](#spilling-reclaimable-memory)。各工作负载仍可自行定义软限制。
+
+<Note>
+  请同时启用 `implicit_default_workload`，或定义一个 `default` 工作负载。只有被归入某个工作负载的查询才受这些预算约束。如果没有 `default` 工作负载，那么使用默认 `workload` 设置值的查询，以及默认工作负载中的合并与变更，将完全不受 CPU 限制，因为 CPU 一旦交由工作负载调度器调度，内置的并发度控制便不再生效。后台合并与变更不会从工作负载中预留内存，因此其内存占用不计入内存预算。
+</Note>
+
 ## 工作负载和资源存储 {#workload_entity_storage}
 
 所有工作负载和资源的定义都会以 `CREATE WORKLOAD` 和 `CREATE RESOURCE` 查询的形式持久化存储在磁盘上的 `workload_path` 或 ZooKeeper 中的 `workload_zookeeper_path`。为确保节点之间的一致性，建议使用 ZooKeeper 存储。或者，也可以将 `ON CLUSTER` 子句与磁盘存储配合使用。
+
+创建和删除工作负载及资源需要 `CREATE WORKLOAD`、`CREATE RESOURCE`、`DROP WORKLOAD` 和 `DROP RESOURCE` 特权。这些特权不属于 `CREATE` 和 `DROP` 特权组，因此必须单独显式授予，或通过 `GRANT ALL` 授予。
 
 ## 基于配置的工作负载和资源 {#config_based_workloads}
 
@@ -425,7 +437,7 @@ CREATE WORKLOAD all SETTINGS max_concurrent_queries = 100, max_queries_per_secon
 </clickhouse>
 ```
 
-该配置使用与 `CREATE WORKLOAD` 和 `CREATE RESOURCE` 语句相同的 SQL 语法。所有查询都必须是有效的。
+该配置使用与 `CREATE WORKLOAD` 和 `CREATE RESOURCE` 语句相同的 SQL 语法。所有查询都必须是有效的。在配置中定义的工作负载，其父工作负载以及 `FOR` 所引用的资源也必须在配置中定义。由 SQL 定义的工作负载可以作为基于配置的工作负载的子工作负载。如果仍有由 SQL 定义的工作负载引用某个工作负载或资源，请勿将其从配置中移除，否则服务器将无法加载这些由 SQL 定义的工作负载。
 
 ### 使用建议 {#config_based_workloads_usage_recommendations}
 
@@ -535,6 +547,8 @@ RESTORE TABLE system.workloads, TABLE system.resources ON CLUSTER '{cluster}' FR
 
 ## 另请参阅 {#see-also}
 
+* [CREATE WORKLOAD](/zh/reference/statements/create/workload)
+* [CREATE RESOURCE](/zh/reference/statements/create/resource)
 * [system.scheduler](/zh/reference/system-tables/scheduler)
 * [system.workloads](/zh/reference/system-tables/workloads)
 * [system.resources](/zh/reference/system-tables/resources)
