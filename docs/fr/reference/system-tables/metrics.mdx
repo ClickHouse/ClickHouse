@@ -51,6 +51,14 @@ Nombre de threads du pool de threads Aggregator qui exécutent une tâche.
 
 Nombre de jobs en attente ou en cours d’exécution dans le pool de threads Aggregator.
 
+### AICallResultCacheBytes {#aicallresultcachebytes}
+
+Taille totale, en octets, du cache des résultats des appels à l&#39;IA
+
+### AICallResultCacheCells {#aicallresultcachecells}
+
+Nombre total d&#39;entrées dans le cache des résultats d&#39;appels à l&#39;IA
+
 ### AIRequestThreads {#airequestthreads}
 
 Nombre de threads dans le thread pool des requêtes IA.
@@ -1131,10 +1139,6 @@ Nombre de consommateurs actuellement utilisés pour les lectures directes ou en 
 
 Nombre de consommateurs Kafka actifs ayant des partitions assignées.
 
-### KafkaLibrdkafkaThreads {#kafkalibrdkafkathreads}
-
-Nombre de threads actifs de librdkafka
-
 ### KafkaProducers {#kafkaproducers}
 
 Nombre de producteurs Kafka actifs créés
@@ -2083,6 +2087,18 @@ Nombre de threads du pool StartupSystemTables qui exécutent une tâche.
 
 Nombre de jobs en attente ou actifs dans le pool de threads StartupSystemTables.
 
+### StatelessWorkerDiscoveryClientThreads {#statelessworkerdiscoveryclientthreads}
+
+Nombre de fils d’exécution du pool qui envoie les requêtes de lease au service de discovery des stateless workers.
+
+### StatelessWorkerDiscoveryClientThreadsActive {#statelessworkerdiscoveryclientthreadsactive}
+
+Nombre de fils d’exécution du pool chargé d’envoyer des requêtes de lease au service de discovery des stateless workers qui sont en train d’exécuter une requête.
+
+### StatelessWorkerDiscoveryClientThreadsScheduled {#statelessworkerdiscoveryclientthreadsscheduled}
+
+Nombre de requêtes de lease en file d’attente ou en cours d’exécution envoyées au service de discovery des stateless workers.
+
 ### StatelessWorkerDiscoveryDyingWorkers {#statelessworkerdiscoverydyingworkers}
 
 Nombre de workers sans état qui ont été evicted et sont en attente de removal, tel que suivi par le service de discovery des workers sans état.
@@ -2106,6 +2122,18 @@ Nombre de workers sans état actuellement conservés par le serveur mais qui ne 
 ### StatelessWorkerInUse {#statelessworkerinuse}
 
 Nombre de workers sans état actuellement utilisés par les requêtes en cours d&#39;exécution.
+
+### StatelessWorkerProbeThreads {#statelessworkerprobethreads}
+
+Nombre de fils d’exécution du pool chargé de vérifier si les workers sans état nouvellement loués sont joignables.
+
+### StatelessWorkerProbeThreadsActive {#statelessworkerprobethreadsactive}
+
+Nombre de fils d’exécution du pool chargé de vérifier si les workers sans état nouvellement loués sont joignables, qui exécutent actuellement une vérification.
+
+### StatelessWorkerProbeThreadsScheduled {#statelessworkerprobethreadsscheduled}
+
+Nombre de vérifications de joignabilité, en file d’attente ou en cours d’exécution, des workers sans état nouvellement loués.
 
 ### StatelessWorkerServerActiveTasks {#statelessworkerserveractivetasks}
 
@@ -2294,6 +2322,10 @@ Nombre de jobs en file d’attente ou actifs dans le thread pool des points d’
 ### Fichiers temporaires pour l’agrégation {#temporaryfilesforaggregation}
 
 Nombre de fichiers temporaires créés lors d’une agrégation externe
+
+### TemporaryFilesForBackupPacks {#temporaryfilesforbackuppacks}
+
+Nombre de fichiers temporaires contenant les objets pack d&#39;une sauvegarde compactée téléchargés par RESTORE
 
 ### TemporaryFilesForDistinct {#temporaryfilesfordistinct}
 
