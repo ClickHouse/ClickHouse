@@ -182,6 +182,9 @@ public:
         const Identifier & table_identifier,
         const ContextPtr & context);
 
+    /// For an exception about a table identifier that cannot be resolved, see `Exception::MissingTable`.
+    static void setMissingTable(Exception & exception, const Identifier & table_identifier, const ContextPtr & context);
+
     /// E.g. "table with name item (an alias of store_sales)".
     static String describeTableExpressionForErrorMessage(
         const TableExpressionNodePtr & table_expression_node,

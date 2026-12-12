@@ -632,6 +632,19 @@ std::pair<String, String> IdentifierResolver::tryGetTableNameHint(const Identifi
     return hints.getHintForTable(table_name);
 }
 
+void IdentifierResolver::setMissingTable(Exception & exception, const Identifier & table_identifier, const ContextPtr & context)
+{
+    if (!table_identifier.isCompound())
+    {
+        exception.setMissingTable(context->getCurrentDatabase(), table_identifier[0], /*in_current_database=*/ true);
+        return;
+    }
+
+    IdentifierView table_name = table_identifier;
+    table_name.popFirst();
+    exception.setMissingTable(table_identifier[0], String(table_name.getFullName()));
+}
+
 /// Resolve identifier from compound expression
 /// If identifier cannot be resolved throw exception or return nullptr if can_be_not_found is true
 QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(const Identifier & expression_identifier,
