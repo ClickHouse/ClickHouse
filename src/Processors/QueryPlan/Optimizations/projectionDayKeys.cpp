@@ -25,6 +25,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE;
+}
+
 namespace
 {
 
@@ -284,7 +289,7 @@ const ActionsDAG::Node * addFunctionOfKey(
         if (date_time && date_time->hasExplicitTimeZone())
         {
             const auto & time_zone_name = date_time->getTimeZone().getTimeZone();
-            auto type = std::make_shared<DataTypeString>();
+            auto type = make_intrusive<DataTypeString>();
             ColumnConstPtr column = type->createColumnConst(0, time_zone_name);
             children.push_back(&dag.addColumn(std::move(column), std::move(type), "'" + time_zone_name + "'"));
         }
@@ -300,6 +305,25 @@ const ActionsDAG::Node * addFunctionOfKey(
     return res;
 }
 
+/// The value of a function for the given values of its arguments.
+///
+/// With `date_time_overflow_behavior = 'throw'`, a function of a date can throw on a value out of the range of its type, such as
+/// `toDate` on the day before 1970-01-01, where the function of the moment returns a value. Then the two functions do not
+/// agree, and the value is reported as not known instead of failing the query, which can have nothing to do with that moment.
+ColumnWithTypeAndName evaluateOrUnknown(ActionsDAG::IntermediateExecutionResult & values, const ActionsDAG::Node & function)
+{
+    try
+    {
+        return ActionsDAG::evaluatePartialResult(values, {&function}, /*input_rows_count=*/ 1, {.throw_on_error = true}).front();
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
+            throw;
+        return {nullptr, function.result_type, function.result_name};
+    }
+}
+
 /// The value of a function of a moment and of constants for the given moment.
 ColumnWithTypeAndName evaluateOnMoment(const ActionsDAG::Node & function, const ActionsDAG::Node & moment, UInt32 value)
 {
@@ -313,7 +337,7 @@ ColumnWithTypeAndName evaluateOnMoment(const ActionsDAG::Node & function, const 
         if (argument != &moment)
             values.emplace(argument, ColumnWithTypeAndName(argument->column->cloneResized(1), argument->result_type, argument->result_name));
 
-    return ActionsDAG::evaluatePartialResult(values, {&function}, /*input_rows_count=*/ 1, {.throw_on_error = true}).front();
+    return evaluateOrUnknown(values, function);
 }
 
 /// The value of a function of a key for the key of the given moment.
@@ -326,7 +350,7 @@ ColumnWithTypeAndName evaluateOnKeyOfMoment(
 
     ActionsDAG::IntermediateExecutionResult values;
     values.emplace(&key_input, std::move(key));
-    return ActionsDAG::evaluatePartialResult(values, {&function_of_key}, /*input_rows_count=*/ 1, {.throw_on_error = true}).front();
+    return evaluateOrUnknown(values, function_of_key);
 }
 
 bool haveSameValue(const ColumnWithTypeAndName & lhs, const ColumnWithTypeAndName & rhs)
