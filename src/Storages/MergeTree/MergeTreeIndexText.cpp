@@ -582,7 +582,7 @@ DictionaryBlockRanges blocksMatchingTokenKeyRanges(
     return merged_ranges;
 }
 
-/// Below this many dictionary tokens and compressed dictionary bytes the scan is cheap whatever the readable rows are,
+/// Below this many dictionary tokens and dictionary bytes the scan is cheap whatever the readable rows are,
 /// so the cost check below does not bypass it. Both bounds are needed: with the `array` tokenizer a token is a whole
 /// value, so a few tokens may still take many bytes to read and match.
 constexpr size_t MIN_DICTIONARY_TOKENS_TO_SKIP_PATTERN_SCAN = 64 * 1024;
@@ -601,9 +601,13 @@ constexpr double PATTERN_MATCH_COST_RATIO = 5.0;
 /// Whether the dictionary scan over `block_ranges` costs more than reading the rows that are still readable in the
 /// columns the index is built on. The scan decodes and matches every token of the blocks, so its cost has two parts:
 /// the per-token cost, estimated from the number of blocks times the dictionary block size of the index, and the
-/// per-byte cost of the tokens. Each dictionary block starts a new compressed block, so the scanned bytes are the
-/// differences of the blocks' offsets in the dictionary file; compressed bytes are a lower bound of the bytes the
-/// matcher reads. The cost of the rows is their uncompressed bytes, estimated from the sizes of the indexed columns,
+/// per-byte cost of the tokens. The bytes the matcher reads are the decoded tokens. Neither the compressed nor the
+/// serialized bytes bound them: front coding stores only the suffix of a token after the prefix it shares with the
+/// previous one, so long tokens with long common prefixes take few bytes in the file and many bytes once decoded.
+/// So the decoded bytes of a block are estimated from the length of its first token, which the sparse index keeps,
+/// times the dictionary block size, and the scanned bytes are the larger of this estimate and the compressed bytes
+/// of the blocks, which are the differences of the blocks' offsets in the dictionary file, because each dictionary
+/// block starts a new compressed block. The cost of the rows is their uncompressed bytes, estimated from the sizes of the indexed columns,
 /// which are known only for wide parts. The scan decodes each token once for all `num_pattern_queries` queries,
 /// and the filter reads each row once for all of them, but both match the bytes separately for every pattern, so the
 /// per-byte costs of the tokens and of the rows grow with the number of queries by `PATTERN_MATCH_COST_RATIO` each.
@@ -629,7 +633,9 @@ bool isPatternScanCostlierThanReadableRows(
         return false;
 
     size_t blocks_to_scan = 0;
-    size_t dictionary_bytes_to_scan = 0;
+    size_t compressed_bytes_to_scan = 0;
+    size_t decoded_bytes_to_scan = 0;
+    const size_t dictionary_block_size = typeid_cast<const MergeTreeIndexText &>(state.index).getParams().dictionary_block_size;
     for (const auto & [range_begin, range_end] : block_ranges)
     {
         blocks_to_scan += range_end - range_begin;
@@ -637,10 +643,13 @@ bool isPatternScanCostlierThanReadableRows(
         UInt64 begin_offset = sparse_index.getOffsetInFile(range_begin);
         UInt64 end_offset = range_end < sparse_index.size() ? sparse_index.getOffsetInFile(range_end) : dictionary_file_size;
         if (end_offset > begin_offset)
-            dictionary_bytes_to_scan += end_offset - begin_offset;
+            compressed_bytes_to_scan += end_offset - begin_offset;
+
+        for (size_t block_idx = range_begin; block_idx < range_end; ++block_idx)
+            decoded_bytes_to_scan += sparse_index.getToken(block_idx).size() * dictionary_block_size;
     }
 
-    const size_t dictionary_block_size = typeid_cast<const MergeTreeIndexText &>(state.index).getParams().dictionary_block_size;
+    const size_t dictionary_bytes_to_scan = std::max(compressed_bytes_to_scan, decoded_bytes_to_scan);
     const size_t tokens_to_scan = blocks_to_scan * dictionary_block_size;
     if (tokens_to_scan < MIN_DICTIONARY_TOKENS_TO_SKIP_PATTERN_SCAN && dictionary_bytes_to_scan < MIN_DICTIONARY_BYTES_TO_SKIP_PATTERN_SCAN)
         return false;
