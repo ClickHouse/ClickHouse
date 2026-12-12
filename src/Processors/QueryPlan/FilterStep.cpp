@@ -471,6 +471,11 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
 {
     VectorWithMemoryTracking<ActionsAndName> and_atoms;
 
+    /// A key from a serialized plan could name another query's condition, so without a per-query sink, which the
+    /// initiator requested and merges itself, the filter records nothing rather than write it to the shared cache.
+    const std::optional<std::pair<UInt64, String>> no_condition;
+    const auto & cache_condition = condition_from_plan && !settings.query_condition_cache_sink ? no_condition : condition;
+
     /// Splitting AND filter condition to steps under the setting, which is enabled with merge_filters optimization.
     /// This is needed to support short-circuit properly.
     /// The atoms are reordered only with short-circuit evaluation, like the arguments of `and`.
@@ -495,7 +500,7 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
 
             /// Each split atom gets the same query condition cache key.
             auto transform = std::make_shared<FilterTransform>(
-                header, transformed_header, expression, and_atom.name, true, on_totals, nullptr, condition,
+                header, transformed_header, expression, and_atom.name, true, on_totals, nullptr, cache_condition,
                 /*update_row_numbers_info_=*/ false, optimize_constant_columns_after_filter);
             if (settings.query_condition_cache_sink)
                 transform->setQueryConditionCacheSink(settings.query_condition_cache_sink);
@@ -510,7 +515,7 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     {
         bool on_totals = stream_type == QueryPipelineBuilder::StreamType::Totals;
         auto transform = std::make_shared<FilterTransform>(
-            header, transformed_header, expression, filter_column_name, remove_filter_column, on_totals, nullptr, condition,
+            header, transformed_header, expression, filter_column_name, remove_filter_column, on_totals, nullptr, cache_condition,
             /*update_row_numbers_info_=*/ false, optimize_constant_columns_after_filter);
         if (settings.query_condition_cache_sink)
             transform->setQueryConditionCacheSink(settings.query_condition_cache_sink);
@@ -632,6 +637,7 @@ void FilterStep::updateOutputHeader()
 void FilterStep::setConditionForQueryConditionCache(UInt64 condition_hash_, const String & condition_)
 {
     condition = {condition_hash_, condition_};
+    condition_from_plan = false;
 }
 
 void FilterStep::saltConditionForQueryConditionCache(UInt64 salt)
@@ -715,6 +721,7 @@ QueryPlanStepPtr FilterStep::deserialize(Deserialization & ctx)
         String condition;
         readStringBinary(condition, ctx.in);
         step->setConditionForQueryConditionCache(condition_hash, condition);
+        step->condition_from_plan = true;
     }
     return step;
 }
