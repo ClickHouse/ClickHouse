@@ -612,6 +612,8 @@ It is performed on daily basis.
 There is automated check for flaky tests.
 It runs all new tests 100 times (for functional tests) or 10 times (for integration tests).
 If at least single time the test failed, it is considered flaky.
+For functional tests, one of the flaky check jobs (`amd_debug, ParallelReplicas, s3 storage, flaky check`) runs with parallel replicas and S3 storage, so that a test which is unstable only in that configuration fails in the pull request and not on `master`.
+If a test cannot work with parallel replicas, disable them in its queries (`SET enable_parallel_replicas = 0`) or add the `no-parallel-replicas` tag.
 
 ## Test automation {#test-automation}
 

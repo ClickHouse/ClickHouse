@@ -1040,8 +1040,14 @@ class JobConfigs:
             runs_on=RunnerLabels.AMD_LARGE,
             requires=[ArtifactNames.CH_AMD_MSAN],
         ),
+        # The `amd_debug` flaky check runs in the configuration of the `amd_debug, ParallelReplicas, s3 storage`
+        # jobs. Those jobs run a changed test once, so a test that fails there one time in ten passes in the
+        # pull request and fails on `master`. The plain configuration is repeated by the `amd_release` flaky
+        # check and by the three sanitizer ones, whose builds check the same assertions as the debug build.
+        # Tests that the configuration skips (`zookeeper`, `shard`, `no-parallel-replicas`, `no-s3-storage`)
+        # are repeated by those four jobs only.
         Job.ParamSet(
-            parameter="amd_debug, flaky check",
+            parameter="amd_debug, ParallelReplicas, s3 storage, flaky check",
             runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_DEBUG],
         ),
