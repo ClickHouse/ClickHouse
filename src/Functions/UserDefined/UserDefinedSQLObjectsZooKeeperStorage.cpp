@@ -278,7 +278,18 @@ bool UserDefinedSQLObjectsZooKeeperStorage::storeObjectImpl(
     LOG_DEBUG(log, "Object {} stored", backQuote(object_name));
 
     /// Refresh object and set watch for it. Because it can be replaced by another node after creation.
-    refreshObject(zookeeper, object_type, object_name);
+    /// The write is already acknowledged, so a failure here must not fail the statement: the object is persisted, and
+    /// `storeObject` must register it in the live registry. Instead, drop the cached session so that the next access
+    /// (at the latest by the watching thread) re-reads all objects and sets the watches again.
+    try
+    {
+        refreshObject(zookeeper, object_type, object_name);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, fmt::format("while refreshing the stored user-defined object {}, all objects will be reloaded", backQuote(object_name)));
+        resetAfterError();
+    }
 
     return true;
 }
