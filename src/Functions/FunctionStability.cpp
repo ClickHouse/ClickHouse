@@ -8,6 +8,7 @@
 #include <Interpreters/ActionsDAG.h>
 
 #include <algorithm>
+#include <bit>
 
 
 namespace DB
@@ -15,12 +16,18 @@ namespace DB
 
 bool isTimeZoneDependent(FunctionStability stability)
 {
-    return stability == FunctionStability::DependsOnTimeZoneRules || stability == FunctionStability::DependsOnDefaultTimeZone;
+    return (stability & time_zone_dependencies) != FunctionStability::Stable;
+}
+
+FunctionStability withoutTimeZoneDependencies(FunctionStability stability)
+{
+    return static_cast<FunctionStability>(static_cast<uint8_t>(stability) & ~static_cast<uint8_t>(time_zone_dependencies));
 }
 
 std::string_view getFunctionStabilityDependency(FunctionStability stability)
 {
-    switch (stability)
+    /// The most severe dependency is the highest flag.
+    switch (static_cast<FunctionStability>(std::bit_floor(static_cast<uint8_t>(stability))))
     {
         case FunctionStability::Stable:
             return "nothing but its arguments";
@@ -118,7 +125,7 @@ FunctionStability getExpressionStability(const ActionsDAG & actions_dag)
 {
     FunctionStability res = FunctionStability::Stable;
     for (const auto & unstable_function : collectUnstableFunctions(actions_dag))
-        res = std::max(res, unstable_function.stability);
+        res |= unstable_function.stability;
     return res;
 }
 

@@ -199,7 +199,7 @@ public:
                 ColumnWithTypeAndName right{right_elements.empty() ? nullptr : right_elements[j], right_types[j], {}};
                 ColumnsWithTypeAndName element_arguments{left, right};
                 auto elem_func = func->build(element_arguments);
-                res = std::max(res, elem_func->getStability(element_arguments));
+                res |= elem_func->getStability(element_arguments);
                 current_types[j] = elem_func->getResultType();
             }
             current_elements = {};
@@ -432,7 +432,7 @@ public:
         {
             ColumnWithTypeAndName cur{cur_elements.empty() ? nullptr : cur_elements[i], cur_types[i], {}};
             ColumnsWithTypeAndName element_arguments{cur, arguments[1]};
-            res = std::max(res, func->build(element_arguments)->getStability(element_arguments));
+            res |= func->build(element_arguments)->getStability(element_arguments);
         }
         return res;
     }
@@ -673,7 +673,7 @@ public:
             ColumnWithTypeAndName right{cur_elements.empty() ? nullptr : cur_elements[i], cur_types[i], {}};
             ColumnsWithTypeAndName element_arguments{left, right};
             auto elem_plus = plus->build(element_arguments);
-            res = std::max(res, elem_plus->getStability(element_arguments));
+            res |= elem_plus->getStability(element_arguments);
             left = ColumnWithTypeAndName{nullptr, elem_plus->getResultType(), {}};
         }
         return res;

@@ -188,7 +188,7 @@ FunctionStability getStabilityOfTimeZonesInTypeTree(const IDataType & type)
     forEachInTypeTree(type, [&](const IDataType & nested)
     {
         if (isDateTimeOrDateTime64(nested))
-            res = std::max(res, getStabilityOfTimeZoneOfType(nested));
+            res |= getStabilityOfTimeZoneOfType(nested);
     });
     return res;
 }
@@ -347,7 +347,7 @@ FunctionStability getStabilityOfConversionImpl(
     {
         FunctionStability res = FunctionStability::Stable;
         for (const auto & alternative : from_variant->getVariants())
-            res = std::max(res, getStabilityOfConversionImpl(alternative, target, target_time_zone, uses_cast_settings));
+            res |= getStabilityOfConversionImpl(alternative, target, target_time_zone, uses_cast_settings);
         return res;
     }
 
@@ -355,13 +355,12 @@ FunctionStability getStabilityOfConversionImpl(
     /// A text parsed into a point in time depends on `cast_string_to_date_time_mode`. The text of a `Dynamic` is not
     /// counted as dependent on the `FormatSettings`, see `isTextOfTypeDependentOnFormatSettings`.
     if (isDynamic(from))
-        return std::max(
-            getStabilityOfConversionImpl(make_intrusive<DataTypeDateTime>(), target, target_time_zone, uses_cast_settings),
-            getStabilityOfConversionImpl(make_intrusive<DataTypeString>(), target, target_time_zone, uses_cast_settings));
+        return getStabilityOfConversionImpl(make_intrusive<DataTypeDateTime>(), target, target_time_zone, uses_cast_settings)
+            | getStabilityOfConversionImpl(make_intrusive<DataTypeString>(), target, target_time_zone, uses_cast_settings);
 
     const FunctionStability settings_dependency
         = uses_cast_settings ? getSettingsDependencyOfConversion(*from, target) : FunctionStability::Stable;
-    return std::max(settings_dependency, getStabilityOfTimeZoneOfConversion(*from, target, target_time_zone));
+    return settings_dependency | getStabilityOfTimeZoneOfConversion(*from, target, target_time_zone);
 }
 
 }
@@ -404,12 +403,23 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
     if (from_variant && to_variant)
         return FunctionStability::Stable;
 
+    /// `CAST` of a `Variant` to a `Dynamic` keeps every value in its type as well (see `FunctionCast::createVariantToDynamicWrapper`).
+    /// A text is either kept as it is or parsed with the inference of its type, depending on `cast_string_to_dynamic_use_inference`
+    /// and on the settings of the inference (see `FunctionCast::createColumnToDynamicWrapper`).
+    if (isDynamic(to))
+    {
+        if (from_variant)
+            return FunctionStability::Stable;
+        if (isStringOrFixedString(from))
+            return FunctionStability::DependsOnConfiguration;
+    }
+
     /// A value of a `Variant` is converted by the conversion for its alternative.
     if (from_variant)
     {
         FunctionStability res = FunctionStability::Stable;
         for (const auto & alternative : from_variant->getVariants())
-            res = std::max(res, getStabilityOfConversion(alternative, to));
+            res |= getStabilityOfConversion(alternative, to);
         return res;
     }
 
@@ -426,7 +436,7 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
 
         FunctionStability res = FunctionStability::Stable;
         for (const auto & alternative : to_variant->getVariants())
-            res = std::max(res, getStabilityOfConversion(from, alternative));
+            res |= getStabilityOfConversion(from, alternative);
         return res;
     }
 
@@ -446,8 +456,7 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
         /// (see `FunctionCast::createMapWrapper`).
         auto get_stability_of_keys_and_values = [&](const DataTypePtr & from_key, const DataTypePtr & from_value)
         {
-            return std::max(
-                getStabilityOfConversion(from_key, to_map->getKeyType()), getStabilityOfConversion(from_value, to_map->getValueType()));
+            return getStabilityOfConversion(from_key, to_map->getKeyType()) | getStabilityOfConversion(from_value, to_map->getValueType());
         };
 
         if (const auto * from_map = typeid_cast<const DataTypeMap *>(from.get()))
@@ -479,7 +488,7 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
                 FunctionStability res = FunctionStability::Stable;
                 for (size_t i = 0; i < to_tuple->getElements().size(); ++i)
                     if ((*positions)[i])
-                        res = std::max(res, getStabilityOfConversion(from_tuple->getElement(*(*positions)[i]), to_tuple->getElement(i)));
+                        res |= getStabilityOfConversion(from_tuple->getElement(*(*positions)[i]), to_tuple->getElement(i));
                 return res;
             }
         }
@@ -504,7 +513,7 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
     /// it is only a guess that errs on the side of caution.
     if (isNumber(to) || isNumber(from))
         return FunctionStability::Stable;
-    return std::max(getStabilityOfTimeZonesInTypeTree(*from), getStabilityOfTimeZonesInTypeTree(*to));
+    return getStabilityOfTimeZonesInTypeTree(*from) | getStabilityOfTimeZonesInTypeTree(*to);
 }
 
 FunctionStability getStabilityOfConversion(const ColumnWithTypeAndName & from, const DataTypePtr & to_type)

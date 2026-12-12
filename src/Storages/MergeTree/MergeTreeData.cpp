@@ -2557,7 +2557,13 @@ void MergeTreeData::checkStabilityOfKeyExpressions(
         Violations violations;
         auto add_function = [&](const String & owner, UnstableFunction function)
         {
-            if (isTimeZoneDependent(function.stability) ? allow_time_zone_dependent : allow_unstable)
+            /// Only the dependencies that the settings do not allow. A function can have both kinds, such as `toString`
+            /// of a `DateTime64` without a time zone.
+            if (allow_time_zone_dependent)
+                function.stability = withoutTimeZoneDependencies(function.stability);
+            if (allow_unstable)
+                function.stability = function.stability & time_zone_dependencies;
+            if (function.stability == FunctionStability::Stable)
                 return;
             auto violation = std::make_pair(owner, std::move(function));
             if (!std::ranges::contains(violations, violation))
@@ -2667,7 +2673,8 @@ void MergeTreeData::checkStabilityOfKeyExpressions(
             continue;
 
         const auto & [owner, function] = violation;
-        if (isTimeZoneDependent(function.stability))
+        const FunctionStability other_dependencies = withoutTimeZoneDependencies(function.stability);
+        if (other_dependencies == FunctionStability::Stable)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "The {} uses the function {}, whose result depends on {}. If the result changes, the data that is already "
                 "written no longer matches the {}. Use the time zone UTC or a time zone with a fixed offset, as the time zone "
@@ -2679,7 +2686,7 @@ void MergeTreeData::checkStabilityOfKeyExpressions(
             "The {} uses the function {}, whose result depends on {}. If the result changes, the data that is already "
             "written no longer matches the {}. "
             "To suppress this exception, rerun the command with setting 'allow_unstable_functions_in_keys = 1'",
-            owner, backQuote(function.name), getFunctionStabilityDependency(function.stability), owner);
+            owner, backQuote(function.name), getFunctionStabilityDependency(other_dependencies), owner);
     }
 }
 

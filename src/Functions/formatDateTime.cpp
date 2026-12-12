@@ -1064,7 +1064,7 @@ public:
 
         if constexpr (format_syntax == FormatSyntax::MySQL)
             if (isMySQLFormatDependentOnSettings(arguments))
-                res = std::max(res, FunctionStability::DependsOnConfiguration);
+                res |= FunctionStability::DependsOnConfiguration;
 
         return res;
     }

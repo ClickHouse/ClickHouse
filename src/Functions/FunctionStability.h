@@ -22,41 +22,74 @@ class ActionsDAG;
   * another result, the data that is already written no longer matches it: the parts are not sorted by the new values,
   * a partition holds rows that now belong to another one, and an index describes values that are no longer computed.
   *
-  * The values are ordered from the most to the least stable, so the stability of an expression
-  * is the maximum over its functions.
+  * The values are flags: a result can depend on several things at once, such as a text of a point in time, which depends
+  * on the default time zone and on the settings that format it. The stability of an expression is the union of the flags
+  * of its functions (see `operator|`). The flags are ordered from the least to the most severe dependency, which
+  * `getFunctionStabilityDependency` describes.
   */
 enum class FunctionStability : uint8_t
 {
     /// The result depends only on the values of the arguments.
-    Stable,
+    Stable = 0,
 
     /// The result depends on the rules of an explicitly specified time zone other than UTC: its offsets and transitions.
     /// The time zone database is embedded into the binary and is updated in new releases.
     /// Example: `toStartOfDay(t)` where `t` is `DateTime('Europe/Amsterdam')`.
-    DependsOnTimeZoneRules,
+    DependsOnTimeZoneRules = 1,
 
     /// The result depends on the default time zone, which is taken from the server configuration (`timezone`)
     /// or from the `session_timezone` setting, and, unless it is UTC, on its rules as well.
     /// Example: `toStartOfDay(t)` where `t` is `DateTime` without a time zone.
-    DependsOnDefaultTimeZone,
+    DependsOnDefaultTimeZone = 2,
 
     /// The result depends on the server configuration or on the settings of a query, other than the time zone.
-    DependsOnConfiguration,
+    DependsOnConfiguration = 4,
 
     /// The result depends on the version of the server: the function is a heuristic or uses embedded data,
     /// and it is expected to be changed in new releases.
     /// Example: `removeGarbageParametersFromURL`.
-    DependsOnVersion,
+    DependsOnVersion = 8,
 
     /// The result depends on an object that is defined by a user and can be replaced or reloaded at any time:
     /// an executable or WebAssembly user-defined function, a dictionary, a table of the `Join` engine.
-    DependsOnUserDefinedObject,
+    DependsOnUserDefinedObject = 16,
 };
 
-/// `DependsOnTimeZoneRules` or `DependsOnDefaultTimeZone`.
+/// The union of the dependencies.
+constexpr FunctionStability operator|(FunctionStability lhs, FunctionStability rhs)
+{
+    return static_cast<FunctionStability>(static_cast<uint8_t>(lhs) | static_cast<uint8_t>(rhs));
+}
+
+constexpr FunctionStability & operator|=(FunctionStability & lhs, FunctionStability rhs)
+{
+    lhs = lhs | rhs;
+    return lhs;
+}
+
+/// The intersection of the dependencies.
+constexpr FunctionStability operator&(FunctionStability lhs, FunctionStability rhs)
+{
+    return static_cast<FunctionStability>(static_cast<uint8_t>(lhs) & static_cast<uint8_t>(rhs));
+}
+
+/// The flags are not ordered: combine them with `operator|` instead of `std::max`.
+bool operator<(FunctionStability, FunctionStability) = delete;
+bool operator>(FunctionStability, FunctionStability) = delete;
+bool operator<=(FunctionStability, FunctionStability) = delete;
+bool operator>=(FunctionStability, FunctionStability) = delete;
+
+/// The dependencies on a time zone: `DependsOnTimeZoneRules` and `DependsOnDefaultTimeZone`.
+constexpr FunctionStability time_zone_dependencies = FunctionStability::DependsOnTimeZoneRules | FunctionStability::DependsOnDefaultTimeZone;
+
+/// Whether the stability has `DependsOnTimeZoneRules` or `DependsOnDefaultTimeZone`.
 bool isTimeZoneDependent(FunctionStability stability);
 
-/// For messages: what the result of a function with this stability depends on.
+/// The stability without the dependencies on a time zone.
+FunctionStability withoutTimeZoneDependencies(FunctionStability stability);
+
+/// For messages: what the result of a function with this stability depends on. For several dependencies,
+/// the most severe one.
 std::string_view getFunctionStabilityDependency(FunctionStability stability);
 
 struct UnstableFunction
@@ -74,7 +107,7 @@ using UnstableFunctions = VectorWithMemoryTracking<UnstableFunction>;
 /// including the lambdas that constant folding turned into constant columns.
 UnstableFunctions collectUnstableFunctions(const ActionsDAG & actions_dag);
 
-/// The stability of an expression: of its least stable function.
+/// The stability of an expression: the union of the stabilities of its functions.
 FunctionStability getExpressionStability(const ActionsDAG & actions_dag);
 
 }

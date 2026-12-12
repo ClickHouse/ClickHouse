@@ -789,7 +789,7 @@ FunctionStability FunctionBaseVariantAdaptor::getStability(const ColumnsWithType
         }
 
         arguments_for_alternative[variant_argument_index] = {nullptr, alternative, arguments_[variant_argument_index].name};
-        res = std::max(res, function->getStability(arguments_for_alternative));
+        res |= function->getStability(arguments_for_alternative);
     }
     return res;
 }

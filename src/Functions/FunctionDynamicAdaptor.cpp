@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -588,7 +589,8 @@ FunctionStability FunctionBaseDynamicAdaptor::getStability(const ColumnsWithType
 
     /// The types for which the functions depend on a time zone the most: the points in time without a time zone,
     /// which take the default one, the dates, which some functions turn into points in time, and the text, which is
-    /// parsed in a time zone. As in `FunctionBaseVariantAdaptor::getStability`, ask the function that is built for the type,
+    /// parsed in a time zone, and the intervals of days and longer, whose addition to a point in time depends on the time zone
+    /// (in the arithmetic of two `Dynamic` arguments, the interval is in a `Dynamic` too). As in `FunctionBaseVariantAdaptor::getStability`, ask the function that is built for the type,
     /// because only it knows its stability. If another argument is a `Variant` or a `Dynamic` too, the built function
     /// is an adaptor for it again.
     const DataTypes types_of_value =
@@ -598,6 +600,8 @@ FunctionStability FunctionBaseDynamicAdaptor::getStability(const ColumnsWithType
         make_intrusive<DataTypeDate>(),
         make_intrusive<DataTypeDate32>(),
         make_intrusive<DataTypeString>(),
+        make_intrusive<DataTypeInterval>(IntervalKind::Kind::Day),
+        make_intrusive<DataTypeInterval>(IntervalKind::Kind::Month),
     };
 
     ColumnsWithTypeAndName arguments_for_type = arguments_;
@@ -618,7 +622,7 @@ FunctionStability FunctionBaseDynamicAdaptor::getStability(const ColumnsWithType
             continue;
         }
 
-        res = std::max(res, function->getStability(arguments_for_type));
+        res |= function->getStability(arguments_for_type);
     }
     return res;
 }

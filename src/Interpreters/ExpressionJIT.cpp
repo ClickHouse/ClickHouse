@@ -259,7 +259,7 @@ public:
     {
         FunctionStability res = FunctionStability::Stable;
         for (const auto & f : nested_functions)
-            res = std::max(res, f->getStability({}));
+            res |= f->getStability({});
 
         return res;
     }
