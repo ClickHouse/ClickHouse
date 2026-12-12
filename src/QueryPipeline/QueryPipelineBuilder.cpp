@@ -794,7 +794,8 @@ static bool addJoiningTransforms(
                 output_header,
                 [left_header, output_header, max_block_size, join]()
                 { return join->getNonJoinedBlocks(*left_header, *output_header, max_block_size); },
-                i);
+                i,
+                join->getDelayedBuildSpillable());
             if (delayed->getInputs().size() != 1 || delayed->getOutputs().size() != 1)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "DelayedJoinedBlocksWorkerTransform should have one input and one output");
 

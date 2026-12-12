@@ -105,6 +105,11 @@ public:
     ProcessorMemoryStats getMemoryStats() const;
     size_t spill(size_t at_least_bytes);
 
+    ISpillable * getDelayedBuildSpillable() override { return &delayed_build_spillable; }
+    /// The delayed builds of the grace join, after the switch to it.
+    ProcessorMemoryStats getDelayedBuildMemoryStats() const;
+    size_t spillDelayedBuild(size_t at_least_bytes);
+
     bool supportParallelJoin() const override;
     size_t getMaxBuildThreads() const override;
     size_t getProbeStreamsCutoff() const override;
@@ -150,6 +155,8 @@ public:
 
 private:
     SpillableAdapter<SpillingHashJoin> spillable{*this};
+    SpillableMemberAdapter<SpillingHashJoin, &SpillingHashJoin::getDelayedBuildMemoryStats, &SpillingHashJoin::spillDelayedBuild>
+        delayed_build_spillable{*this};
 
     enum class State
     {

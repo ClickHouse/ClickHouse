@@ -253,12 +253,15 @@ public:
     /// Peek next stream of delayed joined blocks.
     virtual IBlocksStreamPtr getDelayedBlocks() { return nullptr; }
 
-    /// Asked before each `getDelayedBlocks` by a caller that has `num_streams` streams to work with. Returns the
-    /// build of the next delayed blocks when these streams can do it together. The caller then calls
-    /// `IDelayedBlocksBuild::step` for every stream until each has got false, and only after that `getDelayedBlocks`.
-    /// Returns nullptr when there is nothing to share, and for a caller that does not ask: `getDelayedBlocks` then
-    /// does the build that it needs by itself.
+    /// Returns the next build phase that `num_streams` workers can share. The caller runs `IDelayedBlocksBuild::step`
+    /// until every stream returns false, then asks again. Once this returns nullptr the caller calls `getDelayedBlocks`.
+    /// A caller that does not ask can use `getDelayedBlocks` to do the build itself.
     virtual DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t /*num_streams*/) { return nullptr; }
+
+    /// The spill target for the processors that do the steps of the builds from `getDelayedBlocksBuild`. It is the same
+    /// object for the lifetime of the join, and it offers memory only while such a build is in progress: never while
+    /// the delayed blocks are joined.
+    virtual ISpillable * getDelayedBuildSpillable() { return nullptr; }
 
     [[nodiscard]] virtual bool hasDelayedBlocks() const { return false; }
     /// Runtime counterpart of `hasDelayedBlocks`: whether the delayed blocks are processed at all.

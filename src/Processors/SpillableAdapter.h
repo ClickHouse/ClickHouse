@@ -36,4 +36,25 @@ private:
     Owner & owner;
 };
 
+/// The same, for an owner with more than one spill target: each target calls its own pair of members.
+template <typename Owner, ProcessorMemoryStats (Owner::*get_memory_stats)() const, size_t (Owner::*do_spill)(size_t)>
+class SpillableMemberAdapter final : public ISpillable
+{
+public:
+    explicit SpillableMemberAdapter(Owner & owner_) : owner(owner_) {}
+
+    ProcessorMemoryStats getMemoryStats() const override
+    {
+        return (std::as_const(owner).*get_memory_stats)();
+    }
+
+    size_t spill(size_t at_least_bytes) override
+    {
+        return (owner.*do_spill)(at_least_bytes);
+    }
+
+private:
+    Owner & owner;
+};
+
 }
