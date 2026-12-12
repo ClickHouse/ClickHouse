@@ -25,6 +25,7 @@ def cluster():
             ],
             user_configs=[
                 "users.d/cache_on_write_operations.xml",
+                "users.d/no_columns_cache.xml",
             ],
             with_zookeeper=True,
             with_minio=True,
@@ -41,11 +42,17 @@ def cluster():
             main_configs=[
                 "config.d/cache_dynamic_resize.xml",
             ],
+            user_configs=[
+                "users.d/no_columns_cache.xml",
+            ],
         )
         cluster.add_instance(
             "cache_dynamic_resize_slru",
             main_configs=[
                 "config.d/cache_dynamic_resize_slru.xml",
+            ],
+            user_configs=[
+                "users.d/no_columns_cache.xml",
             ],
             stay_alive=True,
         )

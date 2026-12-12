@@ -436,7 +436,7 @@ void MergingSortedAlgorithm::insertRows(const SortCursorImpl & current, size_t n
     }
 }
 
-void MergingSortedAlgorithm::insertChunk(size_t source_num)
+Chunk MergingSortedAlgorithm::insertChunk(size_t source_num)
 {
     Chunk chunk = std::move(current_inputs[source_num].chunk);
     size_t chunk_num_rows = chunk.getNumRows();
@@ -448,7 +448,7 @@ void MergingSortedAlgorithm::insertChunk(size_t source_num)
             out_row_sources_buf->write(row_source.data);
     }
 
-    merged_data.insertChunk(std::move(chunk), chunk_num_rows);
+    return merged_data.insertChunkAndPull(std::move(chunk), chunk_num_rows);
 }
 
 template <typename TSortingHeap>
@@ -497,12 +497,12 @@ IMergingAlgorithm::Status MergingSortedAlgorithm::mergeImpl(TSortingHeap & queue
             if (limit && total_merged_rows_after_insertion > limit)
                 chunk_num_rows -= total_merged_rows_after_insertion - limit;
 
-            insertChunk(source_num);
+            Chunk merged_chunk = insertChunk(source_num);
 
             /// We will get the next block from the corresponding source, if there is one.
             queue.removeTop();
 
-            auto status = Status(merged_data.pull(), limit_reached);
+            auto status = Status(std::move(merged_chunk), limit_reached);
 
             if (!limit_reached)
                 status.required_source = source_num;
@@ -621,12 +621,12 @@ IMergingAlgorithm::Status MergingSortedAlgorithm::mergeBatchImpl(TSortingQueue &
             if (merged_data.mergedRows() != 0)
                 return Status(merged_data.pull());
 
-            insertChunk(current.impl->order);
+            Chunk merged_chunk = insertChunk(current.impl->order);
 
             /// We will get the next block from the corresponding source, if there is one.
             queue.removeTop();
 
-            auto result = Status(merged_data.pull(), limit_reached);
+            auto result = Status(std::move(merged_chunk), limit_reached);
             if (!limit_reached)
                 result.required_source = current.impl->order;
 

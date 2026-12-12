@@ -773,6 +773,18 @@ std::optional<Range> Reader::getTopKSortColumnRange(size_t row_group_idx) const
     }
 }
 
+std::optional<size_t> Reader::topKFilterStepColumn() const
+{
+    if (!format_filter_info || !format_filter_info->top_k_filter || !format_filter_info->top_k_filter->filter_rows)
+        return {};
+    /// The sort column is one of the requested output columns (the sorting above consumes it)
+    /// and this file must physically store it (`top_k_column_is_read`, see
+    /// prefilterAndInitRowGroups); if not, just skip the optimization - it only ever removes rows.
+    if (!top_k_column_is_read)
+        return {};
+    return extended_sample_block.findPositionByName(format_filter_info->top_k_filter->column_name);
+}
+
 bool Reader::topKShouldSkipRowGroup(const RowGroup & row_group) const
 {
     const auto & top_k = format_filter_info->top_k_filter;
@@ -1674,12 +1686,11 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     if (row_groups.empty())
         return; // all row groups were skipped
 
-    if (only_by_statistics)
-        return;
-
     /// prepareBloomFilterCondition computes the query-constant hashes used by both the bloom filter
     /// and the dictionary filter, so run it if either is enabled.
-    if ((options.format.parquet.bloom_filter_push_down || options.dictionary_filter_limit_bytes != 0)
+    /// Not for a reader that only looks at the statistics: it reads neither of them. It still needs the
+    /// conditions on the column index below, see `columnIndexCanPruneRows`.
+    if (!only_by_statistics && (options.format.parquet.bloom_filter_push_down || options.dictionary_filter_limit_bytes != 0)
         && format_filter_info->key_condition)
         prepareBloomFilterCondition();
 
@@ -1743,7 +1754,48 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         join_runtime_filter_key_condition->extractSingleColumnConditions(join_runtime_filter_column_conditions, nullptr);
         add_column_index_conditions(join_runtime_filter_column_conditions, /*from_join_runtime_filter=*/ true);
     }
+}
 
+bool Reader::columnIndexCanPruneRows() const
+{
+    Hyperrectangle hyperrectangle(extended_sample_block.columns(), Range::createWholeUniverse());
+    for (const RowGroup & row_group : row_groups)
+    {
+        if (!row_group.need_to_process)
+            continue;
+        for (size_t column_idx = 0; column_idx < primitive_columns.size(); ++column_idx)
+        {
+            const PrimitiveColumnInfo & column_info = primitive_columns[column_idx];
+            const auto & meta = *row_group.columns[column_idx].meta;
+            if (column_info.column_index_conditions.empty()
+                || !meta.__isset.column_index_offset || !meta.__isset.column_index_length
+                || !meta.__isset.offset_index_offset || !meta.__isset.offset_index_length)
+                continue;
+
+            /// The same check as `applyColumnIndex` does for a page, with the range of the whole column chunk
+            /// in place of the range of the page. The range of a page is inside it, so a condition that
+            /// cannot be false for the column chunk is true for every page.
+            /// The conditions of a JOIN runtime filter do not count: the rows that they leave are filtered
+            /// by the JOIN runtime filter itself, which is cheap, so the index is not worth opening the file for.
+            Range & range = hyperrectangle[column_info.idx_in_output_block];
+            range = row_group.hyperrectangle[column_info.idx_in_output_block];
+            const bool can_be_false = std::ranges::any_of(
+                column_info.column_index_conditions,
+                [&](const PrimitiveColumnInfo::ColumnIndexCondition & c)
+                {
+                    return !c.from_join_runtime_filter
+                        && c.condition->checkInHyperrectangle(hyperrectangle, extended_sample_block_data_types).can_be_false;
+                });
+            range = Range::createWholeUniverse();
+            if (can_be_false)
+                return true;
+        }
+    }
+    return false;
+}
+
+void Reader::initColumnsCacheAndPrefetches()
+{
     initColumnsCache();
     initializePrefetches();
     cached_column_chunks.clear();
@@ -2326,21 +2378,15 @@ void Reader::preparePrewhere()
     /// the first step: the comparison is cheap, and once the threshold is set it is usually the
     /// most selective of the filters, so the later steps' columns are then read only for the few
     /// surviving rows (with whole pages skipped where possible).
-    if (format_filter_info->top_k_filter && format_filter_info->top_k_filter->filter_rows)
+    if (const auto top_k_column = topKFilterStepColumn())
     {
         const auto & top_k = *format_filter_info->top_k_filter;
-        /// The sort column is one of the requested output columns (the sorting above consumes it)
-        /// and this file must physically store it (`top_k_column_is_read`, see
-        /// prefilterAndInitRowGroups); if not, just skip the optimization - it only ever removes rows.
-        if (top_k_column_is_read && extended_sample_block.has(top_k.column_name))
-        {
-            const auto & col = extended_sample_block.getByName(top_k.column_name);
-            ActionsDAG dag({NameAndTypePair(col.name, col.type)});
-            const auto & filter_node = dag.addFunction(
-                createInternalFunctionTopKFilterResolver(top_k.threshold_tracker), {dag.getInputs().front()}, {});
-            dag.getOutputs().push_back(&filter_node);
-            add_single_step(dag, filter_node.result_name, /*needs_filter=*/ true, /*step_idx=*/ 0);
-        }
+        const auto & col = extended_sample_block.getByPosition(*top_k_column);
+        ActionsDAG dag({NameAndTypePair(col.name, col.type)});
+        const auto & filter_node = dag.addFunction(
+            createInternalFunctionTopKFilterResolver(top_k.threshold_tracker), {dag.getInputs().front()}, {});
+        dag.getOutputs().push_back(&filter_node);
+        add_single_step(dag, filter_node.result_name, /*needs_filter=*/ true, /*step_idx=*/ 0);
     }
 
     if (row_level_filter)
@@ -2371,6 +2417,49 @@ void Reader::preparePrewhere()
             && pc.idx_in_output_block < extended_sample_block.columns()
             && pc.idx_in_output_block >= sample_block->columns())
             pc.first_step_to_calculate = SIZE_MAX;
+
+    /// `decode_dictionary_as_replicated`: the last step's single input, a plain column no other step reads.
+    if (steps.empty() || steps.back().input_idxs.size() != 1
+        || steps.back().input_idxs[0] >= extended_sample_block.columns()
+        || QueryPlanOptimizations::isSensitiveToEvaluationCount(steps.back().actions.getActionsDAG()))
+        return;
+    const auto & output_idx = sample_block_to_output_columns_idx.at(steps.back().input_idxs[0]);
+    if (!output_idx.has_value())
+        return;
+    const OutputColumnInfo & output_info = output_columns.at(*output_idx);
+    if (!output_info.is_primitive || output_info.is_missing_column || output_info.needs_cast || output_info.nullable_group
+        || output_info.primitive_start + 1 != output_info.primitive_end)
+        return;
+    PrimitiveColumnInfo & pc = primitive_columns.at(output_info.primitive_start);
+    /// Also a column that can be written to the columns cache: a chunk decoded this way is not written,
+    /// see `addToColumnsCacheWrite`, and a chunk with a small dictionary that another query has written is
+    /// not taken from the cache, see `initColumnsCache`.
+    if (pc.first_step_to_calculate == steps.size() && !pc.output_nullable && !pc.group_nullable && pc.levels.back().rep == 0
+        && isLazyReplicationUseful(pc.decoded_type->createColumn()))
+    {
+        pc.decode_dictionary_as_replicated = true;
+        for (const auto & node : steps.back().actions.getActionsDAG().getNodes())
+        {
+            /// A function whose result is already known is not executed.
+            if (node.type != ActionsDAG::ActionType::FUNCTION || node.column)
+                continue;
+            DataTypesWithConstInfo arguments;
+            arguments.reserve(node.children.size());
+            for (const auto * child : node.children)
+                arguments.push_back({child->result_type, child->column && isColumnConst(*child->column)});
+            if (!node.function_base || node.function_base->canThrow(arguments))
+            {
+                pc.last_step_can_throw = true;
+                break;
+            }
+        }
+    }
+}
+
+void Reader::prepareStringValueFilters()
+{
+    const auto & row_level_filter = format_filter_info->row_level_filter;
+    const auto & prewhere_info = format_filter_info->prewhere_info;
 
     /// Push down substring search conditions from PREWHERE into string decoding: values that do not
     /// match are decoded as empty strings without copying their data (see `StringValueFilter`).
@@ -2415,44 +2504,6 @@ void Reader::preparePrewhere()
                 auto it = filters->find(extended_sample_block.getByPosition(pc.idx_in_output_block).name);
                 if (it != filters->end())
                     pc.string_value_filter = it->second;
-            }
-        }
-    }
-
-    /// `decode_dictionary_as_replicated`: the last step's single input, a plain column no other step reads.
-    if (steps.empty() || steps.back().input_idxs.size() != 1
-        || steps.back().input_idxs[0] >= extended_sample_block.columns()
-        || QueryPlanOptimizations::isSensitiveToEvaluationCount(steps.back().actions.getActionsDAG()))
-        return;
-    const auto & output_idx = sample_block_to_output_columns_idx.at(steps.back().input_idxs[0]);
-    if (!output_idx.has_value())
-        return;
-    const OutputColumnInfo & output_info = output_columns.at(*output_idx);
-    if (!output_info.is_primitive || output_info.is_missing_column || output_info.needs_cast || output_info.nullable_group
-        || output_info.primitive_start + 1 != output_info.primitive_end)
-        return;
-    PrimitiveColumnInfo & pc = primitive_columns.at(output_info.primitive_start);
-    /// A column that can be written to the columns cache is decoded as a full column,
-    /// so that the cache does not get a `ColumnReplicated`.
-    if (columns_cache_writes_possible && columns_cache_identities.at(pc.idx_in_output_block) != 0)
-        return;
-    if (pc.first_step_to_calculate == steps.size() && !pc.output_nullable && !pc.group_nullable && pc.levels.back().rep == 0
-        && isLazyReplicationUseful(pc.decoded_type->createColumn()))
-    {
-        pc.decode_dictionary_as_replicated = true;
-        for (const auto & node : steps.back().actions.getActionsDAG().getNodes())
-        {
-            /// A function whose result is already known is not executed.
-            if (node.type != ActionsDAG::ActionType::FUNCTION || node.column)
-                continue;
-            DataTypesWithConstInfo arguments;
-            arguments.reserve(node.children.size());
-            for (const auto * child : node.children)
-                arguments.push_back({child->result_type, child->column && isColumnConst(*child->column)});
-            if (!node.function_base || node.function_base->canThrow(arguments))
-            {
-                pc.last_step_can_throw = true;
-                break;
             }
         }
     }
@@ -3448,6 +3499,16 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
     if (num_rows == 0)
         return;
 
+    /// A column of a row group is served from the columns cache only with all its chunks, and a chunk is written
+    /// only whole, see `addToColumnsCacheWrite` and `flushColumnsCacheWrites`. So when the column index (or the range
+    /// of the rows that lazy materialization asks for) leaves only a part of the row group, none of its columns can
+    /// be written. The writes are dropped here, before they decide how the row group is read (see below): it would
+    /// be decoded in whole chunks of the cache, which are larger blocks than the settings ask for (65536 strings of
+    /// 1 KB take 64 MiB), and the chunks decoded before the first incomplete one would be put into the cache,
+    /// evicting other entries, only to be removed again.
+    if (num_rows != size_t(std::max<Int64>(0, row_group.meta->num_rows)))
+        row_group.columns_cache_writes.clear();
+
     size_t rows_per_subgroup = num_rows;
     if (options.format.parquet.max_block_size > 0)
         rows_per_subgroup = std::min(rows_per_subgroup, size_t(options.format.parquet.max_block_size));
@@ -3467,6 +3528,8 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
     /// subgroup that is a whole chunk is served the cached column itself, or written to the cache as
     /// decoded, without a copy. The chunk is read whole even if the block size settings ask for less,
     /// since the cache holds those rows anyway (but see below), and never together with another chunk.
+    /// But not for the sake of a column that the cache has no room for.
+    dropColumnsCacheWritesWithoutRoom(row_group, rows_per_subgroup);
     const bool aligned_with_columns_cache = !row_group.cached_columns.empty() || !row_group.columns_cache_writes.empty();
     if (aligned_with_columns_cache)
     {
@@ -3898,6 +3961,79 @@ bool Reader::decodedSizeIsUnknown(const ColumnChunk & column, const PrimitiveCol
         && !(meta.__isset.size_statistics && meta.size_statistics.__isset.unencoded_byte_array_data_bytes)
         && meta.__isset.dictionary_page_offset
         && !column.dictionary.isInitialized();
+}
+
+void Reader::dropColumnsCacheWritesWithoutRoom(RowGroup & row_group, size_t rows_per_subgroup) const
+{
+    if (row_group.columns_cache_writes.empty())
+        return;
+
+    /// A chunk of long values (e.g. strings of several KB, or arrays of embeddings) can be heavier than the room that
+    /// a shard of the cache has for an entry. The cache would reject it, but only after the row group was decoded in
+    /// whole chunks for it: in larger blocks, by fewer threads, and with a whole chunk of every column in memory at once.
+    /// The estimate is of the decoded values, as for the block size. When it is only a guess, the write stays planned.
+    const ColumnsCache & cache = *options.columns_cache->cache;
+    const size_t chunk_rows = std::min(COLUMNS_CACHE_CHUNK_ROWS, size_t(std::max<Int64>(0, row_group.meta->num_rows)));
+    bool any_write = false;
+    bool any_dropped = false;
+    for (size_t idx = 0; idx < row_group.columns_cache_writes.size(); ++idx)
+    {
+        auto & write = row_group.columns_cache_writes[idx];
+        if (!write.active)
+            continue;
+
+        const OutputColumnInfo & info = output_columns.at(*sample_block_to_output_columns_idx.at(idx));
+        double bytes_per_row = 0;
+        bool size_unknown = false;
+        for (size_t i = info.primitive_start; i < info.primitive_end; ++i)
+        {
+            const ColumnChunk & column = row_group.columns.at(i);
+            bytes_per_row += estimateColumnMemoryBytesPerRow(column, row_group, primitive_columns.at(i));
+            size_unknown = size_unknown || decodedSizeIsUnknown(column, primitive_columns.at(i));
+        }
+
+        if (!size_unknown && !cache.hasRoomForEntry(static_cast<size_t>(bytes_per_row * static_cast<double>(chunk_rows))))
+        {
+            write.active = false;
+            any_dropped = true;
+        }
+        else
+            any_write = true;
+    }
+
+    /// A column decoded from the file without a write - the cache did not admit it this time (see `ColumnsCache::shouldAdmit`),
+    /// or it is not written at all - is decoded in the chunks of the written columns all the same. When the cache has no room
+    /// for it either, it is as heavy as a dropped write, see below.
+    if (any_write && !any_dropped && rows_per_subgroup < COLUMNS_CACHE_CHUNK_ROWS)
+    {
+        for (size_t idx = 0; idx < row_group.columns_cache_writes.size() && !any_dropped; ++idx)
+        {
+            const auto & output_idx = sample_block_to_output_columns_idx.at(idx);
+            if (row_group.columns_cache_writes[idx].active || !output_idx.has_value())
+                continue;
+
+            const OutputColumnInfo & info = output_columns.at(*output_idx);
+            double bytes_per_row = 0;
+            bool size_unknown = false;
+            for (size_t i = info.primitive_start; i < info.primitive_end; ++i)
+            {
+                const ColumnChunk & column = row_group.columns.at(i);
+                if (column.served_from_cache || isSkippedWithFilter(row_group, i))
+                    continue;
+                bytes_per_row += estimateColumnMemoryBytesPerRow(column, row_group, primitive_columns.at(i));
+                size_unknown = size_unknown || decodedSizeIsUnknown(column, primitive_columns.at(i));
+            }
+
+            if (!size_unknown && !cache.hasRoomForEntry(static_cast<size_t>(bytes_per_row * static_cast<double>(chunk_rows))))
+                any_dropped = true;
+        }
+    }
+
+    /// The column without room is still decoded, together with the columns that are written. Unless the block size
+    /// settings ask for whole chunks anyway, it is the heavy one that decides how the row group is read: the other
+    /// columns are not written either, as when a whole chunk is too large for the memory of the query.
+    if (!any_write || (any_dropped && rows_per_subgroup < COLUMNS_CACHE_CHUNK_ROWS))
+        row_group.columns_cache_writes.clear();
 }
 
 size_t Reader::memoryEstimateLimit() const
@@ -5398,26 +5534,76 @@ void Reader::applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_grou
     }
 }
 
-/// The chunks of the column of the row group in the cache, empty unless all of them are there.
-static VectorWithMemoryTracking<ColumnPtr> getCachedColumnChunks(ColumnsCache & cache, const UInt128 & identity, const Reader::RowGroup & row_group)
+/// The entries of the chunks of the column of the row group in the cache, empty unless all of them are there.
+/// `without_access` is for a caller that looks at the entries to decide whether to take them: their priorities in
+/// the cache are not touched, see `ColumnsCache::getManyWithoutAccess`.
+static std::vector<ColumnsCache::MappedPtr> getCachedColumnChunkEntries( // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `ColumnsCache::getMany` returns std::vector
+    ColumnsCache & cache, const UInt128 & identity, const Reader::RowGroup & row_group, bool without_access)
 {
     const size_t num_rows = size_t(row_group.meta->num_rows);
     const size_t num_chunks = (num_rows + Reader::COLUMNS_CACHE_CHUNK_ROWS - 1) / Reader::COLUMNS_CACHE_CHUNK_ROWS;
+    if (num_chunks == 0 || num_chunks > Reader::COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP)
+        return {};
     const size_t first_stripe = row_group.row_group_idx * Reader::COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP;
-    auto entries = num_chunks <= Reader::COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP
-        ? cache.getMany(identity, first_stripe, first_stripe + num_chunks)
-        : std::vector<ColumnsCache::MappedPtr>{}; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `ColumnsCache::getMany` returns std::vector
-    bool all_chunks = !entries.empty();
-    for (size_t chunk = 0; chunk < entries.size() && all_chunks; ++chunk)
-        all_chunks = entries[chunk] && entries[chunk]->rows == std::min(Reader::COLUMNS_CACHE_CHUNK_ROWS, num_rows - chunk * Reader::COLUMNS_CACHE_CHUNK_ROWS);
+    const auto get_entries = [&](size_t first_chunk, size_t end_chunk)
+    {
+        return without_access
+            ? cache.getManyWithoutAccess(identity, first_stripe + first_chunk, first_stripe + end_chunk)
+            : cache.getMany(identity, first_stripe + first_chunk, first_stripe + end_chunk);
+    };
+    const auto is_whole_chunk = [&](const ColumnsCache::MappedPtr & entry, size_t chunk)
+    {
+        return entry && entry->rows == std::min(Reader::COLUMNS_CACHE_CHUNK_ROWS, num_rows - chunk * Reader::COLUMNS_CACHE_CHUNK_ROWS);
+    };
 
+    /// The first chunk is looked up alone, and the other ones only if it is there: a column that is not in the cache
+    /// costs one lookup per row group instead of a batch of one lookup per chunk. The reader looks up the columns of
+    /// all the row groups of the file before it reads any of them, including the row groups that the dictionary or
+    /// the bloom filter then skip, and these are never in the cache.
+    auto entries = get_entries(0, 1);
+    if (!is_whole_chunk(entries[0], 0))
+        return {};
+    if (num_chunks == 1)
+        return entries;
+
+    auto next_entries = get_entries(1, num_chunks);
+    entries.reserve(num_chunks);
+    for (size_t i = 0; i < next_entries.size(); ++i)
+    {
+        if (!is_whole_chunk(next_entries[i], i + 1))
+            return {};
+        entries.push_back(std::move(next_entries[i]));
+    }
+    return entries;
+}
+
+/// The chunks of the column of the row group in the cache, empty unless all of them are there.
+static VectorWithMemoryTracking<ColumnPtr> getCachedColumnChunks(ColumnsCache & cache, const UInt128 & identity, const Reader::RowGroup & row_group)
+{
+    const auto entries = getCachedColumnChunkEntries(cache, identity, row_group, /*without_access=*/ false);
     VectorWithMemoryTracking<ColumnPtr> chunks;
-    if (!all_chunks)
-        return chunks;
     chunks.reserve(entries.size());
     for (const auto & entry : entries)
         chunks.push_back(entry->column);
     return chunks;
+}
+
+/// The number of values in the largest of the dictionaries that the chunks of the column of the row group in the
+/// cache are encoded with in the file, see `ColumnsCacheEntry::dictionary_size`. It is 0 if one of the chunks is
+/// encoded without a dictionary, and nothing if the chunks are not all in the cache. The entries are not touched.
+static std::optional<size_t> getCachedColumnDictionarySize(ColumnsCache & cache, const UInt128 & identity, const Reader::RowGroup & row_group)
+{
+    const auto entries = getCachedColumnChunkEntries(cache, identity, row_group, /*without_access=*/ true);
+    if (entries.empty())
+        return std::nullopt;
+    size_t max_dictionary_size = 0;
+    for (const auto & entry : entries)
+    {
+        if (entry->dictionary_size == 0)
+            return 0;
+        max_dictionary_size = std::max(max_dictionary_size, entry->dictionary_size);
+    }
+    return max_dictionary_size;
 }
 
 void Reader::serveFromColumnsCache(RowGroup & row_group, size_t idx_in_output_block, VectorWithMemoryTracking<ColumnPtr> chunks)
@@ -5504,6 +5690,15 @@ void Reader::initColumnsCache()
     if (columns_cache_writes_possible)
         columns_cache_generation = cache.getInvalidationGeneration(cache_options.table_uuid);
 
+    /// The output column that the last step of PREWHERE reads as a dictionary and the indexes into it, see `preparePrewhere`.
+    size_t dictionary_step_column_idx = SIZE_MAX;
+    for (const PrimitiveColumnInfo & primitive : primitive_columns)
+        if (primitive.decode_dictionary_as_replicated)
+            dictionary_step_column_idx = primitive.idx_in_output_block;
+
+    /// Not taken from `steps`: this must not depend on `preparePrewhere` having been called.
+    const std::optional<size_t> top_k_filter_column = topKFilterStepColumn();
+
     size_t hits = 0;
     size_t misses = 0;
     size_t estimated_bytes_to_write = 0;
@@ -5528,14 +5723,54 @@ void Reader::initColumnsCache()
             /// from the file anyway.
             if (cache_options.enable_reads)
             {
-                if (auto chunks = getCachedColumnChunks(cache, identity, row_group); !chunks.empty())
+                /// The last step of PREWHERE runs once per value of the dictionary on a chunk decoded from the file as
+                /// the dictionary and the indexes into it, and once per row on an entry of the cache, which holds the
+                /// value of every row. With a small dictionary the former costs less: by times for a step that is not
+                /// cheap (20 times for a pattern with several wildcards over a dictionary of 16 values, 4 times over
+                /// one of 8192 values), and about the same for a cheap one. So the column is read from the file as
+                /// without the cache, and it is neither a hit nor a miss. With a larger dictionary a cheap step is
+                /// faster over the entries (2 times with 16384 values), and they are taken.
+                /// The step is not run in a row group that its condition passes as a whole.
+                /// The entries are looked at without an access: a query that leaves them in the cache unread must
+                /// neither keep them from eviction nor make them look used.
+                bool is_in_cache = true;
+                if (idx == dictionary_step_column_idx
+                    && !(row_group.filter_passes_all_rows && steps.back().is_query_filter)
+                    && !row_group.columns[info.primitive_start].need_null_map)
                 {
-                    serveFromColumnsCache(row_group, idx, std::move(chunks));
-                    ++hits;
-                    continue;
+                    const std::optional<size_t> dictionary_size = getCachedColumnDictionarySize(cache, identity, row_group);
+                    if (dictionary_size && *dictionary_size != 0
+                        && *dictionary_size * COLUMNS_CACHE_MIN_ROWS_PER_DICTIONARY_VALUE
+                            <= std::min(COLUMNS_CACHE_CHUNK_ROWS, size_t(row_group.meta->num_rows)))
+                        continue;
+                    /// Not looked up again if it is not there.
+                    is_in_cache = dictionary_size.has_value();
+                }
+
+                if (is_in_cache)
+                {
+                    auto chunks = getCachedColumnChunks(cache, identity, row_group);
+                    if (!chunks.empty())
+                    {
+                        serveFromColumnsCache(row_group, idx, std::move(chunks));
+                        ++hits;
+                        continue;
+                    }
                 }
                 ++misses;
             }
+
+            /// The filter by the running threshold of a TopN query is the first step, see `preparePrewhere`: it passes
+            /// every row until the threshold is set, and few rows after that. So of a column that is decoded after it
+            /// (every column but the sort column, which the filter reads), the first chunk of a row group is decoded
+            /// whole and written at once, and a next one is not, which withdraws the column, see
+            /// `addToColumnsCacheWrite`. The entry of the first chunk has evicted other entries for nothing by then,
+            /// and if a later step filters the column (e.g. `notEmpty` of an array under `ARRAY JOIN`), its rows have
+            /// been copied out of the chunk instead of filtered in place, because the entry shares it: every run of
+            /// the query pays for a write that never completes. In a row group of one chunk nothing is written before
+            /// the column is known to be whole.
+            if (top_k_filter_column && idx != *top_k_filter_column && size_t(row_group.meta->num_rows) > COLUMNS_CACHE_CHUNK_ROWS)
+                continue;
 
             if (columns_cache_writes_possible && cache.shouldAdmit())
             {
@@ -5633,6 +5868,17 @@ void Reader::addToColumnsCacheWrite(
     if (!write.active)
         return;
 
+    /// A chunk that the last step of `PREWHERE` reads as its dictionary and the indexes into it (see
+    /// `decode_dictionary_as_replicated`) is not written: the step runs once per distinct value, while an entry of
+    /// the cache holds the value of every row, and the step over the cached values costs more than decoding the
+    /// chunk this way again - by times, for a dictionary of a few values. A chunk whose dictionary does not pay
+    /// (e.g. of distinct values) is decoded in full, and written.
+    if (column->isReplicated())
+    {
+        withdrawColumnsCacheWrite(write);
+        return;
+    }
+
     /// Only a whole chunk is kept, see `COLUMNS_CACHE_CHUNK_ROWS`: the row subgroups of a row group written to
     /// the cache are its chunks, and one filtered by PREWHERE before this column was decoded, or cut short by the
     /// column index, is not kept. Neither is a column with values replaced with defaults
@@ -5698,6 +5944,17 @@ void Reader::addToColumnsCacheWrite(
     entry->rows = chunk_rows;
     entry->key = ColumnsCacheKey{columns_cache_identities.at(idx_in_output_block), row_group.row_group_idx * COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP + chunk};
     entry->column = column;
+
+    /// See `ColumnsCacheEntry::dictionary_size`. A column chunk has one dictionary, and a writer that gives it up
+    /// encodes the pages that follow in another way, so the encoding of the last page read tells that of the rows
+    /// before it. It is only a hint: a chunk is decoded from the file as its pages are encoded.
+    const OutputColumnInfo & output_info = output_columns.at(sample_block_to_output_columns_idx.at(idx_in_output_block).value());
+    if (output_info.is_primitive && output_info.primitive_start + 1 == output_info.primitive_end)
+    {
+        const ColumnChunk & column_chunk = row_group.columns.at(output_info.primitive_start);
+        if (column_chunk.dictionary.isInitialized() && column_chunk.page.initialized && column_chunk.page.is_dictionary_encoded)
+            entry->dictionary_size = column_chunk.dictionary.count;
+    }
 
     std::vector<bool> resident; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- filled by `ColumnsCache::setMany`
     const size_t bytes_admitted = cache_options.cache->setMany({entry}, columns_cache_generation, &resident);

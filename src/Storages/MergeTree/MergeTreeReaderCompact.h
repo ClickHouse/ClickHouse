@@ -43,6 +43,8 @@ public:
 
     bool canReadWholeColumnsCacheStripe(size_t mark) override;
 
+    void finishColumnsCacheWrites() override;
+
 protected:
     /// Fills the positions of the columns in the part, and decides which of them can use the columns cache.
     void fillColumnPositions();
@@ -175,6 +177,11 @@ private:
     /// Turn the accumulated run of granules of the column at `pos` into an entry.
     void finishAccumulation(size_t pos);
     void finishAllAccumulations();
+
+    /// Write the pending entries, unless every one of them is of the stripe of `upcoming_mark`, where the read goes on or
+    /// where its next range can begin, so that the runs of granules that the ranges of one read leave in a stripe are
+    /// written together: see `MergeTreeReaderWide::flushColumnsCacheWritesBefore`.
+    void flushColumnsCacheWritesBefore(size_t upcoming_mark);
 
     void readPrefix(
         const NameAndTypePair & name_and_type,

@@ -226,6 +226,38 @@ void MergedData::insertChunk(Chunk && chunk, size_t rows_size)
     merged_rows = rows_size;
 }
 
+Chunk MergedData::insertChunkAndPull(Chunk && chunk, size_t rows_size)
+{
+    if (merged_rows)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot insert to MergedData from Chunk because MergedData is not empty.");
+
+    const size_t num_rows = chunk.getNumRows();
+    const auto & chunk_columns = chunk.getColumns();
+    chassert(columns.size() == chunk_columns.size());
+
+    /// The columns that `insertChunk` converts, and a chunk that it cuts to `rows_size`, take the general path.
+    bool convert = rows_size != num_rows;
+    for (size_t i = 0; !convert && i < columns.size(); ++i)
+        convert = isColumnConst(*columns[i]) || columns[i]->hasDynamicStructure() || columns[i]->hasStatistics()
+            || columns[i]->isReplicated() || chunk_columns[i]->isReplicated();
+
+    if (convert)
+    {
+        insertChunk(std::move(chunk), rows_size);
+        return pull();
+    }
+
+    Chunk result(chunk.detachColumns(), num_rows);
+
+    sum_blocks_granularity = 0;
+    total_merged_rows += num_rows;
+    ++total_chunks;
+    total_allocated_bytes += result.bytes();
+    need_flush = false;
+
+    return result;
+}
+
 Chunk MergedData::pull()
 {
     MutableColumns empty_columns;

@@ -259,6 +259,9 @@ public:
 
     Readers releaseReaders() { return std::move(readers); }
 
+    /// The task is over: see `IMergeTreeReader::finishColumnsCacheWrites`.
+    void finishColumnsCacheWrites();
+
     [[nodiscard]] size_t getNumMarksToRead() const { return mark_ranges.getNumberOfMarks(); }
 
     /// `read_request_map` narrows the part's map; `patch_read_request_maps` then holds the matching patch maps.

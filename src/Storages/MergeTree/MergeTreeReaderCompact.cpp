@@ -10,6 +10,7 @@
 #include <Interpreters/Context.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
+#include <algorithm>
 #include <ranges>
 
 namespace ProfileEvents
@@ -659,9 +660,9 @@ void MergeTreeReaderCompact::startColumnsCacheRange(size_t from_mark, size_t end
     end_mark = std::max(from_mark, std::min(end_mark, data_part_info_for_read->getIndexGranularity().getMarksCount()));
 
     /// The granules that were copied but not written yet - the range ended or granules were
-    /// skipped inside a stripe - are written now.
+    /// skipped inside a stripe - are written now, unless the new range begins in their stripe.
     finishAllAccumulations();
-    flushPendingColumnsCacheWrites();
+    flushColumnsCacheWritesBefore(from_mark);
 
     /// The entries looked up for the current range cover [from_mark, end_mark) already: the reader
     /// re-enters the range after `PREWHERE` filtered granules out, see
@@ -715,6 +716,12 @@ bool MergeTreeReaderCompact::isGranuleColumnCached(size_t pos, size_t mark) cons
 
 /// The cache can still reject a stripe read whole for it (too large for a shard, budget used up, invalidated), leaving
 /// a block larger than `preferred_block_size_bytes`, see `MergeTreeReaderWide::canReadWholeColumnsCacheStripe`.
+void MergeTreeReaderCompact::finishColumnsCacheWrites()
+{
+    finishAllAccumulations();
+    flushPendingColumnsCacheWrites();
+}
+
 bool MergeTreeReaderCompact::canReadWholeColumnsCacheStripe(size_t mark)
 {
     if (has_columns_read_only_from_part)
@@ -905,8 +912,16 @@ size_t MergeTreeReaderCompact::readGranulesWithColumnsCache(
     if (end_mark >= range_end_mark)
         finishAllAccumulations();
 
-    flushPendingColumnsCacheWrites();
+    flushColumnsCacheWritesBefore(end_mark);
     return read_rows;
+}
+
+void MergeTreeReaderCompact::flushColumnsCacheWritesBefore(size_t upcoming_mark)
+{
+    const size_t stripe = stripes.stripeOf(upcoming_mark);
+    if (std::all_of(pending_entries.begin(), pending_entries.end(), [&](const auto & entry) { return entry->key.stripe == stripe; }))
+        return;
+    flushPendingColumnsCacheWrites();
 }
 
 void MergeTreeReaderCompact::accumulateGranuleForColumnsCache(
@@ -924,6 +939,9 @@ void MergeTreeReaderCompact::accumulateGranuleForColumnsCache(
         if (!canWriteToColumnsCache() || !admitStripeToColumnsCache(stripe))
             return;
 
+        const auto & index_granularity = data_part_info_for_read->getIndexGranularity();
+        const size_t stripe_end = stripes.endMark(stripe, index_granularity.getMarksCountWithoutFinal());
+
         accumulation.stripe = stripe;
         accumulation.first_mark = mark;
         accumulation.column = column.cloneEmpty();
@@ -931,9 +949,7 @@ void MergeTreeReaderCompact::accumulateGranuleForColumnsCache(
         accumulation.column->ensureOwnership();
         /// The rows of the block from this granule to the end of the stripe, not the whole stripe,
         /// see `MergeTreeReaderWide::accumulateRowsForColumnsCache`.
-        const auto & index_granularity = data_part_info_for_read->getIndexGranularity();
-        accumulation.column->reserve(index_granularity.getRowsCountInRange(
-            mark, std::min(block_end_mark, stripes.endMark(stripe, index_granularity.getMarksCountWithoutFinal()))));
+        accumulation.column->reserve(index_granularity.getRowsCountInRange(mark, std::min(block_end_mark, stripe_end)));
     }
 
     accumulation.column->insertRangeFrom(column, offset, rows);

@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_set>
 #include <vector>
 
@@ -13,6 +14,7 @@
 #include <Common/CacheBase.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/IMemoryReleasableCache.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Columns/IColumn.h>
 #include <Core/Defines.h>
 #include <Core/UUID.h>
@@ -31,10 +33,10 @@ struct StorageID;
 /// same entries no matter how it cuts the part into ranges: the ranges of a read task depend on
 /// the number of threads, on the primary key analysis, on the query condition cache and on
 /// `PREWHERE` skipping rows, and they differ between queries and even between two runs of the
-/// same query. An entry holds a contiguous run of granules of its stripe (the whole stripe after
-/// a full scan, a part of it after a read that touched only some of its granules), so reads that
-/// touch a few granules of a part still cache what they read, and adjacent runs written by
-/// different reads are merged into one.
+/// same query. An entry holds the granules of its stripe that were read (the whole stripe after
+/// a full scan, one or several runs of granules after reads that touched only some of them), so
+/// reads that touch a few granules of a part still cache what they read, and the runs written by
+/// different reads add up in the one entry of the stripe, see `ColumnsCacheEntry::pieces`.
 ///
 /// A stripe rather than a granule, because every entry costs a lookup and a copy per read, and
 /// for a narrow column a granule is a few KiB: the fixed cost per entry then exceeds the cost of
@@ -118,9 +120,11 @@ struct ColumnsCacheStripes
     [[nodiscard]] size_t endMark(size_t stripe, size_t marks_in_part) const { return std::min((stripe + 1) * stripe_marks, marks_in_part); }
 };
 
-/// Cached deserialized column data: a contiguous run of granules of one stripe.
+/// Cached deserialized column data: the granules of one stripe that were read. Usually one run of consecutive
+/// granules in one column, see `pieces`.
 struct ColumnsCacheEntry
 {
+    /// The rows of the entry. Null in an entry of several pieces, see `pieces`.
     ColumnPtr column;
 
     /// What the key was made of, for `system.columns_cache` and for the per-part index.
@@ -133,11 +137,40 @@ struct ColumnsCacheEntry
     /// cannot be resolved any more.
     std::optional<AccessTypeObjects::Source> source;
 
+    /// A run of consecutive granules [first_mark, end_mark) and their rows [row_begin, row_begin + rows) of the part.
+    struct Run
+    {
+        size_t first_mark = 0;
+        size_t end_mark = 0;
+        size_t row_begin = 0;
+        size_t rows = 0;
+    };
+
     /// The granules the entry holds, [first_mark, end_mark), and their rows.
+    ///
+    /// For an entry of several pieces, `first_mark` and `row_begin` are of the first piece, `end_mark` is of the
+    /// last one, and `rows` is the number of rows of all of them.
     size_t first_mark = 0;
     size_t end_mark = 0;
     size_t row_begin = 0;
     size_t rows = 0;
+
+    /// The granules of a stripe are not always read by one read. A read of the ranges that an index has selected, or
+    /// point reads, leave granules of the stripe unread, and the streams of a query read the ranges of a small part,
+    /// or the ranges of a part that are read in the order of the key, next to each other. Each of them writes
+    /// the run of granules that it has read, and the entry of the stripe is then made of these entries: `pieces`, in
+    /// the order of the marks and without common granules, each with its own column, and `column` is null. No row is
+    /// copied to put a piece into the entry of its stripe: otherwise every write would copy what the earlier ones
+    /// have written. The pieces can follow one another without a gap, and can be the whole stripe. A read that takes
+    /// all the rows of several such pieces into an empty column copies them into one column anyway, and writes that
+    /// column in place of the pieces, see `IMergeTreeReader::serveRowsFromColumnsCacheEntry`: the next read of
+    /// these rows shares it with the cache. See `ColumnsCache::mergeEntries`.
+    VectorWithMemoryTracking<std::shared_ptr<ColumnsCacheEntry>> pieces;
+
+    /// For a chunk of a `Parquet` file whose values are encoded in the file as indexes into a dictionary: the number
+    /// of values in that dictionary; 0 otherwise. A step of `PREWHERE` that can run once per value of the dictionary
+    /// instead of once per row reads such a chunk from the file again, see `Parquet::Reader::initColumnsCache`.
+    size_t dictionary_size = 0;
 
     /// The key the entry is stored under. The eviction callback of the cache does not receive
     /// the key, and the cache has to know which entries of a part it holds, see `removePart`.
@@ -151,13 +184,63 @@ struct ColumnsCacheEntry
     /// start for an entry the cache builds itself. Such a column is released under
     /// `MemoryTrackerBlockerInThread`, so that the query or the user that happens to release it is not
     /// credited with memory it was never charged for. The rest of the entry is the server's from the
-    /// start, see `makeColumnsCacheEntry`.
+    /// start, see `makeColumnsCacheEntry`. Every piece has its own: the pieces were read by different queries.
     std::atomic<bool> owned_by_server{false};
 
     ColumnsCacheEntry() = default;
     ~ColumnsCacheEntry();
 
-    bool coversMarks(size_t from_mark, size_t to_mark) const { return first_mark <= from_mark && to_mark <= end_mark; }
+    /// The runs of granules of the entry: one per piece, in the order of the marks. Two of them can follow one another
+    /// without a gap.
+    size_t numRuns() const { return pieces.empty() ? 1 : pieces.size(); }
+    Run getRun(size_t i) const
+    {
+        const ColumnsCacheEntry & piece = pieces.empty() ? *this : *pieces[i];
+        return Run{piece.first_mark, piece.end_mark, piece.row_begin, piece.rows};
+    }
+
+    /// Whether the entry holds every granule of [from_mark, to_mark): in one piece, or in several that follow one
+    /// another without a gap.
+    bool coversMarks(size_t from_mark, size_t to_mark) const
+    {
+        if (pieces.empty())
+            return first_mark <= from_mark && to_mark <= end_mark;
+        /// From the piece with `from_mark`, as far as the pieces follow one another.
+        auto it = std::partition_point(pieces.begin(), pieces.end(), [&](const auto & piece) { return piece->end_mark <= from_mark; });
+        size_t covered_to = from_mark;
+        for (; it != pieces.end() && covered_to < to_mark && (*it)->first_mark <= covered_to; ++it)
+            covered_to = (*it)->end_mark;
+        return covered_to >= to_mark;
+    }
+
+    /// Calls `f(column, offset, count)` for the rows [row, row + count) of the part, piece by piece in the order of the
+    /// rows: `count` rows of `column` from `offset`. Returns whether the entry holds all the rows; if it does not,
+    /// `f` may have been called for the first of them.
+    template <typename F>
+    bool forEachPieceOfRows(size_t row, size_t count, F && f) const
+    {
+        if (pieces.empty())
+        {
+            if (row < row_begin || row + count > row_begin + rows)
+                return false;
+            f(column, row - row_begin, count);
+            return true;
+        }
+
+        const size_t row_end = row + count;
+        /// The first piece that ends after `row`.
+        auto it = std::partition_point(pieces.begin(), pieces.end(), [&](const auto & piece) { return piece->row_begin + piece->rows <= row; });
+        for (; it != pieces.end() && row < row_end; ++it)
+        {
+            const ColumnsCacheEntry & piece = **it;
+            if (piece.row_begin > row)
+                return false;
+            const size_t count_in_piece = std::min(row_end, piece.row_begin + piece.rows) - row;
+            f(piece.column, row - piece.row_begin, count_in_piece);
+            row += count_in_piece;
+        }
+        return row == row_end;
+    }
 };
 
 /// A new entry, whose own memory is the server's: allocated and released under
@@ -168,6 +251,9 @@ struct ColumnsCacheWeightFunction
 {
     /// Overhead for key storage, hash map entry, shared pointers, the column object, etc.
     static constexpr size_t COLUMNS_CACHE_OVERHEAD = 512;
+    /// What a piece of an entry takes besides its rows: the entry object of the piece with its strings, the control
+    /// block of its pointer, the column object.
+    static constexpr size_t PIECE_OVERHEAD = 512;
 
     size_t operator()(const ColumnsCacheEntry & entry) const
     {
@@ -185,8 +271,16 @@ struct ColumnsCacheWeightFunction
         /// the part is gone the cache can be its only holder - so it has to be charged; several
         /// entries of the same column do share one dictionary object, and each of them is
         /// charged for it, which makes the accounting conservative (the cache holds less than
-        /// its limit) rather than unbounded.
-        return entry.column->allocatedBytes() + COLUMNS_CACHE_OVERHEAD;
+        /// its limit) rather than unbounded. The pieces of an entry are memory of the entry as
+        /// well, each with its own object and column: for a stripe of many short pieces of a
+        /// narrow column that is not small next to the rows.
+        if (entry.pieces.empty())
+            return entry.column->allocatedBytes() + COLUMNS_CACHE_OVERHEAD;
+
+        size_t weight = COLUMNS_CACHE_OVERHEAD + entry.pieces.capacity() * sizeof(std::shared_ptr<ColumnsCacheEntry>);
+        for (const auto & piece : entry.pieces)
+            weight += piece->column->allocatedBytes() + PIECE_OVERHEAD;
+        return weight;
     }
 };
 
@@ -230,15 +324,24 @@ public:
     /// Does not update hit/miss profile events; the reader counts them per granule it reads.
     std::vector<MappedPtr> getMany(const UInt128 & column_identity, size_t first_stripe, size_t end_stripe);
 
+    /// `getMany` that neither touches the priorities of the entries nor marks them as used: for a reader that
+    /// looks at the entries to decide whether to read the column from the cache, and calls `getMany` if it does.
+    /// An entry that such a reader leaves alone must not stay in the cache because of it.
+    std::vector<MappedPtr> getManyWithoutAccess(const UInt128 & column_identity, size_t first_stripe, size_t end_stripe) const;
+
     /// Insert the entries of several stripes. The key of every entry is `entry->key`.
     ///
     /// An entry that holds a part of a stripe is merged with the entry the cache holds for the
-    /// stripe when the two overlap or touch, so that the runs of granules written by different
-    /// reads add up to the whole stripe; an entry contained in the one the cache holds is
-    /// dropped, and one that is disjoint from it replaces it only when it is larger.
+    /// stripe and with the other entries of the stripe in the call, so that the runs of granules
+    /// written by different reads add up to the whole stripe; an entry contained in the one the
+    /// cache holds is dropped. See `mergeEntries`.
+    /// Readers that write granules of one stripe at the same time do not lose the granules of one
+    /// another: the merged entry is stored only if the cache still holds the entry it was merged
+    /// with, and is merged again with the new one otherwise.
     ///
-    /// Returns the total weight of the entries that are in the cache afterwards and were not
-    /// there before, for the per-query write budget.
+    /// Returns what the write has added to the cache, for the per-query write budget: the weight
+    /// of the entries that are in the cache afterwards and were not there before, and for a stripe
+    /// that the cache had an entry of, the weight that its entry has grown by.
     ///
     /// The expected generation is captured through getInvalidationGeneration
     /// when the reader starts. A mismatch means the table or the whole cache
@@ -330,12 +433,25 @@ public:
     ///
     /// Called periodically by `MemoryWorker`, and by `MemoryTracker` when an allocation is about
     /// to exceed the limit, before it resorts to stopping a query. Returns true if the memory
-    /// usage fits the limit after the resize.
+    /// usage fits the limit after the resize. Does nothing for an allocation that an operation
+    /// of the cache makes in the same thread: it may hold a mutex the resize takes.
     bool autoResize(Int64 memory_usage, size_t memory_limit) override;
 
     /// The size in effect, see `autoResize`; the configured size while the server has memory to spare.
     /// Also published as the `ColumnsCacheSizeLimit` metric.
     size_t maxSizeInBytes() const { return effective_max_size_in_bytes.load(std::memory_order_relaxed); }
+
+    /// Whether the cache keeps an entry of `weight` under `key`, new or replacing the entry there: its shard has room for
+    /// it next to the entries that SLRU protects, which do not make room for it (see `SLRUCachePolicy::maxSizeOfEntry`).
+    /// A heavier entry would be evicted right after its insertion - after the probationary entries of its shard. `setMany`
+    /// does not insert one, and the readers do not build one.
+    bool keepsEntry(const Key & key, size_t weight) const;
+
+    /// Whether an entry of `weight` is worth the work of building it for the cache, whatever its key: two such entries
+    /// fit the share of a shard that the policy never reserves for protected entries. The cache may keep a heavier one,
+    /// see `keepsEntry`, but two of them whose keys fall into the same shard evict one another on every read, each time
+    /// for the price of building the entry, and each of them evicts most of the unprotected entries of the shard.
+    [[nodiscard]] bool hasRoomForEntry(size_t weight) const { return weight <= unreserved_shard_size.load(std::memory_order_relaxed) / 2; }
 
     /// The size as configured by `columns_cache_size`: what `system.server_settings` reports, so
     /// that a configuration surface does not fluctuate with the memory pressure of the moment.
@@ -372,6 +488,18 @@ public:
     /// reader which started after the invalidation writes the same keys, and its entries are the
     /// ones the recheck has to leave alone, see `removeStaleEntries`.
     std::function<void()> on_entries_inserted_for_test;
+
+    /// Test seam: `setMany` calls this after it has checked the residency of an entry it inserted and
+    /// recorded its stripe again, before it checks the next one. Another thread can evict entries there.
+    std::function<void()> on_residency_checked_for_test;
+
+    /// Test seam: `clearAll` calls this after it has cleared a shard and erased its stripes from the
+    /// index, before it clears the next one. A write can record stripes there.
+    std::function<void(size_t)> on_shard_cleared_for_test;
+
+    /// Test seam: `removeTable` and `removePart` call this after they have erased the stripes from the
+    /// index, before they remove the entries from the shards. A write can record stripes there.
+    std::function<void()> on_removal_staged_for_test;
 
 private:
     using Base = CacheBase<ColumnsCacheKey, ColumnsCacheEntry, ColumnsCacheKeyHash, ColumnsCacheWeightFunction>;
@@ -464,6 +592,11 @@ private:
     std::atomic<size_t> configured_max_size_in_bytes;
     std::atomic<size_t> effective_max_size_in_bytes;
 
+    /// The share of a shard that the policy never reserves for protected entries, and that much of the current size
+    /// of a shard: an entry up to it is kept without looking at its shard, see `keepsEntry`.
+    const double unreserved_share;
+    std::atomic<size_t> unreserved_shard_size{0};
+
     /// The fraction of the server memory limit to keep free of the cache, see `autoResize`.
     std::atomic<double> free_memory_ratio{0.0};
 
@@ -505,14 +638,22 @@ private:
     /// cache no longer holds. Must be called with `index_mutex` held.
     void forgetStripe(const PartIdentifier & part, const UInt128 & column_identity, size_t stripe);
 
-    /// The entry to store for a stripe given what the cache holds for it: the new entry itself,
-    /// the union of the two when they overlap or touch, or nothing when the new entry adds no
-    /// granule. See `setMany`.
-    static MappedPtr mergeEntries(const MappedPtr & existing, const MappedPtr & incoming);
+    /// The entry to store for a stripe given what the cache holds for it and the new entries of it: one of the
+    /// new entries itself when it holds every granule of the others, an entry whose pieces are the pieces of all of
+    /// them otherwise, or nothing when the new entries add no granule and none of them has the granules of several
+    /// pieces of the entry of the cache in one column. See `setMany` and `ColumnsCacheEntry::pieces`.
+    static MappedPtr mergeEntries(const MappedPtr & existing, const std::vector<MappedPtr> & incoming);
 
     /// `setMany` under `MemoryTrackerBlockerInThread`. Adds the memory of the admitted columns the
     /// query read to `bytes_to_hand_over`.
     size_t setManyImpl(const std::vector<MappedPtr> & entries, UInt64 expected_table_generation, size_t & bytes_to_hand_over, std::vector<bool> * entries_resident);
+
+    /// One pass of `setManyImpl` over the entries with the numbers `pending`: merges them with what the cache holds
+    /// for their stripes and stores the result. `pending` is left with the entries of the stripes that another
+    /// reader has written between the merge and the insertion, for the next pass to merge with what it has stored.
+    size_t setPendingEntries(
+        const std::vector<MappedPtr> & entries, std::vector<size_t> & pending, UInt64 expected_table_generation,
+        size_t & bytes_to_hand_over, std::vector<bool> * entries_resident);
 };
 
 using ColumnsCachePtr = std::shared_ptr<ColumnsCache>;

@@ -738,6 +738,11 @@ ProjectionIndexBitmapPtr SingleProjectionIndexReader::read(const RangesInDataPar
                 }
             }
         }
+
+        /// The task is over: the granules that its readers copied for the columns cache are written now,
+        /// see `IMergeTreeReader::finishColumnsCacheWrites`.
+        if (!processor->is_cancelled)
+            task->finishColumnsCacheWrites();
     }
     catch (const Exception & e)
     {
