@@ -245,6 +245,14 @@ echo "Restart the server if the stress phase left detached databases or tables"
 find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 \
     \( -name kafka_altered_table.sql -o -name kafka_altered_null_table.sql \) -exec touch {}.detached \; ||:
 
+# The previous release's copy of `05331_table_disk_single_writer` runs with the memory fault injection of the stress
+# worker, which can skip the `ATTACH` of `writer` or `detached` after their `DETACH` and the `DROP` of the table that took
+# their `table_disk` root meanwhile. The restart below would load both tables on one root and fail every query over the
+# tables of their database, so mark these two detached permanently. Removable once the previous release's copy of the
+# test pins `memory_tracker_fault_probability = 0`.
+find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 \( -name writer.sql -o -name detached.sql \) \
+    -exec grep -qF "'05331_table_disk_single_writer_" {} \; -exec touch {}.detached \; ||:
+
 detached_objects=unknown
 if database_metadata_files=$(find /var/lib/clickhouse/metadata -maxdepth 1 -name '*.sql' -printf '%f ' 2> /test_output/detached_objects_error.txt)
 then
