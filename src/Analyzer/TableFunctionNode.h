@@ -181,6 +181,15 @@ public:
       */
     [[nodiscard]] bool isUnionOfConstants() const { return union_of_constants != nullptr; }
 
+    /** The rows of the chain are read in a stream each, as its queries were (see `StorageValues::read`). It is so if a query
+      * around the chain, or the chain itself, has a limit on sorting: such a limit is checked for every stream on its own,
+      * after what the queries around the chain do with its rows (an expression can make a row larger, and `ARRAY JOIN`
+      * can make several rows of it), so with fewer streams it could be exceeded where it was not before.
+      * See `QueryTreeBuilder::buildSelectWithUnionExpression`.
+      */
+    [[nodiscard]] bool isUnionOfConstantsReadRowPerStream() const { return union_of_constants_read_row_per_stream; }
+    void setUnionOfConstantsReadRowPerStream() { union_of_constants_read_row_per_stream = true; }
+
     /// A column of the chain whose literals are the same in all the queries. The query that reads the table function
     /// selects the constant of this value and of this type instead of the column, see `tryBuildValuesFromUnionOfConstants`.
     struct UnionOfConstantsConstantColumn
@@ -281,6 +290,7 @@ private:
 
     /// It is not changed once it is set, so the clones of the node share it.
     std::shared_ptr<const UnionOfConstants> union_of_constants;
+    bool union_of_constants_read_row_per_stream = false;
 
     static constexpr size_t arguments_child_index = 0;
     static constexpr size_t children_size = arguments_child_index + 1;

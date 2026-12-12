@@ -134,7 +134,7 @@ public:
 private:
 
     /// Whether a query that encloses the one being built, or the context the query tree is built in,
-    /// has a limit on sorting, see `buildSelectWithUnionExpression`.
+    /// has a limit on sorting, see `TableFunctionNode::isUnionOfConstantsReadRowPerStream`.
     mutable bool enclosing_query_has_limits_on_sorting = false;
 
     /// Notes the limits on sorting of the context that a query is built in, which is the context of the query
@@ -370,18 +370,15 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     /// so everything that is done for a `UNION` and not for a query is done as before. A `UNION` in the list of
     /// `WITH RECURSIVE` is marked as a recursive common table expression by the caller, whether it refers to itself
     /// or not, and such a `UNION` is of the non-recursive query and the recursive ones: it is left as it is.
-    ///
-    /// The limits on sorting are checked for every stream on its own (see `SortingStep`), after what the queries around
-    /// the chain do with its rows: an expression can make a row larger, and `ARRAY JOIN` can make several rows of it.
-    /// Every query of the chain is a stream of one row, and the rows of the table function are read in fewer streams.
-    /// What a row becomes cannot be known here, and a limit of any query around the chain applies to the rows of it,
-    /// even if the chain itself or a query between them has no limit. So a chain with such a limit on its way to
-    /// the outermost query, or in the context the query tree is built in, is left as it is.
     const auto union_mode = select_with_union_query_typed.union_mode;
     std::optional<ValuesFromUnionOfConstants> values;
-    if (!cte_data.is_recursive && (union_mode == SelectUnionMode::UNION_ALL || union_mode == SelectUnionMode::UNION_DISTINCT)
-        && !enclosing_query_has_limits_on_sorting && !hasLimitsOnSorting(updated_context))
+    if (!cte_data.is_recursive && (union_mode == SelectUnionMode::UNION_ALL || union_mode == SelectUnionMode::UNION_DISTINCT))
         values = tryBuildValuesFromUnionOfConstants(select_with_union_query_typed.list_of_selects, updated_context);
+
+    /// A limit on sorting of any query around the chain applies to its rows, even if the chain itself or a query between
+    /// them has no limit, and it is checked for every stream on its own: see `TableFunctionNode::isUnionOfConstantsReadRowPerStream`.
+    if (values && (enclosing_query_has_limits_on_sorting || hasLimitsOnSorting(updated_context)))
+        values->table_function->as<TableFunctionNode &>().setUnionOfConstantsReadRowPerStream();
 
     /// `UNION DISTINCT` has no place in the text of a query if there is only one query,
     /// so the one query is `SELECT DISTINCT`, and the mode is `UNION ALL`.

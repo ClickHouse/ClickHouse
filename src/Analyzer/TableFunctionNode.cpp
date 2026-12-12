@@ -193,6 +193,7 @@ QueryTreeNodePtr TableFunctionNode::cloneImpl() const
     result->unresolved_arguments_indexes = unresolved_arguments_indexes;
     result->is_compound_name = is_compound_name;
     result->union_of_constants = union_of_constants;
+    result->union_of_constants_read_row_per_stream = union_of_constants_read_row_per_stream;
 
     return result;
 }

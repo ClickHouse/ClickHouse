@@ -157,7 +157,7 @@ Pipe StorageValues::read(
     /// (an expensive function, `ARRAY JOIN`) was done for the rows in parallel. It is kept so: the rows are spread
     /// evenly over as many streams as the query reads a table in. The order of the rows was arbitrary, and so it is.
     size_t rows = chunk.getNumRows();
-    size_t streams = std::min(num_streams, rows);
+    size_t streams = table_function_node->isUnionOfConstantsReadRowPerStream() ? rows : std::min(num_streams, rows);
     if (streams <= 1)
         return Pipe(std::make_shared<UnionOfConstantsSource>(std::move(header), std::move(chunk)));
 

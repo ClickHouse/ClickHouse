@@ -221,24 +221,24 @@ b
 -- Not replaced: the filter of the result is applied to every query of the chain, with the names of its columns
 5	1
 (SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS x FROM system.one AS __table4) UNION ALL SELECT 3 AS x FROM system.one AS __table6 SETTINGS additional_result_filter = \'x != 2\'
--- The limits on sorting are checked for every stream of data, and every query of a chain is a stream of one row. What the query around the chain does with a row is unknown, so with such a limit the chain is not replaced
+-- The limits on sorting are checked for every stream of data, and every query of a chain is a stream of one row. With such a limit, so is every row of a replaced chain
 1
 2
 3
 1
 2
 3
-SELECT __table1.x AS x FROM ((SELECT 3 AS x FROM system.one AS __table3) UNION ALL (SELECT 1 AS `1` FROM system.one AS __table5) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table7)) AS __table1 ORDER BY __table1.x ASC SETTINGS max_rows_to_sort = 2
--- The limits are checked after what the query around the chain does with a row, so these are not replaced
+SELECT __table1.x AS x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2) AS __table1 ORDER BY __table1.x ASC SETTINGS max_rows_to_sort = 2
+-- The limits are checked after what the query around the chain does with a row
 100
 100
 100
 12
--- Not replaced: the query around the chain has a limit, even if the chain itself has none
+-- A limit of the query around the chain is kept even if the chain itself has none
 1
 2
 3
--- Not replaced: a query between the chain and the outermost query has a limit
+-- And so is a limit of a query between the chain and the outermost query
 1
 2
 3
@@ -246,3 +246,4 @@ SELECT __table1.x AS x FROM ((SELECT 3 AS x FROM system.one AS __table3) UNION A
 2
 3
 12
+UnionOfConstants × 5 0 → 1
