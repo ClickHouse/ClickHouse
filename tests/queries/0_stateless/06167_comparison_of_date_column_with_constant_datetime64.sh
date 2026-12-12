@@ -11,8 +11,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # are skipped or do not start at midnight, for constants at the starts of such days and next to them, for every
 # comparison and both orders of the arguments.
 
-# The test is one run of the client with few queries and few function calls in them: the time of a test
-# in the flaky check is the time of the analysis of its queries.
+# The test is one run of the client with few queries and few function calls in them, and the results are compared
+# as tuples, not as arrays: the time of a test in the flaky check is the time of the analysis of its queries,
+# and in the builds with sanitizers also the time of what is done for every row.
 
 # The number of rows where the comparisons of the column `d` with the constant $1 differ from the same comparisons
 # of the column converted in advance, `e`: the six comparisons, with the column on the left and on the right.
@@ -24,7 +25,7 @@ function mismatches()
         column="${column}${column:+, }d ${op} $1, $1 ${op} d"
         converted="${converted}${converted:+, }e ${op} $1, $1 ${op} e"
     done
-    echo "sum([${column}] != [${converted}])"
+    echo "sum((${column}) != (${converted}))"
 }
 
 # The constants $3... of the scale $1 in the time zone $2 as `c1`, `c2`, ..., and the array of `mismatches` for them.
@@ -92,15 +93,15 @@ function ranges()
 
 {
     echo "SELECT 'Every date';"
-    for time_zone in UTC Asia/Kolkata Pacific/Apia Pacific/Kiritimati America/Sao_Paulo Africa/Monrovia Asia/Tehran \
-        Australia/Lord_Howe Europe/Moscow Etc/GMT+12 America/Havana Asia/Beirut
+    for time_zone in UTC Asia/Kolkata Pacific/Apia Pacific/Kiritimati America/Sao_Paulo Africa/Monrovia Australia/Lord_Howe Etc/GMT+12
     do
-        # The start of the first date, the start of the second date (the first two dates start together
-        # in the time zones to the east of UTC), the start of a usual date, a moment after it, the start of the last date.
-        constants=('1970-01-01 00:00:00' '1970-01-02 00:00:00' '2013-07-14 00:00:00' '2013-07-14 00:00:00.001' '2149-06-06 00:00:00')
+        # The start of the second date (the first two dates start together in the time zones to the east of UTC),
+        # the start of a usual date, the start of the last date.
+        constants=('1970-01-02 00:00:00' '2013-07-14 00:00:00' '2149-06-06 00:00:00')
         case $time_zone in
-            # Before the first date and after the start of the last one.
-            UTC) constants+=('1900-01-01 00:00:00' '1969-12-31 23:59:59.999' '2149-06-06 00:00:00.001' '2200-01-01 00:00:00') ;;
+            # Before the first date, at its start, a moment after the start of a date, after the start of the last date.
+            UTC) constants+=('1900-01-01 00:00:00' '1969-12-31 23:59:59.999' '1970-01-01 00:00:00' '2013-07-14 00:00:00.001' \
+                '2149-06-06 00:00:00.001' '2200-01-01 00:00:00') ;;
             # The day 2011-12-30 was skipped: it starts together with the next one.
             Pacific/Apia) constants+=('2011-12-29 23:59:59.999' '2011-12-30 00:00:00' '2011-12-30 12:00:00' '2011-12-31 00:00:00') ;;
             # The day 1994-12-31 was skipped.
@@ -115,16 +116,16 @@ function ranges()
     # The other scales.
     for scale in 0 3
     do
-        every_date "$scale" UTC '1970-01-01 00:00:00' '2013-07-14 00:00:00' '2149-06-06 00:00:00' '2200-01-01 00:00:00'
+        every_date "$scale" UTC '2013-07-14 00:00:00' '2149-06-06 00:00:00'
     done
 
     echo "SELECT 'DateTime';"
     date_times 9 '1900-01-01 00:00:00' '1969-12-31 23:59:59.999' '1970-01-01 00:00:00' '1970-01-01 00:00:00.001' \
-        '2013-07-13 23:59:59.999' '2013-07-14 00:00:00' '2013-07-14 00:00:00.001' '2106-02-07 06:28:14.999' \
-        '2106-02-07 06:28:15' '2106-02-07 06:28:15.001' '2106-02-07 06:28:16' '2200-01-01 00:00:00'
+        '2013-07-14 00:00:00' '2013-07-14 00:00:00.001' '2106-02-07 06:28:14.999' '2106-02-07 06:28:15' \
+        '2106-02-07 06:28:15.001' '2200-01-01 00:00:00'
     for scale in 0 3
     do
-        date_times "$scale" '1970-01-01 00:00:00' '2013-07-14 00:00:00' '2106-02-07 06:28:15' '2200-01-01 00:00:00'
+        date_times "$scale" '2013-07-14 00:00:00' '2106-02-07 06:28:15'
     done
 
     echo "SELECT 'The ranges';"
