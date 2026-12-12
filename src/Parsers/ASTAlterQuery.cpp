@@ -1129,6 +1129,7 @@ void ASTAlterCommand::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
         ostr << "MODIFY TTL ";
         auto nested_frame = frame;
         nested_frame.expression_list_prepend_whitespace = false;
+        nested_frame.modify_ttl_list = true;
         ttl->format(ostr, settings, state, nested_frame);
     }
     else if (type == ASTAlterCommand::REMOVE_TTL)
