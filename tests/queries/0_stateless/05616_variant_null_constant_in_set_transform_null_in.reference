@@ -67,5 +67,7 @@ E nonconst	1
 E nonconst_not_in	0
 E nonconst_table	[1,2]
 E nonconst_ctl_nullable	0
+E nonconst_dynamic	1
+E nonconst_dynamic_not_in	0
 E nonconst_mutation	[3,4]
 E nonconst_ttl	[3,4]

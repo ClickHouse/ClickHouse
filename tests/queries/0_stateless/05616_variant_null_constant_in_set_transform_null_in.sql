@@ -85,13 +85,17 @@ SELECT 'E nonconst', (v, 1) IN ((w, 1), (CAST(2::UInt64, 'Variant(UInt64, String
 SELECT 'E nonconst_not_in', (v, 1) NOT IN ((w, 1), (CAST(2::UInt64, 'Variant(UInt64, String)'), 2)) FROM (SELECT materialize(CAST(NULL, 'Variant(UInt64, String)')) AS v, materialize(CAST(NULL, 'Variant(UInt64, String)')) AS w);
 SELECT 'E nonconst_table', groupArray(id) FROM (SELECT id FROM t_mem WHERE (v, id) IN ((materialize(CAST(NULL, 'Variant(UInt64, String)')), 1), (CAST(1::UInt64, 'Variant(UInt64, String)'), 2)) ORDER BY id);
 SELECT 'E nonconst_ctl_nullable', (n, 1) IN ((m, 1), (toNullable(2::UInt64), 2)) FROM (SELECT materialize(CAST(NULL, 'Nullable(UInt64)')) AS n, materialize(CAST(NULL, 'Nullable(UInt64)')) AS m);
+SELECT 'E nonconst_dynamic', (d, 1) IN ((e, 1), (CAST(2::UInt64, 'Dynamic'), 2)) FROM (SELECT materialize(CAST(NULL, 'Dynamic')) AS d, materialize(CAST(NULL, 'Dynamic')) AS e);
+SELECT 'E nonconst_dynamic_not_in', (d, 1) NOT IN ((e, 1), (CAST(2::UInt64, 'Dynamic'), 2)) FROM (SELECT materialize(CAST(NULL, 'Dynamic')) AS d, materialize(CAST(NULL, 'Dynamic')) AS e);
 
+DROP TABLE IF EXISTS t_mut;
 CREATE TABLE t_mut (id UInt8, v Variant(UInt64, String)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_mut VALUES (1, NULL), (2, 1), (3, 'abc'), (4, 2);
 ALTER TABLE t_mut DELETE WHERE (v, id) IN ((materialize(CAST(NULL, 'Variant(UInt64, String)')), 1), (CAST(1::UInt64, 'Variant(UInt64, String)'), 2)) SETTINGS mutations_sync = 2;
 SELECT 'E nonconst_mutation', groupArray(id) FROM (SELECT id FROM t_mut ORDER BY id);
 DROP TABLE t_mut;
 
+DROP TABLE IF EXISTS t_ttl;
 CREATE TABLE t_ttl (id UInt8, d Date, v Variant(UInt64, String), w Variant(UInt64, String)) ENGINE = MergeTree ORDER BY id TTL d + INTERVAL 1 DAY DELETE WHERE (v, id) IN ((w, 1), (CAST(1::UInt64, 'Variant(UInt64, String)'), 2));
 INSERT INTO t_ttl VALUES (1, '2000-01-01', NULL, NULL), (2, '2000-01-01', 1, 5), (3, '2000-01-01', 'abc', NULL), (4, '2000-01-01', 2, 2);
 OPTIMIZE TABLE t_ttl FINAL;
