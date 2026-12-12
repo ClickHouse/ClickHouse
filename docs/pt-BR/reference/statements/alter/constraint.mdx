@@ -18,6 +18,8 @@ ALTER TABLE [db].name [ON CLUSTER cluster] DROP CONSTRAINT [IF EXISTS] constrain
 
 Assim como na criação de tabelas, uma restrição pode ser declarada como `CHECK` (imposta em `INSERT`) ou como `ASSUME` (considerada confiável pelo otimizador sem ser verificada). Veja [constraints](/pt-BR/reference/statements/create/table#constraints) para entender a diferença entre as duas.
 
+Uma expressão de restrição `CHECK` não deve conter subconsultas nem nomes de tabelas, exceto uma subconsulta direta ou uma tabela `Set` no lado direito de um operador `IN`. Em particular, `x IN other_table` não é permitido para nenhum outro motor de tabela, e o mesmo vale para qualquer outro identificador isolado nesse lado, mesmo quando uma coluna da tabela tem o mesmo nome (`x IN arr`); use `has(arr, x)` para testar a pertinência em uma coluna de array. `ADD CONSTRAINT` e `MODIFY CONSTRAINT` rejeitam as demais subconsultas (incluindo aquelas ocultas em funções definidas pelo usuário em SQL) e nomes de tabelas com uma exceção `BAD_ARGUMENTS`. Veja [constraints](/pt-BR/reference/statements/create/table#constraints) para mais detalhes.
+
 `MODIFY CONSTRAINT` substitui a declaração de uma restrição existente, mantendo sua posição na definição da tabela. Ele também pode alterar o tipo da restrição (por exemplo, de `CHECK` para `ASSUME`). É equivalente a remover a restrição e adicioná-la novamente com a nova declaração. Se a restrição não existir, a consulta lançará um erro, a menos que `IF EXISTS` seja especificado.
 
 Veja mais em [constraints](/pt-BR/reference/statements/create/table#constraints).
