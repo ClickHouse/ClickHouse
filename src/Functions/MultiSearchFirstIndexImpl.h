@@ -23,7 +23,7 @@ struct MultiSearchFirstIndexImpl
     static constexpr bool is_column_array = false;
     static constexpr auto name = Name::name;
 
-    static auto getReturnType() { return std::make_shared<DataTypeNumber<ResultType>>(); }
+    static auto getReturnType() { return make_intrusive<DataTypeNumber<ResultType>>(); }
 
     static void vectorConstant(
         ColumnString::CharsView haystack_data,

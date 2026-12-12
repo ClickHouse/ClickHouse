@@ -28,15 +28,14 @@ namespace ErrorCodes
     extern const int TYPE_MISMATCH;
 }
 
-std::shared_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type)
+boost::intrusive_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type)
 {
-    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
-        return std::shared_ptr<const DataTypeArray>{type, array_type};
+    if (typeid_cast<const DataTypeArray *>(type.get()))
+        return boost::static_pointer_cast<const DataTypeArray>(type);
     if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
     {
         const auto & nested_type = map_type->getNestedType();
-        const auto * nested_array_type = typeid_cast<const DataTypeArray *>(nested_type.get());
-        return std::shared_ptr<const DataTypeArray>{nested_type, nested_array_type};
+        return boost::static_pointer_cast<const DataTypeArray>(nested_type);
     }
     return nullptr;
 }
@@ -172,7 +171,7 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
     {
         /// Resize all array joined columns to the longest one, (at least 1 if LEFT ARRAY JOIN), padded with default values.
         auto rows = block.rows();
-        auto uint64 = std::make_shared<DataTypeUInt64>();
+        auto uint64 = make_intrusive<DataTypeUInt64>();
         auto max_length = ColumnUInt64::create(rows, (is_left ? 1u : 0u));
 
         for (const auto & name : columns)
