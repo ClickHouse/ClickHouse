@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <Common/Exception.h>
 #include <Common/RadixSort.h>
 #include <Common/PODArray.h>
@@ -362,6 +364,72 @@ public:
             if (value == static_cast<Float64>(c.mean))
                 result += static_cast<Float64>(c.count);
         }
+        return result;
+    }
+
+    /// The centroids of a compressed digest that can hold rows equal to a value, see `getCentroidsAtValue`.
+    struct CentroidsAtValue
+    {
+        /// The number of the centroids with a mean of exactly the value, and their rows.
+        size_t centroids = 0;
+        Float64 rows = 0;
+        /// The rows of a centroid of the maximum size at the quantiles before and after the rows at the value, summed. NaN if
+        /// `getCountLessThan` is not finite, as it is NaN next to an infinite mean.
+        Float64 max_rows_at_ends = 0;
+    };
+
+    /** The centroids with a mean of exactly `value` hold most rows of a frequent value, but they can also hold rows of other
+      * values: of neighbouring values with the same `Value`, or of several values whose mean is `value` by chance. The digest
+      * does not know which. The other rows of the value were merged with rows of neighbouring values into centroids with other
+      * means, possibly all of them: a value with few rows relative to its quantile usually has no centroid of its own.
+      * `compress` merges neighbouring centroids only while they hold at most `4 q (1 - q) epsilon count` rows together, and
+      * `max_rows_at_ends` is this size at both ends of the rows at `value`. The rows of the value can be spread over more
+      * than one centroid at each end, so `rows + max_rows_at_ends` does not bound them.
+      */
+    [[nodiscard]] CentroidsAtValue getCentroidsAtValue(Float64 value) const
+    {
+        if (count <= 0)
+            return {};
+
+        /// The rows of `value` are at its nearest `Value`, as in `add`. A value beyond the range of `Value` becomes an infinity
+        /// instead of an out-of-range conversion.
+        if (std::abs(value) > static_cast<Float64>(std::numeric_limits<Value>::max()))
+            value = std::copysign(std::numeric_limits<Float64>::infinity(), value);
+        else
+            value = static_cast<Float64>(static_cast<Value>(value));
+
+        CentroidsAtValue result;
+        for (const auto & c : centroids)
+        {
+            if (value == static_cast<Float64>(c.mean))
+            {
+                ++result.centroids;
+                result.rows += static_cast<Float64>(c.count);
+            }
+        }
+
+        const Float64 count_less = getCountLessThan(value);
+        if (!std::isfinite(count_less))
+        {
+            result.max_rows_at_ends = std::numeric_limits<Float64>::quiet_NaN();
+            return result;
+        }
+
+        const Float64 total = static_cast<Float64>(count);
+        const Float64 level_begin = std::clamp(count_less / total, 0.0, 1.0);
+        const Float64 level_end = std::min(1.0, level_begin + result.rows / total);
+        result.max_rows_at_ends
+            = 4 * static_cast<Float64>(params.epsilon) * total * (level_begin * (1 - level_begin) + level_end * (1 - level_end));
+
+        return result;
+    }
+
+    /// The largest magnitude of a centroid mean, 0 for an empty digest.
+    [[nodiscard]] Float64 getMaxAbsMean() const
+    {
+        Float64 result = 0;
+        for (const auto & c : centroids)
+            result = std::max(result, std::abs(static_cast<Float64>(c.mean)));
         return result;
     }
 

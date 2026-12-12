@@ -29,6 +29,8 @@
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/logger_useful.h>
 
+#include <algorithm>
+
 #include "config.h" /// USE_DATASKETCHES
 
 namespace DB
@@ -468,32 +470,45 @@ std::optional<Float64> ColumnStatistics::estimateEqual(const Field & val) const
         if (auto estimate = it->second->estimateEqual(val))
             return estimate;
 
-    const IStatistics * uniq_stats = findUniqStats(stats);
-    if (stats_desc.data_type->isValueRepresentedByNumber() && uniq_stats != nullptr && stats.contains(StatisticsType::TDigest))
-    {
-        /// 2048 is the default number of buckets in TDigest. In this case, TDigest stores exactly one value (with many rows) for every bucket.
-        if (uniq_stats->estimateCardinality() < 2048)
-        {
-            return stats.at(StatisticsType::TDigest)->estimateEqual(val);
-        }
-    }
 #if USE_DATASKETCHES
-    if (stats.contains(StatisticsType::CountMinSketch))
-    {
-        return stats.at(StatisticsType::CountMinSketch)->estimateEqual(val);
-    }
+    /// `countmin` is the statistic for equalities, and its estimate is used as is. The t-digest does not know the rows of a value
+    /// better: the centroids at the value can hold rows of other values, and the rows of the value can be in other centroids.
+    if (auto it = stats.find(StatisticsType::CountMinSketch); it != stats.end())
+        return it->second->estimateEqual(val);
 #endif
-    if (hasCardinality())
+
+    auto estimate = [&]() -> std::optional<Float64>
     {
+        if (!hasCardinality())
+            return std::nullopt;
         UInt64 distinct_values = estimateCardinality();
         if (distinct_values == 0 || rows == 0)
             return 0;
         /// Uniq ignores NULLs, so divide non-NULL row count by distinct values.
         /// `getNonNullRowCount` returns `rows` when null-count tracking is absent.
         return static_cast<Float64>(getNonNullRowCount()) / static_cast<Float64>(distinct_values);
+    }();
+
+    /// A t-digest keeps most rows of a frequent value in centroids at exactly this value. They raise the estimate where they are
+    /// unlikely to hold rows of other values, see `StatisticsTDigest::estimateEqualBounds`. The t-digest also limits the estimate
+    /// by the rows that the centroids around the value can hold, a heuristic that the actual count can exceed. It does not know
+    /// the rows of a value without centroids of its own, so it only adjusts the estimate from `uniq`. It is used for fewer than
+    /// 2048 distinct values only.
+    const IStatistics * uniq_stats = findUniqStats(stats);
+    auto tdigest_it = stats.find(StatisticsType::TDigest);
+    if (estimate && tdigest_it != stats.end() && uniq_stats != nullptr && stats_desc.data_type->isValueRepresentedByNumber()
+        && uniq_stats->estimateCardinality() < 2048)
+    {
+        if (auto bounds = assert_cast<const StatisticsTDigest &>(*tdigest_it->second).estimateEqualBounds(val))
+        {
+            estimate = std::max(*estimate, bounds->lower);
+            /// Without a finite upper end, there is no upper limit.
+            if (bounds->upper)
+                estimate = std::min(*estimate, *bounds->upper);
+        }
     }
 
-    return std::nullopt;
+    return estimate;
 }
 
 std::optional<Float64> ColumnStatistics::estimateRange(const Range & range) const
