@@ -40,3 +40,18 @@ INSERT INTO t_values_null_dynamic_typed VALUES ((toUInt8(1), CAST(NULL, 'Nullabl
 SELECT x, dynamicType(x.a) FROM t_values_null_dynamic_typed;
 
 DROP TABLE t_values_null_dynamic_typed;
+
+DROP TABLE IF EXISTS t_values_null_dynamic_nested_typed;
+CREATE TABLE t_values_null_dynamic_nested_typed
+(
+    x Array(Tuple(a Dynamic, b UInt8)),
+    y Map(String, Tuple(c Dynamic, d UInt8)),
+    z Tuple(e Dynamic, f UInt8),
+    w Tuple(g Dynamic, h UInt8)
+) ENGINE = Memory;
+
+INSERT INTO t_values_null_dynamic_nested_typed VALUES ([(toUInt8(1), CAST(NULL, 'Nullable(String)')), (toUInt8(2), '5')], map('k', (toUInt8(1), CAST(NULL, 'Nullable(String)'))), (toUInt8(1), CAST(NULL, 'LowCardinality(Nullable(String))')), (toUInt8(1), CAST(NULL, 'Variant(String)')));
+
+SELECT x, dynamicType(x[1].a), y, dynamicType(y['k'].c), z, dynamicType(z.e), w, dynamicType(w.g) FROM t_values_null_dynamic_nested_typed;
+
+DROP TABLE t_values_null_dynamic_nested_typed;

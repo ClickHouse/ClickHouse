@@ -470,57 +470,97 @@ namespace
         }
     }
 
-    /// A source type is shared by all entries of an array or a map, so there only the types that consist of NULLs alone are replaced.
-    /// A tuple has its own field values, so `original_value` (the value before NULLs were replaced) lets a tuple element
-    /// of a nullable type, such as `Nullable(String)`, take the destination type when its field was NULL.
-    DataTypePtr replaceNullTypesWithDestinationTypes(const DataTypePtr & source_type, const DataTypePtr & destination_type, const Field * original_value = nullptr)
+    /// `values` are all fields of `source_type`, for example the same tuple element in every entry of an array, because
+    /// they share one source type. If one of them is NULL, all of them are converted to `destination_type` and NULLs
+    /// become its default, so the returned source type matches every field.
+    DataTypePtr replaceNullFieldsWithDefaultValues(
+        const std::vector<Field *> & values, const DataTypePtr & source_type, const DataTypePtr & destination_type, const FormatSettings & format_settings)
     {
         checkStackSize();
 
-        const bool replace_default = !destination_type->isNullable() && !destination_type->getDefault().isNull();
-
-        if (source_type->onlyNull())
-            return replace_default ? destination_type : source_type;
-
-        if (original_value && original_value->isNull() && source_type->isNullable())
-            return replace_default ? destination_type : source_type;
-
         const bool source_nullable = source_type->isNullable();
         const auto source_nested = removeNullable(source_type);
+        DataTypePtr result_type = source_type;
 
         const auto * source_tuple = typeid_cast<const DataTypeTuple *>(source_nested.get());
         const auto * destination_tuple = typeid_cast<const DataTypeTuple *>(destination_type.get());
-        if (source_tuple && destination_tuple && source_tuple->getElements().size() == destination_tuple->getElements().size())
-        {
-            const Tuple * original_tuple = original_value && original_value->getType() == Field::Types::Tuple ? &original_value->safeGet<Tuple>() : nullptr;
-            if (original_tuple && original_tuple->size() != source_tuple->getElements().size())
-                original_tuple = nullptr;
-
-            DataTypes elements;
-            for (size_t i = 0; i < source_tuple->getElements().size(); ++i)
-                elements.push_back(replaceNullTypesWithDestinationTypes(
-                    source_tuple->getElements()[i], destination_tuple->getElements()[i], original_tuple ? &(*original_tuple)[i] : nullptr));
-
-            DataTypePtr result = source_tuple->hasExplicitNames()
-                ? make_intrusive<DataTypeTuple>(elements, source_tuple->getElementNames())
-                : make_intrusive<DataTypeTuple>(elements);
-            return source_nullable ? makeNullable(result) : result;
-        }
-
         const auto * source_array = typeid_cast<const DataTypeArray *>(source_nested.get());
         const auto * destination_array = typeid_cast<const DataTypeArray *>(destination_type.get());
-        if (source_array && destination_array && !destination_array->getNestedType()->isNullable())
-            return make_intrusive<DataTypeArray>(
-                replaceNullTypesWithDestinationTypes(source_array->getNestedType(), destination_array->getNestedType()));
-
         const auto * source_map = typeid_cast<const DataTypeMap *>(source_nested.get());
         const auto * destination_map = typeid_cast<const DataTypeMap *>(destination_type.get());
-        if (source_map && destination_map)
-            return make_intrusive<DataTypeMap>(
-                replaceNullTypesWithDestinationTypes(source_map->getKeyType(), destination_map->getKeyType()),
-                replaceNullTypesWithDestinationTypes(source_map->getValueType(), destination_map->getValueType()));
 
-        return source_type;
+        if (source_tuple && destination_tuple && source_tuple->getElements().size() == destination_tuple->getElements().size())
+        {
+            const size_t size = source_tuple->getElements().size();
+            DataTypes elements;
+            for (size_t i = 0; i < size; ++i)
+            {
+                std::vector<Field *> element_values;
+                for (Field * value : values)
+                    if (value->getType() == Field::Types::Tuple && value->safeGet<Tuple>().size() == size)
+                        element_values.push_back(&value->safeGet<Tuple>()[i]);
+
+                elements.push_back(replaceNullFieldsWithDefaultValues(
+                    element_values, source_tuple->getElements()[i], destination_tuple->getElements()[i], format_settings));
+            }
+
+            result_type = source_tuple->hasExplicitNames()
+                ? make_intrusive<DataTypeTuple>(elements, source_tuple->getElementNames())
+                : make_intrusive<DataTypeTuple>(elements);
+        }
+        else if (source_array && destination_array)
+        {
+            std::vector<Field *> element_values;
+            for (Field * value : values)
+                if (value->getType() == Field::Types::Array)
+                    for (auto & element : value->safeGet<Array>())
+                        element_values.push_back(&element);
+
+            result_type = make_intrusive<DataTypeArray>(replaceNullFieldsWithDefaultValues(
+                element_values, source_array->getNestedType(), destination_array->getNestedType(), format_settings));
+        }
+        else if (source_map && destination_map)
+        {
+            std::vector<Field *> keys;
+            std::vector<Field *> map_values;
+            for (Field * value : values)
+            {
+                if (value->getType() != Field::Types::Map)
+                    continue;
+
+                for (auto & entry : value->safeGet<Map>())
+                {
+                    auto & entry_tuple = entry.safeGet<Tuple>();
+                    keys.push_back(&entry_tuple[0]);
+                    map_values.push_back(&entry_tuple[1]);
+                }
+            }
+
+            result_type = make_intrusive<DataTypeMap>(
+                replaceNullFieldsWithDefaultValues(keys, source_map->getKeyType(), destination_map->getKeyType(), format_settings),
+                replaceNullFieldsWithDefaultValues(map_values, source_map->getValueType(), destination_map->getValueType(), format_settings));
+        }
+
+        if (result_type != source_type && source_nullable)
+            result_type = makeNullable(result_type);
+
+        if (!canContainNull(*result_type) || destination_type->isNullable() || destination_type->getDefault().isNull())
+            return result_type;
+
+        bool has_null = false;
+        for (const Field * value : values)
+            has_null |= value->isNull();
+
+        if (!has_null)
+            return result_type;
+
+        const auto value_type = removeNullable(removeLowCardinality(result_type));
+        for (Field * value : values)
+            *value = value->isNull()
+                ? destination_type->getDefault()
+                : convertFieldToTypeOrThrow(*value, *destination_type, value_type.get(), format_settings, /*convert_inexact_floats=*/true);
+
+        return destination_type;
     }
 }
 
@@ -752,11 +792,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     Field & expression_value = value_raw.first;
 
     if (format_settings.null_as_default && type.hasDynamicStructure())
-    {
-        const Field original_value = expression_value;
-        tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
-        value_raw.second = replaceNullTypesWithDestinationTypes(value_raw.second, type.getPtr(), &original_value);
-    }
+        value_raw.second = replaceNullFieldsWithDefaultValues({&expression_value}, value_raw.second, type.getPtr(), format_settings);
     else if (format_settings.null_as_default)
         tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
 
