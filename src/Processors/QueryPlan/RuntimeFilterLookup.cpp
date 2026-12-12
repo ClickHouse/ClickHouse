@@ -962,6 +962,12 @@ template <bool negate>
 void ExactSetRuntimeFilter<negate>::mergeFrom(const ExactSetRuntimeFilter & source)
 {
     insert(source.getValuesColumn());
+
+    /// A full set did not take all the keys it was given, so the merged set did not either. The keys that the source
+    /// took do not make this set full by themselves: a positive set stops in the middle of a block by the bytes it has
+    /// left for the keys of that block, see `insert`, so it can be full with few short keys.
+    if (source.is_full)
+        is_full = true;
 }
 
 template <bool negate>
