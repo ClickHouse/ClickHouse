@@ -23,7 +23,6 @@
 #include <Compression/MinLZ.h>
 #include <Compression/MinLZPivco.h>
 
-#include <Common/PODArray.h>
 #include <Common/TargetSpecific.h>
 
 #include <base/defines.h>
@@ -91,7 +90,8 @@
   *
   * What differs from the reference:
   * - The reference keeps its buffers in a decoder that a thread reuses, of the largest size that a chunk can need.
-  *   Here the scratch memory is one allocation per block, measured for the block: see `BlockDecoder`.
+  *   Here the scratch memory is measured for the block and taken from what the caller gives, which grows
+  *   to what the largest block needed: see `BlockDecoder` and `Scratch`.
   * - The reference fills the destination with zeros first, because its fast loops load bytes past the output
   *   position. Here the destination is not initialized: nothing that is decided or written for good depends
   *   on such bytes. The literals that are stored as is and follow the last operation are copied straight
@@ -116,13 +116,6 @@ namespace
 constexpr size_t SLACK = 32;
 /// The number of readable bytes after the decoded streams and literals.
 constexpr size_t PADDING = 64;
-/// The scratch memory of a block is allocated as a power of two up to this size, see `BlockDecoder::decode`.
-/// With ASan every allocation is exact, so that an access after the last part of the memory is seen.
-#if defined(ADDRESS_SANITIZER)
-constexpr size_t MAX_ROUNDED_SCRATCH = 0;
-#else
-constexpr size_t MAX_ROUNDED_SCRATCH = 1 << 20;
-#endif
 
 constexpr UInt64 ONES = 0x0101010101010101ULL;
 constexpr UInt64 LOW_BITS = 0x7F7F7F7F7F7F7F7FULL;
@@ -1933,11 +1926,12 @@ struct LiteralRun
 class BlockDecoder
 {
 public:
-    BlockDecoder(const UInt8 * block_, size_t block_size_, UInt8 * dst_, size_t dst_size_)
+    BlockDecoder(const UInt8 * block_, size_t block_size_, UInt8 * dst_, size_t dst_size_, Scratch & scratch_)
         : block(block_)
         , block_size(block_size_)
         , dst(dst_)
         , dst_size(dst_size_)
+        , scratch(scratch_)
     {
     }
 
@@ -1973,12 +1967,13 @@ private:
     const size_t block_size;
     UInt8 * const dst;
     const size_t dst_size;
+    Scratch & scratch;
 
     /// The current table of every stream of the chunks and of the literals, and whether the block has set it.
     Pivco::Table tables[STREAM_LITERALS + 1];
     bool has_table[STREAM_LITERALS + 1] = {};
 
-    /** The scratch memory is one allocation per block, and it is as large as this block needs, not as large as
+    /** The scratch memory is one piece for the block, and it is as large as this block needs, not as large as
       * the format allows: the records of both sections are walked before anything is decoded (`measureLiterals`,
       * `measureChunks`) to find, as far as the records are well formed,
       * - the most values of every stream of the chunks that is not stored as is (such a stream is decoded into
@@ -2676,8 +2671,8 @@ bool BlockDecoder::decode()
     if (lz_size > 0)
         measureChunks(reader, limit);
 
-    /// The scratch memory: one allocation. The small parts, which every chunk uses again, come first: their place
-    /// does not depend on the size of the data, so they are in the cache if the allocator gives the memory
+    /// The scratch memory: one piece. The small parts, which every chunk uses again, come first: their place
+    /// does not depend on the size of the data, so they are in the cache when the caller gives the scratch memory
     /// of the previous block.
     size_t scratch_size = 0;
     auto reserve = [&](size_t size)
@@ -2693,18 +2688,12 @@ bool BlockDecoder::decode()
     const size_t runs_offset = reserve(runs_capacity * sizeof(LiteralRun));
     const size_t literals_offset = reserve(dst_size + PADDING);
 
-    /// A small allocation is rounded up to a power of two; the bytes after `scratch_size` are never touched.
-    /// With the exact sizes the blocks that follow each other ask for memory of different size classes,
-    /// and jemalloc then splits and merges its free ranges for every block: the first decoding of a block
-    /// of 64 KiB of the fastest level was about 3% slower so. This cost does not depend on the size of the block,
-    /// so a large allocation is exact.
-    const size_t allocated_size = scratch_size <= MAX_ROUNDED_SCRATCH ? std::bit_ceil(scratch_size) : scratch_size;
-    PODArray<UInt8> scratch(allocated_size);
-    literals_buffer = scratch.data() + literals_offset;
+    UInt8 * const memory = scratch.get(Scratch::STREAMS, scratch_size);
+    literals_buffer = memory + literals_offset;
     for (size_t stream = STREAM_TOKENS; stream <= STREAM_ESCAPES; ++stream)
-        stream_buffers[stream] = scratch.data() + stream_offsets[stream];
-    pivco_scratch = scratch.data() + pivco_offset;
-    runs = scratch.data() + runs_offset;
+        stream_buffers[stream] = memory + stream_offsets[stream];
+    pivco_scratch = memory + pivco_offset;
+    runs = memory + runs_offset;
 
     /// The first operation has literals, so a repeat offset of 0 (clamped to the position) is only possible
     /// for the references of the literals at the position 0, and they read this byte.
@@ -2727,7 +2716,7 @@ bool BlockDecoder::decode()
 }
 
 
-bool decompress(const UInt8 * src, size_t src_size, UInt8 * dst, size_t dst_size)
+bool decompress(const UInt8 * src, size_t src_size, UInt8 * dst, size_t dst_size, Scratch & scratch)
 {
     if (src_size == 0 || dst_size == 0 || dst_size > MAX_BLOCK_SIZE)
         return false;
@@ -2736,7 +2725,7 @@ bool decompress(const UInt8 * src, size_t src_size, UInt8 * dst, size_t dst_size
     if ((flags & 0xE0) || (flags & 7) > 6)
         return false;
 
-    BlockDecoder decoder(src, src_size, dst, dst_size);
+    BlockDecoder decoder(src, src_size, dst, dst_size, scratch);
     return decoder.decode();
 }
 

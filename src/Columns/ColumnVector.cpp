@@ -682,7 +682,19 @@ void ColumnVector<T>::getValueNameImpl(WriteBufferFromOwnString & name_buf, size
 {
     chassert(n < data.size()); /// This assert is more strict than the corresponding assert inside PODArray.
     if (options.notFull(name_buf))
+    {
         name_buf << FieldVisitorToString()(castToNearestFieldType(data[n]));
+        if constexpr (is_floating_point<T>)
+        {
+            if (isNaN(data[n]))
+            {
+                /// Keep the canonical NaN name unchanged for mixed-version distributed queries.
+                const UInt64 bits = bit_cast<UInt64>(data[n]);
+                if (bits != bit_cast<UInt64>(NaNOrZero<T>()))
+                    name_buf << "_" << bits;
+            }
+        }
+    }
 }
 
 template <typename T>
@@ -995,11 +1007,12 @@ template <typename T>
 void ColumnVector<T>::insertFromEither(
     const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, IColumn::FilterView condition)
 {
+    /// The arrays of the sources rather than spans of them: a source can be this column, and it is read after the resize.
     insertFromEitherFixedSize(
         data,
-        assert_cast<const Self &>(src_true).getData(),
+        assert_cast<const Self &>(src_true).data,
         src_true_is_const,
-        assert_cast<const Self &>(src_false).getData(),
+        assert_cast<const Self &>(src_false).data,
         src_false_is_const,
         condition);
 }
@@ -1598,12 +1611,14 @@ template class ColumnVector<UInt32>;
 template class ColumnVector<UInt64>;
 template class ColumnVector<UInt128>;
 template class ColumnVector<UInt256>;
+template class ColumnVector<UInt512>;
 template class ColumnVector<Int8>;
 template class ColumnVector<Int16>;
 template class ColumnVector<Int32>;
 template class ColumnVector<Int64>;
 template class ColumnVector<Int128>;
 template class ColumnVector<Int256>;
+template class ColumnVector<Int512>;
 template class ColumnVector<BFloat16>;
 template class ColumnVector<Float32>;
 template class ColumnVector<Float64>;
