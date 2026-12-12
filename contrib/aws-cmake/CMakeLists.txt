@@ -398,6 +398,11 @@ list(APPEND AWS_SOURCES ${AWS_STUBS})
 # Add library.
 add_library(_aws ${AWS_SOURCES})
 
+# `Aws::Environment::GetEnv`, the function through which the SDK, and our code on top of it, reads the `AWS_*`
+# variables: the credentials and the region (`use_environment_credentials`), the web identity token of a Kubernetes
+# service account, the credentials of an ECS task, the location of the profile files, `AWS_EC2_METADATA_DISABLED`.
+clickhouse_allow_getenv("${AWS_SDK_CORE_DIR}/source/platform/linux-shared/Environment.cpp")
+
 target_include_directories(_aws SYSTEM BEFORE PUBLIC ${AWS_PUBLIC_INCLUDES})
 target_include_directories(_aws SYSTEM BEFORE PRIVATE ${AWS_PRIVATE_INCLUDES})
 target_compile_definitions(_aws PUBLIC ${AWS_PUBLIC_COMPILE_DEFS})
