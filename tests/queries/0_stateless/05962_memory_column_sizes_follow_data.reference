@@ -1,0 +1,12 @@
+empty	a	0
+empty	b	0
+insert	a	8000
+insert	b	1000
+again	a	8000
+again	b	1000
+second insert	a	12000
+second insert	b	1500
+mutation	a	10400
+mutation	b	1300
+truncate	a	0
+truncate	b	0
