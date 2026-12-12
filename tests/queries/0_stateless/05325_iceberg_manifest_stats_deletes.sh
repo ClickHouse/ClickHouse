@@ -12,6 +12,7 @@
 # - T5: a key whose range fits the rows but not the rows left after the deletes gets no counted NDV.
 # - T6: a filter is estimated on the rows left after the deletes.
 # - T7: deletes that leave 0 rows keep the estimate imprecise.
+# - T8: the estimate keeps no data file after reading its manifest, also when a delete manifest precedes data manifests.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -97,5 +98,36 @@ labels del "t.v = 1"
 echo '--- T7: all 50 rows of a one-file table deleted'
 echo 'Expect ~0: the subtraction leaves 0 rows, which stay an estimate.'
 labels emptied
+
+# wide: 100 columns, 32 manifests of 20 one-row data files, and a DELETE between the 16th and the 17th INSERT,
+# so a delete manifest is followed by data manifests in the manifest list.
+WIDE_COLUMNS="k Int64$(for i in $(seq 2 100); do echo -n ", c$i Int64"; done)"
+WIDE_SELECT="number AS k$(for i in $(seq 2 100); do echo -n ", toInt64(number * $i) AS c$i"; done)"
+WIDE_INSERT_SETTINGS="allow_insert_into_iceberg = 1, iceberg_insert_merge_manifests = 0, iceberg_insert_max_rows_in_data_file = 1,
+    max_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0, max_insert_threads = 1"
+${CLICKHOUSE_CLIENT} ${PINS} --query "CREATE TABLE wide (${WIDE_COLUMNS}) ENGINE = IcebergLocal('${LAKE}/wide') SETTINGS iceberg_format_version = 2"
+for m in $(seq 0 31); do
+    ${CLICKHOUSE_CLIENT} ${PINS} --query "INSERT INTO wide SELECT ${WIDE_SELECT} FROM numbers($((m * 20)), 20) SETTINGS ${WIDE_INSERT_SETTINGS}"
+    if [ "$m" = 15 ]; then
+        ${CLICKHOUSE_CLIENT} ${PINS} --query "DELETE FROM wide WHERE k = 0"
+    fi
+done
+
+echo '--- T8: the estimate keeps no data file of a manifest after it has read it'
+labels wide
+# The same walk with every file kept (no filter) and with every file pruned by min-max, with no metadata cache, so each
+# manifest is decoded and freed during the walk: the first must not need much more memory than the second.
+WIDE_EXPLAIN="EXPLAIN keep_logical_steps = 1 SELECT count() FROM mt AS m JOIN icebergLocal('${LAKE}/wide') AS t ON m.k = t.k"
+T8_OPTS="--use_iceberg_metadata_files_cache=0 --max_untracked_memory=1048576"
+${CLICKHOUSE_CLIENT} ${PINS} ${T8_OPTS} --log_comment="05325_t8_all_${CLICKHOUSE_DATABASE}" --query "${WIDE_EXPLAIN}" > /dev/null
+${CLICKHOUSE_CLIENT} ${PINS} ${T8_OPTS} --log_comment="05325_t8_none_${CLICKHOUSE_DATABASE}" --query "${WIDE_EXPLAIN} WHERE t.k < -1" > /dev/null
+${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
+${CLICKHOUSE_CLIENT} --query "
+    SELECT all_files.memory_usage < 2 * no_files.memory_usage AND all_files.manifests = no_files.manifests AND all_files.manifests >= 32
+    FROM
+        (SELECT memory_usage, ProfileEvents['IcebergManifestFilesRead'] AS manifests FROM system.query_log
+         WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05325_t8_all_${CLICKHOUSE_DATABASE}') AS all_files,
+        (SELECT memory_usage, ProfileEvents['IcebergManifestFilesRead'] AS manifests FROM system.query_log
+         WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05325_t8_none_${CLICKHOUSE_DATABASE}') AS no_files"
 
 rm -rf "${LAKE}"

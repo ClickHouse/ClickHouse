@@ -30,3 +30,7 @@ live rows: 300
 Expect ~0: the subtraction leaves 0 rows, which stay an estimate.
 Join: m[1000] ⋈ t[no_stats~0]
 live rows: 0
+--- T8: the estimate keeps no data file of a manifest after it has read it
+Join: m[1000] ⋈ t[no_stats~639]
+live rows: 639
+1
