@@ -269,6 +269,7 @@ namespace DB
     MR_MACROS(HDFS, "HDFS") \
     MR_MACROS(HH, "HH") \
     MR_MACROS(HIERARCHICAL, "HIERARCHICAL") \
+    MR_MACROS(HOP, "HOP") \
     MR_MACROS(HOST, "HOST") \
     MR_MACROS(HOUR, "HOUR") \
     MR_MACROS(HOURS, "HOURS") \
@@ -600,6 +601,7 @@ namespace DB
     MR_MACROS(TRUE_KEYWORD, "TRUE") /*The name differs from the value*/ \
     MR_MACROS(TRUNCATE, "TRUNCATE") \
     MR_MACROS(TTL, "TTL") \
+    MR_MACROS(TUMBLE, "TUMBLE") \
     MR_MACROS(TYPE, "TYPE") \
     MR_MACROS(TYPEOF, "TYPEOF") \
     MR_MACROS(UNBOUNDED, "UNBOUNDED") \

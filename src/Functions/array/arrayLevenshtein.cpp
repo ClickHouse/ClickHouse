@@ -548,7 +548,7 @@ public:
                 getName(),
                 nested_types[0]->getName(),
                 nested_types[1]->getName());
-        return std::make_shared<DataTypeFloat64>();
+        return make_intrusive<DataTypeFloat64>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -601,7 +601,7 @@ DataTypePtr FunctionArrayLevenshtein<SimpleLevenshtein>::getReturnTypeImpl(const
         {"to", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArray), nullptr, "Array"},
     };
     validateFunctionArguments(*this, arguments, args_descriptors);
-    return std::make_shared<DataTypeUInt32>();
+    return make_intrusive<DataTypeUInt32>();
 }
 
 

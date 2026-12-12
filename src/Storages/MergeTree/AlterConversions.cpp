@@ -561,7 +561,7 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
     {
         if (bind_sample_factor)
         {
-            DataTypePtr type = std::make_shared<DataTypeFloat64>();
+            DataTypePtr type = make_intrusive<DataTypeFloat64>();
             auto column = type->createColumnConst(1, Field(1.0));
             actions.dag.substituteInputForConsumersOnly(
                 "_sample_factor", ColumnWithTypeAndName{column->getPtr(), type, "_sample_factor"});
