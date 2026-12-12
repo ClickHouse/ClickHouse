@@ -7,7 +7,6 @@
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/MemoryTracker.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
-#include <Common/ServerOwnedMemory.h>
 #include <Common/PerCPU.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/memory.h>
@@ -20,6 +19,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 namespace DB
@@ -34,7 +34,7 @@ namespace ErrorCodes
 
 uint8_t CompressionCodecZSTD::getMethodByte() const
 {
-    return static_cast<uint8_t>(CompressionMethodByte::ZSTD);
+    return std::to_underlying(CompressionMethodByte::ZSTD);
 }
 
 void CompressionCodecZSTD::updateHash(SipHash & hash) const
@@ -86,11 +86,11 @@ struct ContextPools
 };
 
 template <typename ContextPtr, typename Factory>
-typename ContextPools<ContextPtr>::Holder getPooledContext(Factory && create)
+ContextPools<ContextPtr>::Holder getPooledContext(Factory && create)
 {
     using Pools = ContextPools<ContextPtr>;
     static const size_t num_pools = PerCPU::getNumPossibleCPUs();
-    static auto * pools = new typename Pools::Pool[num_pools];
+    static auto * pools = new Pools::Pool[num_pools];
     const size_t current = static_cast<size_t>(PerCPU::getCurrentCPU()) % num_pools;
     /// A context taken from another pool goes back to the pool of the current CPU, so it is searched for only once after
     /// a thread moves to another CPU. The counter may be stale, which costs at most one fruitless search or one new context.
@@ -111,7 +111,7 @@ typename ContextPools<ContextPtr>::Holder getPooledContext(Factory && create)
 
 /// Memory of a context as the memory tracker counts it: the holder, the context from `ZSTD_createCCtx` and the workspace
 /// that `ZSTD_compress2` allocates, each rounded up by the allocator.
-Int64 trackedSize([[maybe_unused]] ZSTD_CCtx * cctx)
+Int64 trackedSize([[maybe_unused]] const ZSTD_CCtx * cctx)
 {
 #if USE_JEMALLOC
     static const size_t context_size = ZSTD_sizeof_CCtx(ZstdCCtxPtr(ZSTD_createCCtx()).get());
@@ -181,25 +181,7 @@ UInt32 CompressionCodecZSTD::doCompressData(const char * source, UInt32 source_s
 
 UInt32 CompressionCodecZSTD::doDecompressData(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size) const
 {
-    static std::atomic<size_t> num_contexts = 0;
-    ServerOwnedMemoryScope blocker;
-    LockMemoryExceptionInThread lock(VariableContext::Global);
-    auto holder = getPooledContext<ZstdDCtxPtr>([]
-    {
-        ZstdDCtxPtr ctx(ZSTD_createDCtx());
-        if (!ctx)
-            throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ZSTD-encoded data: failed to create decompression context");
-        ++num_contexts;
-        return new ZstdDCtxPtr(std::move(ctx));
-    });
-    size_t res = ZSTD_decompressDCtx(holder->get(), dest, uncompressed_size, source, source_size);
-    /// Same bound as for compression, so that a burst of concurrent reads does not stay resident in the pools.
-    if (num_contexts > 2 * getNumberOfCPUCoresToUse())
-    {
-        delete holder.release();
-        --num_contexts;
-    }
-
+    size_t res = ZSTD_decompress(dest, uncompressed_size, source, source_size);
     if (ZSTD_isError(res))
         throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ZSTD-encoded data: {}", std::string(ZSTD_getErrorName(res)));
     return static_cast<UInt32>(res);
@@ -235,7 +217,7 @@ ASTPtr CompressionCodecZSTD::makeDescription(const Field & level_field) const
 
 void registerCodecZSTD(CompressionCodecFactory & factory)
 {
-    UInt8 method_code = static_cast<UInt8>(CompressionMethodByte::ZSTD);
+    UInt8 method_code = std::to_underlying(CompressionMethodByte::ZSTD);
     factory.registerCompressionCodec("ZSTD", method_code, [&](const ASTPtr & arguments) -> CompressionCodecPtr {
         int level = CompressionCodecZSTD::ZSTD_DEFAULT_LEVEL;
         if (arguments && !arguments->children.empty())
