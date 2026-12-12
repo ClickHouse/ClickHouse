@@ -1399,6 +1399,13 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     else
     {
         new_select_query->replaceDatabaseAndTable(src_distributed.getRemoteDatabaseName(), src_distributed.getRemoteTableName());
+        /// Keep the name the query refers to the source by, unless the query gives it an alias.
+        if (const auto * source = getTableExpression(*select, 0))
+        {
+            DatabaseAndTableWithAlias source_name(*source);
+            if (source_name.alias.empty())
+                getTableExpression(*new_select_query, 0)->database_and_table_name->setAlias(source_name.table);
+        }
         source_table_name_is_generated = true;
     }
 
