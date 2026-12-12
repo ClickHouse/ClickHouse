@@ -37,6 +37,8 @@ import { ExperimentalBadge } from "/snippets/ja/components/ExperimentalBadge/Exp
 
 &#39;x IN subquery&#39; のような式を JOIN に書き換えます。これは、JOIN の順序を並べ替えることでクエリ全体の最適化に役立つ場合があります。
 
+この場合、サブクエリは結合されたテーブルと同様にクエリプランの一部として扱われます。そのため、`IN` は主キー解析や順序に従った読み取りには使用されず、行の順序も保持されません。
+
 ## rewrite_intersect_except_distinct_to_join {#rewrite_intersect_except_distinct_to_join}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
