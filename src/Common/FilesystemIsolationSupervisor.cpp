@@ -6,6 +6,7 @@
 #include <Common/Exception.h>
 #include <Common/FilesystemIsolation.h>
 #include <Common/IO.h>
+#include <Common/KernelFileDescriptor.h>
 #include <Common/SeccompFilter.h>
 #include <Common/waitForPid.h>
 #include <IO/ReadHelpers.h>
@@ -165,6 +166,7 @@ SupervisorPidFile createPidFile(const std::string & path, pid_t pid)
 /// Closes every descriptor that is not in `keep`.
 void closeOtherDescriptors(std::initializer_list<int> keep)
 {
+    /// Kernel descriptors: the names in /proc/self/fd, see KernelFileDescriptor.h.
     std::vector<int> to_close;
     {
         DIR * dir = ::opendir("/proc/self/fd");
@@ -176,13 +178,19 @@ void closeOtherDescriptors(std::initializer_list<int> keep)
         {
             if (entry->d_name[0] == '.')
                 continue;
-            const int fd = std::stoi(entry->d_name);
-            if (fd != own_fd && std::find(keep.begin(), keep.end(), fd) == keep.end())
-                to_close.push_back(fd);
+            const int kernel_fd = std::stoi(entry->d_name);
+            /// An inherited descriptor may have no descriptor of the program (-1): then it is not one to keep.
+            const int fd = fromKernelFileDescriptor(kernel_fd);
+            const bool is_kept = fd >= 0 && (fd == own_fd || std::find(keep.begin(), keep.end(), fd) != keep.end());
+            if (!is_kept)
+                to_close.push_back(kernel_fd);
         }
     }
-    for (const int fd : to_close)
-        closeDescriptor(fd);
+    for (const int kernel_fd : to_close)
+    {
+        [[maybe_unused]] const int err = closeKernelFileDescriptor(kernel_fd);
+        chassert(!err || errno == EINTR);
+    }
 }
 
 /// The messages of the server to the supervisor: the notifications for systemd, of which only `READY=1` is relayed (a

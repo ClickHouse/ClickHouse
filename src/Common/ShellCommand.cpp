@@ -109,6 +109,7 @@ UInt64 ShellCommand::getChildSystemTimeMicroseconds() const noexcept
 #include <Common/ShellCommand.h>
 #include <Common/UDFProcessRegistry.h>
 #include <Common/PipeFDs.h>
+#include <Common/KernelFileDescriptor.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 #include <Common/waitForPid.h>
@@ -340,7 +341,8 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
         lowest_fd = std::max(lowest_fd, fd + 1);
     for (int fd : config.write_fds)
         lowest_fd = std::max(lowest_fd, fd + 1);
-    if (pipe_child_failure.fds_rw[1] < lowest_fd)
+    /// `lowest_fd` and the minimum of `F_DUPFD_CLOEXEC` are kernel descriptors, see `KernelFileDescriptor.h`.
+    if (toKernelFileDescriptor(pipe_child_failure.fds_rw[1]) < lowest_fd)
     {
         int fd = fcntl(pipe_child_failure.fds_rw[1], F_DUPFD_CLOEXEC, lowest_fd);
         if (fd == -1)
@@ -385,22 +387,35 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
                 reportChildFailure(pipe_child_failure.fds_rw[1], STDERR_FILENO);
         }
 
+        /// The numbers in `read_fds` and `write_fds` are descriptors of the command, which are kernel descriptors.
         for (size_t i = 0; i < config.read_fds.size(); ++i)
         {
             auto & fds = *read_pipe_fds[i];
-            auto fd = config.read_fds[i];
+            int fd = fromKernelFileDescriptor(config.read_fds[i]);
 
+            /// Report the descriptor of the command, which is what the caller passed in `read_fds`.
+            if (fd < 0)
+            {
+                errno = EBADF;
+                reportChildFailure(pipe_child_failure.fds_rw[1], config.read_fds[i]);
+            }
             if (fd != dup2(fds.fds_rw[1], fd))
-                reportChildFailure(pipe_child_failure.fds_rw[1], fd);
+                reportChildFailure(pipe_child_failure.fds_rw[1], config.read_fds[i]);
         }
 
         for (size_t i = 0; i < config.write_fds.size(); ++i)
         {
             auto & fds = *write_pipe_fds[i];
-            auto fd = config.write_fds[i];
+            int fd = fromKernelFileDescriptor(config.write_fds[i]);
 
+            /// Report the descriptor of the command, which is what the caller passed in `write_fds`.
+            if (fd < 0)
+            {
+                errno = EBADF;
+                reportChildFailure(pipe_child_failure.fds_rw[1], config.write_fds[i]);
+            }
             if (fd != dup2(fds.fds_rw[0], fd))
-                reportChildFailure(pipe_child_failure.fds_rw[1], fd);
+                reportChildFailure(pipe_child_failure.fds_rw[1], config.write_fds[i]);
         }
 
         // Reset the signal mask: it may be non-empty and will be inherited

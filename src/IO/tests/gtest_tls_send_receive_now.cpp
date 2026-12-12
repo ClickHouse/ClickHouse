@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <Common/KernelFileDescriptor.h>
 #include <Common/tests/gtest_ephemeral_certificate.h>
 
 #include <Poco/Exception.h>
@@ -230,16 +231,25 @@ TEST(TLSSendReceiveNow, CloseAfterAHeldErrorWritesNothingLater)
     const int old_fd = pair.client.impl()->sockfd();
     pair.client.close();
 
-    /// A new connection takes the old descriptor number.
+    /// A new connection takes the old descriptor number. With the randomized descriptors of the bundled
+    /// musl (see `Common/KernelFileDescriptor.h`), a closed number never refers to another file, and `dup2`
+    /// to it fails while its kernel descriptor is taken: then a later close cannot reach the new connection.
     Poco::Net::ServerSocket other_listener(Poco::Net::SocketAddress("127.0.0.1", 0));
     Poco::Net::StreamSocket other;
     other.connect(other_listener.address());
     Poco::Net::StreamSocket other_peer = other_listener.acceptConnection();
-    ASSERT_EQ(::dup2(other.impl()->sockfd(), old_fd), old_fd);
+    const bool reused = ::dup2(other.impl()->sockfd(), old_fd) == old_fd;
+    if (!reused)
+    {
+        /// `EMFILE` if the kernel descriptor of the new connection is the old one.
+        ASSERT_TRUE(errno == EBADF || errno == EMFILE) << errno;
+        ASSERT_EQ(DB::toKernelFileDescriptor(old_fd), -1);
+    }
 
     pair.client.close();
     EXPECT_FALSE(other_peer.poll(Poco::Timespan(0, 200'000), Poco::Net::Socket::SELECT_READ));
-    ::close(old_fd);
+    if (reused)
+        ::close(old_fd);
 }
 
 
