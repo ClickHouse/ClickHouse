@@ -1222,6 +1222,11 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
         size_t max_block_rows = 0;
         auto flush_group = [&]
         {
+            /// `concatenateBlocks` cannot mix a replicated column with a full one, and the shares of two blocks may differ in that.
+            if (group.size() > 1)
+                for (auto & share : group)
+                    for (size_t i = 0; i < share.columns(); ++i)
+                        share.getByPosition(i).column = share.getByPosition(i).column->convertToFullColumnIfReplicated();
             if (!group.empty())
                 kept_shares.push_back({concatenateBlocks(group), group_has_leftover});
             group.clear();
