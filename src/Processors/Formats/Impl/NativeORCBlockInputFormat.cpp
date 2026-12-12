@@ -2244,7 +2244,7 @@ ORCColumnToCHColumn::ORCColumnToCHColumn(
     , file_column_names(
           [&]
           {
-              NameSet names;
+              UnorderedSetWithMemoryTracking<String> names;
               for (size_t i = 0; i < file_schema.getSubtypeCount(); ++i)
               {
                   if (!top_level_read_names)
@@ -2257,7 +2257,7 @@ ORCColumnToCHColumn::ORCColumnToCHColumn(
     , lowercase_file_column_names(
           [&]
           {
-              NameSet names;
+              UnorderedSetWithMemoryTracking<String> names;
               if (case_insensitive_matching)
                   for (const auto & name : file_column_names)
                       names.insert(boost::to_lower_copy(name));

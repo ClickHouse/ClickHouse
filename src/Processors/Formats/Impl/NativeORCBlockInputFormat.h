@@ -221,8 +221,8 @@ private:
     /// If set, the names the top-level fields are read as, by ORC column id; a field without an entry is not read.
     const std::optional<UnorderedMapWithMemoryTracking<UInt64, String>> top_level_read_names;
     /// The names the top-level fields of the file are read as, also of the fields that are not selected.
-    const NameSet file_column_names;
-    const NameSet lowercase_file_column_names;
+    const UnorderedSetWithMemoryTracking<String> file_column_names;
+    const UnorderedSetWithMemoryTracking<String> lowercase_file_column_names;
 };
 }
 #endif
