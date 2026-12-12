@@ -2508,6 +2508,23 @@ Possible values:
 - 1 — Enabled.
 )", 0, \
         {"26.11", false, true, "New setting to answer `sum`, `avg`, `sumCount` and `count(column)` aggregations without `GROUP BY` and filters from per-part column statistics. previous_value=false so `compatibility` with versions before 26.11 keeps the optimization disabled and restores the pre-existing plan."}) \
+    DECLARE(Bool, use_primary_key_for_group_by_count, true, R"(
+Answer `count` grouped by columns of the primary key from the primary index, for the granules in which these columns and all primary key columns before them do not change. Only the other granules are read.
+
+A granule qualifies when its first row and the first row of the next granule (or the last row of the part) have equal values in the primary key columns up to the last one used by `GROUP BY`. With a filter, a granule qualifies only if the primary key analysis proves the filter true for all its rows. The `GROUP BY` keys must be computed from plain primary key columns or subcolumns of integer, `Decimal`, string, date and time, `Enum`, `UUID` or IP address types. Requires `optimize_use_implicit_projections`.
+
+Only runs of adjacent qualifying granules with at least `min_rows_to_count_from_primary_key` rows are counted, and only if they hold at least half of the rows. Limits on the rows to read, such as `max_rows_to_read`, apply to the rows that are still read.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, \
+        {"26.12", false, true, "New setting to answer `count` grouped by primary key columns from the primary index for the granules in which these columns do not change, reading only the other granules. previous_value=false so `compatibility` with versions before 26.12 keeps the optimization disabled."}) \
+    DECLARE(UInt64, min_rows_to_count_from_primary_key, 32768, R"(
+The minimum number of rows in a run of adjacent granules that `use_primary_key_for_group_by_count` counts from the primary index. A shorter run is read, because splitting the read around it costs more than reading it.
+)", 0, \
+        {"26.12", 0, 32768, "New setting for the minimum number of rows in a run of granules that `use_primary_key_for_group_by_count` counts from the primary index."}) \
     DECLARE(Bool, use_top_k_dynamic_filtering, true, R"(
 Enable dynamic filtering optimization when executing a `ORDER BY <column> LIMIT n` query.
 

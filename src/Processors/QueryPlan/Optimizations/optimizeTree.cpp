@@ -648,7 +648,7 @@ void optimizeTreeSecondPass(
 
                 if (optimization_settings.optimize_projection && is_aggregation_step)
                 {
-                    auto result = optimizeUseAggregateProjections(*frame.node, nodes, optimization_settings);
+                    auto result = optimizeUseAggregateProjections(stack, nodes, optimization_settings);
                     projection_reject_reasons.merge(result.projection_reject_reasons);
                     if (result.applied_projection)
                         applied_projection_names.insert(*result.applied_projection);

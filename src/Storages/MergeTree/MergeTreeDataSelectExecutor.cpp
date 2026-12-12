@@ -471,6 +471,22 @@ bool MergeTreeDataSelectExecutor::hasFewerMarksToReadThan(
     return true;
 }
 
+void MergeTreeDataSelectExecutor::analyzePartsInParallel(
+    const RangesInDataParts & parts, const Settings & settings, const std::function<bool(size_t)> & analyze_part)
+{
+    size_t num_threads = std::min<size_t>(parts.size(), settings[Setting::max_threads]);
+    if (settings[Setting::max_threads_for_indexes])
+        num_threads = std::min<size_t>(num_threads, settings[Setting::max_threads_for_indexes]);
+
+    /// Loading the index dominates the analysis of a part, so other threads only help if there are indexes to load.
+    if (std::ranges::count_if(parts, [](const auto & part) { return !part.data_part->isIndexInMemory(); }) <= 1)
+        num_threads = 1;
+
+    processPartsInParallel(
+        parts.size(), num_threads, settings[Setting::use_concurrency_control] && settings[Setting::use_concurrency_control_for_indexes],
+        analyze_part);
+}
+
 
 using RelativeSize = boost::rational<ASTSampleRatio::BigNum>;
 
