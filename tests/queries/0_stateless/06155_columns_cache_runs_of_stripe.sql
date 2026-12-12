@@ -5,7 +5,8 @@
 
 -- A read of the ranges that an index selects leaves granules of a stripe of the columns cache unread. The entry of
 -- the stripe holds every run of granules that was read, not only one of them: a repeat of the read finds all its
--- granules in the cache, and a read of other granules of the stripe adds them to the entry.
+-- granules in the cache, and a read of other granules of the stripe adds them to the entry. A read that takes the
+-- rows of several runs in one block writes them back as one run, which the next read shares with the cache.
 
 DROP TABLE IF EXISTS t_columns_cache_runs;
 CREATE TABLE t_columns_cache_runs (k UInt64, skip UInt8, s String, INDEX idx_skip skip TYPE minmax GRANULARITY 1)
@@ -40,16 +41,24 @@ WHERE database = currentDatabase() AND table = 't_columns_cache_runs' AND column
 
 SELECT 'second', count(), sum(cityHash64(s)) FROM t_columns_cache_runs WHERE skip = 0 SETTINGS log_comment = '06155_runs_second';
 
--- The other granules join the runs: every stripe becomes one run.
+-- The other granules are added to the entries of their stripes, as they were read: one more run per granule.
 SELECT 'without the cache', count(), sum(cityHash64(s)) FROM t_columns_cache_runs WHERE skip = 1 SETTINGS use_columns_cache = 0;
 SELECT 'other granules', count(), sum(cityHash64(s)) FROM t_columns_cache_runs WHERE skip = 1 SETTINGS log_comment = '06155_runs_other';
+
+SELECT 'all runs', count(), sum(rows), min(rows), max(rows)
+FROM system.columns_cache
+WHERE database = currentDatabase() AND table = 't_columns_cache_runs' AND column = 's';
+
+-- A read of a whole stripe in one block finds all its granules in the cache, and writes them back as one run.
+SELECT 'without the cache', count(), sum(cityHash64(s)) FROM t_columns_cache_runs WHERE NOT ignore(s) SETTINGS use_columns_cache = 0;
+SELECT 'all', count(), sum(cityHash64(s)) FROM t_columns_cache_runs WHERE NOT ignore(s) SETTINGS max_block_size = 65536, log_comment = '06155_runs_all';
 
 SELECT 'stripes', count(), sum(rows), min(rows), max(rows)
 FROM system.columns_cache
 WHERE database = currentDatabase() AND table = 't_columns_cache_runs' AND column = 's';
 
-SELECT 'without the cache', count(), sum(cityHash64(s)) FROM t_columns_cache_runs WHERE NOT ignore(s) SETTINGS use_columns_cache = 0;
-SELECT 'all', count(), sum(cityHash64(s)) FROM t_columns_cache_runs WHERE NOT ignore(s) SETTINGS log_comment = '06155_runs_all';
+SELECT 'all again', count(), sum(cityHash64(s)) FROM t_columns_cache_runs WHERE NOT ignore(s) SETTINGS max_block_size = 65536, log_comment = '06155_runs_all_again';
+SELECT 'granules', count(), sum(cityHash64(s)) FROM t_columns_cache_runs WHERE skip = 0 SETTINGS log_comment = '06155_runs_granules';
 
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['ColumnsCacheHits'] > 0, ProfileEvents['ColumnsCacheMisses'] > 0
@@ -59,8 +68,8 @@ ORDER BY event_time_microseconds;
 
 DROP TABLE t_columns_cache_runs;
 
--- The list of the runs is memory of the entry, and is counted in its size. Here a granule is one row of an empty
--- tuple, which takes no memory by itself: a stripe of 256 granules has 128 runs of one granule, 32 bytes each.
+-- The bookkeeping of the runs is memory of the entry, and is counted in its size. Here a granule is one row of an
+-- empty tuple, which takes no memory by itself: a stripe of 256 granules has 128 runs of one granule.
 DROP TABLE IF EXISTS t_columns_cache_runs_small;
 CREATE TABLE t_columns_cache_runs_small (k UInt64, skip UInt8, e Tuple(), INDEX idx_skip skip TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k

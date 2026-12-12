@@ -299,10 +299,16 @@ protected:
     void flushPendingColumnsCacheWrites();
 
     /// Append the `rows` rows starting at row `row_begin` of the part, which `entry` holds, to the
-    /// result column at `pos`. Rows that are the whole entry, for an empty result column, are not
-    /// copied: the entry's column goes to `shared_columns`.
+    /// result column at `pos`. Rows that are a whole column of the entry, for an empty result column, are
+    /// not copied: that column goes to `shared_columns`. All the rows of several pieces of the entry, for an
+    /// empty result column, are copied into one column, which is queued to be written to the cache in their place.
     void serveRowsFromColumnsCacheEntry(
-        const ColumnsCacheEntry & entry, size_t pos, size_t row_begin, size_t rows, MutableColumns & res_columns, Columns & shared_columns) const;
+        const ColumnsCacheEntry & entry, size_t pos, size_t row_begin, size_t rows, MutableColumns & res_columns, Columns & shared_columns);
+
+    /// `serveRowsFromColumnsCacheEntry` for the rows that one column of the entry holds: `rows` rows of `cached_column`
+    /// from `offset`, which are the rows of the part from `row_begin`.
+    void serveRowsFromCachedColumn(
+        const ColumnPtr & cached_column, size_t pos, size_t row_begin, size_t offset, size_t rows, MutableColumns & res_columns, Columns & shared_columns) const;
 
     /// `serveRowsFromColumnsCacheEntry` for a read with `rows_kept_by_filter`: copies only the kept rows
     /// of the range and fills the others with defaults. Returns false, and appends nothing, when the

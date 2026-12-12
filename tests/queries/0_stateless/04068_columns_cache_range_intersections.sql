@@ -295,7 +295,7 @@ DROP TABLE t_cache_ranges;
 -- An entry holds the granules of a stripe that were read, and a read is served from the
 -- cache for the granules that are there and reads the others from disk: a partially
 -- overlapping or a spanning read both hits and misses, and the runs written by different reads
--- are merged when they overlap or touch rather than displacing each other - which is why
+-- are kept together in the entry of the stripe rather than displacing each other - which is why
 -- re-reading the older range hits in the left-overlap and right-overlap cases. Two runs with a
 -- gap between them are kept in the same entry, which is why both disjoint ranges hit when they
 -- are read again.

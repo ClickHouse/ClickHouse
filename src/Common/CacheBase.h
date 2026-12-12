@@ -208,6 +208,27 @@ public:
         return true;
     }
 
+    /// `setAndContains` for a value that the caller has made out of the one it has seen in the cache for the key,
+    /// `expected` (null if it has seen none). If the cache holds another value for the key by now - another caller
+    /// has stored its own in between - nothing is stored and `replaced` is set, so that the caller can make its
+    /// value out of the new one: of two concurrent updates of the value of a key neither is lost. A value that was
+    /// evicted in between does not count, `mapped` has what it had.
+    template <typename OnResident>
+    bool setUnlessReplacedAndContains(const Key & key, const MappedPtr & expected, const MappedPtr & mapped, bool & replaced, OnResident && on_resident)
+    {
+        [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
+        std::lock_guard lock(mutex);
+        const auto current = cache_policy->get(key);
+        replaced = current && current != expected;
+        if (replaced)
+            return false;
+        cache_policy->set(key, mapped);
+        if (!cache_policy->contains(key))
+            return false;
+        on_resident();
+        return true;
+    }
+
     /// If the value for the key is in the cache, returns it. If it is not, calls load_func() to
     /// produce it, saves the result in the cache and returns it.
     /// Only one of several concurrent threads calling getOrSet() will call load_func(),

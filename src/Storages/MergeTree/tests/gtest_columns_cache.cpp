@@ -52,7 +52,7 @@ struct TestColumn
     }
 };
 
-/// An entry of the granules [first_mark, end_mark) of a stripe of 8 granules, filled with the mark numbers.
+/// An entry of the granules [first_mark, end_mark) of a stripe, filled with the mark numbers.
 ColumnsCache::MappedPtr makeEntry(const TestColumn & c, size_t stripe, size_t first_mark, size_t end_mark)
 {
     auto column = ColumnUInt64::create();
@@ -70,6 +70,20 @@ ColumnsCache::MappedPtr makeEntry(const TestColumn & c, size_t stripe, size_t fi
     entry->rows = (end_mark - first_mark) * ROWS_PER_MARK;
     entry->key = ColumnsCacheKey{c.identity, stripe};
     return entry;
+}
+
+/// The mark numbers in the rows of the granules [first_mark, end_mark) of an entry made of `makeEntry` entries, one per
+/// granule. Nothing if the entry does not hold all the granules.
+std::vector<size_t> marksOfRows(const ColumnsCacheEntry & entry, size_t first_mark, size_t end_mark)
+{
+    std::vector<size_t> marks;
+    const bool held = entry.forEachPieceOfRows(first_mark * ROWS_PER_MARK, (end_mark - first_mark) * ROWS_PER_MARK,
+        [&](const ColumnPtr & column, size_t offset, size_t count)
+        {
+            for (size_t row = offset + 1; row < offset + count; row += ROWS_PER_MARK)
+                marks.push_back(column->getUInt(row));
+        });
+    return held ? marks : std::vector<size_t>{};
 }
 
 /// The same entry with its rows in a `ColumnSparse`, as a read of a sparsely serialized column
@@ -209,6 +223,8 @@ TEST(ColumnsCache, PartialStripesAreMerged)
     EXPECT_EQ(entry->first_mark, 2u);
     EXPECT_EQ(entry->end_mark, 8u);
     EXPECT_EQ(entry->rows, 6 * ROWS_PER_MARK);
+    EXPECT_TRUE(entry->coversMarks(2, 8));
+    EXPECT_EQ(marksOfRows(*entry, 4, 6), std::vector<size_t>({4, 5}));
 
     /// An overlapping read on the left extends it too, and the rows come out in order.
     EXPECT_GT(cache.setMany({makeEntry(c, 0, 0, 3)}, generation), 0u);
@@ -216,24 +232,33 @@ TEST(ColumnsCache, PartialStripesAreMerged)
     ASSERT_TRUE(entry);
     EXPECT_EQ(entry->first_mark, 0u);
     EXPECT_EQ(entry->end_mark, 8u);
-    ASSERT_EQ(entry->column->size(), 8 * ROWS_PER_MARK);
-    for (size_t mark = 0; mark < 8; ++mark)
-        EXPECT_EQ(entry->column->getUInt(mark * ROWS_PER_MARK + 1), mark);
+    EXPECT_EQ(entry->rows, 8 * ROWS_PER_MARK);
+    EXPECT_TRUE(entry->coversMarks(0, 8));
+    EXPECT_EQ(marksOfRows(*entry, 0, 8), std::vector<size_t>({0, 1, 2, 3, 4, 5, 6, 7}));
     EXPECT_EQ(cache.count(), 1u);
 }
 
-TEST(ColumnsCache, DisjointRunsOfStripeAreKept)
+TEST(ColumnsCache, RunsOfStripeAreKeptAsPieces)
 {
     auto cache = makeCache();
     TestColumn c(UUIDHelpers::generateV4(), "part_1", "col");
     const auto generation = cache.getInvalidationGeneration(c.table_uuid);
 
     /// Granules [0, 2) and then [6, 8) of stripe 0: both are kept, and the granules between them are not held.
-    EXPECT_GT(cache.setMany({makeEntry(c, 0, 0, 2)}, generation), 0u);
-    EXPECT_GT(cache.setMany({makeEntry(c, 0, 6, 8)}, generation), 0u);
+    /// The rows are not copied: the pieces of the entry are the entries that the reads wrote.
+    auto first = makeEntry(c, 0, 0, 2);
+    auto second = makeEntry(c, 0, 6, 8);
+    EXPECT_GT(cache.setMany({first}, generation), 0u);
+    EXPECT_EQ(getOne(cache, c, 0).get(), first.get());
+    /// The budget of the query is charged with what the write brings into the cache, not with the pieces it has.
+    EXPECT_EQ(cache.setMany({second}, generation), ColumnsCacheWeightFunction{}(*second));
     auto entry = getOne(cache, c, 0);
     ASSERT_TRUE(entry);
     EXPECT_EQ(cache.count(), 1u);
+    EXPECT_FALSE(entry->column);
+    ASSERT_EQ(entry->pieces.size(), 2u);
+    EXPECT_EQ(entry->pieces[0].get(), first.get());
+    EXPECT_EQ(entry->pieces[1].get(), second.get());
     EXPECT_EQ(entry->numRuns(), 2u);
     EXPECT_TRUE(entry->coversMarks(0, 2));
     EXPECT_TRUE(entry->coversMarks(6, 8));
@@ -242,58 +267,191 @@ TEST(ColumnsCache, DisjointRunsOfStripeAreKept)
     EXPECT_EQ(entry->first_mark, 0u);
     EXPECT_EQ(entry->end_mark, 8u);
     EXPECT_EQ(entry->rows, 4 * ROWS_PER_MARK);
-    ASSERT_EQ(entry->column->size(), 4 * ROWS_PER_MARK);
 
-    /// The list of the runs is memory of the entry: it is in its weight, and so in the size of the cache.
-    EXPECT_GE(entry->runs.capacity(), 2u);
+    /// The pieces are memory of the entry: they are in its weight, and so in the size of the cache.
     EXPECT_EQ(ColumnsCacheWeightFunction{}(*entry),
-        entry->column->allocatedBytes() + entry->runs.capacity() * sizeof(ColumnsCacheEntry::Run) + ColumnsCacheWeightFunction::COLUMNS_CACHE_OVERHEAD);
+        first->column->allocatedBytes() + second->column->allocatedBytes() + 2 * ColumnsCacheWeightFunction::PIECE_OVERHEAD
+            + entry->pieces.capacity() * sizeof(ColumnsCache::MappedPtr) + ColumnsCacheWeightFunction::COLUMNS_CACHE_OVERHEAD);
     EXPECT_EQ(cache.sizeInBytes(), ColumnsCacheWeightFunction{}(*entry));
 
-    /// The rows of a run are found by their numbers in the part; rows of granules that are not held are not.
-    EXPECT_EQ(entry->findRows(0, 2 * ROWS_PER_MARK), std::optional<size_t>(0));
-    EXPECT_EQ(entry->findRows(6 * ROWS_PER_MARK, ROWS_PER_MARK), std::optional<size_t>(2 * ROWS_PER_MARK));
-    EXPECT_EQ(entry->findRows(7 * ROWS_PER_MARK, ROWS_PER_MARK), std::optional<size_t>(3 * ROWS_PER_MARK));
-    EXPECT_FALSE(entry->findRows(ROWS_PER_MARK, 2 * ROWS_PER_MARK));
-    EXPECT_FALSE(entry->findRows(3 * ROWS_PER_MARK, ROWS_PER_MARK));
-    EXPECT_EQ(entry->column->getUInt(2 * ROWS_PER_MARK), 6u);
+    /// The rows of a piece are found by their numbers in the part; rows of granules that are not held are not.
+    EXPECT_EQ(marksOfRows(*entry, 0, 2), std::vector<size_t>({0, 1}));
+    EXPECT_EQ(marksOfRows(*entry, 6, 7), std::vector<size_t>({6}));
+    EXPECT_EQ(marksOfRows(*entry, 7, 8), std::vector<size_t>({7}));
+    EXPECT_TRUE(marksOfRows(*entry, 1, 3).empty());
+    EXPECT_TRUE(marksOfRows(*entry, 3, 4).empty());
 
     /// A granule it holds adds nothing and is not charged.
     EXPECT_EQ(cache.setMany({makeEntry(c, 0, 6, 7)}, generation), 0u);
+    EXPECT_EQ(getOne(cache, c, 0).get(), entry.get());
 
-    /// Several runs in one write: [2, 3) joins the run [0, 2), and [4, 5) is a run of its own.
+    /// Several runs in one write: [2, 3) follows the piece [0, 2) without a gap, and [4, 5) is apart from the others.
+    /// Granules of pieces that follow one another are held together.
     EXPECT_GT(cache.setMany({makeEntry(c, 0, 4, 5), makeEntry(c, 0, 2, 3)}, generation), 0u);
     entry = getOne(cache, c, 0);
     ASSERT_TRUE(entry);
-    EXPECT_EQ(entry->numRuns(), 3u);
+    EXPECT_EQ(entry->numRuns(), 4u);
+    EXPECT_EQ(entry->pieces[0].get(), first.get());
+    EXPECT_EQ(entry->pieces[3].get(), second.get());
     EXPECT_TRUE(entry->coversMarks(0, 3));
     EXPECT_TRUE(entry->coversMarks(4, 5));
     EXPECT_TRUE(entry->coversMarks(6, 8));
     EXPECT_FALSE(entry->coversMarks(0, 4));
-    const std::vector<size_t> held_marks{0, 1, 2, 4, 6, 7};
-    ASSERT_EQ(entry->column->size(), held_marks.size() * ROWS_PER_MARK);
-    for (size_t i = 0; i < held_marks.size(); ++i)
-        EXPECT_EQ(entry->column->getUInt(i * ROWS_PER_MARK + 1), held_marks[i]);
+    EXPECT_FALSE(entry->coversMarks(3, 5));
+    EXPECT_EQ(marksOfRows(*entry, 0, 3), std::vector<size_t>({0, 1, 2}));
+    EXPECT_EQ(marksOfRows(*entry, 1, 3), std::vector<size_t>({1, 2}));
+    EXPECT_TRUE(marksOfRows(*entry, 2, 5).empty());
+    EXPECT_EQ(cache.sizeInBytes(), ColumnsCacheWeightFunction{}(*entry));
 
-    /// The granules between the runs make it one run.
-    EXPECT_GT(cache.setMany({makeEntry(c, 0, 5, 6), makeEntry(c, 0, 3, 4)}, generation), 0u);
+    /// A run that has granules of the pieces: it replaces the pieces that it holds whole, [2, 3) and [4, 5), and gives
+    /// the granules that the piece it overlaps, [0, 2), does not have. They are a copy: the entry of the reader stays
+    /// as it is, and so does the piece [0, 2), which readers can hold.
+    auto overlapping = makeEntry(c, 0, 1, 5);
+    EXPECT_GT(cache.setMany({overlapping}, generation), 0u);
     entry = getOne(cache, c, 0);
     ASSERT_TRUE(entry);
-    EXPECT_TRUE(entry->runs.empty());
-    EXPECT_EQ(entry->first_mark, 0u);
-    EXPECT_EQ(entry->end_mark, 8u);
-    ASSERT_EQ(entry->column->size(), 8 * ROWS_PER_MARK);
-    for (size_t mark = 0; mark < 8; ++mark)
-        EXPECT_EQ(entry->column->getUInt(mark * ROWS_PER_MARK + 1), mark);
-    EXPECT_EQ(cache.count(), 1u);
+    ASSERT_EQ(entry->numRuns(), 3u);
+    EXPECT_EQ(entry->pieces[0].get(), first.get());
+    EXPECT_NE(entry->pieces[1].get(), overlapping.get());
+    EXPECT_EQ(entry->pieces[1]->first_mark, 2u);
+    EXPECT_EQ(entry->pieces[1]->end_mark, 5u);
+    EXPECT_EQ(entry->pieces[1]->column->size(), 3 * ROWS_PER_MARK);
+    EXPECT_EQ(overlapping->column->size(), 4 * ROWS_PER_MARK);
+    EXPECT_EQ(marksOfRows(*entry, 0, 5), std::vector<size_t>({0, 1, 2, 3, 4}));
+    EXPECT_FALSE(entry->coversMarks(0, 6));
+    EXPECT_EQ(entry->rows, 7 * ROWS_PER_MARK);
+    EXPECT_EQ(cache.sizeInBytes(), ColumnsCacheWeightFunction{}(*entry));
 
-    /// A read of a whole stripe is stored as it is, also over an entry of several runs.
+    /// The granule that was missing makes the pieces the whole stripe. They stay pieces: the cache copies no rows.
+    EXPECT_GT(cache.setMany({makeEntry(c, 0, 5, 6)}, generation), 0u);
+    entry = getOne(cache, c, 0);
+    ASSERT_TRUE(entry);
+    EXPECT_EQ(entry->numRuns(), 4u);
+    EXPECT_TRUE(entry->coversMarks(0, 8));
+    EXPECT_EQ(marksOfRows(*entry, 0, 8), std::vector<size_t>({0, 1, 2, 3, 4, 5, 6, 7}));
+    EXPECT_EQ(cache.sizeInBytes(), ColumnsCacheWeightFunction{}(*entry));
+
+    /// A reader that has copied the rows of several pieces into one column writes it: it takes the place of these
+    /// pieces, though it adds no granule.
+    auto three_pieces = makeEntry(c, 0, 0, 6);
+    EXPECT_EQ(cache.setMany({three_pieces}, generation), ColumnsCacheWeightFunction{}(*three_pieces));
+    entry = getOne(cache, c, 0);
+    ASSERT_TRUE(entry);
+    ASSERT_EQ(entry->numRuns(), 2u);
+    EXPECT_EQ(entry->pieces[0].get(), three_pieces.get());
+    EXPECT_EQ(entry->pieces[1].get(), second.get());
+    EXPECT_EQ(marksOfRows(*entry, 0, 8), std::vector<size_t>({0, 1, 2, 3, 4, 5, 6, 7}));
+    EXPECT_EQ(cache.sizeInBytes(), ColumnsCacheWeightFunction{}(*entry));
+
+    /// A column with the granules of one piece, or of a part of the pieces, has nothing for the cache.
+    EXPECT_EQ(cache.setMany({makeEntry(c, 0, 0, 6)}, generation), 0u);
+    EXPECT_EQ(cache.setMany({makeEntry(c, 0, 6, 8)}, generation), 0u);
+    EXPECT_EQ(cache.setMany({makeEntry(c, 0, 1, 7)}, generation), 0u);
+    EXPECT_EQ(getOne(cache, c, 0).get(), entry.get());
+
+    /// The granules of the whole stripe in one column.
+    auto one_column = makeEntry(c, 0, 0, 8);
+    EXPECT_GT(cache.setMany({one_column}, generation), 0u);
+    EXPECT_EQ(getOne(cache, c, 0).get(), one_column.get());
+    EXPECT_EQ(cache.count(), 1u);
+    EXPECT_EQ(cache.sizeInBytes(), ColumnsCacheWeightFunction{}(*one_column));
+    EXPECT_EQ(cache.setMany({makeEntry(c, 0, 0, 8)}, generation), 0u);
+    EXPECT_EQ(getOne(cache, c, 0).get(), one_column.get());
+
+    /// A read of a whole stripe is stored as it is, also over an entry of several pieces.
     EXPECT_GT(cache.setMany({makeEntry(c, 1, 8, 9)}, generation), 0u);
     EXPECT_GT(cache.setMany({makeEntry(c, 1, 12, 13)}, generation), 0u);
     EXPECT_EQ(getOne(cache, c, 1)->numRuns(), 2u);
     auto whole = makeEntry(c, 1, 8, 16);
     EXPECT_GT(cache.setMany({whole}, generation), 0u);
     EXPECT_EQ(getOne(cache, c, 1).get(), whole.get());
+}
+
+TEST(ColumnsCache, ConcurrentWritesOfStripeKeepTheGranulesOfBoth)
+{
+    /// Readers of different granules of one stripe write it at the same time. Here the write of another reader
+    /// lands between the merge of a write with the entry of the cache and its insertion, which `setMany` does
+    /// outside the locks: the write is merged again, with what that reader has stored, and does not replace it.
+    auto cache = makeCache();
+    TestColumn c(UUIDHelpers::generateV4(), "part_1", "col");
+    const auto generation = cache.getInvalidationGeneration(c.table_uuid);
+
+    size_t staged = 0;
+    ColumnsCache::MappedPtr entry_of_another_reader;
+    cache.on_entries_staged_for_test = [&]
+    {
+        /// In the first pass of the write of the test: not in the write made here, and not in its next pass.
+        if (++staged == 1)
+            EXPECT_GT(cache.setMany({entry_of_another_reader}, generation), 0u);
+    };
+
+    const auto held_marks = [&]
+    {
+        std::vector<size_t> marks;
+        auto entry = getOne(cache, c, 0);
+        for (size_t mark = 0; entry && mark < 8; ++mark)
+            if (marksOfRows(*entry, mark, mark + 1) == std::vector<size_t>({mark}))
+                marks.push_back(mark);
+        return marks;
+    };
+
+    /// The cache has nothing of stripe 0. The stripe of the batch that nobody else writes is stored in the first pass.
+    entry_of_another_reader = makeEntry(c, 0, 6, 8);
+    auto whole = makeEntry(c, 1, 8, 16);
+    std::vector<bool> resident;
+    EXPECT_GT(cache.setMany({makeEntry(c, 0, 0, 2), whole}, generation, &resident), 0u);
+    EXPECT_EQ(staged, 3u);
+    EXPECT_EQ(resident, std::vector<bool>({true, true}));
+    EXPECT_EQ(cache.count(), 2u);
+    EXPECT_EQ(getOne(cache, c, 0)->numRuns(), 2u);
+    EXPECT_EQ(held_marks(), std::vector<size_t>({0, 1, 6, 7}));
+    EXPECT_EQ(getOne(cache, c, 1).get(), whole.get());
+
+    /// The cache has an entry of the stripe, and the granules of the two writes are next to each other.
+    staged = 0;
+    entry_of_another_reader = makeEntry(c, 0, 4, 5);
+    EXPECT_GT(cache.setMany({makeEntry(c, 0, 3, 4)}, generation, &resident), 0u);
+    EXPECT_EQ(staged, 3u);
+    EXPECT_EQ(resident, std::vector<bool>({true}));
+    EXPECT_EQ(getOne(cache, c, 0)->numRuns(), 4u);
+    EXPECT_TRUE(getOne(cache, c, 0)->coversMarks(3, 5));
+    EXPECT_EQ(held_marks(), std::vector<size_t>({0, 1, 3, 4, 6, 7}));
+
+    /// The other reader writes the same granule: the write adds nothing to it, and the cache holds its granule.
+    staged = 0;
+    entry_of_another_reader = makeEntry(c, 0, 2, 3);
+    EXPECT_EQ(cache.setMany({makeEntry(c, 0, 2, 3)}, generation, &resident), 0u);
+    EXPECT_EQ(staged, 2u);
+    EXPECT_EQ(resident, std::vector<bool>({true}));
+    EXPECT_EQ(getOne(cache, c, 0)->numRuns(), 5u);
+    EXPECT_EQ(held_marks(), std::vector<size_t>({0, 1, 2, 3, 4, 6, 7}));
+
+    /// A reader that has the rows of several pieces in one column, and the other reader adds the last granule
+    /// of the stripe: the column takes the place of the pieces in the entry that has that granule.
+    staged = 0;
+    entry_of_another_reader = makeEntry(c, 0, 5, 6);
+    auto four_pieces = makeEntry(c, 0, 0, 4);
+    EXPECT_GT(cache.setMany({four_pieces}, generation, &resident), 0u);
+    EXPECT_EQ(staged, 3u);
+    EXPECT_EQ(resident, std::vector<bool>({true}));
+    ASSERT_EQ(getOne(cache, c, 0)->numRuns(), 4u);
+    EXPECT_EQ(getOne(cache, c, 0)->pieces[0].get(), four_pieces.get());
+    EXPECT_EQ(getOne(cache, c, 0)->pieces[2].get(), entry_of_another_reader.get());
+    EXPECT_TRUE(getOne(cache, c, 0)->coversMarks(0, 8));
+    EXPECT_EQ(held_marks(), std::vector<size_t>({0, 1, 2, 3, 4, 5, 6, 7}));
+
+    /// Both readers have the rows of the whole stripe in one column: the one that is stored first stays.
+    staged = 0;
+    entry_of_another_reader = makeEntry(c, 0, 0, 8);
+    EXPECT_EQ(cache.setMany({makeEntry(c, 0, 0, 8)}, generation, &resident), 0u);
+    EXPECT_EQ(staged, 2u);
+    EXPECT_EQ(resident, std::vector<bool>({true}));
+    EXPECT_EQ(getOne(cache, c, 0).get(), entry_of_another_reader.get());
+    EXPECT_EQ(held_marks(), std::vector<size_t>({0, 1, 2, 3, 4, 5, 6, 7}));
+
+    cache.on_entries_staged_for_test = nullptr;
+    EXPECT_EQ(cache.count(), 2u);
+    EXPECT_EQ(cache.sizeInBytes(), ColumnsCacheWeightFunction{}(*getOne(cache, c, 0)) + ColumnsCacheWeightFunction{}(*whole));
 }
 
 TEST(ColumnsCache, RemovePartDropsOnlyItsEntries)
@@ -508,23 +666,24 @@ TEST(ColumnsCache, StaleWriteLeavesAFreshWriteOfTheSameKeyAlone)
     EXPECT_FALSE(cache.containsPart(c.table_uuid, "part_1"));
 }
 
-TEST(ColumnsCache, AdjacentRunsOfDifferentRepresentationsMerge)
+TEST(ColumnsCache, PiecesOfDifferentRepresentationsAreKept)
 {
     /// The copy a read accumulates for the cache is a clone of the column the read produced, so
     /// the same column of the same part reaches the cache as a `ColumnSparse` under one set of
-    /// settings and as a full column under another - the case
-    /// `MergeTreeReaderWide::serveRowsFromColumnsCache` handles when it serves rows. Two adjacent
-    /// runs of a stripe have to merge across that difference: a full column cannot take rows
-    /// from a `ColumnSparse`.
+    /// settings and as a full column under another. Each is a piece of the entry of the stripe
+    /// as it is, and so is the part of one that the other does not have; the reader that serves
+    /// the rows brings them to the representation of its result, see
+    /// `IMergeTreeReader::serveRowsFromColumnsCacheEntry`.
     auto cache = makeCache();
-    const auto expect_whole_stripe = [](const ColumnsCache::MappedPtr & entry)
+    const auto expect_whole_stripe = [](const ColumnsCache::MappedPtr & entry, const std::vector<bool> & sparse_pieces)
     {
         ASSERT_TRUE(entry);
         EXPECT_EQ(entry->first_mark, 0u);
         EXPECT_EQ(entry->end_mark, 8u);
-        ASSERT_EQ(entry->column->size(), 8 * ROWS_PER_MARK);
-        for (size_t mark = 0; mark < 8; ++mark)
-            EXPECT_EQ(entry->column->getUInt(mark * ROWS_PER_MARK + 1), mark);
+        EXPECT_EQ(marksOfRows(*entry, 0, 8), std::vector<size_t>({0, 1, 2, 3, 4, 5, 6, 7}));
+        ASSERT_EQ(entry->pieces.size(), sparse_pieces.size());
+        for (size_t i = 0; i < sparse_pieces.size(); ++i)
+            EXPECT_EQ(entry->pieces[i]->column->isSparse(), sparse_pieces[i]);
     };
 
     /// A full run extended by a sparse one.
@@ -532,21 +691,21 @@ TEST(ColumnsCache, AdjacentRunsOfDifferentRepresentationsMerge)
     const auto full_first_generation = cache.getInvalidationGeneration(full_first.table_uuid);
     EXPECT_GT(cache.setMany({makeEntry(full_first, 0, 0, 4)}, full_first_generation), 0u);
     EXPECT_GT(cache.setMany({makeSparseEntry(full_first, 0, 4, 8)}, full_first_generation), 0u);
-    expect_whole_stripe(getOne(cache, full_first, 0));
+    expect_whole_stripe(getOne(cache, full_first, 0), {false, true});
 
-    /// And a sparse run extended by a full one.
+    /// And a sparse run extended by a full one that has some of its granules: the others are a copy.
     TestColumn sparse_first(UUIDHelpers::generateV4(), "part_1", "col");
     const auto sparse_first_generation = cache.getInvalidationGeneration(sparse_first.table_uuid);
     EXPECT_GT(cache.setMany({makeSparseEntry(sparse_first, 0, 0, 4)}, sparse_first_generation), 0u);
-    EXPECT_GT(cache.setMany({makeEntry(sparse_first, 0, 4, 8)}, sparse_first_generation), 0u);
-    expect_whole_stripe(getOne(cache, sparse_first, 0));
+    EXPECT_GT(cache.setMany({makeEntry(sparse_first, 0, 2, 8)}, sparse_first_generation), 0u);
+    expect_whole_stripe(getOne(cache, sparse_first, 0), {true, false});
 
-    /// The run on the left of the resident one goes through the same copy.
+    /// The run on the left of the resident one, sparse, with some granules of the resident one.
     TestColumn on_the_left(UUIDHelpers::generateV4(), "part_1", "col");
     const auto on_the_left_generation = cache.getInvalidationGeneration(on_the_left.table_uuid);
     EXPECT_GT(cache.setMany({makeEntry(on_the_left, 0, 4, 8)}, on_the_left_generation), 0u);
-    EXPECT_GT(cache.setMany({makeSparseEntry(on_the_left, 0, 0, 4)}, on_the_left_generation), 0u);
-    expect_whole_stripe(getOne(cache, on_the_left, 0));
+    EXPECT_GT(cache.setMany({makeSparseEntry(on_the_left, 0, 0, 6)}, on_the_left_generation), 0u);
+    expect_whole_stripe(getOne(cache, on_the_left, 0), {true, false});
 }
 
 TEST(ColumnsCache, IndexIsErasedForAPartWhoseEntriesAreAllGone)

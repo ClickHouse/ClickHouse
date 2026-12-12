@@ -863,19 +863,72 @@ IColumn::MutablePtr & IMergeTreeReader::takeColumnForAppending(MutableColumns & 
 }
 
 void IMergeTreeReader::serveRowsFromColumnsCacheEntry(
-    const ColumnsCacheEntry & entry, size_t pos, size_t row_begin, size_t rows, MutableColumns & res_columns, Columns & shared_columns) const
+    const ColumnsCacheEntry & entry, size_t pos, size_t row_begin, size_t rows, MutableColumns & res_columns, Columns & shared_columns)
 {
-    const IColumn & cached_column = *entry.column;
-    const auto offset_of_rows = entry.findRows(row_begin, rows);
-    if (!offset_of_rows || *offset_of_rows + rows > cached_column.size())
+    /// All the rows of several pieces of the entry, which different reads have written, see `ColumnsCacheEntry::pieces`.
+    /// The read copies them into one column anyway. That column is written to the cache in place of these pieces
+    /// and shared with it, as the column of an entry that is served whole is: the next read of the rows copies nothing.
+    if (entry.pieces.size() > 1 && !res_columns[pos] && !shared_columns[pos] && !rows_kept_by_filter
+        && columns_cache_writes_possible && canWriteToColumnsCache())
+    {
+        const auto first = std::partition_point(
+            entry.pieces.begin(), entry.pieces.end(), [&](const auto & piece) { return piece->row_begin < row_begin; });
+        auto last = first;
+        size_t row = row_begin;
+        while (last != entry.pieces.end() && (*last)->row_begin == row && row + (*last)->rows <= row_begin + rows)
+        {
+            row += (*last)->rows;
+            ++last;
+        }
+
+        if (row == row_begin + rows && last - first > 1)
+        {
+            /// The structure of the first piece, as if the others were appended to it one by one; a full column
+            /// cannot take rows from a `ColumnSparse`, see `serveRowsFromCachedColumn`.
+            auto column = (*first)->column->cloneEmpty();
+            column->reserve(rows);
+            const bool to_sparse = column->isSparse();
+            for (auto it = first; it != last; ++it)
+            {
+                ColumnPtr piece_column = (*it)->column;
+                if (!to_sparse && piece_column->isSparse())
+                    piece_column = piece_column->convertToFullColumnIfSparse();
+                column->insertRangeFrom(*piece_column, 0, (*it)->rows);
+            }
+            column->shrinkToFit();
+
+            ColumnPtr one_column = std::move(column);
+            addPendingColumnsCacheEntry(pos, (*first)->first_mark, (*(last - 1))->end_mark, one_column);
+            shared_columns[pos] = std::move(one_column);
+            return;
+        }
+    }
+
+    /// The rows are in one piece of the entry, or in several that follow one another.
+    size_t row = row_begin;
+    const bool held = entry.forEachPieceOfRows(row_begin, rows, [&](const ColumnPtr & cached_column, size_t offset, size_t count)
+    {
+        if (offset + count > cached_column->size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Columns cache entry of column {} of part {} has {} rows in a piece that is to give rows [{}, {})",
+                requested_column_names[pos], columns_cache_part_name, cached_column->size(), offset, offset + count);
+        serveRowsFromCachedColumn(cached_column, pos, row, offset, count, res_columns, shared_columns);
+        row += count;
+    });
+    if (!held)
     {
         const auto last_run = entry.getRun(entry.numRuns() - 1);
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Columns cache entry of column {} of part {} holds {} rows of [{}, {}) in {} runs of granules, but rows [{}, {}) are requested",
             requested_column_names[pos], columns_cache_part_name,
-            cached_column.size(), entry.row_begin, last_run.row_begin + last_run.rows, entry.numRuns(), row_begin, row_begin + rows);
+            entry.rows, entry.row_begin, last_run.row_begin + last_run.rows, entry.numRuns(), row_begin, row_begin + rows);
     }
-    const size_t offset = *offset_of_rows;
+}
+
+void IMergeTreeReader::serveRowsFromCachedColumn(
+    const ColumnPtr & cached_column_ptr, size_t pos, size_t row_begin, size_t offset, size_t rows, MutableColumns & res_columns, Columns & shared_columns) const
+{
+    const IColumn & cached_column = *cached_column_ptr;
 
     const bool whole_entry_to_empty_column = !res_columns[pos] && !shared_columns[pos] && offset == 0 && rows == cached_column.size();
     if (rows_kept_by_filter && !whole_entry_to_empty_column
@@ -896,7 +949,7 @@ void IMergeTreeReader::serveRowsFromColumnsCacheEntry(
         /// Rows that are the whole entry are the cached column itself, shared with the cache;
         /// other rows are a copy, which the read may go on to modify.
         if (offset == 0 && rows == cached_column.size())
-            shared_columns[pos] = entry.column;
+            shared_columns[pos] = cached_column_ptr;
         else
             res_columns[pos] = IColumn::mutate(cached_column.cut(offset, rows));
         return;

@@ -234,7 +234,7 @@ StorageSystemColumnsCache::StorageSystemColumnsCache(const StorageID & table_id_
         {"row_begin", make_intrusive<DataTypeUInt64>(), "Starting row index of the cached range (inclusive)."},
         {"row_end", make_intrusive<DataTypeUInt64>(), "Ending row index of the cached range (exclusive)."},
         {"rows", make_intrusive<DataTypeUInt64>(), "Number of rows in the cached range (`row_end - row_begin`)."},
-        {"bytes", make_intrusive<DataTypeUInt64>(), "Memory the entry retains, in bytes: the allocated size of the cached column plus a small per-entry overhead. This is the quantity the cache is bounded by, so the sum of this column over all entries stays within `columns_cache_size`. It can be larger than the logical size of the rows, because a column keeps the capacity it was allocated with. The memory of an entry that holds several ranges of a stripe is divided among them by their rows."}
+        {"bytes", make_intrusive<DataTypeUInt64>(), "Memory the entry retains, in bytes: the allocated size of the cached column plus a small per-entry overhead. This is the quantity the cache is bounded by, so the sum of this column over all entries stays within `columns_cache_size`. It can be larger than the logical size of the rows, because a column keeps the capacity it was allocated with. An entry that holds several ranges of a stripe is shown as one row per range, each with the memory of its own column."}
     };
 
     storage_metadata.setColumns(columns);
