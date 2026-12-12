@@ -110,7 +110,6 @@ public:
         SelectQueryInfo & query_info,
         ContextPtr context_)
         : ReadFromStreamLikeEngine{column_names_, storage_snapshot_, query_info.storage_limits, context_}
-        , column_names{column_names_}
         , storage{storage_}
         , storage_snapshot{storage_snapshot_}
     {
@@ -136,7 +135,7 @@ private:
         {
             LOG_WARNING(file_log.log, "There is a idle table named {}, no files need to parse.", getName());
             Block header;
-            auto column_names_and_types = storage_snapshot->getColumnsByNames(GetColumnsOptions::All, column_names);
+            auto column_names_and_types = storage_snapshot->getColumnsByNames(GetColumnsOptions::All, columns_to_read);
             for (const auto & [name, type] : column_names_and_types)
                 header.insert(ColumnWithTypeAndName(type, name));
             return Pipe(std::make_unique<NullSource>(std::make_shared<const Block>(header)));
@@ -157,7 +156,7 @@ private:
                 file_log,
                 storage_snapshot,
                 modified_context,
-                column_names,
+                columns_to_read,
                 file_log.getMaxBlockSize(),
                 file_log.getPollTimeoutMillisecond(),
                 stream_number,
@@ -169,7 +168,6 @@ private:
         return Pipe::unitePipes(std::move(pipes));
     }
 
-    const Names column_names;
     StoragePtr storage;
     StorageSnapshotPtr storage_snapshot;
 };
