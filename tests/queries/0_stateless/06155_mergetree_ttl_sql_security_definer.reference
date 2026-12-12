@@ -1,5 +1,6 @@
 -- merges run the TTL as the definer
 1
+HAVE_DEPENDENT_OBJECTS
 ACCESS_DENIED
 20
 17
@@ -42,13 +43,17 @@ ACCESS_DENIED
 17
 -- a definer cannot be dropped while a table uses it
 HAVE_DEPENDENT_OBJECTS
-HAVE_DEPENDENT_OBJECTS
 dropped
 HAVE_DEPENDENT_OBJECTS
 dropped
 -- ReplicatedMergeTree keeps the definer in the local metadata
+HAVE_DEPENDENT_OBJECTS
+dropped
 1
 1
 17
 -- DROP TABLE releases the definer
 dropped
+1
+1
+0

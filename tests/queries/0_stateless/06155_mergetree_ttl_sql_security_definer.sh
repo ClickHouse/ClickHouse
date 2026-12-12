@@ -30,7 +30,7 @@ cleanup()
         $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ${db}.$t SYNC" 2>/dev/null
     done
     $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${db}_ord SYNC" 2>/dev/null
-    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${u}_def, ${u}_ins, ${u}_alt, ${u}_ord" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${u}_def, ${u}_ins, ${u}_alt, ${u}_ord, ${u}_eph, '${u}_eph:definer'" 2>/dev/null
 }
 trap cleanup EXIT
 
@@ -79,6 +79,7 @@ $CLICKHOUSE_CLIENT -q "
 echo "-- merges run the TTL as the definer"
 create_probes t1 "min_bytes_for_wide_part = 0"
 has_definer t1 "${u}_def"
+expect_error HAVE_DEPENDENT_OBJECTS "" $CLICKHOUSE_CLIENT -q "DROP USER ${u}_def"
 $CLICKHOUSE_CLIENT -q "REVOKE SELECT ON ${db}.src FROM ${u}_def"
 $CLICKHOUSE_CLIENT -q "SYSTEM START TTL MERGES t1"
 expect_error ACCESS_DENIED "${db}.src" $CLICKHOUSE_CLIENT -q "OPTIMIZE TABLE t1 FINAL"
@@ -198,7 +199,6 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM t7"
 $CLICKHOUSE_CLIENT -q "GRANT SELECT ON ${db}.src TO ${u}_def"
 
 echo "-- a definer cannot be dropped while a table uses it"
-expect_error HAVE_DEPENDENT_OBJECTS "" $CLICKHOUSE_CLIENT -q "DROP USER ${u}_def"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE t8 $probes ENGINE = MergeTree ORDER BY id"
 $CLICKHOUSE_CLIENT -q "ALTER TABLE t8 MODIFY DEFINER = ${u}_alt"
 expect_error HAVE_DEPENDENT_OBJECTS "" $CLICKHOUSE_CLIENT -q "DROP USER ${u}_alt"
@@ -217,8 +217,10 @@ $CLICKHOUSE_CLIENT -q "
     SETTINGS ttl_only_drop_parts = 0, min_bytes_for_wide_part = 0 DEFINER = ${u}_ins SQL SECURITY DEFINER;
     SYSTEM STOP TTL MERGES r9;
     INSERT INTO r9 (id) SELECT number FROM numbers(20);
-    ALTER TABLE r9 MODIFY DEFINER = ${u}_def;
 "
+expect_error HAVE_DEPENDENT_OBJECTS "" $CLICKHOUSE_CLIENT -q "DROP USER ${u}_ins"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE r9 MODIFY DEFINER = ${u}_def"
+$CLICKHOUSE_CLIENT -q "DROP USER ${u}_ins" && echo "dropped"
 has_definer r9 "${u}_def"
 $CLICKHOUSE_CLIENT -q "DETACH TABLE r9"
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE r9"
@@ -232,3 +234,15 @@ for t in $($CLICKHOUSE_CLIENT -q "SELECT name FROM system.tables WHERE database 
     $CLICKHOUSE_CLIENT -q "DROP TABLE $t SYNC"
 done
 $CLICKHOUSE_CLIENT -q "DROP USER ${u}_def" && echo "dropped"
+# The definer of an ephemeral user is stored as a copy, which is removed when no table uses it any more.
+$CLICKHOUSE_CLIENT -q "
+    CREATE USER ${u}_eph IN memory;
+    CREATE TABLE t10 (id UInt32) ENGINE = MergeTree ORDER BY id DEFINER = ${u}_eph SQL SECURITY DEFINER;
+    CREATE TABLE r10 (id UInt32) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/rmt_ttl_definer_eph', 'r1') ORDER BY id
+    DEFINER = ${u}_eph SQL SECURITY DEFINER;
+    SELECT count() FROM system.users WHERE name = '${u}_eph:definer';
+    DROP TABLE t10 SYNC;
+    SELECT count() FROM system.users WHERE name = '${u}_eph:definer';
+    DROP TABLE r10 SYNC;
+    SELECT count() FROM system.users WHERE name = '${u}_eph:definer';
+"
