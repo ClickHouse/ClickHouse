@@ -103,3 +103,53 @@ def test_counter_going_backwards(start_cluster):
     assert async_metric("OSContextSwitches") == 0
     assert async_metric("OSProcessesCreated") == 7
     assert async_metric("OSUserTime") > 0
+
+
+FAKE_CPU_STAT = "/tmp/fake_cpu_stat"
+
+
+def write_cpu_stat(nr_throttled, throttled_usec):
+    # cgroup v2 `cpu.stat` with the `cpu` controller enabled.
+    content = (
+        f"usage_usec 1000000\nuser_usec 600000\nsystem_usec 400000\n"
+        f"nr_periods 1000\nnr_throttled {nr_throttled}\nthrottled_usec {throttled_usec}\n"
+        f"nr_bursts 0\nburst_usec 0\n"
+    )
+    node.exec_in_container(
+        ["bash", "-c", f"printf '%s' '{content}' > {FAKE_CPU_STAT}"], user="root"
+    )
+
+
+def test_cgroup_cpu_throttling(start_cluster):
+    cgroup = node.exec_in_container(
+        ["bash", "-c", "grep '^0::' /proc/self/cgroup || true"]
+    ).strip()
+    if not cgroup:
+        pytest.skip("cgroup v2 is not used")
+    cpu_stat = os.path.normpath(f"/sys/fs/cgroup/{cgroup[len('0::'):]}/cpu.stat")
+
+    write_cpu_stat(nr_throttled=10, throttled_usec=50000)
+
+    node.stop_clickhouse()
+    node.exec_in_container(["mount", "--bind", FAKE_CPU_STAT, cpu_stat], user="root")
+    try:
+        node.start_clickhouse()
+    finally:
+        node.exec_in_container(["umount", "--lazy", cpu_stat], user="root")
+
+    # Throttling advances.
+    write_cpu_stat(nr_throttled=25, throttled_usec=80000)
+    node.query("SYSTEM RELOAD ASYNCHRONOUS METRICS")
+    assert async_metric("CGroupCPUThrottledPeriods") == 15
+    assert async_metric("CGroupCPUThrottledTime") > 0
+
+    # No throttling in the interval, as without a CPU quota.
+    node.query("SYSTEM RELOAD ASYNCHRONOUS METRICS")
+    assert async_metric("CGroupCPUThrottledPeriods") == 0
+    assert async_metric("CGroupCPUThrottledTime") == 0
+
+    # A counter that goes backwards (another cgroup) does not wrap around.
+    write_cpu_stat(nr_throttled=5, throttled_usec=1000)
+    node.query("SYSTEM RELOAD ASYNCHRONOUS METRICS")
+    assert async_metric("CGroupCPUThrottledPeriods") == 0
+    assert async_metric("CGroupCPUThrottledTime") == 0
