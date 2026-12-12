@@ -44,8 +44,11 @@ std::function<void()> makeGridBuildCancellationCheck()
         /// Runs for every candidate polygon on all threads of the build: look the query up at most once per period on each thread.
         static constexpr UInt64 query_check_period_ns = 10'000'000;
         thread_local UInt32 calls_until_clock = 0;
-        if (calls_until_clock--)
+        if (calls_until_clock)
+        {
+            --calls_until_clock;
             return;
+        }
         calls_until_clock = 7;
         thread_local UInt64 next_query_check_ns = 0;
         const UInt64 now_ns = clock_gettime_ns(CLOCK_MONOTONIC_COARSE);
