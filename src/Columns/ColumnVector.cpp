@@ -388,8 +388,8 @@ static size_t getEqualRangeEndAssumeSortedImpl(const T * d, size_t begin, size_t
 
     /// First scan a window linearly, which resolves short runs cheaply. The scan compares whole blocks
     /// without an early exit so it vectorizes, making the per-row cost so small that the window can be
-    /// much longer than the linear probes of the scalar overloads.
-    static constexpr size_t window = 256;
+    /// much longer than the linear probes of the scalar overloads. The window is 2 KiB of values, at most 256.
+    static constexpr size_t window = std::clamp<size_t>(2048 / sizeof(T), 16, 256);
     size_t window_end = std::min(begin + window, end);
 
     size_t hit = 0;
