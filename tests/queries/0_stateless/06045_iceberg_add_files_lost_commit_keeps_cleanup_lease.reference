@@ -1,0 +1,10 @@
+outcome unknown
+add_files markers kept: 1
+manifests kept: 1
+a concurrent `add_files` holds
+data files: 1
+files_registered	1
+rows_registered	1
+partitions_touched	1
+manifests_written	1
+1	1

@@ -2,10 +2,18 @@
 #if USE_AVRO
 
 #include <chrono>
+#include <optional>
 #include <filesystem>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
+#include <Core/UUID.h>
+#include <IO/WriteBufferFromFileBase.h>
+#include <IO/WriteHelpers.h>
+#include <IO/WriteSettings.h>
+#include <fmt/format.h>
 #include <Common/logger_useful.h>
 
 #include <Core/ColumnsWithTypeAndName.h>
@@ -32,16 +40,183 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
+extern const int TIMEOUT_EXCEEDED;
+extern const int ABORTED;
+extern const int FAULT_INJECTED;
+}
+
+namespace FailPoints
+{
+extern const char iceberg_remove_orphan_files_lose_delete_request[];
 }
 
 namespace Setting
 {
 extern const SettingsUInt64 iceberg_orphan_files_older_than_seconds;
 extern const SettingsUInt64 iceberg_orphan_files_min_retention_seconds;
+extern const SettingsSeconds lock_acquire_timeout;
 }
 
 namespace Iceberg
 {
+
+namespace
+{
+
+/// The markers of `OrphanCleanupLease` are in this directory under the table location.
+constexpr std::string_view lease_directory = "_orphan_cleanup_leases/";
+constexpr std::string_view add_files_lease_prefix = "add_files.";
+constexpr std::string_view cleanup_lease_prefix = "cleanup.";
+constexpr time_t lease_validity_seconds = 3600;
+/// A command stops using its lease this long before the other kind can ignore it.
+constexpr time_t lease_safety_margin_seconds = 600;
+/// A command rewrites its marker when it is at least this old.
+constexpr time_t lease_renewal_seconds = 300;
+
+}
+
+OrphanCleanupLease::OrphanCleanupLease(ObjectStoragePtr object_storage_, const String & table_path, Kind kind, const ContextPtr & context)
+    : object_storage(std::move(object_storage_))
+    , write_settings(context->getWriteSettings())
+    , log(getLogger("IcebergOrphanCleanupLease"))
+{
+    const bool is_add_files = kind == Kind::ADD_FILES;
+    const auto own_prefix = is_add_files ? add_files_lease_prefix : cleanup_lease_prefix;
+    const auto other_prefix = is_add_files ? cleanup_lease_prefix : add_files_lease_prefix;
+
+    String directory = table_path;
+    if (!directory.ends_with('/'))
+        directory += '/';
+    directory += lease_directory;
+    marker_path = fmt::format("{}{}{}", directory, own_prefix, toString(UUIDHelpers::generateV4()));
+
+    writeMarker();
+
+    RelativePathsWithMetadata markers;
+    object_storage->listObjects(directory, markers, /* max_keys = */ 0);
+    auto get_metadata = [&](const RelativePathWithMetadataPtr & marker)
+    {
+        return marker->metadata.has_value() ? marker->metadata
+                                            : object_storage->tryGetObjectMetadata(marker->relative_path, /* with_tags = */ false);
+    };
+
+    /// The time of the storage when the own marker was written: the ages of the other markers are measured by the same clock.
+    /// Matched by the file name, which has a fresh UUID: a storage may list a path in another form than it was written.
+    const String own_name = std::filesystem::path(marker_path).filename().string();
+    std::optional<time_t> now;
+    for (const auto & marker : markers)
+    {
+        if (std::filesystem::path(marker->relative_path).filename().string() != own_name)
+            continue;
+        if (auto metadata = get_metadata(marker))
+            now = static_cast<time_t>(metadata->last_modified.epochTime());
+    }
+    if (!now)
+    {
+        object_storage->removeObjectIfExists(StoredObject(marker_path));
+        throw Exception(ErrorCodes::ABORTED,
+            "Cannot run {} on the Iceberg table at '{}': the storage does not list the marker '{}' right after writing it, "
+            "so the exclusion of `add_files` and `remove_orphan_files` cannot be guaranteed",
+            is_add_files ? "`add_files`" : "`remove_orphan_files`", table_path, marker_path);
+    }
+
+    for (const auto & marker : markers)
+    {
+        const String & path = marker->relative_path;
+        if (!std::filesystem::path(path).filename().string().starts_with(other_prefix))
+            continue;
+
+        auto metadata = get_metadata(marker);
+        if (!metadata.has_value() || *now - static_cast<time_t>(metadata->last_modified.epochTime()) >= lease_validity_seconds)
+            continue;
+
+        object_storage->removeObjectIfExists(StoredObject(marker_path));
+        throw Exception(ErrorCodes::ABORTED,
+            "Cannot run {} on the Iceberg table at '{}': a concurrent {} holds '{}'. It can be on another server; "
+            "a marker of a crashed command is ignored after {} seconds",
+            is_add_files ? "`add_files`" : "`remove_orphan_files`", table_path,
+            is_add_files ? "`remove_orphan_files`" : "`add_files`", path, lease_validity_seconds);
+    }
+}
+
+void OrphanCleanupLease::writeMarker()
+{
+    watch.restart();
+    auto buffer = object_storage->writeObject(
+        StoredObject(marker_path), WriteMode::Rewrite, std::nullopt, DBMS_DEFAULT_BUFFER_SIZE, write_settings);
+    buffer->write("1", 1);
+    buffer->finalize();
+}
+
+void OrphanCleanupLease::renew()
+{
+    const double age = watch.elapsedSeconds();
+    if (age >= static_cast<double>(lease_validity_seconds - lease_safety_margin_seconds))
+        throw Exception(ErrorCodes::ABORTED,
+            "The marker '{}' that excludes `add_files` and `remove_orphan_files` was not renewed for {} seconds, so a command "
+            "of the other kind may have ignored it; aborting rather than continuing without the exclusion",
+            marker_path, age);
+    if (age >= static_cast<double>(lease_renewal_seconds))
+        writeMarker();
+}
+
+OrphanCleanupLease::~OrphanCleanupLease()
+{
+    if (keep_marker)
+    {
+        LOG_WARNING(log,
+            "Leaving the marker '{}' that excludes `add_files` and `remove_orphan_files` to expire by itself after {} seconds: "
+            "the outcome of a step that it protects is unknown",
+            marker_path, lease_validity_seconds);
+        return;
+    }
+    try
+    {
+        object_storage->removeObjectIfExists(StoredObject(marker_path));
+    }
+    catch (...)
+    {
+        /// The marker expires by itself.
+        tryLogCurrentException(log, "Failed to remove the marker " + marker_path);
+    }
+}
+
+OrphanCleanupLock acquireOrphanCleanupLock(const String & table_path, bool exclusive, const ContextPtr & context)
+{
+    static std::mutex registry_mutex;
+    static std::unordered_map<String, std::weak_ptr<std::shared_timed_mutex>> registry;
+
+    OrphanCleanupLock result;
+    {
+        std::lock_guard lock(registry_mutex);
+        std::erase_if(registry, [](const auto & entry) { return entry.second.expired(); });
+        auto & weak = registry[table_path];
+        result.mutex = weak.lock();
+        if (!result.mutex)
+        {
+            result.mutex = std::make_shared<std::shared_timed_mutex>();
+            weak = result.mutex;
+        }
+    }
+
+    const auto timeout = std::chrono::milliseconds(context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds());
+    bool locked = false;
+    if (exclusive)
+    {
+        result.exclusive_lock = std::unique_lock(*result.mutex, std::defer_lock);
+        locked = result.exclusive_lock.try_lock_for(timeout);
+    }
+    else
+    {
+        result.shared_lock = std::shared_lock(*result.mutex, std::defer_lock);
+        locked = result.shared_lock.try_lock_for(timeout);
+    }
+    if (!locked)
+        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
+            "Timed out after {} ms waiting for a concurrent {} on the Iceberg table at '{}' to finish (setting lock_acquire_timeout)",
+            timeout.count(), exclusive ? "`add_files` or `remove_orphan_files`" : "`remove_orphan_files`", table_path);
+    return result;
+}
 
 struct RemoveOrphanFilesParams
 {
@@ -150,7 +325,7 @@ OrphanScanResult findOrphanFiles(
     {
         const String & path = file_ptr->relative_path;
 
-        if (is_reachable(path))
+        if (path.contains(lease_directory) || is_reachable(path))
             continue;
 
         std::optional<ObjectMetadata> fetched_metadata;
@@ -194,20 +369,33 @@ struct DeleteOrphanResult
 DeleteOrphanResult deleteOrphanFiles(
     const std::vector<String> & orphan_paths,
     ObjectStoragePtr object_storage,
+    OrphanCleanupLease & cleanup_lease,
     LoggerPtr log)
 {
     DeleteOrphanResult result;
 
     for (const auto & path : orphan_paths)
     {
+        /// Outside of the `try`: once `add_files` can ignore the lease, it may commit a file of this list.
+        cleanup_lease.renew();
         try
         {
+            fiu_do_on(FailPoints::iceberg_remove_orphan_files_lose_delete_request,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED,
+                    "Injected loss of the deletion request of the orphan file '{}' (failpoint "
+                    "iceberg_remove_orphan_files_lose_delete_request)", path);
+            });
             object_storage->removeObjectIfExists(StoredObject(path));
             LOG_DEBUG(log, "Deleted orphan file {}", path);
             result.deleted_paths.push_back(path);
         }
         catch (...)
         {
+            /// A failed request does not prove that the deletion cannot still happen: a request that timed out on the
+            /// client can reach the storage later. Until it can no longer, `add_files` must not register this file, so
+            /// the marker that excludes it stays until it expires.
+            cleanup_lease.keepMarker();
             ++result.failed_count;
             LOG_WARNING(log, "Failed to delete orphan file {}: {}", path, getCurrentExceptionMessage(false));
         }
@@ -289,6 +477,15 @@ RemoveOrphanFilesResult removeOrphanFiles(
 {
     auto log = getLogger("IcebergRemoveOrphanFiles");
 
+    /// Held from the scan to the last deletion, so that `add_files` cannot commit a file that the scan found orphaned.
+    OrphanCleanupLock cleanup_lock;
+    std::optional<OrphanCleanupLease> cleanup_lease;
+    if (!params.dry_run)
+    {
+        cleanup_lock = acquireOrphanCleanupLock(persistent_table_components.table_path, /* exclusive */ true, context);
+        cleanup_lease.emplace(object_storage, persistent_table_components.table_path, OrphanCleanupLease::Kind::CLEANUP, context);
+    }
+
     auto [reachable, metadata_version, metadata_path] = collectReachableFiles(
         object_storage, persistent_table_components, data_lake_settings, context, log, catalog, table_name);
 
@@ -306,6 +503,8 @@ RemoveOrphanFilesResult removeOrphanFiles(
     if (params.dry_run || scan.orphan_paths.empty())
         return tallyByCategory(scan.orphan_paths, scan.skipped_missing_metadata);
 
+    chassert(cleanup_lease.has_value());
+    cleanup_lease->renew();
     auto [_recheck_files, recheck_version, recheck_path] = collectReachableFiles(
         object_storage, persistent_table_components, data_lake_settings, context, log, catalog, table_name);
     if (recheck_path != metadata_path)
@@ -314,7 +513,7 @@ RemoveOrphanFilesResult removeOrphanFiles(
             "aborting to avoid deleting files referenced by a concurrent commit",
             metadata_path, metadata_version, recheck_path, recheck_version);
 
-    auto delete_result = deleteOrphanFiles(scan.orphan_paths, object_storage, log);
+    auto delete_result = deleteOrphanFiles(scan.orphan_paths, object_storage, *cleanup_lease, log);
     LOG_INFO(log, "Deleted {}/{} orphan files ({} failed)",
         delete_result.deleted_paths.size(), scan.orphan_paths.size(), delete_result.failed_count);
 
