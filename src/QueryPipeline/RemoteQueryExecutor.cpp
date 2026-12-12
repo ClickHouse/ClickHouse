@@ -1010,10 +1010,13 @@ void RemoteQueryExecutor::throwIfColumnLessResultFromOldServer() const
     /// block of each replica and of each `EndOfStream` packet refuses such a query. Only the sender
     /// matters: with hedged requests, a losing replica is cancelled and sends nothing more, so an old one
     /// must not fail the query that a newer replica answers.
+    /// An older server's result can also have no columns where this server expects one, such as a
+    /// marker column it does not plan; such a replica then sends no block with columns.
     ///
     /// Only an intermediate result can have rows and no columns: at `Complete` a result always has columns,
     /// and a statement without a result, such as an `INSERT SELECT` sent to the shards, has no rows to lose.
-    if (header && header->columns() == 0 && stage != QueryProcessingStage::Complete
+    if (header && (header->columns() == 0 || !connections->hasColumnsFromSenderOfLastPacket())
+        && stage != QueryProcessingStage::Complete
         && connections->getServerRevisionOfLastPacket() < DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT)
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,

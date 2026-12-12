@@ -60,3 +60,31 @@ FROM (
     GROUP BY number
 )"""
     )
+
+
+def test_window_function_only_from_old_shard(start_cluster):
+    # An older shard returns no columns for these queries and drops their rows, so the query is refused.
+    for query in [
+        "SELECT count() OVER () FROM remote('node{1,2}', numbers(3))",
+        "SELECT count(), max(rn) FROM (SELECT row_number() OVER () AS rn FROM remote('node{1,2}', numbers(1000)))",
+        "SELECT count() OVER () FROM remote('node{1,2}', numbers(3)) WHERE number > 0",
+    ]:
+        assert "NOT_IMPLEMENTED" in node1.query_and_get_error(query)
+
+    # A result with columns, with or without rows, and a query the shard completes are answered.
+    assert (
+        node1.query(
+            "SELECT count(), max(rn), sum(number) FROM (SELECT number, row_number() OVER () AS rn FROM remote('node{1,2}', numbers(1000)))"
+        )
+        == "2000\t2000\t999000\n"
+    )
+    assert (
+        node1.query(
+            "SELECT count(), max(rn), sum(number) FROM (SELECT number, row_number() OVER () AS rn FROM remote('node{1,2}', numbers(0)))"
+        )
+        == "0\t0\t0\n"
+    )
+    assert (
+        node1.query("SELECT count() OVER () FROM remote('node2', numbers(3))")
+        == "3\n3\n3\n"
+    )
