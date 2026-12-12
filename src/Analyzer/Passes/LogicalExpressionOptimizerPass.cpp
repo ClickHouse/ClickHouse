@@ -72,8 +72,7 @@ static std::optional<UInt64> tryGetBooleanConstant(const QueryTreeNodePtr & node
     return value;
 }
 
-/// The table expression of `node` when it is a column of a table, nullptr otherwise. A JOIN key is computed for every row of its
-/// table, without the short-circuit `f` evaluates it with, so a key expression is not accepted.
+/// Only a column is a key: a JOIN computes a key expression for every row, without the short-circuit `f` may apply to it.
 static const IQueryTreeNode * getTableOfKeyColumn(const IQueryTreeNode & node)
 {
     const auto * column = node.as<ColumnNode>();
@@ -85,8 +84,7 @@ static const IQueryTreeNode * getTableOfKeyColumn(const IQueryTreeNode & node)
     return source.get();
 }
 
-/// Whether `function` is `x = y`, or an `and` or `or` of such, where `x` and `y` are columns of two different tables, the
-/// planner accepts them as JOIN keys, and a JOIN key on their types matches exactly the pairs `equals` matches.
+/// `x = y`, or an `and`/`or` of such, over columns of two tables, on types where a JOIN key matches exactly the pairs `equals` matches.
 static bool isJoinKeyCondition(const FunctionNode & function)
 {
     const auto & arguments = function.getArguments().getNodes();
