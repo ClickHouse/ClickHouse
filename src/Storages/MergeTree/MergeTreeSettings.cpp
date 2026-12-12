@@ -754,53 +754,29 @@ Set to false to execute each command separately.
         {"26.10", true, true, "The change was backported to 26.8 and is recorded there."}, \
         {"26.8", false, true, "Enable row-mask update coalescing by default"}) \
     DECLARE(Bool, enable_row_mask_typed_set_union, false, R"(
-Unite compatible `Set`s for a bounded complete sequence of `UPDATE _row_exists = 0`
-commands with positive `IN` predicates over the same direct integer key or tuple.
-This experimental optimization applies to Wide parts with per-file storage, without
-transactions or patch parts. It unites compatible membership checks in the
-affected-row precheck and mutation rewrite, preserving original commands,
-expression and `Set` preparation. The rewrite union is skipped when per-command
-affected-row counting is active; on `MergeTree` tables, set
-`count_affected_rows_in_mutations` to false to enable it. It requires
-identical physical, expression and `Set` types. Other predicates retain their
-original execution. Finite background limits are respected.
-Literal `Set`s are not united with finite background `Set` or temporary-column
-limits. Ready subquery `Set`s may be united after their original build steps
-finish if a conservative source-row and hash-table growth check fits the
-finite row and byte limits and both the original and replacement expressions
-fit the temporary-column limits.
-The affected-row precheck admits literal `Set`s. The part rewrite also admits
-compatible in-memory subquery `Set`s after their original build steps finish,
-unless those `Set`s can spill while used. An optional union is skipped
-when its estimated allocation would leave too little memory under a hard limit.
-The precheck also requires complete explicit Set elements within any finite
-`use_index_for_in_with_subqueries_max_values` limit for normal index analysis.
-The command and AST budgets are controlled by `max_row_mask_update_coalescing_commands`
-and `max_row_mask_update_coalescing_ast_bytes`. The source-row, raw key-payload
-and ready-Set group budgets are controlled by `max_row_mask_typed_set_union_source_rows`,
-`max_row_mask_typed_set_union_source_key_bytes` and `max_row_mask_typed_set_union_groups`.
-Fixed limits remain at four key components, 32 bytes per key, 8192 actions,
-65536 nodes and 65536 total header columns.
+Unite compatible in-memory fixed-width `Set`s across contiguous windows of
+`UPDATE _row_exists = 0` commands with positive `IN` predicates while mutating
+a Wide part with per-file storage (without transactions or patch parts).
+Supports literal and subquery `Set`s, optional discrete constant equality guards,
+and per-command affected-row counting (skipping unchanged chunks and running
+original per-stage attribution on chunks with matches). Spilled `Set`s and
+copies exceeding finite `Set`, spill, temporary-column, or memory headroom limits
+fall back to original execution.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting"}) \
     DECLARE(UInt64, max_row_mask_typed_set_union_source_rows, 4096, R"(
-Maximum sum of original RHS rows eligible for typed row-mask `Set` union.
-Literal `Set`s count input rows before deduplication; ready subquery `Set`s count
-stored keys in each original `Set`, including overlap between the `Set`s.
-This limits work copying the original keys into additional union `Set`s.
+Maximum sum of stored RHS keys across one row-mask `Set` union window.
 Set to 0 to disable typed row-mask `Set` union.
 )", EXPERIMENTAL, \
         {"26.12", 4096, 4096, "New setting"}) \
     DECLARE(UInt64, max_row_mask_typed_set_union_source_key_bytes, 128 * 1024, R"(
-Maximum aggregate fixed-width source-key payload eligible for typed row-mask
-`Set` union, calculated from counted RHS rows and their key widths. This does
-not measure the allocated memory of the additional union hash tables.
-Set to 0 to disable typed row-mask `Set` union.
+Maximum aggregate fixed-width source-key payload across one row-mask `Set` union
+window. Set to 0 to disable typed row-mask `Set` union.
 )", EXPERIMENTAL, \
         {"26.12", 128 * 1024, 128 * 1024, "New setting"}) \
     DECLARE(UInt64, max_row_mask_typed_set_union_groups, 4, R"(
-Maximum number of distinct compatible key groups in one ready-subquery
-row-mask `Set` union. Set to 0 to disable typed row-mask `Set` union.
+Maximum number of distinct compatible key/guard groups in one row-mask `Set`
+union window. Set to 0 to disable typed row-mask `Set` union.
 )", EXPERIMENTAL, \
         {"26.12", 4, 4, "New setting"}) \
     DECLARE(UInt64, max_row_mask_update_coalescing_keys, 256, R"(
@@ -1015,6 +991,13 @@ ALTER TABLE tab MODIFY SETTING exclude_materialize_skip_indexes_on_merge = '';
 ```
 )", 0, \
         {"25.10", "", "", "New setting."}) \
+    DECLARE(Bool, merge_text_indexes_and_projections_on_delete_only_merges, true, R"(
+When enabled, merges that can only delete source rows (e.g. merges in `ReplacingMergeTree` and `CollapsingMergeTree`,
+merges applying lightweight deletes or `TTL ... DELETE`) merge text indexes and projections with the `_part_offset` column
+instead of rebuilding them for the resulting part. A text index of a column is still built for the resulting part
+when a vertical merge keeps at most a tenth of the source rows.
+)", 0, \
+        {"26.12", false, true, "New setting to merge text indexes and projections with the `_part_offset` column instead of rebuilding them in merges that can only delete rows"}) \
     DECLARE(NonZeroUInt64, text_index_dictionary_block_size, 8192, R"(
 Default dictionary block size for text indexes.
 Can be overridden by explicit `dictionary_block_size` index argument.
@@ -3217,6 +3200,9 @@ If set to true, the table is in read-only mode.
 All foreground operations that would modify the table are rejected: inserts, mutations, `OPTIMIZE`, and the data-mutating partition commands
 (`ATTACH`/`MOVE`/`DROP`/`DROP DETACHED`/`FETCH`/`REPLACE PARTITION`, as well as `MOVE PARTITION ... TO TABLE` targeting this table). Operations
 that do not modify the table's data, such as `FREEZE`/`UNFREEZE` and `FORGET PARTITION`, remain allowed.
+
+Since version 26.12, a `RESTORE` of data into the table is rejected as well. Only a `RESTORE` with the setting
+`create_table = 'create'` is allowed, because it creates the table. Use that setting to restore a backup of a read-only table.
 
 Background work that modifies table data is not scheduled: regular merges, TTL merges (`DELETE`/`MOVE`/recompression), recompression merges, background mutations,
 and background part moves are all suppressed. As a consequence, a table with a TTL no longer reclaims or moves its expired data while this setting

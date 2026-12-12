@@ -83,6 +83,7 @@ namespace ProfileEvents
     extern const Event MutationExecuteMilliseconds;
     extern const Event MutationAllPartColumns;
     extern const Event MutationSomePartColumns;
+    extern const Event MutateTaskPrecheckMicroseconds;
     extern const Event MutateTaskProjectionsCalculationMicroseconds;
 }
 
@@ -259,7 +260,7 @@ static std::optional<SingletonRowMaskUpdate> getSingletonRowMaskUpdate(
         return std::nullopt;
 
     auto alter = command.ast();
-    if (!alter || alter->partition || alter->partitions || !alter->predicate || !alter->update_assignments
+    if (!alter || alter->partition || !alter->predicate || !alter->update_assignments
         || alter->update_assignments->children.size() != 1)
         return std::nullopt;
 
@@ -333,10 +334,6 @@ static MutationCommands coalesceSingletonRowMaskUpdates(
     if (commands.size() < 2 || max_keys_per_command < 2 || !max_combined_key_bytes)
         return commands;
 
-    /// Coalescing would lose the per-command affected-row attribution.
-    if (std::ranges::any_of(commands, [](const auto & command) { return command.command_identifier.has_value(); }))
-        return commands;
-
     /// A larger `IN` set must not start throwing or silently truncate where each
     /// original singleton set would fit the effective background settings.
     const auto & settings = context->getSettingsRef();
@@ -405,6 +402,8 @@ static MutationCommands coalesceSingletonRowMaskUpdates(
         }
         else
         {
+            /// The combined command keeps the identifier of the first command, so the rows affected by all
+            /// the coalesced commands are counted for the first one, and zero for the others.
             auto combined = commands[i];
             auto alter = combined.mutateAst();
             auto * predicate = alter->predicate->as<ASTFunction>();
@@ -3043,7 +3042,7 @@ static void finalizeMutatedPart(
 
     /// It's important to set index after index granularity.
     if (!new_data_part->storage.getPrimaryIndexCache())
-        new_data_part->setIndex(*source_part->getIndex());
+        new_data_part->setIndex(*source_part->getIndex(), /* server_owned */ true);
 
     /// Load rest projections which are hardlinked
     bool noop = false;
@@ -3368,12 +3367,12 @@ void PartMergerWriter::prepare()
                 pre_calculate_required_columns.insert(name);
     }
 
-    for (size_t i = 0; i < ctx->projections_to_build.size(); ++i)
+    for (const auto * projection : ctx->projections_to_build)
     {
         /// Post-calculate squash: accumulates calculated projection blocks before
         /// writing temporary projection parts.
         projection_squashes.emplace_back(
-            std::make_shared<const Block>(ctx->updated_header),
+            std::make_shared<const Block>(projection->sample_block.cloneEmpty()),
             settings[Setting::min_insert_block_size_rows],
             settings[Setting::min_insert_block_size_bytes]);
     }
@@ -3596,6 +3595,11 @@ void PartMergerWriter::finalizeTempProjectionsAndIndexes()
         auto squashed_chunk = Squashing::squash(
             projection_squashes[i].flush(),
             projection_squashes[i].getHeader());
+
+        /// No row passed the projection's filter: write an empty projection part, so the mutated part keeps the projection.
+        if (!squashed_chunk && !projection_parts.contains(ctx->projections_to_build[i]->name))
+            squashed_chunk = Chunk(projection_squashes[i].getHeader()->cloneEmptyColumns(), 0);
+
         if (squashed_chunk)
             writeTempProjectionPart(i, std::move(squashed_chunk));
     }
@@ -4689,7 +4693,7 @@ private:
             /// is marked broken on the next consistency-checking load (server startup or `ATTACH`).
             /// An inherited entry is an orphan when both hold:
             ///   1. the directory was not hardlinked into the new part, and
-            ///   2. the rebuild produced no projection part (zero-row rebuild, or drop/throw mode).
+            ///   2. the rebuild produced no projection part (drop/throw mode).
             /// A projection that was rebuilt above is in `getProjectionParts()`, so this loop and the
             /// one above operate on disjoint sets and never fight over the same checksum entry.
             for (const auto & projection : ctx->metadata_snapshot->getProjections())
@@ -5511,57 +5515,53 @@ bool MutateTask::prepare()
         }
     }
 
-    /// Inspect the original stream before the interpreter/file split removes barriers,
-    /// and inspect the stream that the interpreter will actually execute after singleton coalescing.
+    /// Inspect the original command stream before `splitAndModifyMutationCommands` strips metadata-only barriers.
     const UInt64 max_set_union_source_rows = (*merge_tree_settings)[MergeTreeSetting::max_row_mask_typed_set_union_source_rows];
     const UInt64 max_set_union_source_key_bytes = (*merge_tree_settings)[MergeTreeSetting::max_row_mask_typed_set_union_source_key_bytes];
     const UInt64 max_set_union_groups = (*merge_tree_settings)[MergeTreeSetting::max_row_mask_typed_set_union_groups];
-    const bool unite_row_mask_sets = (*merge_tree_settings)[MergeTreeSetting::enable_row_mask_typed_set_union]
-        && max_set_union_source_rows && max_set_union_source_key_bytes && max_set_union_groups;
-    const auto has_compatible_row_mask_commands = [&](const MutationCommands & commands)
+    const bool unite_row_mask_sets_enabled = (*merge_tree_settings)[MergeTreeSetting::enable_row_mask_typed_set_union]
+        && max_set_union_source_rows > 1 && max_set_union_source_key_bytes && max_set_union_groups
+        && max_coalescing_commands > 1 && max_coalescing_ast_bytes && !ctx->txn && (!alter_conversions || !alter_conversions->hasPatches())
+        && isWidePart(ctx->source_part) && isPerFilePartStorage(ctx->source_part->getDataPartStorage())
+        && !MutationHelpers::hasDynamicColumnsWithoutRecordedSubstreams(ctx->source_part)
+        && !MutationHelpers::haveMutationsOfDynamicColumns(ctx->source_part, ctx->commands_for_part);
+    const auto check_row_mask_commands = [&](const MutationCommands & commands, bool allow_readonly)
     {
         if (commands.size() < 2 || commands.size() > max_coalescing_commands)
             return false;
-
         UInt64 input_bytes = 0;
         for (const auto & command : commands)
         {
-            if (command.type != MutationCommand::UPDATE
-                || command.mutation_version != ctx->commands_for_part.front().mutation_version
-                || command.ast_text.size() > max_coalescing_ast_bytes - input_bytes)
-                return false;
+            const bool allowed_readonly = allow_readonly && (command.type == MutationCommand::MATERIALIZE_INDEX
+                || command.type == MutationCommand::MATERIALIZE_PROJECTION || command.type == MutationCommand::MATERIALIZE_STATISTICS);
             const auto alter = command.ast();
-            if (!alter || alter->partition || alter->partitions)
+            if (command.has_partition || command.ast_text.size() > max_coalescing_ast_bytes - input_bytes
+                || (command.type != MutationCommand::UPDATE && !allowed_readonly)
+                || (command.type == MutationCommand::UPDATE && !alter) || (alter && (alter->partition || alter->partitions)))
                 return false;
             input_bytes += command.ast_text.size();
         }
         return true;
     };
-    bool can_optimize_row_mask_actions = unite_row_mask_sets
-        && max_coalescing_commands > 1 && max_coalescing_ast_bytes
-        && !ctx->txn && !alter_conversions->hasPatches()
-        && isWidePart(ctx->source_part)
-        && isPerFilePartStorage(ctx->source_part->getDataPartStorage())
-        && !MutationHelpers::hasDynamicColumnsWithoutRecordedSubstreams(ctx->source_part)
-        && !MutationHelpers::haveMutationsOfDynamicColumns(ctx->source_part, ctx->commands_for_part)
-        && has_compatible_row_mask_commands(ctx->commands_for_part)
-        && (commands_for_execution == &ctx->commands_for_part || has_compatible_row_mask_commands(*commands_for_execution));
+    const auto check_both_streams = [&](bool allow_readonly)
+    {
+        return unite_row_mask_sets_enabled && check_row_mask_commands(ctx->commands_for_part, allow_readonly)
+            && (commands_for_execution == &ctx->commands_for_part || check_row_mask_commands(*commands_for_execution, allow_readonly));
+    };
+    const bool can_unite_row_mask_precheck = check_both_streams(false);
+    const bool can_unite_row_mask_stages = check_both_streams(true);
 
     const auto check_operation_is_not_cancelled = [&my_ctx = *ctx](const Progress &) { my_ctx.checkOperationIsNotCanceled(); };
     const auto cancel_mutate_entry = [&my_ctx = *ctx] { (*my_ctx.mutate_entry)->is_cancelled.store(true, std::memory_order_relaxed); };
 
-    auto is_storage_touched = isStorageTouchedByMutations(
-        ctx->source_part,
-        mutations_snapshot,
-        ctx->metadata_snapshot,
-        *commands_for_execution,
-        context_for_reading,
-        check_operation_is_not_cancelled,
-        cancel_mutate_entry,
-        can_optimize_row_mask_actions && unite_row_mask_sets,
-        max_set_union_source_rows,
-        max_set_union_source_key_bytes
-    );
+    IsStorageTouched is_storage_touched;
+    {
+        ProfileEventTimeIncrement<Microseconds> precheck_watch(ProfileEvents::MutateTaskPrecheckMicroseconds);
+        is_storage_touched = isStorageTouchedByMutations(
+            ctx->source_part, mutations_snapshot, ctx->metadata_snapshot, *commands_for_execution,
+            context_for_reading, check_operation_is_not_cancelled, cancel_mutate_entry,
+            can_unite_row_mask_precheck, max_set_union_source_rows, max_set_union_source_key_bytes);
+    }
 
     ctx->changes_storage_type = ctx->source_part->getDataPartStorage().getType() != ctx->future_part->part_format.storage_type;
 
@@ -5740,7 +5740,7 @@ bool MutateTask::prepare()
         /// columns and preserve the columns that are not affected, but after the update all columns must have the same number of row
         MutationsInterpreter::Settings settings(true);
         settings.apply_deleted_mask = false;
-        settings.unite_row_mask_sets = can_optimize_row_mask_actions && unite_row_mask_sets && !ctx->changes_storage_type;
+        settings.unite_row_mask_sets = can_unite_row_mask_stages && !ctx->changes_storage_type && !ctx->recalculate_ttl_only;
         settings.row_mask_set_union_source_rows = max_set_union_source_rows;
         settings.row_mask_set_union_source_key_bytes = max_set_union_source_key_bytes;
         settings.row_mask_set_union_groups = max_set_union_groups;

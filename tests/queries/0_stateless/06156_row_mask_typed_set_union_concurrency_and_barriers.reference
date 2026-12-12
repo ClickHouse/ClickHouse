@@ -1,0 +1,7 @@
+task_off	1
+task_on	1
+stage_off	1
+stage_on	1
+task_parity	1	1
+stage_parity	1
+barrier	[(1,10,0),(2,20,1),(3,30,0),(4,40,1)]

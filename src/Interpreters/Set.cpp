@@ -1,4 +1,3 @@
-#include <algorithm>
 #include <atomic>
 #include <optional>
 #include <shared_mutex>
@@ -9,12 +8,11 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/replaceNegativeZeros.h>
 
-#include <Common/CurrentThread.h>
 #include <Common/Logger.h>
+#include <Common/CurrentThread.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
-#include <Common/ThreadStatus.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
@@ -24,6 +22,7 @@
 #include <Columns/ColumnTuple.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <Interpreters/ProcessList.h>
 
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -42,7 +41,6 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/getDateTime64CastLossMap.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ProcessList.h>
 
 #include <Processors/Chunk.h>
 
@@ -331,10 +329,10 @@ std::unique_ptr<DiskSetBuilder> Set::createDiskSetBuilderWithKeys(
     return builder;
 }
 
-void Set::executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, ConstNullMapPtr null_map) const
+void Set::executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const
 {
     const size_t rows = vec_res.size();
-    auto keys = compute_disk_set_keys(key_columns, key_sizes, rows, /*null_map=*/nullptr);
+    auto keys = compute_disk_set_keys(key_columns, key_sizes, rows, /*null_map=*/std::nullopt);
 
     disk_set->containsBatch(*keys, {vec_res.data(), rows});
 
@@ -350,7 +348,7 @@ size_t NO_INLINE Set::insertFromBlockImpl(
     const ColumnRawPtrs & key_columns,
     size_t rows,
     SetVariants & variants,
-    ConstNullMapPtr null_map,
+    std::optional<NullMapView> null_map,
     ColumnUInt8::Container * out_filter,
     ColumnUInt64::Container * out_new_rows,
     size_t max_keys)
@@ -381,7 +379,7 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
     const ColumnRawPtrs & key_columns,
     size_t rows,
     SetVariants & variants,
-    [[maybe_unused]] ConstNullMapPtr null_map,
+    [[maybe_unused]] std::optional<NullMapView> null_map,
     [[maybe_unused]] ColumnUInt8::Container * out_filter,
     [[maybe_unused]] ColumnUInt64::Container * out_new_rows,
     size_t max_keys)
@@ -442,123 +440,107 @@ DataTypes Set::getElementTypes(DataTypes types, bool transform_null_in)
     return types;
 }
 
+bool Set::isDiscreteFixedWidthKeyType(const DataTypePtr & type)
+{
+    if (!type || type->isNullable() || type->lowCardinality() || !type->isValueUnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion())
+        return false;
+    const size_t n = type->getSizeOfValueInMemory();
+    if (n == 0 || n > 32)
+        return false;
+    const WhichDataType which(type);
+    if (which.isFloat())
+        return false;
+    return which.isFixedString() || which.isInt() || which.isUInt() || which.isDate() || which.isDate32() || which.isDateTime()
+        || which.isDateTime64() || which.isTime() || which.isTime64() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6() || which.isDecimal();
+}
+
+bool Set::sameExactKeyType(const DataTypePtr & lhs, const DataTypePtr & rhs)
+{
+    return lhs && rhs && lhs->equals(*rhs) && lhs->getName() == rhs->getName();
+}
+
 std::shared_ptr<Set> Set::tryUniteReadyFixedWidthSets(
-    std::span<const std::shared_ptr<Set>> sets,
-    const ColumnsWithTypeAndName & header,
-    size_t max_rows,
-    size_t max_result_rows,
-    size_t max_result_bytes)
+    std::span<const std::shared_ptr<Set>> sets, const ColumnsWithTypeAndName & header,
+    size_t max_rows, size_t max_result_rows, size_t max_result_bytes)
 {
     if (sets.empty() || !sets.front() || !max_rows || header.empty())
         return {};
-
     for (const auto & column : header)
-    {
-        if (!column.type || !column.column || column.column->size() != 0 || !WhichDataType(column.type).isInteger())
+        if (!isDiscreteFixedWidthKeyType(column.type) || !column.column || column.column->size() != 0)
             return {};
-    }
 
     const auto & first = *sets.front();
-    const auto same_type = [](const DataTypePtr & lhs, const DataTypePtr & rhs)
+    const auto matches_header = [](const Set & set, const ColumnsWithTypeAndName & expected)
     {
-        /// `equals` ignores custom names, but `Bool` and `UInt8` keys have different membership conversions.
-        return lhs->equals(*rhs) && lhs->getName() == rhs->getName();
-    };
-    const auto matches_header = [&same_type](const Set & set, const ColumnsWithTypeAndName & expected_header)
-    {
-        if (set.data_types.size() != expected_header.size() || set.set_elements_types.size() != expected_header.size())
+        if (set.data_types.size() != expected.size() || set.set_elements_types.size() != expected.size())
             return false;
-
-        for (size_t i = 0; i < expected_header.size(); ++i)
-        {
-            if (!same_type(set.data_types[i], expected_header[i].type)
-                || !same_type(set.set_elements_types[i], expected_header[i].type))
+        for (size_t i = 0; i < expected.size(); ++i)
+            if (!sameExactKeyType(set.data_types[i], expected[i].type) || !sameExactKeyType(set.set_elements_types[i], expected[i].type))
                 return false;
-        }
-
         return true;
     };
-
     const auto is_ready_in_memory = [](const Set & set)
     {
-        /// The caller holds the shared lock. A spill can start concurrently, but it cannot replace
-        /// the table until the lock is released.
-        if (!set.isCreated() || set.isTruncated() || !set.data || set.data->empty()
-            || set.disk_set || set.spill_after_build_started.load())
+        if (!set.isCreated() || set.isTruncated() || !set.data || set.data->empty() || set.disk_set || set.spill_after_build_started.load())
             return false;
-
-        /// Skip only sources that could spill while the union is used. Tiny sets cannot spill
-        /// automatically, but the memory scheduler can still request a spill at any size.
-        const bool may_spill = set.spill_settings.tmp_data
-            && (set.isLargeEnoughToSpill()
-                || (set.spill_settings.process_list_element
-                    && set.spill_settings.process_list_element->getMemoryReservation()));
-        return !may_spill;
+        return !(set.spill_settings.tmp_data && (set.isLargeEnoughToSpill()
+            || (set.spill_settings.process_list_element && set.spill_settings.process_list_element->getMemoryReservation())));
     };
+
+    const auto tighten_limit = [](size_t & current, size_t candidate)
+    {
+        if (candidate && (!current || candidate < current))
+            current = candidate;
+    };
+    tighten_limit(max_result_rows, first.limits.max_rows);
+    tighten_limit(max_result_bytes, first.limits.max_bytes);
 
     using Type = SetVariants::Type;
     Type expected_type = Type::EMPTY;
     Sizes expected_key_sizes;
     ColumnsWithTypeAndName tuple_header;
     size_t input_rows = 0;
-    /// Hold at most one source lock at a time. Created sets are immutable except for a transition to disk.
+
     for (const auto & set : sets)
     {
         if (!set)
             return {};
-
         std::shared_lock lock(set->rwlock);
-        if (!is_ready_in_memory(*set) || set->limits != first.limits || set->transform_null_in != first.transform_null_in
-            || set->max_elements_to_fill != first.max_elements_to_fill)
+        if (!is_ready_in_memory(*set) || set->limits != first.limits || set->transform_null_in != first.transform_null_in)
             return {};
-
+        if (set->spill_settings.tmp_data)
+            tighten_limit(max_result_bytes, set->spill_settings.max_bytes_before_external_set);
         if (expected_type == Type::EMPTY)
         {
             expected_type = set->data->type;
             if (expected_type == Type::hashed)
             {
-                /// An IN subquery may return one Tuple column instead of separate key columns.
-                if (header.size() < 2 || set->data_types.size() != 1)
-                    return {};
-                const auto & type = set->data_types.front();
-                const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get());
+                const auto * tuple = (header.size() >= 2 && set->data_types.size() == 1)
+                    ? typeid_cast<const DataTypeTuple *>(set->data_types.front().get()) : nullptr;
                 if (!tuple || tuple->getElements().size() != header.size())
                     return {};
                 for (size_t i = 0; i < header.size(); ++i)
-                {
-                    if (!same_type(tuple->getElements()[i], header[i].type))
+                    if (!sameExactKeyType(tuple->getElements()[i], header[i].type))
                         return {};
-                }
-                tuple_header.emplace_back(type->createColumn(), type, "");
+                tuple_header.emplace_back(set->data_types.front()->createColumn(), set->data_types.front(), "");
             }
-            else if (expected_type != Type::key8 && expected_type != Type::key16
-                && expected_type != Type::key32 && expected_type != Type::key64
-                && expected_type != Type::keys32 && expected_type != Type::keys64
-                && expected_type != Type::keys128 && expected_type != Type::keys256)
+            else if (expected_type != Type::key8 && expected_type != Type::key16 && expected_type != Type::key32 && expected_type != Type::key64
+                && expected_type != Type::keys32 && expected_type != Type::keys64 && expected_type != Type::keys128 && expected_type != Type::keys256)
                 return {};
-
             expected_key_sizes = set->key_sizes;
         }
         else if (set->data->type != expected_type || set->key_sizes != expected_key_sizes)
             return {};
 
-        if (!matches_header(*set, tuple_header.empty() ? header : tuple_header))
-            return {};
         const size_t rows = set->data->getTotalRowCount();
-        if (!rows || rows > max_rows - input_rows)
+        if (!matches_header(*set, tuple_header.empty() ? header : tuple_header) || rows > max_rows - input_rows)
             return {};
         input_rows += rows;
     }
-
-    /// Assume all source keys are distinct. Overlapping sources may be rejected conservatively.
     if (max_result_rows && input_rows > max_result_rows)
         return {};
 
-    /// `setHeader` constructs the destination hash table before its growth can be estimated.
-    /// The `UInt16` fixed table has the largest initial buffer among these methods (64 KiB).
-    /// Leave room for that buffer, the `Set` metadata, and later mutation work under a hard limit.
-    constexpr size_t largest_initial_table_bytes
-        = (size_t{1} << (sizeof(UInt16) * 8)) * sizeof(FixedHashSet<UInt16>::Cell);
+    constexpr size_t largest_initial_table_bytes = (size_t{1} << (sizeof(UInt16) * 8)) * sizeof(FixedHashSet<UInt16>::Cell);
     static_assert(HashSet<UInt256, UInt256HashCRC32>::initial_buffer_bytes <= largest_initial_table_bytes);
     if (auto available = getCurrentQueryAvailableMemoryForAllocation(); available && *available < 8 * largest_initial_table_bytes)
         return {};
@@ -569,15 +551,10 @@ std::shared_ptr<Set> Set::tryUniteReadyFixedWidthSets(
         return {};
 
     const size_t growth_bytes = united->data->estimateGrowthMemory({}, 0, input_rows);
-    /// This optional copy must leave room for the original sets and later mutation work.
-    /// The snapshot includes the server RSS limit, which can be tighter than tracked bytes.
     if (auto available = getCurrentQueryAvailableMemoryForAllocation(); available && growth_bytes > *available / 2)
         return {};
-
     if (max_result_bytes)
     {
-        /// The fixed-width methods store keys in the hash-table buffer. The growth estimate
-        /// includes the old and new buffers simultaneously during a rehash.
         const size_t initial_bytes = united->data->getTotalByteCount();
         if (initial_bytes > max_result_bytes || growth_bytes > max_result_bytes - initial_bytes)
             return {};
@@ -592,15 +569,11 @@ std::shared_ptr<Set> Set::tryUniteReadyFixedWidthSets(
             std::shared_lock lock(set->rwlock);
             if (!is_ready_in_memory(*set))
                 return false;
-
-            const auto & source = ((*set->data).*member)->data;
-            for (const auto & cell : source)
+            for (const auto & cell : ((*set->data).*member)->data)
             {
                 if ((copied_keys++ & 4095) == 0)
                     CurrentThread::checkIfNotCancelled();
-
-                using HashSet = std::decay_t<decltype(destination)>;
-                typename HashSet::LookupResult lookup;
+                typename std::decay_t<decltype(destination)>::LookupResult lookup;
                 bool inserted = false;
                 destination.emplace(cell.getValue(), lookup, inserted);
             }
@@ -619,51 +592,16 @@ std::shared_ptr<Set> Set::tryUniteReadyFixedWidthSets(
         case Type::keys64: copied = copy_keys(&SetVariants::keys64); break;
         case Type::keys128: copied = copy_keys(&SetVariants::keys128); break;
         case Type::keys256: copied = copy_keys(&SetVariants::keys256); break;
-        /// Membership in the original hashed Sets already compares these fingerprints.
         case Type::hashed: copied = copy_keys(&SetVariants::hashed); break;
         default: return {};
     }
     if (!copied)
         return {};
-
     united->finishInsert();
+    if ((max_result_rows && united->getTotalRowCount() > max_result_rows)
+        || (max_result_bytes && united->getTotalByteCount() > max_result_bytes))
+        return {};
     return united;
-}
-
-bool Set::hasRoomForFixedWidthInsert(size_t rows, size_t input_key_bytes, bool copy_elements) const
-{
-    const auto available = getCurrentQueryAvailableMemoryForAllocation();
-    if (!available)
-        return true;
-
-    /// The replacement hash-table buffer is charged before its predecessor is released.
-    /// Fixed-key methods can also pack an entire input block before insertion.
-    size_t estimate = data->estimateGrowthMemory({}, 0, rows);
-    if (common::addOverflow(estimate, data->estimatePreparedKeysMemory(rows, key_sizes), estimate))
-        return false;
-
-    /// Literal sources materialize their explicit columns lazily even when the destination
-    /// does not retain explicit elements. Allow for the source's filter/index and temporary
-    /// column copies, then for destination element growth when requested.
-    size_t row_index_bytes = 0;
-    size_t source_column_bytes = 0;
-    if (common::mulOverflow(rows, size_t{16}, row_index_bytes)
-        || common::mulOverflow(input_key_bytes, size_t{4}, source_column_bytes)
-        || common::addOverflow(estimate, row_index_bytes, estimate)
-        || common::addOverflow(estimate, source_column_bytes, estimate))
-        return false;
-
-    if (copy_elements)
-    {
-        size_t destination_element_bytes = 0;
-        if (common::mulOverflow(input_key_bytes, size_t{4}, destination_element_bytes)
-            || common::addOverflow(estimate, destination_element_bytes, estimate))
-            return false;
-    }
-
-    /// Leave half of the sampled headroom for the original mutation pipeline and other
-    /// allocations. This is an admission check, not a reservation against concurrent work.
-    return estimate <= *available / 2;
 }
 
 
@@ -705,7 +643,7 @@ void Set::setHeader(const ColumnsWithTypeAndName & header)
     }
 
     /// We will insert to the Set only keys, where all components are not NULL.
-    ConstNullMapPtr null_map{};
+    std::optional<NullMapView> null_map;
     ColumnPtr null_map_holder;
     if (!transform_null_in)
     {
@@ -812,7 +750,7 @@ bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder,
     rows_taken = rows;
 
     /// We will insert to the Set only keys, where all components are not NULL.
-    ConstNullMapPtr null_map{};
+    std::optional<NullMapView> null_map;
     ColumnPtr null_map_holder;
     if (!transform_null_in)
         null_map_holder = extractNestedColumnsAndNullMap(holder.key_columns, null_map);
@@ -1066,7 +1004,9 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
         key_columns.emplace_back(materialized_columns.back().get());
     }
 
-    const auto * null_map = non_member_rows ? &assert_cast<const ColumnUInt8 &>(*non_member_rows).getData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (non_member_rows)
+        null_map = assert_cast<const ColumnUInt8 &>(*non_member_rows).getData();
 
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
     replaceNegativeZeros(key_columns, materialized_columns);
@@ -1148,7 +1088,7 @@ void NO_INLINE Set::executeImpl(
     ColumnUInt8::Container & vec_res,
     bool negative,
     size_t rows,
-    ConstNullMapPtr null_map) const
+    std::optional<NullMapView> null_map) const
 {
     /// `execute` casts most keys with `castColumnAccurateOrNull`, so a probe without NULLs has an all-zero null map.
     if (null_map && !memoryIsZero(null_map->data(), 0, rows))
@@ -1165,7 +1105,7 @@ void NO_INLINE Set::executeImplCase(
     ColumnUInt8::Container & vec_res,
     bool negative,
     size_t rows,
-    ConstNullMapPtr null_map) const
+    std::optional<NullMapView> null_map) const
 {
     Arena pool;
     typename Method::State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});

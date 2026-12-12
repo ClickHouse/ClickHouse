@@ -1,267 +1,298 @@
 #include <Processors/QueryPlan/RowMaskActionsBatchStep.h>
 
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnsCommon.h>
+#include <Columns/ColumnsNumber.h>
+#include <Common/JSONBuilder.h>
 #include <Common/ProfileEvents.h>
+#include <Common/assert_cast.h>
+#include <Common/typeid_cast.h>
 #include <Functions/IFunction.h>
-#include <Interpreters/ExpressionActions.h>
+#include <IO/Operators.h>
 #include <Interpreters/SetSpillable.h>
 #include <Processors/ISimpleTransform.h>
-#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
+#include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 
-#include <algorithm>
+#include <cstring>
+#include <optional>
 
 namespace ProfileEvents
 {
     extern const Event RowMaskReadySubquerySetUnionBatches;
+    extern const Event RowMaskReadySubquerySetUnionSkippedBlocks;
+    extern const Event RowMaskReadySubquerySetUnionFallbackBlocks;
 }
 
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 namespace
 {
 
-ITransformingStep::Traits getTraits(const VectorWithMemoryTracking<ActionsDAG> & actions)
+ITransformingStep::Traits getTraits()
 {
-    return ITransformingStep::Traits
-    {
-        {
-            .returns_single_stream = false,
-            .preserves_number_of_streams = true,
-            .preserves_sorting = false,
-        },
-        {
-            .preserves_number_of_rows = std::ranges::none_of(actions, [](const auto & dag)
-            {
-                return dag.hasArrayJoin();
-            }),
-        }
-    };
+    return {{.returns_single_stream = false, .preserves_number_of_streams = true, .preserves_sorting = true}, {.preserves_number_of_rows = true}};
 }
 
-bool containsCompiledFunction(const ActionsDAG::Node * node)
+RowMaskActionsBatchStep::PreparedStage prepareStage(ActionsDAG dag, Block & header, const ExpressionActionsSettings & settings)
 {
-    if (node->type == ActionsDAG::ActionType::FUNCTION && node->is_function_compiled)
-        return true;
-
-    return std::ranges::any_of(node->children, containsCompiledFunction);
+    Block input_header = header;
+    header = dag.updateHeader(header);
+    ExpressionActions prepared(std::move(dag), settings);
+    auto input_positions = prepared.getInputPositions(input_header);
+    return {std::move(prepared), std::move(input_header), std::move(input_positions)};
 }
 
-NameSet getColumnsContainCompiledFunction(const ActionsDAG & dag)
+bool sameExactHeader(const Block & lhs, const Block & rhs)
 {
-    NameSet result;
-    for (const auto * node : dag.getOutputs())
+    if (lhs.columns() != rhs.columns())
+        return false;
+    for (size_t i = 0; i < lhs.columns(); ++i)
     {
-        if (containsCompiledFunction(node))
-            result.insert(node->result_name);
+        const auto & l = lhs.getByPosition(i);
+        const auto & r = rhs.getByPosition(i);
+        if (l.name != r.name || !l.type || !r.type || !l.type->equals(*r.type) || l.type->getName() != r.type->getName()
+            || static_cast<bool>(l.column) != static_cast<bool>(r.column) || (l.column && isColumnConst(*l.column) != isColumnConst(*r.column)))
+            return false;
     }
-    return result;
+    return true;
 }
 
-struct PreparedAction
+bool constDiffersFromMask(const ColumnConst * const_col, const ColumnPtr & other, size_t num_rows)
 {
-    PreparedAction(SharedHeader input_header_, ExpressionActionsPtr expression_)
-        : input_header(std::move(input_header_))
-        , expression(std::move(expression_))
-        , input_positions(expression->getInputPositions(*input_header))
-    {
-    }
-
-    SharedHeader input_header;
-    ExpressionActionsPtr expression;
-    VectorWithMemoryTracking<ssize_t> input_positions;
-};
-
-using PreparedActions = VectorWithMemoryTracking<PreparedAction>;
-
-[[nodiscard]] bool fitsTemporaryColumnLimit(const PreparedActions & prepared, size_t limit)
-{
-    if (!limit)
-        return true;
-
-    /// Linearization allocates at most one column slot per action. This also bounds
-    /// non-constant columns during execution, including compiled-header conversions.
-    return std::ranges::all_of(prepared, [limit](const PreparedAction & action)
-    {
-        return action.expression->getActions().size() <= limit;
-    });
+    const auto full = other->convertToFullIfWrapped();
+    const auto & data = assert_cast<const ColumnUInt8 &>(*full).getData();
+    return const_col->getUInt(0) != 0 ? countBytesInFilter(data) != num_rows : countBytesInFilter(data) != 0;
 }
 
-SharedHeader prepareAction(
-    PreparedActions & prepared,
-    ActionsDAG dag,
-    const SharedHeader & input_header,
-    const SharedHeader & expected_header,
-    const ExpressionActionsSettings & settings)
+bool hasMaskChanged(const ColumnPtr & old_col, const ColumnPtr & new_col, size_t num_rows)
 {
-    auto expression = std::make_shared<ExpressionActions>(std::move(dag), settings);
-    auto header = std::make_shared<const Block>(expression->getActionsDAG().updateHeader(*input_header));
-    prepared.emplace_back(input_header, expression);
+    if (num_rows == 0)
+        return false;
+    const auto * old_const = typeid_cast<const ColumnConst *>(old_col.get());
+    const auto * new_const = typeid_cast<const ColumnConst *>(new_col.get());
+    if (old_const && new_const)
+        return (old_const->getUInt(0) != 0) != (new_const->getUInt(0) != 0);
+    if (old_const)
+        return constDiffersFromMask(old_const, new_col, num_rows);
+    if (new_const)
+        return constDiffersFromMask(new_const, old_col, num_rows);
+    const auto full_old = old_col->convertToFullIfWrapped();
+    const auto full_new = new_col->convertToFullIfWrapped();
+    return std::memcmp(assert_cast<const ColumnUInt8 &>(*full_old).getData().data(), assert_cast<const ColumnUInt8 &>(*full_new).getData().data(), num_rows) != 0;
+}
 
-    /// Keep the per-expression conversion used by `ExpressionStep` after compilation.
-    if (!blocksHaveEqualStructure(*header, *expected_header))
+void addCommandIndexCounts(const ColumnPtr & column, size_t num_rows, VectorWithMemoryTracking<UInt64> & totals)
+{
+    if (const auto * const_column = typeid_cast<const ColumnConst *>(column.get()))
     {
-        auto compiled_columns = getColumnsContainCompiledFunction(expression->getActionsDAG());
-        auto convert_dag = ActionsDAG::makeConvertingActions(
-            header->getColumnsWithTypeAndName(),
-            expected_header->getColumnsWithTypeAndName(),
-            ActionsDAG::MatchColumnsMode::Name,
-            nullptr, false, false, nullptr,
-            &compiled_columns);
-        auto convert_actions = std::make_shared<ExpressionActions>(std::move(convert_dag), settings);
-        auto converted_header = std::make_shared<const Block>(convert_actions->getActionsDAG().updateHeader(*header));
-        prepared.emplace_back(header, std::move(convert_actions));
-        return converted_header;
+        totals[const_column->getUInt(0)] += num_rows;
+        return;
     }
-    return header;
+    const auto full_column = column->convertToFullIfWrapped();
+    for (auto command_index : assert_cast<const ColumnUInt32 &>(*full_column).getData())
+        ++totals[command_index];
 }
 
 class RowMaskActionsBatchTransform final : public ISimpleTransform
 {
 public:
     RowMaskActionsBatchTransform(
-        SharedHeader input_header_,
-        SharedHeader output_header_,
-        std::shared_ptr<const PreparedActions> actions_,
-        RowMaskActionsBatchStep::MakeUnion make_union_,
-        const ExpressionActionsSettings & settings_)
-        : ISimpleTransform(std::move(input_header_), std::move(output_header_), false)
-        , actions(std::move(actions_))
-        , make_union(std::move(make_union_))
-        , settings(settings_)
+        const SharedHeader & input_header_, const SharedHeader & output_header_,
+        std::shared_ptr<const RowMaskActionsBatchStep::PreparedActions> actions_,
+        const VectorWithMemoryTracking<RowMaskActionsBatchStep::CounterSpec> & counter_specs_,
+        size_t input_mask_pos_, size_t output_mask_pos_,
+        ExpressionActionsSettings actions_settings_, RowMaskActionsBatchStep::MakeUnionCallback make_union_)
+        : ISimpleTransform(input_header_, output_header_, false)
+        , actions(std::move(actions_)), counter_specs(counter_specs_)
+        , input_mask_position(input_mask_pos_), output_mask_position(output_mask_pos_)
+        , actions_settings(std::move(actions_settings_)), make_union(std::move(make_union_))
     {
-        for (const auto & action : *actions)
-            set_spillables.add(action.expression->getActionsDAG());
+        for (const auto & stage : *actions)
+            set_spillables.add(stage.actions.getActionsDAG());
+        counter_totals.reserve(counter_specs.size());
+        for (const auto & spec : counter_specs)
+            counter_totals.emplace_back(spec.counter->get().size());
     }
 
     String getName() const override { return "RowMaskActionsBatchTransform"; }
     std::span<ISpillable * const> getSpillables() override { return set_spillables.get(); }
 
-    void transform(Chunk & chunk) override
-    {
-        if (make_union && !isCancelled())
-        {
-            /// A main-stream chunk implies that every original Set dependency has finished.
-            auto dag = make_union();
-            make_union = {};
-            if (dag)
-            {
-                /// Prepare without the constructor's temporary-column check, then check the
-                /// actual compiled action and any conversion before replacing the originals.
-                /// The runtime non-constant-column limit remains enabled on these actions.
-                auto union_settings = settings;
-                union_settings.max_temporary_columns = 0;
-                PreparedActions prepared_union_actions;
-                prepareAction(prepared_union_actions, std::move(*dag),
-                    getInputPort().getSharedHeader(), getOutputPort().getSharedHeader(), union_settings);
-                if (fitsTemporaryColumnLimit(prepared_union_actions, settings.max_temporary_columns)
-                    && fitsTemporaryColumnLimit(prepared_union_actions, settings.max_temporary_non_const_columns))
-                {
-                    union_actions = std::move(prepared_union_actions);
-                    ProfileEvents::increment(ProfileEvents::RowMaskReadySubquerySetUnionBatches);
-                }
-            }
-        }
-
-        size_t num_rows = chunk.getNumRows();
-        auto columns = chunk.detachColumns();
-
-        const auto & active_actions = union_actions.empty() ? *actions : union_actions;
-        for (const auto & action : active_actions)
-        {
-            if (isCancelled())
-                break;
-
-            columns = action.expression->executeOnColumns(
-                std::move(columns), *action.input_header, action.input_positions, num_rows, false, &getCancellationFlag());
-        }
-
-        if (isCancelled())
-        {
-            chunk.setColumns(getOutputPort().getHeader().cloneEmptyColumns(), 0);
-            return;
-        }
-        chunk.setColumns(std::move(columns), num_rows);
-    }
-
 protected:
     void onCancel() noexcept override
     {
         ISimpleTransform::onCancel();
-        for (const auto & action : *actions)
-        {
-            for (const auto & node : action.expression->getNodes())
-            {
+        for (const auto & stage : *actions)
+            for (const auto & node : stage.actions.getNodes())
                 if (node.type == ActionsDAG::ActionType::FUNCTION && node.function)
                     node.function->cancelExecution();
+    }
+
+    void onFinish() override
+    {
+        for (size_t i = 0; i < counter_specs.size(); ++i)
+            counter_specs[i].counter->add(counter_totals[i]);
+    }
+
+    bool runStage(const RowMaskActionsBatchStep::PreparedStage & stage, Columns & cols, size_t & rows, Chunk & chunk)
+    {
+        cols = stage.actions.executeOnColumns(std::move(cols), stage.input_header, stage.input_positions, rows, false, &getCancellationFlag());
+        if (!isCancelled())
+            return true;
+        chunk.setColumns(output.getHeader().cloneEmptyColumns(), 0);
+        return false;
+    }
+
+    void transform(Chunk & chunk) override
+    {
+        if (isCancelled())
+        {
+            chunk.setColumns(output.getHeader().cloneEmptyColumns(), 0);
+            return;
+        }
+        if (!checked_union)
+        {
+            checked_union = true;
+            if (make_union && sameExactHeader(input.getHeader(), actions->front().input_header))
+            {
+                if (auto union_dag = make_union(input.getHeader(), output.getHeader()))
+                {
+                    Block sample_header = input.getHeader();
+                    auto prepared_union = prepareStage(std::move(*union_dag), sample_header, actions_settings);
+                    if (sameExactHeader(sample_header, output.getHeader()))
+                    {
+                        union_stage.emplace(std::move(prepared_union));
+                        ProfileEvents::increment(ProfileEvents::RowMaskReadySubquerySetUnionBatches);
+                    }
+                }
+            }
+            make_union = {};
+        }
+
+        size_t num_rows = chunk.getNumRows();
+        Columns columns = chunk.detachColumns();
+        if (union_stage)
+        {
+            if (counter_specs.empty() || num_rows == 0)
+            {
+                if (runStage(*union_stage, columns, num_rows, chunk))
+                {
+                    if (num_rows > 0)
+                        ProfileEvents::increment(ProfileEvents::RowMaskReadySubquerySetUnionSkippedBlocks);
+                    chunk.setColumns(std::move(columns), num_rows);
+                }
+                return;
+            }
+            Columns union_columns = columns;
+            size_t union_rows = num_rows;
+            if (!runStage(*union_stage, union_columns, union_rows, chunk))
+                return;
+            if (!hasMaskChanged(columns[input_mask_position], union_columns[output_mask_position], union_rows))
+            {
+                for (auto & totals : counter_totals)
+                    totals[0] += union_rows;
+                ProfileEvents::increment(ProfileEvents::RowMaskReadySubquerySetUnionSkippedBlocks);
+                chunk.setColumns(std::move(union_columns), union_rows);
+                return;
+            }
+            ProfileEvents::increment(ProfileEvents::RowMaskReadySubquerySetUnionFallbackBlocks);
+        }
+
+        size_t counter_idx = 0;
+        for (size_t i = 0; i < actions->size(); ++i)
+        {
+            if (!runStage((*actions)[i], columns, num_rows, chunk))
+                return;
+            if (num_rows > 0 && counter_idx < counter_specs.size() && counter_specs[counter_idx].after_action_index == i)
+            {
+                addCommandIndexCounts(columns[counter_specs[counter_idx].command_index_column_position], num_rows, counter_totals[counter_idx]);
+                ++counter_idx;
             }
         }
+        chunk.setColumns(std::move(columns), num_rows);
     }
 
 private:
-    std::shared_ptr<const PreparedActions> actions;
-    RowMaskActionsBatchStep::MakeUnion make_union;
-    ExpressionActionsSettings settings;
-    /// Owned by the transform thread. The replacement uses only local fixed-width mask functions.
-    PreparedActions union_actions;
+    std::shared_ptr<const RowMaskActionsBatchStep::PreparedActions> actions;
     SetSpillables set_spillables;
+    VectorWithMemoryTracking<RowMaskActionsBatchStep::CounterSpec> counter_specs;
+    VectorWithMemoryTracking<VectorWithMemoryTracking<UInt64>> counter_totals;
+    size_t input_mask_position = 0, output_mask_position = 0;
+    std::optional<RowMaskActionsBatchStep::PreparedStage> union_stage;
+    ExpressionActionsSettings actions_settings;
+    RowMaskActionsBatchStep::MakeUnionCallback make_union;
+    bool checked_union = false;
 };
 
 }
 
 RowMaskActionsBatchStep::RowMaskActionsBatchStep(
-    SharedHeader input_header_, VectorWithMemoryTracking<ActionsDAG> actions_, MakeUnion make_union_)
-    : ITransformingStep(input_header_, input_header_, getTraits(actions_))
-    , actions(std::move(actions_))
-    , make_union(std::move(make_union_))
+    SharedHeader input_header_, VectorWithMemoryTracking<ActionWithCounter> actions_,
+    const ExpressionActionsSettings & actions_settings_, MakeUnionCallback make_union_)
+    : ITransformingStep(std::move(input_header_), std::make_shared<const Block>(), getTraits())
+    , action_specs(std::move(actions_)), actions_settings(actions_settings_), make_union(std::move(make_union_))
 {
-    updateOutputHeader();
+    if (action_specs.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "RowMaskActionsBatchStep requires at least one action");
+    rebuildPreparedActions();
 }
 
-bool RowMaskActionsBatchStep::hasCorrelatedExpressions() const
+void RowMaskActionsBatchStep::rebuildPreparedActions()
 {
-    return std::ranges::any_of(actions, [](const auto & dag)
+    auto prepared = std::make_shared<PreparedActions>();
+    prepared->reserve(action_specs.size());
+    counter_specs.clear();
+    Block current_header = *input_headers.front();
+    for (size_t i = 0; i < action_specs.size(); ++i)
     {
-        return dag.hasCorrelatedColumns();
-    });
-}
-
-void RowMaskActionsBatchStep::updateOutputHeader()
-{
-    action_output_headers.clear();
-    action_output_headers.reserve(actions.size());
-    auto header = input_headers.front();
-    for (const auto & dag : actions)
-    {
-        header = std::make_shared<const Block>(dag.updateHeader(*header));
-        action_output_headers.push_back(header);
+        prepared->push_back(prepareStage(action_specs[i].dag.clone(), current_header, actions_settings));
+        if (action_specs[i].counter)
+        {
+            const size_t pos = current_header.getPositionByName(action_specs[i].command_index_column_name);
+            if (current_header.getByPosition(pos).type->getTypeId() != TypeIndex::UInt32)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected type of command index column");
+            counter_specs.push_back({.after_action_index = i, .command_index_column_position = pos, .counter = action_specs[i].counter});
+        }
     }
-    output_header = std::move(header);
+    if (!counter_specs.empty())
+    {
+        input_mask_position = input_headers.front()->getPositionByName(RowExistsColumn::name);
+        output_mask_position = current_header.getPositionByName(RowExistsColumn::name);
+        if (input_headers.front()->getByPosition(input_mask_position).type->getTypeId() != TypeIndex::UInt8
+            || current_header.getByPosition(output_mask_position).type->getTypeId() != TypeIndex::UInt8)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected _row_exists type in RowMaskActionsBatchStep");
+    }
+    prepared_actions = std::move(prepared);
+    output_header = std::make_shared<const Block>(std::move(current_header));
 }
 
-void RowMaskActionsBatchStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
+void RowMaskActionsBatchStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
-    auto prepared_actions = std::make_shared<PreparedActions>();
-    prepared_actions->reserve(actions.size());
-    auto header = pipeline.getSharedHeader();
-
-    for (size_t i = 0; i < actions.size(); ++i)
-        header = prepareAction(
-            *prepared_actions, std::move(actions[i]), header, action_output_headers[i], settings.getActionsSettings());
-
-    /// Skipping an original action must not hide its runtime non-constant-column limit.
-    if (make_union && !fitsTemporaryColumnLimit(
-        *prepared_actions, settings.getActionsSettings().max_temporary_non_const_columns))
-        make_union = {};
-
-    const bool single_stream = pipeline.getNumStreams() == 1;
-    pipeline.addSimpleTransform([&](const SharedHeader & input_header, Pipe::StreamType stream_type)
+    if (pipeline.getNumStreams() != 1 || !sameExactHeader(pipeline.getHeader(), prepared_actions->front().input_header))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "RowMaskActionsBatchStep expects a single mutation stream with matching header");
+    pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
         return std::make_shared<RowMaskActionsBatchTransform>(
-            input_header, header, prepared_actions,
-            single_stream && stream_type == Pipe::StreamType::Main ? std::move(make_union) : MakeUnion{},
-            settings.getActionsSettings());
+            header, getOutputHeader(), prepared_actions, counter_specs,
+            input_mask_position, output_mask_position, actions_settings, std::move(make_union));
     });
+}
+
+void RowMaskActionsBatchStep::describeActions(FormatSettings & settings) const
+{
+    settings.out << settings.detail_prefix << "Batched actions: " << prepared_actions->size() << '\n';
+}
+
+void RowMaskActionsBatchStep::describeActions(JSONBuilder::JSONMap & map) const
+{
+    map.add("Batched Actions", prepared_actions->size());
 }
 
 }

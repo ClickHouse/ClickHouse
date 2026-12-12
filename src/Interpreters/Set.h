@@ -14,7 +14,9 @@
 #include <Columns/ColumnNullable.h>
 #include <Common/Logger_fwd.h>
 
+#include <optional>
 #include <span>
+
 
 namespace DB
 {
@@ -176,20 +178,18 @@ public:
 
     static DataTypes getElementTypes(DataTypes types, bool transform_null_in);
 
-    /// Unites ready, resident integer scalar or tuple sets with the same key layout into a private set.
-    /// Returns null if any input exceeds `max_rows` or a conservative estimate exceeds a finite result limit.
-    /// Zero result limits mean unlimited.
+    [[nodiscard]] static bool isDiscreteFixedWidthKeyType(const DataTypePtr & type);
+    [[nodiscard]] static bool sameExactKeyType(const DataTypePtr & lhs, const DataTypePtr & rhs);
+
+    /// Copies ready in-memory fixed-width `Set`s (or fixed-width `Tuple` `Set`s) into a new `Set`
+    /// without explicit elements. Returns null when any source has spilled or exceeds spill thresholds,
+    /// has incompatible types or settings, or when the destination copy would exceed configured or memory limits.
     static std::shared_ptr<Set> tryUniteReadyFixedWidthSets(
         std::span<const std::shared_ptr<Set>> sets,
         const ColumnsWithTypeAndName & header,
         size_t max_rows,
         size_t max_result_rows,
         size_t max_result_bytes);
-
-    /// Check headroom for an optional fixed-width insertion after `setHeader`. The caller must
-    /// account for the initial hash table before constructing this `Set`. The estimate includes
-    /// hash-table rehash peaks, prepared keys, and optional explicit-element copies.
-    bool hasRoomForFixedWidthInsert(size_t rows, size_t input_key_bytes, bool copy_elements) const;
 
     /// Limitations on the maximum size of the set
     const SizeLimits limits;
@@ -224,7 +224,7 @@ private:
     mutable std::unique_ptr<DiskSet> disk_set;
 
     /// Computes the disk keys of key columns. It is selected when the set spills.
-    using ComputeDiskSetKeys = ColumnPtr (*)(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr);
+    using ComputeDiskSetKeys = ColumnPtr (*)(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
     mutable ComputeDiskSetKeys compute_disk_set_keys = nullptr;
 
     /// Set by the first lookup that finds that the set has to spill while it is used, and never reset. Only
@@ -289,7 +289,7 @@ private:
         const ColumnRawPtrs & key_columns,
         size_t rows,
         SetVariants & variants,
-        ConstNullMapPtr null_map,
+        std::optional<NullMapView> null_map,
         ColumnUInt8::Container * out_filter,
         ColumnUInt64::Container * out_new_rows,
         size_t max_keys);
@@ -300,7 +300,7 @@ private:
         const ColumnRawPtrs & key_columns,
         size_t rows,
         SetVariants & variants,
-        ConstNullMapPtr null_map,
+        std::optional<NullMapView> null_map,
         ColumnUInt8::Container * out_filter,
         ColumnUInt64::Container * out_new_rows,
         size_t max_keys);
@@ -312,7 +312,7 @@ private:
         ColumnUInt8::Container & vec_res,
         bool negative,
         size_t rows,
-        ConstNullMapPtr null_map) const;
+        std::optional<NullMapView> null_map) const;
 
     template <typename Method, bool has_null_map>
     void executeImplCase(
@@ -321,7 +321,7 @@ private:
         ColumnUInt8::Container & vec_res,
         bool negative,
         size_t rows,
-        ConstNullMapPtr null_map) const;
+        std::optional<NullMapView> null_map) const;
 
     /// Returns whether the keys of the set, its table and arena, take at least the smallest run of its
     /// builder (see `DiskSetBuilder::getMinBytesInRun`). Spilling fewer keys would release less
@@ -380,7 +380,7 @@ private:
     std::unique_ptr<DiskSetBuilder> createDiskSetBuilderWithKeys(
         const Method & method, const SizeLimits & builder_limits, bool requested) const;
 
-    void executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, ConstNullMapPtr null_map) const;
+    void executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const;
 };
 
 using SetPtr = std::shared_ptr<Set>;
