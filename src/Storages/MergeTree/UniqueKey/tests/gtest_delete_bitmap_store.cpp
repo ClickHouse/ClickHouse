@@ -496,6 +496,24 @@ TEST(DeleteBitmapStoreTest, AVersionWhoseOnlyHolderLeftThePartSetIsRejected)
 
 #endif
 
+#ifdef DEBUG_OR_SANITIZER_BUILD
+
+TEST(DeleteBitmapStoreDeathTest, ABitmapWhoseTargetLeftThePartSetIsALogicalError)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+
+    TableFixture tbl;
+    DeleteBitmapStore store{*tbl.table, /*cache=*/nullptr};
+
+    const auto holder = tbl.addPart("all_9_9_0", /*first_id=*/ 100, /*rows=*/ 1);
+    const auto vanished = tbl.partInfo("all_1_1_0");
+    store.registerStagedBitmaps(holder->info, {vanished});
+
+    EXPECT_DEATH(store.readBitmap(vanished, UNBOUNDED_CSN), "are indexed, but the part is in neither Active nor Outdated");
+}
+
+#endif
+
 namespace
 {
 /// `target` with one version, held by `holder` and resolved by a first read, as the reads before a drop leave it.
@@ -528,7 +546,11 @@ TEST(DeleteBitmapStoreTest, AReadAfterTheTableIsDroppedFindsNoBitmap)
 
 #if USE_LIBFIU
 
-TEST(DeleteBitmapStoreTest, AReadThatADropOvertakesIsAborted)
+namespace
+{
+/// The table is dropped while `failpoint` pauses the read. By name: a build without the failpoint then
+/// fails the test instead of the link.
+void expectADropDuringTheReadIsAborted(const String & failpoint)
 {
     TableFixture tbl{/*with_unique_key=*/ true};
     auto & store = tbl.table->uniqueKeyTxnManager().deleteBitmapStore();
@@ -537,8 +559,6 @@ TEST(DeleteBitmapStoreTest, AReadThatADropOvertakesIsAborted)
     DataPartPtr holder;
     ASSERT_NO_FATAL_FAILURE(stageAResolvedVersion(tbl, store, target, holder));
 
-    /// By name: a build without this failpoint then fails the test instead of the link.
-    const String failpoint = "unique_key_read_bitmap_pause_before_resolving_part";
     FailPointInjection::enableFailPoint(failpoint);
 
     int code = -1;
@@ -562,13 +582,28 @@ TEST(DeleteBitmapStoreTest, AReadThatADropOvertakesIsAborted)
             reader.join();
     });
 
-    /// The reader has found the entry and the version, and resolves the part next.
     FailPointInjection::waitForPause(failpoint);
     tbl.table->dropAllData();
     FailPointInjection::disableFailPoint(failpoint);
     reader.join();
 
     EXPECT_EQ(code, ErrorCodes::ABORTED);
+}
+}
+
+TEST(DeleteBitmapStoreTest, AReadThatADropOvertakesIsAborted)
+{
+    ASSERT_NO_FATAL_FAILURE(expectADropDuringTheReadIsAborted("unique_key_read_bitmap_pause_before_resolving_part"));
+}
+
+TEST(DeleteBitmapStoreTest, AReadThatADropOvertakesWhilePinningIsAborted)
+{
+    ASSERT_NO_FATAL_FAILURE(expectADropDuringTheReadIsAborted("unique_key_read_bitmap_pause_before_pinning_versions"));
+}
+
+TEST(DeleteBitmapStoreTest, AReadThatADropOvertakesWhileReadingIsAborted)
+{
+    ASSERT_NO_FATAL_FAILURE(expectADropDuringTheReadIsAborted("unique_key_read_bitmap_pause_before_reading_versions"));
 }
 
 #endif

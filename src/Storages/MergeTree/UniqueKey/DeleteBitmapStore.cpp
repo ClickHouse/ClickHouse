@@ -29,6 +29,8 @@ namespace DB
 namespace FailPoints
 {
     extern const char unique_key_read_bitmap_pause_before_resolving_part[];
+    extern const char unique_key_read_bitmap_pause_before_pinning_versions[];
+    extern const char unique_key_read_bitmap_pause_before_reading_versions[];
 }
 
 namespace ErrorCodes
@@ -98,6 +100,8 @@ DeleteBitmapStore::readBitmap(const MergeTreePartInfo & part_info, CSN snapshot_
             "Outdated", part_info.getPartNameV1());
     }
 
+    FailPointInjection::pauseFailPoint(FailPoints::unique_key_read_bitmap_pause_before_pinning_versions);
+
     /// The newest visible version names the union: a delta is never rewritten and the set below a
     /// csn only grows by appending, so one csn identifies one union for the life of the part.
     const CSN newest = csns.back();
@@ -105,6 +109,7 @@ DeleteBitmapStore::readBitmap(const MergeTreePartInfo & part_info, CSN snapshot_
     auto load = [&]
     {
         const auto versions = pinVersions(part_info, *entry, csns);
+        FailPointInjection::pauseFailPoint(FailPoints::unique_key_read_bitmap_pause_before_reading_versions);
         auto united = std::make_shared<DeleteBitmap>();
 
         if (cache && versions.size() > 1)
@@ -250,9 +255,14 @@ void DeleteBitmapStore::dropAllParts(const std::vector<DataPartPtr> & parts)
         entries.clear();
     }
 
-    if (cache)
-        for (const auto & part : parts)
-            cache->removeEntriesForPart(part->getDeleteBitmapCacheIdentity());
+    if (!cache)
+        return;
+
+    std::unordered_set<String> part_ids;
+    part_ids.reserve(parts.size());
+    for (const auto & part : parts)
+        part_ids.insert(part->getDeleteBitmapCacheIdentity());
+    cache->removeEntriesForParts(part_ids);
 }
 
 void DeleteBitmapStore::loadPart(const MergeTreePartInfo & part, const IDataPartStorage & storage)
