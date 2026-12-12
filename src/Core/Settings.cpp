@@ -10659,11 +10659,11 @@ With `opaque`, `max_rows_to_read` and `max_bytes_to_read` count everything the v
 `key_lookup` trades isolation for performance. A user can compare how much data their queries read to learn whether hidden rows contain a given key value. Don't use it if your key values are confidential.
 </Warning>
 
-Set this in the definer's settings. For a `SQL SECURITY NONE` view, set it in the default profile, or in the profile named by the `system_profile` server setting if it is set. The reader's value is ignored, and so is the reader's `compatibility`: only the `compatibility` of the definer's settings (or of the profile for a `SQL SECURITY NONE` view) selects `transparent`.
+Set this in the definer's settings. For a `SQL SECURITY NONE` view, set it in the default profile, or in the profile named by the `system_profile` server setting if it is set. The reader's value is ignored, and so is the reader's `compatibility`: only the `compatibility` of the definer's settings (or of the profile for a `SQL SECURITY NONE` view) selects `transparent`. A value set explicitly there wins over `compatibility`: with `compatibility = '26.8'` and `sql_security_view_isolation = 'opaque'`, the views stay sealed.
 
 ### Which views hide rows
 
-Unless the value is `transparent`, ClickHouse treats every normal `DEFINER` or `NONE` view as hiding rows since 26.10, unless it:
+Since 26.10, ClickHouse treats every normal `DEFINER` or `NONE` view as hiding rows, unless it:
 
 - selects only stored columns of one `MergeTree` table by plain name (`k`, not `t.k`), or with a bare `*` or `t.*` if the table has no `ALIAS` columns,
 - has no other clause, such as `WHERE`, `FINAL`, `SAMPLE`, `GROUP BY`, or `LIMIT`, and no computed columns, and
@@ -10672,7 +10672,10 @@ Unless the value is `transparent`, ClickHouse treats every normal `DEFINER` or `
 Since 26.10.5, a `DEFINER` view is also not treated as hiding rows when the definer queries it directly, with exactly their default roles, in an initial query (not one sent from another server), and with no row policy on the view and no authentication-method `GRANTS` limit.
 
 `SQL SECURITY INVOKER` views are never read this way, but the reader needs `SELECT` on the underlying tables.
+
+With `transparent`, no view is treated as hiding rows.
 )", 0, \
+        {"26.12", "opaque", "opaque", "Added the value `transparent`, which reads the views as before 26.10. The setting itself is available since 26.10.26 and 26.11.14."}, \
         {"26.10", "transparent", "opaque", "Views with `SQL SECURITY DEFINER` or `NONE` that hide rows are sealed since 26.10. With `compatibility` before 26.10 they are read as before, so that existing deployments keep their performance."}) \
     DECLARE(Bool, distributed_index_analysis, false, R"(
 Index analysis will be distributed across replicas.
