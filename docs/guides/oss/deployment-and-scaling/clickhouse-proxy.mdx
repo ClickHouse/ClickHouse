@@ -196,6 +196,13 @@ A listener can handle TLS in three ways:
   the backend's host name only when `openSSL.client.extendedVerification` is enabled; without it, a
   certificate for any name signed by a trusted CA is accepted. A client certificate is optional: set
   `openSSL.client.certificateFile` and `openSSL.client.privateKeyFile` only for backends that require one.
+  The same client certificate is presented on every connection the proxy relays, so the backend sees it
+  as the certificate of each relayed client: the native protocol and HTTP (with
+  `X-ClickHouse-SSL-Certificate-Auth: on`) authenticate any user whose `ssl_certificates` match its
+  subjects without a password. The certificate must identify the proxy only: do not list its subjects in
+  the `ssl_certificates` of any user on the backends, or every client of the proxy can log in as that user.
+  End users cannot authenticate by their own certificates through a terminating listener; use the
+  transparent `tls` protocol for that.
 - **Terminate only (unwrap)** — a secure listener with plaintext backends. The proxy decrypts and
   speaks to the backends without encryption.
 - **Transparent** — the `tls` listener protocol. The proxy reads the SNI from the `ClientHello`,
