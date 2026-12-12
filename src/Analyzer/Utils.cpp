@@ -635,6 +635,8 @@ static ASTPtr convertIntoTableExpressionAST(
                 ast_stream_settings->setCursor(stream_settings->cursor->clone());
             if (stream_settings->watermark)
                 ast_stream_settings->setWatermark(stream_settings->watermark->clone());
+            if (stream_settings->window)
+                ast_stream_settings->setWindow(stream_settings->window->clone());
 
             result_table_expression->stream_settings = std::move(ast_stream_settings);
             result_table_expression->children.push_back(result_table_expression->stream_settings);
