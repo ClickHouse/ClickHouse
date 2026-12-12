@@ -181,13 +181,17 @@ SELECT 1 AS x, 2 AS y UNION ALL SELECT 5 AS y, 1 AS x UNION ALL SELECT 3 AS x, 3
 EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
 SELECT 1 AS x UNION ALL SELECT 2 AS x UNION ALL SELECT 3 AS x SETTINGS additional_result_filter = 'x != 2';
 
-SELECT '-- The limits on sorting are checked for every stream of data, and every query of a chain is a stream of one row. With such a limit, so is every row of a replaced chain';
+SELECT '-- The limits on sorting are checked for every stream of data, and every query of a chain is a stream of one row. What the query around the chain does with a row is unknown, so with such a limit the chain is not replaced';
 SELECT x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2) ORDER BY x SETTINGS max_rows_to_sort = 2, max_threads = 1;
 SELECT x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2) ORDER BY x SETTINGS max_bytes_to_sort = 2, max_threads = 1;
 EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
 SELECT x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2) ORDER BY x SETTINGS max_rows_to_sort = 2;
-SELECT '-- The limits are checked after what the query around the chain does with a row';
+SELECT '-- The limits are checked after what the query around the chain does with a row, so these are not replaced';
 SELECT length(y) FROM (SELECT repeat(x, 100) AS y FROM (SELECT 'a' AS x UNION ALL SELECT 'b' UNION ALL SELECT 'c') ORDER BY y) SETTINGS max_bytes_to_sort = 200, max_threads = 1;
 SELECT count() FROM (SELECT x, arrayJoin(range(4)) AS y FROM (SELECT 'a' AS x UNION ALL SELECT 'b' UNION ALL SELECT 'c') ORDER BY x, y) SETTINGS max_rows_to_sort = 6, max_threads = 1;
-SELECT '-- A limit of the query around the chain is kept even if the chain itself has none';
+SELECT '-- Not replaced: the query around the chain has a limit, even if the chain itself has none';
 SELECT x FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 SETTINGS max_rows_to_sort = 0) ORDER BY x SETTINGS max_rows_to_sort = 2, max_threads = 1;
+SELECT '-- Not replaced: a query between the chain and the outermost query has a limit';
+SELECT x FROM (SELECT x FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 SETTINGS max_rows_to_sort = 0) ORDER BY x SETTINGS max_rows_to_sort = 2) SETTINGS max_threads = 1;
+SELECT x FROM (SELECT x FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 SETTINGS max_bytes_to_sort = 0) ORDER BY x SETTINGS max_bytes_to_sort = 2) SETTINGS max_threads = 1;
+SELECT count() FROM (SELECT x, arrayJoin(range(4)) AS y FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 SETTINGS max_rows_to_sort = 0) ORDER BY x, y SETTINGS max_rows_to_sort = 6) SETTINGS max_threads = 1;
