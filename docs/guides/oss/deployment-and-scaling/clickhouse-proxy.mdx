@@ -192,9 +192,10 @@ A listener can handle TLS in three ways:
   backend is marked `<secure>1</secure>` — opens an independent TLS connection to it. That connection
   announces the backend's own host name as its SNI: the name the client used (an SNI, an HTTP `Host`
   header) identifies the proxy, not the backend. The backend's certificate chain is checked according
-  to `openSSL.client.verificationMode` (`relaxed` by default), but the certificate is matched against
-  the backend's host name only when `openSSL.client.extendedVerification` is enabled; without it, a
-  certificate for any name signed by a trusted CA is accepted. A client certificate is optional: set
+  to `openSSL.client.verificationMode` (`relaxed` by default), and the certificate must also name the
+  backend's host (or its IP address, when the backend is given by one). The `relaxed` mode exempts a
+  backend on a loopback address from the name check. Set `openSSL.client.extendedVerification` to `false`
+  to skip the name check, so that a certificate for any name signed by a trusted CA is accepted. A client certificate is optional: set
   `openSSL.client.certificateFile` and `openSSL.client.privateKeyFile` only for backends that require one.
   The same client certificate is presented on every connection the proxy relays, so the backend sees it
   as the certificate of each relayed client: the native protocol and HTTP (with

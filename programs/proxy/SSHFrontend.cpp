@@ -511,7 +511,12 @@ bool connectBackend(Bridge * bridge)
 ssh_channel onChannelOpen(ssh_session session, void * userdata)
 {
     auto * bridge = static_cast<Bridge *>(userdata);
-    if (bridge->client_channel || !bridge->backend)
+    /// Only one backend attempt per client connection. libssh dispatches every complete packet read from
+    /// the socket before `ssh_event_dopoll` returns, so a second `SSH_MSG_CHANNEL_OPEN` can arrive here
+    /// after a failed attempt (`finished` is not observed by the outer loop yet) or after a successful
+    /// backend connection whose client channel could not be created. A new attempt would overwrite the
+    /// session and the key kept in `bridge`, which the scope guard of the session frees only once.
+    if (bridge->finished || bridge->backend_session || bridge->client_channel || !bridge->backend)
         return nullptr;
 
     /// Connect to the backend first so its channel exists before the client sends pty/shell/exec.

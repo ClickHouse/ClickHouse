@@ -101,8 +101,9 @@ Poco::Net::Context::Ptr makeServerTLSContext(const Poco::Util::AbstractConfigura
     Context::Ptr ctx = new Context(usage, params);
     ctx->disableProtocols(parseDisabledProtocols(config, prefix));
 
-    if (config.getBool(prefix + SSLManager::CFG_EXTENDED_VERIFICATION, false))
-        ctx->enableExtendedCertificateVerification(true);
+    /// Set explicitly: every `Context` constructor enables it. An accepted connection has no requested
+    /// host name to match the client certificate against, so it is off unless requested, as in `SSLManager`.
+    ctx->enableExtendedCertificateVerification(config.getBool(prefix + SSLManager::CFG_EXTENDED_VERIFICATION, false));
     if (config.getBool(prefix + SSLManager::CFG_PREFER_SERVER_CIPHERS, false))
         ctx->preferServerCiphers();
 
@@ -152,8 +153,9 @@ Poco::Net::Context::Ptr makeClientTLSContext(const Poco::Util::AbstractConfigura
     Context::Ptr ctx = new Context(usage, params);
     ctx->disableProtocols(parseDisabledProtocols(config, prefix));
 
-    if (config.getBool(prefix + SSLManager::CFG_EXTENDED_VERIFICATION, false))
-        ctx->enableExtendedCertificateVerification(true);
+    /// Set explicitly, so that `extendedVerification=false` is honored: every `Context` constructor enables it.
+    /// The backend certificate is matched against the backend's host name by default, as in `SSLManager`.
+    ctx->enableExtendedCertificateVerification(config.getBool(prefix + SSLManager::CFG_EXTENDED_VERIFICATION, true));
 
     return ctx;
 }

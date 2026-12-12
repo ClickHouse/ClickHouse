@@ -221,7 +221,7 @@ FiberSocket connectToBackend(const FrontendContext & ctx, Backend & backend, boo
         {
 #if USE_SSL
             /// The backend leg is a connection to the backend, so it announces - and, when
-            /// `openSSL.client.extendedVerification` is enabled, is verified against - the backend's own name.
+            /// `openSSL.client.extendedVerification` is not disabled, is verified against - the backend's own name.
             /// Reusing the name the client asked for (an HTTP `Host` header, a client SNI) would verify
             /// the backend against the proxy's public identity instead.
             /// A client certificate configured in `openSSL.client` is presented on every relayed connection, so the
