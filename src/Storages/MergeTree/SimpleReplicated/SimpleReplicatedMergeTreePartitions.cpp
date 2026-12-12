@@ -687,14 +687,11 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                         && arePartHeadersEqual(entry.part_header, headers[i])
                         && !getPartIfExists(existing_info, {DataPartState::PreActive, DataPartState::Outdated, DataPartState::Deleting});
 
-                    /// The replica does not register itself for a part while its registration for the part is being removed,
-                    /// see `parts_to_unregister`: that request would remove the new registration as well. The query waits for it.
                     bool can_store = false;
                     if (is_the_same_part)
                     {
                         std::lock_guard lock(state_mutex);
-                        can_store = !parts_to_unregister.contains(existing_part_name)
-                            && currently_fetching_parts.insert(existing_part_name).second;
+                        can_store = currently_fetching_parts.insert(existing_part_name).second;
                     }
 
                     if (can_store)
@@ -722,58 +719,66 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                                 returnPartToTemporaryState(part, transaction, temporary_state);
                         });
 
-                        /// A replica that is registered for a part has the part. So if the part is not made visible, also if the query
-                        /// fails here, the registration is removed, and it is removed before the part is returned to the temporary state.
-                        /// The registration is counted by the queries that wait for the quorum. If the part is replaced with the result
-                        /// of a merge in the meantime, the registration is inherited by the entry of the result, and it is removed from there.
-                        /// If the request that removes it fails, it is repeated, see `parts_to_unregister`.
-                        /// The request that registers the replica can fail with an unknown result, so the flag is set before the request.
+                        /// The part is made visible, unless its range is removed.
+                        auto make_visible = [&]
+                        {
+                            /// The replica is registered for the part, so the part has to be made visible:
+                            /// it does not fail here because of a memory limit, as in `commitNewParts`.
+                            LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
+                            std::lock_guard state_lock(state_mutex);
+                            if (!isInRemovedRange(existing_info))
+                            {
+                                auto parts_lock = lockParts();
+                                transaction.commit(parts_lock);
+                                is_committed = true;
+                                parts[i].is_stored_as_existing_part = true;
+                            }
+                        };
+
+                        /// A replica that is registered for a part has the part, see `registerReplicaForPart`. So when the request
+                        /// that registers the replica is sent, the part is made visible, also if the query fails after that:
+                        /// the request can fail with an unknown result. The part is not returned to the temporary state in this case:
+                        /// the request that removes the registration could fail as well, and the registration is counted by the queries
+                        /// that wait for the quorum and inherited by the result of a merge of the part. The data is a duplicate
+                        /// of the part, so it is correct to keep it although the query fails.
+                        /// The request that registers the replica is repeated then, see `parts_to_register`.
+                        /// The part is not made visible only if its range is removed: the nodes of the parts inside a removed range
+                        /// were removed along with the creation of its marker, so the replica is not registered. It is checked nevertheless.
                         bool may_be_registered = false;
                         SCOPE_EXIT_MEMORY_SAFE({
                             if (may_be_registered && !is_committed)
-                                unregisterReplicaForNotObtainedPart(zookeeper, existing_info, existing_part_name);
+                            {
+                                make_visible();
+                                if (is_committed)
+                                    registerReplicaForPartLater(existing_part_name);
+                                else
+                                    unregisterReplicaForPart(zookeeper, existing_info, existing_part_name);
+                            }
                         });
 
-                        if (renamePartToItsPlace(part, transaction))
+                        if (renamePartToItsPlace(part, transaction)
+                            && registerReplicaForPart(zookeeper, existing_info, existing_part_name, headers[i], &may_be_registered))
                         {
-                            may_be_registered = true;
-                            if (registerReplicaForPart(zookeeper, existing_info, existing_part_name, headers[i]))
+                            /// The part can be replaced with the result of a merge at this moment.
+                            FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_after_registering_duplicate);
+
+                            fiu_do_on(FailPoints::simple_replicated_merge_tree_fail_after_registering_duplicate,
                             {
-                                /// The part can be replaced with the result of a merge at this moment.
-                                FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_after_registering_duplicate);
+                                throw Exception(ErrorCodes::FAULT_INJECTED,
+                                    "Injected fault: the query has failed after the replica has registered itself for the part of a duplicate");
+                            });
 
-                                fiu_do_on(FailPoints::simple_replicated_merge_tree_fail_after_registering_duplicate,
-                                {
-                                    throw Exception(ErrorCodes::FAULT_INJECTED,
-                                        "Injected fault: the query has failed after the replica has registered itself for the part of a duplicate");
-                                });
-
-                                /// The replica is registered for the part, so the part has to be made visible:
-                                /// the query does not fail here because of a memory limit, as in `commitNewParts`.
-                                LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
-
-                                std::lock_guard state_lock(state_mutex);
-                                if (!isInRemovedRange(existing_info))
-                                {
-                                    auto parts_lock = lockParts();
-                                    transaction.commit(parts_lock);
-                                    is_committed = true;
-                                    parts[i].is_stored_as_existing_part = true;
-                                }
-                            }
-                            else
-                            {
-                                may_be_registered = false;
-                            }
+                            make_visible();
                         }
 
                         if (!is_committed)
                         {
-                            /// An error of this request is an error of the query.
+                            /// The range of the part is removed. An error of this request is an error of the query.
                             if (may_be_registered)
                             {
                                 may_be_registered = false;
-                                unregisterReplicaForNotObtainedPart(zookeeper, existing_info, existing_part_name);
+                                unregisterReplicaForPart(zookeeper, existing_info, existing_part_name);
                             }
                             return false;
                         }

@@ -529,16 +529,10 @@ private:
     /// The parts that are being fetched right now. A part can be needed by two tasks at once:
     /// as a part of the common set and as a source part of a merge that was assigned in the meantime.
     std::set<String> currently_fetching_parts;
-    /// The parts that were fetched and added to the working set, while the replica is not registered as having them yet:
-    /// the request to Keeper is in progress, or it has failed. In the latter case it is repeated by `syncWithKeeper`,
-    /// see `registerReplicaForObtainedParts`.
+    /// The parts that were added to the working set, while the replica is not registered as having them yet,
+    /// or it is not known if it is registered: the request to Keeper is in progress, or it has failed.
+    /// In the latter case it is repeated by `syncWithKeeper`, see `registerReplicaForObtainedParts`.
     SetWithMemoryTracking<String> parts_to_register;
-    /// The parts that the replica does not have, while it is registered as having them and the registration is being removed:
-    /// the replica has registered itself for a part and has failed to make the part visible, or it has lost the part.
-    /// The value tells whether the request to Keeper is in progress. If the request has failed, it is repeated by `syncWithKeeper`,
-    /// see `unregisterReplicaForNotObtainedParts`. The replica does not register itself for such a part again
-    /// until the request is done: otherwise the request could remove the registration of the replica that has the part.
-    MapWithMemoryTracking<String, bool> parts_to_unregister;
 
     std::map<Int64, MutationEntry> mutations;
     /// The mutations that were done on all replicas and removed from Keeper, while the replica still has the parts
@@ -716,18 +710,25 @@ private:
 
     /// Add this replica to the list of the replicas that have the part. Returns false if there is no such part in the common set.
     /// If `header_to_check` is not empty: if nobody has produced the part yet, set its header; otherwise check that the header is the same (throws if not).
-    bool registerReplicaForPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const String & header_to_check);
+    ///
+    /// A replica that is registered for a part has the part: the registration is counted by the queries that wait for the replicas,
+    /// and the entry of the result of a merge inherits it, see `prepareReplacementOfSourceParts`. So a caller that registers
+    /// the replica before the part is visible passes `may_be_registered`. It is set when the request is sent: its result
+    /// can be unknown if the request fails. From that moment the caller makes the part visible, also if it fails after that:
+    /// the part is on the disk under its name, so the replica has it after a restart as well.
+    /// The registration is never left to be removed later: the request that removes it could fail too.
+    bool registerReplicaForPart(
+        const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const String & header_to_check,
+        bool * may_be_registered = nullptr);
     /// The replica does not have the part that it is registered for. If the part is replaced with the result of a merge
     /// or of a mutation in the meantime, the registration that the entry of the result has inherited is removed as well.
-    /// It is called for the parts in `parts_to_unregister`, see `unregisterReplicaForNotObtainedPart`.
     void unregisterReplicaForPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name);
-    /// Removes the registration of the replica for the part that the replica does not have. The part is remembered
-    /// in `parts_to_unregister` until the request is done: if the request fails, it is repeated by `syncWithKeeper`.
-    void unregisterReplicaForNotObtainedPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name);
-    /// Repeats the requests of `unregisterReplicaForNotObtainedPart` that have failed.
-    void unregisterReplicaForNotObtainedParts(const zkutil::ZooKeeperPtr & zookeeper);
-    /// Whether the registration of the replica for the part is being removed, see `parts_to_unregister`.
-    bool isRegistrationBeingRemoved(const String & part_name) const;
+    /// The replica has made a part visible, and it is not known if it is registered as having the part:
+    /// the request is repeated by `syncWithKeeper`, see `parts_to_register`.
+    void registerReplicaForPartLater(const String & part_name);
+    /// The local part differs from the part of the common set, or it is not there: it is moved to the detached directory
+    /// (or only removed from the working set, if the disks are read-only).
+    void removeUnexpectedPart(const DataPartPtr & part);
     /// Tells that this replica has the rows of a part that is not in the common set anymore: the part was replaced with the result
     /// of a merge or a mutation that the replica does not have, and the replica has obtained the part after that.
     /// It is written to the entry of the part of the common set that contains the part, see `PartEntry::replicas_with_some_sources`.
@@ -784,7 +785,9 @@ private:
 
     /// Tells that the replica has the part that it has fetched and added to the working set: registers the replica for the part
     /// if the part is in the common set, otherwise the part is a source part of a merge or a mutation, see `registerReplicaForSourcePart`.
-    void registerReplicaForObtainedPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name);
+    /// See `registerReplicaForPart` about `header_to_check`.
+    void registerReplicaForObtainedPart(
+        const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const String & header_to_check = {});
 
     /// Repeats `registerReplicaForObtainedPart` for the parts whose requests have failed, see `parts_to_register`.
     void registerReplicaForObtainedParts(const zkutil::ZooKeeperPtr & zookeeper);

@@ -1,17 +1,8 @@
-The registration is removed by the query
-parts	1	the registration is inherited	1
+parts	1	replicas that have some rows of the result	1
 FAULT_INJECTED
-a2	0
-the registration is removed	1
-UNKNOWN_STATUS_OF_INSERT
-a2	2
-a1	2
-The request of the query fails, and it is repeated
-parts	1	the registration is inherited	1
-FAULT_INJECTED
-the request has failed	1
-b2	0
-the registration is removed	1
-UNKNOWN_STATUS_OF_INSERT
-b2	2
-b1	2
+r2	1
+parts	1	replicas that have some rows of the result	1
+r2 after it is loaded again	1
+the quorum is reached
+r2	2
+r1	2
