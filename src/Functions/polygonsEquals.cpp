@@ -79,8 +79,10 @@ public:
         ColumnGeometries first(arguments[0].column, left_kind, correction, input_rows_count);
         ColumnGeometries second(arguments[1].column, right_kind, correction, input_rows_count);
 
-        for (size_t i = 0; i < input_rows_count; ++i)
-            res_data.push_back(Geo::equals<CoordinateSystem>(first.get(i), second.get(i)));
+        forEachGeometryPair(first, second, input_rows_count, getName(), [&](Geo::GeometryView left, Geo::GeometryView right)
+        {
+            res_data.push_back(Geo::equals<CoordinateSystem>(left, right));
+        });
 
         return res_column;
     }
