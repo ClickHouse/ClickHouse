@@ -162,11 +162,8 @@ For more details on PrivateLink with VPC resource, see [AWS documentation](https
 
 ### MSK multi-VPC connectivity {#msk-multi-vpc}
 
-The [Multi-VPC connectivity](https://docs.aws.amazon.com/msk/latest/developerguide/aws-access-mult-vpc.html) is a built-in feature of AWS MSK that allows you to connect multiple VPCs to a single MSK cluster.
-Private DNS support is out of the box and doesn't require any additional configuration.
-Cross-region isn't supported.
-
-It is a recommended option for ClickPipes for MSK.
+We recommend MSK multi-VPC connectivity when ClickPipes and your Amazon MSK Provisioned cluster are in the same AWS Region. Check the [AWS requirements and limitations for multi-VPC private connectivity](https://docs.aws.amazon.com/msk/latest/developerguide/aws-access-mult-vpc.html#mvpc-requirements) to see whether your cluster qualifies.
+MSK provides private DNS without additional configuration. For cross-region connections, use a [VPC endpoint service](#vpc-endpoint-service).
 See the [getting started](https://docs.aws.amazon.com/msk/latest/developerguide/mvpc-getting-started.html) guide for more details.
 
 <Info>
