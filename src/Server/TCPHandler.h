@@ -391,6 +391,9 @@ private:
     /// Thus, if the setting changes to `true` at runtime, an open connection shows on its next query.
     void registerConnectionIfNeeded();
 
+    /// A query that this server sent to itself as another user is allowed only what both users are allowed.
+    void limitAccessOfQueryFromThisServer(const ContextMutablePtr & query_context);
+
     Poco::Net::SocketAddress getClientAddress(const ClientInfo & client_info);
     /// `getClientAddress(session->getClientInfo())` that falls back to the peer address instead of throwing on a
     /// malformed forwarded address, so a rejected interserver connection stays `AUTHENTICATION_FAILED`.

@@ -1,5 +1,6 @@
 #include <base/getOSUserName.h>
 #include <Core/ProtocolDefines.h>
+#include <Core/ServerUUID.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>
@@ -356,6 +357,13 @@ void ClientInfo::write(WriteBuffer & out, UInt64 server_protocol_revision, bool 
         writeBinary(http_host, out);
         writeBinary(tls_sni, out);
     }
+
+    if (with_trailing_fields && server_protocol_revision >= DBMS_MIN_REVISION_WITH_SENDER_SERVER_UUID_IN_CLIENT_INFO)
+    {
+        writeBinary(ServerUUID::tryGet(), out);
+        /// Through a chain of connections of the server to itself, the first user is kept.
+        writeBinary(sender_user.empty() ? current_user : sender_user, out);
+    }
 }
 
 
@@ -516,6 +524,14 @@ void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool wit
     {
         readStringBinaryGrowing(http_host, in);
         readStringBinaryGrowing(tls_sni, in);
+    }
+
+    if (with_trailing_fields && client_protocol_revision >= DBMS_MIN_REVISION_WITH_SENDER_SERVER_UUID_IN_CLIENT_INFO)
+    {
+        readBinary(sender_server_uuid, in);
+        readStringBinaryGrowing(sender_user, in);
+        if (sender_server_uuid == UUIDHelpers::Nil || sender_server_uuid != ServerUUID::tryGet())
+            sender_user.clear();
     }
 }
 

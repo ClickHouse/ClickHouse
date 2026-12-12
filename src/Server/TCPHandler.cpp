@@ -5,7 +5,10 @@
 #include <optional>
 #include <string_view>
 #include <Access/AccessControl.h>
+#include <Access/AccessRights.h>
+#include <Access/ContextAccess.h>
 #include <Access/Credentials.h>
+#include <Access/User.h>
 #include <Client/SecondaryQuerySettings.h>
 #include <Columns/ColumnBLOB.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -15,6 +18,7 @@
 #include <Core/Block.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/ServerSettings.h>
+#include <Core/ServerUUID.h>
 #include <Core/Settings.h>
 #include <Core/QueryProcessingStage.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -2969,6 +2973,8 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         ? session->makeDetachedQueryContext(client_info)
         : session->makeQueryContext(client_info);
 
+    limitAccessOfQueryFromThisServer(state->query_context);
+
     std::weak_ptr<QueryState> state_wptr = state;
 
     if (!state->run_query_in_background)
@@ -3769,6 +3775,24 @@ bool TCPHandler::connectionLimitReached()
     return limit_reached;
 }
 
+
+void TCPHandler::limitAccessOfQueryFromThisServer(const ContextMutablePtr & query_context)
+{
+    const auto & client_info = query_context->getClientInfo();
+
+    /// `sender_user` is set only if this server has sent the query to itself.
+    if (client_info.sender_user.empty() || client_info.sender_user == client_info.current_user)
+        return;
+
+    auto sender_user_context = Context::createCopy(server.context());
+    sender_user_context->setUser(server.context()->getAccessControl().getID<User>(client_info.sender_user));
+    AccessRights access_rights = *sender_user_context->getAccess()->getAccessRights();
+
+    if (const auto authentication_grants = query_context->getAuthenticationGrants())
+        access_rights.makeIntersection(AccessRights{*authentication_grants});
+
+    query_context->setAuthenticationGrants(std::make_shared<const AccessRightsElements>(access_rights.getElements()));
+}
 
 Poco::Net::SocketAddress TCPHandler::getClientAddress(const ClientInfo & client_info)
 {

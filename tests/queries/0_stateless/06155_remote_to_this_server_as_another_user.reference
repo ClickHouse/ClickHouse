@@ -1,0 +1,18 @@
+The user of the connection is allowed, the user of the query is not
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+The user of the query is allowed to describe the table only
+ACCESS_DENIED
+ACCESS_DENIED
+The user of the query is allowed to select
+1
+1
+ACCESS_DENIED
+The user of the query is allowed, the user of the connection is not
+ACCESS_DENIED
+The same user
+1
+1
+3
