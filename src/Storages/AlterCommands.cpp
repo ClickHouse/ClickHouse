@@ -28,6 +28,7 @@
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
+#include <Interpreters/pullUpTupleElementDefaults.h>
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
@@ -107,6 +108,29 @@ namespace MergeTreeSetting
 
 namespace
 {
+
+/// Throws if the default expression of the column `column_name` references a subcolumn of the column itself, e.g.
+/// `` `c.n.x` `` from inside `c Tuple(b UInt8, n Tuple(x UInt8))`. Such a default can never be evaluated. The owner
+/// of a subcolumn is chosen from the final columns (see `tryGetColumnOwningSubcolumn`): the column itself owns the
+/// reference only if no other column does, e.g. a column with a dotted name `` `c.n` Tuple(x UInt8) `` keeps owning
+/// `` `c.n.x` `` even after a `MODIFY COLUMN` changes the type of `c` so that it has such a subcolumn too.
+void checkDefaultDoesNotReferenceOwnSubcolumn(const ColumnsDescription & columns, const String & column_name)
+{
+    auto column_default = columns.getDefault(column_name);
+    if (!column_default || !column_default->expression)
+        return;
+
+    /// Identifiers bound to aliases or lambda parameters of the expression itself, e.g. `` (1 AS `c.a`) + `c.a` ``,
+    /// are not references to subcolumns.
+    for (const auto & [name, owner] : getReferencesToSubcolumns(column_default->expression, columns, column_name))
+    {
+        if (owner == column_name)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The default expression of column {} references its own subcolumn {}. "
+                "A default expression cannot depend on the column it defines.",
+                backQuote(column_name), backQuote(name));
+    }
+}
 
 /// Whether the two names name one setting: a `MergeTree` or a `DataLakeStorageSettings` setting can have several names.
 bool isSameSetting(const String & left, const String & right)
@@ -254,6 +278,45 @@ void checkColumnDeclarationIsSupportedByAlter(const ASTColumnDeclaration & ast_c
 
 }
 
+bool AlterCommand::isAlterCommand(const ASTAlterCommand & command)
+{
+    switch (command.type)
+    {
+        case ASTAlterCommand::ADD_COLUMN:
+        case ASTAlterCommand::DROP_COLUMN:
+        case ASTAlterCommand::MODIFY_COLUMN:
+        case ASTAlterCommand::COMMENT_COLUMN:
+        case ASTAlterCommand::MODIFY_COMMENT:
+        case ASTAlterCommand::MODIFY_DATABASE_COMMENT:
+        case ASTAlterCommand::MODIFY_ORDER_BY:
+        case ASTAlterCommand::MODIFY_SAMPLE_BY:
+        case ASTAlterCommand::REMOVE_SAMPLE_BY:
+        case ASTAlterCommand::ADD_INDEX:
+        case ASTAlterCommand::ADD_STATISTICS:
+        case ASTAlterCommand::MODIFY_STATISTICS:
+        case ASTAlterCommand::ADD_CONSTRAINT:
+        case ASTAlterCommand::MODIFY_CONSTRAINT:
+        case ASTAlterCommand::ADD_PROJECTION:
+        case ASTAlterCommand::MODIFY_PROJECTION:
+        case ASTAlterCommand::DROP_CONSTRAINT:
+        case ASTAlterCommand::DROP_INDEX:
+        case ASTAlterCommand::DROP_STATISTICS:
+        case ASTAlterCommand::DROP_PROJECTION:
+        case ASTAlterCommand::MODIFY_TTL:
+        case ASTAlterCommand::REMOVE_TTL:
+        case ASTAlterCommand::MODIFY_SETTING:
+        case ASTAlterCommand::MODIFY_DATABASE_SETTING:
+        case ASTAlterCommand::RESET_SETTING:
+        case ASTAlterCommand::MODIFY_QUERY:
+        case ASTAlterCommand::MODIFY_REFRESH:
+        case ASTAlterCommand::RENAME_COLUMN:
+        case ASTAlterCommand::MODIFY_SQL_SECURITY:
+            return true;
+        default:
+            return false;
+    }
+}
+
 std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_ast)
 {
     const DataTypeFactory & data_type_factory = DataTypeFactory::instance();
@@ -264,7 +327,14 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         command.ast = command_ast->clone();
         command.type = AlterCommand::ADD_COLUMN;
 
-        const auto & ast_col_decl = command_ast->col_decl->as<ASTColumnDeclaration &>();
+        /// Pull up DEFAULT expressions written inside Tuple data types to the column level, the same
+        /// normalization the CREATE TABLE path applies. Without this, `ALTER TABLE t ADD COLUMN
+        /// c Tuple(a UInt8 DEFAULT 1)` would be rejected when the data type is built below (the embedded
+        /// DEFAULT makes DataTypeTuple::create throw), instead of being stored as a column-level
+        /// `DEFAULT tuple(1)`. The clone owned by `command.ast` is normalized in place so the extracted
+        /// type, the extracted default, and the stored AST all agree.
+        auto & ast_col_decl = command.ast->as<ASTAlterCommand &>().col_decl->as<ASTColumnDeclaration &>();
+        pullUpTupleElementDefaults(ast_col_decl, TupleElementDefaultStateVersion::PinCurrent);
         checkColumnDeclarationIsSupportedByAlter(ast_col_decl, "ADD COLUMN");
 
         command.column_name = ast_col_decl.name;
@@ -332,9 +402,14 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         command.ast = command_ast->clone();
         command.type = AlterCommand::MODIFY_COLUMN;
 
-        const auto & ast_col_decl = command_ast->col_decl->as<ASTColumnDeclaration &>();
+        /// Pull up DEFAULT expressions written inside Tuple data types to the column level, the same
+        /// normalization the CREATE TABLE path applies, so that `ALTER TABLE t MODIFY COLUMN
+        /// c Tuple(a UInt8 DEFAULT 1)` is accepted and stored as a column-level `DEFAULT tuple(1)` instead
+        /// of being rejected when the data type is built below. The clone owned by `command.ast` is
+        /// normalized in place so the extracted type, the extracted default, and the stored AST all agree.
+        auto & ast_col_decl = command.ast->as<ASTAlterCommand &>().col_decl->as<ASTColumnDeclaration &>();
+        pullUpTupleElementDefaults(ast_col_decl, TupleElementDefaultStateVersion::AsWritten);
         checkColumnDeclarationIsSupportedByAlter(ast_col_decl, "MODIFY COLUMN");
-
         command.column_name = ast_col_decl.name;
         command.to_remove = removePropertyFromString(command_ast->remove_property);
 
@@ -733,6 +808,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         return command;
     }
 
+    chassert(!isAlterCommand(*command_ast));
     return {};
 }
 
@@ -1938,6 +2014,24 @@ void AlterCommands::apply(
     {
         if (!command.ignore)
             command.apply(metadata_copy, context, share_nested_offsets, &metadata.columns, settings_defaults);
+    }
+
+    /// Checked once all commands are applied: a later command may change the type of the column and keep its default.
+    for (const AlterCommand & command : *this)
+    {
+        if (command.ignore)
+            continue;
+
+        String name;
+        if (command.type == AlterCommand::ADD_COLUMN || command.type == AlterCommand::MODIFY_COLUMN)
+            name = command.column_name;
+        else if (command.type == AlterCommand::RENAME_COLUMN)
+            name = command.rename_to;
+        else
+            continue;
+
+        if (metadata_copy.columns.has(name))
+            checkDefaultDoesNotReferenceOwnSubcolumn(metadata_copy.columns, name);
     }
 
     const bool columns_changed = metadata_copy.columns != metadata.columns;
