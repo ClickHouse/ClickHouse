@@ -464,11 +464,11 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
 
     /// The target can forward the inserts further (it can be another `Merge` or an `Alias` table). The nested queries
     /// would never end if the chain returned to a table in it. The tables further in the chain are not named in the
-    /// messages. Each of them is inspected only if the user has some column-level grant on it (any such grant implies
-    /// `SHOW_COLUMNS` on it, which `SHOW CREATE TABLE` requires), so that the configuration of a table they are not
-    /// allowed to see (where it forwards the inserts) is not disclosed by the messages below. `SHOW_TABLES` alone is
-    /// not enough: it allows to see only that the table exists. The exact grants on them are checked by the nested
-    /// queries.
+    /// messages. Each of them is inspected only if the user has some grant on it (any grant on a table implies
+    /// `SHOW_TABLES` on it), and where a table forwards the inserts is followed only if the user may see its definition
+    /// (`SHOW_COLUMNS`, which `SHOW CREATE TABLE` requires) or insert into it, so that the configuration of a table they
+    /// are not allowed to see is not disclosed by the messages below. The exact grants on them are checked by the
+    /// nested queries.
     /// The whole chain is walked before the metadata of the target is read: the metadata of an `Alias` table is that of
     /// the table it refers to, so the comparison of the columns below must not happen before the grants on it are
     /// checked. It is also walked before the refresh below, which could otherwise cost the user remote I/O on a table
@@ -494,7 +494,7 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
                     "Inserts into the Merge table {} are forwarded through more than {} tables",
                     getStorageID().getNameForLogs(), max_forwarding_depth);
 
-            if (!local_context->getAccess()->isGranted(AccessType::SHOW_COLUMNS, next_id.database_name, next_id.table_name))
+            if (!local_context->getAccess()->isGranted(AccessType::SHOW_TABLES, next_id.database_name, next_id.table_name))
                 local_context->checkAccess(AccessType::INSERT, next_id.database_name, next_id.table_name);
 
             /// `Alias` and `Merge` tables are loaded eagerly even with `lazy_load_tables`, but a stand-in is resolved
@@ -502,6 +502,10 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
             auto next = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(next_id, local_context));
             if (!next || !next->insertsThroughNestedQuery())
                 break;
+
+            /// `SHOW_TABLES` allows to see only that the table exists, not where it forwards the inserts.
+            if (!local_context->getAccess()->isGranted(AccessType::SHOW_COLUMNS, next_id.database_name, next_id.table_name))
+                local_context->checkAccess(AccessType::INSERT, next_id.database_name, next_id.table_name);
 
             chain.push_back(next_id);
             if (const auto * next_merge = dynamic_cast<const StorageMerge *>(next.get()))
