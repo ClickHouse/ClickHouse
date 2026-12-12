@@ -229,8 +229,8 @@ static bool parseAccessRightsElementsImpl(IParser::Pos & pos, Expected & expecte
                 if (!parseDatabaseAndTableNameOrAsterisks(pos, expected, database_name, table_name, wildcard, default_database))
                     return false;
 
-                /// Without a known access type, a target without a database (`ON *`, `ON name`) can be a parameter.
-                if (is_revoke && !num_known && default_database)
+                /// A target without a database (`ON *`, `ON name`) can be a parameter of the unknown access type.
+                if (is_revoke && num_known != access_and_columns.size() && default_database)
                     return false;
             }
 

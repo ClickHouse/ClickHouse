@@ -73,15 +73,17 @@ local_query "${D}" -q "
     SELECT 'k_role', $(grants role_name k_role) = $(grants role_name ref_role);
     SELECT name FROM system.users WHERE startsWith(name, 'k_') ORDER BY name;"
 
-# A separate directory, so the two rejected definitions cannot break `system.users` above.
-local_query "${D2}" -q "CREATE USER k_revoke_param, k_revoke_nodb; ${IDS_QUERY}" > "${D2}.ids"
+# A separate directory, so the rejected definitions cannot break `system.users` above.
+local_query "${D2}" -q "CREATE USER k_revoke_param, k_revoke_nodb, k_revoke_mixed_name, k_revoke_mixed_star; ${IDS_QUERY}" > "${D2}.ids"
 
 write_definitions "${D2}" <<'CASES'
 k_revoke_param|ATTACH USER k_revoke_param; ATTACH GRANT ALL ON *.* TO k_revoke_param; ATTACH REVOKE CREATE USER, NO SUCH ACCESS TYPE ON foo FROM k_revoke_param;
 k_revoke_nodb|ATTACH USER k_revoke_nodb; ATTACH GRANT ALL ON *.* TO k_revoke_nodb; ATTACH REVOKE NO SUCH ACCESS TYPE ON foo FROM k_revoke_nodb;
+k_revoke_mixed_name|ATTACH USER k_revoke_mixed_name; ATTACH GRANT ALL ON *.* TO k_revoke_mixed_name; ATTACH REVOKE SELECT, NO SUCH ACCESS TYPE ON foo FROM k_revoke_mixed_name;
+k_revoke_mixed_star|ATTACH USER k_revoke_mixed_star; ATTACH GRANT ALL ON *.* TO k_revoke_mixed_star; ATTACH REVOKE SELECT, NO SUCH ACCESS TYPE ON * FROM k_revoke_mixed_star;
 CASES
 
-local_query "${D2}" --ignore-error -q "SHOW GRANTS FOR k_revoke_param; SHOW GRANTS FOR k_revoke_nodb;" > "${OUT}" 2> "${ERR}"
+local_query "${D2}" --ignore-error -q "SHOW GRANTS FOR k_revoke_param; SHOW GRANTS FOR k_revoke_nodb; SHOW GRANTS FOR k_revoke_mixed_name; SHOW GRANTS FOR k_revoke_mixed_star;" > "${OUT}" 2> "${ERR}"
 cat "${OUT}"
 while IFS=$'\t' read -r name entity_id; do
     printf '%s\t%s\n' "${name}" "$(grep -F "${entity_id}.sql" "${ERR}" | grep -oE '\([A-Z_]+\)$' | tr -d '()')"
