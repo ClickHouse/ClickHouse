@@ -1,0 +1,25 @@
+active parts after failed merge	2
+active parts after retried merge	1
+active projection parts	1
+0	199000
+1	199200
+2	199400
+3	199600
+4	199800
+5	200000
+6	200200
+7	200400
+8	200600
+9	200800
+rows after failed insert	0
+rows after retried insert	1000
+0	49500
+1	49600
+2	49700
+3	49800
+4	49900
+5	50000
+6	50100
+7	50200
+8	50300
+9	50400

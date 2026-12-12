@@ -30,6 +30,7 @@ namespace DB
     PAUSEABLE_ONCE(reattach_tables_pause_before_detach) \
     ONCE(transaction_mutation_csn_store_fail_after_write) \
     ONCE(local_directory_sync_fail) \
+    REGULAR(local_directory_sync_fail_always) \
     ONCE(replicated_merge_tree_insert_quorum_fail_0) \
     REGULAR(replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault) \
     REGULAR(rmt_dedup_conflict_part_name_missing) \
