@@ -52,4 +52,5 @@ TEST(Cluster, ClientCertificateOnlyThroughConfigCollectionWithHostAndPort)
     EXPECT_FALSE(presentsCertificateThroughConfigCollection({{"port", "9440"}}));
     EXPECT_FALSE(presentsCertificateThroughConfigCollection({{"host", "h"}}));
     EXPECT_FALSE(presentsCertificateThroughConfigCollection({{"addresses_expr", "h:9440"}, {"port", "9440"}}));
+    EXPECT_FALSE(presentsCertificateThroughConfigCollection({{"addresses_expr", "h:9440"}, {"host", "h"}, {"port", "9440"}}));
 }
