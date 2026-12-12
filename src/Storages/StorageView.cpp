@@ -349,9 +349,12 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
 /** There are no limits on the maximum size of the result for the view.
   *  Since the result of the view is not the result of the entire query.
   */
-ContextPtr getViewContext(ContextPtr context, const StorageSnapshotPtr & storage_snapshot, const StorageView * view, const ASTPtr & view_query)
+ContextPtr getViewContext(
+    ContextPtr context, const StorageSnapshotPtr & storage_snapshot, const StorageView * view, const ASTPtr & view_query, bool inlined)
 {
     auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(context);
+    if (inlined)
+        view_context->shareDistributedPlanLocalObject(*context);
     if (context->hasQueryContext())
         context->getQueryContext()->addSQLSecurityOverriddenBody(view->getStorageID(), view_context, view_query);
 
@@ -916,7 +919,7 @@ void StorageView::readImpl(
     auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
 
     const bool sealed = isSealed(*storage_snapshot->metadata, context) && !isReadByDefiner(*storage_snapshot->metadata, context);
-    auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query);
+    auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query, /*inlined=*/ !sealed);
     {
         /// The outer filter is used only to analyze the indexes of the inner tables,
         /// but for a sealed view it would skip data by the values of the rows the view hides.
