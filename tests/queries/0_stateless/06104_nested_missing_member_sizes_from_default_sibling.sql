@@ -35,3 +35,32 @@ INSERT INTO t_nested_default (k, `n.a`) VALUES (2, [3, 4, 5]);
 SELECT k, n.b, b_len FROM t_nested_default ORDER BY k;
 
 DROP TABLE t_nested_default;
+
+-- A standalone array named like the Nested prefix is not a member and stays empty.
+CREATE TABLE t_nested_default
+(
+    k UInt8,
+    n Array(UInt8),
+    `n.a` Array(UInt8) DEFAULT [1, 2]
+)
+ENGINE = Memory;
+
+INSERT INTO t_nested_default (k) VALUES (1);
+
+SELECT n, `n.a` FROM t_nested_default;
+
+DROP TABLE t_nested_default;
+
+CREATE TABLE t_nested_default
+(
+    k UInt8,
+    n Array(UInt8) DEFAULT [1, 2],
+    `n.a` Array(UInt8)
+)
+ENGINE = Memory;
+
+INSERT INTO t_nested_default (k) VALUES (1);
+
+SELECT n, `n.a` FROM t_nested_default;
+
+DROP TABLE t_nested_default;

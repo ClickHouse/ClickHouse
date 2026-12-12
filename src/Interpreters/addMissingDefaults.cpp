@@ -83,7 +83,8 @@ ActionsDAG addMissingDefaults(
             continue;
         }
 
-        if (array_type && share_nested_offsets)
+        /// A standalone array named like a Nested prefix is not a member of that structure.
+        if (array_type && share_nested_offsets && offsets_name != column.name)
             nested_without_offsets[offsets_name].push_back(column);
 
         /** It is necessary to turn a constant column into a full column, since in part of blocks (from other parts),
@@ -103,7 +104,8 @@ ActionsDAG addMissingDefaults(
         const ActionsDAG::Node * sizes_source = nullptr;
         for (const auto & column : required_columns)
         {
-            if (header.has(column.name) || !columns.hasDefault(column.name) || Nested::extractTableName(column.name) != offsets_name)
+            if (header.has(column.name) || !columns.hasDefault(column.name) || column.name == offsets_name
+                || Nested::extractTableName(column.name) != offsets_name)
                 continue;
 
             sizes_source = actions.tryFindInOutputs(column.name);
