@@ -371,7 +371,9 @@ public:
         bool check_row_limits,
         bool skip_ranges_analysis,
         bool report_index_usage,
-        bool stop_at_first_match);
+        bool stop_at_first_match,
+        /// The given ranges are already the result of the index analysis: keep them.
+        bool index_analysis_already_done = false);
 
 
     AnalysisResultPtr selectRangesToRead(bool find_exact_ranges = false) const;
@@ -587,6 +589,19 @@ public:
     /// `selectivity_estimator_columns` are the columns whose statistics would order the conditions,
     /// or nullptr if statistics are not used for that.
     PartsForPrewhere getPartsForPrewhere(const Names * selectivity_estimator_columns) const;
+
+    /// What `optimizePrewhere` ordered the conditions of this read by: the compressed sizes of the columns and the
+    /// statistics, over the parts its index analysis left at that time. A read of the probe plan of automatic parallel
+    /// replicas has no index analysis of its own, so it orders its conditions by those of the single-node read it
+    /// stands for, and both plans put them in the same order.
+    struct PrewhereSizing
+    {
+        UnorderedMapWithMemoryTracking<String, UInt64> column_compressed_sizes;
+        ConditionSelectivityEstimatorPtr selectivity_estimator;
+    };
+    void setPrewhereSizing(std::shared_ptr<const PrewhereSizing> sizing) { prewhere_sizing = std::move(sizing); }
+    const std::shared_ptr<const PrewhereSizing> & getPrewhereSizing() const { return prewhere_sizing; }
+
     IStorage::ColumnSizeByName getColumnSizesForPrewhere(const Names & columns, const RangesInDataParts & parts) const;
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns, const RangesInDataParts & parts) const;
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns) const;
@@ -987,7 +1002,6 @@ private:
         const MergeTreeIndexBuildContextPtr & index_build_context,
         std::optional<ActionsDAG> & result_projection);
 
-    Pipe groupPartitionsByStreams(AnalysisResult & result);
 
     Pipe readByLayers(
         const RangesInDataParts & parts_with_ranges,
@@ -1063,6 +1077,8 @@ private:
     bool allow_spreading_small_read = true;
     bool no_rows_needed = false;
 
+    std::shared_ptr<const PrewhereSizing> prewhere_sizing;
+
     LazyMaterializingRowsPtr lazy_materializing_rows;
 
     /// The rows the lazy read of the columns this read leaves out reads, and those columns. See `hasLazilyReadColumns`.
@@ -1107,6 +1123,20 @@ private:
     /// Worker side: the virtual buckets (lanes) of this worker's task, filled from its bucket
     /// parameter. A FINAL worker builds one merge/non-merge pipe per lane and unites them.
     VectorWithMemoryTracking<DistributedReadBucket> distributed_read_task_buckets;
+
+    /// Worker side: fills `distributed_read_task_buckets` from this read's bucket parameter.
+    void readDistributedReadTaskBuckets(const BuildQueryPipelineSettings & settings);
+    /// Worker side, before the index analysis: pins `prepared_parts` to the marks of this task's bucket,
+    /// so the analysis covers only this task's share of the table. A read with sampling, from a table with
+    /// `max_concurrent_queries` admission, or with FINAL and `max_partitions_to_read`, is not pinned.
+    /// Returns whether it pinned them.
+    bool pinPartsToReceivedMarks();
+    /// Worker side: whether its own index analysis can prune the received marks further than the
+    /// coordinator's analysis did.
+    bool workerIndexAnalysisCanPruneReceivedMarks() const;
+    /// Worker side: the received marks are already the result of the index analysis the worker would run,
+    /// because the coordinator ran the same analysis to select them. The worker does not repeat it.
+    bool index_analysis_done_by_coordinator = false;
 };
 
 }

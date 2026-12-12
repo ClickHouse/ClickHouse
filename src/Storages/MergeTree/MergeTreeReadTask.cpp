@@ -176,16 +176,11 @@ static const IndexReadTask * getIndexReadTaskForReadStep(const IndexReadTasks & 
     if (index_for_step.empty())
         return nullptr;
 
-    /// The index may be not materialized in this part. There is no index file to read, so let
-    /// the main reader handle the step and evaluate the virtual column's default expression instead.
+    /// The index may be not materialized in this part or cannot be read in it (e.g. pending patches).
+    /// Then there is nothing for the index reader to do, so let the main reader handle the step
+    /// and evaluate the virtual column's default expression instead.
     const auto & index_task = index_read_tasks.at(index_for_step);
-    const auto & index = index_task.index.index;
-
-    if (!index->getDeserializedFormat(*part_info.getDataPart(), index->getFileName()))
-        return nullptr;
-
-    /// Or if the index cannot be read in this part (e.g. pending patches).
-    if (!canReadTextIndexInPart(part_info.isProjectionPart() ? nullptr : part_info.getAlterConversions()))
+    if (!canReadTextIndexInPart(*index_task.index.index, part_info))
         return nullptr;
 
     return &index_task;
@@ -516,8 +511,10 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
             /// (that will not be const here anymore, i.e. after materialize()). The contract is - not to shrink if column is shared.
             /// But if some subcolumns are shared, we'll clone them via IColumn::mutate() and then safely shrink.
             /// Shrinking reallocates the column, so don't do it if only a little memory would be freed (e.g. for small blocks).
+            /// A constant is skipped: `shrinkToFit` does nothing for it, and `mutate` would copy its value if it is shared.
             static constexpr size_t min_bytes_to_free_by_shrinking = 4096;
-            if (column->use_count() == 1 && column->allocatedBytes() >= column->byteSize() + min_bytes_to_free_by_shrinking)
+            if (!isColumnConst(*column) && column->use_count() == 1
+                && column->allocatedBytes() >= column->byteSize() + min_bytes_to_free_by_shrinking)
             {
                 auto mutable_column = IColumn::mutate(std::move(column));
                 mutable_column->shrinkToFit();

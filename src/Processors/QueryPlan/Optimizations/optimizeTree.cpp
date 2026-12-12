@@ -105,7 +105,6 @@ static Optimization::ExtraSettings makeExtraSettings(const QueryPlanOptimization
         optimization_settings.enable_parallel_replicas,
         optimization_settings.short_circuit_function_evaluation_disabled,
         optimization_settings.lower_array_join_function,
-        optimization_settings.legacy_array_join_function_nondeterministic_evaluation,
         optimization_settings.enable_lazy_columns_replication,
         optimization_settings.filter_push_down_below_limit_by,
     };
@@ -506,7 +505,11 @@ void optimizeTreeSecondPass(
         traverseQueryPlan(stack, root,
             [&](auto & frame_node)
             {
-                optimizePrewhere(frame_node, optimization_settings.remove_unused_columns);
+                optimizePrewhere(
+                    frame_node,
+                    optimization_settings.remove_unused_columns,
+                    /*suppress_for_vector_search=*/true,
+                    &optimization_settings.find_single_node_read);
             });
     }
 

@@ -9,10 +9,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/fr/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 <Note>
   L’intégration avec le catalogue REST fonctionne uniquement avec les tables Iceberg.
   Cette intégration prend en charge AWS S3 ainsi que d’autres fournisseurs de stockage cloud.
@@ -27,7 +23,7 @@ Le catalogue REST est une spécification d’API normalisée pour les catalogues
 * Implémentations **auto-hébergées** de catalogue REST
 
 <Note>
-  Cette fonctionnalité étant en bêta, vous devez l’activer avec :
+  Ce catalogue est activé par défaut à partir de la version 26.12. Dans les versions antérieures, ou lorsque le paramètre `compatibility` est défini sur une version antérieure à 26.12, activez-le avec :
   `SET allow_database_iceberg = 1;`
 
   Dans les versions antérieures à la 25.8, où la fonctionnalité est expérimentale, utilisez plutôt `SET allow_experimental_database_iceberg = 1;`. Les commandes SQL ci-dessous utilisent ce nom, car la configuration Docker de ce guide fige la version de ClickHouse à 25.5.6.
