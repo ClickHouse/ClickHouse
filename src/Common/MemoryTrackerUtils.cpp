@@ -5,6 +5,7 @@
 #include <Common/Logger.h>
 #include <Common/MemoryTracker.h>
 #include <Common/MemoryTrackerUtils.h>
+#include <Common/MemoryWorker.h>
 #include <Common/PageCache.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
@@ -55,6 +56,7 @@ size_t getMaxBytesBeforeExternalProcessing(size_t max_bytes, double max_bytes_ra
             throw DB::Exception(
                 DB::ErrorCodes::BAD_ARGUMENTS, "Setting {} should be >= 0 and < 1 ({})", ratio_setting_name, max_bytes_ratio);
 
+        DB::MemoryWorker::releaseFreedPagesOnLowMemorySystem();
         auto available_memory = getAvailableMemoryForSpilling();
         if (available_memory.has_value())
         {
@@ -143,6 +145,7 @@ extern MemoryTracker total_memory_tracker;
 
 std::optional<Int64> getServerFreeMemory()
 {
+    DB::MemoryWorker::releaseFreedPagesOnLowMemorySystem();
     Int64 hard_limit = total_memory_tracker.getHardLimit();
     if (hard_limit <= 0)
         return std::nullopt;
