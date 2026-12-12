@@ -1,0 +1,51 @@
+structure
+id	UInt64					
+pair	Tuple(\n    key String,\n    value String)					
+pairs	Array(Tuple(\n    key String,\n    value Tuple(\n        n UInt16)))					
+numbers	Array(Int32)					
+extra	Tuple(\n    level Enum8(\'low\' = 0, \'high\' = 1),\n    names Array(String))					
+same	Tuple(\n    level Enum8(\'low\' = 0, \'high\' = 1),\n    names Array(String))					
+inner	Tuple(\n    n UInt16)					
+level	Enum8(\'low\' = 0, \'high\' = 1)					
+raw	String					
+text	String					
+an alias of a generic type as a message
+key	String					
+value	String					
+a generic type without parameters as a message
+Unsupported CapnProtoType: AnyPointer
+data
+1	('k','v')	[('a',(3)),('b',(4))]	('high',['x','y'])	low
+errors
+unknown type
+Cannot parse CapnProto schema error.capnp:2: Not defined: Missing
+unknown member
+Cannot parse CapnProto schema error.capnp:2: 'Types' has no member named 'Missing'
+missing import
+Cannot parse CapnProto schema error.capnp:1: Import failed: missing.capnp
+import out of the directory
+Cannot parse CapnProto schema error.capnp:1: Import failed: ../outside.capnp
+alias cycle
+Cannot parse CapnProto schema error.capnp:1: Not defined: A
+not a type
+Cannot parse CapnProto schema error.capnp:2: 'number' is not a type
+not a pointer type as a parameter
+Cannot parse CapnProto schema error.capnp:2: Sorry, only pointer types can be used as generic parameters
+too many parameters
+Cannot parse CapnProto schema error.capnp:2: Too many generic parameters
+duplicate number
+Cannot parse CapnProto schema error.capnp:1: Duplicate ordinal number
+skipped number
+Cannot parse CapnProto schema error.capnp:1: Skipped ordinal @1. Ordinals must be sequential with no holes
+duplicate name
+Cannot parse CapnProto schema error.capnp:1: 'a' is already defined in this scope
+name of a field
+Cannot parse CapnProto schema error.capnp:1: Non-type names must begin with a lower-case letter
+union with one member
+Cannot parse CapnProto schema error.capnp:1: Union must have at least two members
+syntax
+Cannot parse CapnProto schema error.capnp:1: expected ';'
+no message
+CapnProto schema doesn't contain message with name Message
+message is not a struct
+The declaration with name Message in CapnProto schema is not a struct, so it cannot be used as a message
