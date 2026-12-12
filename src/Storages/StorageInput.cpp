@@ -69,27 +69,6 @@ void StorageInput::setPipe(Pipe pipe_)
     was_pipe_initialized = true;
 }
 
-class ReadFromInput : public ISourceStep
-{
-public:
-    [[nodiscard]] std::string getName() const override { return "ReadFromInput"; }
-    void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
-
-    ReadFromInput(
-        SharedHeader sample_block,
-        Pipe pipe_,
-        StorageInput & storage_)
-        : ISourceStep(std::move(sample_block))
-        , pipe(std::move(pipe_))
-        , storage(storage_)
-    {
-    }
-
-private:
-    Pipe pipe;
-    StorageInput & storage;
-};
-
 void StorageInput::readImpl(
     QueryPlan & query_plan,
     const Names & column_names,

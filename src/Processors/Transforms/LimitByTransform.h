@@ -37,7 +37,8 @@ public:
         UInt64 group_length_,
         UInt64 group_offset_,
         const Names & column_names,
-        bool always_read_till_end_ = false);
+        bool always_read_till_end_ = false,
+        const StatsCollectingParams & stats_collecting_params_ = {});
 
     String getName() const override { return "LimitByTransform"; }
 
@@ -46,9 +47,24 @@ public:
 protected:
     void transform(Chunk & chunk) override;
 
+    Status prepareOnOutputFinished() override
+    {
+        output_finished_first = true;
+        return ISimpleTransform::prepareOnOutputFinished();
+    }
+
+    /// A consumer that finished the output early leaves the input partly counted, so nothing is recorded.
+    void onFinish() override
+    {
+        if (!output_finished_first)
+            filter.updateStatistics();
+    }
+
 private:
     LimitByGroupFilter filter;
     const bool always_read_till_end;
+    bool preallocation_checked = false;
+    bool output_finished_first = false;
 
     RowsBeforeStepCounterPtr rows_before_limit_at_least;
 };

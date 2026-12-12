@@ -4,6 +4,8 @@
 #include <Processors/Transforms/ExternalGroupLimitTransform.h>
 #include <Common/ProfileEvents.h>
 
+#include <functional>
+
 namespace ProfileEvents
 {
     extern const Event ExternalDistinctMerge;
@@ -30,6 +32,9 @@ struct ExternalDistinctTraits
     }
 
     static bool isLimitReached(const Filter & filter) { return filter.isLimitReached(); }
+
+    static void preallocate(Filter &, const std::function<bool(size_t)> &) { }
+    static void onInputCounted(const Filter &) { }
 
     static ProfileEvents::Event mergeEvent() { return ProfileEvents::ExternalDistinctMerge; }
     static ProfileEvents::Event tailSpilledRowsEvent() { return ProfileEvents::ExternalDistinctTailSpilledRows; }

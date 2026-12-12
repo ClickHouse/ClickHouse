@@ -29,6 +29,10 @@ public:
         String temporary_files_codec = "LZ4";
         UInt64 temporary_files_buffer_size = DBMS_DEFAULT_BUFFER_SIZE;
 
+        /// The settings of the aggregation, whose hash tables `LIMIT BY` uses. A deserialized step keeps no statistics.
+        bool collect_hash_table_stats = false;
+        UInt64 max_size_to_preallocate = 0;
+
         Settings() = default;
         explicit Settings(const DB::Settings & settings_);
         explicit Settings(const QueryPlanSerializationSettings & settings_);
@@ -94,6 +98,21 @@ public:
     /// the smaller applies.
     void updateLimitHint(UInt64 hint);
 
+    /// With a limit hint the number of groups depends on the input order, so it keeps no statistics.
+    [[nodiscard]] bool canCollectHashTableStats() const
+    {
+        return settings.collect_hash_table_stats && group_length > 0 && limit_hint == 0;
+    }
+
+    /// The key of the size statistics of the hash table (see `setLimitByHashTableCacheKeys`); zero disables them.
+    /// Without `presize_` the run only records its number of groups under the key.
+    void setStatsCacheKey(UInt64 key, size_t max_entries_for_hash_table_stats_, bool presize_)
+    {
+        stats_cache_key = key;
+        max_entries_for_hash_table_stats = max_entries_for_hash_table_stats_;
+        presize = presize_;
+    }
+
 private:
     void updateOutputHeader() override
     {
@@ -118,6 +137,10 @@ private:
     /// that the order has no meaning. See `transformPipeline`.
     bool input_order_unknown = false;
     UInt64 limit_hint = 0;
+
+    UInt64 stats_cache_key = 0;
+    size_t max_entries_for_hash_table_stats = 0;
+    bool presize = false;
 };
 
 }
