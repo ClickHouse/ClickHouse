@@ -2264,6 +2264,37 @@ void NO_INLINE Aggregator::executeImplBatchNoAggregates(
 
     static constexpr bool prefetch_cells = prefetch && HasPrefetchMemberFunc<decltype(method.data), KeyHolder>;
 
+    /// Aggregation by dictionary index: look up the table only for the dictionary positions which are not known to be
+    /// in it yet. Without this, the lookup of every row is slow when the table has become two-level, which happens by
+    /// `group_by_two_level_threshold_bytes` with the memory of all producers and cannot be predicted reliably when the
+    /// method is chosen.
+    if constexpr (requires { State::has_index_deduplication; method.marks_of_keys_in_table; } && !top_k)
+    {
+        if (!all_keys_are_const)
+        {
+            if (method.data.size() != method.table_size_for_marks)
+                method.marks_of_keys_in_table.clear();
+
+            const bool done = state.forEachRowOfUnmarkedIndex(method.marks_of_keys_in_table, row_begin, row_end, [&](size_t i)
+            {
+                auto emplace_result = state.emplaceKey(method.data, i, *aggregates_pool);
+                if constexpr (State::has_mapped)
+                {
+                    if (emplace_result.isInserted())
+                        emplace_result.setMapped(place);
+                }
+
+                if (distinct_key_feed.counter && emplace_result.isInserted()) [[unlikely]]
+                    distinct_key_feed.addRow(i);
+            });
+            if (done)
+            {
+                method.table_size_for_marks = method.data.size();
+                return;
+            }
+        }
+    }
+
     if constexpr (Method::low_cardinality_optimization && !top_k && !prefetch_cells)
     {
         if (!all_keys_are_const)

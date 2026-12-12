@@ -538,6 +538,8 @@ struct HashMethodSingleLowCardinalityDictionaryIndex
     const IColumn * indexes = nullptr;
     const char * positions = nullptr;
     size_t size_of_index_type = 0;
+    size_t dictionary_size = 0;
+
 
     HashMethodSingleLowCardinalityDictionaryIndex(
         const ColumnRawPtrs & key_columns_low_cardinality,
@@ -558,12 +560,52 @@ struct HashMethodSingleLowCardinalityDictionaryIndex
         indexes = low_cardinality_column->getIndexesPtr().get();
         positions = indexes->getRawData().data();
         size_of_index_type = low_cardinality_column->getSizeOfIndexType();
+        dictionary_size = low_cardinality_column->getDictionary().size();
     }
 
     template <typename Index>
     [[nodiscard]] ALWAYS_INLINE UInt64 getIndexAt(size_t row) const
     {
         return unalignedLoad<Index>(positions + row * sizeof(Index));
+    }
+
+    /// Calls `f(row)` for the first row of [row_begin, row_end) with each dictionary position that is not marked in
+    /// `marks`, and marks the position. A caller which only registers the keys keeps the marks of the positions that
+    /// are already in its table, so that it looks up the table only for new positions instead of for every row. This
+    /// matters most for a two-level table, whose lookups are several times slower than those of a single-level one.
+    /// Returns false, without calling `f`, when the dictionary is larger than the range, so that the marks never take
+    /// more memory than the indexes of a range.
+    template <typename Index, typename F>
+    ALWAYS_INLINE bool forEachRowOfUnmarkedIndex(PaddedPODArray<UInt8> & marks, size_t row_begin, size_t row_end, F && f) const
+    {
+        if (dictionary_size > row_end - row_begin)
+            return false;
+
+        if (marks.size() < dictionary_size)
+            marks.resize_fill(dictionary_size, 0);
+
+        /// Copies in locals: the stores into the marks could alias the members otherwise.
+        const char * const index_data = positions;
+        UInt8 * const mark_data = marks.data();
+        const size_t num_marks = dictionary_size;
+        for (size_t row = row_begin; row < row_end; ++row)
+        {
+            const UInt64 index = unalignedLoad<Index>(index_data + row * sizeof(Index));
+            if (index >= num_marks) [[unlikely]]
+                throw Exception(
+                    ErrorCodes::LOGICAL_ERROR,
+                    "Index {} of single-dictionary LowCardinality column is out of dictionary of size {}",
+                    index,
+                    num_marks);
+
+            /// Mark after `f`, which can throw before the key is in the table.
+            if (!mark_data[index]) [[unlikely]]
+            {
+                f(row);
+                mark_data[index] = 1;
+            }
+        }
+        return true;
     }
 
     ALWAYS_INLINE UInt64 getKeyHolder(size_t row, Arena &) const
@@ -608,8 +650,15 @@ struct HashMethodSingleLowCardinalityDictionaryIndex
         static constexpr bool has_cheap_key_calculation = Self::has_cheap_key_calculation;
         static constexpr bool has_cheap_key_holder = Self::has_cheap_key_holder;
         static constexpr bool has_pre_computed_hashes = Self::has_pre_computed_hashes;
+        static constexpr bool has_index_deduplication = true;
 
         Self & state;
+
+        template <typename F>
+        ALWAYS_INLINE bool forEachRowOfUnmarkedIndex(PaddedPODArray<UInt8> & marks, size_t row_begin, size_t row_end, F && f) const
+        {
+            return state.template forEachRowOfUnmarkedIndex<Index>(marks, row_begin, row_end, std::forward<F>(f));
+        }
 
         ALWAYS_INLINE UInt64 getKeyHolder(size_t row, Arena &) const
         {

@@ -351,6 +351,13 @@ struct AggregationMethodSingleLowCardinalityDictionaryIndex
     TopKAggregationHeap<Key> top_k_heap;
     ColumnPtr dictionary;
 
+    /// Marks of dictionary positions which are in `data`, kept by the aggregation without aggregate functions so that
+    /// it does not look up the table for every row. They are valid while `data` has `table_size_for_marks` keys:
+    /// the table can be emptied or receive keys elsewhere, and a mark which is not set only costs a lookup.
+    /// A copy, made to convert the table to two-level, starts without marks.
+    PaddedPODArray<UInt8> marks_of_keys_in_table;
+    size_t table_size_for_marks = 0;
+
     AggregationMethodSingleLowCardinalityDictionaryIndex() = default;
 
     explicit AggregationMethodSingleLowCardinalityDictionaryIndex(size_t size_hint) : data(size_hint) {}
