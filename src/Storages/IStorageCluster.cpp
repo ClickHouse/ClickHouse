@@ -23,6 +23,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/removeGroupingFunctionSpecializations.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/StorageFile.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Interpreters/PreparedSets.h>
@@ -59,6 +60,7 @@ namespace Setting
     extern const SettingsBool parallel_replicas_local_plan;
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsNonZeroUInt64 max_parallel_replicas;
+    extern const SettingsString input_format_record_errors_file_path;
 }
 
 namespace ErrorCodes
@@ -394,6 +396,12 @@ ContextPtr ReadFromCluster::updateSettings(const Settings & settings)
 ClusterPtr IStorageCluster::getCluster(ContextPtr context) const
 {
     return context->getCluster(cluster_name)->getClusterWithReplicasAsShards(context->getSettingsRef());
+}
+
+void IStorageCluster::checkWriteAccessIfErrorsAreRecorded(const ContextPtr & context)
+{
+    if (!context->getSettingsRef()[Setting::input_format_record_errors_file_path].value.empty())
+        StorageFile::checkAccessForWritingFiles(context);
 }
 
 }
