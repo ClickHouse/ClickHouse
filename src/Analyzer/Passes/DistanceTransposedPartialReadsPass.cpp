@@ -329,7 +329,7 @@ private:
 
     std::vector<QueryTreeNodes> correlated_columns_stack;
 
-    bool isCorrelatedColumn(const ColumnNode & column_node) const
+    [[nodiscard]] bool isCorrelatedColumn(const ColumnNode & column_node) const
     {
         const auto column_source = column_node.getColumnSourceOrNull();
         for (const auto & correlated_columns : correlated_columns_stack)
