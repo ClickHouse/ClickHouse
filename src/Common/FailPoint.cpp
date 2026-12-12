@@ -32,7 +32,10 @@ namespace DB
     ONCE(local_directory_sync_fail) \
     ONCE(replicated_merge_tree_insert_quorum_fail_0) \
     REGULAR(replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault) \
+    REGULAR(rmt_dedup_conflict_node_missing) \
+    REGULAR(rmt_dedup_cache_keeps_vanished_hash) \
     REGULAR(rmt_dedup_conflict_part_name_missing) \
+    REGULAR(rmt_delay_dedup_conflict_resolution) \
     REGULAR(replicas_status_replica_turns_readonly) \
     REGULAR(parallel_sync_paths_fail_fsync) \
     REGULAR(deduplication_log_fail_durable_drop_sync) \
