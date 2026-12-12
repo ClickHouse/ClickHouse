@@ -10,5 +10,22 @@
             <account_name>devstoreaccount1</account_name>
             <account_key>Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==</account_key>
         </azure_conf2>
+        <azure_conf_metadata>
+            <container>cont</container>
+            <blob_path>test_write_metadata.csv</blob_path>
+            <format>CSV</format>
+            <metadata>
+                <cluster_name>test_cluster</cluster_name>
+                <shard_id>1</shard_id>
+            </metadata>
+        </azure_conf_metadata>
+        <azure_conf_bad_metadata>
+            <container>cont</container>
+            <blob_path>test_bad_metadata.csv</blob_path>
+            <format>CSV</format>
+            <metadata>
+                <cluster-name>test_cluster</cluster-name>
+            </metadata>
+        </azure_conf_bad_metadata>
     </named_collections>
 </clickhouse>

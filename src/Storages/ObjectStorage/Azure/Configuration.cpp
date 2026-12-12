@@ -6,6 +6,7 @@
 #if USE_AZURE_BLOB_STORAGE
 
 #include <Common/assert_cast.h>
+#include <Common/StringUtils.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <azure/storage/common/storage_credential.hpp>
 #include <Storages/NamedCollectionsHelpers.h>
@@ -76,6 +77,37 @@ namespace ErrorCodes
     "client_id",
     "tenant_id",
 };
+
+static constexpr std::string_view metadata_key_prefix = "metadata.";
+
+static bool isBlobMetadataKey(const String & key)
+{
+    return key.starts_with(metadata_key_prefix) && key.size() > metadata_key_prefix.size()
+        && key.find('.', metadata_key_prefix.size()) == String::npos;
+}
+
+/// Azure requires metadata names to be valid C# identifiers.
+static void validateBlobMetadataName(const String & name)
+{
+    auto is_start = [](char c) { return isAlphaASCII(c) || c == '_'; };
+    if (name.empty() || !is_start(name[0])
+        || !std::all_of(name.begin() + 1, name.end(), [&](char c) { return is_start(c) || isNumericASCII(c); }))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Invalid Azure blob metadata name `{}`: it must start with a letter or underscore "
+            "and contain only letters, digits and underscores",
+            name);
+}
+
+/// The value is sent verbatim in an `x-ms-meta-*` header of an authenticated request.
+static void validateBlobMetadataValue(const String & name, const String & value)
+{
+    if (value.empty() || !std::all_of(value.begin(), value.end(), isPrintableASCII))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Invalid value of Azure blob metadata `{}`: it must be non-empty and contain only printable ASCII characters",
+            name);
+}
 
 void StorageAzureConfiguration::check(ContextPtr context)
 {
@@ -246,7 +278,7 @@ void AzureStorageParsedArguments::fillBlobsFromURLCommon(String & connection_url
 
 void AzureStorageParsedArguments::fromNamedCollection(const NamedCollection & collection, ContextPtr context)
 {
-    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys);
+    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys, isBlobMetadataKey);
 
     String connection_url;
     String container_name;
@@ -302,6 +334,25 @@ void AzureStorageParsedArguments::fromNamedCollection(const NamedCollection & co
         partition_columns_in_data_file = partition_strategy_type != PartitionStrategyFactory::StrategyType::HIVE;
 
     connection_params = getAzureConnectionParams(connection_url, container_name, account_name, account_key, client_id, tenant_id, context);
+
+    for (const auto & key : collection.getKeys())
+    {
+        if (!key.starts_with(metadata_key_prefix))
+            continue;
+        String name = key.substr(metadata_key_prefix.size());
+        validateBlobMetadataName(name);
+        String value = collection.get<String>(key);
+        validateBlobMetadataValue(name, value);
+
+        /// Azure metadata names are case-insensitive, and the SDK sends them in lowercase.
+        for (char & c : name)
+            c = toLowerASCII(c);
+        if (!connection_params.blob_metadata.emplace(name, std::move(value)).second)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Duplicate Azure blob metadata name `{}`: metadata names are case-insensitive",
+                name);
+    }
 }
 
 static ASTPtr extractExtraCredentials(ASTs & args)

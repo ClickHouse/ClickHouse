@@ -266,6 +266,34 @@ Currently there are 3 ways to authenticate:
 - `SAS Token` - Can be used by providing an `endpoint`, `connection_string` or `storage_account_url`. It is identified by presence of '?' in the url. See [azureBlobStorage](/reference/functions/table-functions/azureBlobStorage#using-shared-access-signatures-sas-sas-tokens) for examples.
 - `Workload Identity` - Can be used by providing an `endpoint` or `storage_account_url`. If `use_workload_identity` parameter is set in config, ([workload identity](https://github.com/Azure/azure-sdk-for-cpp/tree/main/sdk/identity/azure-identity#authenticate-azure-hosted-applications)) is used for authentication.
 
+## Blob metadata {#blob-metadata}
+
+Since version 26.12, a [named collection](/concepts/features/configuration/server-config/named-collections) can carry user-defined metadata, which is attached to every blob that the `AzureBlobStorage` table engine and the `azureBlobStorage` table function write through it. Backups to Azure do not use it. Each key nested under `metadata` becomes a metadata entry on the blob:
+
+```xml
+<clickhouse>
+    <named_collections>
+        <azure_with_metadata>
+            <storage_account_url>https://{account}.blob.core.windows.net</storage_account_url>
+            <container>mycontainer</container>
+            <blob_path>data.csv</blob_path>
+            <metadata>
+                <cluster_name>my_cluster</cluster_name>
+                <shard_id>1</shard_id>
+            </metadata>
+        </azure_with_metadata>
+    </named_collections>
+</clickhouse>
+```
+
+Entries can also be added or overridden in the engine or table function arguments:
+
+```sql
+INSERT INTO TABLE FUNCTION azureBlobStorage(azure_with_metadata, `metadata.shard_id` = '2', structure = 'x UInt64') VALUES (1)
+```
+
+Metadata names must be valid C# identifiers: they start with a letter or an underscore and contain only letters, digits and underscores. Names are case-insensitive and are sent in lowercase, so two names that differ only by case are rejected. Values must be non-empty and contain only printable ASCII characters.
+
 ### Data cache {#data-cache}
 
 `Azure` table engine supports data caching on local disk.
