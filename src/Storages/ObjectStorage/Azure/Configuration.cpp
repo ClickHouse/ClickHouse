@@ -947,14 +947,34 @@ static void addStructureAndFormatToArgsIfNeededAzure(
                     args.push_back(structure_arg);
             }
         }
+        /// (connection_string, container_name, blobpath, format, compression, partition_strategy, structure) or
+        /// (connection_string, container_name, blobpath, format, compression, partition_strategy, partition_columns_in_data_file) or
         /// (storage_account_url, container_name, blobpath, account_name, account_key, format, compression)
         else if (args.size() == 7)
         {
-            /// (..., format, compression) -> (..., format, compression, structure)
-            if (checkAndGetLiteralArgument<String>(args[5], "format") == "auto")
-                args[5] = format_literal;
-            if (with_structure)
-                args.push_back(structure_literal);
+            auto fourth_arg = checkAndGetLiteralArgument<String>(args[3], "format/account_name");
+            if (is_format_arg(fourth_arg))
+            {
+                if (fourth_arg == "auto")
+                    args[3] = format_literal;
+                /// (..., partition_strategy, structure)
+                if (const auto seventh_arg = tryGetLiteralArgument<String>(args[6], "structure/partition_columns_in_data_file"))
+                {
+                    if (with_structure && *seventh_arg == "auto")
+                        args[6] = structure_literal;
+                }
+                /// (..., partition_strategy, partition_columns_in_data_file) -> (..., partition_strategy, partition_columns_in_data_file, structure)
+                else if (with_structure)
+                    args.push_back(structure_literal);
+            }
+            /// (..., account_name, account_key, format, compression) -> (..., account_name, account_key, format, compression, structure)
+            else
+            {
+                if (checkAndGetLiteralArgument<String>(args[5], "format") == "auto")
+                    args[5] = format_literal;
+                if (with_structure)
+                    args.push_back(structure_literal);
+            }
         }
         /// (storage_account_url, container_name, blobpath, account_name, account_key, format, compression, structure)
         else if (args.size() == 8)
