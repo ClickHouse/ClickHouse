@@ -16,7 +16,8 @@ FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet"
 FILE_PATH="${USER_FILES_PATH}/${FILE}"
 
 # One row group of one chunk. The strings are dictionary-encoded, so the file is small, but decoded, the column `s`
-# takes about 20 MiB: the cache of the tests has room for an entry of 25 MiB.
+# takes about 20 MiB: the cache of the tests has room for an entry of 25 MiB. It is more than the memory limit of the
+# query below, so a copy of the rows of a whole chunk does not fit into it.
 $CLICKHOUSE_CLIENT -q "
     INSERT INTO FUNCTION file('${FILE}', Parquet)
     SELECT number AS id, leftPad(toString(number % 16), 320, 'x') AS s FROM numbers(65536)
@@ -27,7 +28,7 @@ touch -d "1 minute ago" "${FILE_PATH}"
 
 QUERY="SELECT count(), sum(length(s)) FROM file('${FILE}', Parquet, 'id UInt64, s String') PREWHERE id % 16 != 0
     SETTINGS max_threads = 1, input_format_parquet_max_block_size = 1000, input_format_parquet_memory_high_watermark = '4Mi',
-    max_memory_usage = '24Mi'"
+    max_memory_usage = '16Mi'"
 
 echo "--- without the cache"
 $CLICKHOUSE_CLIENT -q "SYSTEM DROP COLUMNS CACHE"

@@ -45,6 +45,8 @@ $CLICKHOUSE_CLIENT -q "${ENTRIES}"
 
 # One row group of one chunk, in pages of about 1000 rows with the page index. The strings are dictionary-encoded, so
 # the file is small, but decoded, the column `s` takes about 20 MiB: the cache of the tests has room for an entry of 25 MiB.
+# It is more than the memory limit of the queries below, so neither a copy of the rows of a whole chunk nor the result of
+# a function of a whole chunk fits into it.
 $CLICKHOUSE_CLIENT -q "
     INSERT INTO FUNCTION file('${FILE}', Parquet)
     SELECT number AS id, leftPad(toString(number % 16), 320, 'x') AS s FROM numbers(65536)
@@ -56,7 +58,7 @@ $CLICKHOUSE_CLIENT -q "SELECT count(), sum(id), sum(length(s)) FROM file('${FILE
 $CLICKHOUSE_CLIENT -q "${ENTRIES}"
 
 SETTINGS="max_threads = 1, input_format_parquet_max_block_size = 1000, input_format_parquet_memory_high_watermark = '4Mi',
-    max_memory_usage = '24Mi'"
+    max_memory_usage = '16Mi'"
 
 echo "--- the rows of a cached chunk left by the column index"
 QUERY="SELECT count(), sum(length(s)) FROM file('${FILE}', Parquet, 'id UInt64, s String') WHERE id >= 4096
