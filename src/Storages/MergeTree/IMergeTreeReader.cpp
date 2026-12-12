@@ -636,10 +636,10 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         DataTypePtr requested_type_in_part = required_column.type;
         bool frozen = false;
         /// A subcolumn the marker type lacks is extracted from the converted parent, see `injectRequiredColumnsRecursively`.
-        if (const auto * missing = infos.getMissingColumnInfo(name_pair.first); missing && !missing->type_name.empty()
-            && !isSubcolumnMissingFromMarkerType(*data_part_info_for_read, name_pair.first, name_pair.second))
+        if (auto frozen_type = tryGetFrozenColumnType(*data_part_info_for_read, storage_snapshot, required_column, name_pair.first);
+            frozen_type && !isSubcolumnMissingFromMarkerType(*data_part_info_for_read, name_pair.first, name_pair.second))
         {
-            type_in_part = DataTypeFactory::instance().get(missing->type_name);
+            type_in_part = std::move(frozen_type);
             requested_type_in_part = name_pair.second.empty()
                 ? type_in_part
                 : type_in_part->getSubcolumnType(name_pair.second);

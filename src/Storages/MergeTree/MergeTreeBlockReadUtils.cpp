@@ -20,6 +20,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/inplaceBlockConversions.h>
 
 #include <algorithm>
 #include <unordered_set>
@@ -150,7 +151,9 @@ bool injectRequiredColumnsRecursively(
         {
             /// Filled by the reader from the marker, which is not a physical column; a subcolumn the marker type lacks is extracted from
             /// the converted parent. A wide-part `Nested` leaf ignores the marker, so the inputs of its current default are still read.
-            if (isSubcolumnMissingFromMarkerType(data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName()))
+            /// A subcolumn with no frozen type is evaluated from the DEFAULT, see `tryGetFrozenColumnType`.
+            if (isSubcolumnMissingFromMarkerType(data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName())
+                && tryGetFrozenColumnType(data_part_info_for_reader, storage_snapshot, *column_in_storage, column_name_in_part))
                 add_column(column_in_storage->getNameInStorage());
             else
                 add_column(column_name);
@@ -190,6 +193,35 @@ bool injectRequiredColumnsRecursively(
     return result;
 }
 
+}
+
+bool isSubcolumnReadFromConvertedColumn(
+    const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & subcolumn, const DataTypePtr & column_type_in_part)
+{
+    if (!conversionReplacesNullsWithDefault(column_type_in_part, subcolumn.getTypeInStorage()))
+        return false;
+
+    const auto & metadata = storage_snapshot->metadata;
+    return !std::ranges::contains(metadata->getColumnsRequiredForSortingKey(), subcolumn.name)
+        && !std::ranges::contains(metadata->getColumnsRequiredForPartitionKey(), subcolumn.name);
+}
+
+DataTypePtr tryGetFrozenColumnType(
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
+    const StorageSnapshotPtr & storage_snapshot,
+    const NameAndTypePair & column,
+    const String & name_in_part)
+{
+    const auto * missing = data_part_info_for_reader.getSerializationInfos().getMissingColumnInfo(name_in_part);
+    if (!missing || missing->type_name.empty())
+        return nullptr;
+
+    auto type = DataTypeFactory::instance().get(missing->type_name);
+    /// The conversion replaces the omitted values, all NULL, with the DEFAULT: such a subcolumn is filled like one the part lacks.
+    if (column.isSubcolumn() && isSubcolumnReadFromConvertedColumn(storage_snapshot, column, type))
+        return nullptr;
+
+    return type;
 }
 
 bool canReadTextIndexInPart(const IMergeTreeIndex & index, const IMergeTreeDataPartInfoForReader & part_info)
