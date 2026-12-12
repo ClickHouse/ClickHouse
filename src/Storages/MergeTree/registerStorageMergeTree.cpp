@@ -1354,7 +1354,6 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     };
 
     static constexpr size_t max_tries = 5;
-    size_t backoff_ms = 200;
     for (size_t try_no = 1;; ++try_no)
     {
         try
@@ -1376,8 +1375,6 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             LOG_INFO(
                 getLogger("registerStorageMergeTree"), "{} Loading the table again, attempt {} of {}", e.message(), try_no + 1, max_tries);
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
-        backoff_ms = std::min<size_t>(backoff_ms * 2, 1000);
     }
 }
 
