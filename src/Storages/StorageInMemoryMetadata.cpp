@@ -235,6 +235,9 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
         changed_settings.removeSetting("parallel_replica_offset");
     }
 
+    /// Relative sources in the body resolve against the base of the definer, not one that the invoker chooses.
+    changed_settings.removeSettings({"url_base", "s3_base"});
+
     /// Drop the invoker's key even if only the definer's profile activates it.
     const bool drop_custom_key = context->canUseParallelReplicasCustomKey() || changed_settings.tryGet("parallel_replicas_custom_key");
 
