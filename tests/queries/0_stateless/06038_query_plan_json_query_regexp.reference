@@ -1,0 +1,14 @@
+06038_case	QueryFinish	1	0	[0]	0
+06038_caseless	QueryFinish	1	1	[0]	0
+06038_comment	QueryFinish	1	1	[0]	0
+06038_default	QueryFinish	1	1	[0]	0
+06038_invalid	ExceptionBeforeStart	1	0	[427]	0
+06038_invalid_unused	QueryFinish	1	0	[0]	0
+06038_line_break	QueryFinish	1	1	[0]	1
+06038_matches	QueryFinish	1	1	[0]	0
+06038_no_comment	QueryFinish	1	0	[0]	0
+06038_no_match	QueryFinish	1	0	[0]	0
+06038_not_sampled	QueryFinish	1	0	[0]	0
+06038_parameter_placeholder	QueryFinish	1	0	[0]	0
+06038_parameter_value	QueryFinish	1	1	[0]	0
+06038_settings_clause	QueryFinish	1	1	[0]	0
