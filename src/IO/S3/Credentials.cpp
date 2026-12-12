@@ -4,6 +4,7 @@
 #include <IO/S3/Credentials.h>
 #include <IO/S3/getAvailabilityZone.h>
 #include <Common/Exception.h>
+#include <Common/NameResolutionFilter.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/NoDumpAllocator.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -471,6 +472,10 @@ String getAvailabilityZoneOrException(bool is_zone_id)
         std::lock_guard<std::mutex> lock(t_mutex);
 
         Poco::URI token_uri(getAWSMetadataEndpoint() + AWSEC2MetadataClient::EC2_IMDS_TOKEN_RESOURCE);
+        /// The session connects by itself, and the default endpoint is a literal IP address, which does not reach
+        /// `getaddrinfo`: check it here. The lookup for the placement of the server is inside
+        /// `NameResolutionFilter::InternalScope`; the lookup for a user setting (`kafka_autodetect_client_rack`) is not.
+        DB::NameResolutionFilter::check(token_uri.getHost(), token_uri.getPort());
         Poco::Net::HTTPClientSession token_session(token_uri.getHost(), token_uri.getPort());
         token_session.setTimeout(Poco::Timespan(AVAILABILITY_ZONE_REQUEST_TIMEOUT_SECONDS, 0));
 
@@ -492,6 +497,7 @@ String getAvailabilityZoneOrException(bool is_zone_id)
     }
 
     Poco::URI uri(getAWSMetadataEndpoint() + (is_zone_id ? AWSEC2MetadataClient::EC2_AVAILABILITY_ZONE_ID_RESOURCE : AWSEC2MetadataClient::EC2_AVAILABILITY_ZONE_RESOURCE));
+    DB::NameResolutionFilter::check(uri.getHost(), uri.getPort());
     Poco::Net::HTTPClientSession session(uri.getHost(), uri.getPort());
     session.setTimeout(Poco::Timespan(AVAILABILITY_ZONE_REQUEST_TIMEOUT_SECONDS, 0));
 
@@ -526,6 +532,8 @@ String AWSEC2MetadataClient::getAWSZoneName()
 static String getGCPAvailabilityZoneOrException()
 {
     Poco::URI uri(String(GCP_METADATA_SERVICE_ENDPOINT) + "/computeMetadata/v1/instance/zone");
+    /// See `getAvailabilityZoneOrException`.
+    DB::NameResolutionFilter::check(uri.getHost(), uri.getPort());
     Poco::Net::HTTPClientSession session(uri.getHost(), uri.getPort());
     session.setTimeout(Poco::Timespan(AVAILABILITY_ZONE_REQUEST_TIMEOUT_SECONDS, 0));
 
@@ -656,7 +664,11 @@ Aws::Auth::AWSCredentials AWSInstanceProfileCredentialsProvider::GetAWSCredentia
 {
     std::lock_guard lock(get_aws_credentials_mutex);
     if (IsTimeToRefresh(load_frequency_ms))
+    {
+        /// The endpoint of the instance metadata service comes from the environment, not from a user.
+        DB::NameResolutionFilter::InternalScope internal_scope;
         Reload();
+    }
     return GetAWSCredentialsImpl();
 }
 
@@ -882,6 +894,8 @@ Aws::Auth::AWSCredentials AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::Ge
     if (!IsSetNeedRefresh() && !areCredentialsEmptyOrExpired(credentials, expiration_window_seconds))
         return credentials;
 
+    /// The role and the STS endpoint come from the environment, not from a user.
+    DB::NameResolutionFilter::InternalScope internal_scope;
     Reload();
     return credentials;
 }
@@ -966,7 +980,11 @@ Aws::Auth::AWSCredentials SSOCredentialsProvider::GetAWSCredentials()
 {
     std::lock_guard lock(get_aws_credentials_mutex);
     if (IsSetNeedRefresh() || areCredentialsEmptyOrExpired(credentials, expiration_window_seconds))
+    {
+        /// The SSO profile comes from the AWS configuration files of the server, not from a user.
+        DB::NameResolutionFilter::InternalScope internal_scope;
         Reload();
+    }
     return credentials;
 }
 
@@ -1175,6 +1193,8 @@ Aws::Auth::AWSCredentials GeneralHTTPCredentialsProvider::GetAWSCredentials()
 {
     if (Silk::isInsideFiber())
         throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "ECS container credentials are not implemented for fibers");
+    /// The endpoint of the container credentials comes from the environment, not from a user.
+    DB::NameResolutionFilter::InternalScope internal_scope;
     return Aws::Auth::GeneralHTTPCredentialsProvider::GetAWSCredentials();
 }
 

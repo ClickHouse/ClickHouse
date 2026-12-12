@@ -8,6 +8,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
+#include <Common/NameResolutionFilter.h>
 #include <Common/QueryScope.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/SettingsChanges.h>
@@ -2244,6 +2245,9 @@ void GRPCServer::start()
     builder.SetDefaultCompressionLevel(default_transport_compression.level);
 
     queue = builder.AddCompletionQueue();
+    /// gRPC resolves the address to listen on, which comes from the server configuration, in a thread of its own
+    /// that an `InternalScope` does not reach: register it as an internal endpoint, exempt together with its port.
+    NameResolutionFilter::addInternalEndpoint(address_to_listen.host().toString(), address_to_listen.port());
     grpc_server = builder.BuildAndStart();
     if (nullptr == grpc_server)
     {

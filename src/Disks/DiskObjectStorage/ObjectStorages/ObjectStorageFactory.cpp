@@ -30,6 +30,7 @@
 
 #include <Interpreters/Context.h>
 #include <Common/LoggingFormatStringHelpers.h>
+#include <Common/NameResolutionFilter.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/logger_useful.h>
 
@@ -152,6 +153,15 @@ ObjectStoragePtr ObjectStorageFactory::create(
             fmt::join(disks, ", ")));
 }
 
+/// The endpoint of a disk from the server configuration (`RemoteHostFilterCheck::None`) is not subject to
+/// `remote_url_allow_hosts`, and with `check_name_resolution` its host is not checked at the name resolution
+/// either, for the whole life of the disk. A disk created in SQL is not registered. The hosts that the storage
+/// tells the server to go to, such as a redirect to another region, are checked as before.
+[[maybe_unused]] static void addInternalHostOfDisk(const Poco::URI & uri)
+{
+    NameResolutionFilter::addInternalHost(uri.getHost());
+}
+
 #if USE_AWS_S3
 namespace
 {
@@ -221,6 +231,14 @@ static void registerS3ObjectStorage(ObjectStorageFactory & factory)
             warnAboutDiskNotAllowedByRemoteHostFilter(
                 name, s3_bucket_entry, fmt::format("<s3_bucket>{}</s3_bucket>", s3_bucket_entry), context->getGlobalContext());
         }
+        if (remote_host_filter_check == RemoteHostFilterCheck::None)
+        {
+            /// The host as it is written, and as the client addresses the bucket in the path and virtual-hosted styles.
+            addInternalHostOfDisk(parseURI(endpoint));
+            const Poco::URI endpoint_uri(uri.endpoint);
+            addInternalHostOfDisk(endpoint_uri);
+            NameResolutionFilter::addInternalHost(uri.bucket + "." + endpoint_uri.getHost());
+        }
         auto client = getClient(endpoint, *settings, context, /* for_disk_s3 */ true, name);
         auto key_generator = getKeyGenerator(uri, config, config_prefix);
 
@@ -263,6 +281,18 @@ static void registerHDFSObjectStorage(ObjectStorageFactory & factory)
                     warnAboutDiskNotAllowedByRemoteHostFilter(
                         name, endpoint_uri.getAuthority(), fmt::format("<host>{}</host>", endpoint_uri.getHost()),
                         context->getGlobalContext());
+            }
+
+            if (remote_host_filter_check == RemoteHostFilterCheck::None)
+            {
+                /// The name node is registered together with its port, and not by the host alone: the data nodes
+                /// are discovered through the name node, possibly on the same host, and stay subject to
+                /// `remote_url_allow_hosts`. A URI without a port names an HA name service: its name nodes are taken
+                /// from the HDFS configuration, which is not known here, so they stay subject to
+                /// `remote_url_allow_hosts` as well.
+                const Poco::URI endpoint_uri = parseURI(uri);
+                if (endpoint_uri.getPort() != 0)
+                    NameResolutionFilter::addInternalEndpointWithoutHost(endpoint_uri.getHost(), endpoint_uri.getPort());
             }
 
             std::unique_ptr<HDFSObjectStorageSettings> settings = std::make_unique<HDFSObjectStorageSettings>(
@@ -322,6 +352,12 @@ static void registerAzureObjectStorage(ObjectStorageFactory & factory)
                         uri, /* throw_on_error */ remote_host_filter_check == RemoteHostFilterCheck::Enforce))
                     warnAboutDiskNotAllowedByRemoteHostFilter(
                         name, uri.getAuthority(), fmt::format("<host>{}</host>", uri.getHost()), context->getGlobalContext());
+        }
+
+        else
+        {
+            for (const auto & uri : AzureObjectStorage::getURIsForRemoteHostFilter(params))
+                addInternalHostOfDisk(uri);
         }
 
         const bool drop_credentials = params.checkOrDropServerManagedCredentials();

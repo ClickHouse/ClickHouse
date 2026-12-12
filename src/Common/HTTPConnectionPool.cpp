@@ -2,6 +2,7 @@
 #include <Common/HTTPConnectionPool.h>
 #include <Common/HTTPConnectionInfo.h>
 #include <Common/HostResolvePool.h>
+#include <Common/NameResolutionFilter.h>
 
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
@@ -954,6 +955,14 @@ public:
     ConnectionPtr getPooledConnection(
         const ConnectionTimeouts & timeouts, UInt64 * connect_time, std::optional<std::chrono::steady_clock::time_point> deadline)
     {
+        /// Checked on every checkout, before a stored connection is reused: the pool is shared by all requests to
+        /// the endpoint, so a connection made for an internal request (inside `NameResolutionFilter::InternalScope`)
+        /// must not be handed to a request that may not resolve the host. This is also the check of the target
+        /// host of a proxied connection, which the proxy resolves. The port is checked too: a stored connection is
+        /// reused without a new resolution, so it is the only check of the port after `remote_url_allow_hosts`
+        /// is changed, e.g. for the sink of a `URL` table.
+        NameResolutionFilter::check(host, port);
+
         std::vector<IHTTPConnectionPoolForEndpoint::ConnectionPtr> expired_connections;
 
         SCOPE_EXIT({
@@ -1159,6 +1168,10 @@ private:
         /// (`HTTPSClientSession::connect` calls `setPeerHostName(getProxyHost())`), and an address
         /// there would break certificate verification. Routing it through the cache needs a
         /// resolved-proxy-host field in the session, mirroring `setResolvedHost`.
+        ///
+        /// The target host is resolved by the proxy; it has been checked against `remote_url_allow_hosts` in
+        /// `getPooledConnection`. The proxy itself, which comes from the server configuration or the environment,
+        /// is not checked.
 #if USE_SILK
         /// `HTTPSClientSession::connect` tunnels through a separate proxy session and wraps its socket in TLS
         /// with ordinary Poco sockets, so the connection would block despite its transport.
@@ -1168,6 +1181,7 @@ private:
                 "Cannot connect to {} over tunneling proxy {}: tunneling is not supported for fiber-aware HTTPS connections",
                 host, proxy_configuration.host);
 #endif
+
         auto connection = createConnection();
         connection->setKeepAlive(true);
         connection->setProxyConfig(poco_proxy_config);
@@ -1177,6 +1191,7 @@ private:
             setTimeouts(*connection, deadline ? timeouts.getCappedAt(*deadline) : timeouts);
 
             auto timer = CurrentThread::getProfileEvents().timer(getMetrics().elapsed_microseconds);
+            NameResolutionFilter::InternalScope internal_scope;
             connection->doConnect(connect_time);
             applySocketBufferSizes(*connection, group->getSocketBufferSizes());
         }
@@ -1220,6 +1235,11 @@ private:
         /// forever.
         static constexpr size_t max_connect_attempts = 4;
         static constexpr size_t max_resolve_iterations = 16;
+
+        /// The endpoint has passed `NameResolutionFilter::check(host, port)` in `getPooledConnection`. The resolutions
+        /// below know only the host, so they would check it again without the port, and reject an endpoint allowed
+        /// by a `<host_regexp>` that includes the port, such as `^127\.0\.0\.9:44363$`.
+        NameResolutionFilter::InternalScope internal_scope;
 
         auto resolver = HostResolversPool::instance().getResolver(host);
         std::unordered_set<String> tried_addresses;

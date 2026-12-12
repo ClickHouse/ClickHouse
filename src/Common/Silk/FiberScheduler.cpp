@@ -21,6 +21,7 @@
 #include <cerrno>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace Silk
@@ -151,6 +152,14 @@ bool isFiberSchedulerInitialized()
 bool isInsideFiber()
 {
     return silk::FiberScheduler::getCurrentFiberId().raw != 0;
+}
+
+std::optional<uint64_t> getCurrentForeignFiberId() noexcept
+{
+    const auto id = silk::FiberScheduler::getCurrentFiberId();
+    if (id.raw == 0 || id.category == CLICKHOUSE_FIBER_CATEGORY)
+        return std::nullopt;
+    return id.raw;
 }
 
 RuntimeCounters getRuntimeCounters()
