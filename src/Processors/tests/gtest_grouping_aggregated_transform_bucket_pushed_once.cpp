@@ -27,7 +27,7 @@ namespace
 SharedHeader oneColumnHeader()
 {
     return std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "key")});
+        Block{ColumnWithTypeAndName(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "key")});
 }
 
 /// One partially aggregated two level chunk of `bucket`, reporting `ooo` as the buckets which are

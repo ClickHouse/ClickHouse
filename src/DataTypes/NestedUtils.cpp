@@ -14,6 +14,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeNested.h>
+#include <DataTypes/subcolumnResolution.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
@@ -175,7 +176,7 @@ ColumnWithTypeAndName unwrapNullableTuple(const ColumnWithTypeAndName & column)
         else if (elem_type->canBeInsideNullable())
         {
             new_elements.push_back(ColumnNullable::create(elem_col, null_map_ptr));
-            new_types.push_back(std::make_shared<DataTypeNullable>(elem_type));
+            new_types.push_back(make_intrusive<DataTypeNullable>(elem_type));
         }
         else
         {
@@ -194,8 +195,8 @@ ColumnWithTypeAndName unwrapNullableTuple(const ColumnWithTypeAndName & column)
         }
     }
 
-    auto result_type = tuple_type->hasExplicitNames() ? std::make_shared<DataTypeTuple>(std::move(new_types), tuple_type->getElementNames())
-                                                      : std::make_shared<DataTypeTuple>(std::move(new_types));
+    auto result_type = tuple_type->hasExplicitNames() ? make_intrusive<DataTypeTuple>(std::move(new_types), tuple_type->getElementNames())
+                                                      : make_intrusive<DataTypeTuple>(std::move(new_types));
     return {ColumnTuple::create(std::move(new_elements)), result_type, column.name};
 }
 
@@ -236,7 +237,7 @@ static Block flattenImpl(const Block & block, bool flatten_named_tuple)
                         is_const
                             ? ColumnConst::create(column_array_of_element, block.rows())
                             : column_array_of_element,
-                        std::make_shared<DataTypeArray>(element_types[i]),
+                        make_intrusive<DataTypeArray>(element_types[i]),
                         nested_name));
                 }
             }
@@ -679,31 +680,12 @@ const NestedColumnExtractHelper::Subcolumns & NestedColumnExtractHelper::subcolu
                                .withType(root.type)
                                .withColumn(root.column);
 
-    /// Same walk `IDataType::getSubcolumnData` makes for one name, stopping at each subcolumn's path.
-    ISerialization::EnumerateStreamsSettings settings;
-    settings.position_independent_encoding = false;
-    settings.enumerate_dynamic_streams = false;
-    settings.enumerate_virtual_streams = true;
-    root_data.serialization->enumerateStreams(
-        settings,
-        [&](const auto & substream_path)
-        {
-            for (size_t i = 0; i < substream_path.size(); ++i)
-            {
-                const size_t prefix_len = i + 1;
-                if (!substream_path[i].visited && ISerialization::hasSubcolumnForPath(substream_path, prefix_len))
-                {
-                    auto name = ISerialization::getSubcolumnNameForStream(substream_path, prefix_len);
-                    auto path = substream_path;
-                    path.resize(prefix_len);
-                    /// The first spelling wins, as it does in `IDataType::getSubcolumnData`.
-                    if (subcolumns.path_by_name.try_emplace(name, std::move(path)).second && case_insentive)
-                        subcolumns.names_by_lowercase[boost::to_lower_copy(name)].push_back(name);
-                }
-                substream_path[i].visited = true;
-            }
-        },
-        root_data);
+    /// The same listing a `DESCRIBE` gets, so a name read here means what it means everywhere else.
+    SubcolumnResolution::forEachSubcolumn(root_data, [&](const auto & path, const auto & name)
+    {
+        if (subcolumns.path_by_name.try_emplace(name, path).second && case_insentive)
+            subcolumns.names_by_lowercase[boost::to_lower_copy(name)].push_back(name);
+    });
 
     subcolumns.complete = true;
     return subcolumns;
@@ -862,7 +844,7 @@ DataTypePtr getBaseTypeOfArray(DataTypePtr type, const Names & tuple_elements)
 DataTypePtr createArrayOfType(DataTypePtr type, size_t num_dimensions)
 {
     for (size_t i = 0; i < num_dimensions; ++i)
-        type = std::make_shared<DataTypeArray>(std::move(type));
+        type = make_intrusive<DataTypeArray>(std::move(type));
     return type;
 }
 

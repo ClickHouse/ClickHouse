@@ -296,7 +296,7 @@ DB::DataTypes calculateAggregateStateTypes(const DB::Block & header, const DB::A
         argument_types.reserve(aggregate.argument_names.size());
         for (const auto & name : aggregate.argument_names)
             argument_types.push_back(header.getByName(name).type);
-        types.push_back(std::make_shared<DB::DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters));
+        types.push_back(make_intrusive<DB::DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters));
     }
     return types;
 }
@@ -592,7 +592,7 @@ Block Aggregator::Params::getHeader(
             if (final)
                 type = aggregate.function->getResultType();
             else
-                type = std::make_shared<DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters);
+                type = make_intrusive<DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters);
 
             res.insert({ type, aggregate.column_name });
         }
@@ -1059,11 +1059,22 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         /// the other ranks, `uniqExact`, `uniqExactIf` and `count` of a `Nullable` argument, depend on every
         /// row. The count bins and the count-first units add the rows that each record carries.
         chassert(!adaptive_row_selection || !params.bucket_top_k || adaptive_row_selection->countsRows());
+        /// The records of the method store a fixed-width key unless they stage its bytes (see `visitStagedArgumentRecordFormat`).
+        bool key_is_fixed_width = false;
+#define M(NAME) \
+        else if (method_chosen == AggregatedDataVariants::Type::NAME) \
+            key_is_fixed_width \
+                = !adaptive_key_stages_bytes<AdaptiveRecordKey<decltype(AggregatedDataVariants::NAME##_two_level)::element_type>>;
+
+        if (false) {} // NOLINT
+        APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+#undef M
         adaptive_argument_layout = AdaptiveArgumentLayout::build(
             header_,
             keys_positions,
             aggregates_positions,
-            /*with_multiplicity=*/adaptive_row_selection && adaptive_row_selection->countsRows());
+            /*with_multiplicity=*/adaptive_row_selection && adaptive_row_selection->countsRows(),
+            key_is_fixed_width);
         /// Distinct tuples of the arguments describe one set-valued aggregate. Multiple independent sets
         /// can have different reduction factors, so they cannot share this estimate. The fixed states of
         /// the other aggregates are covered by the per-key state cost.
