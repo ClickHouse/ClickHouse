@@ -2162,10 +2162,12 @@ static ColumnPtr NO_SANITIZE_UNDEFINED convertDecimal(ColTo && col_to, ColFrom &
     const auto & vec_from = col_from->getData();
     auto & vec_to = col_to->getData();
 
-    /// Batch path for decimal-to-decimal (excludes DateTime64 and Time64 which need special handling)
+    /// Batch path for decimal-to-decimal. Not for the conversions to DateTime64 and Time64, which need special handling,
+    /// and not for `accurateCast` from them, which reports an overflow as `CANNOT_CONVERT_TYPE`.
     if constexpr (IsDataTypeDecimal<FromDataType> && IsDataTypeDecimal<ToDataType>
-        && !std::is_same_v<DataTypeDateTime64, FromDataType> && !std::is_same_v<DataTypeDateTime64, ToDataType>
-        && !std::is_same_v<DataTypeTime64, FromDataType> && !std::is_same_v<DataTypeTime64, ToDataType>)
+        && !std::is_same_v<DataTypeDateTime64, ToDataType> && !std::is_same_v<DataTypeTime64, ToDataType>
+        && !((std::is_same_v<DataTypeDateTime64, FromDataType> || std::is_same_v<DataTypeTime64, FromDataType>)
+            && std::is_same_v<Additions, AccurateConvertStrategyAdditions>))
     {
         if constexpr (std::is_same_v<Additions, AccurateOrNullConvertStrategyAdditions>)
         {
