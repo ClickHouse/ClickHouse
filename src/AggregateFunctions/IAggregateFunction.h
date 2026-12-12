@@ -1275,6 +1275,10 @@ struct AggregateFunctionProperties
 
     VariantArgumentsConversion variant_arguments_conversion = VariantArgumentsConversion::None;
 
+    /// Keep DISTINCT keys in their first-seen order when replaying them must preserve that order.
+    /// Opt in explicitly, so existing DISTINCT state formats remain unchanged.
+    bool preserve_distinct_input_order = false;
+
     /// Duplicate rows do not change the result (examples: min, max, any, uniq), so the -Distinct combinator is redundant.
     bool ignores_identical_values = false;
 };
