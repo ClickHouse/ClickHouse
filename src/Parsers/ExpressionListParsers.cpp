@@ -329,7 +329,7 @@ static bool modifyAST(ASTPtr ast, SubqueryFunctionType type, std::string_view su
     hash_state.update(aggregate_function_name);
     hash_state.update(subquery_text);
     const auto hash = hash_state.get128();
-    const String alias = fmt::format("_all_subquery_{}_{}", hash.items[UInt128::_impl::little(0)], hash.items[UInt128::_impl::little(1)]);
+    const String alias = fmt::format("{}{}_{}", ALL_SUBQUERY_ALIAS_PREFIX, hash.items[UInt128::_impl::little(0)], hash.items[UInt128::_impl::little(1)]);
     new_subquery->setAlias(alias);
 
     auto rhs_element = [&](UInt64 index) -> ASTPtr
