@@ -10460,7 +10460,7 @@ The automatic threshold of bytes to read per replica (`automatic_parallel_replic
 )", 0, \
         {"26.12", 16_MiB, 16_MiB, "New setting"}) \
     DECLARE(Bool, automatic_parallel_replicas_ignore_thresholds, false, R"(
-For testing of the automatic parallel replicas cost model - ignore the two thresholds that decide a small read before the two plans are compared. One is the cap on how many threads a read can usefully occupy (derived from `merge_tree_min_bytes_per_task_for_remote_reading`), which clamps both sides of the comparison to the same value for a read too small to occupy `max_threads`. The other is the automatic value of `automatic_parallel_replicas_min_bytes_per_replica`; a value set explicitly still applies. Without it a query over a small table is never distributed, whatever the comparison of the two plans says.
+For testing of the automatic parallel replicas cost model - ignore the two thresholds that decide a small read before the two plans are compared. One is the requirement that a read has at least one task for every thread of every replica (`max_threads` times the number of replicas; a task is the fewest marks a stream reads at a time, see `merge_tree_min_read_task_size` and `merge_tree_min_rows_for_concurrent_read`). The other is the automatic value of `automatic_parallel_replicas_min_bytes_per_replica`; a value set explicitly still applies. Without it a query over a small table is never distributed, whatever the comparison of the two plans says.
 
 It does not change read task sizing, or suppress the recollection of statistics that have drifted.
 )", 0, \

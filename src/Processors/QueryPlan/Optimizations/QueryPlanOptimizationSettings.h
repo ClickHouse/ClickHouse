@@ -328,9 +328,8 @@ struct QueryPlanOptimizationSettings
 
     size_t max_parallel_replicas = 1;
     size_t automatic_parallel_replicas_mode;
-    size_t min_bytes_per_task_for_reading;
-    /// Testing only: ignore what otherwise decides a small read before the cost model is consulted, the cap on how
-    /// many threads a read can usefully occupy and the automatic
+    /// Testing only: ignore what otherwise decides a small read before the cost model is consulted, the requirement
+    /// of a read task for every thread of every replica and the automatic
     /// `automatic_parallel_replicas_min_bytes_per_replica`. A threshold set explicitly still applies.
     bool automatic_parallel_replicas_ignore_thresholds;
     /// The threshold in force, 0 if there is none. The automatic one is
