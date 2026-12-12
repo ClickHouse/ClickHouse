@@ -1,3 +1,8 @@
+-- Tags: no-fasttest, no-msan
+-- no-fasttest: the Fast test build has no embedded compiler, so nothing is JIT-compiled and the check of the compilation
+--              cannot hold.
+-- no-msan: the MSan build disables the embedded compiler too.
+
 -- The JIT compiles the comparisons of a float with a `Decimal32` or `Decimal64`, as `FunctionComparison` makes them: both
 -- converted to `Float64`. A `Decimal128` is compared without the JIT. The results are the same with and without the JIT.
 
@@ -38,7 +43,7 @@ FROM t_float_decimal ORDER BY f, f32;
 SYSTEM FLUSH LOGS query_log;
 SELECT 'compiled';
 SELECT log_comment, ProfileEvents['CompiledFunctionExecute'] > 0 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06049_%'
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('06049_columns', '06049_constants', '06049_filter')
 ORDER BY log_comment;
 
 DROP TABLE t_float_decimal;
