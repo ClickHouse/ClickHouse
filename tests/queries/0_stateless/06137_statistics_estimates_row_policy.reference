@@ -1,0 +1,16 @@
+-- T1-U: without a row policy the join estimate of `p` comes from the statistics and follows the predicate
+1
+-- T3-U: without a row policy the PREWHERE condition order follows the selectivity of `salary`
+1
+-- T1-R: under a row policy the join estimate of `p` does not use the statistics
+no_stats~?
+no_stats~?
+-- T3-R: under a row policy the PREWHERE condition order does not depend on the hidden values of `salary`
+1
+-- T5: under a row policy with use_statistics = 0
+no_stats~?
+-- T6: under a row policy without a predicate the estimate is the number of rows of the parts, not a statistics estimate
+no_stats~1000
+-- T4: a row policy pushed from a wrapper (`Alias`)
+no_stats~?
+no_stats~?
