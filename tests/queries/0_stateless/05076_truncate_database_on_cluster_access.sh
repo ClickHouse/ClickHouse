@@ -74,3 +74,19 @@ echo "-- TRUNCATE DATABASE ON CLUSTER, with DROP DATABASE"
 fixture
 ${CLICKHOUSE_CLIENT} --user "${OWNER}" --distributed_ddl_output_mode none --query "TRUNCATE DATABASE ${DB} ON CLUSTER ${CLUSTER}"
 ${CLICKHOUSE_CLIENT} --query "EXISTS TABLE ${DB}.t"
+
+# A dictionary cannot be truncated, so the `ON CLUSTER` form is refused before it is queued, whatever the name is.
+echo "-- TRUNCATE DICTIONARY ON CLUSTER"
+fixture
+${CLICKHOUSE_CLIENT} --query "CREATE DICTIONARY ${DB}.d (x UInt64, y UInt64) PRIMARY KEY x SOURCE(CLICKHOUSE(DB '${DB}' TABLE 't')) LAYOUT(FLAT()) LIFETIME(0)"
+for name in d t missing; do
+    ${CLICKHOUSE_CLIENT} --user "${READER}" --query "TRUNCATE DICTIONARY ${DB}.${name} ON CLUSTER ${CLUSTER}" 2>&1 |
+        grep -m1 -o -F "Cannot TRUNCATE dictionary"
+done
+
+echo "-- DROP and DETACH DICTIONARY ON CLUSTER, without DROP DICTIONARY"
+${CLICKHOUSE_CLIENT} --user "${READER}" --query "DROP DICTIONARY ${DB}.d ON CLUSTER ${CLUSTER}" 2>&1 |
+    grep -m1 -o -F "necessary to have the grant DROP DICTIONARY ON"
+${CLICKHOUSE_CLIENT} --user "${READER}" --query "DETACH DICTIONARY ${DB}.d ON CLUSTER ${CLUSTER}" 2>&1 |
+    grep -m1 -o -F "necessary to have the grant DROP DICTIONARY ON"
+${CLICKHOUSE_CLIENT} --query "EXISTS DICTIONARY ${DB}.d"
