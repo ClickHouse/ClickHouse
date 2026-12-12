@@ -1268,7 +1268,8 @@ void AlterCommand::apply(
 
         /// create a new projection with the modified settings
         auto new_projection = ProjectionDescription::getProjectionFromAST(
-            projection_decl, metadata.columns, &metadata.partition_key, context, LoadingStrictnessLevel::CREATE);
+            projection_decl, metadata.columns, &metadata.partition_key, context, LoadingStrictnessLevel::CREATE,
+            /*check_row_policies=*/false);
 
         /// Existing parts store projection data built from the query body, so only the `WITH SETTINGS` clause may change
         auto definition_without_settings = [](const IAST & definition_ast)
@@ -2026,6 +2027,17 @@ void AlterCommands::apply(
             checkTextIndexPreAndPostProcessorPermissions(index, context);
     }
 
+    /// A changed `ALIAS` expression is fresh user input for the projections that expand it, as for the indices above.
+    const bool aliases_changed = std::ranges::any_of(metadata_copy.columns, [&](const ColumnDescription & column)
+    {
+        if (column.default_desc.kind != ColumnDefaultKind::Alias || !column.default_desc.expression)
+            return false;
+        const auto * old_column = metadata.columns.tryGet(column.name);
+        return !old_column || old_column->default_desc.kind != ColumnDefaultKind::Alias || !old_column->default_desc.expression
+            || old_column->default_desc.expression->getTreeHash(/*ignore_aliases=*/false)
+                != column.default_desc.expression->getTreeHash(/*ignore_aliases=*/false);
+    });
+
     /// Changes in columns may lead to changes in projections
     ProjectionsDescription new_projections;
     for (const auto & projection : metadata_copy.projections)
@@ -2033,7 +2045,9 @@ void AlterCommands::apply(
         try
         {
             /// Check if we can still build projection from new metadata.
-            auto new_projection = ProjectionDescription::getProjectionFromAST(projection.definition_ast, metadata_copy.columns, &metadata_copy.partition_key, context);
+            auto new_projection = ProjectionDescription::getProjectionFromAST(
+                projection.definition_ast, metadata_copy.columns, &metadata_copy.partition_key, context, LoadingStrictnessLevel::ATTACH,
+                /*check_row_policies=*/aliases_changed && !is_secondary_ddl_replay);
             /// Check if new metadata has the same keys as the old one.
             if (!blocksHaveEqualStructure(projection.sample_block_for_keys, new_projection.sample_block_for_keys))
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN, "Cannot ALTER column");

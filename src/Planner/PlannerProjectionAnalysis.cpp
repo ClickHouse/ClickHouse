@@ -359,10 +359,10 @@ String getStoredName(const QueryTreeNodePtr & node, const ContextPtr & context)
     return makeStoredNameAST(node, context)->getColumnName();
 }
 
-void storeValuesOfScalarSubqueries(ASTPtr & query_ast, const StoragePtr & source, const ContextPtr & context)
+QueryTreeNodePtr storeValuesOfScalarSubqueries(ASTPtr & query_ast, const StoragePtr & source, const ContextPtr & context)
 {
     if (!hasSubquery(query_ast))
-        return;
+        return nullptr;
 
     /// only resolved: a later change can remove the expression that holds a subquery (`count((SELECT 1))`)
     auto query_tree = resolveProjectionQuery(query_ast, source, context, /*only_analyze=*/false);
@@ -373,6 +373,8 @@ void storeValuesOfScalarSubqueries(ASTPtr & query_ast, const StoragePtr & source
     query_ast = query_tree->getOriginalAST();
     if (replaceScalarSubqueries(query_ast, values) != values.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A scalar subquery of a projection is not in the query {}", query_ast->formatForErrorMessage());
+
+    return query_tree;
 }
 
 }

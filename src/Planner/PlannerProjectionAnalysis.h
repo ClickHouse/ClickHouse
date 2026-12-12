@@ -19,7 +19,7 @@ QueryTreeNodePtr buildProjectionQueryTree(const ASTPtr & query_ast, const Storag
 /// the name a projection part stores this expression under
 String getStoredName(const QueryTreeNodePtr & node, const ContextPtr & context);
 
-/// runs scalar subqueries once and keeps their values in the stored query
-void storeValuesOfScalarSubqueries(ASTPtr & query_ast, const StoragePtr & source, const ContextPtr & context);
+/// runs scalar subqueries once and keeps their values in the stored query; returns the resolved query, nullptr without subqueries
+QueryTreeNodePtr storeValuesOfScalarSubqueries(ASTPtr & query_ast, const StoragePtr & source, const ContextPtr & context);
 
 }

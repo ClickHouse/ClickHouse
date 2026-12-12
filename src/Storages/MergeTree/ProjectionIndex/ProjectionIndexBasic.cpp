@@ -42,7 +42,8 @@ void ProjectionIndexBasic::fillProjectionDescription(
     const ColumnsDescription & columns,
     const KeyDescription * partition_key,
     const ContextPtr & query_context,
-    const MergeTreeSettings & projection_settings) const
+    const MergeTreeSettings & projection_settings,
+    bool check_row_policies) const
 {
     auto select_query = make_intrusive<ASTProjectionSelectQuery>();
     auto select_expr_list = make_intrusive<ASTExpressionList>();
@@ -50,7 +51,9 @@ void ProjectionIndexBasic::fillProjectionDescription(
     select_query->setExpression(ASTProjectionSelectQuery::Expression::SELECT, std::move(select_expr_list));
     select_query->setExpression(ASTProjectionSelectQuery::Expression::ORDER_BY, wrapInTupleIfNeeded(index_expr->clone()));
 
-    ProjectionDescription::fillProjectionDescriptionByQuery(result, *select_query, columns, partition_key, query_context, projection_settings);
+    ProjectionDescription::fillProjectionDescriptionByQuery(
+        result, *select_query, columns, partition_key, query_context, projection_settings,
+        /*check_settings_of_query=*/false, check_row_policies);
 }
 
 Block ProjectionIndexBasic::calculate(

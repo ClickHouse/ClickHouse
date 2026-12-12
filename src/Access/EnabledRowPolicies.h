@@ -59,6 +59,10 @@ public:
     RowPolicyFilterPtr getFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const;
     RowPolicyFilterPtr getFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type, RowPolicyFilterPtr combine_with_filter) const;
 
+    /// Whether a filter of this type hides rows of some table. A table with policies of other users only counts
+    /// when `unmatched_policies_hide_rows` (then reading it is denied, see `ContextAccess::getRowPolicyFilter`).
+    bool hasFilterHidingRows(RowPolicyFilterType filter_type, bool unmatched_policies_hide_rows) const;
+
 private:
     friend class RowPolicyCache;
     explicit EnabledRowPolicies(const Params & params_);

@@ -34,7 +34,8 @@ public:
         const ColumnsDescription & columns,
         const KeyDescription * partition_key,
         const ContextPtr & query_context,
-        const MergeTreeSettings & projection_settings) const override;
+        const MergeTreeSettings & projection_settings,
+        bool check_row_policies) const override;
 
     Block calculate(
         const ProjectionDescription & projection_desc,
