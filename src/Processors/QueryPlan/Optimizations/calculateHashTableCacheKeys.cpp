@@ -6,11 +6,13 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
 #include <Analyzer/TableFunctionNode.h>
+#include <Client/ConnectionPool.h>
 #include <Core/Block.h>
 #include <Core/Joins.h>
 #include <Core/ProtocolDefines.h>
 #include <IO/SipHashingWriteBuffer.h>
 #include <IO/WriteHelpers.h>
+#include <Parsers/IAST.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/SetSerialization.h>
 #include <Interpreters/TableJoin.h>
@@ -55,6 +57,28 @@ UInt64 calculateHashFromStep(const ReadFromParallelRemoteReplicasStep & source)
     SipHash hash;
     hash.update(source.getSerializationName());
     hash.update(source.getStorageID().getFullTableName());
+    return hash.get64();
+}
+
+/// The servers a remote read queries with their default databases, and the queries it sends them: its tables, filters and columns.
+UInt64 calculateHashFromStep(const ReadFromRemote & source)
+{
+    SipHash hash;
+    hash.update(source.getSerializationName());
+    for (const auto & shard : source.getShards())
+    {
+        hash.update(shard.shard_info.per_replica_pools.size());
+        for (const auto & pool : shard.shard_info.per_replica_pools)
+        {
+            hash.update(pool->getHost().size());
+            hash.update(pool->getHost());
+            hash.update(pool->getPort());
+            hash.update(pool->getDefaultDatabase().size());
+            hash.update(pool->getDefaultDatabase());
+        }
+        if (shard.query)
+            shard.query->updateTreeHash(hash, /*ignore_aliases=*/true);
+    }
     return hash.get64();
 }
 
@@ -656,6 +680,12 @@ void calculateHashTableCacheKeys(
 
         if (const auto * source = dynamic_cast<const ReadFromParallelRemoteReplicasStep *>(node.step.get()))
             frame.hash.update(calculateHashFromStep(*source));
+        else if (const auto * remote = typeid_cast<const ReadFromRemote *>(node.step.get()))
+        {
+            /// Plan matching pairs the steps of two plans of one query, so it does not need to tell remote reads apart.
+            if (!for_autopr_plan_matching)
+                frame.hash.update(calculateHashFromStep(*remote));
+        }
         else if (const auto * read = dynamic_cast<const SourceStepWithFilter *>(node.step.get()))
             frame.hash.update(calculateHashFromStep(*read, for_autopr_plan_matching));
         else if (const auto * transform = dynamic_cast<const ITransformingStep *>(node.step.get()))

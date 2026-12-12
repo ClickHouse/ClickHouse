@@ -323,6 +323,8 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 
 `boolean_expr_1` には任意のブール式を指定できます。テーブルに制約が定義されている場合、`INSERT` クエリの各行に対してそれぞれの制約がチェックされます。いずれかの制約が満たされていない場合、サーバーは制約名とチェック式を含む例外を返します。
 
+`CHECK` 制約の式ではサブクエリおよびテーブル名を使用できませんが、`IN` 演算子の右辺に限り、次の 2 つは例外として認められます。1 つは `CONSTRAINT c CHECK x IN (SELECT ...)` のような直接のサブクエリ、もう 1 つは `CONSTRAINT c CHECK x IN set_table` のような、集合が構築済みの `Set` テーブルの名前です。右辺に `CONSTRAINT c CHECK x IN other_table` のように他のエンジンのテーブル名を指定することはできません。右辺に置かれた修飾なしの識別子は、テーブルに同名のカラムが存在する場合でも、すべてテーブル名として扱われます。制約は識別子を現在のデータベースで修飾した形で保存されるため、`CONSTRAINT c CHECK x IN arr` もテーブルに基づく集合とみなされ、(その名前の `Set` テーブルが存在しない限り) 拒否されます。Array カラムに値が含まれるかどうかを判定するには、`CONSTRAINT c CHECK has(arr, x)` を使用してください。その他のサブクエリ (`x = (SELECT 1)` のようなスカラーサブクエリ、`IN` のオペランド内のより深い階層にネストされたサブクエリ、SQL のユーザー定義関数の本体内に含まれるサブクエリなど) は、`CREATE TABLE`、完全な定義を伴う `ATTACH TABLE t (...) ENGINE = ...`、および `ALTER TABLE ... ADD|MODIFY CONSTRAINT` の実行時に `BAD_ARGUMENTS` 例外で拒否されます。メタデータにこのような制約がすでに含まれているテーブルは引き続き読み込まれますが、`INSERT` 時に制約がコンパイルされる際に同じ例外が送出されます。
+
 大量の制約を追加すると、大規模な `INSERT` クエリのパフォーマンスに悪影響を及ぼす可能性があります。
 
 すべてのテーブルにある既存の制約は、[`system.constraints`](/ja/reference/system-tables/constraints) テーブルで確認できます。
@@ -403,7 +405,7 @@ ORDER BY (name_len, name);
 
 <a id="adaptive-codec-selection" />
 
-デフォルトでは、セルフマネージド版のClickHouseには `lz4` 圧縮が、ClickHouse Cloudには `zstd` 圧縮が適用されます。`CREATE TABLE` クエリでは、カラムごとに圧縮方式を指定することもできます。
+デフォルトでは、ClickHouseはデータを `ZSTD(3)` で圧縮します。`MergeTree` テーブルのパーツのうち、書き込み時のサイズが100 MiB未満のものはより高速な `LZ4` で圧縮され、サイズが大きくなるとマージ時に `ZSTD(3)` で再圧縮されます ([compression](/ja/reference/settings/server-settings/settings/other#compression) サーバー設定を参照してください) 。`CREATE TABLE` クエリでは、カラムごとに圧縮方式を指定することもできます。
 
 ```sql
 CREATE TABLE codec_example
