@@ -751,9 +751,21 @@ const IDataType * resolveNestedSourceTypeHint(
     if (!variant_hint)
         return hint;
 
-    /// `getUUIDSourceType` resolves a scalar value by itself.
     if (value.getType() == Field::Types::UUID)
+    {
+        /// The conversion of the element may return the value untouched when the hint equals `type`, before looking
+        /// at the hint, e.g. for an element of `Array(Variant(UUID, UUID2))`, so resolve the hint here: reject an
+        /// ambiguous `Variant` (`getUUIDSourceType` throws), and pass its only `UUID` or `UUID2` alternative instead.
+        if (!anyInTypeTree(type, isUUIDOrUUID2))
+            return hint;
+        const auto source_type = getUUIDSourceType(variant_hint);
+        if (!source_type)
+            return hint;
+        for (const auto & alternative : variant_hint->getVariants())
+            if (getUUIDSourceType(alternative.get()) == *source_type)
+                return alternative.get();
         return hint;
+    }
 
     size_t num_matching = 0;
     if (const auto * alternative = findVariantAlternativeOfFieldKind(value, *variant_hint, num_matching))
