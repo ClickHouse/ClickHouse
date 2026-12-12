@@ -4,6 +4,11 @@
 The namenode answers `getFileInfo` and `getBlockLocations` with one block on the datanode at
 `--datanode-host`:`--datanode-port`, which serves the block with `OP_READ_BLOCK`. Every connection
 to the datanode is written to `--log`, so a test can check whether the client connected to it.
+
+With `--erasure-coded` the block is a block group of the policy `RS-3-2-1024k` with all of its
+five units on that datanode, and with `--last-block-being-written` the file is being written, so
+the client asks the datanode for the length of its last block. The datanode serves neither: these
+are for the checks that the client does not connect to it.
 """
 
 import argparse
@@ -164,19 +169,29 @@ def serve_namenode(conn, args):
                     + field_bytes(3, b"")
                     + field_bytes(4, b"")
                 )
+                units = 5 if args.erasure_coded else 1
                 located = (
                     field_bytes(1, block)
                     + field_varint(2, 0)
-                    + field_bytes(3, field_bytes(1, datanode_id))
+                    + field_bytes(3, field_bytes(1, datanode_id)) * units
                     + field_varint(4, 0)
                     + field_bytes(5, token)
                 )
-                blocks = (
-                    field_varint(1, len(DATA))
-                    + field_bytes(2, located)
-                    + field_varint(3, 0)
-                    + field_varint(5, 1)
-                )
+                if args.erasure_coded:
+                    located += field_bytes(9, bytes(range(units)))  # blockIndices
+                blocks = field_varint(1, len(DATA)) + field_bytes(2, located)
+                if args.last_block_being_written:
+                    # underConstruction, lastBlock, isLastBlockComplete
+                    blocks += (
+                        field_varint(3, 1)
+                        + field_bytes(4, located)
+                        + field_varint(5, 0)
+                    )
+                else:
+                    blocks += field_varint(3, 0) + field_varint(5, 1)
+                if args.erasure_coded:
+                    # ecPolicy: only the id of a system policy, RS-3-2-1024k
+                    blocks += field_bytes(7, field_varint(4, 2))
                 body = field_bytes(1, blocks)
             else:
                 body = b""
@@ -232,6 +247,8 @@ def main():
     parser.add_argument("--namenode-port", type=int, required=True)
     parser.add_argument("--datanode-host", default="127.0.0.1")
     parser.add_argument("--datanode-port", type=int, required=True)
+    parser.add_argument("--erasure-coded", action="store_true")
+    parser.add_argument("--last-block-being-written", action="store_true")
     parser.add_argument("--log", required=True)
     parser.add_argument("--ready-file", required=True)
     args = parser.parse_args()

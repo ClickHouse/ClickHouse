@@ -566,14 +566,14 @@ def test_hdfs_datanode_host_filter(start_cluster):
         os.path.join(os.path.dirname(__file__), "fake_hdfs.py"), script
     )
 
-    def start(name, datanode_port):
+    def start(name, datanode_port, options=""):
         prefix = f"/tmp/{name}"
         node8.exec_in_container(
             [
                 "bash",
                 "-c",
                 f"rm -f {prefix}.ready {prefix}.log; touch {prefix}.log; "
-                f"python3 {script} --namenode-port 3306 --datanode-port {datanode_port}"
+                f"python3 {script} --namenode-port 3306 --datanode-port {datanode_port} {options}"
                 f" --log {prefix}.log --ready-file {prefix}.ready"
                 f" > /var/log/clickhouse-server/{name}.out 2>&1 & echo $! > {prefix}.pid",
             ],
@@ -610,13 +610,23 @@ def test_hdfs_datanode_host_filter(start_cluster):
     finally:
         stop("hdfs_allowed")
 
-    try:
-        start("hdfs_not_allowed", 3307)
-        error = node8.query_and_get_error(select)
-        assert "UNACCEPTABLE_URL" in error and "127.0.0.1:3307" in error, error
-        assert "datanode connection" not in log("hdfs_not_allowed")
-    finally:
-        stop("hdfs_not_allowed")
+    # Also for a block group of an erasure-coded file, and for the length of the last block of a file that is being
+    # written, which the client asks from the datanode. The refusal is the error of the query: it is not retried
+    # with new locations until the attempts end with `ALL_CONNECTION_TRIES_FAILED`, as the namenode would name
+    # the same datanodes again.
+    for name, options in [
+        ("hdfs_not_allowed", ""),
+        ("hdfs_not_allowed_erasure_coded", "--erasure-coded"),
+        ("hdfs_not_allowed_being_written", "--last-block-being-written"),
+    ]:
+        try:
+            start(name, 3307, options)
+            error = node8.query_and_get_error(select)
+            assert "UNACCEPTABLE_URL" in error, error
+            assert "ALL_CONNECTION_TRIES_FAILED" not in error, error
+            assert "datanode connection" not in log(name)
+        finally:
+            stop(name)
 
 
 def test_table_function_remote(start_cluster):

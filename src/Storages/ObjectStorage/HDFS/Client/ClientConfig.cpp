@@ -114,12 +114,9 @@ static T getPositive(const Configuration & config, const String & key, Int64 def
     return static_cast<T>(value);
 }
 
-ClientSettings::ClientSettings(
-    const Configuration & config_, const RemoteHostFilter * remote_host_filter_, const String & namenode_host_, UInt16 namenode_port_)
+ClientSettings::ClientSettings(const Configuration & config_, DatanodeHostFilter datanode_host_filter_)
     : config(config_)
-    , remote_host_filter(remote_host_filter_)
-    , namenode_host(namenode_host_)
-    , namenode_port(namenode_port_)
+    , datanode_host_filter(std::move(datanode_host_filter_))
 {
     const String authentication = config.getString("hadoop.security.authentication", "simple");
     if (Poco::icompare(authentication, "kerberos") == 0)
@@ -185,21 +182,25 @@ ClientSettings::ClientSettings(
 
 void ClientSettings::checkDatanodeAddress(const String & host, UInt32 port) const
 {
-    if (!remote_host_filter)
+    const RemoteHostFilter * filter = datanode_host_filter.filter;
+    if (!filter)
         return;
 
-    /// The same question as when a table or a disk with this URI is created. It is asked every time, and not once,
-    /// because the list can be changed while the client is in use.
-    Poco::URI namenode_uri;
-    namenode_uri.setScheme("hdfs");
-    namenode_uri.setHost(namenode_host);
-    namenode_uri.setPort(namenode_port);
-    if (!remote_host_filter->checkURL(namenode_uri, /* throw_on_error= */ false))
-        return;
+    if (const auto & disk_endpoint = datanode_host_filter.disk_endpoint)
+    {
+        /// The question that was asked when the disk was created. It is asked every time, and not once,
+        /// because the list can be changed while the disk is in use.
+        Poco::URI endpoint_uri;
+        endpoint_uri.setScheme("hdfs");
+        endpoint_uri.setHost(disk_endpoint->first);
+        endpoint_uri.setPort(disk_endpoint->second);
+        if (!filter->checkURL(endpoint_uri, /* throw_on_error= */ false))
+            return;
+    }
 
     try
     {
-        remote_host_filter->checkHostAndPort(host, std::to_string(port));
+        filter->checkHostAndPort(host, std::to_string(port));
     }
     catch (Exception & e)
     {
