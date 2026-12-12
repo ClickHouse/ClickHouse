@@ -778,6 +778,35 @@ static bool isORCSubcolumn(const ORC::Type & orc_type, const String & subpath, c
     return std::ranges::any_of(names, [&](const String & name) { return boost::iequals(name, subpath); });
 }
 
+/// The requested element types of a map's whole `keys` and `values` (the first request of a side) from the requested
+/// paths below the map, and whether another path (a `key_<k>`, a path below a side, a side requested twice) needs the whole map.
+struct ORCMapRequests
+{
+    std::array<DataTypePtr, 2> sides;
+    bool whole_map = false;
+};
+
+static ORCMapRequests getORCMapRequests(const NamesAndTypesList & subcolumns, bool ignore_case)
+{
+    ORCMapRequests result;
+    for (const auto & subcolumn : subcolumns)
+    {
+        const String & name = subcolumn.name;
+        const auto is = [&](std::string_view side_name) { return ignore_case ? boost::iequals(name, side_name) : name == side_name; };
+        if (is("size0"))
+            continue;
+        const auto * array_type = typeid_cast<const DataTypeArray *>(subcolumn.type.get());
+        const size_t side = is("keys") ? 0 : 1;
+        if (!array_type || (side == 1 && !is("values")) || result.sides[side])
+        {
+            result.whole_map = true;
+            continue;
+        }
+        result.sides[side] = array_type->getNestedType();
+    }
+    return result;
+}
+
 static void buildORCSearchArgumentImpl(
     const KeyCondition & key_condition,
     const Block & header,
@@ -1865,7 +1894,7 @@ void NativeORCBlockInputFormat::prepareFileReader()
 
     UnorderedSetWithMemoryTracking<UInt64> include_typeids;
     VectorWithMemoryTracking<const ORC::Type *> requested_structs;
-    VectorWithMemoryTracking<const ORC::Type *> maps_with_requested_subcolumns;
+    UnorderedMapWithMemoryTracking<const ORC::Type *, NamesAndTypesList> map_subcolumn_requests;
     /// A same-named field of an absent column has another field id: it is not read. The filter push-down resolves the
     /// columns of the filter by name, so it is disabled if that is not the field that the reader reads by field id.
     bool absent_column_has_namesake = false;
@@ -1943,8 +1972,28 @@ void NativeORCBlockInputFormat::prepareFileReader()
             const String root_name = Nested::extractTableName(column.name);
             const auto field = root_name == column.name ? std::nullopt : find_top_level_field(root_name);
             const auto * root = field ? file_schema.getSubtype(*field) : nullptr;
-            if (root && root->getKind() == ORC::MAP && isORCSubcolumn(*root, column.name.substr(root_name.size() + 1), format_settings))
-                maps_with_requested_subcolumns.push_back(root);
+            if (root && root->getKind() == ORC::MAP)
+            {
+                String subcolumn = column.name.substr(root_name.size() + 1);
+                if (isORCSubcolumn(*root, subcolumn, format_settings))
+                    map_subcolumn_requests[root].emplace_back(std::move(subcolumn), column.type);
+            }
+        }
+    }
+
+    /// A subcolumn of a map (its keys, values or sizes) is read from the map: from the part of it that another request
+    /// selects, else from both sides, a side that is decoded with its requested type selected by that type.
+    for (const auto & [map, requests] : map_subcolumn_requests)
+    {
+        if (isORCTypeRead(file_schema, *map, include_typeids))
+            continue;
+        const auto map_requests = getORCMapRequests(requests, ignore_case);
+        for (size_t side = 0; side < 2; ++side)
+        {
+            if (!map_requests.whole_map && map_requests.sides[side])
+                updateIncludeTypeIds(map_requests.sides[side], map->getSubtype(side), ignore_case, include_typeids, requested_structs);
+            else
+                include_typeids.insert(map->getSubtype(side)->getColumnId());
         }
     }
 
@@ -1962,11 +2011,6 @@ void NativeORCBlockInputFormat::prepareFileReader()
         if (&narrowest != orc_struct)
             count_only_fields.insert(narrowest.getColumnId());
     }
-    /// A subcolumn of a map (its keys, values or sizes) is read from the map: from the part of it that another request
-    /// selects, else from the whole map.
-    for (const auto * map : maps_with_requested_subcolumns)
-        if (!isORCTypeRead(file_schema, *map, include_typeids))
-            include_typeids.insert(map->getColumnId());
     include_indices.assign(include_typeids.begin(), include_typeids.end());
 
     /// A struct is read with only its selected fields, so whether they are matched by field id is told on the file's struct.
@@ -3954,35 +3998,6 @@ static DataTypePtr makeTypeHintFromSubcolumns(
             path + "." + name, element_orc_type, nested_subcolumns.at(name), column_mapper, ignore_case, field_ids_cache));
     }
     return make_intrusive<DataTypeTuple>(types, names);
-}
-
-/// The requested element types of a map's whole `keys` and `values` (the first request of a side) from the requested
-/// paths below the map, and whether another path (a `key_<k>`, a path below a side, a side requested twice) needs the whole map.
-struct ORCMapRequests
-{
-    std::array<DataTypePtr, 2> sides;
-    bool whole_map = false;
-};
-
-static ORCMapRequests getORCMapRequests(const NamesAndTypesList & subcolumns, bool ignore_case)
-{
-    ORCMapRequests result;
-    for (const auto & subcolumn : subcolumns)
-    {
-        const String & name = subcolumn.name;
-        const auto is = [&](std::string_view side_name) { return ignore_case ? boost::iequals(name, side_name) : name == side_name; };
-        if (is("size0"))
-            continue;
-        const auto * array_type = typeid_cast<const DataTypeArray *>(subcolumn.type.get());
-        const size_t side = is("keys") ? 0 : 1;
-        if (!array_type || (side == 1 && !is("values")) || result.sides[side])
-        {
-            result.whole_map = true;
-            continue;
-        }
-        result.sides[side] = array_type->getNestedType();
-    }
-    return result;
 }
 
 void ORCColumnToCHColumn::orcColumnsToCHChunk(

@@ -54,3 +54,6 @@ INSERT INTO FUNCTION file(currentDatabase() || '_S.orc', ORC) SELECT map('k', tu
 -- Next to a request of the map that prunes a field of its values, the subcolumns are read from the part of the map it selects.
 SELECT * FROM file(currentDatabase() || '_S.orc', ORC, 'm Map(String, Tuple(x UInt64)), `m.keys` Array(String), `m.values` Array(Tuple(x UInt64)), `m.size0` UInt64');
 SELECT * FROM file(currentDatabase() || '_S.orc', ORC, 'm Map(String, Tuple(x UInt64)), `m.key_k` Tuple(x UInt64)');
+-- A side decoded with its requested type is also selected with it, so a field that the type prunes is not read.
+SELECT * FROM file(currentDatabase() || '_S.orc', ORC, '`m.keys` Array(String), `m.values` Array(Tuple(x UInt64))');
+SELECT * FROM file(currentDatabase() || '_S.orc', ORC, '`m.values` Array(Tuple(x UInt64, y UInt64)), `m.size0` UInt64');
