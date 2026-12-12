@@ -5182,7 +5182,7 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
       */
     const auto & arguments = function_node->getArguments().getNodes();
     std::vector<size_t> arguments_order(arguments.size());
-    std::iota(arguments_order.begin(), arguments_order.end(), 0);
+    iota(arguments_order.data(), arguments_order.size(), static_cast<size_t>(0));
     std::vector<bool> arguments_may_be_unreachable(arguments.size(), false);
 
     const bool is_conditional = !is_lambda_call && (function_node->getFunctionName() == "if" || function_node->getFunctionName() == "multiIf");
@@ -5336,7 +5336,7 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
     /// The parameters are resolved before the arguments, see `resolveFunction`.
     auto & parameters = function_node->getParameters().getNodes();
     std::vector<size_t> parameters_order(parameters.size());
-    std::iota(parameters_order.begin(), parameters_order.end(), 0);
+    iota(parameters_order.data(), parameters_order.size(), static_cast<size_t>(0));
 
     /** `groupConcat(x, sep)` is `groupConcat(sep)(x)`: `resolveFunction` replaces the delimiter parameter with the separator
       * argument before the parameters are resolved, so the overridden parameter is never resolved, and its matchers
