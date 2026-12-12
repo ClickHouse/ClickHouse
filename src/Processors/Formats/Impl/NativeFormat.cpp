@@ -142,6 +142,8 @@ public:
 
     [[nodiscard]] bool castsStringSourceColumns() const override { return settings.native.allow_types_conversion; }
 
+    [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return true; }
+
 private:
     const FormatSettings settings;
 };

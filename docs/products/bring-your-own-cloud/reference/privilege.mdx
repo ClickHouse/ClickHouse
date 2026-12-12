@@ -67,7 +67,7 @@ The state exporter, which publishes service and backup status events to ClickHou
 
 ### Onboarding service principal {#onboarding-service-principal}
 
-Onboarding with the [Terraform module for Azure](https://github.com/ClickHouse/terraform-byoc-onboarding/tree/main/modules/azure) provisions a multi-tenant application as an Enterprise Application (service principal) in your tenant, following Azure guidance for cross-tenant authentication. The service principal is assigned a least-privilege custom role scoped to the target subscription, with permissions covering:
+Onboarding with the [Terraform module for Azure](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm) provisions a multi-tenant application as an Enterprise Application (service principal) in your tenant, following Azure guidance for cross-tenant authentication. The service principal is assigned a least-privilege custom role scoped to the target subscription, with permissions covering:
 
 - **Networking**: Manage the VNet, subnets, public IPs, NAT gateways, network security groups, and DNS zones that host your BYOC infrastructure.
 - **Cluster**: Manage AKS clusters and node pools.

@@ -340,6 +340,14 @@ public:
     /// column the data field is matched to.
     [[nodiscard]] virtual bool validatesSchemaAsMetadataByExactName() const { return false; }
 
+    /// True if `readSchemaFromFormat` must apply the setting `schema_inference_hints` to the schema returned by `readSchema`.
+    /// It is true for the formats that store the column types in the data and can read the data as other types, like `Parquet`:
+    /// their schema readers return the stored types, and the data is converted to the hinted types, like with an explicit structure.
+    /// It is false for the schema readers that apply the hints themselves while they infer the types, for the formats that require
+    /// the types stored in the data (`-WithNamesAndTypes` formats, `JSON` with metadata), and for the formats whose schema is fixed
+    /// by ClickHouse rather than stored in the data, like `ParquetMetadata`.
+    [[nodiscard]] virtual bool needSchemaInferenceHintsApplied() const { return false; }
+
     [[nodiscard]] virtual bool needContext() const { return false; }
     virtual void setContext(const ContextPtr &) {}
 

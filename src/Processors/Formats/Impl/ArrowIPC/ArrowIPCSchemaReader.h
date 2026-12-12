@@ -41,6 +41,8 @@ public:
 
     [[nodiscard]] bool usesCaseInsensitiveColumnMatching() const override { return format_settings.arrow.case_insensitive_column_matching; }
 
+    [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return true; }
+
 private:
     const bool stream;
     const FormatSettings format_settings;

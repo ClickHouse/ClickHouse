@@ -225,7 +225,7 @@ public:
     TransactionsList getTransactionsList() const;
 
     /// Waits for provided CSN (and all previous ones) to be loaded from the log.
-    /// Returns false if waiting was interrupted (e.g. by shutdown)
+    /// Returns false if waiting was interrupted by shutdown or a cancelled query.
     bool waitForCSNLoaded(CSN csn) const { return txn_log.waitForCSNLoaded(csn); }
 
     bool isShuttingDown() const { return stop_flag.load(); }

@@ -134,6 +134,7 @@ public:
 
     NamesAndTypesList readSchema() override;
     std::optional<size_t> readNumberOrRows() override;
+    [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return true; }
 
     /// The parser reads only the requested columns and never touches the rest of the file,
     /// regardless of `input_format_skip_unknown_fields`.

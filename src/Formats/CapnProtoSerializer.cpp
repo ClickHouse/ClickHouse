@@ -1231,7 +1231,7 @@ namespace
             const auto & map_type = assert_cast<const DataTypeMap &>(*data_type);
             DataTypes types = {map_type.getKeyType(), map_type.getValueType()};
             Names names = {"key", "value"};
-            auto entries_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(types, names));
+            auto entries_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(types, names));
             nested_serializer = createSerializer(entries_type, column_name, field_type, settings);
             entries_slot_offset = getFieldSlotOffset(struct_schema.getFields()[0]);
         }
@@ -1492,6 +1492,10 @@ namespace
                 return std::make_unique<CapnProtoFixedSizeRawDataSerializer<Int256>>(type, name, capnp_type);
             case TypeIndex::UInt256:
                 return std::make_unique<CapnProtoFixedSizeRawDataSerializer<UInt256>>(type, name, capnp_type);
+            case TypeIndex::Int512:
+                return std::make_unique<CapnProtoFixedSizeRawDataSerializer<Int512>>(type, name, capnp_type);
+            case TypeIndex::UInt512:
+                return std::make_unique<CapnProtoFixedSizeRawDataSerializer<UInt512>>(type, name, capnp_type);
             case TypeIndex::Float32:
                 return createFloatSerializer<Float32>(type, name, capnp_type);
             case TypeIndex::Float64:
@@ -1512,6 +1516,8 @@ namespace
                 return std::make_unique<CapnProtoFixedSizeRawDataSerializer<Decimal128>>(type, name, capnp_type);
             case TypeIndex::Decimal256:
                 return std::make_unique<CapnProtoFixedSizeRawDataSerializer<Decimal256>>(type, name, capnp_type);
+            case TypeIndex::Decimal512:
+                return std::make_unique<CapnProtoFixedSizeRawDataSerializer<Decimal512>>(type, name, capnp_type);
             case TypeIndex::IPv4:
                 return std::make_unique<CapnProtoIPv4Serializer>(type, name, capnp_type);
             case TypeIndex::IPv6:
