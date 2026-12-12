@@ -1882,10 +1882,10 @@ bool IcebergMetadata::supportsLazyMaterialization(StorageMetadataPtr storage_met
 namespace
 {
 
-/// Counts the rows of `data_files` removed by deletion vectors and by position delete files scoped to one data file,
-/// matched as `IcebergIterator::next` matches them; std::nullopt if such a delete file has a negative `record_count`.
-std::optional<UInt64> countDeletedRows(
-    const std::vector<ProcessedManifestFileEntryPtr> & data_files,
+using FileScopedPositionDeletes = std::unordered_map<String, std::vector<ProcessedManifestFileEntryPtr>>;
+
+/// The position delete files scoped to one data file, by its storage identity, each group sorted for `defineDeletesSpan`.
+FileScopedPositionDeletes groupFileScopedPositionDeletes(
     const std::vector<ProcessedManifestFileEntryPtr> & position_deletes,
     const IcebergPathResolver & path_resolver,
     LoggerPtr log)
@@ -1895,47 +1895,52 @@ std::optional<UInt64> countDeletedRows(
         LOG_DEBUG(
             log, "The row estimate does not subtract {} position delete files not scoped to one resolvable data file", grouped.other.size());
 
-    UInt64 deleted_rows = 0;
-    if (grouped.single_data_file.empty())
-        return deleted_rows;
-
     /// `defineDeletesSpan` needs them in the order of `operator<=>`.
     for (auto & [_, deletes] : grouped.single_data_file)
         std::sort(deletes.begin(), deletes.end());
+    return std::move(grouped.single_data_file);
+}
 
-    for (const auto & data_file : data_files)
+/// Counts the rows of `data_file` removed by a deletion vector or by position delete files scoped to it, matched as
+/// `IcebergIterator::next` matches them; std::nullopt if such a delete file has a negative `record_count`.
+std::optional<UInt64> countDeletedRows(
+    const ProcessedManifestFileEntryPtr & data_file,
+    const FileScopedPositionDeletes & file_scoped_deletes,
+    const IcebergPathResolver & path_resolver,
+    LoggerPtr log)
+{
+    if (file_scoped_deletes.empty())
+        return 0;
+
+    const auto data_file_identity = path_resolver.tryStorageIdentity(data_file->parsed_entry->file_path_key);
+    if (!data_file_identity)
+        return 0;
+    const auto it = file_scoped_deletes.find(*data_file_identity);
+    if (it == file_scoped_deletes.end())
+        return 0;
+
+    UInt64 file_scoped_rows = 0;
+    std::optional<UInt64> deletion_vector_rows;
+    for (const auto & position_delete : defineDeletesSpan(data_file, it->second, /* is_equality_delete */ false, log))
     {
-        const auto data_file_identity = path_resolver.tryStorageIdentity(data_file->parsed_entry->file_path_key);
-        if (!data_file_identity)
-            continue;
-        const auto it = grouped.single_data_file.find(*data_file_identity);
-        if (it == grouped.single_data_file.end())
-            continue;
-
-        UInt64 file_scoped_rows = 0;
-        std::optional<UInt64> deletion_vector_rows;
-        for (const auto & position_delete : defineDeletesSpan(data_file, it->second, /* is_equality_delete */ false, log))
+        const auto & entry = *position_delete->parsed_entry;
+        if (entry.record_count < 0)
         {
-            const auto & entry = *position_delete->parsed_entry;
-            if (entry.record_count < 0)
-            {
-                LOG_WARNING(
-                    log,
-                    "Position delete file '{}' has a negative record count {}, so the read gets no row estimate",
-                    entry.file_path_key.serialize(),
-                    entry.record_count);
-                return std::nullopt;
-            }
-            /// A data file has at most one deletion vector, which holds all its deleted positions, so it is not summed.
-            if (entry.isDeletionVector())
-                deletion_vector_rows = entry.record_count;
-            else
-                file_scoped_rows += entry.record_count;
+            LOG_WARNING(
+                log,
+                "Position delete file '{}' has a negative record count {}, so the read gets no row estimate",
+                entry.file_path_key.serialize(),
+                entry.record_count);
+            return std::nullopt;
         }
-        /// A deletion vector replaces the position delete files of its data file (`IcebergDataObjectInfo::addDeletionVector`).
-        deleted_rows += std::min(deletion_vector_rows.value_or(file_scoped_rows), static_cast<UInt64>(data_file->parsed_entry->record_count));
+        /// A data file has at most one deletion vector, which holds all its deleted positions, so it is not summed.
+        if (entry.isDeletionVector())
+            deletion_vector_rows = entry.record_count;
+        else
+            file_scoped_rows += entry.record_count;
     }
-    return deleted_rows;
+    /// A deletion vector replaces the position delete files of its data file (`IcebergDataObjectInfo::addDeletionVector`).
+    return std::min(deletion_vector_rows.value_or(file_scoped_rows), static_cast<UInt64>(data_file->parsed_entry->record_count));
 }
 
 /// An integer JSON value, std::nullopt for any other value. Poco keeps an integer above the `Int64` range as `UInt64`.
@@ -2060,9 +2065,9 @@ IcebergMetadata::estimateRead(
             context,
             /* require_ready_sets */ true);
 
-    /// Matched after the walk, since delete manifests can follow data manifests.
-    std::vector<ProcessedManifestFileEntryPtr> remaining_data_files;
     std::vector<ProcessedManifestFileEntryPtr> position_deletes;
+    std::optional<FileScopedPositionDeletes> file_scoped_position_deletes;
+    UInt64 deleted_rows = 0;
 
     std::vector<ManifestFileCacheKey> manifests_to_decode;
     for (const auto & manifest_list_entry : data_snapshot->manifest_list_entries)
@@ -2073,6 +2078,11 @@ IcebergMetadata::estimateRead(
         else
             manifests_to_decode.push_back(manifest_list_entry);
     }
+    /// Delete manifests first, as `IcebergIterator` reads them, so that each data file's deleted rows are counted when it is read.
+    std::stable_partition(
+        manifests_to_decode.begin(),
+        manifests_to_decode.end(),
+        [](const ManifestFileCacheKey & key) { return key.content_type == ManifestFileContentType::DELETE; });
 
     /// Read ahead on the IO thread pool as in `totalRows`, parsed in order on this thread.
     const auto query_status = context->getProcessListElement();
@@ -2133,14 +2143,18 @@ IcebergMetadata::estimateRead(
                 return estimate;
             }
             column_statistics.addFile(*data_file, manifest_list_entry.manifest_file_path);
-            remaining_data_files.push_back(data_file);
+
+            if (!file_scoped_position_deletes)
+                file_scoped_position_deletes = groupFileScopedPositionDeletes(position_deletes, persistent_components.path_resolver, log);
+            const auto file_deleted_rows
+                = countDeletedRows(data_file, *file_scoped_position_deletes, persistent_components.path_resolver, log);
+            if (!file_deleted_rows)
+                return estimate;
+            deleted_rows += *file_deleted_rows;
         }
     }
 
-    const auto deleted_rows = countDeletedRows(remaining_data_files, position_deletes, persistent_components.path_resolver, log);
-    if (!deleted_rows)
-        return estimate;
-    column_statistics.subtractDeletedRows(*deleted_rows);
+    column_statistics.subtractDeletedRows(deleted_rows);
     column_statistics.finalize(estimate);
     return estimate;
 }
