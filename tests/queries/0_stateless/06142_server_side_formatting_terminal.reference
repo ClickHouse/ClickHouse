@@ -2,3 +2,5 @@ Chart: OK
 PrettyCompact: OK
 Pretty in several blocks: OK
 Vertical: OK
+Chart with explicit auto: OK
+PrettyCompact with explicit auto: OK

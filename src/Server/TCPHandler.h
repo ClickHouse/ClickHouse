@@ -23,6 +23,7 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
+#include <Common/SettingsChanges.h>
 #include <Common/StringWithMemoryTracking.h>
 
 #include <IO/WriteBuffer.h>
@@ -81,6 +82,9 @@ struct QueryState
     QueryProcessingStage::Enum stage = QueryProcessingStage::Complete;
     Protocol::Compression compression = Protocol::Compression::Disable;
     Protocol::DataEncoding data_encoding = Protocol::DataEncoding::Native;
+    /// With `DataEncoding::Formatted`, the values the client sent for the settings whose automatic value depends on
+    /// whether the output is a terminal.
+    SettingsChanges terminal_dependent_output_settings;
 
     /// A queue with internal logs that will be passed to client. It must be
     /// destroyed after input/output blocks, because they may contain other

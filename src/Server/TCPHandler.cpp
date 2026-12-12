@@ -16,6 +16,7 @@
 #include <Core/ProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <boost/algorithm/string/predicates.hpp>
 #include <Core/QueryProcessingStage.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -134,6 +135,11 @@ namespace Setting
     extern const SettingsSeconds wait_for_async_insert_timeout;
     extern const SettingsBool use_concurrency_control;
     extern const SettingsBool apply_settings_from_server;
+    extern const SettingsChartOutput chart_output;
+    extern const SettingsUInt64 chart_text_width;
+    extern const SettingsString output_format_image_terminal_mode;
+    extern const SettingsUInt64Auto output_format_pretty_color;
+    extern const SettingsUInt64Auto output_format_pretty_glue_chunks;
 }
 
 namespace ServerSetting
@@ -225,6 +231,25 @@ namespace
         DB::ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT,
         "Unexpected packet {} received from client",
         Protocol::Client::toString(packet_type));
+}
+
+/// The settings whose automatic value depends on whether the output is a terminal (`FormatSettings::is_writing_to_terminal`),
+/// and whether `settings` hold that automatic value. With `Protocol::DataEncoding::Formatted` the server does not see where
+/// the client writes the result, so the client resolves these settings and sends the values in the `Query` packet.
+using IsAutoSettingValue = bool (*)(const Settings &);
+
+const std::vector<std::pair<std::string_view, IsAutoSettingValue>> & terminalDependentOutputSettings()
+{
+    static const std::vector<std::pair<std::string_view, IsAutoSettingValue>> settings
+    {
+        {"output_format_pretty_color", [](const Settings & s) { return s[Setting::output_format_pretty_color].is_auto; }},
+        {"output_format_pretty_glue_chunks", [](const Settings & s) { return s[Setting::output_format_pretty_glue_chunks].is_auto; }},
+        {"chart_output", [](const Settings & s) { return s[Setting::chart_output].value == FormatSettings::ChartOutput::Auto; }},
+        {"chart_text_width", [](const Settings & s) { return s[Setting::chart_text_width] == 0; }},
+        {"output_format_image_terminal_mode",
+            [](const Settings & s) { return boost::iequals(s[Setting::output_format_image_terminal_mode].value, "auto"); }},
+    };
+    return settings;
 }
 
 /// Hands the bytes written into it to a callback, in parts of at most `DBMS_DEFAULT_BUFFER_SIZE` bytes.
@@ -1901,6 +1926,15 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
 
     if (state.data_encoding == Protocol::DataEncoding::Formatted)
     {
+        /// The `SETTINGS` clause of the query is applied after the settings of the `Query` packet. An automatic value there
+        /// means the choice of the client, which sees where the result is written.
+        for (const auto & [name, is_auto] : terminalDependentOutputSettings())
+        {
+            if (const auto * value = state.terminal_dependent_output_settings.tryGet(name);
+                value && is_auto(state.query_context->getSettingsRef()))
+                state.query_context->setSetting(String(name), *value);
+        }
+
         /// The result is encoded in the same format as with the HTTP interface. Nothing is written with `discard_query_data`.
         const String format_name = discard_query_data ? "Null" : getOutputFormatNameOfQueryResult(state.query_context, state.parsed_query);
         const String content_type = FormatFactory::instance().getContentType(format_name, getFormatSettings(state.query_context));
@@ -3322,6 +3356,15 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
             ErrorCodes::BAD_ARGUMENTS,
             "The formatted data encoding is supported only for an initial query executed up to the {} stage",
             QueryProcessingStage::toString(QueryProcessingStage::Complete));
+
+    /// The values of the client for the settings that depend on its terminal. They take precedence over the automatic
+    /// value set in the query itself, e.g. `SETTINGS chart_output = 'auto'`, see `processOrdinaryQuery`.
+    if (state->data_encoding == Protocol::DataEncoding::Formatted)
+    {
+        for (const auto & [name, is_auto] : terminalDependentOutputSettings())
+            if (passed_settings.isChanged(name) && !is_auto(passed_settings))
+                state->terminal_dependent_output_settings.emplace_back(String(name), passed_settings.get(name));
+    }
 
     /// For testing hedged requests
     if (unlikely(sleep_after_receiving_query.totalMilliseconds()))

@@ -20,8 +20,9 @@ def run_on_terminal(args, query):
     """Runs the client with stdout and stderr on a pseudo-terminal of a fixed size and returns its output."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+    # The switch is the last argument: it must not be lost there.
     process = subprocess.Popen(
-        CLIENT + args + ["--query", query], stdin=subprocess.DEVNULL, stdout=slave, stderr=slave, close_fds=True
+        CLIENT + ["--query", query] + args, stdin=subprocess.DEVNULL, stdout=slave, stderr=slave, close_fds=True
     )
     os.close(slave)
     output = bytearray()
@@ -41,8 +42,12 @@ def run_on_terminal(args, query):
 QUERIES = {
     "Chart": "SELECT number, number * number FROM numbers(5) FORMAT Chart",
     "PrettyCompact": "SELECT number, toString(number) AS s, number % 2 = 0 AS even FROM numbers(3) FORMAT PrettyCompact",
-    "Pretty in several blocks": "SELECT number FROM numbers(5) SETTINGS max_block_size = 1 FORMAT PrettyCompact",
+    # Without squashing: it depends on the time between the blocks.
+    "Pretty in several blocks": "SELECT number FROM numbers(5) SETTINGS max_block_size = 1, output_format_pretty_squash_consecutive_ms = 0 FORMAT PrettyCompact",
     "Vertical": "SELECT number, toString(number) AS s FROM numbers(2) FORMAT Vertical",
+    # The automatic value set in the query itself means the terminal of the client too.
+    "Chart with explicit auto": "SELECT number, number * number FROM numbers(5) FORMAT Chart SETTINGS chart_output = 'auto', chart_text_width = 0",
+    "PrettyCompact with explicit auto": "SELECT number, toString(number) AS s FROM numbers(3) FORMAT PrettyCompact SETTINGS output_format_pretty_color = 'auto'",
 }
 
 for name, query in QUERIES.items():
