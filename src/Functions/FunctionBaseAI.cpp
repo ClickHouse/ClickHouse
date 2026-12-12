@@ -414,7 +414,7 @@ void FunctionBaseAI::checkHasUser(const ContextPtr & context)
         "AI functions cannot be executed without a user, e.g. in background merges, mutations or `Buffer` flushes");
 }
 
-void FunctionBaseAI::throwIfNotAllowed(const ContextPtr & context)
+void FunctionBaseAI::throwIfNotAllowed(const ContextPtr & context, std::string_view function_name)
 {
     if (!context->getSettingsRef()[Setting::allow_ai_functions])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "AI functions are disabled. Set `allow_ai_functions` to enable them");
@@ -423,6 +423,8 @@ void FunctionBaseAI::throwIfNotAllowed(const ContextPtr & context)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "AI functions cannot be used in expressions executed in the background: mutations, keys, TTL, skip indexes "
             "and projections. Use a lightweight `UPDATE` or `INSERT ... SELECT` instead");
+
+    context->addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind::AIFunction, String(function_name));
 }
 
 AIParamSpecs FunctionBaseAI::embeddingParams()

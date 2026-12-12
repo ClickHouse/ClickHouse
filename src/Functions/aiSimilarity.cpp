@@ -94,7 +94,7 @@ public:
     void checkAccessOnBuild() const override
     {
         access_check.check(AccessType::aiSimilarity);
-        FunctionBaseAI::throwIfNotAllowed(context);
+        FunctionBaseAI::throwIfNotAllowed(context, name);
     }
 
     [[nodiscard]] bool isVariadic() const override { return true; }
