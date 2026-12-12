@@ -2,7 +2,9 @@
 
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/TypeTree.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
@@ -174,6 +176,18 @@ public:
         auto if_arguments_nodes = if_node->getArguments().getNodes();
         auto * first_const_node = if_arguments_nodes[1]->as<ConstantNode>();
         auto * second_const_node = if_arguments_nodes[2]->as<ConstantNode>();
+        const auto & lifted_branch = second_const_node ? if_arguments_nodes[1] : if_arguments_nodes[2];
+        const auto lifted_type = removeLowCardinalityAndNullable(lifted_branch->getResultType());
+        const auto if_result_nested_type = removeLowCardinalityAndNullable(if_result_type);
+
+        /// `if` keeps the trailing zero bytes of a `FixedString` branch it returns as `String`, but `_CAST` trims them.
+        if (isFixedString(lifted_type) && isString(if_result_nested_type))
+            return;
+
+        /// `if` saturates a date or time outside the range of its result type, but `_CAST` follows `date_time_overflow_behavior`.
+        if (!lifted_type->equals(*if_result_nested_type)
+            && anyInTypeTree(*if_result_type, [](const IDataType & type) { return isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type); }))
+            return;
 
         const auto short_circuit = getSettings()[Setting::short_circuit_function_evaluation];
         if (short_circuit != ShortCircuitFunctionEvaluation::DISABLE && (second_const_node || first_const_node))
@@ -181,7 +195,6 @@ public:
             /// The -If combinator evaluates its argument for every row, so lifting a branch that lazy
             /// execution would have skipped makes a throwing expression run on the rows the condition
             /// excluded.
-            const auto & lifted_branch = second_const_node ? if_arguments_nodes[1] : if_arguments_nodes[2];
             if (branchCanBeSkippedByShortCircuit(lifted_branch, short_circuit == ShortCircuitFunctionEvaluation::FORCE_ENABLE))
                 return;
         }
@@ -203,22 +216,7 @@ public:
 
                 /// We need to preserve the output type from if(). Notice that the return type of count() is the same either way
                 if (if_arguments_nodes[1]->getResultType()->getName() != if_node->getResultType()->getName() && lower_name != "count")
-                {
-                    /// For constant arguments, directly convert to Nullable instead of
-                    /// wrapping in _CAST. This avoids column name mismatches in distributed
-                    /// queries where the _CAST FunctionNode (on initiator) vs folded
-                    /// ConstantNode (on remote) produce different type annotations.
-                    if (if_arguments_nodes[1]->as<ConstantNode>())
-                    {
-                        auto converted = if_arguments_nodes[1]->clone();
-                        converted->as<ConstantNode &>().convertToNullable();
-                        new_arguments[0] = std::move(converted);
-                    }
-                    else
-                    {
-                        new_arguments[0] = createCastFunction(std::move(if_arguments_nodes[1]), if_node->getResultType(), getContext());
-                    }
-                }
+                    new_arguments[0] = foldConstantCast(createCastFunction(std::move(if_arguments_nodes[1]), if_node->getResultType(), getContext()));
                 else
                     new_arguments[0] = std::move(if_arguments_nodes[1]);
 
@@ -252,18 +250,7 @@ public:
 
                 /// We need to preserve the output type from if(). Notice that the return type of count() is the same either way
                 if (if_arguments_nodes[2]->getResultType()->getName() != if_node->getResultType()->getName() && lower_name != "count")
-                {
-                    if (if_arguments_nodes[2]->as<ConstantNode>())
-                    {
-                        auto converted = if_arguments_nodes[2]->clone();
-                        converted->as<ConstantNode &>().convertToNullable();
-                        new_arguments[0] = std::move(converted);
-                    }
-                    else
-                    {
-                        new_arguments[0] = createCastFunction(std::move(if_arguments_nodes[2]), if_node->getResultType(), getContext());
-                    }
-                }
+                    new_arguments[0] = foldConstantCast(createCastFunction(std::move(if_arguments_nodes[2]), if_node->getResultType(), getContext()));
                 else
                     new_arguments[0] = std::move(if_arguments_nodes[2]);
 
