@@ -22,12 +22,11 @@ class ASTFunction : public ASTWithAlias
     struct ASTFunctionFlags
     {
         using ParentFlags = ASTWithAlias::ASTWithAliasFlags;
-        static constexpr UInt32 RESERVED_BITS = ParentFlags::RESERVED_BITS + 14;
+        static constexpr UInt32 RESERVED_BITS = ParentFlags::RESERVED_BITS + 13;
 
         UInt32 _parent_reserved : ParentFlags::RESERVED_BITS;
         UInt32 is_operator : 1;
         UInt32 is_window_function : 1;
-        UInt32 compute_after_window_functions : 1;
         UInt32 is_lambda_function : 1;
         UInt32 prefer_subquery_to_function_formatting : 1;
         UInt32 no_empty_args : 1;
@@ -35,7 +34,7 @@ class ASTFunction : public ASTWithAlias
         UInt32 nulls_action : 2; /// 2 bits for NullsAction (3 values)
         UInt32 kind : 4; /// 4 bits for Kind
         UInt32 has_order_by_combinator_limit : 1;
-        UInt32 unused : 17;
+        UInt32 unused : 16;
     };
 
 public:
@@ -73,9 +72,6 @@ public:
 
     bool isWindowFunction() const { return flags<ASTFunctionFlags>().is_window_function; }
     void setIsWindowFunction(bool value) { flags<ASTFunctionFlags>().is_window_function = value; }
-
-    bool computeAfterWindowFunctions() const { return flags<ASTFunctionFlags>().compute_after_window_functions; }
-    void setComputeAfterWindowFunctions(bool value) { flags<ASTFunctionFlags>().compute_after_window_functions = value; }
 
     bool isLambdaFunction() const { return flags<ASTFunctionFlags>().is_lambda_function; }
     void setIsLambdaFunction(bool value) { flags<ASTFunctionFlags>().is_lambda_function = value; }

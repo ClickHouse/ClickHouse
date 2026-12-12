@@ -1,5 +1,8 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
+#include <Access/DefinerDependencies.h>
+#include <Common/CurrentThread.h>
+#include <Parsers/ASTSQLSecurity.h>
 #include <Storages/StorageDictionary.h>
 #include <Storages/StorageFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -48,6 +51,7 @@ namespace ErrorCodes
     extern const int THERE_IS_NO_COLUMN;
     extern const int CANNOT_DETACH_DICTIONARY_AS_TABLE;
     extern const int DICTIONARY_ALREADY_EXISTS;
+    extern const int INCORRECT_QUERY;
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
@@ -88,7 +92,7 @@ NamesAndTypesList StorageDictionary::getNamesAndTypes(const DictionaryStructure 
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect type of ID column: must be UInt64, but it is {}", id_type->getFamilyName());
         }
 
-        dictionary_names_and_types.emplace_back(dictionary_structure.id->name, std::make_shared<DataTypeUInt64>());
+        dictionary_names_and_types.emplace_back(dictionary_structure.id->name, make_intrusive<DataTypeUInt64>());
     }
     /// In old-style (XML) configuration we don't have this attributes in the
     /// main attribute list, so we have to add them to columns list explicitly.
@@ -136,8 +140,8 @@ StorageDictionary::StorageDictionary(
 VirtualColumnsDescription StorageDictionary::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -162,7 +166,8 @@ StorageDictionary::StorageDictionary(
 StorageDictionary::StorageDictionary(
     const StorageID & table_id,
     LoadablesConfigurationPtr dictionary_configuration,
-    ContextPtr context_)
+    ContextPtr context_,
+    const ASTPtr & sql_security_)
     : StorageDictionary(
         table_id,
         table_id.getFullNameNotQuoted(),
@@ -177,8 +182,37 @@ StorageDictionary::StorageDictionary(
 #endif
     configuration = dictionary_configuration;
 
+    std::optional<String> definer;
+    if (sql_security_)
+    {
+        /// The source of the dictionary takes the SQL security from the configuration. The metadata of the table
+        /// keeps it for `ALTER`, which rewrites the stored definition, and for the `definer` column of `system.tables`.
+        const auto metadata_snapshot = getInMemoryMetadataPtr(context_, false);
+        StorageInMemoryMetadata storage_metadata = *metadata_snapshot;
+        storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
+
+        if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+        {
+            if (!storage_metadata.definer)
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "Dictionary {} has SQL SECURITY DEFINER without a definer. DEFINER = CURRENT_USER cannot be resolved "
+                    "without a current user; if the definer is a user named `CURRENT_USER`, quote it in the stored definition",
+                    table_id.getNameForLogs());
+            definer = storage_metadata.definer;
+        }
+
+        setInMemoryMetadata(storage_metadata);
+    }
+
     auto repository = std::make_unique<ExternalLoaderDictionaryStorageConfigRepository>(*this);
     remove_repository_callback = context_->getExternalDictionariesLoader().addConfigRepository(std::move(repository));
+
+    /// The definer cannot be dropped while the dictionary reads its source as that user.
+    /// As for a view, the definer of an object without a UUID is not tracked: such a dictionary fails to load
+    /// with `UNKNOWN_USER` after its definer is dropped.
+    /// The last step: `drop` is not called for a dictionary whose constructor failed.
+    if (definer)
+        DefinerDependencies::instance().addDependency(*definer, table_id);
 }
 
 StorageDictionary::~StorageDictionary()
@@ -188,6 +222,13 @@ StorageDictionary::~StorageDictionary()
         SystemDictionaryUUIDs::instance().remove(getStorageID().uuid);
 #endif
     removeDictionaryConfigurationFromRepository();
+}
+
+void StorageDictionary::drop()
+{
+    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().removeDependencies(getStorageID());
 }
 
 void StorageDictionary::checkTableCanBeDropped([[ maybe_unused ]] ContextPtr query_context) const
@@ -284,6 +325,19 @@ LoadablesConfigurationPtr StorageDictionary::getConfiguration() const
 void StorageDictionary::renameInMemory(const StorageID & new_table_id)
 {
     auto old_table_id = getStorageID();
+
+    /// The definer is tracked by the UUID of the dictionary, so a dictionary that gets a UUID (it moves from
+    /// an `Ordinary` to an `Atomic` database) starts to be tracked. Before anything is changed, because it can throw.
+    /// In the other direction the dependency stays registered with the old UUID, which no longer refers to a table:
+    /// `DROP USER` ignores it, and it keeps the persistent copy of an ephemeral definer from being removed while
+    /// the dictionary, now without a UUID, still reads its source as that user.
+    if (old_table_id.uuid == UUIDHelpers::Nil && new_table_id.uuid != UUIDHelpers::Nil)
+    {
+        const auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+        if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER && metadata_snapshot->definer)
+            DefinerDependencies::instance().addDependency(*metadata_snapshot->definer, new_table_id);
+    }
+
     IStorage::renameInMemory(new_table_id);
 
     chassert((location == Location::SameDatabaseAndNameAsDictionary) == (getConfiguration().get() != nullptr));
@@ -409,7 +463,8 @@ void registerStorageDictionary(StorageFactory & factory)
             const auto & source_type = source_keys.front() == "settings" ? source_keys.back() : source_keys.front();
             checkNamedCollectionOverridesInDictionarySource(
                 *abstract_dictionary_configuration, "dictionary.source." + source_type, local_context);
-            auto result_storage = std::make_shared<StorageDictionary>(dictionary_id, abstract_dictionary_configuration, local_context);
+            auto result_storage = std::make_shared<StorageDictionary>(
+                dictionary_id, abstract_dictionary_configuration, local_context, args.query.sql_security);
 
             bool lazy_load = external_dictionaries_loader.getObjectLazyLoadOverride(*abstract_dictionary_configuration, "dictionary")
                 .value_or(local_context->getServerSettings()[ServerSetting::dictionaries_lazy_load].value);
@@ -418,7 +473,16 @@ void registerStorageDictionary(StorageFactory & factory)
             {
                 /// load() is called here to force loading the dictionary, wait until the loading is finished,
                 /// and throw an exception if the loading is failed.
-                external_dictionaries_loader.load(dictionary_id.getInternalDictionaryName());
+                try
+                {
+                    external_dictionaries_loader.load(dictionary_id.getInternalDictionaryName());
+                }
+                catch (...)
+                {
+                    /// The dictionary is not created, so nothing else would release its definer.
+                    result_storage->drop();
+                    throw;
+                }
             }
 
             return result_storage;

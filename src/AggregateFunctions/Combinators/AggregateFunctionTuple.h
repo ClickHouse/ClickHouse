@@ -72,6 +72,12 @@ public:
     /// One nested function per tuple element. They are not exposed by `getNestedFunction`, which returns only one function.
     [[nodiscard]] const VectorWithMemoryTracking<AggregateFunctionPtr> & getNestedFunctions() const { return nested_functions; }
 
+    void checkAllowedBySettings(const Settings & settings) const override
+    {
+        for (const auto & nested : nested_functions)
+            nested->checkAllowedBySettings(settings);
+    }
+
     bool isVersioned() const override;
     size_t getDefaultVersion() const override;
     size_t getVersionFromRevision(size_t revision) const override;

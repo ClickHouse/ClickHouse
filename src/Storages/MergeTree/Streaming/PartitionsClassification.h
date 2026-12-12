@@ -12,8 +12,8 @@ class ReadState;
 
 struct ClassifiedPartitions
 {
-    std::set<std::string> changed_partitions;
-    std::set<std::string> unchanged_partitions;
+    std::set<std::string> pending_partitions;
+    std::set<std::string> caught_up_partitions;
     std::set<std::string> idle_partitions;
 };
 

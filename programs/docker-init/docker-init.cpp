@@ -13,10 +13,12 @@
 ///   CLICKHOUSE_INIT_TIMEOUT, CLICKHOUSE_WATCHDOG_ENABLE, KEEPER_CONFIG
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <charconv>
 #include <csignal>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <functional>
 #include <fstream>
@@ -39,12 +41,16 @@
 #include <Poco/Util/Application.h>
 #include <Poco/Util/LayeredConfiguration.h>
 #include <base/argsToConfig.h>
+#include <Access/Authentication.h>
+#include <Access/AuthenticationData.h>
+#include <Access/UsersConfigParser.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/copyData.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Exception.h>
+#include <Common/unsetEnvironmentVariable.h>
 
 #include "config.h"
 
@@ -428,6 +434,54 @@ bool isMultipleConfigKey(const std::string & key, const std::string & name)
     return key == name || (key.starts_with(name + "[") && key.ends_with("]"));
 }
 
+/// The keys of a repeated top-level element (`listen_host`, `listen_host[1]`, ...) in the configuration as the server
+/// loads it: `config_file` with `config.d`, includes and substitutions applied. As in `getConfigChildren`, a configuration
+/// where an element included from ZooKeeper can add or change the element is rejected.
+std::vector<std::string> getMultipleConfigKeys(const std::string & config_file, const std::string & name)
+{
+    DB::ConfigProcessor processor(config_file, /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
+    auto loaded = processor.loadConfig(/* allow_zk_includes = */ true);
+    if (loaded.has_zk_includes
+        && hasZooKeeperIncludeAffecting(
+            *loaded.preprocessed_xml->documentElement(), /* is_root = */ true, /* in_selector = */ false, {name}))
+        throw Poco::Exception("`" + name + "` is affected by elements included from ZooKeeper (`from_zk`), "
+            "so it cannot be read without ZooKeeper");
+    Poco::Util::AbstractConfiguration::Keys children;
+    loaded.configuration->keys("", children);
+    std::erase_if(children, [&](const std::string & key) { return !isMultipleConfigKey(key, name); });
+    return children;
+}
+
+/// The first of the given users that the server lets in with an empty password, or an empty string if there is none.
+/// The users configuration file is read as the server loads it: with its `.d` directory, includes and substitutions
+/// applied, and with the encrypted elements decrypted, for which the keys are in the main configuration. The answer
+/// is the one of the server itself: its parser of the users configuration gives the authentication methods of a user
+/// (its own fields, or the elements of `auth_methods`, any of which lets the user in), and its check of the
+/// credentials tells whether a method accepts an empty password. So `no_password`, an empty `password` and the hash
+/// of an empty password are no password, and a user that also needs a one-time password is protected.
+/// A user that does not exist has nothing to protect.
+/// Throws if a user cannot be read: the server would not load it either, or its authentication or the keys are in
+/// ZooKeeper, which is not read here. An element that cannot be decrypted is never taken for a value.
+std::string findUserWithoutPassword(
+    const std::string & config_file, const std::string & users_file, const std::vector<std::string> & user_names)
+{
+    DB::ConfigProcessor config_processor(config_file, /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
+    auto config = config_processor.loadConfig(/* allow_zk_includes = */ true);
+    DB::ConfigProcessor::decryptConfig(config, /* skip_zk_encryption_keys = */ true);
+
+    DB::ConfigProcessor users_processor(users_file, /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
+    auto users = users_processor.loadConfig(/* allow_zk_includes = */ true);
+    DB::ConfigProcessor::decryptConfig(users);
+
+    for (const auto & user_name : user_names)
+    {
+        const auto methods = DB::UsersConfigParser::parseUserAuthenticationMethods(*users.configuration, user_name);
+        if (std::ranges::any_of(methods, DB::Authentication::acceptsEmptyPassword))
+            return user_name;
+    }
+    return {};
+}
+
 /// Append every property of `config` under `prefix` to `out` as `--key=value`, except the top-level keys rejected by `keep`.
 void appendConfigProperties(
     const Poco::Util::AbstractConfiguration & config,
@@ -443,7 +497,7 @@ void appendConfigProperties(
             continue;
         std::string key = prefix.empty() ? child : prefix + "." + child;
         if (config.has(key))
-            out.push_back("--" + key + "=" + config.getRawString(key));
+            out.push_back("--" + key + "=" + config.getString(key));
         appendConfigProperties(config, key, keep, out);
     }
 }
@@ -465,9 +519,7 @@ std::vector<std::string> extractConfigValues(const std::string & config_file, co
 std::string getEffectiveConfigValue(
     const std::vector<std::string> & server_args, const std::string & config_file, const std::string & key)
 {
-    /// One configuration of both, as the server has it: the properties of the arguments in a layer over the loaded file,
-    /// so that `${...}` references are expanded the same way, e.g. `<path>${macros.data_path}</path>` with
-    /// `-- --macros.data_path=/mnt/clickhouse/`.
+    /// One configuration of both, as the server has it: the properties of the arguments in a layer over the loaded file.
     DB::ConfigProcessor processor(config_file, /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
     auto loaded = processor.loadConfig(/* allow_zk_includes = */ true);
     Poco::AutoPtr<Poco::Util::LayeredConfiguration> config = new Poco::Util::LayeredConfiguration;
@@ -606,23 +658,11 @@ std::string getUsersConfigFile(const std::string & config_file, const std::vecto
     argsToConfig(Poco::Util::Application::ArgVec(server_args.begin(), server_args.end()), *layered, /* priority = */ -100);
     const auto & config = *layered;
 
-    /// A selector can refer to another property (`${macros.users_file}`), which the server reads only after it resolves
-    /// the elements included from ZooKeeper, and those can be anywhere: its value is not known without ZooKeeper.
-    auto get_selector = [&](const std::string & key)
-    {
-        std::string raw = config.getRawString(key, "");
-        if (loaded.has_zk_includes && raw.contains("${"))
-            throw Poco::Exception("the users configuration file is selected by `" + key + "` = `" + raw
-                + "`, which refers to other properties, and the configuration has elements included from ZooKeeper "
-                "(`from_zk`), so it cannot be found without ZooKeeper");
-        return config.getString(key, "");
-    };
-
     /// Every users configuration file the server loads: `users_config` (or the main configuration itself without
     /// `user_directories`), and the storages of the `users_xml` type in `user_directories` under any of their names,
     /// possibly repeated (`users_xml[1]`), as `AccessControl::addStoragesFromUserDirectoriesConfig` reads them.
     std::vector<std::string> users_files;
-    if (std::string path = get_selector("users_config"); !path.empty())
+    if (std::string path = config.getString("users_config", ""); !path.empty())
         users_files.push_back(resolve(path));
     else if (!config.has("user_directories"))
         users_files.push_back(config_file);
@@ -633,7 +673,7 @@ std::string getUsersConfigFile(const std::string & config_file, const std::vecto
     {
         std::string type = storage.substr(0, storage.find('['));
         if (type == "users_xml" || type == "users.xml" || type == "users_config")
-            users_files.push_back(resolve(get_selector("user_directories." + storage + ".path")));
+            users_files.push_back(resolve(config.getString("user_directories." + storage + ".path", "")));
     }
 
     /// The same file referenced twice (e.g. the legacy `users_config` and the `users_xml` storage both naming
@@ -688,17 +728,29 @@ std::string getUsersConfigFile(const std::string & config_file, const std::vecto
 /// (`/etc/clickhouse-server/users.d` for the shipped configuration).
 /// Returns false if a user-requested setup (CLICKHOUSE_USER/PASSWORD/ACCESS_MANAGEMENT)
 /// is invalid or the file cannot be written — caller should treat this as fatal.
+///
+/// Sets `listen_all` to whether the server may accept connections from other hosts: only if the access is protected.
+/// That is, the user `default` has a password after the setup (or does not exist), and so does the user requested with
+/// `CLICKHOUSE_USER`; or the users are managed by the configuration (`CLICKHOUSE_SKIP_USER_SETUP=1`).
+/// The wildcard addresses of `docker_related_config.xml` are taken from the variables that the caller exports for
+/// the final server when it is set. Without them, the server listens only on the loopback interface.
 bool manageClickHouseUser(
     const std::string & config_file,
     const std::vector<std::string> & extra_args,
     const std::string & clickhouse_user,
     const std::string & clickhouse_password,
     const std::string & access_management,
-    bool skip_user_setup)
+    bool skip_user_setup,
+    bool & listen_all)
 {
+    listen_all = false;
+
     if (skip_user_setup)
     {
-        std::cerr << "docker-init: explicitly skip changing user 'default'\n";
+        std::cerr << "docker-init: explicitly skip changing user 'default'\n"
+                     "docker-init: the users are managed by your configuration, and the server listens on all interfaces: "
+                     "make sure that no user can connect from other hosts without a password\n";
+        listen_all = true;
         return true;
     }
 
@@ -729,7 +781,10 @@ bool manageClickHouseUser(
             return false;
         }
         std::cerr << "docker-init: " << config_file << " has no `users.xml` storage in `user_directories`, "
-                     "so there is no user 'default' to restrict to local connections\n";
+                     "so there is no user 'default' to restrict to local connections\n"
+                     "docker-init: the users are managed by your configuration, and the server listens on all interfaces: "
+                     "make sure that no user can connect from other hosts without a password\n";
+        listen_all = true;
         return true;
     }
 
@@ -838,7 +893,7 @@ bool manageClickHouseUser(
               << "    <" << clickhouse_user << ">\n"
               << "      <profile>default</profile>\n"
               << "      <networks>\n"
-              << "        <ip>::/0</ip>\n"
+              << (has_password ? "        <ip>::/0</ip>\n" : "        <ip>::1</ip>\n        <ip>127.0.0.1</ip>\n")
               << "      </networks>\n"
               << "      <password><![CDATA[" << escaped_password << "]]></password>\n"
               << "      <quota>default</quota>\n"
@@ -851,9 +906,19 @@ bool manageClickHouseUser(
             {
                 /// Fail closed, like entrypoint.sh with `set -e`: starting without this file would leave
                 /// the shipped `default` user without the requested password or network restriction.
-                std::cerr << "docker-init: error: failed to write " << default_user_xml << "\n";
+                std::cerr << "docker-init: error: failed to write " << default_user_xml
+                          << "; set CLICKHOUSE_SKIP_USER_SETUP=1 to manage the users yourself\n";
                 return false;
             }
+        }
+
+        if (!has_password)
+        {
+            /// A user without a password is not available from other hosts, the same as `default` when nothing is set.
+            std::cerr << "docker-init: CLICKHOUSE_PASSWORD is not set: user '" << clickhouse_user
+                      << "' can connect only from localhost, and the server listens only on localhost. "
+                         "Set CLICKHOUSE_PASSWORD to accept connections from other hosts\n";
+            return true;
         }
     }
     else if (clickhouse_default_changed)
@@ -883,11 +948,43 @@ bool manageClickHouseUser(
             {
                 /// Fail closed, like entrypoint.sh with `set -e`: starting without this file would leave
                 /// the shipped `default` user without the requested password or network restriction.
-                std::cerr << "docker-init: error: failed to write " << default_user_xml << "\n";
+                std::cerr << "docker-init: error: failed to write " << default_user_xml
+                          << "; set CLICKHOUSE_SKIP_USER_SETUP=1 to manage the users yourself\n";
                 return false;
             }
         }
     }
+
+    /// The server accepts connections from other hosts only if `default` has a password after the setup above, with
+    /// the mounted files merged, or does not exist, and the same holds for the user requested with CLICKHOUSE_USER.
+    /// It is checked in the configuration as the server reads it, not assumed from the environment: a mounted file
+    /// can define a user again, after the user written above.
+    std::string user_without_password;
+    try
+    {
+        std::vector<std::string> checked_users = {"default"};
+        if (has_custom_user)
+            checked_users.push_back(clickhouse_user);
+        user_without_password = findUserWithoutPassword(config_file, abs_users_xml, checked_users);
+    }
+    catch (...)
+    {
+        /// Without the answer, the server is not opened to other hosts. It is not a reason to stop: the server may
+        /// load these users with what is not read here, such as the values included from ZooKeeper.
+        std::cerr << "docker-init: the users in " << abs_users_xml << " cannot be checked: "
+                  << DB::getCurrentExceptionMessage(false) << ". The server listens only on localhost. "
+                     "Set CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users\n";
+        return true;
+    }
+    if (!user_without_password.empty() && has_password)
+        std::cerr << "docker-init: user '" << user_without_password << "' has no password, although CLICKHOUSE_PASSWORD is set: "
+                     "the configuration overrides the user written to " << default_user_xml << ". The server listens only on localhost\n";
+    else if (!user_without_password.empty())
+        std::cerr << "docker-init: user '" << user_without_password << "' has no password: the server listens only on localhost. "
+                     "Set CLICKHOUSE_PASSWORD to accept connections from other hosts, "
+                     "or CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users\n";
+    else
+        listen_all = true;
     return true;
 }
 
@@ -1148,9 +1245,32 @@ bool initClickHouseDB(
             return !isMultipleConfigKey(key, "listen_host") && !isMultipleConfigKey(key, "interserver_listen_host");
         }, server_args);
     }
-    /// A single `listen_host` from the command line replaces all of them from the configuration files.
-    server_args.emplace_back("--listen_host=127.0.0.1");
-    server_args.emplace_back("--interserver_listen_host=127.0.0.1");
+    /// A `listen_host` from the command line replaces only the entry of the configuration files with the same key
+    /// (`listen_host`, `listen_host[1]`, ...), and the others stay. So every entry of the configuration files is
+    /// replaced, each with its own loopback address (every address of 127.0.0.0/8 is one): the same address twice
+    /// would fail to bind.
+    for (const char * name : {"listen_host", "interserver_listen_host"})
+    {
+        std::vector<std::string> keys;
+        try
+        {
+            keys = getMultipleConfigKeys(config_file, name);
+        }
+        catch (...)
+        {
+            /// Do not start a server whose listeners are not known to be bound to localhost.
+            std::cerr << "docker-init: error: cannot read `" << name << "` from " << config_file << ": "
+                      << DB::getCurrentExceptionMessage(false)
+                      << "; the temporary server of the initialization (init scripts or `CLICKHOUSE_DB`) is not started, "
+                         "because its listeners cannot be restricted to localhost\n";
+            return false;
+        }
+        if (keys.empty())
+            keys.emplace_back(name);
+        size_t address = 0;
+        for (const auto & key : keys)
+            server_args.push_back("--" + key + "=127.0.0." + std::to_string(++address));
+    }
     /// The streaming exchange of distributed queries has its own `streaming_exchange_listen_host`, not `listen_host`:
     /// no listener for it during the initialization (port 0 disables it), whatever the configuration or the arguments
     /// above request; the final server gets the requested one.
@@ -1227,7 +1347,10 @@ bool initClickHouseDB(
         else
         {
             --tries;
-            sleep(1); // NOLINT(concurrency-mt-unsafe) -- Wait between health-check retries — not a race condition fix.
+            /// Wait between health-check retries (not a race condition fix). It is a single call, so that
+            /// a signal interrupts the wait and the loop notices `g_shutdown_requested` right away.
+            const timespec retry_interval{.tv_sec = 1, .tv_nsec = 0};
+            nanosleep(&retry_interval, nullptr);
         }
     }
 
@@ -1413,7 +1536,11 @@ int mainImpl(int argc, char ** argv)
             /// Default to the `clickhouse` system user if it exists, otherwise fall back to UID 101.
             uid_t default_uid = 101;
             gid_t default_gid = 101;
-            const passwd * pw = getpwnam("clickhouse"); // NOLINT(concurrency-mt-unsafe)
+            passwd pw_storage{};
+            char pw_buffer[4096];
+            passwd * pw = nullptr;
+            if (0 != getpwnam_r("clickhouse", &pw_storage, pw_buffer, sizeof(pw_buffer), &pw))
+                pw = nullptr;
             if (pw)
             {
                 default_uid = pw->pw_uid;
@@ -1504,6 +1631,11 @@ int mainImpl(int argc, char ** argv)
 
     /// --- Server mode ---
     std::string config_file = getEnv("CLICKHOUSE_CONFIG", "/etc/clickhouse-server/config.xml");
+
+    /// Only this program decides whether the server listens on the wildcard addresses (see `docker_related_config.xml`
+    /// and `manageClickHouseUser`), and the temporary server of the initialization never does.
+    unsetEnvironmentVariable("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV6");
+    unsetEnvironmentVariable("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV4");
 
     /// The server arguments can select another configuration file, e.g. `-- --config-file=/etc/clickhouse-server/other.xml`:
     /// the server parses its whole command line with `argsToConfig`, where the last `config-file` wins over the one
@@ -1610,7 +1742,8 @@ int mainImpl(int argc, char ** argv)
     std::string access_management = getEnv("CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT", "0");
     bool skip_user_setup = (getEnv("CLICKHOUSE_SKIP_USER_SETUP") == "1");
 
-    if (!manageClickHouseUser(config_file, extra_args, clickhouse_user, clickhouse_password, access_management, skip_user_setup))
+    bool listen_all = false;
+    if (!manageClickHouseUser(config_file, extra_args, clickhouse_user, clickhouse_password, access_management, skip_user_setup, listen_all))
         return 1;
 
     /// Install signal handlers so `docker stop` during init triggers graceful shutdown.
@@ -1645,6 +1778,13 @@ int mainImpl(int argc, char ** argv)
     /// Set watchdog env — default to disabled so Ctrl+C works in Docker.
     if (std::getenv("CLICKHOUSE_WATCHDOG_ENABLE") == nullptr) // NOLINT(concurrency-mt-unsafe)
         setenv("CLICKHOUSE_WATCHDOG_ENABLE", "0", 0); // NOLINT(concurrency-mt-unsafe)
+
+    /// The wildcard addresses of `docker_related_config.xml`: the access is protected, see `manageClickHouseUser`.
+    if (listen_all)
+    {
+        setenv("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV6", "::", 1); // NOLINT(concurrency-mt-unsafe)
+        setenv("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV4", "0.0.0.0", 1); // NOLINT(concurrency-mt-unsafe)
+    }
 
     /// Replace this process with clickhouse-server via `clickhouse su`.
     std::vector<std::string> exec_args = {
