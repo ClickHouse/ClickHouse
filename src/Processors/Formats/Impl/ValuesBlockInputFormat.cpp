@@ -14,9 +14,11 @@
 #include <base/find_symbols.h>
 #include <Common/typeid_cast.h>
 #include <Common/checkStackSize.h>
+#include <Common/MakeIntrusive.h>
 #include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/LiteralTokenInfo.h>
@@ -468,6 +470,105 @@ namespace
             }
         }
     }
+
+    /// `values` are all fields of `source_type`, for example the same tuple element in every entry of an array, because
+    /// they share one source type. If one of them is NULL, all of them are converted to `destination_type` and NULLs
+    /// become its default, so the returned source type matches every field.
+    DataTypePtr replaceNullFieldsWithDefaultValues(
+        const VectorWithMemoryTracking<Field *> & values, const DataTypePtr & source_type, const DataTypePtr & destination_type, const FormatSettings & format_settings)
+    {
+        checkStackSize();
+
+        const bool source_nullable = source_type->isNullable();
+        const auto source_nested = removeNullable(source_type);
+        DataTypePtr result_type = source_type;
+
+        const auto * source_tuple = typeid_cast<const DataTypeTuple *>(source_nested.get());
+        const auto * destination_tuple = typeid_cast<const DataTypeTuple *>(destination_type.get());
+        const auto * source_array = typeid_cast<const DataTypeArray *>(source_nested.get());
+        const auto * destination_array = typeid_cast<const DataTypeArray *>(destination_type.get());
+        const auto * source_map = typeid_cast<const DataTypeMap *>(source_nested.get());
+        const auto * destination_map = typeid_cast<const DataTypeMap *>(destination_type.get());
+
+        if (source_tuple && destination_tuple && source_tuple->getElements().size() == destination_tuple->getElements().size())
+        {
+            const size_t size = source_tuple->getElements().size();
+            DataTypes elements;
+            for (size_t i = 0; i < size; ++i)
+            {
+                VectorWithMemoryTracking<Field *> element_values;
+                for (Field * value : values)
+                    if (value->getType() == Field::Types::Tuple && value->safeGet<Tuple>().size() == size)
+                        element_values.push_back(&value->safeGet<Tuple>()[i]);
+
+                elements.push_back(replaceNullFieldsWithDefaultValues(
+                    element_values, source_tuple->getElements()[i], destination_tuple->getElements()[i], format_settings));
+            }
+
+            result_type = source_tuple->hasExplicitNames()
+                ? make_intrusive<DataTypeTuple>(elements, source_tuple->getElementNames())
+                : make_intrusive<DataTypeTuple>(elements);
+        }
+        else if (source_array && destination_array)
+        {
+            VectorWithMemoryTracking<Field *> element_values;
+            for (Field * value : values)
+                if (value->getType() == Field::Types::Array)
+                    for (auto & element : value->safeGet<Array>())
+                        element_values.push_back(&element);
+
+            result_type = make_intrusive<DataTypeArray>(replaceNullFieldsWithDefaultValues(
+                element_values, source_array->getNestedType(), destination_array->getNestedType(), format_settings));
+        }
+        else if (source_map && destination_map)
+        {
+            VectorWithMemoryTracking<Field *> keys;
+            VectorWithMemoryTracking<Field *> map_values;
+            for (Field * value : values)
+            {
+                if (value->getType() != Field::Types::Map)
+                    continue;
+
+                for (auto & entry : value->safeGet<Map>())
+                {
+                    auto & entry_tuple = entry.safeGet<Tuple>();
+                    keys.push_back(entry_tuple.data());
+                    map_values.push_back(&entry_tuple[1]);
+                }
+            }
+
+            result_type = make_intrusive<DataTypeMap>(
+                replaceNullFieldsWithDefaultValues(keys, source_map->getKeyType(), destination_map->getKeyType(), format_settings),
+                replaceNullFieldsWithDefaultValues(map_values, source_map->getValueType(), destination_map->getValueType(), format_settings));
+        }
+
+        else if (WhichDataType(source_nested).isDynamic() || WhichDataType(source_nested).isVariant())
+        {
+            for (Field * value : values)
+                tryToReplaceNullFieldsInComplexTypesWithDefaultValues(*value, *destination_type);
+        }
+
+        if (result_type != source_type && source_nullable)
+            result_type = makeNullable(result_type);
+
+        if (!canContainNull(*result_type) || destination_type->isNullable() || destination_type->getDefault().isNull())
+            return result_type;
+
+        bool has_null = false;
+        for (const Field * value : values)
+            has_null |= value->isNull();
+
+        if (!has_null)
+            return result_type;
+
+        const auto value_type = removeNullable(removeLowCardinality(result_type));
+        for (Field * value : values)
+            *value = value->isNull()
+                ? destination_type->getDefault()
+                : convertFieldToTypeOrThrow(*value, *destination_type, value_type.get(), format_settings, /*convert_inexact_floats=*/true);
+
+        return destination_type;
+    }
 }
 
 bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx)
@@ -697,7 +798,9 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     Field & expression_value = value_raw.first;
 
-    if (format_settings.null_as_default)
+    if (format_settings.null_as_default && type.hasDynamicStructure())
+        value_raw.second = replaceNullFieldsWithDefaultValues({&expression_value}, value_raw.second, type.getPtr(), format_settings);
+    else if (format_settings.null_as_default)
         tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
 
     /// This materializes a value into a column (the `INSERT` VALUES expression fallback), so convert
