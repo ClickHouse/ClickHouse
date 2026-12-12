@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <Formats/JSONExtractTree.h>
+#include <Formats/ObjectColumnJSONParser.h>
 #include <Formats/SchemaInferenceUtils.h>
 
 #include <Core/AccurateComparison.h>
@@ -3308,6 +3309,28 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
                 type->getName());
     }
 }
+
+#if USE_SIMDJSON
+template bool jsonElementToString<ObjectColumnJSONParser<SimdJSONParser>>(const ObjectColumnJSONParser<SimdJSONParser>::Element & element, WriteBuffer & buf, const FormatSettings & format_settings, size_t max_depth);
+template std::unique_ptr<JSONExtractTreeNode<ObjectColumnJSONParser<SimdJSONParser>>> buildJSONExtractTree<ObjectColumnJSONParser<SimdJSONParser>>(const DataTypePtr & type, const char * source_for_exception_message);
+template bool tryGetNumericValueFromJSONElement<ObjectColumnJSONParser<SimdJSONParser>, Int64>(Int64 & value, const ObjectColumnJSONParser<SimdJSONParser>::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
+template bool tryGetNumericValueFromJSONElement<ObjectColumnJSONParser<SimdJSONParser>, UInt64>(UInt64 & value, const ObjectColumnJSONParser<SimdJSONParser>::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
+template bool tryGetNumericValueFromJSONElement<ObjectColumnJSONParser<SimdJSONParser>, Float64>(Float64 & value, const ObjectColumnJSONParser<SimdJSONParser>::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
+#endif
+
+#if USE_RAPIDJSON
+template bool jsonElementToString<ObjectColumnJSONParser<RapidJSONParser>>(const ObjectColumnJSONParser<RapidJSONParser>::Element & element, WriteBuffer & buf, const FormatSettings & format_settings, size_t max_depth);
+template std::unique_ptr<JSONExtractTreeNode<ObjectColumnJSONParser<RapidJSONParser>>> buildJSONExtractTree<ObjectColumnJSONParser<RapidJSONParser>>(const DataTypePtr & type, const char * source_for_exception_message);
+template bool tryGetNumericValueFromJSONElement<ObjectColumnJSONParser<RapidJSONParser>, Int64>(Int64 & value, const ObjectColumnJSONParser<RapidJSONParser>::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
+template bool tryGetNumericValueFromJSONElement<ObjectColumnJSONParser<RapidJSONParser>, UInt64>(UInt64 & value, const ObjectColumnJSONParser<RapidJSONParser>::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
+template bool tryGetNumericValueFromJSONElement<ObjectColumnJSONParser<RapidJSONParser>, Float64>(Float64 & value, const ObjectColumnJSONParser<RapidJSONParser>::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
+#else
+template bool jsonElementToString<ObjectColumnJSONParser<DummyJSONParser>>(const ObjectColumnJSONParser<DummyJSONParser>::Element & element, WriteBuffer & buf, const FormatSettings & format_settings, size_t max_depth);
+template std::unique_ptr<JSONExtractTreeNode<ObjectColumnJSONParser<DummyJSONParser>>> buildJSONExtractTree<ObjectColumnJSONParser<DummyJSONParser>>(const DataTypePtr & type, const char * source_for_exception_message);
+template bool tryGetNumericValueFromJSONElement<ObjectColumnJSONParser<DummyJSONParser>, Int64>(Int64 & value, const ObjectColumnJSONParser<DummyJSONParser>::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
+template bool tryGetNumericValueFromJSONElement<ObjectColumnJSONParser<DummyJSONParser>, UInt64>(UInt64 & value, const ObjectColumnJSONParser<DummyJSONParser>::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
+template bool tryGetNumericValueFromJSONElement<ObjectColumnJSONParser<DummyJSONParser>, Float64>(Float64 & value, const ObjectColumnJSONParser<DummyJSONParser>::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
+#endif
 
 #if USE_SIMDJSON
 template bool jsonElementToString<SimdJSONParser>(const SimdJSONParser::Element & element, WriteBuffer & buf, const FormatSettings & format_settings, size_t max_depth);

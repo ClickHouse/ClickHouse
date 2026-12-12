@@ -5,6 +5,7 @@
 
 #include <Formats/JSONExtractTree.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/ObjectColumnJSONParser.h>
 
 #include <Common/typeid_cast.h>
 #include <Common/checkStackSize.h>
@@ -43,7 +44,6 @@
 #include <Common/FunctionDocumentation.h>
 
 #include <Interpreters/Context.h>
-#include <Interpreters/castColumn.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include "config.h"
@@ -126,9 +126,8 @@ public:
                                 "The first argument of function {} should be a string containing JSON or a JSON object, illegal type: "
                                 "{}", String(Name::name), first_column.type->getName());
 
-            /// For JSON/Object type input: use subcolumn extraction (constant string keys only).
             if (is_object_input)
-                return runForObjectColumn<Name, Impl>(arguments, result_type, input_rows_count, format_settings);
+                return runForObjectColumn(arguments, result_type, input_rows_count, format_settings, std::move(to));
 
             /// String input: parse JSON and extract values.
             const ColumnPtr & arg_json = first_column.column;
@@ -209,151 +208,54 @@ public:
         }
 
     private:
-        /// Helper to process ColumnObject directly using subcolumns.
-        /// Only supports constant string path keys (no indexes or non-const keys).
-        /// - Extract literal subcolumn (json.path) for scalar values
-        /// - Extract subobject subcolumn (json.^`path`) for nested objects
-        /// - Merge them row-by-row, preferring literal over subobject
-        /// - Cast the result to the function's return type
-        template <typename TName, template <typename> typename TImpl>
+        /// The document of a `JSON` value is `CAST(j AS String)`, read by the same `Impl` through `ObjectColumnJSONParser`.
+        /// Keys are split at dots into the keys of the path, as the insert splits the keys of a document.
         static ColumnPtr runForObjectColumn(
             const ColumnsWithTypeAndName & arguments,
             const DataTypePtr & result_type,
             size_t input_rows_count,
-            const FormatSettings & format_settings)
+            const FormatSettings & format_settings,
+            MutableColumnPtr to)
         {
-            const auto & first_column = arguments[0];
-            const auto & data_type_object = assert_cast<const DataTypeObject &>(*first_column.type);
+            using Parser = ObjectColumnJSONParser<JSONParser>;
 
+            const auto & first_column = arguments[0];
             const auto * col_const = typeid_cast<const ColumnConst *>(first_column.column.get());
             const auto * col_object = typeid_cast<const ColumnObject *>(
                 col_const ? col_const->getDataColumnPtr().get() : first_column.column.get());
-
             if (!col_object)
-                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Invalid column type for Object parsing");
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {}", first_column.column->getName());
 
-            /// Determine number of path arguments (parser type doesn't matter for this).
-            size_t num_index_arguments = TImpl<DummyJSONParser>::getNumberOfIndexArguments(arguments);
+            size_t num_index_arguments = Impl<Parser>::getNumberOfIndexArguments(arguments);
+            VectorWithMemoryTracking<Move> moves = prepareMoves(
+                Name::name, arguments, 1, num_index_arguments, /*split_keys_at_dots=*/ !format_settings.json.json_type_escape_dots_in_keys);
 
-            /// Build a dotted path from constant string key arguments only.
-            /// During constant folding (scalar queries without tables), arguments may not be
-            /// wrapped in ColumnConst even if they're effectively constant (single-row columns).
-            String path;
-            for (size_t i = 1; i <= num_index_arguments; ++i)
+            Parser parser;
+            parser.prepare(*col_object, assert_cast<const DataTypeObject &>(*first_column.type), format_settings);
+
+            Impl<Parser> impl;
+            if constexpr (Preparable<Impl<Parser>>)
+                impl.prepare(Name::name, arguments, result_type);
+
+            using Element = typename Parser::Element;
+            String error;
+            const bool trivial_default = result_type->isDefaultInsertTrivial();
+            for (size_t i = 0; i < input_rows_count; ++i)
             {
-                const auto & arg = arguments[i];
-                if (!isString(arg.type) || !arg.column)
-                    throw Exception(
-                        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                        "Function {} with JSON type input supports only constant string path arguments",
-                        String(TName::name));
+                Element element = parser.getDocument(col_const ? 0 : i);
+                std::string_view last_key;
+                bool added_to_column = performMoves<Parser, case_insensitive>(arguments, i, element, moves, element, last_key)
+                    && impl.insertResultToColumn(*to, element, last_key, format_settings, error);
 
-                String key;
-                if (const auto * col_const_arg = typeid_cast<const ColumnConst *>(arg.column.get()))
+                if (!added_to_column)
                 {
-                    key = col_const_arg->getValue<String>();
-                }
-                else if (input_rows_count <= 1 && !arg.column->empty())
-                {
-                    /// Constant folding: single-row column that isn't wrapped in ColumnConst.
-                    key = (*arg.column)[0].safeGet<String>();
-                }
-                else
-                {
-                    throw Exception(
-                        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                        "Function {} with JSON type input supports only constant string path arguments",
-                        String(TName::name));
-                }
-
-                if (format_settings.json.json_type_escape_dots_in_keys)
-                    key = escapeDotInJSONKey(key);
-
-                if (!path.empty())
-                    path += '.';
-                path += key;
-            }
-
-            /// Expand ColumnConst to full column if needed.
-            ColumnPtr object_column = col_const ? col_const->convertToFullColumn() : first_column.column;
-
-            /// Root case (no path specified) return defaults for most functions.
-            if (path.empty())
-                return result_type->createColumnConstWithDefaultValue(input_rows_count)->convertToFullColumnIfConst();
-
-            /// Use combined `@` subcolumn that merges literal value and sub-object.
-            /// For typed paths getSubcolumn returns only the literal value. For non-typed paths it returns
-            /// a Dynamic column: literal if present, sub-object as JSON if not, NULL otherwise.
-            /// When type_json_skip_null_typed_paths is enabled, use extractCombinedSubcolumn for every path
-            /// (including typed ones) so a NULL typed literal still surfaces a non-empty sub-object, and
-            /// a parent whose typed descendants are all NULL is treated as absent.
-            String combined_name = DataTypeObject::getCombinedSubcolumnName(path);
-            const bool skip_null = format_settings.json.type_json_skip_null_typed_paths;
-            bool is_typed_path = data_type_object.getTypedPaths().contains(path);
-            bool treat_typed_as_always_present = is_typed_path && !skip_null;
-
-            auto merged = skip_null
-                ? data_type_object.extractCombinedSubcolumn(path, object_column, true)
-                : data_type_object.getSubcolumn(combined_name, object_column);
-            auto merged_type = skip_null
-                ? data_type_object.getDynamicType()
-                : data_type_object.getSubcolumnType(combined_name);
-
-            /// JSONHas must be UInt8 {0,1} from path presence. The generic `else` below would
-            /// cast the extracted value to UInt8 and silently return the value itself.
-            constexpr bool is_has = std::string_view(TName::name) == std::string_view("JSONHas");
-
-            if constexpr (is_has)
-            {
-                if (treat_typed_as_always_present)
-                    return DataTypeUInt8().createColumnConst(input_rows_count, 1u)->convertToFullColumnIfConst();
-
-                auto result = ColumnVector<UInt8>::create(input_rows_count);
-                auto & data = result->getData();
-                for (size_t i = 0; i < input_rows_count; ++i)
-                    data[i] = merged->isNullAt(i) ? 0 : 1;
-                return result;
-            }
-
-            /// JSONExtractBool must return UInt8 {0,1} with boolean semantics. Cast to `Bool` instead
-            /// of `UInt8` so that `convertToBool` normalizes any non-zero numeric value to 1.
-            constexpr bool is_extract_bool = std::string_view(TName::name) == std::string_view("JSONExtractBool")
-                        || std::string_view(TName::name) == std::string_view("JSONExtractBoolCaseInsensitive");
-
-            if constexpr (is_extract_bool)
-            {
-                auto casted = castColumnAccurateOrNull({merged, merged_type, ""}, DataTypeFactory::instance().get("Bool"));
-                return removeNullable(casted);
-            }
-
-            /// For JSONExtractRaw: serialize each value as a JSON string
-            constexpr bool is_extract_raw = std::string_view(TName::name) == std::string_view("JSONExtractRaw")
-                        || std::string_view(TName::name) == std::string_view("JSONExtractRawCaseInsensitive");
-
-            if constexpr (is_extract_raw)
-            {
-                auto raw_col = ColumnString::create();
-                auto serialization = merged_type->getDefaultSerialization();
-                for (size_t i = 0; i < input_rows_count; ++i)
-                {
-                    if (!treat_typed_as_always_present && merged->isNullAt(i))
-                    {
-                        raw_col->insertDefault();
-                    }
+                    if (trivial_default)
+                        to->insertDefault();
                     else
-                    {
-                        WriteBufferFromOwnString buf;
-                        serialization->serializeTextJSON(*merged, i, buf, format_settings);
-                        raw_col->insert(buf.str());
-                    }
+                        result_type->insertDefaultInto(*to);
                 }
-                return raw_col;
             }
-            else
-            {
-                auto casted = castColumnAccurateOrNull({merged, merged_type, ""}, result_type);
-                return result_type->isNullable() ? casted : removeNullable(casted);
-            }
+            return to;
         }
     };
 
@@ -372,11 +274,15 @@ private:
 
     struct Move
     {
-        explicit Move(MoveType type_, Int64 index_ = 0) : type(type_), index(index_) {}
-        Move(MoveType type_, const String & key_) : type(type_), key(key_) {}
+        Move(MoveType type_, size_t argument_, Int64 index_ = 0) : type(type_), argument(argument_), index(index_) {}
+        Move(MoveType type_, size_t argument_, std::string_view key_) : type(type_), argument(argument_), key(key_) {}
         MoveType type;
+        /// Of the argument that gives the key or the index.
+        size_t argument;
         Int64 index = 0;
         String key;
+        /// A non-constant key is split at dots into several moves, see `splitJSONKeyIntoPathComponents`.
+        bool split_key_at_dots = false;
     };
 
     /// A UInt64 index above the Int64 range is past the end of any array or object.
@@ -391,7 +297,8 @@ private:
         const char * function_name,
         const ColumnsWithTypeAndName & columns,
         size_t first_index_argument,
-        size_t num_index_arguments)
+        size_t num_index_arguments,
+        bool split_keys_at_dots = false)
     {
         VectorWithMemoryTracking<Move> moves;
         moves.reserve(num_index_arguments);
@@ -408,16 +315,26 @@ private:
             {
                 const auto & column_const = assert_cast<const ColumnConst &>(*column.column);
                 if (isString(column.type))
-                    moves.emplace_back(MoveType::ConstKey, column_const.getValue<String>());
+                {
+                    String key = column_const.getValue<String>();
+                    splitJSONKeyIntoPathComponents(key, !split_keys_at_dots, [&](std::string_view component)
+                    {
+                        moves.emplace_back(MoveType::ConstKey, i, component);
+                        return true;
+                    });
+                }
                 else
-                    moves.emplace_back(MoveType::ConstIndex, getIndex(column, 0));
+                    moves.emplace_back(MoveType::ConstIndex, i, getIndex(column, 0));
             }
             else
             {
                 if (isString(column.type))
-                    moves.emplace_back(MoveType::Key, "");
+                {
+                    moves.emplace_back(MoveType::Key, i, std::string_view{});
+                    moves.back().split_key_at_dots = split_keys_at_dots;
+                }
                 else
-                    moves.emplace_back(MoveType::Index, 0);
+                    moves.emplace_back(MoveType::Index, i);
             }
         }
         return moves;
@@ -430,60 +347,61 @@ private:
                              const typename JSONParser::Element & document, const VectorWithMemoryTracking<Move> & moves,
                              typename JSONParser::Element & element, std::string_view & last_key)
     {
-        typename JSONParser::Element res_element = document;
+        /// Moves the element in place, it is not used when a move fails. The caller can pass the same element as both.
+        if (&element != &document)
+            element = document;
         std::string_view key;
 
-        for (size_t j = 0, size = moves.size(); j != size; ++j)
+        for (const auto & move : moves)
         {
-            switch (moves[j].type)
+            switch (move.type)
             {
                 case MoveType::ConstIndex:
                 {
-                    if (!moveToElementByIndex<JSONParser>(res_element, moves[j].index, key))
+                    if (!moveToElementByIndex<JSONParser>(element, move.index, key))
                         return false;
                     break;
                 }
                 case MoveType::ConstKey:
                 {
-                    key = moves[j].key;
+                    key = move.key;
                     if constexpr (case_insensitive)
                     {
-                        if (!moveToElementByKeyCaseInsensitive<JSONParser>(res_element, key))
+                        if (!moveToElementByKeyCaseInsensitive<JSONParser>(element, key))
                             return false;
                     }
                     else
                     {
-                        if (!moveToElementByKey<JSONParser>(res_element, key))
+                        if (!moveToElementByKey<JSONParser>(element, key))
                             return false;
                     }
                     break;
                 }
                 case MoveType::Index:
                 {
-                    Int64 index = getIndex(arguments[j + 1], row);
-                    if (!moveToElementByIndex<JSONParser>(res_element, index, key))
+                    Int64 index = getIndex(arguments[move.argument], row);
+                    if (!moveToElementByIndex<JSONParser>(element, index, key))
                         return false;
                     break;
                 }
                 case MoveType::Key:
                 {
-                    key = arguments[j + 1].column->getDataAt(row);
-                    if constexpr (case_insensitive)
+                    auto move_by_key = [&](std::string_view component)
                     {
-                        if (!moveToElementByKeyCaseInsensitive<JSONParser>(res_element, key))
-                            return false;
-                    }
-                    else
-                    {
-                        if (!moveToElementByKey<JSONParser>(res_element, key))
-                            return false;
-                    }
+                        key = component;
+                        if constexpr (case_insensitive)
+                            return moveToElementByKeyCaseInsensitive<JSONParser>(element, key);
+                        else
+                            return moveToElementByKey<JSONParser>(element, key);
+                    };
+                    std::string_view argument_key = arguments[move.argument].column->getDataAt(row);
+                    if (!splitJSONKeyIntoPathComponents(argument_key, !move.split_key_at_dots, move_by_key))
+                        return false;
                     break;
                 }
             }
         }
 
-        element = res_element;
         last_key = key;
         return true;
     }
@@ -1833,7 +1751,7 @@ Checks for the existence of the provided value(s) in the JSON document.
         )";
         FunctionDocumentation::Syntax syntax = "JSONHas(json[ ,indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"[ ,indices_or_keys, ...]", "A list of zero or more arguments.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns `1` if the value exists in `json`, otherwise `0`", {"UInt8"}};
@@ -1863,7 +1781,7 @@ SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', 4) = 0;
 Checks that the string passed is valid JSON.
         )";
         FunctionDocumentation::Syntax syntax = "isValidJSON(json)";
-        FunctionDocumentation::Arguments argument = {{"json", "JSON string to validate", {"String"}}};
+        FunctionDocumentation::Arguments argument = {{"json", "JSON string to validate, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}}};
         FunctionDocumentation::ReturnedValue returned_value = {"Returns `1` if the string is valid JSON, otherwise `0`.", {"UInt8"}};
         FunctionDocumentation::Examples example = {
         {
@@ -1912,7 +1830,7 @@ If the value does not exist or has the wrong type, `0` will be returned.
         )";
         FunctionDocumentation::Syntax syntax = "JSONLength(json [, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"[, indices_or_keys, ...]", "Optional. A list of zero or more arguments.", {"String", "(U)Int8/16/32/64"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns the length of the JSON array or JSON object, otherwise returns `0` if the value does not exist or has the wrong type.", {"UInt64"}};
@@ -1941,7 +1859,7 @@ Returns the key of a JSON object field by its index (1-based). If the JSON is pa
         )";
         FunctionDocumentation::Syntax syntax = "JSONKey(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "Optional list of indices or keys specifying a path to a nested element. Each argument can be either a string (access by key) or an integer (access by index starting from 1).", {"String", "Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns the key name at the specified position in the JSON object.", {"String"}};
@@ -1966,7 +1884,7 @@ Return the type of a JSON value. If the value does not exist, `Null=0` will be r
         )";
         FunctionDocumentation::Syntax syntax = "JSONType(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"json[, indices_or_keys, ...]", "A list of zero or more arguments, each of which can be either string or integer.", {"String", "(U)Int8/16/32/64"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns the type of a JSON value as a string, otherwise if the value doesn't exist it returns `Null=0`", {"Enum"}};
@@ -1998,7 +1916,7 @@ Parses JSON and extracts a value of Int type.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractInt(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns an Int value if it exists, otherwise returns `0`.", {"Int64"}};
@@ -2028,7 +1946,7 @@ Parses JSON and extracts a value of UInt type.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractUInt(json [, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns a UInt value if it exists, otherwise returns `0`.", {"UInt64"}};
@@ -2058,7 +1976,7 @@ Parses JSON and extracts a value of Float type.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractFloat(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns a Float value if it exists, otherwise returns `0`.", {"Float64"}};
@@ -2088,7 +2006,7 @@ Parses JSON and extracts a value of Bool type.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractBool(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns a Bool value if it exists, otherwise returns `0`.", {"Bool"}};
@@ -2118,7 +2036,7 @@ Parses JSON and extracts a value of String type.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractString(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns a String value if it exists, otherwise returns an empty string.", {"String"}};
@@ -2147,7 +2065,7 @@ Parses JSON and extracts a value with given ClickHouse data type.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtract(json[, indices_or_keys, ...], return_type)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}},
             {"return_type", "ClickHouse data type to return.", {"String"}}
         };
@@ -2178,7 +2096,7 @@ Parses key-value pairs from a JSON where the values are of the given ClickHouse 
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractKeysAndValues(json[, indices_or_keys, ...], value_type)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}},
             {"value_type", "ClickHouse data type of the values.", {"String"}}
         };
@@ -2209,7 +2127,7 @@ Returns a part of JSON as unparsed string.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractRaw(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns the part of JSON as an unparsed string. If the part does not exist or has a wrong type, an empty string will be returned.", {"String"}};
@@ -2239,7 +2157,7 @@ Returns an array with elements of JSON array, each represented as unparsed strin
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractArrayRaw(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of strings with JSON array elements. If the part is not an array or does not exist, an empty array will be returned.", {"Array(String)"}};
@@ -2269,7 +2187,7 @@ Returns an array of tuples with keys and values from a JSON object. All values a
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractKeysAndValuesRaw(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of tuples with parsed key-value pairs where values are unparsed strings.", {"Array(Tuple(String, String))"}};
@@ -2298,7 +2216,7 @@ Parses a JSON string and extracts the keys.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractKeys(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns an array with the keys of the JSON object.", {"Array(String)"}};
@@ -2331,7 +2249,7 @@ Parses JSON and extracts a value of Int type using case-insensitive key matching
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractIntCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the field. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns the extracted Int value, 0 if not found or cannot be converted.", {"Int64"}};
@@ -2353,7 +2271,7 @@ Parses JSON and extracts a value of UInt type using case-insensitive key matchin
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractUIntCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the field. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {
@@ -2377,7 +2295,7 @@ Parses JSON and extracts a value of Float type using case-insensitive key matchi
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractFloatCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the field. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {
@@ -2401,7 +2319,7 @@ Parses JSON and extracts a boolean value using case-insensitive key matching. Th
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractBoolCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the field. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {
@@ -2425,7 +2343,7 @@ Parses JSON and extracts a string using case-insensitive key matching. This func
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractStringCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the field. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {
@@ -2450,7 +2368,7 @@ Parses JSON and extracts a value of the given ClickHouse data type using case-in
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractCaseInsensitive(json [, indices_or_keys...], return_type)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the field. Keys use case-insensitive matching", {"String", "(U)Int*"}},
             {"return_type", "The ClickHouse data type to extract", {"String"}}
         };
@@ -2473,7 +2391,7 @@ Parses key-value pairs from JSON using case-insensitive key matching. This funct
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractKeysAndValuesCaseInsensitive(json [, indices_or_keys...], value_type)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the object. Keys use case-insensitive matching", {"String", "(U)Int*"}},
             {"value_type", "The ClickHouse data type of the values", {"String"}}
         };
@@ -2495,7 +2413,7 @@ Returns part of the JSON as an unparsed string using case-insensitive key matchi
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractRawCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the field. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {
@@ -2519,7 +2437,7 @@ Returns an array with elements of JSON array, each represented as unparsed strin
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractArrayRawCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the array. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {
@@ -2543,7 +2461,7 @@ Extracts raw key-value pairs from JSON using case-insensitive key matching. This
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractKeysAndValuesRawCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the object. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {
@@ -2567,7 +2485,7 @@ Parses a JSON string and extracts the keys using case-insensitive key matching t
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractKeysCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a `JSON` value, see [`JSON` input](#jsonextract-functions-on-json).", {"String", "JSON"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the object. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {
