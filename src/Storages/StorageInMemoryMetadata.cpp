@@ -157,6 +157,16 @@ UUID StorageInMemoryMetadata::getDefinerID(DB::ContextPtr context) const
 namespace
 {
 
+/// Only the definer (or the profile of a `NONE` view) decides how much a view shows about the rows it hides.
+/// The invoker's value of `sql_security_view_isolation` is removed from the changes it passes to the body, but its
+/// `compatibility` would still change it: a `compatibility` before 26.10 selects `transparent`. Restore the value
+/// the body had before the invoker's changes were applied.
+void keepViewIsolation(Context & body_context, const Field & isolation)
+{
+    if (body_context.getSettingsRef().get("sql_security_view_isolation") != isolation)
+        body_context.setSetting("sql_security_view_isolation", isolation);
+}
+
 /// Custom-key parallel replicas evaluate a user-supplied expression over the body's columns; turn them off there.
 void dropParallelReplicasCustomKey(Context & body_context)
 {
@@ -240,7 +250,9 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
 
     if (sql_security_type == SQLSecurityType::NONE)
     {
+        const Field isolation = new_context->getSettingsRef().get("sql_security_view_isolation");
         new_context->applySettingsChanges(changed_settings);
+        keepViewIsolation(*new_context, isolation);
         if (drop_custom_key)
             dropParallelReplicasCustomKey(*new_context);
     }
@@ -285,8 +297,10 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
             }
         }
 
+        const Field isolation = new_context->getSettingsRef().get("sql_security_view_isolation");
         new_context->clampToSettingsConstraints(changed_settings, SettingSource::QUERY);
         new_context->applySettingsChanges(changed_settings);
+        keepViewIsolation(*new_context, isolation);
         new_context->setSetting("allow_ddl", 1);
         /// After the constraints: the definer's profile must not be able to keep the invoker's key alive.
         if (drop_custom_key)

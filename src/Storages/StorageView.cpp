@@ -838,6 +838,12 @@ bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const Conte
     if (metadata.sql_security_type != SQLSecurityType::DEFINER && metadata.sql_security_type != SQLSecurityType::NONE)
         return false;
 
+    /// The view's own settings decide, not the invoker's: `getSQLSecurityOverriddenContext` keeps the value of the
+    /// definer (or of the profile of a `NONE` view), which is `transparent` with a `compatibility` before 26.10.
+    if (metadata.getSQLSecurityOverriddenContext(context)->getSettingsRef()[Setting::sql_security_view_isolation]
+        == SQLSecurityViewIsolation::TRANSPARENT)
+        return false;
+
     /// A row policy of the invoker on the view itself hides rows too, even though it is applied above the read.
     if (getEffectiveRowPolicyFilter(*this, context))
         return true;
