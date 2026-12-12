@@ -15,7 +15,7 @@ function run()
     expect << EOF
 log_user 0
 set timeout 60
-match_max 100000
+match_max -d 100000
 
 spawn bash -c "$command"
 expect 1
