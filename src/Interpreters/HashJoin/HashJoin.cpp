@@ -411,7 +411,7 @@ struct HashJoin::WaitingBlock
     /// Its part of `DelayedBuild::waiting_key_bytes`.
     size_t key_bytes = 0;
 
-    size_t bytesBeyondStoredBlock() const
+    [[nodiscard]] size_t bytesBeyondStoredBlock() const
     {
         size_t res = 0;
         for (const auto & [_, column] : key_columns)
