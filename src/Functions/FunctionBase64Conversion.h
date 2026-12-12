@@ -42,7 +42,7 @@ struct Base64EncodeTraits
     {
         /// simdutf emits the base64url alphabet ('-' and '_') without padding for the URL variant directly.
         constexpr auto options = (variant == Base64Variant::URL) ? simdutf::base64_url : simdutf::base64_default;
-        return simdutf::binary_to_base64(src.data(), src.size(), reinterpret_cast<char *>(dst), options);
+        return simdutf::get_active_implementation()->binary_to_base64(src.data(), src.size(), reinterpret_cast<char *>(dst), options);
     }
 };
 
@@ -78,7 +78,7 @@ struct Base64DecodeTraits
         constexpr auto options = (variant == Base64Variant::URL) ? simdutf::base64_default_or_url : simdutf::base64_default;
         constexpr auto last_chunk = (variant == Base64Variant::URL) ? simdutf::loose : simdutf::strict;
         simdutf::result res
-            = simdutf::base64_to_binary(src.data(), src.size(), reinterpret_cast<char *>(dst), options, last_chunk);
+            = simdutf::get_active_implementation()->base64_to_binary(src.data(), src.size(), reinterpret_cast<char *>(dst), options, last_chunk);
         if (res.error != simdutf::SUCCESS) [[unlikely]]
         {
             if constexpr (variant == Base64Variant::Normal)
@@ -89,7 +89,7 @@ struct Base64DecodeTraits
                 /// them. This cannot accept anything else that strict rejects: BASE64_EXTRA_BITS is
                 /// only reported after the final chunk passed the completeness and padding checks.
                 if (res.error == simdutf::BASE64_EXTRA_BITS)
-                    res = simdutf::base64_to_binary(src.data(), src.size(), reinterpret_cast<char *>(dst), options, simdutf::loose);
+                    res = simdutf::get_active_implementation()->base64_to_binary(src.data(), src.size(), reinterpret_cast<char *>(dst), options, simdutf::loose);
             }
             else
             {
@@ -114,7 +114,7 @@ struct Base64DecodeTraits
                     padded_src.reserve(src.size() + 1);
                     padded_src = src;
                     padded_src += '=';
-                    res = simdutf::base64_to_binary(padded_src.data(), padded_src.size(), reinterpret_cast<char *>(dst), options, last_chunk);
+                    res = simdutf::get_active_implementation()->base64_to_binary(padded_src.data(), padded_src.size(), reinterpret_cast<char *>(dst), options, last_chunk);
                 }
             }
 

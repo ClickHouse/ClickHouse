@@ -77,7 +77,7 @@ UInt8 isValidUTF8(const UInt8 * data, UInt64 len)
     /// directly, since the ASCII pre-pass below advances only eight bytes per iteration.
     static constexpr UInt64 simdutf_min_len = 64;
     if (len >= simdutf_min_len)
-        return simdutf::validate_utf8_with_errors(reinterpret_cast<const char *>(data), len).error == simdutf::SUCCESS;
+        return simdutf::get_active_implementation()->validate_utf8_with_errors(reinterpret_cast<const char *>(data), len).error == simdutf::SUCCESS;
 #endif
 
     /// A byte with the high bit clear is a complete code point on its own, and UTF-8 is
@@ -95,7 +95,7 @@ UInt8 isValidUTF8(const UInt8 * data, UInt64 len)
     /// rejects at once.
     static constexpr UInt64 simdutf_min_len_after_ascii = 16;
     if (len >= simdutf_min_len_after_ascii)
-        return simdutf::validate_utf8_with_errors(reinterpret_cast<const char *>(data), len).error == simdutf::SUCCESS;
+        return simdutf::get_active_implementation()->validate_utf8_with_errors(reinterpret_cast<const char *>(data), len).error == simdutf::SUCCESS;
 #endif
 
     while (len)
