@@ -1543,13 +1543,19 @@ If both `input_format_allow_errors_num` and `input_format_allow_errors_ratio` ar
     DECLARE(String, input_format_record_errors_file_path, "", R"(
 Path of the file used to record errors while reading text formats (CSV, TSV).
 
-Since version 26.12, the server refuses it where the data is read without a user:
+Since version 26.12, the server refuses it where the data is read without a user, for example:
 
-- streaming engines (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`, ...) consuming in the background;
+- streaming engines (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`) consuming in the background;
 - the sources of dictionaries;
 - queries replayed by `ON CLUSTER`.
 
-Streaming engines can keep the records they cannot parse with their `handle_error_mode` setting set to `stream`.
+To keep the records a streaming engine cannot parse, set its error handling mode to `stream`:
+
+- `kafka_handle_error_mode` for `Kafka`;
+- `rabbitmq_handle_error_mode` for `RabbitMQ`;
+- `nats_handle_error_mode` for `NATS`;
+- `pulsar_handle_error_mode` for `Pulsar`;
+- `handle_error_mode` for `FileLog`.
 )", 0) \
     DECLARE(GeoJSONUnsupportedGeometryHandling, input_format_geojson_unsupported_geometry_handling, FormatSettings::UnsupportedGeometryHandling::Throw, R"(
 Controls what happens when a valid `GeoJSON` geometry type that cannot be represented in ClickHouse's `Geometry` type (such as `GeometryCollection`) must be stored in the `geometry` column while reading `GeoJSON` input.

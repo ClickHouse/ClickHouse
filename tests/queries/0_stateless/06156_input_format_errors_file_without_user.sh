@@ -22,6 +22,9 @@ cleanup()
     ${CLICKHOUSE_CLIENT} -m -q "
         DROP TABLE IF EXISTS mv SYNC;
         DROP TABLE IF EXISTS file_log SYNC;
+        DROP TABLE IF EXISTS dst SYNC;
+        DROP DICTIONARY IF EXISTS dict_no_errors_file;
+        DROP DICTIONARY IF EXISTS dict_errors_file;
         DROP DATABASE IF EXISTS $db SYNC;
         DROP USER IF EXISTS $user;"
     rm -rf "${DATA_DIR:?}"
