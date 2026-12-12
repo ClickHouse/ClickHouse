@@ -93,9 +93,10 @@ MergeTreeReaderWide::MergeTreeReaderWide(
         {
             /// Column was dropped by a pending mutation or invalidated. Don't read stale data;
             auto & kind = column_kinds[i];
-            kind.skipped = isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i);
+            const bool offsets_only = isOnlyNestedLeafDroppedByPendingMutation(i);
+            kind.skipped = (isColumnDroppedByPendingMutation(i) && !offsets_only) || isSystemColumnInvalidated(i);
             if (!kind.skipped)
-                addStreams(columns_to_read[i], serializations[i], kind);
+                addStreams(columns_to_read[i], serializations[i], kind, offsets_only);
             has_columns_read_only_from_part = has_columns_read_only_from_part || kind.read_only_from_part;
             kind.regular = !kind.skipped && !kind.absent_from_part && !kind.read_only_from_part;
             num_regular_columns += kind.regular;
@@ -1054,7 +1055,8 @@ double * MergeTreeReaderWide::avgValueSizeHintSlot(const ResolvedSubstream & res
 void MergeTreeReaderWide::addStreams(
     const NameAndTypePair & name_and_type,
     const SerializationPtr & serialization,
-    ColumnKind & kind)
+    ColumnKind & kind,
+    bool offsets_only)
 {
     bool has_any_stream = false;
     bool has_all_streams = true;
@@ -1077,6 +1079,19 @@ void MergeTreeReaderWide::addStreams(
         }
 
         auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), storage_settings);
+        /// Only the outermost sizes are shared with the sibling members of the `Nested`. The sizes nested deeper
+        /// (an array inside a tuple or an array) belong to the dropped leaf and must not be read.
+        if (offsets_only)
+        {
+            bool is_sizes_stream = !substream_path.empty()
+                && (substream_path.back().type == ISerialization::Substream::ArraySizes
+                    || (substream_path.size() == 2 && substream_path[0].type == ISerialization::Substream::NamedOffsets));
+            bool is_outer_sizes = is_sizes_stream
+                && std::none_of(substream_path.begin(), substream_path.end(),
+                    [](const auto & elem) { return elem.type == ISerialization::Substream::ArrayElements; });
+            if (!is_outer_sizes)
+                stream_name.reset();
+        }
 
         /// Resolved for the callbacks of `readData` whether the part has the file or not: a missing file is an answer too.
         /// A stream shared by several substreams of the column is enumerated more than once and resolved the same.
@@ -1482,7 +1497,7 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsImpl(size_t num_columns,
         DeserializeBinaryBulkStateMap deserialize_state_map;
         for (size_t pos = 0; pos < num_columns; ++pos)
         {
-            if (isColumnDroppedByPendingMutation(pos) || isSystemColumnInvalidated(pos))
+            if (column_kinds[pos].skipped)
                 continue;
 
             try

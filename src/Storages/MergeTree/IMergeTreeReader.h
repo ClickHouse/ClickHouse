@@ -203,6 +203,10 @@ protected:
     const ColumnsDescription & part_columns;
     /// Actual column names and types of columns in part, which may differ from table metadata.
     NamesAndTypes columns_to_read;
+
+    /// For each column of `columns_to_read`: the requested column names a `Nested` leaf dropped by a pending mutation.
+    /// It differs from the column in the part for the size subcolumn of a leaf (`n.d.size0` is read as `n.size0`).
+    std::vector<bool> requested_nested_leaf_dropped;
     /// Actual serialization of columns in part.
     Serializations serializations;
     SerializationByName serializations_of_full_columns;
@@ -247,6 +251,20 @@ protected:
     /// by a pending mutation that hasn't been applied to this part yet.
     /// Such columns should not be read from the part; defaults should be used instead.
     [[nodiscard]] bool isColumnDroppedByPendingMutation(size_t pos) const;
+
+    /// Same as `AlterConversions::isColumnDropped`, but also checks the `Nested` leaf when @column is read as a subcolumn
+    /// of its parent. alter_conversions must not be null.
+    [[nodiscard]] bool isColumnOrNestedLeafDropped(const NameAndTypePair & column) const;
+
+    /// A subcolumn (`n.d.size0`) of a leaf dropped under its name in the part. alter_conversions must not be null.
+    [[nodiscard]] bool isRequestedSubcolumnOfDroppedLeaf(const NameAndTypePair & column) const;
+
+    /// The `Nested` leaf check of `isColumnOrNestedLeafDropped` alone. alter_conversions must not be null.
+    [[nodiscard]] bool isNestedLeafDropped(const NameAndTypePair & column) const;
+
+    /// Returns true if the column at position @pos is dropped by a pending mutation only as a `Nested` leaf. Its data is
+    /// stale, but its offsets are shared with the other leaves, so a reader that can read nothing else still reads them.
+    [[nodiscard]] bool isOnlyNestedLeafDroppedByPendingMutation(size_t pos) const;
 
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
     [[nodiscard]] bool isSystemColumnInvalidated(size_t pos) const;

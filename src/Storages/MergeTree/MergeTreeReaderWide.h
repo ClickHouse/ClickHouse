@@ -187,11 +187,13 @@ private:
 
     struct ColumnKind;
 
-    /// Open the streams of a column that is read, and classify it in `kind`.
+    /// Open the streams of a column that is read, and classify it in `kind`. With `offsets_only` only the array sizes
+    /// are taken from the part, as for a column the part lacks.
     void addStreams(
         const NameAndTypePair & name_and_type,
         const SerializationPtr & serialization,
-        ColumnKind & kind);
+        ColumnKind & kind,
+        bool offsets_only = false);
 
     /// Only the part's own serialization tells a stream it lacks by design from a subcolumn its type lacks.
     bool isReadWithTypeInPart(const NameAndTypePair & name_and_type) const;

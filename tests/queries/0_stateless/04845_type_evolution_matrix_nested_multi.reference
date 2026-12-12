@@ -23,13 +23,13 @@ Array(String)	1
 -- multi wide: diverged subcolumn, missing subcolumn, untouched member
 [0,0]	2	[10,20]
 -- multi wide: missing member, diverged subcolumn
-['s1','s2']	[0,0]
+['','']	[0,0]
 -- multi wide: diverged subcolumn, missing member
-[0,0]	['s1','s2']
+[0,0]	['','']
 -- multi wide: missing subcolumn, diverged member, untouched member
 2	['a','b']	[10,20]
 -- multi wide: diverged member, missing member, untouched subcolumn
-['a','b']	['s1','s2']	2
+['a','b']	['','']	2
 -- multi2 compact first member: part column types
 Array(String)	1
 -- multi2 compact second member: part column types

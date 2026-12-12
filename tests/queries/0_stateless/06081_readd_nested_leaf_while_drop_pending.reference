@@ -1,0 +1,27 @@
+while the drop is pending	1		['a','b']	['','']	
+no sibling is read	1		['','']
+arrayJoin	2
+after it materialized	1		['a','b']	['','']	
+tuple, while the drop is pending	['a','b']	[('',[]),('',[])]
+tuple, no sibling is read	[('',[]),('',[])]
+tuple, after it materialized	['a','b']	[('',[]),('',[])]
+only leaf, while the drop is pending	[]
+only leaf, size subcolumn	0	0
+only leaf, length to subcolumn	0	0
+only leaf, empty to subcolumn	1
+only leaf, after it materialized	[]
+only leaf, size subcolumn after it materialized	0	0
+all leaves, while the drop is pending	[]	[]
+all leaves, after it materialized	[]	[]
+scalar sibling, while the drop is pending	[]
+scalar sibling, length to subcolumn	0
+scalar sibling, after it materialized	[]
+size, optimize_functions_to_subcolumns = 0	2
+size, optimize_functions_to_subcolumns = 1	2
+empty	0
+size first	2	['a','b']
+size last	['a','b']	2
+converted sibling, while the mutations are pending	[]
+converted sibling, after they materialized	[]
+sibling converted to an array, while the mutations are pending	[]	[]
+sibling converted to an array, after they materialized	[]	[]
