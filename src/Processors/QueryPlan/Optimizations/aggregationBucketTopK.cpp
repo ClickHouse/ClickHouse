@@ -7,6 +7,8 @@
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 
+#include <algorithm>
+
 namespace DB::QueryPlanOptimizations
 {
 
@@ -50,9 +52,11 @@ bool isThresholdTopKValueType(MergedValueBound bound, const DataTypePtr & type)
 
 size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings & settings)
 {
-    /// The shape: Limit over Sorting (with a pushed-down limit, by one plain column) over zero
-    /// or more pass-through expressions over a final aggregation, and the sort column is one of
-    /// the aggregation's outputs. Serves two optimizations: the top-K threshold merge, for any
+    /// The shape: Limit over Sorting (with a pushed-down limit) over zero or more pass-through
+    /// expressions over a final aggregation, and the first sort column is one of the aggregation's
+    /// outputs. More sort columns after it only order the groups that tie by the first one, which
+    /// the selection by a count in the descending order serves by keeping the ties (see below); the other
+    /// optimizations need the first column to be the only one. Serves two optimizations: the top-K threshold merge, for any
     /// aggregate with a declared merged-value bound, and the bucket-local Top-K conversion, for
     /// the output of the aggregation's lone `count`, `uniqExact` or `uniqExactIf`. `HAVING`,
     /// `WITH TOTALS`, `LIMIT BY` and windows sit between the aggregation and the sorting as their
@@ -78,8 +82,15 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
         return 0;
 
     const auto & description = sorting->getSortDescription();
-    if (description.size() != 1 || description.front().with_fill)
+    if (description.empty() || std::ranges::any_of(description, [](const auto & sort_column) { return sort_column.with_fill; }))
         return 0;
+
+    /// With more sort columns, the limit takes the groups that tie by the first one in the order of the rest.
+    /// A group can be in the result only if its value of the first column is not worse than the n-th best one,
+    /// whatever the rest are, so the selection stays exact if it keeps every group that ties at its boundary
+    /// instead of any n best groups. Only the selection by a `count` in the descending order does that
+    /// (see `Aggregator::Params::bucket_top_k_keeps_ties`).
+    const bool keeps_ties = description.size() > 1;
 
     String column = description.front().column_name;
     const bool ascending = description.front().direction > 0;
@@ -136,7 +147,7 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
         /// collection).
         /// The in-order aggregation never runs the threshold merge (see `AggregatingStep::applyOrder`,
         /// which also drops it when the order is applied after this pass).
-        if (!description.front().collator && !aggregating->inOrder() && !has_low_cardinality_key)
+        if (!keeps_ties && !description.front().collator && !aggregating->inOrder() && !has_low_cardinality_key)
         {
             const auto bound = aggregate.function->getMergedValueBound();
             /// The `Subadditive` bound serves only the descending order. It is one-sided (see
@@ -176,6 +187,14 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
         const bool lone_count = name == "count" && aggregate.parameters.empty();
         const bool distinct_count = (name == "uniqExact" || name == "uniqExactIf") && aggregate.parameters.empty()
             && WhichDataType(function.getResultType()).isUInt64();
+        /// Of the selections, only the one by a `count` keeps the ties. The one by `uniqExact` destroys the states of
+        /// the losers while it scans, so it could not give a bucket up when most of its groups tie.
+        /// And only in the descending order. The smallest count is usually shared by a large part of the groups,
+        /// so in the ascending order the buckets would be given up, with nothing in return for what the aggregation
+        /// does to prune by the count.
+        if (keeps_ties && (!lone_count || ascending))
+            return 0;
+
         if (!lone_count && !distinct_count)
         {
             /// Any other rank with an ordered result is selected by that result, compared like the sort without its
@@ -204,7 +223,7 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
         if (settings.make_distributed_plan)
             return 0;
 
-        aggregating->enableBucketTopK(n, ascending, i);
+        aggregating->enableBucketTopK(n, ascending, i, keeps_ties);
         return 0;
     }
 

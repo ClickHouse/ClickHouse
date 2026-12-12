@@ -3605,11 +3605,17 @@ Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
     }
 
     AggregatedChunks chunks;
-    if (final && params.bucket_top_k && !method.data.impls[bucket].empty())
+    if (final && params.bucket_top_k && !method.data.impls[bucket].empty()
+        && !bucket_top_k_ties_given_up.load(std::memory_order_relaxed))
     {
-        chunks.push_back(
-            convertOneBucketToChunkTopK(method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold));
-        return chunks;
+        /// A selection that keeps the ties gives up on a bucket where too many groups tie (see
+        /// `Params::bucket_top_k_min_groups_per_tie`). It leaves the bucket as it was, and the bucket converts as usual.
+        if (auto selected = convertOneBucketToChunkTopK(
+                method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold))
+        {
+            chunks.push_back(std::move(*selected));
+            return chunks;
+        }
     }
 
     /// The dataflow statistics (`untruncated_keys`) describe the conversion of every group, so the bucket converts as usual.
@@ -3669,7 +3675,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
 /// time, so this overload is needed for the set instantiation to exist; it is never reached.
 template <typename Method>
 requires SetAggregationMethod<Method>
-Aggregator::AggregatedChunk
+std::optional<Aggregator::AggregatedChunk>
 Aggregator::convertOneBucketToChunkTopK(Method &, Arena *, Arenas &, Int32, UntruncatedAggregationKeys *, bool, std::optional<UInt64>) const
 {
     throw Exception(ErrorCodes::LOGICAL_ERROR, "The bucket-local Top-K conversion does not support set methods");
@@ -3677,7 +3683,7 @@ Aggregator::convertOneBucketToChunkTopK(Method &, Arena *, Arenas &, Int32, Untr
 
 template <typename Method>
 requires MapAggregationMethod<Method>
-Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopK(
+std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkTopK(
     Method & method,
     Arena * arena,
     Arenas & pools_for_output,
@@ -3695,7 +3701,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopK(
 
 template <bool finalized_rank, typename Method>
 requires MapAggregationMethod<Method>
-Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
+std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkTopKImpl(
     Method & method,
     Arena * arena,
     Arenas & pools_for_output,
@@ -3706,14 +3712,15 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
 {
     auto & data = method.data.impls[bucket];
     chassert(params.bucket_top_k_rank_index < params.aggregates_size);
-    ProfileEvents::increment(ProfileEvents::AggregationBucketTopKConversions);
 
     /// One selection pass with a bounded heap: the rank is read straight from the state (the inline table value for
     /// simple count, the count state's UInt64, or the result of `uniqExact` finalized from its state, see
     /// `finalizeBucketTopKRank`), so no group is finalized as a whole to be ranked, and the state pointers are chased
     /// exactly once - a second full pass over the bucket costs more than the whole materialization it saves. The heap
     /// keeps the first-seen cells on boundary ties, which is exact for LIMIT semantics: any correct top set is valid,
-    /// and the sorter above orders it.
+    /// and the sorter above orders it. When the order has more keys (`bucket_top_k_keeps_ties`), the sorter chooses
+    /// among the ties, so the cells that tie with the worst kept one are kept as well, in a list beside the heap,
+    /// and a bucket with too many of them is not selected from at all.
     const size_t rank_offset = offsets_of_aggregate_states[params.bucket_top_k_rank_index];
     /// A lone `count` keeps the count in the cell itself, so its groups have no states to read or destroy.
     const bool inline_count = !finalized_rank && bucket_top_k_rank == BucketTopKRank::InlineCount;
@@ -3770,10 +3777,27 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
     /// A finalized rank is the result of a `uniqExact` state, which owns its set, so every loser has a state to destroy:
     /// the scan destroys it and nulls the cell as soon as it rejects the cell, or evicts it from the heap, while the
     /// state is in the cache, instead of a second pass over the bucket that chases every state pointer again.
-    std::vector<Candidate> top;
+    VectorWithMemoryTracking<Candidate> top;
     top.reserve(std::min(params.bucket_top_k, data.size()));
+    /// With `bucket_top_k_keeps_ties`: the cells that the full heap has rejected or evicted, whose rank equals that
+    /// of the root. They lose all together when the root gets a better rank. Only a count rank keeps the ties
+    /// (see `tryPushBucketTopKIntoAggregation`): its scan destroys nothing, so it can stop at any cell.
+    const bool keeps_ties = params.bucket_top_k_keeps_ties;
+    chassert(!keeps_ties || !finalized_rank);
+    VectorWithMemoryTracking<Candidate> ties;
+    /// The list costs more than it saves when a large part of the bucket ties: every tied cell is copied to it and
+    /// then read back, and all of them are output anyway. Past this many ties the scan stops selecting.
+    const size_t max_ties = std::max(params.bucket_top_k, data.size() / Params::bucket_top_k_min_groups_per_tie);
+    bool too_many_ties = false;
+    const auto keep_tie = [&](const Candidate & candidate)
+    {
+        ties.push_back(candidate);
+        too_many_ties = ties.size() > max_ties;
+    };
     const auto offer = [&](UInt64 value, const TableKey & key, AggregateDataPtr * mapped)
     {
+        if (too_many_ties)
+            return;
         /// A cell ranked worse than the threshold has `bucket_top_k` groups ahead of it in the output of the
         /// other conversions (see `convertOneBucketToChunk`), so it loses like a cell the full heap rejects.
         if (top_k_threshold && better(*top_k_threshold, value))
@@ -3790,10 +3814,21 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         else if (better(value, top.front().value))
         {
             std::pop_heap(top.begin(), top.end(), worse_first);
+            Candidate & evicted = top.back();
+            /// After the pop, the root is the worst of the cells that stay in the heap. The evicted cell ties with
+            /// it and is kept, or it loses, and the cells that tied with it lose too.
+            if (keeps_ties && top.size() > 1 && top.front().value == evicted.value)
+                keep_tie(evicted);
+            else
+                ties.clear();
             if constexpr (finalized_rank)
-                discard(top.back().mapped);
-            top.back() = {value, key, mapped};
+                discard(evicted.mapped);
+            evicted = {value, key, mapped};
             std::push_heap(top.begin(), top.end(), worse_first);
+        }
+        else if (keeps_ties && value == top.front().value)
+        {
+            keep_tie({value, key, mapped});
         }
         else if constexpr (finalized_rank)
         {
@@ -3824,6 +3859,8 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
             /*skip_key_prefetch=*/ !key_bytes_meter,
             [&](const auto & key, auto & mapped)
             {
+                if (too_many_ties)
+                    return;
                 account_key_bytes(key);
                 offer(getInlineCountState(mapped), key, &mapped);
             });
@@ -3862,6 +3899,8 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         data.forEachValue(
             [&](const auto & key, auto & mapped)
             {
+                if (too_many_ties)
+                    return;
                 account_key_bytes(key);
                 for (size_t line = 0; line < rank_state_bytes; line += CH_CACHE_LINE_SIZE)
                     __builtin_prefetch(mapped + rank_offset + line);
@@ -3875,11 +3914,25 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
             offer_pending(pending[i % state_prefetch_distance]);
     }
 
+    /// Nothing was moved or destroyed so far: a count rank destroys the losers after the scan. The bucket is as it
+    /// was, and the caller converts all of it.
+    if (too_many_ties)
+    {
+        if (data.size() >= Params::bucket_top_k_min_groups_to_give_up_all)
+            bucket_top_k_ties_given_up.store(true, std::memory_order_relaxed);
+        return std::nullopt;
+    }
+    ProfileEvents::increment(ProfileEvents::AggregationBucketTopKConversions);
+
     if (untruncated_keys)
     {
         untruncated_keys->bytes = key_bytes_meter->getBytes();
         untruncated_keys->sample_columns = key_bytes_meter->detachSample();
     }
+
+    /// The cells that tie with the worst kept one are output with the heap: from here on they are winners like it.
+    top.insert(top.end(), ties.begin(), ties.end());
+    ties = {};
 
     const size_t keep = top.size();
     auto out_cols = prepareOutputBlockColumns(params, aggregate_functions, key_types, aggregate_state_types, pools_for_output, /*final=*/true, keep);

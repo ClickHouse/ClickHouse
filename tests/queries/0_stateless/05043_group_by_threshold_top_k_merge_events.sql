@@ -87,7 +87,9 @@ SELECT k, max(toString(u)) AS m FROM threshold_top_k_events GROUP BY k ORDER BY 
 -- HAVING sits between the aggregation and the sort as a filter step.
 SELECT k, count() AS c FROM threshold_top_k_events GROUP BY k HAVING c > 1 ORDER BY c DESC LIMIT 10
     SETTINGS log_comment = '05043_ttkm_k_having' FORMAT Null;
--- More than one ORDER BY column: dropped boundary ties would break the tiebreaker.
+-- More than one ORDER BY column: the threshold merge is not used, because the boundary ties that it
+-- drops would break the tiebreaker. The selection inside the buckets keeps the ties in this case,
+-- but here most of the groups of a bucket tie, and such a bucket is converted as usual.
 SELECT k, count() AS c FROM threshold_top_k_events GROUP BY k ORDER BY c DESC, k ASC LIMIT 10
     SETTINGS log_comment = '05043_ttkm_l_two_columns' FORMAT Null;
 -- The extremum bounds against the direction of the extremum: the merged value of a group is

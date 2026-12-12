@@ -192,6 +192,23 @@ public:
         size_t bucket_top_k = 0;
         bool bucket_top_k_ascending = false;
         size_t bucket_top_k_rank_index = 0;
+        /// Set when the order has more keys after the count (`ORDER BY count() DESC, key LIMIT n`). The limit
+        /// then chooses among the groups that tie at its boundary by the rest of the keys, so not any n best
+        /// groups are a correct answer: the selection keeps every group whose count equals the worst kept one,
+        /// and a group is dropped only when n groups have a strictly better count. The thresholds and the count
+        /// bins of the adaptive aggregation already compare this way. What relies on an arbitrary choice among
+        /// the ties stands down: the count-first units of the adaptive merge.
+        /// Only for a rank that is a `count`, and only in the descending order: an ascending order settles,
+        /// which is such a choice as well, and its ties are usually a large part of the groups.
+        bool bucket_top_k_keeps_ties = false;
+        /// The selection that keeps the ties copies every tied group aside, which costs more than converting the
+        /// bucket as usual when a large part of it ties (all the groups of `GROUP BY` by a unique key have the
+        /// count 1). A bucket is selected from only while it has at least this many groups per tied one,
+        /// or no more ties than `bucket_top_k`; otherwise it converts as usual.
+        static constexpr size_t bucket_top_k_min_groups_per_tie = 8;
+        /// A bucket this large that was given up tells the same about the other buckets
+        /// (see `Aggregator::bucket_top_k_ties_given_up`). A smaller one decides only for itself.
+        static constexpr size_t bucket_top_k_min_groups_to_give_up_all = 8192;
 
         /// Like `bucket_top_k`, for a rank it cannot read as a count: each bucket keeps its n best groups by the rank's
         /// finalized result, compared like the sort without a collation. The adaptive aggregation does not prune by it.
@@ -954,6 +971,12 @@ private:
 
     /// Set when `Params::bucket_top_k` is.
     BucketTopKRank bucket_top_k_rank = BucketTopKRank::InlineCount;
+
+    /// Set when the selection that keeps the ties gave up on a bucket of at least
+    /// `Params::bucket_top_k_min_groups_to_give_up_all` groups (see `Params::bucket_top_k_min_groups_per_tie`).
+    /// The buckets are samples of the same groups, taken by the hash of the key, so the rest of them would be given up
+    /// as well: they convert as usual, without the scan that would find it out again.
+    mutable std::atomic<bool> bucket_top_k_ties_given_up{false};
 
     /// The smallest rank that a group can have by the aggregate of `Params::bucket_top_k`, where an ascending
     /// top-K settles (see `AdaptiveTopKThreshold`). Set when `Params::bucket_top_k` is.
@@ -1915,10 +1938,12 @@ private:
     /// The bucket-local Top-K conversion (see `Params::bucket_top_k`): materializes only the
     /// bucket's n best cells by their rank count and destroys the rest, so the sorter
     /// upstream receives at most 256 * n candidate rows instead of every group. It also drops the cells
-    /// ranked worse than `top_k_threshold` (see `convertOneBucketToChunk`).
+    /// ranked worse than `top_k_threshold` (see `convertOneBucketToChunk`). With `Params::bucket_top_k_keeps_ties`
+    /// it outputs the cells that tie with the worst of the n as well, or nothing: it returns no chunk and leaves
+    /// the bucket untouched when too many cells tie (see `Params::bucket_top_k_min_groups_per_tie`).
     template <typename Method>
     requires MapAggregationMethod<Method>
-    AggregatedChunk convertOneBucketToChunkTopK(
+    std::optional<AggregatedChunk> convertOneBucketToChunkTopK(
         Method & method,
         Arena * arena,
         Arenas & pools_for_output,
@@ -1931,7 +1956,7 @@ private:
     /// functions at all. This overload exists only because the call site tests it at run time.
     template <typename Method>
     requires SetAggregationMethod<Method>
-    AggregatedChunk convertOneBucketToChunkTopK(
+    std::optional<AggregatedChunk> convertOneBucketToChunkTopK(
         Method & method,
         Arena * arena,
         Arenas & pools_for_output,
@@ -1946,7 +1971,7 @@ private:
     /// grow the binary for no faster scan.
     template <bool finalized_rank, typename Method>
     requires MapAggregationMethod<Method>
-    AggregatedChunk convertOneBucketToChunkTopKImpl(
+    std::optional<AggregatedChunk> convertOneBucketToChunkTopKImpl(
         Method & method,
         Arena * arena,
         Arenas & pools_for_output,

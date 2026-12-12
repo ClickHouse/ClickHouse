@@ -1435,8 +1435,9 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
     /// A top-K by a count among other aggregates keeps only each unit's best groups by the count in the final
     /// conversion, so the other aggregate states of the rest of the groups would be built for nothing: a count-first
     /// unit counts its groups first and builds the states of its best groups only (see below). A merge that collects
-    /// the statistics needs every group converted.
-    const bool count_first = MapAggregationMethod<Method> && final && params.bucket_top_k
+    /// the statistics needs every group converted. The selection of a count-first unit takes any `bucket_top_k`
+    /// best groups, so a top-K that keeps the ties merges its units as usual, and the conversion selects.
+    const bool count_first = MapAggregationMethod<Method> && final && params.bucket_top_k && !params.bucket_top_k_keeps_ties
         && bucket_top_k_rank == BucketTopKRank::CountState && !updater;
     /// With a descending order, a count-first unit keeps its best groups up to date while it counts them. An ascending
     /// order cannot be kept this way, so a pass over the counted groups selects them.
