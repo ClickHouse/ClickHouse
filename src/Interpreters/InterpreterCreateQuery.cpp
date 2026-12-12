@@ -4620,7 +4620,7 @@ void checkAccessToReadsOfQueryTree(const QueryTreeNodePtr & query_tree, const Co
         QueryTreeNodePtr node = std::move(nodes.back());
         nodes.pop_back();
 
-        /// An inlined view reads its tables under its own security.
+        /// An inlined view is authorized as the view: the analyzer inlines only a view the user may read whole.
         if (const auto * query_node = node->as<QueryNode>(); query_node && query_node->getContext()->isViewInnerQuery())
             continue;
         if (const auto * union_node = node->as<UnionNode>(); union_node && union_node->getContext()->isViewInnerQuery())
@@ -4667,8 +4667,24 @@ void checkAccessToReadsOfQueryTree(const QueryTreeNodePtr & query_tree, const Co
             const auto & unresolved_indexes = table_function_node->getUnresolvedArgumentIndexes();
             const auto & arguments = table_function_node->getArguments().getNodes();
             for (size_t i = 0; i < arguments.size(); ++i)
+            {
                 if (std::find(unresolved_indexes.begin(), unresolved_indexes.end(), i) == unresolved_indexes.end())
+                {
                     nodes.push_back(arguments[i]);
+                    continue;
+                }
+
+                /// The hosts run a query argument too, e.g. of `view` or `viewIfPermitted`, though the analyzer leaves it unresolved.
+                if (!arguments[i]->as<QueryNode>() && !arguments[i]->as<UnionNode>())
+                    continue;
+                ASTPtr argument_ast = arguments[i]->toAST();
+                if (const auto * subquery = argument_ast->as<ASTSubquery>())
+                    argument_ast = subquery->children.at(0);
+                InterpreterSelectQueryAnalyzer argument_interpreter(
+                    argument_ast, context, SelectQueryOptions(QueryProcessingStage::Complete, 1).analyze().allowCompoundTableIdentifierQualification());
+                checkAccessToReadsOfQueryTree(argument_interpreter.getQueryTree(), context);
+                argument_interpreter.getSampleBlock();
+            }
             for (const auto & child : node->getChildren())
                 if (child && child != table_function_node->getArgumentsNode())
                     nodes.push_back(child);
@@ -4708,6 +4724,14 @@ void checkAccessToReadsOfQueryTree(const QueryTreeNodePtr & query_tree, const Co
 
         const auto & column_names = columns_by_table_expression[table_expression.get()];
         checkAccessRights(storage, storage_id, storage_snapshot, Names(column_names.begin(), column_names.end()), context);
+        if (storage_id.hasDatabase())
+            if (auto row_policy_filter = context->getRowPolicyFilter(
+                    storage_id.getDatabaseName(), storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
+                row_policy_filter && !row_policy_filter->isAlwaysTrue())
+                throw Exception(ErrorCodes::ACCESS_DENIED,
+                    "Cannot populate a table ON CLUSTER from table {} because a row policy applies to it. "
+                    "The hosts read it without the user, so the policy cannot filter its rows",
+                    storage_id.getNameForLogs());
     }
 }
 
