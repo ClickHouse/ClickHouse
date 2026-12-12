@@ -95,12 +95,12 @@ InputFormatErrorsLogger::InputFormatErrorsLogger(const ContextPtr & context) : m
     write_buf = std::make_shared<WriteBufferFromFile>(errors_file_path);
 
     header = Block{
-        {std::make_shared<DataTypeDateTime>(), "time"},
-        {std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "database"},
-        {std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "table"},
-        {std::make_shared<DataTypeUInt32>(), "offset"},
-        {std::make_shared<DataTypeString>(), "reason"},
-        {std::make_shared<DataTypeString>(), "raw_data"}};
+        {make_intrusive<DataTypeDateTime>(), "time"},
+        {make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "database"},
+        {make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "table"},
+        {make_intrusive<DataTypeUInt32>(), "offset"},
+        {make_intrusive<DataTypeString>(), "reason"},
+        {make_intrusive<DataTypeString>(), "raw_data"}};
     errors_columns = header.cloneEmptyColumns();
 
     writer = context->getOutputFormat(output_format, *write_buf, header);

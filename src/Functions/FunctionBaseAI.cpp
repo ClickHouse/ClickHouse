@@ -294,8 +294,7 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "AI function requires credentials: pass 'credentials' in the parameter map or set the default-credentials setting");
 
-    context->checkAccess(AccessType::NAMED_COLLECTION, credentials);
-    const auto & collection = NamedCollectionFactory::instance().get(credentials);
+    const auto & collection = NamedCollectionFactory::instance().get(credentials, context);
     if (!context->getServerSettings()[ServerSetting::ai_function_allow_sql_named_collections]
         && collection->getSourceId() != NamedCollection::SourceId::CONFIG)
         throw Exception(ErrorCodes::ACCESS_DENIED,
@@ -324,6 +323,10 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "AI named collection '{}' has a malformed endpoint", credentials);
     }
+
+    if (endpoint_uri.getScheme() != "http" && endpoint_uri.getScheme() != "https")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "AI named collection '{}' has an endpoint with an unsupported scheme, expected 'http' or 'https'", credentials);
 
     context->getRemoteHostFilter().checkURL(endpoint_uri);
 
@@ -396,7 +399,7 @@ void FunctionBaseAI::insertProcessedResult(IColumn & column, const String & proc
 
 void FunctionBaseAI::checkHasUser(const ContextPtr & context)
 {
-    if (context->getUserID())
+    if (context->getUserID() && !context->isBackgroundContext())
         return;
 
     /// A background operation is retried, and its failure is visible only in the logs and system tables.

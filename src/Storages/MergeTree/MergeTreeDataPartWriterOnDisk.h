@@ -201,7 +201,9 @@ private:
     void initPrimaryIndex();
 
     virtual void fillIndexGranularity(size_t index_granularity_for_block, size_t rows_in_block) = 0;
-    void calculateAndSerializePrimaryIndexRow(const Block & index_block, size_t row);
+    void serializePrimaryIndexRow(const Block & index_block, size_t row);
+    /// Into `index_columns`, the server's: the caller holds `ServerOwnedMemoryScope` and the parts arena.
+    void savePrimaryIndexRowInMemory(const Block & index_block, size_t row);
 
     struct ExecutionStatistics
     {
