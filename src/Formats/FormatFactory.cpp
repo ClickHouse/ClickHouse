@@ -296,6 +296,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.parquet.bloom_filter_bits_per_value = settings[Setting::output_format_parquet_bloom_filter_bits_per_value];
     format_settings.parquet.bloom_filter_flush_threshold_bytes = settings[Setting::output_format_parquet_bloom_filter_flush_threshold_bytes];
     format_settings.parquet.local_read_min_bytes_for_seek = settings[Setting::input_format_parquet_local_file_min_bytes_for_seek];
+    format_settings.parquet.adaptive_remote_min_bytes_for_seek = settings[Setting::input_format_parquet_adaptive_remote_min_bytes_for_seek];
     format_settings.parquet.filesystem_cache_min_bytes_for_seek = settings[Setting::input_format_parquet_filesystem_cache_min_bytes_for_seek];
     format_settings.parquet.filesystem_cache_min_column_chunk_bytes_for_page_read
         = settings[Setting::input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read];

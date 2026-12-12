@@ -401,13 +401,14 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     if (file_size <= 8)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Parquet file too short: {} bytes", file_size);
 
-    /// A second read of a local file or a locally cached tail is cheap; elsewhere one adaptive-size read usually covers the footer.
+    /// A second read of a local file or a locally cached tail is cheap; elsewhere one adaptive-size read (less where requests are
+    /// cheap) usually covers the footer.
     if (footer_read_size == 0)
     {
         const size_t adaptive_read_size = std::min(file_size, std::clamp<size_t>(file_size / 100, 128ul << 10, 2ul << 20));
         const bool second_read_is_cheap = prefetcher.isLocalFile()
             || prefetcher.isRangeCachedLocally(file_size - adaptive_read_size, adaptive_read_size);
-        footer_read_size = second_read_is_cheap ? 64ul << 10 : adaptive_read_size;
+        footer_read_size = second_read_is_cheap ? 64ul << 10 : prefetcher.remoteFooterReadSize(adaptive_read_size);
     }
     /// The read must cover at least the 8-byte trailer (metadata size + magic) so the offsets below
     /// don't underflow; an explicit `footer_read_size` smaller than that is bumped up to 8.

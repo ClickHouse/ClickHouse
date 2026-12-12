@@ -227,7 +227,8 @@ void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
             });
 
         auto new_reader = std::make_unique<Parquet::ReadManager>();
-        new_reader->reader.prefetcher.init(in, read_options, parser_shared_resources);
+        auto & ext = *static_cast<Parquet::SharedResourcesExt *>(parser_shared_resources->opaque.get());
+        new_reader->reader.prefetcher.init(in, read_options, parser_shared_resources, /*is_cancelled=*/ nullptr, &ext.remote_read_cost_model);
         /// The code that split the file into buckets may have parsed the footer already.
         const bool has_bucket_footer = buckets_to_read && buckets_to_read->file_footer;
         auto load_footer = [&]
