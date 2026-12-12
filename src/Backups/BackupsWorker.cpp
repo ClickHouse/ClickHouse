@@ -596,7 +596,9 @@ struct BackupsWorker::BackupStarter
         if (process_list_element)
         {
             process_list_element_holder = process_list_element->getProcessListEntry();
-            process_list_element->keepMemoryReservationUntilDestroyed();
+            /// An ON CLUSTER initiator runs no pipelines, and its reservation could block the admission of its own host's query.
+            if (!on_cluster || is_internal_backup)
+                process_list_element->keepMemoryReservationUntilDestroyed();
         }
     }
 
@@ -1262,7 +1264,9 @@ struct BackupsWorker::RestoreStarter
         if (process_list_element)
         {
             process_list_element_holder = process_list_element->getProcessListEntry();
-            process_list_element->keepMemoryReservationUntilDestroyed();
+            /// An ON CLUSTER initiator runs no pipelines, and its reservation could block the admission of its own host's query.
+            if (!on_cluster || is_internal_restore)
+                process_list_element->keepMemoryReservationUntilDestroyed();
         }
     }
 
