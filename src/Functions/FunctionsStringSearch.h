@@ -143,8 +143,8 @@ NO_INLINE void expandResultsOfEnumHaystack(
 }
 
 /// Returns the number of the first row whose stored code of an `Enum` has no name: the code is outside of
-/// `value_to_index` or its slot holds `undefined_index` (see `buildEnumHaystackDictionary`).
-/// Returns `rows` if every code has a name.
+/// `value_to_index` or its slot holds `undefined_index` (see `buildEnumHaystackDictionary`; its last slot must
+/// hold `undefined_index`). Returns `rows` if every code has a name.
 ///
 /// It is a function of its own that is not inlined, and what it reads is passed by value, for the same reason as
 /// `expandResultsOfEnumHaystack`. As a part of `executeImpl`, next to the call that reports the code, the loop had
@@ -159,12 +159,27 @@ NO_INLINE size_t findEnumCodeWithoutName(
     Int64 min_value,
     UInt32 undefined_index)
 {
-    for (size_t i = 0; i < rows; ++i)
+    const size_t last_slot = value_to_index_size - 1;
+    const auto index_of = [&](EnumValue value)
     {
-        /// A code below `min_value` gives a large number, so one comparison checks both bounds.
-        const size_t shifted = static_cast<size_t>(static_cast<Int64>(enum_data[i]) - min_value);
-        if (shifted >= value_to_index_size || value_to_index[shifted] == undefined_index)
-            return i;
+        /// A code below `min_value` wraps around to a value above `last_slot`.
+        const size_t shifted = static_cast<size_t>(static_cast<Int64>(value) - min_value);
+        return value_to_index[std::min(shifted, last_slot)];
+    };
+
+    /// The indices of the names are below 65536, so the bitwise OR of all of them is
+    /// `undefined_index` only if one of them is. This loop has no branches.
+    UInt32 all_indices = 0;
+    for (size_t i = 0; i < rows; ++i)
+        all_indices |= index_of(enum_data[i]);
+
+    if (all_indices == undefined_index)
+    {
+        for (size_t i = 0; i < rows; ++i)
+        {
+            if (index_of(enum_data[i]) == undefined_index)
+                return i;
+        }
     }
     return rows;
 }
@@ -216,6 +231,13 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    [[nodiscard]] bool isBooleanValued() const override
+    {
+        if constexpr (requires { Impl::is_boolean_valued; })
+            return Impl::is_boolean_valued;
+        return false;
+    }
+
     [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
     {
         if constexpr (requires(const DataTypesWithConstInfo & a) { Impl::canThrowIfKnown(a); })
@@ -258,7 +280,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeNumber<typename Impl::ResultType>>();
+        return make_intrusive<DataTypeNumber<typename Impl::ResultType>>();
     }
 
     /// A value in `value_to_index` (see `buildEnumHaystackDictionary`) that marks a slot which does
@@ -274,6 +296,8 @@ public:
     /// array `value_to_index`, indexed by `enum_value - min_value`, that maps each enum value to
     /// the row of its name in the deduplicated column. `min_value` receives the smallest enum value.
     /// Slots for undefined codes are filled with `enum_undefined_index` so the caller can reject them.
+    /// One more slot after the slot of `max_value` is also `enum_undefined_index`: indexing with
+    /// `min(enum_value - min_value, value_to_index.size() - 1)` maps the codes outside the range to it.
     /// A plain array is used instead of a hash map because `Enum` values are at most `Int16`.
     template <typename EnumType>
     static ColumnPtr buildEnumHaystackDictionary(
@@ -285,7 +309,7 @@ public:
         min_value = static_cast<Int64>(values.front().second);
         const Int64 max_value = static_cast<Int64>(values.back().second);
 
-        value_to_index.resize_fill(static_cast<size_t>(max_value - min_value) + 1, enum_undefined_index);
+        value_to_index.resize_fill(static_cast<size_t>(max_value - min_value) + 2, enum_undefined_index);
 
         auto distinct_names = ColumnString::create();
         distinct_names->reserve(values.size());
@@ -343,7 +367,7 @@ public:
                     /// `values` is sorted by numeric value, so the first and last elements give the min and max.
                     const Int64 min_value = static_cast<Int64>(values.front().second);
                     const Int64 max_value = static_cast<Int64>(values.back().second);
-                    /// `buildEnumHaystackDictionary` zero-fills a dense `value_to_index` array of this many slots.
+                    /// `buildEnumHaystackDictionary` fills a dense `value_to_index` array of this many slots plus one.
                     const size_t span = static_cast<size_t>(max_value - min_value) + 1;
                     const size_t num_names = values.size();
                     const size_t num_rows = column_haystack->size();
@@ -394,7 +418,7 @@ public:
             }
 
             if (!enum_needs_transform)
-                column_haystack = castColumn(haystack_argument, std::make_shared<DataTypeString>());
+                column_haystack = castColumn(haystack_argument, make_intrusive<DataTypeString>());
         }
 
         ColumnPtr column_needle_rewritten;

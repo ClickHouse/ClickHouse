@@ -11,6 +11,7 @@ doc_type: 'reference'
 import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/SettingsInfoBlock.jsx";
 import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHistory.jsx";
 import { ExperimentalBadge } from "/snippets/ja/components/ExperimentalBadge/ExperimentalBadge.jsx";
+import { BetaBadge } from "/snippets/ja/components/BetaBadge/BetaBadge.jsx";
 
 これらの設定は [system.settings](/ja/reference/system-tables/settings) で参照でき、[ソースコード](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) から自動生成されています。
 
@@ -21,6 +22,16 @@ import { ExperimentalBadge } from "/snippets/ja/components/ExperimentalBadge/Exp
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "1"},{"label": "`GROUP BY` の二段階への変換では、専用のメモリトラッカーで計測した集約状態のメモリのみを `group_by_two_level_threshold_bytes` と比較します (https:\/\/github.com\/ClickHouse\/ClickHouse\/pull\/107490)。26.7 より前は、クエリ全体のメモリ使用量の増加分を使用していました。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "`GROUP BY` の二段階への変換で集約メモリをどのように計測するかを選択する新しい設定です。この設定で制御される変更は 26.7 でリリースされ、それに伴うメモリのリグレッションは 26.9 で修正されています。"}]}]} />
 
 `group_by_two_level_threshold_bytes` と比較する集約状態のサイズを、集約専用のメモリトラッカーで計測します。無効の場合、サイズは集約の作成以降のクエリ全体のメモリ使用量の増加分として計測されるため、状態が小さい集約でも二段階に変換されることがあります。
+
+## use_ai_call_result_cache {#use_ai_call_result_cache}
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新しい設定"}]}]} />
+
+有効にすると、同じユーザーからの同一のリクエストについて、現在のクエリまたはそれ以前のクエリでサーバーがすでに受信した応答がある場合、AI 関数はプロバイダーへリクエストを再送信せず、その応答を再利用します。`temperature` が 0 以外のリクエストは常に送信されます。キャッシュのサイズは、サーバー設定 [`ai_call_result_cache_size`](/ja/reference/settings/server-settings/settings) で指定します。
 
 ## use_async_executor_for_materialized_views {#use_async_executor_for_materialized_views}
 
@@ -46,11 +57,11 @@ DateTime 文字列の値を解釈する際に、server timezone ではなくク�
 
 ## use_columns_cache {#use_columns_cache}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "MergeTree テーブル向けのカラムキャッシュを有効にする新しい実験的設定です。デフォルトでは無効です。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "カラムキャッシュがベータに移行しました。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "MergeTree テーブル向けのカラムキャッシュを有効にする新しい実験的設定です。デフォルトでは無効です。"}]}]} />
 
 カラムキャッシュを使用するかどうかを指定します。0 または 1 を指定できます。デフォルトは 0 (無効) です。
 カラムキャッシュは、`MergeTree` テーブルからデシリアライズされたカラムを保持することで、頻繁にアクセスされるデータを毎回解凍・デシリアライズする必要をなくします。これにより、同じデータに対して繰り返し実行されるクエリのレイテンシを大幅に低減できます。キャッシュのキーは、テーブルの UUID、データパーツ名、カラム名、および約 65536 行分の連続したグラニュールからなるストライプです。

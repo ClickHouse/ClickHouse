@@ -1027,7 +1027,7 @@ static bool astHasPossiblyNonDeterministicAggregateFunction(const IAST & ast, co
     {
         try
         {
-            DataTypes argument_types(num_arguments, std::make_shared<DataTypeUInt64>());
+            DataTypes argument_types(num_arguments, make_intrusive<DataTypeUInt64>());
             AggregateFunctionProperties properties;
             return !factory.get(name, NullsAction::EMPTY, argument_types, parameters, properties)->isDeterministic();
         }

@@ -202,28 +202,6 @@ bool isNameOfGlobalInFunction(const std::string & function_name)
     return is_special_function_in;
 }
 
-using namespace std::literals;
-
-static constexpr std::array boolean_functions{
-    "equals"sv,   "notEquals"sv,   "less"sv,   "greaterOrEquals"sv, "greater"sv,      "lessOrEquals"sv,    "in"sv,     "notIn"sv,
-    "globalIn"sv, "globalNotIn"sv, "nullIn"sv, "notNullIn"sv,       "globalNullIn"sv, "globalNotNullIn"sv, "isNull"sv, "isNotNull"sv,
-    "like"sv,     "notLike"sv,     "ilike"sv,  "notILike"sv,        "empty"sv,        "notEmpty"sv,        "not"sv,    "and"sv,
-    "or"sv};
-
-static constexpr std::array boolean_index_functions{
-    "isNotDistinctFrom"sv, "isDistinctFrom"sv, "has"sv, "hasAny"sv, "hasAll"sv, "notHas"sv, "startsWith"sv, "startsWithUTF8"sv,
-    "endsWith"sv, "endsWithUTF8"sv, "match"sv, "fullMatch"sv, "multiMatchAny"sv, "multiSearchAny"sv, "multiSearchAnyUTF8"sv,
-    "multiSearchAnyCaseInsensitive"sv, "multiSearchAnyCaseInsensitiveUTF8"sv, "hasToken"sv, "hasTokenCaseInsensitive"sv,
-    "hasAnyTokens"sv, "hasAllTokens"sv, "hasPhrase"sv, "mapContains"sv, "mapContainsKey"sv, "mapContainsValue"sv,
-    "mapContainsKeyLike"sv, "mapContainsValueLike"sv, "mapContainsKeyValue"sv, "pointInPolygon"sv};
-
-bool isBooleanFunction(const std::string & function_name, bool with_index_functions)
-{
-    const auto matches = [&](const auto boolean_func) { return function_name == boolean_func; };
-    return std::any_of(boolean_functions.begin(), boolean_functions.end(), matches)
-        || (with_index_functions && std::any_of(boolean_index_functions.begin(), boolean_index_functions.end(), matches));
-}
-
 std::string getGlobalInFunctionNameForLocalInFunctionName(const std::string & function_name)
 {
     if (function_name == "in")
@@ -502,7 +480,7 @@ QueryTreeNodePtr buildCastFunction(const QueryTreeNodePtr & expression,
     bool resolve)
 {
     std::string cast_type = type->getName();
-    auto cast_type_constant_node = std::make_shared<ConstantNode>(std::move(cast_type), std::make_shared<DataTypeString>());
+    auto cast_type_constant_node = std::make_shared<ConstantNode>(std::move(cast_type), make_intrusive<DataTypeString>());
 
     std::string cast_function_name = "_CAST";
     auto cast_function_node = std::make_shared<FunctionNode>(cast_function_name);
@@ -657,6 +635,8 @@ static ASTPtr convertIntoTableExpressionAST(
                 ast_stream_settings->setCursor(stream_settings->cursor->clone());
             if (stream_settings->watermark)
                 ast_stream_settings->setWatermark(stream_settings->watermark->clone());
+            if (stream_settings->window)
+                ast_stream_settings->setWindow(stream_settings->window->clone());
 
             result_table_expression->stream_settings = std::move(ast_stream_settings);
             result_table_expression->children.push_back(result_table_expression->stream_settings);
@@ -1288,7 +1268,7 @@ QueryTreeNodePtr createTupleElementFunction(const ContextPtr & context, QueryTre
 
 QueryTreeNodePtr createCastFunction(QueryTreeNodePtr node, DataTypePtr result_type, ContextPtr context)
 {
-    auto type_name_node = std::make_shared<ConstantNode>(result_type->getName(), std::make_shared<DataTypeString>());
+    auto type_name_node = std::make_shared<ConstantNode>(result_type->getName(), make_intrusive<DataTypeString>());
     return createResolvedFunction(context, "_CAST", {std::move(node), std::move(type_name_node)});
 }
 
@@ -1494,7 +1474,7 @@ TableExpressionNodePtr buildQueryToReadColumnsFromTableExpression(const NamesAnd
 
     if (subquery_projection_nodes.empty())
     {
-        auto constant_data_type = std::make_shared<DataTypeUInt64>();
+        auto constant_data_type = make_intrusive<DataTypeUInt64>();
         subquery_projection_nodes.push_back(std::make_shared<ConstantNode>(1UL, constant_data_type));
         projection_columns.push_back({"1", std::move(constant_data_type)});
     }
@@ -1851,13 +1831,13 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
                 object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, typed_paths_types.at(path), true, datetime64_as_numbers, date_time_as_numbers);
 
             for (const auto & [path, path_column] : object_column.getDynamicPaths())
-                object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, std::make_shared<DataTypeDynamic>(), true, false, false);
+                object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, make_intrusive<DataTypeDynamic>(), true, false, false);
 
             const auto & shared_data_offsets = object_column.getSharedDataOffsets();
             const auto [shared_paths, shared_values] = object_column.getSharedDataPathsAndValues();
             size_t start = shared_data_offsets[static_cast<ssize_t>(row) - 1];
             size_t end = shared_data_offsets[row];
-            auto dynamic_type = std::make_shared<DataTypeDynamic>();
+            auto dynamic_type = make_intrusive<DataTypeDynamic>();
             auto dynamic_serialization = dynamic_type->getDefaultSerialization();
 
             FormatSettings format_settings;
@@ -2037,7 +2017,7 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
             /// A QBit `Field` is its tuple of bit planes, which does not cast back to QBit. The bit patterns of its elements do,
             /// exactly (NaN sign and payload included) and whatever the byte order of either server.
             const auto & element_type = assert_cast<const DataTypeQBit &>(*type).getElementType();
-            const auto elements = castColumn({column->cut(row, 1), type, ""}, std::make_shared<DataTypeArray>(element_type));
+            const auto elements = castColumn({column->cut(row, 1), type, ""}, make_intrusive<DataTypeArray>(element_type));
             const auto & values = assert_cast<const ColumnArray &>(*elements).getData();
             Array bit_patterns;
             bit_patterns.reserve(values.size());
@@ -2127,7 +2107,7 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
             /// `Variant(String, UInt64)` would arrive as a `UInt64`. A single-member `Variant` is not parsed.
             if (variant_types.size() > 1 && isStringOrFixedString(removeNullable(removeLowCardinality(member_type))))
                 member_ast = makeCastToTypeNameAST(
-                    std::move(member_ast), std::make_shared<DataTypeVariant>(DataTypes{member_type})->getName());
+                    std::move(member_ast), make_intrusive<DataTypeVariant>(DataTypes{member_type})->getName());
             return makeCastToTypeNameAST(std::move(member_ast), type->getName());
         }
         case TypeIndex::Dynamic:

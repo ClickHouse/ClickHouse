@@ -2914,8 +2914,8 @@ Chunk StorageFileSource::generate()
             /// (`current_file_cache_version`, part of `object_with_metadata`) is folded into the cache
             /// key so an in-place rewrite yields a cache miss rather than stale results; the cache is
             /// bypassed entirely while the token has not settled and cannot prove a rewrite. Only
-            /// formats that expose bucket splitting (Parquet) ever populate the cache, so other
-            /// formats miss.
+            /// formats that report buckets (Parquet row groups, Vortex row ranges) ever populate the
+            /// cache, so other formats miss.
             /// A TopN read consults the cache only while `use_query_condition_cache_for_top_k` is on:
             /// the setting is documented to make TopK reads neither consult nor populate the query
             /// condition cache. With it on, a TopN read consults two keys: the plain predicate key, whose
@@ -3213,7 +3213,7 @@ Chunk StorageFileSource::generate()
         /// so subsequent queries with the same predicate can skip them. Mirrors the write path in
         /// `StorageObjectStorageSource`. Gated on a real local file with a settled version token
         /// (an unsettled token cannot prove a later rewrite, so caching would risk stale results)
-        /// and a deterministic single-output predicate (`condition_hash`). Only Parquet reports
+        /// and a deterministic single-output predicate (`condition_hash`). Only Parquet and Vortex report
         /// matched buckets; other formats return `nullopt` here and are silently skipped. The
         /// re-stat bracket closes the window opened right after `createReadBuffer`: a rewrite that
         /// happens while this file was being read would otherwise let a version token, still valid

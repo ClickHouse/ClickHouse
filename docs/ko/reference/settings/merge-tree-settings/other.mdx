@@ -17,11 +17,9 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 
 ## adaptive_codec_selection_period {#adaptive_codec_selection_period}
 
-<BetaBadge />
-
 <SettingsInfoBlock type="NonZeroUInt64" default_value="8" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "8"},{"label": "새로운 설정"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8"},{"label": "적응형 코덱 선택을 운영 환경에서 사용할 수 있습니다. 기본값은 변경되지 않았습니다."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "8"},{"label": "새로운 설정"}]}]} />
 
 블록의 비용 산정이란 모든 후보 코덱으로 블록을 압축한 뒤 출력이 가장 작은 결과를 채택하는 것을 의미합니다. `enable_adaptive_codec_selection`을 사용하면 컬럼 스트림이 이 설정값만큼의 블록으로 구성된 윈도우로 분할됩니다. 각 윈도우에서 1개의 블록이 표본(sample)이 되어 비용이 산정되며, 나머지 블록은 이 블록에서 선정된 코덱을 재사용합니다.
 선정된 코덱을 재사용하는 블록의 원본 바이트당 기록량이 비용 산정 블록에서 차순위 코덱이 기록한 양보다 많으면 해당 블록의 비용을 다시 산정합니다. 어떤 코덱으로도 비용 산정 블록의 크기를 줄이지 못하면 선정된 코덱이 없으므로 다음 블록의 비용을 산정합니다.
@@ -147,6 +145,19 @@ true로 설정하면 CollapsingMergeTree 또는 VersionedCollapsingMergeTree 테
 추가로 `nullable_serialization_version = 'allow_sparse'`가 필요합니다).
 비활성화된 상태로 두면 삽입/머지 속도는 이전과 동일하게 유지되며, 활성화하면
 희소 직렬화가 가능한 각 컬럼마다 O(rows) 패스가 추가됩니다.
+
+## count_affected_rows_in_mutations {#count_affected_rows_in_mutations}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "새로운 설정"}]}]} />
+
+각 `ALTER TABLE ... DELETE` 및 `ALTER TABLE ... UPDATE` 명령의 영향을 받은 행 수를 집계하여
+[system.mutations](/ko/reference/system-tables/mutations)의 `affected_rows` 컬럼에 표시합니다. 이 설정이 비활성화된 동안
+뮤테이션이 적용된 파트는 `affected_rows`에 집계되지 않습니다.
+
+집계를 수행하면 뮤테이션이 적용된 파트의 각 블록에 명령의 인덱스를 담은 임시 컬럼이 추가되고, 여러 `DELETE` 명령으로
+모든 행이 삭제된 파트는 한 번 더 읽게 됩니다. 영향받은 행 수보다 이 비용이 더 중요하다면 이 설정을 비활성화하십시오.
 
 ## deduplicate_merge_projection_mode {#deduplicate_merge_projection_mode}
 

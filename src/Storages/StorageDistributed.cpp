@@ -561,7 +561,7 @@ VirtualColumnsDescription StorageDistributed::createVirtuals()
     /// tables info. But Distributed is general-purpose engine.
     auto desc = MergeTreeData::createVirtuals(nullptr);
 
-    desc.addEphemeral("_shard_num", std::make_shared<DataTypeUInt32>(), "Deprecated. Use function shardNum instead", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_shard_num", make_intrusive<DataTypeUInt32>(), "Deprecated. Use function shardNum instead", VirtualsMaterializationPlace::Reader);
 
     return desc;
 }
@@ -2287,9 +2287,9 @@ static std::optional<UInt128> getModificationHashOfRemoteTableInShard(
     /// closed once the depth reaches its limit.
     new_context->increaseDistributedDepth();
 
-    auto hash_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt128>());
-    auto string_type = std::make_shared<DataTypeString>();
-    auto settings_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{string_type, string_type}));
+    auto hash_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt128>());
+    auto string_type = make_intrusive<DataTypeString>();
+    auto settings_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{string_type, string_type}));
     auto sample_block = std::make_shared<const Block>(Block{
         {hash_type->createColumn(), hash_type, "modification_hash"},
         {string_type->createColumn(), string_type, "uuid"},
