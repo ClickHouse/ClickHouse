@@ -23,8 +23,6 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/Context_fwd.h>
 
-#include <optional>
-
 namespace DB
 {
 
@@ -41,11 +39,11 @@ template <typename ColT, bool is_const = false>
 struct ColumnInfoImpl
 {
     using ColumnType = std::conditional_t<is_const, const ColT, ColT>;
-    using OffsetsType = std::conditional_t<is_const, ColumnArray::OffsetsView, ColumnArray::Offsets &>;
+    using OffsetsType = std::conditional_t<is_const, const ColumnArray::Offsets, ColumnArray::Offsets>;
 
     ColumnType & col;
-    OffsetsType offsets;
-    std::conditional_t<is_const, std::optional<ColumnUInt8::ContainerView>, ColumnUInt8::Container *> null_map;
+    OffsetsType & offsets;
+    std::conditional_t<is_const, const PaddedPODArray<UInt8>, PaddedPODArray<UInt8>> * null_map;
 };
 
 template <typename T>
@@ -228,33 +226,13 @@ public:
     static constexpr auto name = "arrayExcept";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayExcept>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+    size_t getNumberOfArguments() const override { return 2; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    /// Both array element types must be identical after stripping Nullable;
-    /// the DSL doesn't model that "equal up to Nullable" relation, so the
-    /// runtime enforces it. The result is the source array's type.
-    [[nodiscard]] String getSignatureString() const override
-    {
-        return "(A : Array, Array) -> A";
-    }
-
-    /// The signature above is documentation-only, so the types-only entry point must not
-    /// apply it directly: route it through the authoritative resolver below, which only
-    /// looks at the argument types.
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
-    {
-        ColumnsWithTypeAndName columns;
-        columns.reserve(arguments.size());
-        for (const auto & type : arguments)
-            columns.emplace_back(nullptr, type, String{});
-        return getReturnTypeImpl(columns);
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         auto mandatory_args = FunctionArgumentDescriptors{
             {"source", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArray), nullptr, "Array"},
@@ -285,62 +263,44 @@ public:
                 arguments[1].type->getName());
         }
 
-        const auto is_supported_type = [](const DataTypePtr & type)
-        {
-            const WhichDataType column_type(type->getColumnType());
-            return column_type.isInteger() || column_type.isFloat() || column_type.isStringOrFixedString();
-        };
-
-        if (!is_supported_type(source_nested))
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Unsupported type {}. Consider arrayFilter(x -> NOT has (exclude), source)", arguments[0].type->getName());
-
         return arguments[0].type;
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type, size_t input_rows_count) const override
     {
         if (return_type->onlyNull())
             return return_type->createColumnConstWithDefaultValue(input_rows_count);
 
+        auto source_full_col = arguments[0].column->convertToFullColumnIfConst();
         const bool exclude_is_const = isColumnConst(*arguments[1].column);
 
         // We expect some form of arrays for both params
+        const ColumnArray * source_col = checkAndGetColumn<ColumnArray>(source_full_col.get());
         const ColumnArray * exclude_col = exclude_is_const
             ? typeid_cast<const ColumnArray *>(&typeid_cast<const ColumnConst *>(arguments[1].column.get())->getDataColumn())
             : checkAndGetColumn<ColumnArray>(arguments[1].column.get());
 
-        if (!exclude_col)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Arguments must be arrays");
-
-        if (exclude_col->getData().empty())
-        {
-            return exclude_is_const ? arguments[0].column : arguments[0].column->convertToFullColumnIfConst();
-        }
-
-        auto source_full_col = arguments[0].column->convertToFullColumnIfConst();
-        const ColumnArray * source_col = checkAndGetColumn<ColumnArray>(source_full_col.get());
-
-        if (!source_col)
+        if (!source_col || !exclude_col)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Arguments must be arrays");
 
         // With a little twist that they might be nullable...
         const IColumn * source_data = &source_col->getData();
         const IColumn * exclude_data = &exclude_col->getData();
-        std::optional<ColumnUInt8::ContainerView> source_null_map;
-        std::optional<ColumnUInt8::ContainerView> exclude_null_map;
+        const ColumnUInt8::Container * source_null_map = nullptr;
+        const ColumnUInt8::Container * exclude_null_map = nullptr;
         if (const auto * n = checkAndGetColumn<ColumnNullable>(source_data))
         {
             source_data = &n->getNestedColumn();
-            source_null_map = n->getNullMapData();
+            source_null_map = &n->getNullMapData();
         }
 
         if (const auto * n = checkAndGetColumn<ColumnNullable>(exclude_data))
         {
             exclude_data = &n->getNestedColumn();
-            exclude_null_map = n->getNullMapData();
+            exclude_null_map = &n->getNullMapData();
         }
-        ColumnArray::OffsetsView source_offsets = source_col->getOffsets();
-        ColumnArray::OffsetsView exclude_offsets = exclude_col->getOffsets();
+        const ColumnArray::Offsets & source_offsets = source_col->getOffsets();
+        const ColumnArray::Offsets & exclude_offsets = exclude_col->getOffsets();
         auto const exclude_single_row = exclude_offsets.size() == 1;
 
         // Prepare the result column
@@ -386,14 +346,12 @@ public:
                 else DISPATCH_VEC(Int64)
                 else DISPATCH_VEC(Int128)
                 else DISPATCH_VEC(Int256)
-                else DISPATCH_VEC(Int512)
                 else DISPATCH_VEC(UInt8)
                 else DISPATCH_VEC(UInt16)
                 else DISPATCH_VEC(UInt32)
                 else DISPATCH_VEC(UInt64)
                 else DISPATCH_VEC(UInt128)
                 else DISPATCH_VEC(UInt256)
-                else DISPATCH_VEC(UInt512)
                 else DISPATCH_VEC(BFloat16)
                 else DISPATCH_VEC(Float32)
                 else DISPATCH_VEC(Float64)
@@ -438,10 +396,10 @@ The operation maintains these properties:
     FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of the same type as the input array containing elements from `source` that weren't found in `except`. ", {"Array(T)"}};
 
     FunctionDocumentation::Examples examples
-        = {{"basic", "SELECT arrayExcept([1, 2, 3, 2, 4], [3, 5])", "[1,2,2,4]"},
-           {"with_nulls1", "SELECT arrayExcept([1, NULL, 2, NULL], [2])", "[1,NULL,NULL]"},
+        = {{"basic", "SELECT arrayExcept([1, 2, 3, 2, 4], [3, 5])", "[1, 2, 2, 4]"},
+           {"with_nulls1", "SELECT arrayExcept([1, NULL, 2, NULL], [2])", "[1, NULL, NULL]"},
            {"with_nulls2", "SELECT arrayExcept([1, NULL, 2, NULL], [NULL, 2, NULL])", "[1]"},
-           {"strings", "SELECT arrayExcept(['apple', 'banana', 'cherry'], ['banana', 'date'])", "['apple','cherry']"}};
+           {"strings", "SELECT arrayExcept(['apple', 'banana', 'cherry'], ['banana', 'date'])", "['apple', 'cherry']"}};
 
     FunctionDocumentation::IntroducedIn introduced_in = {25, 9};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Array;

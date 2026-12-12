@@ -62,7 +62,7 @@ bool aggregateFunctionPreservesNullPayload(const AggregateFunctionPtr & function
     /// substitution does not change which adapter is returned.
     auto nullable_argument_type = makeNullableSafe(argument_types[0]);
     if (!nullable_argument_type->isNullable())
-        nullable_argument_type = makeNullable(make_intrusive<DataTypeUInt8>());
+        nullable_argument_type = makeNullable(std::make_shared<DataTypeUInt8>());
 
     AggregateFunctionProperties properties;
     return function->getOwnNullAdapter(function, {nullable_argument_type}, function->getParameters(), properties) == function;
@@ -138,7 +138,7 @@ public:
             return;
 
         auto * function_node = node->as<FunctionNode>();
-        if (!function_node || !function_node->isAggregationCall())
+        if (!function_node || !function_node->isAggregateFunction())
             return;
 
         auto lower_name = Poco::toLower(function_node->getFunctionName());
@@ -232,13 +232,6 @@ public:
         }
         else if (first_const_node)
         {
-            /// This direction has to negate the condition, and `not(NULL)` is `NULL`: the `-If`
-            /// combinator then skips a row that `if(NULL, const, x)` sends down the else branch, so
-            /// the row silently leaves the aggregate. `SumIfToCountIfPass` refuses a `Nullable`
-            /// condition in its own negated direction for the same reason.
-            if (isNullableOrLowCardinalityNullable(if_arguments_nodes[0]->getResultType()))
-                return;
-
             const auto & first_const_value = first_const_node->getValue();
             if (first_const_value.isNull()
                 || (lower_name == "sum" && isInt64OrUInt64FieldType(first_const_value.getType()) && first_const_value.safeGet<UInt64>() == 0

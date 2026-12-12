@@ -4,8 +4,6 @@
 
 #include <string_view>
 #include <unordered_set>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 // On illumos, <sys/regset.h> defines SS as a macro (x86 segment register).
 // Undef it to allow use of SS as a parser keyword name below.
@@ -133,7 +131,6 @@ namespace DB
     MR_MACROS(CREATE_SETTINGS_PROFILE, "CREATE SETTINGS PROFILE") \
     MR_MACROS(CREATE_TABLE, "CREATE TABLE") \
     MR_MACROS(CREATE_TEMPORARY_TABLE, "CREATE TEMPORARY TABLE") \
-    MR_MACROS(CREATE_TOKEN, "CREATE TOKEN") \
     MR_MACROS(CREATE_USER, "CREATE USER") \
     MR_MACROS(CREATE, "CREATE") \
     MR_MACROS(CROSS, "CROSS") \
@@ -204,13 +201,12 @@ namespace DB
     MR_MACROS(ESCAPE, "ESCAPE") \
     MR_MACROS(ESTIMATE, "ESTIMATE") \
     MR_MACROS(EVENT, "EVENT") \
+    MR_MACROS(EVENTS, "EVENTS") \
     MR_MACROS(EVERY, "EVERY") \
     MR_MACROS(EXCEPT_DATABASE, "EXCEPT DATABASE") \
     MR_MACROS(EXCEPT_DATABASES, "EXCEPT DATABASES") \
     MR_MACROS(EXCEPT_TABLE, "EXCEPT TABLE") \
     MR_MACROS(EXCEPT_TABLES, "EXCEPT TABLES") \
-    MR_MACROS(EXCEPT_DATA_FROM_TABLE, "EXCEPT DATA FROM TABLE") \
-    MR_MACROS(EXCEPT_DATA_FROM_TABLES, "EXCEPT DATA FROM TABLES") \
     MR_MACROS(EXCEPT, "EXCEPT") \
     MR_MACROS(EXCHANGE_DICTIONARIES, "EXCHANGE DICTIONARIES") \
     MR_MACROS(EXCHANGE_TABLES, "EXCHANGE TABLES") \
@@ -249,14 +245,12 @@ namespace DB
     MR_MACROS(FULL, "FULL") \
     MR_MACROS(FULLTEXT, "FULLTEXT") \
     MR_MACROS(FUNCTION, "FUNCTION") \
-    MR_MACROS(GCS, "GCS") \
     MR_MACROS(GLOBAL_IN, "GLOBAL IN") \
     MR_MACROS(GLOBAL_NOT_IN, "GLOBAL NOT IN") \
     MR_MACROS(GLOBAL, "GLOBAL") \
     MR_MACROS(GRANT_OPTION_FOR, "GRANT OPTION FOR") \
     MR_MACROS(GRANT, "GRANT") \
     MR_MACROS(GRANTEES, "GRANTEES") \
-    MR_MACROS(GRANTS, "GRANTS") \
     MR_MACROS(GRANULARITY, "GRANULARITY") \
     MR_MACROS(GROUP_BY, "GROUP BY") \
     MR_MACROS(GROUPING_SETS, "GROUPING SETS") \
@@ -283,7 +277,6 @@ namespace DB
     MR_MACROS(ILIKE, "ILIKE") \
     MR_MACROS(IN_PARTITION, "IN PARTITION") \
     MR_MACROS(IN, "IN") \
-    MR_MACROS(INCREMENTAL, "INCREMENTAL") \
     MR_MACROS(INDEX, "INDEX") \
     MR_MACROS(INDEXES, "INDEXES") \
     MR_MACROS(INDICES, "INDICES") \
@@ -324,7 +317,6 @@ namespace DB
     MR_MACROS(LANGUAGE, "LANGUAGE") \
     MR_MACROS(LARGE_OBJECT, "LARGE OBJECT") \
     MR_MACROS(LAST, "LAST") \
-    MR_MACROS(LATERAL, "LATERAL") \
     MR_MACROS(LAYOUT, "LAYOUT") \
     MR_MACROS(LDAP, "LDAP") \
     MR_MACROS(LEADING, "LEADING") \
@@ -357,7 +349,6 @@ namespace DB
     MR_MACROS(MEMORY_RESERVATION, "MEMORY RESERVATION") \
     MR_MACROS(MERGES, "MERGES") \
     MR_MACROS(METHODS, "METHODS") \
-    MR_MACROS(METRIC_FAMILIES, "METRIC FAMILIES") \
     MR_MACROS(METRICS, "METRICS") \
     MR_MACROS(MI, "MI") \
     MR_MACROS(MICROSECOND, "MICROSECOND") \
@@ -410,14 +401,12 @@ namespace DB
     MR_MACROS(NOT_KEYED, "NOT KEYED") \
     MR_MACROS(NOT_LIKE, "NOT LIKE") \
     MR_MACROS(NOT_OVERRIDABLE, "NOT OVERRIDABLE") \
-    MR_MACROS(NOT_SIMILAR_TO, "NOT SIMILAR TO") \
     MR_MACROS(NOT, "NOT") \
     MR_MACROS(NS, "NS") \
     MR_MACROS(NULL_KEYWORD, "NULL") \
     MR_MACROS(NULLS, "NULLS") \
     MR_MACROS(OFFSET, "OFFSET") \
     MR_MACROS(ON_DELETE, "ON DELETE") \
-    MR_MACROS(ON_LOCAL_GROUP, "ON LOCAL GROUP") \
     MR_MACROS(ON_UPDATE, "ON UPDATE") \
     MR_MACROS(ON_VOLUME, "ON VOLUME") \
     MR_MACROS(ON, "ON") \
@@ -458,7 +447,6 @@ namespace DB
     MR_MACROS(PROFILE, "PROFILE") \
     MR_MACROS(PROFILES, "PROFILES") \
     MR_MACROS(PROJECTION, "PROJECTION") \
-    MR_MACROS(PROJECTIONS, "PROJECTIONS") \
     MR_MACROS(PROTOBUF, "Protobuf") \
     MR_MACROS(PROTOCOL, "PROTOCOL") \
     MR_MACROS(FILES, "Files") \
@@ -502,7 +490,6 @@ namespace DB
     MR_MACROS(RESTRICT, "RESTRICT") \
     MR_MACROS(RESTRICTIVE, "RESTRICTIVE") \
     MR_MACROS(RESUME, "RESUME") \
-    MR_MACROS(RETURNING, "RETURNING") \
     MR_MACROS(RETURNS, "RETURNS") \
     MR_MACROS(REVOKE, "REVOKE") \
     MR_MACROS(REWRITE_PARTS, "REWRITE PARTS") \
@@ -522,7 +509,6 @@ namespace DB
     MR_MACROS(SCHEME, "SCHEME") \
     MR_MACROS(SECOND, "SECOND") \
     MR_MACROS(SECONDS, "SECONDS") \
-    MR_MACROS(SEGMENTS, "SEGMENTS") \
     MR_MACROS(SELECT, "SELECT") \
     MR_MACROS(SEMI, "SEMI") \
     MR_MACROS(SEQUENTIAL, "SEQUENTIAL") \
@@ -537,8 +523,6 @@ namespace DB
     MR_MACROS(SET, "SET") \
     MR_MACROS(SETTING, "SETTING") \
     MR_MACROS(SETTINGS, "SETTINGS") \
-    MR_MACROS(SHARDS, "SHARDS") \
-    MR_MACROS(SHARED, "SHARED") \
     MR_MACROS(SHOW_ACCESS, "SHOW ACCESS") \
     MR_MACROS(SHOW_CREATE, "SHOW CREATE") \
     MR_MACROS(SHOW_ENGINES, "SHOW ENGINES") \
@@ -548,9 +532,7 @@ namespace DB
     MR_MACROS(SHOW_PROCESSLIST, "SHOW PROCESSLIST") \
     MR_MACROS(SHOW_SETTING, "SHOW SETTING") \
     MR_MACROS(SHOW, "SHOW") \
-    MR_MACROS(SHUFFLE, "SHUFFLE") \
     MR_MACROS(SIGNED, "SIGNED") \
-    MR_MACROS(SIMILAR_TO, "SIMILAR TO") \
     MR_MACROS(SIMPLE, "SIMPLE") \
     MR_MACROS(SKIP, "SKIP") \
     MR_MACROS(SNAPSHOT, "SNAPSHOT") \
@@ -581,7 +563,6 @@ namespace DB
     MR_MACROS(TEMPORARY, "TEMPORARY") \
     MR_MACROS(TEST, "TEST") \
     MR_MACROS(THEN, "THEN") \
-    MR_MACROS(TIME_RANGES, "TIME RANGES") \
     MR_MACROS(TIME_ZONE, "TIME ZONE") \
     MR_MACROS(TIMESTAMP, "TIMESTAMP") \
     MR_MACROS(TO_DISK, "TO DISK") \
@@ -610,7 +591,6 @@ namespace DB
     MR_MACROS(UNORDERED, "UNORDERED") \
     MR_MACROS(UNSET_FAKE_TIME, "UNSET FAKE TIME") \
     MR_MACROS(UNSIGNED, "UNSIGNED") \
-    MR_MACROS(UNTIL, "UNTIL") \
     MR_MACROS(UPDATE, "UPDATE") \
     MR_MACROS(URL, "URL") \
     MR_MACROS(USE, "USE") \
@@ -622,6 +602,7 @@ namespace DB
     MR_MACROS(VARYING, "VARYING") \
     MR_MACROS(VIEW, "VIEW") \
     MR_MACROS(VISIBLE, "VISIBLE") \
+    MR_MACROS(WATCH, "WATCH") \
     MR_MACROS(WATERMARK, "WATERMARK") \
     MR_MACROS(WEEK, "WEEK") \
     MR_MACROS(WEEKS, "WEEKS") \
@@ -657,6 +638,7 @@ namespace DB
 
 /// The list of keywords where underscore is intentional
 #define APPLY_FOR_PARSER_KEYWORDS_WITH_UNDERSCORES(MR_MACROS) \
+    MR_MACROS(ALLOWED_LATENESS, "ALLOWED_LATENESS") \
     MR_MACROS(AUTO_INCREMENT, "AUTO_INCREMENT") \
     MR_MACROS(BASE_BACKUP, "base_backup") \
     MR_MACROS(BCRYPT_HASH, "BCRYPT_HASH") \
@@ -690,6 +672,7 @@ namespace DB
     MR_MACROS(SQL_TSI_YEAR, "SQL_TSI_YEAR") \
     MR_MACROS(SSH_KEY, "SSH_KEY") \
     MR_MACROS(SSL_CERTIFICATE, "SSL_CERTIFICATE") \
+    MR_MACROS(STRICTLY_ASCENDING, "STRICTLY_ASCENDING") \
     MR_MACROS(TIMEZONE_HOUR, "TIMEZONE_HOUR") \
     MR_MACROS(TIMEZONE_MINUTE, "TIMEZONE_MINUTE") \
     MR_MACROS(WITH_ITEMINDEX, "WITH_ITEMINDEX")
@@ -705,9 +688,9 @@ enum class Keyword : size_t
 
 std::string_view toStringView(Keyword type);
 
-const VectorWithMemoryTracking<String> & getAllKeyWords();
+const std::vector<String> & getAllKeyWords();
 
-const UnorderedSetWithMemoryTracking<std::string> & getKeyWordSet();
+const std::unordered_set<std::string> & getKeyWordSet();
 
 
 /** Parse specified keyword such as SELECT or compound keyword such as ORDER BY.
@@ -735,9 +718,9 @@ public:
 
     explicit ParserKeyword(Keyword keyword);
 
-    [[nodiscard]] constexpr const char * getName() const override { return s.data(); }
+    constexpr const char * getName() const override { return s.data(); }
 
-    [[nodiscard]] Highlight highlight() const override { return Highlight::keyword; }
+    Highlight highlight() const override { return Highlight::keyword; }
 
 protected:
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
@@ -752,7 +735,7 @@ public:
     ParserToken(TokenType token_type_) : token_type(token_type_) {} /// NOLINT
 
 protected:
-    [[nodiscard]] const char * getName() const override { return "token"; }
+    const char * getName() const override { return "token"; }
 
     bool parseImpl(Pos & pos, ASTPtr & /*node*/, Expected & expected) override
     {
@@ -769,12 +752,12 @@ protected:
 class ParserTokenSequence : public IParserBase
 {
 private:
-    VectorWithMemoryTracking<TokenType> token_types;
+    std::vector<TokenType> token_types;
 public:
-    ParserTokenSequence(const VectorWithMemoryTracking<TokenType> & token_types_) : token_types(token_types_) {} /// NOLINT
+    ParserTokenSequence(const std::vector<TokenType> & token_types_) : token_types(token_types_) {} /// NOLINT
 
 protected:
-    [[nodiscard]] const char * getName() const override { return "token sequence"; }
+    const char * getName() const override { return "token sequence"; }
 
     bool parseImpl(Pos & pos, ASTPtr & /*node*/, Expected & expected) override
     {
@@ -797,7 +780,7 @@ protected:
 class ParserNothing : public IParserBase
 {
 public:
-    [[nodiscard]] const char * getName() const override { return "nothing"; }
+    const char * getName() const override { return "nothing"; }
 
     bool parseImpl(Pos & /*pos*/, ASTPtr & /*node*/, Expected & /*expected*/) override { return true; }
 };

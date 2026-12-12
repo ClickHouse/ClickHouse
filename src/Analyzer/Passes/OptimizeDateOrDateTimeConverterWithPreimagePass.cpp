@@ -97,8 +97,7 @@ public:
         String comparator = literal_id > func_id ? function->getFunctionName() : swap_relations.at(function->getFunctionName());
 
         const auto * func_node = function->getArguments().getNodes()[func_id]->as<FunctionNode>();
-        /// Explicit-time-zone overloads cannot be handled: the preimage API does not receive
-        /// constant function arguments.
+        /// Currently we only handle single-argument functions.
         if (!func_node || func_node->getArguments().getNodes().size() != 1)
             return;
 
@@ -111,7 +110,7 @@ public:
             return;
 
         const auto * column_type = column_id->getColumnType().get();
-        if (!isDateOrDate32(*column_type) && !isDateTime(*column_type) && !isDateTime64(*column_type))
+        if (!isDateOrDate32(column_type) && !isDateTime(column_type) && !isDateTime64(column_type))
             return;
 
         const auto & converter = FunctionFactory::instance().tryGet(func_node->getFunctionName(), getContext());
@@ -122,9 +121,6 @@ public:
         args.emplace_back(column_id->getColumnType(), "tmp");
         auto converter_base = converter->build(args);
         if (!converter_base || !converter_base->hasInformationAboutPreimage())
-            return;
-
-        if (!canCalculatePreimageForConstant(*converter_base->getResultType(), *literal->getResultType()))
             return;
 
         auto preimage_range = converter_base->getPreimage(*(column_id->getColumnType()), literal->getValue());
@@ -140,7 +136,7 @@ public:
     }
 
 private:
-    [[nodiscard]] QueryTreeNodePtr generateOptimizedDateFilter(
+    QueryTreeNodePtr generateOptimizedDateFilter(
         const String & comparator, const QueryTreeNodePtr & column_node, const FieldInterval & range) const
     {
         const DateLUTImpl & date_lut = DateLUT::instance("UTC");
@@ -150,12 +146,12 @@ private:
 
         const auto & column_node_typed = column_node->as<ColumnNode &>();
         const auto & column_type = column_node_typed.getColumnType().get();
-        if (isDateOrDate32(*column_type))
+        if (isDateOrDate32(column_type))
         {
             start_date_or_date_time = date_lut.dateToString(range.first.safeGet<DateLUTImpl::Time>());
             end_date_or_date_time = date_lut.dateToString(range.second.safeGet<DateLUTImpl::Time>());
         }
-        else if (isDateTime(*column_type) || isDateTime64(*column_type))
+        else if (isDateTime(column_type) || isDateTime64(column_type))
         {
             start_date_or_date_time = date_lut.timeToString(range.first.safeGet<DateLUTImpl::Time>());
             end_date_or_date_time = date_lut.timeToString(range.second.safeGet<DateLUTImpl::Time>());

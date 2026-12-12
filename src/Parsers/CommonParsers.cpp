@@ -3,8 +3,6 @@
 #include <cctype>
 #include <Parsers/CommonParsers.h>
 #include <base/find_symbols.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 namespace DB
 {
 
@@ -79,15 +77,15 @@ std::string_view toStringView(Keyword type)
 
 /// Only used to populate system tables and to obfuscate queries, so it is built on demand
 /// rather than at startup.
-const VectorWithMemoryTracking<String> & getAllKeyWords()
+const std::vector<String> & getAllKeyWords()
 {
-    static const VectorWithMemoryTracking<String> res(keyword_strings.begin(), keyword_strings.end());
+    static const std::vector<String> res(keyword_strings.begin(), keyword_strings.end());
     return res;
 }
 
-const UnorderedSetWithMemoryTracking<std::string> & getKeyWordSet()
+const std::unordered_set<std::string> & getKeyWordSet()
 {
-    static const UnorderedSetWithMemoryTracking<std::string> res(keyword_strings.begin(), keyword_strings.end());
+    static const std::unordered_set<std::string> res(keyword_strings.begin(), keyword_strings.end());
     return res;
 }
 

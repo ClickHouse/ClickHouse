@@ -116,24 +116,24 @@ void expectJSONRejected(const NamesAndTypesList & columns, const std::string & j
 
 DataTypePtr uint64Type()
 {
-    return make_intrusive<DataTypeUInt64>();
+    return std::make_shared<DataTypeUInt64>();
 }
 
 DataTypePtr mapType()
 {
-    return make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), uint64Type());
+    return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), uint64Type());
 }
 
 DataTypePtr tupleType()
 {
-    return make_intrusive<DataTypeTuple>(DataTypes{uint64Type(), uint64Type()}, Strings{"a", "b"});
+    return std::make_shared<DataTypeTuple>(DataTypes{uint64Type(), uint64Type()}, Strings{"a", "b"});
 }
 
 /// Tuple(a Tuple(x UInt64, y UInt64), b UInt64).
 DataTypePtr nestedTupleType()
 {
-    auto inner = make_intrusive<DataTypeTuple>(DataTypes{uint64Type(), uint64Type()}, Strings{"x", "y"});
-    return make_intrusive<DataTypeTuple>(DataTypes{inner, uint64Type()}, Strings{"a", "b"});
+    auto inner = std::make_shared<DataTypeTuple>(DataTypes{uint64Type(), uint64Type()}, Strings{"x", "y"});
+    return std::make_shared<DataTypeTuple>(DataTypes{inner, uint64Type()}, Strings{"a", "b"});
 }
 
 }
@@ -271,11 +271,11 @@ TEST(SerializationInfoByNameJSON, WriteJSONCanBeReadBack)
     settings.string_serialization_version = MergeTreeStringSerializationVersion::WITH_SIZE_STREAM;
     settings.propagate_types_serialization_versions_to_nested_types = true;
 
-    auto string_type = make_intrusive<DataTypeString>();
+    auto string_type = std::make_shared<DataTypeString>();
     NamesAndTypesList columns
     {
         {"string\"with\\escapes", string_type},
-        {"tuple", make_intrusive<DataTypeTuple>(DataTypes{string_type, string_type}, Strings{"a", "b"})},
+        {"tuple", std::make_shared<DataTypeTuple>(DataTypes{string_type, string_type}, Strings{"a", "b"})},
     };
 
     SerializationInfoByName infos(columns, settings);
@@ -294,84 +294,6 @@ TEST(SerializationInfoByNameJSON, WriteJSONCanBeReadBack)
     EXPECT_TRUE(restored.getSettings().propagate_types_serialization_versions_to_nested_types);
     EXPECT_NE(restored.tryGet("string\"with\\escapes"), nullptr);
     EXPECT_NE(restored.tryGet("tuple"), nullptr);
-}
-
-TEST(SerializationInfoByNameJSON, MissingColumnsDoNotDowngradeConfiguredVersion)
-{
-    SerializationInfoSettings settings;
-    settings.version = MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS;
-
-    SerializationInfoByName infos(settings);
-    infos.setMissingColumns({
-        {.name = "z", .type_name = "String"},
-        {.name = "a", .type_name = "UInt64"},
-    });
-
-    WriteBufferFromOwnString out;
-    infos.writeJSON(out);
-    const auto json = out.str();
-    auto restored = SerializationInfoByName::readJSONFromString({}, json);
-
-    EXPECT_LT(json.find(R"("name":"a")"), json.find(R"("name":"z")"));
-    EXPECT_EQ(infos.getVersion(), settings.version);
-    EXPECT_EQ(restored.getVersion(), settings.version);
-    ASSERT_EQ(restored.getMissingColumns().size(), 2);
-    EXPECT_EQ(restored.getMissingColumns()[0].name, "a");
-    EXPECT_EQ(restored.getMissingColumns()[0].type_name, "UInt64");
-    EXPECT_EQ(restored.getMissingColumns()[1].name, "z");
-    EXPECT_EQ(restored.getMissingColumns()[1].type_name, "String");
-    ASSERT_NE(restored.getMissingColumnInfo("a"), nullptr);
-    EXPECT_EQ(restored.getMissingColumnInfo("a")->type_name, "UInt64");
-}
-
-TEST(SerializationInfoByNameJSON, RejectsMissingColumnsBeforeTheirFormatVersion)
-{
-    constexpr auto * json = R"({"columns":[],"missing_columns":[{"name":"value","type":"UInt64"}],"version":1})";
-    EXPECT_THROW(SerializationInfoByName::readJSONFromString({}, json), DB::Exception);
-}
-
-TEST(SerializationInfoByNameJSON, RejectsDuplicateMissingColumns)
-{
-    constexpr auto * json = R"({"columns":[],"types_serialization_versions":{"string":0},"missing_columns":[{"name":"value","type":"UInt64"},{"name":"value","type":"String"}],"version":2})";
-    EXPECT_THROW(SerializationInfoByName::readJSONFromString({}, json), DB::Exception);
-}
-
-TEST(SerializationInfoByNameJSON, RejectsUnknownMissingColumnField)
-{
-    constexpr auto * json = R"({"columns":[],"types_serialization_versions":{"string":0},"missing_columns":[{"name":"value","type":"UInt64","expression":"1"}],"version":2})";
-    EXPECT_THROW(SerializationInfoByName::readJSONFromString({}, json), DB::Exception);
-}
-
-TEST(SerializationInfoByNameJSON, RejectsPhysicalMissingColumnConflict)
-{
-    constexpr auto * json = R"({"columns":[],"types_serialization_versions":{"string":0},"missing_columns":[{"name":"value","type":"UInt64"}],"version":2})";
-    NamesAndTypesList columns{{"value", make_intrusive<DataTypeUInt64>()}};
-    EXPECT_THROW(SerializationInfoByName::readJSONFromString(columns, json), DB::Exception);
-}
-
-TEST(SerializationInfoByNameJSON, RejectsInvalidMissingColumnType)
-{
-    constexpr auto * json = R"({"columns":[],"types_serialization_versions":{"string":0},"missing_columns":[{"name":"value","type":"NotAType"}],"version":2})";
-    EXPECT_THROW(SerializationInfoByName::readJSONFromString({}, json), DB::Exception);
-}
-
-TEST(SerializationInfoSettings, OnlyWithTypesCanDowngradeToBasic)
-{
-    SerializationInfoSettings with_types;
-    with_types.version = MergeTreeSerializationInfoVersion::WITH_TYPES;
-    with_types.tryDowngradeToBasic();
-    EXPECT_EQ(with_types.version, MergeTreeSerializationInfoVersion::BASIC);
-
-    SerializationInfoSettings with_nested_propagation;
-    with_nested_propagation.version = MergeTreeSerializationInfoVersion::WITH_TYPES;
-    with_nested_propagation.propagate_types_serialization_versions_to_nested_types = true;
-    with_nested_propagation.tryDowngradeToBasic();
-    EXPECT_EQ(with_nested_propagation.version, MergeTreeSerializationInfoVersion::WITH_TYPES);
-
-    SerializationInfoSettings with_missing;
-    with_missing.version = MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS;
-    with_missing.tryDowngradeToBasic();
-    EXPECT_EQ(with_missing.version, MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS);
 }
 
 /// Malformed kind tests. The kind name comes from stored data, so stringToKind throws CORRUPTED_DATA.

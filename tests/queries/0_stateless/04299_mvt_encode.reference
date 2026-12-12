@@ -18,7 +18,7 @@ Geometry
 -- MVTEncodeGeom: a line is projected and returned as a MultiLineString
 [[(473,3767),(1638,1850),(2803,2809)]]
 -- MVTEncodeGeom: a polygon is projected and returned as a MultiPolygon
-[[[(473,891),(473,3767),(3386,3767),(3386,891),(473,891)]]]
+[[[(473,3767),(3386,3767),(3386,891),(473,891),(473,3767)]]]
 -- MVTEncodeGeom: out-of-range zoom and zero extent are errors
 -- MVTEncode: a single point feature with one uint attribute is a valid single-layer tile
 1A2F78020A06706F696E7473120D180112020000220509F801F0341A0D636C75737465725F636F756E7422022803288020
@@ -29,7 +29,7 @@ Geometry
 -- MVTEncode: a line feature
 1A1F78020A06736861706573121018021200220A09B207EE3A0A9A12F91D288020
 -- MVTEncode: a polygon feature
-1A2578020A06736861706573121618031200221009F434F60D1A00F82CC12D0000F72C0F288020
+1A2578020A06736861706573121618031200221009B207F60D1AC22D0000F82CC12D000F288020
 -- MVTEncode: a degenerate (collinear, zero-area) polygon ring is dropped, producing an empty tile
 0
 -- MVTEncode: BFloat16 properties are encoded as float values (same as Float32)

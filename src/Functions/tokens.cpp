@@ -4,7 +4,6 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
 #include <Common/Exception.h>
-#include <Common/memcpySmall.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
@@ -67,7 +66,6 @@ std::unique_ptr<ITokenizer> createTokenizer(const ColumnsWithTypeAndName & argum
         WhichDataType which_type(arguments[i].type);
         if (which_type.isUInt())
         {
-            /// Also matches `Bool` (physically `UInt8`), so `true`/`false` work too.
             params.push_back(col->getUInt(0));
         }
         else if (which_type.isString())
@@ -108,10 +106,10 @@ public:
     {
     }
 
-    [[nodiscard]] String getName() const override { return name; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    String getName() const override { return name; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         auto col_input = arguments[arg_value].column;
         auto col_result = ColumnString::create();
@@ -158,10 +156,7 @@ private:
     {
         auto & offsets_data = column_offsets_input.getData();
         offsets_data.resize(input_rows_count);
-
-        /// Tokens that are disjoint substrings of the rows fit into the input chars; n-grams may need more.
-        if constexpr (TokensTraits::mode == TokensMode::Plain && std::is_same_v<StringColumnType, ColumnString>)
-            column_result.getChars().reserve_exact(column_input.getChars().size());
+        size_t tokens_count = 0;
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -177,29 +172,20 @@ private:
                 while (cur < length && tokenizer_.nextInStringLike(data, length, cur, token))
                 {
                     column_result.insertData(token.data(), token.size());
+                    ++tokens_count;
                 }
             }
             else
             {
                 forEachToken(tokenizer_, input.data(), input.size(), [&](const char * token_start, size_t token_len)
                 {
-                    if (token_len <= 16)
-                    {
-                        /// Plain tokens are slices of the input column, which has 15 bytes of right padding.
-                        auto & chars = column_result.getChars();
-                        const size_t new_size = chars.size() + token_len;
-                        chars.resize(new_size);
-                        if (token_len)
-                            memcpySmallAllowReadWriteOverflow15(chars.data() + new_size - token_len, token_start, token_len);
-                        column_result.getOffsets().push_back(new_size);
-                    }
-                    else
-                        column_result.insertData(token_start, token_len);
+                    column_result.insertData(token_start, token_len);
+                    ++tokens_count;
                     return false;
                 });
             }
 
-            offsets_data[i] = column_result.size();
+            offsets_data[i] = tokens_count;
         }
     }
 
@@ -251,17 +237,6 @@ public:
         return std::make_unique<FunctionTokensOverloadResolver>();
     }
 
-    /// `tokens(value [, tokenizer [, ...]])` — splits `value` into a list of
-    /// tokens using the named tokenizer. The optional arguments depend on the
-    /// chosen tokenizer (n-gram length, separator array, sparse-gram bounds).
-    /// The DSL doesn't model the per-tokenizer arity, so the signature is
-    /// permissive — the runtime enforces the exact requirements via
-    /// `validateFunctionArguments` and `createTokenizer`.
-    String getSignatureString() const override
-    {
-        return "(StringOrFixedString, ...) -> Array(String)";
-    }
-
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors mandatory_args{
@@ -271,7 +246,7 @@ public:
 
         if (arguments.size() > 1)
         {
-            optional_args.emplace_back("tokenizer", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String");
+            optional_args.emplace_back("tokenizer", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String");
             validateFunctionArguments(name, {arguments[arg_value], arguments[arg_tokenizer]}, mandatory_args, optional_args);
 
             if (arguments.size() == 3)
@@ -279,42 +254,37 @@ public:
                 const std::string tokenizer{arguments[arg_tokenizer].column->getDataAt(0)};
 
                 if (tokenizer == NgramsTokenizer::getExternalName())
-                    optional_args.emplace_back("ngrams", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), &isConstArgumentColumn, "const UInt8");
+                    optional_args.emplace_back("ngrams", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), isColumnConst, "const UInt8");
                 else if (tokenizer == SplitByStringTokenizer::getExternalName())
-                    optional_args.emplace_back("separators", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArray), &isConstArgumentColumn, "const Array");
+                    optional_args.emplace_back("separators", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArray), isColumnConst, "const Array");
                 else if (tokenizer == SplitByRegexpTokenizer::getExternalName())
-                    optional_args.emplace_back("regexp", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String");
+                    optional_args.emplace_back("regexp", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String");
 #if USE_JIEBA
                 else if (tokenizer == ChineseTokenizer::getExternalName())
                     optional_args.emplace_back(
-                        "granularity", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "String");
+                        "granularity", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "String");
 #endif
 #if USE_ICU
                 else if (tokenizer == IcuTokenizer::getExternalName())
-                    optional_args.emplace_back("locale", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String");
+                    optional_args.emplace_back("locale", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String");
 #endif
             }
             else if (arguments.size() == 4 || arguments.size() == 5)
             {
                 const auto tokenizer = arguments[arg_tokenizer].column->getDataAt(0);
 
-                if (arguments.size() == 4 && tokenizer == SplitByRegexpTokenizer::getExternalName())
+                if (tokenizer == SparseGramsTokenizer::getExternalName())
                 {
-                    optional_args.emplace_back("regexp", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String");
-                    optional_args.emplace_back("match_tokens", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt), &isConstArgumentColumn, "const Bool");
-                }
-                else if (tokenizer == SparseGramsTokenizer::getExternalName())
-                {
-                    optional_args.emplace_back("min_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), &isConstArgumentColumn, "const UInt8");
-                    optional_args.emplace_back("max_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), &isConstArgumentColumn, "const UInt8");
+                    optional_args.emplace_back("min_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), isColumnConst, "const UInt8");
+                    optional_args.emplace_back("max_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), isColumnConst, "const UInt8");
                     if (arguments.size() == 5)
-                        optional_args.emplace_back("min_cutoff_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), &isConstArgumentColumn, "const UInt8");
+                        optional_args.emplace_back("min_cutoff_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), isColumnConst, "const UInt8");
                 }
             }
         }
 
         validateFunctionArguments(name, arguments, mandatory_args, optional_args);
-        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
     }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override
@@ -345,7 +315,7 @@ Splits a string into tokens using the given tokenizer.
 Available tokenizers:
 - `splitByNonAlpha` splits strings along non-alphanumeric ASCII characters (also see function [splitByNonAlpha](/reference/functions/regular-functions/splitting-merging-functions#splitByNonAlpha)).
 - `splitByString(S)` splits strings along certain user-defined separator strings `S` (also see function [splitByString](/reference/functions/regular-functions/splitting-merging-functions#splitByString)). The separators can be specified using an optional parameter, for example, `tokens(value, 'splitByString', [', ', '; ', '\n', '\\'])`. Note that each string can consist of multiple characters (`', '` in the example). The default separator list, if not specified explicitly, is a single whitespace `[' ']`.
-- `splitByRegexp(regexp[, match_tokens])` splits strings according to a user-defined regular expression `regexp`. The regular expression is mandatory, for example, `tokens(value, 'splitByRegexp', '[^\p{L}\p{N}#+]+')`. With the optional `match_tokens` argument left at its default (`false`; `0`/`1` are also accepted), `regexp` is a separator (also see function [splitByRegexp](/reference/functions/regular-functions/splitting-merging-functions#splitByRegexp)). With `match_tokens = true`, `regexp` is matched directly instead: each match contributes at most one token - its first capture group, or the whole match if `regexp` has no capture group - and everything outside the matches is discarded, for example `tokens('tag:hello tag:world', 'splitByRegexp', 'tag:(\w+)', true)` returns `['hello', 'world']`.
+- `splitByRegexp(re)` splits strings along a user-defined regular expression separator `re` (also see function [splitByRegexp](/sql-reference/functions/splitting-merging-functions.md/#splitByRegexp)). The regular expression is mandatory, for example, `tokens(value, 'splitByRegexp', '[^\p{L}\p{N}#+]+')`. Unlike `splitByString`, a regular expression separator can preserve tokens containing special characters (such as `C++` or `C#`).
 - `asciiCJK` splits strings into tokens using Unicode word boundary rules (similar to UAX #29). ASCII alphanumeric characters and underscores form tokens with connectors (`:` for letters, `.` and `'` for same-type characters). Non-ASCII Unicode characters become single-character tokens.
 - `chinese` segments Chinese text into words using a dictionary and a hidden Markov model (the algorithm follows [jieba](https://github.com/fxsjy/jieba); the embedded dictionary and model data are derived from [cppjieba](https://github.com/yanyiwu/cppjieba)). Unlike `asciiCJK`, which treats every non-ASCII character as a single-character token, `chinese` groups consecutive Chinese characters into words, which yields more meaningful tokens and higher search quality for Chinese text. An optional `granularity` argument is either `coarse_grained` (the default) or `fine_grained`; the latter additionally enumerates overlapping sub-words, improving recall at the cost of a larger index.
 - `icu(locale)` splits strings into word tokens using the ICU library's Unicode word segmentation (UAX #29). For scripts without whitespace between words (for example Chinese, Japanese, and Thai) ICU applies dictionary-based segmentation, so such text is split into meaningful words. `locale` is the ICU locale passed to the segmenter (segmentation is mainly script- and dictionary-driven; the locale selects ICU's locale-specific tailoring); it is mandatory and passed as a separate argument, for example `tokens(value, 'icu', 'ja')`.
@@ -362,7 +332,7 @@ For example, with separators = `['%21', '%']` string `%21abc` would be tokenized
 tokens(value) -- 'splitByNonAlpha' tokenizer
 tokens(value, 'splitByNonAlpha')
 tokens(value, 'splitByString'[, separators])
-tokens(value, 'splitByRegexp', regexp[, match_tokens])
+tokens(value, 'splitByRegexp', regexp)
 tokens(value, 'asciiCJK')
 tokens(value, 'chinese'[, granularity])
 tokens(value, 'icu', locale)
@@ -377,24 +347,17 @@ tokens(value, 'array')
         {"locale", "Only relevant if argument `tokenizer` is `icu`: The mandatory locale, for example `'ja'`.", {"const String"}},
         {"n", "Only relevant if argument `tokenizer` is `ngrams`: An optional parameter which defines the length of the ngrams. If not set explicitly, defaults to `3`.", {"const UInt8"}},
         {"separators", "Only relevant if argument `tokenizer` is `split`: An optional parameter which defines the separator strings. If not set explicitly, defaults to `[' ']`.", {"const Array(String)"}},
-        {"regexp", "Only relevant if argument `tokenizer` is `splitByRegexp`: A mandatory parameter which defines the regular expression.", {"const String"}},
-        {"match_tokens", "Only relevant if argument `tokenizer` is `splitByRegexp`: An optional parameter. If `false` (default), `regexp` is a separator (splits like function `splitByRegexp`). If `true`, `regexp` is matched directly and each match contributes its first capture group (or the whole match, if `regexp` has none) as a token.", {"const Bool"}},
+        {"regexp", "Only relevant if argument `tokenizer` is `splitByRegexp`: A mandatory parameter which defines the regular expression separator.", {"const String"}},
         {"min_length", "Only relevant if argument `tokenizer` is `sparseGrams`: An optional parameter which defines the minimum gram length, defaults to 3.", {"const UInt8"}},
         {"max_length", "Only relevant if argument `tokenizer` is `sparseGrams`: An optional parameter which defines the maximum gram length, defaults to 100.", {"const UInt8"}},
         {"min_cutoff_length", "Only relevant if argument `tokenizer` is `sparseGrams`: An optional parameter which defines the minimum cutoff length.", {"const UInt8"}},
         {"granularity", "Only relevant if argument `tokenizer` is `chinese`: An optional parameter, either `coarse_grained` (default) or `fine_grained`, controlling the segmentation granularity.", {"const String"}},
     };
 
-    /// tokensForLikePattern rejects tokenizers without LIKE-pattern support (`splitByRegexp`, `japanese`,
-    /// `chinese`, `icu` - see `supportsStringLike()`), so its tokenizer list, and the argument entries
-    /// only relevant to those tokenizers, are dropped too.
+    /// tokensForLikePattern rejects tokenizers without LIKE-pattern support (e.g. `japanese`), so its
+    /// tokenizer list omits `japanese`.
     FunctionDocumentation::Arguments arguments_like = arguments;
     arguments_like[arg_tokenizer] = {"tokenizer", "The tokenizer to use. Valid arguments are `splitByNonAlpha`, `splitByString`, `asciiCJK`, `ngrams`, `sparseGrams`, and `array`. Optional, if not set explicitly, defaults to `splitByNonAlpha`.", {"const String"}};
-    std::erase_if(arguments_like, [](const auto & argument)
-    {
-        return argument.name == "regexp" || argument.name == "match_tokens"
-            || argument.name == "locale" || argument.name == "granularity";
-    });
 
     FunctionDocumentation::ReturnedValue returned_value = {"Returns the resulting array of tokens from input string.", {"Array"}};
     FunctionDocumentation::Examples examples = {
@@ -410,13 +373,6 @@ tokens(value, 'array')
         "SELECT tokens('abc def', 'ngrams', 3) AS tokens;",
         R"(
 ['abc','bc ','c d',' de','def']
-        )"
-    },
-    {
-        "splitByRegexp tokenizer with match_tokens",
-        R"(SELECT tokens('tag:hello tag:world', 'splitByRegexp', 'tag:(\w+)', true) AS tokens;)",
-        R"(
-['hello','world']
         )"
     }
     };

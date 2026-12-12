@@ -1,14 +1,12 @@
-#include <base/pathToString.h>
 #include <DisksApp.h>
 #include <Client/ClientBase.h>
-#include <Client/LineReader.h>
+#include <Client/ReplxxLineReader.h>
 #include <Common/Exception.h>
-#include <Common/getUserHomePath.h>
+#include <Common/ErrnoException.h>
 #include <Common/SignalHandlers.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/Config/ConfigProcessor.h>
-#include <Common/Config/getConfigPath.h>
 #include <Common/Macros.h>
 #include <DisksClient.h>
 #include <ICommand.h>
@@ -50,7 +48,7 @@ namespace ErrorCodes
 
 LineReader::Patterns DisksApp::query_extenders = {"\\"};
 LineReader::Patterns DisksApp::query_delimiters = {""};
-[[clang::no_destroy]] String DisksApp::word_break_characters = " \t\v\f\a\b\r\n";
+String DisksApp::word_break_characters = " \t\v\f\a\b\r\n";
 
 CommandPtr DisksApp::getCommandByName(const String & command) const
 {
@@ -210,7 +208,7 @@ bool DisksApp::processQueryText(const String & text)
     {
         return true;
     }
-    if (isExitString(text))
+    if (exit_strings.contains(text))
         return false;
     CommandPtr command;
 
@@ -264,9 +262,9 @@ bool DisksApp::processQueryText(const String & text)
     return true;
 }
 
-void DisksApp::runInteractiveLineReader()
+void DisksApp::runInteractiveReplxx()
 {
-    auto reader_options = LineReader::Options
+    auto reader_options = ReplxxLineReader::Options
     {
         .suggest = suggest,
         .history_file_path = history_file,
@@ -278,7 +276,7 @@ void DisksApp::runInteractiveLineReader()
         .word_break_characters = word_break_characters,
         .highlighter = {},
     };
-    LineReader lr(std::move(reader_options));
+    ReplxxLineReader lr(std::move(reader_options));
     lr.enableBracketedPaste();
 
     while (true)
@@ -330,9 +328,7 @@ void DisksApp::registerCommands()
     command_descriptions.emplace("link", makeCommandLink());
     command_descriptions.emplace("write", makeCommandWrite());
     command_descriptions.emplace("read", makeCommandRead());
-#if !defined(OS_WINDOWS)
     command_descriptions.emplace("sed", makeCommandSed());
-#endif
     command_descriptions.emplace("read-bitmap", makeCommandReadBitmap());
     command_descriptions.emplace("mkdir", makeCommandMkDir());
     command_descriptions.emplace("switch-disk", makeCommandSwitchDisk());
@@ -430,11 +426,27 @@ String DisksApp::getCommandLineWithAliases(CommandPtr command) const
 
 void DisksApp::initializeHistoryFile()
 {
-    const String home_path = getUserHomePath();
+    String home_path;
+    const char * home_path_cstr = getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
+    if (home_path_cstr)
+        home_path = home_path_cstr;
     if (config().has("history-file"))
         history_file = config().getString("history-file");
     else
         history_file = home_path + "/.disks-file-history";
+
+    if (!history_file.empty() && !fs::exists(history_file))
+    {
+        try
+        {
+            FS::createFile(history_file);
+        }
+        catch (const ErrnoException & e)
+        {
+            if (e.getErrno() != EEXIST)
+                throw;
+        }
+    }
 
     history_max_entries = config().getUInt("history-max-entries", 1000000);
 }
@@ -466,17 +478,13 @@ int DisksApp::main(const std::vector<String> & /*args*/)
     auto component_guard = Coordination::setCurrentComponent("DisksApp");
     std::vector<std::string> keys;
     config().keys(keys);
-    /// A configuration file can be written in XML or in YAML, so the default one is looked up with
-    /// every supported extension, not only with `.xml`.
-    const bool has_explicit_config = config().has("config-file");
-    const String config_path = has_explicit_config ? config().getString("config-file")
-                                                   : getConfigPathForAnySupportedFormat(getDefaultConfigFileName());
-    if (has_explicit_config || fs::exists(config_path))
+    if (config().has("config-file") || fs::exists(getDefaultConfigFileName()))
     {
+        String config_path = config().getString("config-file", getDefaultConfigFileName());
         try
         {
             ConfigProcessor config_processor(config_path, false, false);
-            ConfigProcessor::setConfigPath(pathToGenericString(pathFromString(config_path).parent_path()));
+            ConfigProcessor::setConfigPath(fs::path(config_path).parent_path());
             auto loaded_config = config_processor.loadConfig();
             config().add(loaded_config.configuration.duplicate(), false, false);
         }
@@ -505,7 +513,7 @@ int DisksApp::main(const std::vector<String> & /*args*/)
         auto log_path = config().getString("logger.clickhouse-disks", "/var/log/clickhouse-server/clickhouse-disks.log");
 
         log_file = new Poco::FileChannel;
-        log_file->setProperty(Poco::FileChannel::PROP_PATH, pathToGenericString(fs::weakly_canonical(pathFromString(log_path))));
+        log_file->setProperty(Poco::FileChannel::PROP_PATH, fs::weakly_canonical(log_path));
         log_file->setProperty(Poco::FileChannel::PROP_ROTATION, "100M");
         log_file->setProperty(Poco::FileChannel::PROP_ARCHIVE, "number");
         log_file->setProperty(Poco::FileChannel::PROP_COMPRESS, "false");
@@ -542,9 +550,7 @@ int DisksApp::main(const std::vector<String> & /*args*/)
     global_context->makeGlobalContext();
     global_context->setApplicationType(Context::ApplicationType::DISKS);
 
-#if !defined(OS_WINDOWS)
-    /// Print stacktrace in case of crash. Windows reports a fault through Structured Exception
-    /// Handling rather than a signal, so there is no handler to install and no pipe to drain.
+    /// Print stacktrace in case of crash
     {
         HandledSignals::instance().setupTerminateHandler();
         HandledSignals::instance().setupCommonDeadlySignalHandlers();
@@ -561,7 +567,6 @@ int DisksApp::main(const std::vector<String> & /*args*/)
         signal_listener_thread.start(*signal_listener);
 #endif
     }
-#endif
 
     if (config().has("macros"))
         global_context->setMacros(std::make_unique<Macros>(config(), "macros", &logger()));
@@ -597,13 +602,11 @@ DisksApp::~DisksApp()
 
     try
     {
-#if !defined(OS_WINDOWS)
 #if defined(OS_HAS_SIGNAL_HANDLERS)
         writeSignalIDtoSignalPipe(SignalListener::StopThread);
         signal_listener_thread.join();
 #endif
         HandledSignals::instance().reset();
-#endif
     }
     catch (...)
     {
@@ -628,7 +631,7 @@ void DisksApp::runInteractive()
     if (config().hasOption("test-mode"))
         runInteractiveTestMode();
     else
-        runInteractiveLineReader();
+        runInteractiveReplxx();
 }
 }
 

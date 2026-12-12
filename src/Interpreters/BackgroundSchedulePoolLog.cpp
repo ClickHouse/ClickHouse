@@ -1,7 +1,6 @@
 #include <Interpreters/BackgroundSchedulePoolLog.h>
 
 #include <base/getFQDNOrHostName.h>
-#include <Common/config_version.h>
 #include <Common/DateLUTImpl.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -17,27 +16,25 @@ namespace DB
 
 ColumnsDescription BackgroundSchedulePoolLogElement::getColumnsDescription()
 {
-    auto low_cardinality_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    auto low_cardinality_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
 
     return ColumnsDescription
     {
         {"hostname", low_cardinality_string, "Hostname of the server executing the query."},
-        {"clickhouse_version", low_cardinality_string, "Version of the ClickHouse server that produced the row."},
-        {"system_processor", low_cardinality_string, "CPU architecture of the ClickHouse server that produced the row."},
-        {"event_date", make_intrusive<DataTypeDate>(), "Event date."},
-        {"event_time", make_intrusive<DataTypeDateTime>(), "Event time."},
-        {"event_time_microseconds", make_intrusive<DataTypeDateTime64>(6), "Event time with microseconds precision."},
+        {"event_date", std::make_shared<DataTypeDate>(), "Event date."},
+        {"event_time", std::make_shared<DataTypeDateTime>(), "Event time."},
+        {"event_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "Event time with microseconds precision."},
 
-        {"query_id", make_intrusive<DataTypeString>(), "Identifier of the query associated with the background task."},
+        {"query_id", std::make_shared<DataTypeString>(), "Identifier of the query associated with the background task."},
         {"database", low_cardinality_string, "Name of the database."},
         {"table", low_cardinality_string, "Name of the table."},
-        {"table_uuid", make_intrusive<DataTypeUUID>(), "UUID of the table the background task belongs to."},
+        {"table_uuid", std::make_shared<DataTypeUUID>(), "UUID of the table the background task belongs to."},
         {"log_name", low_cardinality_string, "Name of the background task."},
 
-        {"duration_ms", make_intrusive<DataTypeUInt64>(), "Duration of the task execution in milliseconds."},
+        {"duration_ms", std::make_shared<DataTypeUInt64>(), "Duration of the task execution in milliseconds."},
 
-        {"error", make_intrusive<DataTypeUInt16>(), "The error code of the occurred exception."},
-        {"exception", make_intrusive<DataTypeString>(), "Text message of the occurred error."},
+        {"error", std::make_shared<DataTypeUInt16>(), "The error code of the occurred exception."},
+        {"exception", std::make_shared<DataTypeString>(), "Text message of the occurred error."},
     };
 }
 
@@ -51,8 +48,6 @@ void BackgroundSchedulePoolLogElement::appendToBlock(MutableColumns & columns) c
     size_t i = 0;
 
     columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
     columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
     columns[i++]->insert(event_time);
     columns[i++]->insert(event_time_microseconds);

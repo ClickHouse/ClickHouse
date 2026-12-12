@@ -39,12 +39,12 @@ namespace ErrorCodes
 ColumnsDescription StorageSystemWasmModules::getColumnsDescription()
 {
     return ColumnsDescription{
-        {"name", make_intrusive<DataTypeString>(),
+        {"name", std::make_shared<DataTypeString>(),
             "Name of the WebAssembly module"},
-        {"code", make_intrusive<DataTypeString>(),
+        {"code", std::make_shared<DataTypeString>(),
             "Binary WebAssembly module code in raw format. "
             "This column is write-only and contains empty values when read."},
-        {"hash", make_intrusive<DataTypeUInt256>(),
+        {"hash", std::make_shared<DataTypeUInt256>(),
             "SHA256 hash of the module's binary code, used for integrity verification. "
             "Contains zero if the module exists on disk but is not currently loaded into memory"},
     };
@@ -122,7 +122,7 @@ void StorageSystemWasmModules::fillData(MutableColumns & res_columns, ContextPtr
     }
 }
 
-void StorageSystemWasmModules::alter(const AlterCommands &, ContextPtr, AlterLockHolder &, DDLGuardPtr &)
+void StorageSystemWasmModules::alter(const AlterCommands &, ContextPtr, AlterLockHolder &)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ALTER is not supported by storage {}", getName());
 }
@@ -145,7 +145,7 @@ static std::optional<ModuleDeleteFilter> getModuleDeleteFilterFromAst(const Muta
 
     const auto & command = commands.front();
     auto alter = command.ast();
-    if (command.type != MutationCommand::DELETE || !alter || alter->partition || alter->partitions || !alter->predicate)
+    if (command.type != MutationCommand::DELETE || !alter || alter->partition || !alter->predicate)
         return {};
 
     const auto * func = alter->predicate->as<ASTFunction>();
