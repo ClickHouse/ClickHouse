@@ -98,6 +98,18 @@ void ParallelReadResponse::serialize(WriteBuffer & out, UInt64 replica_pr_protoc
     description.serialize(out, replica_pr_protocol_version);
     if (replica_pr_protocol_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID)
         writeStringBinary(stream_id, out);
+    if (replica_pr_protocol_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_DATAFLOW_STATISTICS)
+    {
+        writeBinary(dataflow_statistics.has_value(), out);
+        if (dataflow_statistics)
+        {
+            writeIntBinary(dataflow_statistics->key, out);
+            writeVarUInt(dataflow_statistics->statistics.input_bytes, out);
+            writeVarUInt(dataflow_statistics->statistics.duplicated_bytes, out);
+            writeVarUInt(dataflow_statistics->statistics.output_bytes, out);
+            writeVarUInt(dataflow_statistics->statistics.total_rows_to_read, out);
+        }
+    }
 }
 
 String ParallelReadResponse::describe() const
@@ -120,6 +132,20 @@ void ParallelReadResponse::deserialize(ReadBuffer & in, UInt64 replica_pr_protoc
     description.deserialize(in, replica_pr_protocol_version);
     if (replica_pr_protocol_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID)
         readStringBinary(stream_id, in);
+    if (replica_pr_protocol_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_DATAFLOW_STATISTICS)
+    {
+        bool has_dataflow_statistics = false;
+        readBinary(has_dataflow_statistics, in);
+        if (has_dataflow_statistics)
+        {
+            auto & received = dataflow_statistics.emplace();
+            readIntBinary(received.key, in);
+            readVarUInt(received.statistics.input_bytes, in);
+            readVarUInt(received.statistics.duplicated_bytes, in);
+            readVarUInt(received.statistics.output_bytes, in);
+            readVarUInt(received.statistics.total_rows_to_read, in);
+        }
+    }
 }
 
 
