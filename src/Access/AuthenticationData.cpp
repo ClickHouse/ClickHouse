@@ -524,8 +524,22 @@ AuthenticationData AuthenticationData::fromAST(const ASTAuthenticationData & que
                 "system: another authentication method accepting the same credential could bypass the limit",
                 toString(auth_data.getType()));
 
-        AccessRightsElements grants = query.grants;
-        grants.replaceDeprecated();
+        /// Split per access type to match the reloaded `GRANTS (...)` text, so a method equals itself after a restart.
+        AccessRightsElements grants;
+        for (const auto & element : query.grants)
+        {
+            const auto access_types = element.access_flags.toAccessTypes();
+            if (access_types.size() <= 1)
+            {
+                grants.push_back(element);
+                continue;
+            }
+            for (const auto access_type : access_types)
+            {
+                auto & single = grants.emplace_back(element);
+                single.access_flags = access_type;
+            }
+        }
 
         /// Elements like `SELECT ON table` (without a database) are bound to the current database once,
         /// when the query is interpreted, so that the restriction does not depend on the session which
