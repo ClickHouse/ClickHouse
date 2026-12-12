@@ -27,6 +27,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/Utils.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/DataTypeTuple.h>
 
@@ -1336,6 +1337,9 @@ tryGetInequalityJoinKeyCondition(const JoinActionRef & condition)
     const auto & rhs_type = rhs.getType();
     if (hasInequalityJoinIncompatibleComparison(lhs_type) || hasInequalityJoinIncompatibleComparison(rhs_type))
         return {};
+    /// the common type string would order enums by name, not by value
+    if (comparesStringWithEnum(lhs_type, rhs_type) || comparesStringWithEnum(rhs_type, lhs_type))
+        return {};
     if (!lhs_type->equals(*rhs_type) && !tryGetLeastSupertype(DataTypes{lhs_type, rhs_type}))
         return {};
 
@@ -2334,6 +2338,12 @@ static QueryPlanNode buildPhysicalJoinImpl(
             if (found_asof_predicate_it != join_expression.end())
                 throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION, "ASOF join does not support multiple inequality predicates in JOIN ON expression");
             found_asof_predicate_it = it;
+
+            if (comparesStringWithEnum(lhs.getType(), rhs.getType()) || comparesStringWithEnum(rhs.getType(), lhs.getType()))
+                throw Exception(
+                    ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+                    "ASOF join does not support an inequality between an Enum and a string: {} and {}. Cast both operands to the same type",
+                    lhs.getType()->getName(), rhs.getType()->getName());
 
             predicateOperandsToCommonType(
                 lhs, rhs, join_settings, planning_context, join_operator.shared_runtime_filter_descriptors,
