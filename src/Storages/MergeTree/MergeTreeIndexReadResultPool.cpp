@@ -15,6 +15,9 @@
 
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
+#include <Common/Stopwatch.h>
+
+#include <ranges>
 #include <base/scope_guard.h>
 #include <base/sleep.h>
 
@@ -166,6 +169,13 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             context->getQueryContext()->addUsedDataSkippingIndex(data_part->storage.getStorageID(), index_name);
     };
 
+    auto add_index_read_stats = [&](const String & index_name, const DataSkippingIndexReadStats & stats)
+    {
+        auto data_part = part_info->getDataPart();
+        if (data_part && context->hasQueryContext())
+            context->getQueryContext()->addDataSkippingIndexReadStats(data_part->storage.getStorageID(), index_name, stats);
+    };
+
     IndexGranulesMap index_granules;
 
     /// The same RPN template must be used for sizing the bitset, recording and merging the partial results.
@@ -177,6 +187,11 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
 
     /// in a disjunction the indexes exclude granules together in the merge below
     Names indexes_without_own_drops;
+    /// Reported after that merge, which adds the granules that the indexes exclude together.
+    std::vector<std::pair<String, DataSkippingIndexReadStats>> index_read_stats;
+    /// Positions in `index_read_stats` of the indexes whose partial results take part in that merge, and the bits they changed to false.
+    std::vector<size_t> indexes_in_disjunction;
+    std::vector<MergeTreeDataSelectExecutor::PartialDisjunctionResult> false_partial_results_in_disjunction;
 
     for (const auto & index_and_condition : skip_indexes.useful_indices)
     {
@@ -193,6 +208,14 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             LOG_TRACE(log, "Cannot use skip index for part {}. Reason: {}", part_info->getPartName(), result.error().text);
             continue;
         }
+
+        const bool takes_part_in_disjunction = rpn_template_for_part
+            && index_and_condition.index->getDeserializedFormat(*part_info, index_and_condition.index->getFileName());
+
+        /// The bits that this index changes to false, kept to find the granules it helps to exclude in the merge below.
+        MergeTreeDataSelectExecutor::PartialDisjunctionResult false_partial_results;
+        if (takes_part_in_disjunction)
+            false_partial_results = partial_eval_results;
 
         auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
             index_and_condition.index,
@@ -214,8 +237,20 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         ranges = intersectWithInput(filtered_ranges, ranges);
         if (ranges.getNumberOfMarks() < total_granules)
             add_used_index(index_and_condition.index->index.name);
-        else if (rpn_template_for_part && index_and_condition.index->getDeserializedFormat(*part_info, index_and_condition.index->getFileName()))
+        else if (takes_part_in_disjunction)
             indexes_without_own_drops.push_back(index_and_condition.index->index.name);
+
+        if (takes_part_in_disjunction)
+        {
+            false_partial_results -= partial_eval_results;
+            indexes_in_disjunction.push_back(index_read_stats.size());
+            false_partial_results_in_disjunction.push_back(std::move(false_partial_results));
+        }
+        index_read_stats.emplace_back(index_and_condition.index->index.name, DataSkippingIndexReadStats{
+            .parts = 1,
+            .granules_before = total_granules,
+            .granules_after = ranges.getNumberOfMarks(),
+            .elapsed_us = watch.elapsed()});
 
         for (auto & [name, granule] : filtered_hints.index_granules)
             index_granules[name] = std::move(granule);
@@ -227,6 +262,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
 
     if (rpn_template_for_part)
     {
+        const MarkRanges ranges_before_merge = ranges;
         ranges = intersectWithInput(MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
                             *part_info, ranges, *rpn_template_for_part,
                             partial_eval_results, reader_settings, log), ranges);
@@ -235,10 +271,19 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             for (const auto & index_name : indexes_without_own_drops)
                 add_used_index(index_name);
 
+        /// A granule that the indexes exclude together counts for each index that found its part of the condition false in it.
+        const auto excluded_together = MergeTreeDataSelectExecutor::countGranulesExcludedTogether(
+            ranges_before_merge, ranges, partial_eval_results, false_partial_results_in_disjunction, rpn_template_for_part->getRPN().size());
+        for (auto [position, excluded] : std::views::zip(indexes_in_disjunction, excluded_together))
+            index_read_stats[position].second.granules_after -= excluded;
+
         LOG_DEBUG(log, "Final set of granules after AND/OR processing : {} out of {} in part {}",
                         ranges.getNumberOfMarks(), total_granules, part_info->getPartName());
         total_granules = ranges.getNumberOfMarks();
     }
+
+    for (const auto & [index_name, stats] : index_read_stats)
+        add_index_read_stats(index_name, stats);
 
     /// Prune with a predicate known only at read time (e.g. a JOIN's collected keys). The primary key and skip indexes
     /// get a predicate on their keys only, and the global row index a predicate on it only: the conditions recognize their
@@ -313,6 +358,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 if (auto can_use = MergeTreeDataSelectExecutor::canUseIndex(index_helper, metadata_snapshot, all_updated_columns, value_updated_columns, context, &part_info->getSecondaryIndexColumnTypes()); !can_use)
                     continue;
 
+                Stopwatch watch;
                 auto condition = index_helper->createIndexCondition(filter_dag.predicate, context);
                 if (!condition || condition->alwaysUnknownOrTrue())
                     continue;
@@ -336,6 +382,11 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 ranges = intersectWithInput(filtered_ranges, ranges);
                 if (ranges.getNumberOfMarks() < total_granules)
                     add_used_index(index_helper->index.name);
+                add_index_read_stats(index_helper->index.name, DataSkippingIndexReadStats{
+                    .parts = 1,
+                    .granules_before = total_granules,
+                    .granules_after = ranges.getNumberOfMarks(),
+                    .elapsed_us = watch.elapsedMicroseconds()});
                 total_granules = ranges.getNumberOfMarks();
             }
 

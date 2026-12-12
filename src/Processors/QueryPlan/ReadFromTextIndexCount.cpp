@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/ReadFromTextIndexCount.h>
+#include <Common/Stopwatch.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <AggregateFunctions/AggregateFunctionCount.h>
@@ -467,12 +468,14 @@ public:
         StatePtr state_,
         std::shared_ptr<const ReadFromTextIndexCount::ResolvedQuery> resolved_,
         MergeTreeReaderSettings reader_settings_,
-        QueryStatusPtr query_status_)
+        QueryStatusPtr query_status_,
+        ContextMutablePtr query_context_)
         : ISource(std::move(header), /*enable_auto_progress=*/ false)
         , state(std::move(state_))
         , resolved(std::move(resolved_))
         , reader_settings(std::move(reader_settings_))
         , query_status(std::move(query_status_))
+        , query_context(std::move(query_context_))
     {
     }
 
@@ -497,7 +500,19 @@ protected:
 
         const auto & [part_idx, slice] = state->slices[slice_idx];
         const auto & part = state->parts[part_idx];
+        Stopwatch watch;
         UInt64 count = computeCountForPart(part, slice, *resolved, reader_settings, check_cancelled);
+
+        /// The index answers the query itself, so it keeps no granule. The first slice of a part counts the part.
+        if (query_context)
+        {
+            const bool first_slice = slice.begin == 0;
+            query_context->addDataSkippingIndexReadStats(part.data_part->storage.getStorageID(), resolved->index.index->index.name, DataSkippingIndexReadStats{
+                .parts = first_slice ? 1u : 0u,
+                .granules_before = first_slice ? part.getMarksCount() : 0,
+                .granules_after = 0,
+                .elapsed_us = watch.elapsedMicroseconds()});
+        }
 
         /// Report the rows of the selected ranges as processed instead of the one-row output chunk,
         /// the same as `ReadFromMergeTree` does, so `read_rows` and the `READ_ROWS` quota match the unoptimized read.
@@ -513,6 +528,7 @@ private:
     std::shared_ptr<const ReadFromTextIndexCount::ResolvedQuery> resolved;
     MergeTreeReaderSettings reader_settings;
     QueryStatusPtr query_status;
+    ContextMutablePtr query_context;
 };
 
 /// The rows of a slice of a part counted by one source for a phrase of several tokens: about 64 chunks of phrase results.
@@ -532,12 +548,14 @@ ReadFromTextIndexCount::ReadFromTextIndexCount(
     ResolvedQuery resolved_,
     MergeTreeReaderSettings reader_settings_,
     const String & count_column_name,
-    size_t num_streams_)
+    size_t num_streams_,
+    ContextMutablePtr query_context_)
     : ISourceStep(makeCountHeader(count_column_name))
     , parts(std::move(parts_))
     , resolved(std::make_shared<const ResolvedQuery>(std::move(resolved_)))
     , reader_settings(std::move(reader_settings_))
     , num_streams(num_streams_)
+    , query_context(std::move(query_context_))
 {
 }
 
@@ -589,7 +607,7 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
     Pipes pipes;
     for (size_t i = 0; i < streams; ++i)
     {
-        auto source = std::make_shared<TextIndexCountSource>(getOutputHeader(), state, resolved, reader_settings, settings.process_list_element);
+        auto source = std::make_shared<TextIndexCountSource>(getOutputHeader(), state, resolved, reader_settings, settings.process_list_element, query_context);
 
         if (i == 0)
             source->addTotalRowsApprox(total_rows);

@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <Interpreters/Context.h>
@@ -162,6 +163,25 @@ ColumnsDescription PartLogElement::getColumnsDescription()
         {"ProfileEvents", make_intrusive<DataTypeMap>(low_cardinality_string, make_intrusive<DataTypeUInt64>()), "All the profile events captured during this operation."},
 
         {"projections_duration_ms", make_intrusive<DataTypeMap>(low_cardinality_string, make_intrusive<DataTypeUInt64>()), "Per-projection merge/rebuild duration in milliseconds."},
+
+        {"data_skipping_indices_stats", make_intrusive<DataTypeMap>(low_cardinality_string, make_intrusive<DataTypeTuple>(
+            DataTypes{
+                make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{
+                    {"Calculated", static_cast<Int8>(DataSkippingIndexWriteStats::Mode::Calculated)},
+                    {"Merged", static_cast<Int8>(DataSkippingIndexWriteStats::Mode::Merged)},
+                    {"Copied", static_cast<Int8>(DataSkippingIndexWriteStats::Mode::Copied)}}),
+                make_intrusive<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>()},
+            Names{"mode", "rows", "bytes", "temporary_bytes", "build_us", "merge_us"})),
+            "The cost of writing each data skipping index into the new part, by the name of the index. "
+            "`mode` is `Calculated` if the index was calculated from the rows of the part, `Merged` if it was merged from the indexes "
+            "of the source parts and `Copied` if a mutation copied it without a change into a new packed archive (`skp_idx.packed`) "
+            "because it calculated another index of the archive. `rows` is the number of rows the index was calculated from, `bytes` is the size of the index files in the part, "
+            "`temporary_bytes` is the size of the temporary files written and removed by the operation, such as the temporary segments of "
+            "a text index, `build_us` and `merge_us` are the times to calculate the index and to merge its data in microseconds."},
     };
 }
 
@@ -248,6 +268,24 @@ void PartLogElement::appendToBlock(MutableColumns & columns) const
             map.push_back(Tuple{name, duration});
         columns[i++]->insert(map);
     }
+
+    {
+        Map map;
+        map.reserve(data_skipping_indices_stats.size());
+        for (const auto & [name, stats] : data_skipping_indices_stats)
+            map.push_back(Tuple{name, Tuple{static_cast<Int64>(stats.mode), stats.rows, stats.bytes, stats.temporary_bytes, stats.build_us, stats.merge_us}});
+        columns[i++]->insert(map);
+    }
+}
+
+void PartLogElement::fillDataSkippingIndicesStats(const IMergeTreeDataPart & part, const DataSkippingIndexWriteStatsByName & stats_of_part)
+{
+    data_skipping_indices_stats = stats_of_part;
+    for (auto & [index_name, stats] : data_skipping_indices_stats)
+    {
+        auto size = part.getSecondaryIndexSize(index_name);
+        stats.bytes = size.data_compressed + size.marks;
+    }
 }
 
 bool PartLog::addNewPartsImpl(
@@ -272,6 +310,7 @@ bool PartLog::addNewPartsImpl(
         {
             const auto & part_log_entry = parts[i];
             const auto & part = part_log_entry.part;
+            const auto data_skipping_indices_stats = part->extractSkipIndexWriteStats();
 
             part_log->add([&](PartLogElement & element)
             {
@@ -307,6 +346,8 @@ bool PartLog::addNewPartsImpl(
 
                 if (part_log_entry.profile_counters)
                     element.profile_counters = *part_log_entry.profile_counters;
+
+                element.fillDataSkippingIndicesStats(*part, data_skipping_indices_stats);
             });
         }
     }
