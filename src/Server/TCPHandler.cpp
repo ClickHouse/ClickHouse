@@ -3030,8 +3030,39 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     }
     else
     {
+        /// A query can do what `final` and `additional_table_filters` do with `FINAL` and `WHERE`, so they are taken
+        /// without a check, unless this user has its own value: replacing it could return more rows. The first entry
+        /// of `additional_table_filters` that matches a table is used, so a value that starts with the own one keeps it.
+        const auto & own_settings = state->query_context->getSettingsRef();
+        auto keeps_own_value = [&](const SettingChange & change)
+        {
+            if (!own_settings.isChanged(change.name))
+                return true;
+            if (change.name != "additional_table_filters")
+                return false;
+            const Field own = own_settings.get(change.name);
+            return std::ranges::starts_with(change.value.safeGet<Map>(), own.safeGet<Map>());
+        };
+        SettingsChanges taken_changes;
+        std::erase_if(settings_changes, [&](const SettingChange & change)
+        {
+            bool take = (change.name == "final" || change.name == "additional_table_filters") && keeps_own_value(change);
+            if (take)
+                taken_changes.push_back(change);
+            return take;
+        });
+
+        /// Settings that choose the rows to read are checked, not clamped: dropping them would silently change the result.
+        static constexpr std::array<std::string_view, 7> row_choosing_settings = {
+            "additional_table_filters", "final", "apply_deleted_mask", "apply_mutations_on_fly", "apply_patch_parts",
+            "apply_prewhere_after_final", "apply_row_policy_after_final"};
+        for (const auto & change : settings_changes)
+            if (std::ranges::contains(row_choosing_settings, std::string_view{change.name}))
+                state->query_context->checkSettingsConstraints(change, SettingSource::QUERY);
+
         /// Quietly clamp to the constraints if it's not an initial query.
         state->query_context->clampToSettingsConstraints(settings_changes, SettingSource::QUERY);
+        settings_changes.insert(settings_changes.end(), taken_changes.begin(), taken_changes.end());
     }
     state->query_context->applySettingsChanges(settings_changes);
 

@@ -109,6 +109,16 @@ def test_select_clamps_settings():
     assert distributed.query(query, user="normal") == "2\n"
     assert distributed.query(query, user="wasteful") == "2\n"
 
+    # node2's readonly shard user applies additional_table_filters, and fails on a setting it cannot set that chooses other rows.
+    for query in [
+        "SELECT COUNT() FROM proxy_select",
+        "SELECT COUNT() FROM cluster('test_cluster', default, sometable_select)",
+    ]:
+        atf = " SETTINGS additional_table_filters = {'default.sometable_select': 'id = 0'}"
+        assert distributed.query(query + atf) == "0\n"
+        error = distributed.query_and_get_error(query + " SETTINGS apply_deleted_mask = 0")
+        assert "Cannot modify 'apply_deleted_mask' setting" in error
+
     # Check that shards clamp passed settings.
     query = "SELECT hostName() as host, name, value FROM shard_settings WHERE name = 'max_memory_usage' OR name = 'readonly' ORDER BY host, name, value"
     assert (

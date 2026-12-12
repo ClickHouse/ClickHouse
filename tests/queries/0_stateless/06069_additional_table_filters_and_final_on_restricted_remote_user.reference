@@ -1,0 +1,30 @@
+-- the remote user can change the settings: they apply
+1
+2
+-- a readonly remote user: additional_table_filters and final apply, as WHERE and FINAL in its own query would
+1
+2
+-- the same through the Remote table engine
+1
+-- final = 1 in the profile of the querying user
+2
+3
+-- the filter is checked with the grants of the remote user
+necessary to have the grant SELECT ON hidden
+-- the other settings fail on a readonly remote user instead of being ignored
+Cannot modify 'apply_deleted_mask' setting in readonly mode
+Cannot modify 'apply_mutations_on_fly' setting in readonly mode
+Cannot modify 'apply_patch_parts' setting in readonly mode
+Cannot modify 'apply_prewhere_after_final' setting in readonly mode
+Cannot modify 'apply_row_policy_after_final' setting in readonly mode
+-- the remote user has its own value, which the passed one would replace: the query fails
+Setting additional_table_filters should not be changed
+Cannot modify 'final' setting in readonly mode
+-- a passed value equal to the current one is not a change
+3
+-- a passed value that starts with the own value keeps it, the first entry that matches a table is used
+2
+Setting additional_table_filters should not be changed
+-- a readonly user with additional_table_filters in its profile reads a Distributed table, the shards run the query as the same user
+1
+1
