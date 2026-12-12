@@ -8,6 +8,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 f="${CLICKHOUSE_DATABASE}_second"
 # A SQL function that returns a string literal.
 c="${CLICKHOUSE_DATABASE}_constant"
+# A SQL function that reads a dictionary.
+g="${CLICKHOUSE_DATABASE}_get"
 
 $CLICKHOUSE_CLIENT -q "
     CREATE FUNCTION $f AS (x, y) -> y;
@@ -32,6 +34,25 @@ $CLICKHOUSE_CLIENT -q "SELECT dictGet('d_udf', 'v', toUInt64(1))"
 # A string literal in EXPRESSION is SQL text, a function that returns one is not.
 $CLICKHOUSE_CLIENT -q "CREATE DICTIONARY d_const (k UInt64, v String EXPRESSION $c(v)) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'src')) LAYOUT(FLAT()) LIFETIME(0)"
 $CLICKHOUSE_CLIENT -q "SELECT dictGet('d_const', 'v', toUInt64(1))"
+
+# A call below the root of EXPRESSION is replaced by the body, so d_nested depends on d_cycle and d_cycle cannot depend on d_nested.
+$CLICKHOUSE_CLIENT -q "CREATE FUNCTION $g AS k -> dictGetString('${CLICKHOUSE_DATABASE}.d_cycle', 'v', k)"
+$CLICKHOUSE_CLIENT -q "CREATE DICTIONARY d_nested (k UInt64, v String EXPRESSION concat($g(k), '!')) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'src')) LAYOUT(FLAT()) LIFETIME(0)"
+$CLICKHOUSE_CLIENT -q "SELECT arraySort(loading_dependencies_table) FROM system.tables WHERE database = currentDatabase() AND name = 'd_nested'"
+$CLICKHOUSE_CLIENT -q "
+    CREATE DICTIONARY d_cycle (k UInt64, v String)
+        PRIMARY KEY k SOURCE(CLICKHOUSE(QUERY 'SELECT k, dictGetString(''${CLICKHOUSE_DATABASE}.d_nested'', ''v'', k) AS v FROM ${CLICKHOUSE_DATABASE}.src'))
+        LAYOUT(FLAT()) LIFETIME(0)
+" 2>&1 | grep -o -m1 'INFINITE_LOOP'
+# A string literal below the root is not SQL text.
+$CLICKHOUSE_CLIENT -q "CREATE DICTIONARY d_const_nested (k UInt64, v String EXPRESSION concat($c(v), '!')) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'src')) LAYOUT(FLAT()) LIFETIME(0)"
+$CLICKHOUSE_CLIENT -q "SELECT dictGet('d_const_nested', 'v', toUInt64(1))"
+$CLICKHOUSE_CLIENT -q "
+    DROP DICTIONARY d_const_nested;
+    DROP DICTIONARY IF EXISTS d_cycle;
+    DROP DICTIONARY d_nested;
+    DROP FUNCTION $g;
+"
 
 $CLICKHOUSE_CLIENT -q "
     DROP DICTIONARY d_const;
