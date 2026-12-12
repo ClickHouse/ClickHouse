@@ -7,6 +7,7 @@
 
 #include <Access/AccessControl.h>
 #include <Access/ContextAccess.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 #include <Disks/DiskFromAST.h>
 
@@ -1188,6 +1189,36 @@ std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTa
     return {};
 }
 
+void InterpreterCreateQuery::checkAccessToCopyMaskedDefinition(
+    const ContextPtr & query_context, const String & database, const String & table,
+    const std::vector<StoragePtr> & storages_read_through_source)
+{
+    query_context->checkAccess(AccessType::SELECT, database, table);
+
+    auto check_no_row_policy = [&](const String & policy_database, const String & policy_table)
+    {
+        auto row_policy_filter = query_context->getRowPolicyFilter(policy_database, policy_table, RowPolicyFilterType::SELECT_FILTER);
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "Cannot copy the credentials in the definition of {}.{} because a row policy applies to it. "
+                "The new table would read the rows that the policy hides",
+                backQuoteIfNeed(database), backQuoteIfNeed(table));
+    };
+
+    check_no_row_policy(database, table);
+    for (const auto & storage : storages_read_through_source)
+    {
+        /// By name only: the planner's walk over the underlying storages would execute a table function proxy.
+        const auto resolved = resolveStorageProxyLoading(storage);
+        const auto storage_id = resolved->getStorageID();
+        check_no_row_policy(storage_id.getDatabaseName(), storage_id.getTableName());
+        if (const auto * alias = resolved->as<StorageAlias>())
+            for (const auto & [target_database, target_table] : alias->getTargetChain())
+                check_no_row_policy(target_database, target_table);
+    }
+}
+
 void InterpreterCreateQuery::materializeBlockColumnSettings(ASTCreateQuery & create) const
 {
     /// Lightweight updates identify rows by (`_block_number`, `_block_offset`) and require all parts of the table to be
@@ -1392,12 +1423,12 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         auto as_storage_metadata = as_storage->getInMemoryMetadataPtr(getContext(), false);
         properties.columns = as_storage_metadata->getColumns();
 
-        /// `SHOW COLUMNS` masks credentials, but the copy can evaluate them, so copying them needs `SELECT` as in `setEngine`.
+        /// `SHOW COLUMNS` masks credentials, but the copy can evaluate them, so copying them needs the access `setEngine` needs.
         auto check_access_to_copied_definition = [&](const IAST & definition)
         {
             if (!definition.hasSecretParts())
                 return;
-            getContext()->checkAccess(AccessType::SELECT, as_database_name, create.as_table);
+            checkAccessToCopyMaskedDefinition(getContext(), as_database_name, create.as_table, {as_storage});
             if (const auto * alias = as_storage->as<StorageAlias>();
                 alias && !alias->isTargetTableGranted(getContext(), AccessType::SELECT, {}))
                 throw Exception(
@@ -2265,11 +2296,11 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
         const String qualified_name = backQuoteIfNeed(as_database_name) + "." + backQuoteIfNeed(as_table_name);
 
         /// SHOW CREATE TABLE masks credentials, so a copy of them gives the source data to a user who
-        /// cannot SELECT it. SHOW COLUMNS already shows the rest
+        /// cannot read all of it. SHOW COLUMNS already shows the rest
         auto check_access_to_inherited_definition = [&](const IAST & definition)
         {
             if (definition.hasSecretParts())
-                getContext()->checkAccess(AccessType::SELECT, as_database_name, as_table_name);
+                checkAccessToCopyMaskedDefinition(getContext(), as_database_name, as_table_name);
         };
 
         if (as_create.is_ordinary_view)
