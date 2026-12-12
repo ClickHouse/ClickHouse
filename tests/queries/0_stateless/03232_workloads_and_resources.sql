@@ -83,6 +83,15 @@ create resource 03232_sched_memory (memory reservation);
 create workload sched_q in all settings scheduler = 'fair' for 03232_sched_query;
 create workload sched_m in all settings scheduler = 'las' for 03232_sched_memory;
 create workload sched_ok in all settings scheduler = 'fair' for 03232_write;
+-- Verify the effective algorithm exposed by system.scheduler, not just the workload setting.
+select distinct scheduler from system.scheduler
+where resource = '03232_write' and type = 'request_queue' and has(splitByChar('/', path), 'sched_ok');
+select distinct scheduler from system.scheduler
+where resource = '03232_sched_query' and type = 'request_queue' and has(splitByChar('/', path), 'sched_q');
+select distinct scheduler from system.scheduler
+where resource = '03232_write' and type != 'request_queue'
+order by scheduler;
+
 drop workload sched_q;
 drop workload sched_m;
 drop workload sched_ok;

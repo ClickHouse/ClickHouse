@@ -10,6 +10,7 @@
 #include <Common/Scheduler/IResourceManager.h>
 #include <Common/Scheduler/Nodes/TimeShared/FairPolicy.h>
 #include <Common/Scheduler/Nodes/TimeShared/PriorityPolicy.h>
+#include <Common/Scheduler/Nodes/TimeShared/RequestQueue.h>
 #include <Common/Scheduler/Nodes/TimeShared/SemaphoreConstraint.h>
 #include <Common/Scheduler/Nodes/TimeShared/ThrottlerConstraint.h>
 #include <Common/Scheduler/Nodes/SpaceShared/AllocationLimit.h>
@@ -162,6 +163,10 @@ ColumnsDescription StorageSystemScheduler::getColumnsDescription()
         {"pending", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For `allocation_queue` nodes only. The current number of pending resource allocations in this node."
         },
+        {"scheduler", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
+            "For `request_queue` nodes only. Effective leaf scheduling algorithm (`fifo`, `fair`, `las` or `priority`), corresponding to the workload `scheduler` setting. "
+            "For QuerySlot resources the effective algorithm is `fifo` even if the workload sets a different algorithm."
+        },
     };
 }
 
@@ -217,6 +222,7 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         Field soft_limit;
         Field rejects;
         Field pending;
+        Field scheduler;
 
         if (auto * ptr = dynamic_cast<ITimeSharedNode *>(node))
         {
@@ -282,6 +288,9 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
             pending = ptr->getPending();
         }
 
+        if (auto * ptr = dynamic_cast<RequestQueue *>(node))
+            scheduler = String(schedulerAlgorithmName(ptr->getScheduler()));
+
         res_columns[i++]->insert(is_active);
         res_columns[i++]->insert(active_children);
         res_columns[i++]->insert(dequeued_requests);
@@ -321,6 +330,7 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         res_columns[i++]->insert(soft_limit);
         res_columns[i++]->insert(rejects);
         res_columns[i++]->insert(pending);
+        res_columns[i++]->insert(scheduler);
     });
 }
 
