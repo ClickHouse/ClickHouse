@@ -3859,7 +3859,11 @@ static DataTypePtr makeTypeHintFromSubcolumns(
         is_list = orc_type->getKind() == ORC::LIST;
     else if (column_mapper)
         is_list = column_mapper->getStorageColumnEncoding().contains(element_path) && !column_mapper->getIcebergStructPath(element_path);
-    if (is_list && std::ranges::all_of(subcolumns, [](const auto & subcolumn) { return isArray(subcolumn.second); }))
+    auto is_element = [](const auto & subcolumn) { return isArray(subcolumn.second); };
+    /// Without the data lake schema, the sizes of the list are left out of the hint.
+    if (is_list && !column_mapper && std::ranges::any_of(subcolumns, is_element))
+        std::erase_if(subcolumns, std::not_fn(is_element));
+    if (is_list && std::ranges::all_of(subcolumns, is_element))
     {
         for (auto & [_, type] : subcolumns)
             type = typeid_cast<const DataTypeArray &>(*type).getNestedType();
@@ -3905,8 +3909,9 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     return make_intrusive<DataTypeTuple>(types, names);
 }
 
-/// Leaves out the subcolumns that read the same field of the struct `orc_type` as another one with another type, or a field
-/// below or above another one's: one read of the struct decodes a field with one type, so such fields are read without a hint.
+/// Leaves out the subcolumns that read data of the struct `orc_type` that another one reads with another type: the same field,
+/// or one below the field of another one (e.g. the values of a map). One read of the struct decodes a field with one type, so
+/// such fields are read without a hint.
 static void eraseOverlappingSubcolumns(
     const ORC::Type & orc_type, VectorWithMemoryTracking<std::pair<String, DataTypePtr>> & subcolumns, bool ignore_case)
 {
@@ -3916,13 +3921,44 @@ static void eraseOverlappingSubcolumns(
         auto field_type = type;
         fields.push_back(traverseDownORCTypeByName(subpath, &orc_type, field_type, ignore_case));
     }
+    /// The type of `inner` as a subcolumn of `outer`, nullptr if it is not one.
+    auto type_below = [&](size_t outer, size_t inner) -> DataTypePtr
+    {
+        const auto & [outer_path, outer_type] = subcolumns[outer];
+        const auto & inner_path = subcolumns[inner].first;
+        if (inner_path.size() <= outer_path.size() + 1 || inner_path[outer_path.size()] != '.'
+            || (ignore_case ? !boost::istarts_with(inner_path, outer_path) : !inner_path.starts_with(outer_path)))
+            return nullptr;
+        const String rest = inner_path.substr(outer_path.size() + 1);
+        if (auto type = outer_type->tryGetSubcolumnType(rest); type || !ignore_case)
+            return type;
+        DataTypePtr type;
+        for (const auto & name : outer_type->getSubcolumnNames())
+        {
+            if (!boost::iequals(name, rest))
+                continue;
+            if (type)
+                return nullptr;
+            type = outer_type->getSubcolumnType(name);
+        }
+        return type;
+    };
     auto conflicts = [&](size_t i, size_t j)
     {
         const auto * a = fields[i];
         const auto * b = fields[j];
-        if (!a || !b || a->getColumnId() > b->getMaximumColumnId() || b->getColumnId() > a->getMaximumColumnId())
+        if (a == b)
+            return a && !subcolumns[i].second->equals(*subcolumns[j].second);
+        if (a && b && (a->getColumnId() > b->getMaximumColumnId() || b->getColumnId() > a->getMaximumColumnId()))
             return false;
-        return a != b || !subcolumns[i].second->equals(*subcolumns[j].second);
+        /// A field and one below it, or a subcolumn of a field that is not a field (null maps and sizes are not read with a type).
+        const bool i_is_outer = a && (!b || a->getColumnId() < b->getColumnId());
+        const size_t outer = i_is_outer ? i : j;
+        const size_t inner = i_is_outer ? j : i;
+        const auto type = type_below(outer, inner);
+        if (!type)
+            return fields[inner] != nullptr;
+        return !type->equals(*subcolumns[inner].second);
     };
     VectorWithMemoryTracking<bool> erased(subcolumns.size());
     for (size_t i = 0; i < subcolumns.size(); ++i)

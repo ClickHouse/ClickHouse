@@ -119,6 +119,12 @@ INSERT INTO FUNCTION file(currentDatabase() || '_05618_null_scale.ORC', 'ORC') S
     'Tuple(`Null` DateTime64(3, \'UTC\'), n Tuple(`Null` DateTime64(3, \'UTC\')), a Array(Tuple(`Null` DateTime64(3, \'UTC\'))))') AS s
 FROM (SELECT toDateTime64('2020-01-01 00:00:00.123', 3, 'UTC') AS t);
 SELECT * FROM file(currentDatabase() || '_05618_null_scale.ORC', 'ORC', '`s.Null` DateTime64(0, \'UTC\'), `s.null` DateTime64(3, \'UTC\'), `s.n.Null` DateTime64(0, \'UTC\'), `S.n.null` DateTime64(3, \'UTC\'), `s.a.Null` Array(DateTime64(0, \'UTC\')), `s.a.null` Array(DateTime64(3, \'UTC\'))') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+INSERT INTO FUNCTION file(currentDatabase() || '_05618_below.ORC', 'ORC') SELECT CAST(([tuple(d)], map('k', t), tuple(d), tuple(toDate32('2020-01-01'))),
+    'Tuple(a Array(Tuple(x Date32)), m Map(String, DateTime64(3, \'UTC\')), x Tuple(a Date32), y Tuple(a Date32))') AS s
+FROM (SELECT toDate32('2200-01-01') AS d, toDateTime64('2020-01-01 00:00:00.123', 3, 'UTC') AS t);
+SELECT * FROM file(currentDatabase() || '_05618_below.ORC', 'ORC', '`s.a.x` Array(DateTime(\'UTC\')), `S.a.size0` UInt64') SETTINGS input_format_orc_case_insensitive_column_matching = 1, date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT * FROM file(currentDatabase() || '_05618_below.ORC', 'ORC', '`s.x` Tuple(a DateTime(\'UTC\')), `S.X.A` DateTime(\'UTC\')') SETTINGS input_format_orc_case_insensitive_column_matching = 1, date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT * FROM file(currentDatabase() || '_05618_below.ORC', 'ORC', '`s.m.values` Array(DateTime64(3, \'UTC\')), `S.m` Map(String, DateTime64(0, \'UTC\')), `s.y` Tuple(a Int32), `s.y.a` DateTime(\'UTC\')') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
 SELECT count() FROM file(currentDatabase() || '_05618_null.Parquet', 'Parquet', 'e2 Enum8(\'a\' = 1, \'b\' = 2)') WHERE e2 = 'a' SETTINGS input_format_parquet_dictionary_filter_push_down = 0;
 SELECT count() FROM file(currentDatabase() || '_05618_null.Parquet', 'Parquet', 'e2 Enum8(\'a\' = 1, \'b\' = 2)') WHERE e2 = 'a' SETTINGS input_format_parquet_dictionary_filter_push_down = 1048576;
 
