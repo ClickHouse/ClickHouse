@@ -18,3 +18,20 @@ SELECT count() FROM t_frozen_special_name WHERE y.__special_subcolumn_name_for_d
 SELECT id, j.__special_subcolumn_name_for_distinct_paths_calculation FROM t_frozen_special_name ORDER BY id;
 
 DROP TABLE t_frozen_special_name;
+
+-- A dotted `Tuple` field whose prefix names a sibling `JSON` field is the field, not the distinct-paths subcolumn of the `JSON`.
+DROP TABLE IF EXISTS t_frozen_special_name_dotted;
+CREATE TABLE t_frozen_special_name_dotted (id UInt8, v UInt8) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+INSERT INTO t_frozen_special_name_dotted VALUES (1, 0), (2, 0), (3, 0);
+
+ALTER TABLE t_frozen_special_name_dotted ADD COLUMN y Tuple(a JSON, `a.__special_subcolumn_name_for_distinct_paths_calculation` UInt8) DEFAULT tuple('{}', 7);
+ALTER TABLE t_frozen_special_name_dotted ADD COLUMN j JSON(a JSON, `a.__special_subcolumn_name_for_distinct_paths_calculation` UInt8) DEFAULT '{"a" : {}, "a.__special_subcolumn_name_for_distinct_paths_calculation" : 5}';
+ALTER TABLE t_frozen_special_name_dotted MODIFY COLUMN y DEFAULT tuple('{}', 9);
+ALTER TABLE t_frozen_special_name_dotted MODIFY COLUMN j DEFAULT '{"a" : {}, "a.__special_subcolumn_name_for_distinct_paths_calculation" : 6}';
+
+SELECT id, y.`a.__special_subcolumn_name_for_distinct_paths_calculation` FROM t_frozen_special_name_dotted ORDER BY id;
+SELECT id, j.`a.__special_subcolumn_name_for_distinct_paths_calculation` FROM t_frozen_special_name_dotted ORDER BY id;
+ALTER TABLE t_frozen_special_name_dotted UPDATE v = y.`a.__special_subcolumn_name_for_distinct_paths_calculation` WHERE 1;
+SELECT id, v FROM t_frozen_special_name_dotted ORDER BY id;
+
+DROP TABLE t_frozen_special_name_dotted;

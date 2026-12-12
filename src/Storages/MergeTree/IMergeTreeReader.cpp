@@ -19,6 +19,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationArray.h>
+#include <DataTypes/subcolumnResolution.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/escapeForFileName.h>
@@ -1062,6 +1063,17 @@ bool IMergeTreeReader::isOncePerBlockSubcolumn(const NameAndTypePair & column)
     const auto & subcolumn_name = column.getSubcolumnName();
     const std::string_view special_name = DataTypeObject::SPECIAL_SUBCOLUMN_NAME_FOR_DISTINCT_PATHS_CALCULATION;
     DataTypePtr parent_type = column.getTypeInStorage();
+
+    /// The special subcolumn is resolved from the data of its `JSON`. A subcolumn the type declares wins over it
+    /// whatever its parent is, e.g. the field `a.<special name>` of `Tuple(a JSON, `a.<special name>` UInt8)`.
+    if (SubcolumnResolution::findSubcolumn(
+            subcolumn_name,
+            ISerialization::SubstreamData(parent_type->getDefaultSerialization()).withType(parent_type),
+            /*initial_array_level=*/ 0,
+            /*throw_if_null=*/ false,
+            /*allow_dynamic_subcolumns=*/ false))
+        return false;
+
     if (subcolumn_name.size() > special_name.size())
     {
         /// Strip the dot before the special name as well.
