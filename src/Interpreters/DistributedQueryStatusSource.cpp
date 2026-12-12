@@ -175,9 +175,9 @@ std::pair<String, UInt16> DistributedQueryStatusSource::parseHostAndPort(const S
     return {host, port};
 }
 
-std::shared_ptr<DataTypeEnum8> DistributedQueryStatusSource::getStatusEnum()
+boost::intrusive_ptr<DataTypeEnum8> DistributedQueryStatusSource::getStatusEnum()
 {
-    return std::make_shared<DataTypeEnum8>(DataTypeEnum8::Values{
+    return make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{
         {"OK", static_cast<Int8>(QueryStatus::OK)},
         {"IN_PROGRESS", static_cast<Int8>(QueryStatus::IN_PROGRESS)},
         {"QUEUED", static_cast<Int8>(QueryStatus::QUEUED)},
