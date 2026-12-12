@@ -395,9 +395,10 @@ void retagBoolInField(Field & field, const DataTypePtr & type)
 /// that range, and inserting it into a `DateTime` column would truncate it modulo 2^32, so such a value is not
 /// representable. This guards the `Field` fallback whatever wraps the source (`Nullable`, `LowCardinality`, the
 /// active alternative of `Dynamic`/`Variant`) or the target; the plain types take the same check in
-/// `tryConvertBetweenDateAndDateTimeColumnNative`. Composites are not covered: inside `Array`/`Tuple`/`Map`,
-/// `convertFieldToType` does not convert `Date` -> `DateTime` at all (pre-existing; the composite step of
-/// closing B3).
+/// `tryConvertBetweenDateAndDateTimeColumnNative`. Inside `Array`/`Tuple`/`Map`, the elements are converted
+/// without a source hint, except for a materialization caller, which gets the source element type as the hint:
+/// `convertFieldToType` then rejects such an element itself under the default `ignore` mode, and gives the `CAST`
+/// result under `throw` and `saturate`.
 bool dateTimeValueFitsStorage(const Field & field, const IDataType & type)
 {
     if (field.isNull())
@@ -486,12 +487,20 @@ ColumnPtr convertColumnToTypeOrNull(
         return std::move(*decimal);
 
     /// numeric -> `Date`/`Date32`/`DateTime` column-native (same optional convention as above).
-    if (auto date = tryConvertToDateColumnNative(unwrapped, from, to, convert_inexact_floats))
-        return std::move(*date);
+    /// A materialization caller under `date_time_overflow_behavior = 'throw'` or `'saturate'` takes the `Field`
+    /// path instead: an out-of-range integer is not Null for it, see `materializeIntegerAsDateOrTime`.
+    const bool materialize_with_overflow_behavior = !strict && convert_inexact_floats
+        && format_settings.date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Ignore;
+    if (!materialize_with_overflow_behavior)
+        if (auto date = tryConvertToDateColumnNative(unwrapped, from, to, convert_inexact_floats))
+            return std::move(*date);
 
     /// cross-calendar `Date`/`Date32` <-> `DateTime` (timezone-aware).
-    if (auto date = tryConvertBetweenDateAndDateTimeColumnNative(unwrapped, from, to))
-        return std::move(*date);
+    /// The same materialization caller converts a `Date` / `Date32` outside the `DateTime` range like `CAST` does,
+    /// which is not "not representable" either, so it also takes the `Field` path.
+    if (!materialize_with_overflow_behavior)
+        if (auto date = tryConvertBetweenDateAndDateTimeColumnNative(unwrapped, from, to))
+            return std::move(*date);
 
     /// Fallback: materialize a `Field`, reuse `convertFieldToType`, rebuild a column. Column-native
     /// fast paths above shrink this over time; the differential test pins equivalence.
