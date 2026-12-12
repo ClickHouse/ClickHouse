@@ -114,7 +114,8 @@ class RowSkipper
 {
 public:
     template <char... special>
-    void skip(ReadBuffer & in, const Memory<> & memory, char *& pos, size_t & number_of_rows, size_t min_bytes, size_t min_rows, size_t max_rows)
+    void skip(
+        ReadBuffer & in, const Memory<> & memory, char *& pos, size_t & number_of_rows, size_t min_bytes, size_t min_rows, size_t max_rows)
     {
         if (calls_to_pass)
         {
