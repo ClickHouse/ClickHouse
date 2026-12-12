@@ -71,9 +71,9 @@ public:
 
     ReadBufferPtr lookupRows(const String & cypress_path, const Block & lookup_block_input, ThrottlerPtr lookup_throttler = nullptr);
 
-    ReadBufferPtr selectRows(const String & cypress_path, const String& column_names_str);
+    ReadBufferPtr selectRows(const String & cypress_path, const String & column_names_str, const YTsaurusSelectRowsOptions & options);
 
-    ReadBufferPtr selectRows(const String & cypress_path, const ColumnsWithTypeAndName& columns);
+    ReadBufferPtr selectRows(const String & cypress_path, const ColumnsWithTypeAndName & columns, const YTsaurusSelectRowsOptions & options);
 
     YTsaurusNodeType getNodeType(const String & cypress_path);
 
