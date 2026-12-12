@@ -56,6 +56,21 @@ namespace
         temporary->filter(filt);
         nested = std::move(temporary->getDataPtr());
     }
+
+    /// Elements of an empty tuple, of a tuple of them, or of a dummy column hold no data: they compare equal, have no size and add nothing to a hash.
+    bool elementsHoldNoData(const IColumn & data)
+    {
+        if (data.isDummy())
+            return true;
+        const auto * tuple = typeid_cast<const ColumnTuple *>(&data);
+        return tuple && std::ranges::all_of(tuple->getColumns(), [](const auto & column) { return elementsHoldNoData(*column); });
+    }
+
+    /// Walking a short array costs less than the check, which runs for every row.
+    bool elementsCanBeSkipped(size_t array_size, const IColumn & data)
+    {
+        return array_size > 4 && elementsHoldNoData(data);
+    }
 }
 
 /** Obtaining array as Field can be slow for large arrays and consume vast amount of memory.
@@ -560,6 +575,9 @@ void ColumnArray::updateHashWithValue(size_t n, SipHash & hash) const
     size_t offset = offsetAt(n);
 
     hash.update(array_size);
+    /// An array of empty tuples can hold up to 2^64 - 1 of them in no memory.
+    if (elementsCanBeSkipped(array_size, getData()))
+        return;
     for (size_t i = 0; i < array_size; ++i)
         getData().updateHashWithValue(offset + i, hash);
 }
@@ -783,6 +801,8 @@ int ColumnArray::compareAtImpl(size_t n, size_t m, const IColumn & rhs_, int nan
     size_t lhs_size = sizeAt(n);
     size_t rhs_size = rhs.sizeAt(m);
     size_t min_size = std::min(lhs_size, rhs_size);
+    if (elementsCanBeSkipped(min_size, getData()))
+        min_size = 0;
     for (size_t i = 0; i < min_size; ++i)
     {
         int res = 0;
@@ -918,6 +938,8 @@ size_t ColumnArray::byteSizeAt(size_t n) const
         /// Per-value accounting can include overhead beyond the contiguous payload.
         return res + array_size * getData().byteSizeAt(pos);
     }
+    if (elementsCanBeSkipped(array_size, getData()))
+        return res;
 
     for (; pos < end; ++pos)
         res += getData().byteSizeAt(pos);
