@@ -24,4 +24,8 @@ std::optional<size_t> tryGetFileSizeFromReadBuffer(ReadBuffer & in);
 
 size_t getDataOffsetMaybeCompressed(const ReadBuffer & in);
 
+/// Returns true when `in.count()` matches raw input bytes without traversing compressed or
+/// non-UTF-8 wrappers, avoiding repeated `dynamic_cast` calls in tight per-row loops.
+bool canUseDirectCountForDataOffset(const ReadBuffer & in);
+
 }

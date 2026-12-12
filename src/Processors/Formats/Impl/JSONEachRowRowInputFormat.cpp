@@ -418,6 +418,7 @@ void registerInputFormatJSONEachRow(FormatFactory & factory)
         {
             return std::make_shared<JSONEachRowRowInputFormat>(buf, std::make_shared<const Block>(sample), std::move(params), settings, json_strings);
         }, /*supports_reset_parser=*/ true);
+        factory.markInputFormatIsText(format_name);
     };
 
     register_format("JSONEachRow", false);

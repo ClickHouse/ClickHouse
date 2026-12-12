@@ -29,6 +29,8 @@
 #include <Core/Defines.h>
 #include <Core/FormatFactorySettings.h>
 #include <Core/Settings.h>
+#include <IO/UTFConvertingReadBuffer.h>
+#include <Processors/Formats/ISchemaReader.h>
 
 #include <boost/algorithm/string/case_conv.hpp>
 #include <set>
@@ -522,6 +524,8 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.aggregate_function_input_format = settings[Setting::aggregate_function_input_format];
     format_settings.allow_special_serialization_kinds = settings[Setting::allow_special_serialization_kinds_in_output_formats];
     format_settings.input_format_column_matching_case_sensitivity = settings[Setting::input_format_column_name_matching_mode];
+    format_settings.detect_utf_bom = settings[Setting::input_format_detect_utf_bom];
+    format_settings.utf_replace_invalid_sequences = settings[Setting::input_format_utf_replace_invalid_sequences];
     format_settings.source_settings_hash = getFormatSettingsHash(settings);
 
     /// Validate avro_schema_registry_url with RemoteHostFilter when non-empty and in Server context
@@ -666,6 +670,14 @@ InputFormatPtr FormatFactory::getInputImpl(
     // Add ParallelReadBuffer and decompression if needed.
 
     auto owned_buf = wrapReadBufferIfNeeded(_buf, compression, creators, format_settings, settings, is_remote_fs, parser_shared_resources);
+    const bool detect_utf_bom = creators.is_text_input && format_settings.detect_utf_bom;
+    if (detect_utf_bom)
+    {
+        if (owned_buf)
+            owned_buf = std::make_unique<UTFConvertingReadBuffer>(std::move(owned_buf), format_settings.utf_replace_invalid_sequences);
+        else
+            owned_buf = std::make_unique<UTFConvertingReadBuffer>(_buf, format_settings.utf_replace_invalid_sequences);
+    }
     auto & buf = owned_buf ? *owned_buf : _buf;
 
     /// With `aggregate_function_input_format` = 'value' or 'array', the format parses the values the aggregate functions take
@@ -758,6 +770,9 @@ InputFormatPtr FormatFactory::getInputImpl(
         if (format_filter_info && format_filter_info->column_mapper)
             format->setColumnMapper(format_filter_info->column_mapper);
     }
+
+    if (detect_utf_bom)
+        format->setNeedUTFBOMDetection(true, format_settings.utf_replace_invalid_sequences);
 
     if (owned_buf)
         format->addBuffer(std::move(owned_buf));
@@ -991,17 +1006,93 @@ String FormatFactory::getContentType(const String & name, const std::optional<Fo
     return getCreators(name).content_type(settings);
 }
 
+class UTFConvertingSchemaReader : public ISchemaReader
+{
+public:
+    UTFConvertingSchemaReader(std::unique_ptr<UTFConvertingReadBuffer> owned_buf_, SchemaReaderPtr schema_reader_)
+        : ISchemaReader(*owned_buf_)
+        , owned_buf(std::move(owned_buf_))
+        , schema_reader(schema_reader_)
+    {
+    }
+
+    NamesAndTypesList readSchema() override
+    {
+        return schema_reader->readSchema();
+    }
+
+    std::optional<size_t> readNumberOrRows() override
+    {
+        return schema_reader->readNumberOrRows();
+    }
+
+    [[nodiscard]] bool hasStrictOrderOfColumns() const override
+    {
+        return schema_reader->hasStrictOrderOfColumns();
+    }
+
+    [[nodiscard]] bool needContext() const override
+    {
+        return schema_reader->needContext();
+    }
+
+    void setContext(const ContextPtr & context_) override
+    {
+        schema_reader->setContext(context_);
+    }
+
+    void setMaxRowsAndBytesToRead(size_t max_rows, size_t max_bytes) override
+    {
+        schema_reader->setMaxRowsAndBytesToRead(max_rows, max_bytes);
+    }
+
+    [[nodiscard]] size_t getNumRowsRead() const override
+    {
+        return schema_reader->getNumRowsRead();
+    }
+
+    [[nodiscard]] size_t getNumBytesRead() const override
+    {
+        return schema_reader->getNumBytesRead();
+    }
+
+    void transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override
+    {
+        schema_reader->transformTypesIfNeeded(type, new_type);
+    }
+
+    void transformTypesFromDifferentFilesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override
+    {
+        schema_reader->transformTypesFromDifferentFilesIfNeeded(type, new_type);
+    }
+
+private:
+    std::unique_ptr<UTFConvertingReadBuffer> owned_buf;
+    SchemaReaderPtr schema_reader;
+};
+
 SchemaReaderPtr FormatFactory::getSchemaReader(
     const String & name,
     ReadBuffer & buf,
     const ContextPtr & context,
     const std::optional<FormatSettings> & _format_settings) const
 {
-    const auto & schema_reader_creator = getCreators(name).schema_reader_creator;
+    const auto & creators = getCreators(name);
+    const auto & schema_reader_creator = creators.schema_reader_creator;
     if (!schema_reader_creator)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} doesn't support schema inference.", name);
 
     auto format_settings = _format_settings ? *_format_settings : getFormatSettings(context);
+
+    if (creators.is_text_input && format_settings.detect_utf_bom)
+    {
+        auto owned_buf = std::make_unique<UTFConvertingReadBuffer>(buf, format_settings.utf_replace_invalid_sequences);
+        auto schema_reader = schema_reader_creator(*owned_buf, format_settings);
+        if (schema_reader->needContext())
+            schema_reader->setContext(context);
+        return std::make_shared<UTFConvertingSchemaReader>(std::move(owned_buf), schema_reader);
+    }
+
     auto schema_reader = schema_reader_creator(buf, format_settings);
     if (schema_reader->needContext())
         schema_reader->setContext(context);
@@ -1315,6 +1406,19 @@ void FormatFactory::registerSubsetOfColumnsSupportChecker(const String & name, S
     target = std::move(subset_of_columns_support_checker);
 }
 
+void FormatFactory::markInputFormatIsText(const String & name)
+{
+    auto & target = getOrCreateCreators(name).is_text_input;
+    if (target)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Input format {} is already marked as text", name);
+    target = true;
+}
+
+bool FormatFactory::checkIfInputFormatIsText(const String & name) const
+{
+    return getCreators(name).is_text_input;
+}
+
 void FormatFactory::markOutputFormatPrefersLargeBlocks(const String & name)
 {
     auto & target = getOrCreateCreators(name).prefers_large_blocks;
@@ -1402,12 +1506,28 @@ void FormatFactory::registerAdditionalInfoForSchemaCacheGetter(
 
 String FormatFactory::getAdditionalInfoForSchemaCache(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_)
 {
-    const auto & additional_info_getter = getCreators(name).additional_info_for_schema_cache_getter;
-    if (!additional_info_getter)
-        return "";
-
+    const auto & creators = getCreators(name);
+    const auto & additional_info_getter = creators.additional_info_for_schema_cache_getter;
     auto format_settings = format_settings_ ? *format_settings_ : getFormatSettings(context);
-    return additional_info_getter(format_settings);
+    String result = additional_info_getter ? additional_info_getter(format_settings) : "";
+
+    if (creators.is_text_input)
+    {
+        if (!format_settings.detect_utf_bom)
+        {
+            if (!result.empty())
+                result += ", ";
+            result += "detect_utf_bom=false";
+        }
+        if (!format_settings.utf_replace_invalid_sequences)
+        {
+            if (!result.empty())
+                result += ", ";
+            result += "utf_replace_invalid_sequences=false";
+        }
+    }
+
+    return result;
 }
 
 bool FormatFactory::isInputFormat(const String & name) const

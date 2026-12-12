@@ -302,8 +302,8 @@ void TemplateRowInputFormat::resetParser()
 
 void TemplateRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
-    buf = std::make_unique<PeekableReadBuffer>(in_);
-    RowInputFormatWithDiagnosticInfo::setReadBuffer(*buf);
+    buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
+    setReadBufferWithoutBOMWrapping(*buf);
     format_reader->setReadBuffer(*buf);
 }
 
@@ -616,6 +616,7 @@ void registerInputFormatTemplate(FormatFactory & factory)
                 fillRowFormat(settings, idx_getter, true),
                 settings.template_settings.row_between_delimiter);
         }, /*supports_reset_parser=*/ true);
+        factory.markInputFormatIsText(ignore_spaces ? "TemplateIgnoreSpaces" : "Template");
     }
 
     factory.setDocumentation("Template", Documentation{

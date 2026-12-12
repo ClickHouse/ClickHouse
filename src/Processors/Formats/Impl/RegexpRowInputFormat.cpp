@@ -95,8 +95,8 @@ RegexpRowInputFormat::RegexpRowInputFormat(
 
 void RegexpRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
-    buf = std::make_unique<PeekableReadBuffer>(in_);
-    IRowInputFormat::setReadBuffer(*buf);
+    buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
+    setReadBufferWithoutBOMWrapping(*buf);
 }
 
 void RegexpRowInputFormat::resetReadBuffer()
@@ -227,6 +227,7 @@ void registerInputFormatRegexp(FormatFactory & factory)
     {
         return std::make_shared<RegexpRowInputFormat>(buf, std::make_shared<const Block>(sample), std::move(params), settings);
     }, /*supports_reset_parser=*/ true);
+    factory.markInputFormatIsText("Regexp");
 
     factory.setDocumentation("Regexp", Documentation{
         .description = R"DOCS_MD(
