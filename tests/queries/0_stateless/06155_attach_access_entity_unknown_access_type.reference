@@ -1,5 +1,6 @@
 GRANT SELECT, INSERT ON db1.* TO k_grant WITH GRANT OPTION
 GRANT SELECT(a) ON db2.t TO k_grant
+GRANT ALL ON *.* TO k_revoke_global
 k_revoke	1
 k_revoke_go	1
 k_revoke_col	1
@@ -7,6 +8,7 @@ k_role	1
 k_grant
 k_revoke
 k_revoke_col
+k_revoke_global
 k_revoke_go
 k_revoke_mixed_name	SYNTAX_ERROR
 k_revoke_mixed_star	SYNTAX_ERROR

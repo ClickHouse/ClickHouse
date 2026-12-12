@@ -20,7 +20,7 @@ local_query()
 {
     local dir="$1"
     shift
-    ${CLICKHOUSE_LOCAL} --path "${dir}" "$@" -- --max_server_memory_usage=8G
+    ${CLICKHOUSE_LOCAL} --path "${dir}" "$@" -- --max_server_memory_usage=8G --memory_worker_use_cgroup=0
 }
 
 # name|definition that replaces the stored file of an entity. `GRANT ALL ON *.*` is stored this way for the references too:
@@ -40,13 +40,14 @@ write_definitions()
 
 IDS_QUERY="SELECT name, id FROM system.users WHERE name != 'default' UNION ALL SELECT name, id FROM system.roles FORMAT TSV"
 
-local_query "${D}" -q "CREATE USER k_grant, k_revoke, k_revoke_go, k_revoke_col, ref_revoke, ref_revoke_go, ref_revoke_col; CREATE ROLE k_role, ref_role; ${IDS_QUERY}" > "${D}.ids"
+local_query "${D}" -q "CREATE USER k_grant, k_revoke, k_revoke_go, k_revoke_col, k_revoke_global, ref_revoke, ref_revoke_go, ref_revoke_col; CREATE ROLE k_role, ref_role; ${IDS_QUERY}" > "${D}.ids"
 
 write_definitions "${D}" <<'CASES'
 k_grant|ATTACH USER k_grant; ATTACH GRANT SELECT, NO SUCH ACCESS TYPE, INSERT ON db1.* TO k_grant WITH GRANT OPTION; ATTACH GRANT NO SUCH ACCESS TYPE(c), SELECT(a) ON db2.t TO k_grant; ATTACH GRANT NO SUCH ACCESS TYPE ON * TO k_grant;
 k_revoke|ATTACH USER k_revoke; ATTACH GRANT ALL ON *.* TO k_revoke; ATTACH REVOKE SELECT, NO SUCH ACCESS TYPE ON db1.* FROM k_revoke;
 k_revoke_go|ATTACH USER k_revoke_go; ATTACH GRANT ALL ON *.* TO k_revoke_go WITH GRANT OPTION; ATTACH REVOKE GRANT OPTION FOR NO SUCH ACCESS TYPE ON db1.t FROM k_revoke_go;
 k_revoke_col|ATTACH USER k_revoke_col; ATTACH GRANT ALL ON *.* TO k_revoke_col; ATTACH REVOKE NO SUCH ACCESS TYPE(c) ON db1.t FROM k_revoke_col;
+k_revoke_global|ATTACH USER k_revoke_global; ATTACH GRANT ALL ON *.* TO k_revoke_global WITH GRANT OPTION; ATTACH REVOKE GRANT OPTION FOR NO SUCH ACCESS TYPE ON *.* FROM k_revoke_global;
 k_role|ATTACH ROLE k_role; ATTACH GRANT ALL ON *.* TO k_role; ATTACH REVOKE INSERT, NO SUCH ACCESS TYPE ON db1.* FROM k_role;
 ref_revoke|ATTACH USER ref_revoke; ATTACH GRANT ALL ON *.* TO ref_revoke;
 ref_revoke_go|ATTACH USER ref_revoke_go; ATTACH GRANT ALL ON *.* TO ref_revoke_go WITH GRANT OPTION;
@@ -67,6 +68,7 @@ grants()
 
 local_query "${D}" -q "
     SHOW GRANTS FOR k_grant;
+    SHOW GRANTS FOR k_revoke_global;
     SELECT 'k_revoke', $(grants user_name k_revoke) = $(grants user_name ref_revoke);
     SELECT 'k_revoke_go', $(grants user_name k_revoke_go) = $(grants user_name ref_revoke_go);
     SELECT 'k_revoke_col', $(grants user_name k_revoke_col) = $(grants user_name ref_revoke_col);
