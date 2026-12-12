@@ -45,12 +45,10 @@ protected:
     /// Points to memory, holding compressed block.
     char * compressed_buffer = nullptr;
 
+    /// `LZ4_REFERENCE` for the reference implementation of LZ4 (the lz4 library), anything else for `LZ4::decompress`.
     ssize_t variant;
 
-    /// Variant for reference implementation of LZ4.
     static constexpr ssize_t LZ4_REFERENCE = -3;
-
-    LZ4::PerformanceStatistics perf_stat;
 
     size_t readCompressedData(size_t & size_decompressed, size_t & size_compressed_without_checksum)
     {
@@ -117,8 +115,12 @@ protected:
                     throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot LZ4_decompress_fast");
                 }
             }
-            else
-                LZ4::decompress(compressed_buffer + COMPRESSED_BLOCK_HEADER_SIZE, to, size_compressed_without_checksum, size_decompressed, perf_stat);
+            else if (!LZ4::decompress(
+                compressed_buffer + COMPRESSED_BLOCK_HEADER_SIZE, to,
+                size_compressed_without_checksum - COMPRESSED_BLOCK_HEADER_SIZE, size_decompressed))
+            {
+                throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress LZ4-encoded data");
+            }
         }
         else
             throw Exception(ErrorCodes::UNKNOWN_COMPRESSION_METHOD, "Unknown compression method: {}", toString(method));
@@ -129,7 +131,6 @@ public:
     FasterCompressedReadBufferBase(ReadBuffer * in, ssize_t variant_)
         : compressed_in(in), own_compressed_buffer(COMPRESSED_BLOCK_HEADER_SIZE), variant(variant_)
     {
-        perf_stat.choose_method = variant;
     }
 
 };
@@ -186,7 +187,8 @@ try
 
     if (argc < 2 || argc > 4)
     {
-        std::cerr << "Usage: " << argv[0] << " <file> [times] [variant]\n";
+        std::cerr << "Usage: " << argv[0] << " <file> [times] [variant]\n"
+            << "variant: -3 for the lz4 library, anything else (the default) for the decoder of ClickHouse\n";
         return 1;
     }
     size_t times = argc < 3 ? 1 : parse<size_t>(argv[2]);
