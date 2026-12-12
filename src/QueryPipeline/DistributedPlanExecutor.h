@@ -3,8 +3,11 @@
 #include "config.h"
 
 #include <atomic>
+#include <chrono>
 #include <exception>
+#include <memory>
 #include <mutex>
+#include <optional>
 
 #include <Processors/Chunk.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
@@ -14,6 +17,7 @@
 #include <Server/StatelessWorker/StatelessWorkerAllocation_fwd.h>
 
 #include <Common/DequeWithMemoryTracking.h>
+#include <Common/OpenTelemetryTraceContext.h>
 #include <Common/SettingsChanges.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -155,7 +159,8 @@ using DistributedQueryCancellationPtr = std::shared_ptr<DistributedQueryCancella
 class DistributedQueryPlanExecutor
 {
 public:
-    virtual ~DistributedQueryPlanExecutor() = default;
+    /// Records the outcome of the query on `execution_span` if `execute` did not finish it.
+    virtual ~DistributedQueryPlanExecutor();
 
     void start();
     /// Returns true if the execution is finished, false if it is still in progress and should be called again later.
@@ -168,15 +173,30 @@ public:
 private:
     void startStageWithDependencies(const String & stage_name, UnorderedSetWithMemoryTracking<String> & executed_stages);
 
+    /// Opens the `DistributedPlanStage::execute` span of `stage_name` under `execution_span`.
+    /// Returns its span id to parent the stage's tasks under it, 0 when not traced.
+    UInt64 startStageSpan(const String & stage_name, const DistributedQueryStage & stage);
+
+    /// Ends the span of a stage `waitForStage` reported finished, at the end of its last task.
+    void finishStageSpan(const String & stage_name);
+
 protected:
     DistributedQueryPlanExecutor(const UUID & unique_query_id_, const DistributedQueryPlan & distributed_query_plan_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_);
 
     virtual void startStage(const String & stage_name, const DistributedQueryStage & stage) = 0;
     virtual bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms) = 0;
 
+    /// When the last task of `stage_name` finished, as seen by the executor. Call only after
+    /// `waitForStage` returned true for it. Empty for a stage with no tasks.
+    virtual std::optional<std::chrono::system_clock::time_point> getStageFinishTime(const String & stage_name) = 0;
+
     [[nodiscard]] virtual bool waitsForFilterOnlyStages() const { return false; }
 
     void checkCancelled() const;
+
+    /// The dependencies of `stage_name` as the `clickhouse.distributed.depends_on` attribute of its
+    /// stage span: the producer stages, sorted. Empty for a stage that depends on nothing.
+    [[nodiscard]] String dependsOnAttribute(const String & stage_name) const;
 
     const UUID unique_query_id;
     const DistributedQueryPlan & distributed_query_plan;
@@ -186,6 +206,18 @@ protected:
     StageWakeupPtr stage_wakeup;
     DequeWithMemoryTracking<String> running_stages;
     LoggerPtr logger;
+
+    /// The span of the whole distributed execution on the initiator, from the creation of the
+    /// executor to the end of its last stage, with the shape of the fragment DAG in its attributes.
+    /// The stage spans are parented under it (see `start`), so a trace shows the DAG on the
+    /// initiator and, with the trace context propagated to the workers, each task under its stage.
+    /// Manual because the executor is created, driven and destroyed on different pipeline threads.
+    OpenTelemetry::ManualSpan execution_span;
+
+    /// One `DistributedPlanStage::execute` span per started stage, from the start of the stage to the
+    /// end of its last task. Empty when the query is not traced. Accessed only by the thread driving
+    /// the executor (`start`, `execute`, the destructor), which the caller serializes.
+    UnorderedMapWithMemoryTracking<String, std::unique_ptr<OpenTelemetry::ManualSpan>> stage_spans;
 };
 
 std::unique_ptr<DistributedQueryPlanExecutor> createDistributedQueryExecutor(

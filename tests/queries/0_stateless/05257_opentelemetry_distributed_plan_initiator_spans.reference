@@ -1,0 +1,9 @@
+stateless workers: execution and stage spans: OK
+stateless workers: execution spans descend from the initiator query span: OK
+stateless workers: stage spans outside the execution span: 0
+local execution: execution and stage spans: OK
+local execution: execution spans descend from the initiator query span: OK
+local execution: stage spans outside the execution span: 0
+failing task: execution and stage spans: OK
+failing task: execution spans descend from the initiator query span: OK
+failing task: stage spans outside the execution span: 0
