@@ -47,6 +47,7 @@
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <DataTypes/IDataType.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/DistributedPlanLocalObject.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/inplaceBlockConversions.h>
@@ -269,6 +270,11 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
             PreformattedMessage::create(
                 "make_distributed_plan does not support a distributed read with a pinned block-number "
                 "boundary (for example select_sequential_consistency)"));
+
+    /// The transaction is not shipped with the tasks, so a worker would read the parts its snapshot does not see.
+    if (read->getContext()->getCurrentTransaction())
+        return std::make_optional(
+            PreformattedMessage::create("make_distributed_plan does not support a distributed read inside a transaction"));
 
     /// TODO(unique-key): support distributed plans.
     if (read->getStorageMetadata()->hasUniqueKey())
