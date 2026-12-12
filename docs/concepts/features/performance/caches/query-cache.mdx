@@ -322,6 +322,14 @@ In particular, the following changes do not affect existing entries in the query
   contains the rows which the new policy hides.
 - A table of the query is dropped, renamed or replaced.
 
+This does not apply to the queries which run with setting
+[query_cache_use_only_when_data_was_not_changed](/reference/settings/session-settings/query-cache#query_cache_use_only_when_data_was_not_changed).
+Before such a query looks up the query cache, it examines every referenced table under the current access rights of the user, and it
+bypasses the query cache (the query is executed and its access rights are checked as usual) if the user lacks `SELECT` on any column of a
+referenced table, if a referenced table has a row policy for the user which is not always true, or if a referenced table no longer
+exists. If the queries of the example above used this setting, the second query of user1 would be executed and fail with error
+`ACCESS_DENIED`. Row policies which exist only on the remote shard servers of a `Distributed` table are not seen by this check.
+
 This behavior is by design and is not considered a vulnerability. An entry which is not shared between users contains only the data
 which its user was allowed to read when the query was executed. It is the result which the user has already received, and it does not
 include any data written afterwards. Only the same query is served from the query cache: every other query, and the same query without
