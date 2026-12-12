@@ -3022,7 +3022,10 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     )
         passed_settings.set("optimize_const_name_size", -1);
 
-    auto settings_changes = passed_settings.changes();
+    /// The text of a `MaxThreads` setting, not its number of threads: an `auto` the client passed stays automatic, and a
+    /// fixed number equal to the automatic one stays fixed.
+    auto settings_changes = passed_settings.changesPreservingAutoValues();
+
     if (query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
     {
         /// Throw an exception if the passed settings violate the constraints.

@@ -189,7 +189,7 @@ try
     /// `Settings` would drop what the session context got from the user's profiles and roles
     /// (e.g. `readonly`, resource limits, `additional_table_filters`).
     global_context = session->sessionContext();
-    SettingsChanges cmd_settings_changes = cmd_settings->changes();
+    SettingsChanges cmd_settings_changes = cmd_settings->changesPreservingAutoValues();
     global_context->checkSettingsConstraints(cmd_settings_changes, SettingSource::QUERY);
     global_context->applySettingsChanges(cmd_settings_changes);
 

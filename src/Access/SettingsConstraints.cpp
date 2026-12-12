@@ -436,6 +436,11 @@ void SettingsConstraints::check(const Settings & current_settings, SettingsChang
     checkOrClamp(current_settings, changes, THROW_ON_VIOLATION, source);
 }
 
+static bool isMaxThreadsSetting(const Settings & current_settings, std::string_view name)
+{
+    return Settings::hasBuiltin(name) && current_settings.getTypeName(name) == "MaxThreads";
+}
+
 void SettingsConstraints::checkResetToDefault(const Settings & current_settings, const Settings & after_reset, const std::vector<String> & names, SettingSource source) const
 {
     /// A reset of a built-in setting is equivalent to assigning its declared default. The regular
@@ -449,12 +454,15 @@ void SettingsConstraints::checkResetToDefault(const Settings & current_settings,
     {
         if (settingIsBuiltin(name))
         {
-            check(current_settings, SettingChange{name, settingDefaultValue(name)}, source);
+            /// `auto` and a fixed count of the same number of threads differ only in their text (see `sameMaxThreadsText`), so
+            /// give a `MaxThreads` reset as text: an automatic value reset to an automatic default is then a no-op.
+            const bool max_threads = isMaxThreadsSetting(current_settings, name);
+            check(current_settings, SettingChange{name, max_threads ? Field(current_settings.getDefaultValueString(name)) : settingDefaultValue(name)}, source);
             /// A `Settings` setting can land on a value `compatibility` gives it instead, and a later change of
             /// `compatibility` moves it back to the declared default, so both values have to be allowed.
             /// `Settings` also owns some `merge_tree_`-prefixed names, so the prefix does not identify the class.
             if (Settings::hasBuiltin(name))
-                check(current_settings, SettingChange{name, after_reset.get(name)}, source);
+                check(current_settings, SettingChange{name, max_threads ? Field(after_reset.getValueString(name)) : after_reset.get(name)}, source);
             continue;
         }
 
@@ -496,7 +504,13 @@ void SettingsConstraints::clampResetToDefault(
             /// value - the latter is a no-op reset, so dropping it is what we want either way.
             const Field default_value = settingDefaultValue(name);
             SettingsChanges reset_as_change{SettingChange{name, default_value}};
-            checkOrClamp(current_settings, reset_as_change, CLAMP_ON_VIOLATION, source);
+            /// The default of a `MaxThreads` setting is given as its number of threads here, which differs in text from
+            /// an automatic current value (see `sameMaxThreadsText`). Such a reset changes nothing: do not clamp it.
+            if (isMaxThreadsSetting(current_settings, name)
+                && current_settings.getValueString(name) == current_settings.getDefaultValueString(name))
+                reset_as_change.clear();
+            else
+                checkOrClamp(current_settings, reset_as_change, CLAMP_ON_VIOLATION, source, /* keep_explicit_unchanged= */ false);
 
             if (reset_as_change.empty())
             {
@@ -571,7 +585,8 @@ void SettingsConstraints::clampRejectingInvalidChanges(const Settings & current_
     checkOrClamp(current_settings, changes, CLAMP_ON_VIOLATION_THROW_ON_INVALID, source);
 }
 
-void SettingsConstraints::checkOrClamp(const Settings & current_settings, SettingsChanges & changes, ReactionOnViolation reaction, SettingSource source) const
+void SettingsConstraints::checkOrClamp(
+    const Settings & current_settings, SettingsChanges & changes, ReactionOnViolation reaction, SettingSource source, bool keep_explicit_unchanged) const
 {
     /// If we filter out settings that match the current default here, `compatibility` will silently override them.
     /// So when `compatibility` is present, we keep unchanged settings so they are applied after `compatibility`.
@@ -581,7 +596,13 @@ void SettingsConstraints::checkOrClamp(const Settings & current_settings, Settin
     bool ignore_unchanged_settings = has_compatibility_setting || reaction == CLAMP_ON_VIOLATION_THROW_ON_INVALID;
     std::erase_if(changes, [&](SettingChange & change)
     {
-        return !checkImpl(current_settings, change, reaction, source, ignore_unchanged_settings);
+        /// A setting passed explicitly (`SET`, a client option, an HTTP parameter, the settings of a secondary query) must
+        /// be marked as changed even if it equals the current value (e.g. `group_by_overflow_mode`), and must replace a
+        /// value that `compatibility` derived. A setting that is already changed explicitly gains nothing from it.
+        const bool keep_unchanged = ignore_unchanged_settings
+            || (keep_explicit_unchanged && (reaction == THROW_ON_VIOLATION || reaction == CLAMP_ON_VIOLATION)
+                && (!current_settings.isChanged(change.name) || current_settings.isChangedByCompatibility(change.name)));
+        return !checkImpl(current_settings, change, reaction, source, keep_unchanged);
     });
 }
 
@@ -618,6 +639,13 @@ Field castValueOfSetting(const String & name, const Field & value)
         return SettingsT::castValueUtil(name, value);
 }
 
+/// Whether `change` gives a `MaxThreads` setting the text it has now: `auto(8)` and `8` differ.
+/// Call it only for a value that the setting can take, that is after its cast succeeded.
+static bool sameMaxThreadsText(const Settings & current_settings, const SettingChange & change)
+{
+    return Settings::valueToStringUtil(change.name, change.value) == current_settings.getValueString(change.name);
+}
+
 /// Casts `change.value` to the setting's declared type and returns the result. Returns Null if we should skip the setting: either because
 /// the value is unchanged (when `ignore_unchanged_settings` is false) or because the cast failed (when `throw_on_failure` is false).
 template <typename SettingsT>
@@ -626,7 +654,14 @@ Field getNewValueToCheck(const SettingsT & current_settings, const SettingChange
     Field current_value;
     bool has_current_value = getCurrentValueOfSetting(current_settings, change.name, current_value);
 
-    if (!ignore_unchanged_settings && has_current_value && change.value == current_value)
+    /// A `MaxThreads` setting gives its number of threads as its value, which is the same for `auto` and for that number
+    /// written explicitly. A change between the two keeps the number but not the setting, so its text is compared as well,
+    /// below, once the value is known to be valid.
+    bool is_max_threads = false;
+    if constexpr (std::is_same_v<SettingsT, Settings>)
+        is_max_threads = isMaxThreadsSetting(current_settings, change.name);
+
+    if (!ignore_unchanged_settings && has_current_value && !is_max_threads && change.value == current_value)
         return {};
 
     /// Put the value into the type of the setting. This throws when the value does not fit, as
@@ -661,7 +696,15 @@ Field getNewValueToCheck(const SettingsT & current_settings, const SettingChange
         /// make a change that keeps the value look like a real one.
         Field cast_current_value;
         if (cast_value(current_value, cast_current_value) && new_value == cast_current_value)
-            return {};
+        {
+            if constexpr (std::is_same_v<SettingsT, Settings>)
+            {
+                if (!is_max_threads || sameMaxThreadsText(current_settings, change))
+                    return {};
+            }
+            else
+                return {};
+        }
     }
 
     return new_value;
@@ -713,9 +756,12 @@ bool SettingsConstraints::checkImpl(const Settings & current_settings,
         /// Compare in the type of the setting, as above. Casting cannot fail here: a value the setting
         /// cannot take is refused when it is written, both in the users configuration file and by
         /// `CREATE SETTINGS PROFILE`.
+        /// A `MaxThreads` change between `auto` and the same fixed number keeps the number but not the mode, so it is
+        /// a change and must pass the constraints, e.g. `max_threads READONLY`.
         Field current_value;
         if (getCurrentValueOfSetting(current_settings, change.name, current_value)
-            && new_value == castValueOfSetting<Settings>(change.name, current_value))
+            && new_value == castValueOfSetting<Settings>(change.name, current_value)
+            && (!isMaxThreadsSetting(current_settings, change.name) || sameMaxThreadsText(current_settings, change)))
             return true;
     }
 

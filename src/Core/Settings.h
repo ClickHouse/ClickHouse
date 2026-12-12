@@ -176,6 +176,8 @@ struct Settings
 
     /// Whether any setting currently holds a value that was set by the `compatibility` setting.
     [[nodiscard]] bool hasSettingsChangedByCompatibility() const;
+    /// Whether the setting holds a value that was set by the `compatibility` setting, not explicitly.
+    [[nodiscard]] bool isChangedByCompatibility(std::string_view name) const;
 
     /// Reset settings whose value was set only by the `compatibility` setting back to their defaults (and forget
     /// they were compatibility-derived). Used before transmitting settings so the receiver re-derives them from
@@ -196,6 +198,11 @@ struct Settings
     [[nodiscard]] String toString(bool show_secrets) const;
 
     [[nodiscard]] SettingsChanges changes() const;
+    /// The same, but a `MaxThreads` setting is given as its text, such as `auto(8)`, instead of its number of threads,
+    /// which does not tell an automatic value from a fixed one. For changes that are applied to other settings again.
+    [[nodiscard]] SettingsChanges changesPreservingAutoValues() const;
+    /// The value of a built-in setting as text, e.g. `auto(8)` for an automatic `max_threads`.
+    [[nodiscard]] String getValueString(std::string_view name) const;
     void applyChanges(const SettingsChanges & changes);
 
     /// Reject `SET name` with no value unless `name` is a Bool setting - `SET name` stands for
