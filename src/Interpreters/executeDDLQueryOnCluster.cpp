@@ -16,11 +16,20 @@
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Parsers/ASTAlterQuery.h>
+#include <Parsers/ASTBackupQuery.h>
+#include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTHelpers.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTPartition.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTRenameQuery.h>
 #include <Parsers/ASTSystemQuery.h>
 #include <Processors/Sinks/EmptySink.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/PartitionCommands.h>
+#include <Storages/StorageProxy.h>
 #include <base/sort.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #if CLICKHOUSE_CLOUD
@@ -67,6 +76,145 @@ bool isSupportedAlterTypeForOnClusterDDLQuery(int type)
     return !unsupported_alter_types.contains(type);
 }
 
+
+/// A literal, or a tuple, an array or a `CAST` of literals, which needs no privilege to evaluate.
+static bool isLiteralPartitionValue(const IAST & ast)
+{
+    if (ast.as<ASTLiteral>())
+    {
+        return true;
+    }
+
+    /// Only the arguments: the parameters of a function, e.g. `array(...)(...)`, are evaluated before the function is checked.
+    const auto * function = ast.as<ASTFunction>();
+    if (!function || function->parameters || function->children.size() != (function->arguments ? 1 : 0))
+    {
+        return false;
+    }
+
+    const auto * arguments = function->arguments ? function->arguments->as<ASTExpressionList>() : nullptr;
+    if (function->name == "tuple" || function->name == "array")
+    {
+        return !arguments
+            || std::ranges::all_of(arguments->children, [](const ASTPtr & argument) { return isLiteralPartitionValue(*argument); });
+    }
+
+    /// The conversions that a typed literal such as `DATE '2020-01-01'` is parsed into.
+    if (function->name == "toDate" || function->name == "toDate32" || function->name == "toDateTime" || function->name == "toDateTime64")
+    {
+        return arguments && std::ranges::all_of(arguments->children, [](const ASTPtr & argument) { return argument->as<ASTLiteral>(); });
+    }
+
+    if (isFunctionCast(function) && arguments && arguments->children.size() == 2)
+    {
+        return isLiteralPartitionValue(*arguments->children[0]) && arguments->children[1]->as<ASTLiteral>();
+    }
+
+    return false;
+}
+
+void rejectPartitionValuesWithoutInitiatorUser(const IAST & ast)
+{
+    if (const auto * partition = ast.as<ASTPartition>())
+    {
+        if (partition->value && !isLiteralPartitionValue(*partition->value))
+        {
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "The partition value {} is not a literal. The hosts of a query with ON CLUSTER evaluate it without the "
+                "initiating user, so it can only be a literal, or a tuple, an array or a CAST of literals. To use an "
+                "expression, let every host "
+                "run the query as the initiating user: enable the server setting distributed_ddl_use_initial_user_and_roles "
+                "on every host, and set distributed_ddl_entry_format_version to at least {}",
+                partition->value->formatForErrorMessage(),
+                DDLLogEntry::INITIATOR_USER_VERSION);
+        }
+        return;
+    }
+
+    /// `BACKUP` and `RESTORE` keep the partitions of their elements outside of the children.
+    if (const auto * backup = ast.as<ASTBackupQuery>())
+    {
+        for (const auto & element : backup->elements)
+        {
+            if (!element.partitions)
+            {
+                continue;
+            }
+            for (const auto & partition : *element.partitions)
+            {
+                rejectPartitionValuesWithoutInitiatorUser(*partition);
+            }
+        }
+    }
+
+    for (const auto & child : ast.children)
+    {
+        rejectPartitionValuesWithoutInitiatorUser(*child);
+    }
+}
+
+namespace
+{
+
+/// `partition_table` is the table whose partition key a partition value is of; null if `table` has no partition IDs.
+void replacePartitionValuesWithIDsImpl(
+    IAST & ast, const StoragePtr & table, const MergeTreeData * partition_table, const ContextPtr & context)
+{
+    if (auto * partition = ast.as<ASTPartition>())
+    {
+        if (!partition->value || isLiteralPartitionValue(*partition->value))
+        {
+            return;
+        }
+
+        if (!partition_table)
+        {
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "The partition value {} is not a literal. The other replicas of a Replicated database evaluate it without the "
+                "user, so for table {} it can only be a literal, or a tuple, an array or a CAST of literals",
+                partition->value->formatForErrorMessage(),
+                table->getStorageID().getNameForLogs());
+        }
+
+        const String partition_id = partition_table->getPartitionIDFromQuery(partition->ptr(), context);
+        partition->children.clear();
+        partition->value = nullptr;
+        partition->fields_count.reset();
+        partition->setPartitionID(make_intrusive<ASTLiteral>(partition_id));
+        return;
+    }
+
+    /// The partition of `ATTACH PARTITION ... FROM` is a partition of the source table if its partition key is another one.
+    if (const auto * command = ast.as<ASTAlterCommand>(); command && partition_table && command->type == ASTAlterCommand::REPLACE_PARTITION)
+    {
+        if (const auto partition_command = PartitionCommand::parse(command))
+        {
+            if (const auto source_table = partition_table->tryGetSourceTableWithDifferentPartitionKey(*partition_command, context))
+            {
+                for (const auto & child : ast.children)
+                {
+                    replacePartitionValuesWithIDsImpl(*child, table, source_table.get(), context);
+                }
+                return;
+            }
+        }
+    }
+
+    for (const auto & child : ast.children)
+    {
+        replacePartitionValuesWithIDsImpl(*child, table, partition_table, context);
+    }
+}
+
+}
+
+void replacePartitionValuesWithIDs(IAST & ast, const StoragePtr & table, const ContextPtr & context)
+{
+    const auto merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load);
+    replacePartitionValuesWithIDsImpl(ast, table, merge_tree.get(), context);
+}
 
 static bool needsDefaultDatabaseForBareDictionaryOnCluster(const ASTPtr & query_ptr)
 {
@@ -231,6 +379,10 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
 
     /// The workers run the query as the initiator's user and roles only if the entry carries them.
     const bool workers_use_initiator_user = !entry.initiator_user.empty() && entry.version >= DDLLogEntry::INITIATOR_USER_VERSION;
+    if (!workers_use_initiator_user)
+    {
+        rejectPartitionValuesWithoutInitiatorUser(*query_ptr);
+    }
     if (params.additional_access_check)
         for (const auto & default_database : access_check_default_databases)
             params.additional_access_check(default_database, /* throw_if_unresolved = */ !workers_use_initiator_user);
