@@ -849,14 +849,14 @@ private:
             const DataTypeMap & type = static_cast<const DataTypeMap &>(*arg.type);
             const auto & key_type = type.getKeyType();
             const auto & value_type = type.getValueType();
-            key_columns[i + 1] = {key_cols[i], std::make_shared<DataTypeArray>(key_type), {}};
-            value_columns[i + 1] = {value_cols[i], std::make_shared<DataTypeArray>(value_type), {}};
+            key_columns[i + 1] = {key_cols[i], make_intrusive<DataTypeArray>(key_type), {}};
+            value_columns[i + 1] = {value_cols[i], make_intrusive<DataTypeArray>(value_type), {}};
         }
 
         /// Calculate function corresponding keys and values in map
         const DataTypeMap & map_result_type = static_cast<const DataTypeMap &>(*result_type);
-        auto key_result_type = std::make_shared<DataTypeArray>(map_result_type.getKeyType());
-        auto value_result_type = std::make_shared<DataTypeArray>(map_result_type.getValueType());
+        auto key_result_type = make_intrusive<DataTypeArray>(map_result_type.getKeyType());
+        auto value_result_type = make_intrusive<DataTypeArray>(map_result_type.getValueType());
         ColumnPtr key_result = executeImpl(key_columns, key_result_type, input_rows_count);
         ColumnPtr value_result = executeImpl(value_columns, value_result_type, input_rows_count);
 
@@ -1163,17 +1163,17 @@ private:
                 arg_cond,
                 {
                     then_null_mask ? then_null_mask : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
-                    std::make_shared<DataTypeUInt8>(),
+                    make_intrusive<DataTypeUInt8>(),
                     ""
                 },
                 {
                     else_null_mask ? else_null_mask : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
-                    std::make_shared<DataTypeUInt8>(),
+                    make_intrusive<DataTypeUInt8>(),
                     ""
                 }
             });
 
-            result_null_mask = materializeColumnIfConst(executeImpl(temporary_columns, std::make_shared<DataTypeUInt8>(), input_rows_count));
+            result_null_mask = materializeColumnIfConst(executeImpl(temporary_columns, make_intrusive<DataTypeUInt8>(), input_rows_count));
 
             /// The NULLs of the branches may be not selected, then the result has no NULLs as well.
             if (const auto * result_null_mask_vector = typeid_cast<const ColumnUInt8 *>(result_null_mask.get()))
@@ -1442,7 +1442,7 @@ public:
         auto const is_string2 = isString(arguments[2].type);
         if (is_string1 && is_string2)
         {
-            result_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+            result_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
         }
         else
         {
@@ -1461,7 +1461,7 @@ public:
             auto const has_string_value1 = is_string1 || (is_nullable_string1 && !arguments[1].column->isNullAt(0));
             auto const has_string_value2 = is_string2 || (is_nullable_string2 && !arguments[2].column->isNullAt(0));
             if ((is_string_like1 || is_null1) && (is_string_like2 || is_null2) && (has_string_value1 || has_string_value2))
-                result_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+                result_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
         }
 
         if (!result_type)
@@ -1532,11 +1532,14 @@ public:
             return nullptr;
 
         const ColumnUInt8 * cond_data_col = nullptr;
-        std::optional<NullMapView> cond_null_map;
+        /// A raw pointer rather than `std::optional<NullMapView>`: MemorySanitizer reported the uninitialized
+        /// payload of an empty `std::optional` assigned here.
+        const UInt8 * cond_null_map = nullptr;
         if (const auto * cond_nullable = checkAndGetColumn<ColumnNullable>(cond_col.get()))
         {
             cond_data_col = checkAndGetColumn<ColumnUInt8>(&cond_nullable->getNestedColumn());
-            cond_null_map = cond_nullable->tryGetNullMapData();
+            if (const auto * cond_null_map_column = cond_nullable->tryGetNullMapColumn())
+                cond_null_map = cond_null_map_column->getData().data();
         }
         else
             cond_data_col = checkAndGetColumn<ColumnUInt8>(cond_col.get());
@@ -1553,7 +1556,7 @@ public:
         const UInt8 * __restrict cond = cond_data_col->getData().data();
         if (cond_null_map)
         {
-            const UInt8 * __restrict null_map = cond_null_map->data();
+            const UInt8 * __restrict null_map = cond_null_map;
             for (size_t i = 0; i < input_rows_count; ++i)
                 res[i] = (cond[i] != 0) & (null_map[i] == 0);
         }
@@ -1700,12 +1703,12 @@ public:
         bool uint64_to_int64 = false;
         if (isNativeInteger(left_type) && isUInt64ThatCanBeInt64(right_type))
         {
-            right_type = std::make_shared<DataTypeInt64>();
+            right_type = make_intrusive<DataTypeInt64>();
             uint64_to_int64 = true;
         }
         else if (isNativeInteger(right_type) && isUInt64ThatCanBeInt64(left_type))
         {
-            left_type = std::make_shared<DataTypeInt64>();
+            left_type = make_intrusive<DataTypeInt64>();
             uint64_to_int64 = true;
         }
 

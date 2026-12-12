@@ -487,14 +487,14 @@ public:
 
             // Wrap all the attribute types in Array()
             for (auto & attr_type : attribute_types)
-                attr_type = std::make_shared<DataTypeArray>(attr_type);
+                attr_type = make_intrusive<DataTypeArray>(attr_type);
         }
         if (attribute_types.size() > 1)
         {
             if (key_is_nullable)
                 throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Function {} support nullable key only for single dictionary attribute", getName());
 
-            return std::make_shared<DataTypeTuple>(attribute_types, attribute_names);
+            return make_intrusive<DataTypeTuple>(attribute_types, attribute_names);
         }
 
         if (key_is_nullable)
@@ -831,7 +831,7 @@ private:
         auto if_func = FunctionFactory::instance().get("if", helper.context);
         ColumnsWithTypeAndName if_args =
         {
-            {mask_column, std::make_shared<DataTypeUInt8>(), {}},
+            {mask_column, make_intrusive<DataTypeUInt8>(), {}},
             {defaults_column, result_type, {}},
             {result_column, result_type, {}},
         };
@@ -1009,9 +1009,9 @@ private:
         /// (dict, attr, key); a default-value tuple may follow.
         DataTypePtr result;
         if constexpr (IsDataTypeDecimal<DataType>)
-            result = std::make_shared<DataType>(DataType::maxPrecision(), 0);
+            result = make_intrusive<DataType>(DataType::maxPrecision(), 0);
         else
-            result = std::make_shared<DataType>();
+            result = make_intrusive<DataType>();
         return "(const String, const String, Any, ...) -> " + result->getName();
     }
 
@@ -1168,7 +1168,7 @@ private:
             for (auto & element_type : elements_types_copy)
                 element_type = makeNullable(element_type);
 
-            result_type = std::make_shared<DataTypeTuple>(elements_types_copy, data_type_tuple.getElementNames());
+            result_type = make_intrusive<DataTypeTuple>(elements_types_copy, data_type_tuple.getElementNames());
         }
         else
             result_type = makeNullable(result_type);
@@ -1200,7 +1200,7 @@ private:
         auto dict_has_arguments = filterAttributeNameArgumentForDictHas(arguments);
         /// `dictHas` expects a key that is not `Nullable`. `NULL` keys are already `NULL` in the `dictGet` result below.
         dict_has_arguments[1] = columnGetNested(dict_has_arguments[1]);
-        auto is_key_in_dictionary_column = dictionary_has_func_impl.executeImpl(dict_has_arguments, std::make_shared<DataTypeUInt8>(), input_rows_count);
+        auto is_key_in_dictionary_column = dictionary_has_func_impl.executeImpl(dict_has_arguments, make_intrusive<DataTypeUInt8>(), input_rows_count);
         auto is_key_in_dictionary_column_mutable = IColumn::mutate(std::move(is_key_in_dictionary_column));
         ColumnVector<UInt8> & is_key_in_dictionary_column_typed = assert_cast<ColumnVector<UInt8> &>(*is_key_in_dictionary_column_mutable);
         PaddedPODArray<UInt8> & is_key_in_dictionary_data = is_key_in_dictionary_column_typed.getData();
@@ -1349,7 +1349,7 @@ private:
         auto dictionary = helper.getDictionary(arguments[0].column);
         const auto & hierarchical_attribute = FunctionDictHelper::getDictionaryHierarchicalAttribute(dictionary);
 
-        return std::make_shared<DataTypeArray>(removeNullable(hierarchical_attribute.type));
+        return make_intrusive<DataTypeArray>(removeNullable(hierarchical_attribute.type));
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -1702,7 +1702,7 @@ public:
         auto dictionary = dictionary_helper->getDictionary(arguments[0].column);
         const auto & hierarchical_attribute = FunctionDictHelper::getDictionaryHierarchicalAttribute(dictionary);
 
-        return std::make_shared<DataTypeArray>(removeNullable(hierarchical_attribute.type));
+        return make_intrusive<DataTypeArray>(removeNullable(hierarchical_attribute.type));
     }
 
     std::shared_ptr<FunctionDictHelper> dictionary_helper;

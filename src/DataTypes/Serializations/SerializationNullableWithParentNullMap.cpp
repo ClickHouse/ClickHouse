@@ -78,7 +78,7 @@ void SerializationNullableWithParentNullMap::enumerateStreams(
 {
     settings.path.push_back(Substream::NullMap);
     settings.path.back().data = SubstreamData(compact_null_map ? SerializationCompactNullMap::create() : SerializationNumber<UInt8>::create())
-                                    .withType(std::make_shared<DataTypeUInt8>());
+                                    .withType(make_intrusive<DataTypeUInt8>());
     callback(settings.path);
     settings.path.pop_back();
 

@@ -5803,6 +5803,78 @@ SELECT TODAY, CURDATE,CURRENT_DATE
 └────────────┴────────────┴──────────────┘
 ```
 
+## workdaysBetween {#workdaysBetween}
+
+Добавлено в: v26.12.0
+
+Возвращает количество рабочих дней между `start_date` и `end_date`.
+`start_date` учитывается, а `end_date` — нет, как и в `dateDiff('day', start_date, end_date)`.
+Чтобы учесть обе даты, передайте `end_date + INTERVAL 1 DAY`.
+
+День считается рабочим, если он не выходной и не указан в `holidays`.
+По умолчанию выходными считаются суббота и воскресенье.
+
+Если `start_date` позже `end_date`, результат будет отрицательным.
+Для аргументов типа `DateTime` и `DateTime64` используется только дата в часовом поясе аргумента.
+
+**Синтаксис**
+
+```sql
+workdaysBetween(start_date, end_date[, holidays[, weekend]])
+```
+
+**Аргументы**
+
+* `start_date` — первый день диапазона. [`Date`](/ru/reference/data-types/date) или [`Date32`](/ru/reference/data-types/date32) или [`DateTime`](/ru/reference/data-types/datetime) или [`DateTime64`](/ru/reference/data-types/datetime64)
+* `end_date` — день, следующий за последним днём диапазона. [`Date`](/ru/reference/data-types/date) или [`Date32`](/ru/reference/data-types/date32) или [`DateTime`](/ru/reference/data-types/datetime) или [`DateTime64`](/ru/reference/data-types/datetime64)
+* `holidays` — необязательный аргумент. Нерабочие даты. Должен быть константой. Даты могут быть указаны в любом порядке, повторяться и выпадать на выходные. [`Array(Date)`](/ru/reference/data-types/array) или [`Array(Date32)`](/ru/reference/data-types/array)
+* `weekend` — необязательный аргумент. Нерабочие дни недели, пронумерованные от 1 (понедельник) до 7 (воскресенье), как в `toDayOfWeek`. Должен быть константой. Значение по умолчанию: `[6, 7]`. [`Array(UInt8)`](/ru/reference/data-types/array)
+
+**Возвращаемое значение**
+
+Возвращает количество рабочих дней с `start_date` до `end_date`, не включая `end_date`. [`Int64`](/ru/reference/data-types/int-uint)
+
+**Примеры**
+
+**С понедельника по пятницу**
+
+```sql title=Query
+SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04')) AS res
+```
+
+```response title=Response
+┌─res─┐
+│  10 │
+└─────┘
+```
+
+**С учётом праздничных дней**
+
+```sql title=Query
+SELECT workdaysBetween(
+    toDate('2026-12-21'),
+    toDate('2027-01-04'),
+    [toDate('2026-12-24'), toDate('2026-12-25'), toDate('2026-12-26'), toDate('2027-01-01')]) AS res
+```
+
+```response title=Response
+┌─res─┐
+│   7 │
+└─────┘
+```
+
+**Если выходные — пятница и суббота**
+
+```sql title=Query
+SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04'), [], [5, 6]) AS res
+```
+
+```response title=Response
+┌─res─┐
+│  10 │
+└─────┘
+```
+
 ## yesterday {#yesterday}
 
 Добавленный в: v1.1.0

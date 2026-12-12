@@ -131,9 +131,9 @@ static Block getPositionDeleteFileSampleBlock()
 {
     ColumnsWithTypeAndName delete_file_columns_desc;
     delete_file_columns_desc.push_back(
-        ColumnWithTypeAndName(std::make_shared<DataTypeString>(), IcebergPositionDeleteTransform::data_file_path_column_name));
+        ColumnWithTypeAndName(make_intrusive<DataTypeString>(), IcebergPositionDeleteTransform::data_file_path_column_name));
     delete_file_columns_desc.push_back(
-        ColumnWithTypeAndName(std::make_shared<DataTypeInt64>(), IcebergPositionDeleteTransform::positions_column_name));
+        ColumnWithTypeAndName(make_intrusive<DataTypeInt64>(), IcebergPositionDeleteTransform::positions_column_name));
 
     return Block(delete_file_columns_desc);
 }
@@ -329,7 +329,7 @@ static Poco::JSON::Object::Ptr addRowLineageFields(const Poco::JSON::Object::Ptr
 
 static void addRowLineageColumns(Block & data_block, const Block & source_block)
 {
-    const auto lineage_type = makeNullable(std::make_shared<DataTypeInt64>());
+    const auto lineage_type = makeNullable(make_intrusive<DataTypeInt64>());
     const auto & source_row_ids = source_block.getByName(row_id_column).column;
     auto row_ids = lineage_type->createColumn();
     row_ids->reserve(source_row_ids->size());
@@ -351,8 +351,8 @@ static void addRowLineageColumns(Block & data_block, const Block & source_block)
 static SharedHeader addRowLineageColumns(const SharedHeader & sample_block)
 {
     Block result = *sample_block;
-    result.insert(ColumnWithTypeAndName(makeNullable(std::make_shared<DataTypeInt64>()), row_id_column));
-    result.insert(ColumnWithTypeAndName(makeNullable(std::make_shared<DataTypeInt64>()), last_updated_sequence_number_column));
+    result.insert(ColumnWithTypeAndName(makeNullable(make_intrusive<DataTypeInt64>()), row_id_column));
+    result.insert(ColumnWithTypeAndName(makeNullable(make_intrusive<DataTypeInt64>()), last_updated_sequence_number_column));
     return std::make_shared<const Block>(std::move(result));
 }
 
@@ -1167,7 +1167,7 @@ static bool writeMetadataFiles(
                 Iceberg::ManifestPartitioning{
                     .spec_id = partition_spec_id,
                     .spec = partititon_spec,
-                    .columns = chunk_partitioner ? chunk_partitioner->getColumns() : std::vector<String>{},
+                    .columns = chunk_partitioner ? chunk_partitioner->getPartitionFieldNames() : std::vector<String>{},
                     .types = chunk_partitioner ? chunk_partitioner->getResultTypes() : DataTypes{}},
                 write_format,
                 sample_block,

@@ -248,9 +248,17 @@ CPU 核心执行用户态代码的时间占比。它还包括由于 CPU 内部�
 
 为 executable 和 executable&#95;pool 用户自定义函数启动的存活进程数量，包括其子进程。
 
+### FilesystemCacheActiveBytes {#filesystemcacheactivebytes}
+
+在上一个完整效率窗口 (`efficiency_window_sec`) 内，`cache` 虚拟文件系统中由缓存提供的唯一字节数，按 64 KiB 粒度向上取整。仅统计由缓存提供的字节；填充缓存的读取不计入。一次命中统计的是缓存填充到读取缓冲区中的字节数 (一个缓冲区，默认大小为 `prefetch_buffer_size`，在读取结束处截断) ，而非查询解压缩的字节数。读取在读取器释放 File 段时才计入，因此发生在某个窗口末尾的读取可能会计入下一个窗口。窗口结束后，最多再经过一次异步指标更新即被冻结。活跃、被动和空闲字节数之和等于缓存大小，其中不含临时数据和正在进行的下载。
+
 ### FilesystemCacheBytes {#filesystemcachebytes}
 
 虚拟文件系统 `cache` 中的总字节数。该缓存存储在磁盘上。
+
+### FilesystemCacheBytesBySegmentSize {#filesystemcachebytesbysegmentsize}
+
+`cache` 虚拟文件系统中的字节数，按 File 段范围的大小分组。键为大小桶的上界 (包含边界，以字节为单位) ，或为 `inf`。临时数据不计入。下载器释放 File 段时，该次下载才计入统计。
 
 ### FilesystemCacheCapacity {#filesystemcachecapacity}
 
@@ -259,6 +267,30 @@ CPU 核心执行用户态代码的时间占比。它还包括由于 CPU 内部�
 ### FilesystemCacheFiles {#filesystemcachefiles}
 
 `cache` 虚拟文件系统中已缓存的 File 段总数。该缓存存储在磁盘上。
+
+### FilesystemCacheFileSegmentsBySize {#filesystemcachefilesegmentsbysize}
+
+`cache` 虚拟文件系统中按范围大小统计的 File 段数量。键为该大小桶的上界 (包含边界) ，单位为字节，也可能为 `inf`。临时数据不计入统计。下载器释放 File 段时，才计为一次下载。
+
+### FilesystemCacheIdleBytes {#filesystemcacheidlebytes}
+
+`cache` 虚拟文件系统中，在最近一个完整效率窗口内未发生缓存命中的 File 段所占用的字节数。临时数据不计入其中。
+
+### FilesystemCacheLargeSegmentsActiveBytes {#filesystemcachelargesegmentsactivebytes}
+
+`FilesystemCacheActiveBytes` 中属于大 File 段的部分，即范围大于 `boundary_alignment` 的 File 段。
+
+### FilesystemCacheLargeSegmentsIdleBytes {#filesystemcachelargesegmentsidlebytes}
+
+`FilesystemCacheIdleBytes` 中属于大型 File 段的部分，即范围大于 `boundary_alignment` 的 File 段。
+
+### FilesystemCacheLargeSegmentsPassiveBytes {#filesystemcachelargesegmentspassivebytes}
+
+`FilesystemCachePassiveBytes` 中属于大型 File 段的部分，即范围大于 `boundary_alignment` 的 File 段。
+
+### FilesystemCachePassiveBytes {#filesystemcachepassivebytes}
+
+在最近一个完整的效率窗口内，`cache` 虚拟文件系统中未由缓存提供的字节数，仅统计至少有过一次缓存命中的 File 段。缓存效率 = 活跃 / (活跃 + 被动)。
 
 ### FilesystemLogsPathAvailableBytes {#filesystemlogspathavailablebytes}
 
