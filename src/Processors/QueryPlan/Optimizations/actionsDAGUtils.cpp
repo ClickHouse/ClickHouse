@@ -791,9 +791,7 @@ std::optional<UInt64> getUnsignedModuloDivisor(const ActionsDAG::Node & node)
         || !isColumnConst(*divisor.column))
         return {};
     const UInt64 modulus = divisor.column->getUInt(0);
-    if (!modulus)
-        return {};
-    return modulus;
+    return modulus ? std::optional{modulus} : std::nullopt;
 }
 
 std::optional<ActionsDAGLineageHop> describeActionsDAGLineageHop(const ActionsDAG::Node & node)
@@ -810,9 +808,7 @@ std::optional<ActionsDAGLineageHop> describeActionsDAGLineageHop(const ActionsDA
         kind = ActionsDAGLineageKind::ValuePreserving;
     else if (function_name == "_CAST" || function_name == "CAST")
         kind = ActionsDAGLineageKind::DistinctValuesBound;
-    else if (function_name == "modulo" && getUnsignedModuloDivisor(node))
-        kind = ActionsDAGLineageKind::DistinctValuesBound;
-    else if (node.children.size() == 1 && node.function_base->isDeterministic())
+    else if ((node.children.size() == 1 && node.function_base->isDeterministic()) || getUnsignedModuloDivisor(node))
         kind = ActionsDAGLineageKind::DistinctValuesBound;
     else
         return {};

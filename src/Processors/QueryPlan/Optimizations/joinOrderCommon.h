@@ -51,9 +51,7 @@ inline UInt64 joinKeyDistinctValues(const ColumnStats & stats, std::optional<UIn
         && static_cast<double>(stats.num_distinct_values) >= (1.0 - DISTINCT_COUNT_SKETCH_ERROR) * static_cast<double>(*rows))
     {
         /// A computed bound such as `id % 96` on 100 rows must not round up to 100.
-        if (stats.ndv_provenance.has(NDVBoundExpression))
-            return std::min(stats.num_distinct_values, *rows);
-        return *rows;
+        return stats.ndv_provenance.has(NDVBoundExpression) ? std::min(stats.num_distinct_values, *rows) : *rows;
     }
     return stats.num_distinct_values;
 }
@@ -63,7 +61,8 @@ inline ColumnDistinctValues getColumnStats(
     const QueryGraph & query_graph,
     const PlanMemo & dp_table,
     const BitSet & rels,
-    const String & column_name)
+    const String & column_name,
+    const ActionsDAG::Node * expression = nullptr)
 {
     const auto & relation_stats = query_graph.relation_stats;
     auto rel_id = rels.getSingleBit();
@@ -89,25 +88,13 @@ inline ColumnDistinctValues getColumnStats(
         const UInt64 ndv = joinKeyDistinctValues(it->second, relation_stat.estimated_rows);
         return {ndv, ndv};
     }
-    return {{}, relation_stat.estimated_rows.value_or(0)};
-}
-
-/// An expression written directly in `JOIN ON` has no projection to propagate its statistics.
-inline ColumnDistinctValues getJoinKeyStats(const QueryGraph & query_graph, const PlanMemo & dp_table, const JoinActionRef & key)
-{
-    const auto & rels = key.getSourceRelations();
-    const auto & node = *key.getNode();
-    const auto stats = getColumnStats(query_graph, dp_table, rels, node.result_name);
-    if (stats.ndv || node.type == ActionsDAG::ActionType::INPUT)
-        return stats;
-
-    if (const auto id = rels.getSingleBit())
+    /// A key written directly in `JOIN ON` has no projection to propagate its statistics.
+    if (expression && expression->type != ActionsDAG::ActionType::INPUT && !relation_stat.column_stats.empty())
     {
-        const auto & inputs = query_graph.relation_stats.at(*id).column_stats;
-        if (const auto ndv = QueryPlanOptimizations::estimateExpressionDistinctValues(node, inputs))
+        if (const auto ndv = QueryPlanOptimizations::estimateExpressionDistinctValues(*expression, relation_stat.column_stats))
             return {*ndv, *ndv};
     }
-    return stats;
+    return {{}, relation_stat.estimated_rows.value_or(0)};
 }
 
 /// Accounts for an equality between key columns with the largest NDV `max_ndv` (0 if unknown)
@@ -140,8 +127,13 @@ inline SelectivityEstimate computeSelectivity(
     if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
         return estimate;
 
-    auto lhs_ndv = getJoinKeyStats(query_graph, dp_table, lhs);
-    auto rhs_ndv = getJoinKeyStats(query_graph, dp_table, rhs);
+    auto get_key_stats = [&](const JoinActionRef & key)
+    {
+        const auto * node = key.getNode();
+        return getColumnStats(query_graph, dp_table, key.getSourceRelations(), node->result_name, node);
+    };
+    const auto lhs_ndv = get_key_stats(lhs);
+    const auto rhs_ndv = get_key_stats(rhs);
     applyEquiKeyDistinctValues(
         estimate,
         std::max(lhs_ndv.ndv.value_or(0), rhs_ndv.ndv.value_or(0)),

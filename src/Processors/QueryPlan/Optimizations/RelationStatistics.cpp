@@ -117,9 +117,6 @@ std::optional<UInt64> estimateExpressionDistinctValues(
     const UnorderedMapWithMemoryTracking<String, ColumnStats> & inputs,
     const ColumnStats * input_stats)
 {
-    if (inputs.empty())
-        return {};
-
     const auto & node = skipValuePreservingActions(expression);
     const auto & function = node.function_base;
     if (node.type != ActionsDAG::ActionType::FUNCTION || !function || node.children.empty() || !function->isDeterministic())
@@ -134,19 +131,16 @@ std::optional<UInt64> estimateExpressionDistinctValues(
     if (!input_stats)
     {
         const auto it = inputs.find(input.result_name);
-        if (it == inputs.end())
-            return {};
-        input_stats = &it->second;
+        input_stats = it == inputs.end() ? nullptr : &it->second;
     }
-
-    const UInt64 input_ndv = input_stats->num_distinct_values;
-    if (!input_ndv)
+    if (!input_stats || !input_stats->num_distinct_values)
         return {};
 
     /// A function mapping NULL to a value could add another distinct key.
     if (isNullableOrLowCardinalityNullable(argument.result_type) && (!node.function || !node.function->isNullPropagating(node.result_type)))
         return {};
 
+    const UInt64 input_ndv = input_stats->num_distinct_values;
     if (const auto divisor = getUnsignedModuloDivisor(node))
         return std::min(input_ndv, *divisor);
     if (const auto span = getMonotonicOutputSpan(node, *input_stats))
