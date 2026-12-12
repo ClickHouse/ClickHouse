@@ -3,6 +3,7 @@ from praktika import Job, Workflow
 from ci.defs.defs import (
     BASE_BRANCH,
     DOCKERS,
+    GH_AUTH_WRITE_LAMBDA_NAME,
     SECRETS,
     ArtifactConfigs,
     ArtifactNames,
@@ -28,6 +29,9 @@ startup_symbol_order_job = Job.Config(
     command="python3 ./ci/jobs/startup_symbol_order_nightly.py",
     requires=[ArtifactNames.CH_ARM_RELEASE],
     enable_gh_auth=True,
+    # Pushes the branch and opens the PR, so it needs the write-capable minter
+    # rather than the minimal-scope default.
+    gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
 )
 
 workflow = Workflow.Config(
