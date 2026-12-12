@@ -2,9 +2,13 @@
 
 #include <Access/Common/AccessFlags.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/assert_cast.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -291,37 +295,44 @@ public:
         if (location->form != TableForm::Partitioned)
             return;
 
-        /// The partitions are chosen by the conditions on the column of the partition,
-        /// if the table has this column with the type that it is read into.
+        /// The partitions are chosen by the conditions on the column of the partition, if the table has this column.
         String partition_column_name = partitionColumnName(location->partition_kind);
-        DataTypePtr partition_type = getPartitionDataType(location->partition_kind);
         const auto & columns = storage_snapshot->metadata->getColumns();
-        if (!columns.hasPhysical(partition_column_name) || !columns.getPhysical(partition_column_name).type->equals(*partition_type))
+        if (!columns.hasPhysical(partition_column_name))
             return;
 
-        auto partition_column = partition_type->createColumn();
-        for (const auto & part : location->parts)
-            partition_column->insert(Field(part.partition_value));
-        ColumnPtr all_values = std::move(partition_column);
-
-        /// The block has the column of the partition and nothing else: with another column in it,
-        /// a condition on a column of the table with the same name would be calculated on that column.
+        /// The conditions that need this column and nothing else. The table can declare the column with another type
+        /// than the one of the values of the partitions, and the conditions of the query are on the type of the table.
+        DataTypePtr declared_type = columns.getPhysical(partition_column_name).type;
         Block block;
-        block.insert({all_values, partition_type, partition_column_name});
-        VirtualColumnUtils::filterBlockWithPredicate(filter_actions_dag->getOutputs().at(0), block, context);
+        block.insert({declared_type->createColumn(), declared_type, partition_column_name});
+        auto partition_filter_dag
+            = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &block, context);
+        if (!partition_filter_dag)
+            return;
+        auto partition_filter = VirtualColumnUtils::buildFilterExpression(std::move(*partition_filter_dag), context);
 
-        /// The partitions that remain are the ones whose values remain. Partitions with the same value
-        /// (in different segments) remain together: only deterministic conditions are calculated here.
-        const IColumn & kept_values = *block.getByPosition(0).column;
-        SetWithMemoryTracking<Int64> kept;
-        for (size_t i = 0; i < kept_values.size(); ++i)
-            kept.insert(kept_values.getInt(i));
-
-        VectorWithMemoryTracking<TablePart> parts;
-        parts.reserve(kept_values.size());
+        /// The values of the partitions, as a query reads them from the column, and the positions of the partitions.
+        DataTypePtr partition_type = getPartitionDataType(location->partition_kind);
+        auto partition_values = partition_type->createColumn();
+        auto positions = ColumnUInt64::create();
         for (size_t i = 0; i < location->parts.size(); ++i)
-            if (kept.contains(all_values->getInt(i)))
-                parts.push_back(std::move(location->parts[i]));
+        {
+            partition_values->insert(Field(location->parts[i].partition_value));
+            positions->insertValue(i);
+        }
+
+        /// The conditions were taken for a block of the first column alone, so they do not see the second one,
+        /// whatever columns the table has.
+        block.getByPosition(0).column = convertColumn(std::move(partition_values), partition_type, declared_type);
+        block.insert({std::move(positions), make_intrusive<DataTypeUInt64>(), "_position"});
+        VirtualColumnUtils::filterBlockWithExpression(partition_filter, block);
+
+        const auto & kept_positions = assert_cast<const ColumnUInt64 &>(*block.getByPosition(1).column).getData();
+        VectorWithMemoryTracking<TablePart> parts;
+        parts.reserve(kept_positions.size());
+        for (UInt64 position : kept_positions)
+            parts.push_back(std::move(location->parts[position]));
         location->parts = std::move(parts);
     }
 
