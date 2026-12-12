@@ -4440,7 +4440,6 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
 
     result.sampling = MergeTreeDataSelectExecutor::getSampling(
         query_info_,
-        metadata_snapshot->getColumns().getAllPhysical(),
         res_parts,
         indexes->key_condition,
         data,
