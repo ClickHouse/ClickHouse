@@ -186,6 +186,9 @@ public:
     /// Uses the ReadSettings stored in the source stage.
     std::unique_ptr<ReadBufferFromFileBase> build() const;
 
+    /// Whether object storage reads with these settings use the `ReaderExecutor` (`build` still falls back on an unknown object size).
+    static bool usesReaderExecutorForObjectStorage(const ReadSettings & settings);
+
     /// Returns a human-readable description of active stages,
     /// e.g. "Source -> FilesystemCache -> Gather -> Async".
     String describe() const;
