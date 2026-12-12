@@ -251,8 +251,12 @@ public:
         /// key argument, while the tuple-attribute form drops it (a tuple cannot be `LowCardinality`).
         /// If the result types differ, the rewrite would change the type observed by the parent
         /// node and break the surrounding query tree. Bail out in that case.
-        if (!new_dict_get_function.getResultType()->equals(*tuple_element_function->getResultType()))
+        if (!new_dict_get_function.getResultType()->equals(*tuple_element_function->getFunctionOrThrow()->getResultType()))
             return;
+
+        /// A `group_by_use_nulls` copy of a `GROUP BY` key is the key made `Nullable`: rewrite it like the key and keep it `Nullable`.
+        if (tuple_element_function->isConvertedToNullable())
+            new_dict_get_function.convertToNullable();
 
         node = std::move(new_dict_get_node);
     }
