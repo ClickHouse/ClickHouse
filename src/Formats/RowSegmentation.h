@@ -11,12 +11,19 @@
 namespace DB
 {
 
+namespace detail
+{
+
 /// Advances `pos` over at most `max_rows` rows ending with '\n' in [pos, end) and returns their number.
 /// Stops at the first byte that is one of `special` (`pos` then points to it), after the `max_rows`-th '\n'
 /// (`pos` then points just past it), or at the last whole 64-byte block before `end`; the caller handles the rest.
 template <char... special>
 size_t skipRowsEndingWithNewline(char *& pos, const char * end, size_t max_rows)
 {
+    /// The engines that handle '\r' take "\n\r" as one row end, so a '\n' counts only if the byte after it is known not to be
+    /// '\r': not the last byte of the bytes examined in a block, which is left to the next block or to the engine.
+    constexpr bool cr_is_special = ((special == '\r') || ...);
+
     size_t rows = 0;
     while (rows < max_rows && end - pos >= 64)
     {
@@ -26,8 +33,18 @@ size_t skipRowsEndingWithNewline(char *& pos, const char * end, size_t max_rows)
         if (specials)
             newlines &= (UInt64{1} << block_size) - 1; /// `block_size` < 64 here.
 
+        size_t advance = block_size;
+        if constexpr (cr_is_special)
+        {
+            if (block_size && (newlines >> (block_size - 1)) & 1)
+            {
+                newlines &= ~(UInt64{1} << (block_size - 1));
+                advance = block_size - 1;
+            }
+        }
+
         const size_t count = std::popcount(newlines);
-        if (rows + count >= max_rows)
+        if (count >= max_rows - rows)
         {
             for (size_t i = rows + 1; i < max_rows; ++i)
                 newlines &= newlines - 1; /// Clear the lowest set bit.
@@ -36,7 +53,7 @@ size_t skipRowsEndingWithNewline(char *& pos, const char * end, size_t max_rows)
         }
 
         rows += count;
-        pos += block_size;
+        pos += advance;
         if (specials)
             break;
     }
@@ -88,7 +105,9 @@ void skipRowsThatCanNotEndSegment(
     number_of_rows += skipRowsEndingWithNewline<special...>(pos, limit, rows_before_max());
 }
 
-/// Calls `skipRowsThatCanNotEndSegment` only while it pays: when the special bytes are dense (e.g. a quoted value in every
+}
+
+/// Calls `detail::skipRowsThatCanNotEndSegment` only while it pays: when the special bytes are dense (e.g. a quoted value in every
 /// row), a call skips at most one row and only adds to the search of the engine, so after such a call the next
 /// 1, 3, ..., 63 calls do nothing. Create one for each call of the engine.
 class RowSkipper
@@ -104,7 +123,7 @@ public:
         }
 
         const size_t rows_before = number_of_rows;
-        skipRowsThatCanNotEndSegment<special...>(in, memory, pos, number_of_rows, min_bytes, min_rows, max_rows);
+        detail::skipRowsThatCanNotEndSegment<special...>(in, memory, pos, number_of_rows, min_bytes, min_rows, max_rows);
         if (number_of_rows - rows_before <= 1)
         {
             gap = std::min<size_t>(2 * gap + 1, 63);
