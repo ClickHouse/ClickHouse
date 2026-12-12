@@ -854,6 +854,27 @@ private:
         return executeInCommonType(arguments, result_type);
     }
 
+    static bool isContainerType(const DataTypePtr & type) { return isTuple(type) || isArray(type) || isMap(type); }
+
+    /// Two container `Field`s are equal only when their members have the same `Field` type: a `Date` member counts days
+    /// and a `DateTime` one seconds. So compare a constant array of containers in the common type, as the non-constant path does.
+    [[nodiscard]] ColumnPtr executeContainersInConstant(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
+    {
+        if (!isColumnConst(*arguments[0].column))
+            return nullptr;
+
+        const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
+        if (!array_type)
+            return nullptr;
+
+        const auto element_type = removeNullable(array_type->getNestedType());
+        const auto needle_type = removeNullable(arguments[1].type);
+        if (!isContainerType(element_type) || !isContainerType(needle_type) || element_type->equals(*needle_type))
+            return nullptr;
+
+        return executeInCommonType(arguments, result_type);
+    }
+
     /** If one or both arguments passed to this function are nullable,
       * we create a new column that contains non-nullable arguments:
       *
@@ -873,6 +894,9 @@ private:
             return res;
 
         if (auto res = executeEnumNeedleInConstantStrings(arguments, result_type))
+            return res;
+
+        if (auto res = executeContainersInConstant(arguments, result_type))
             return res;
 
         const ColumnPtr & ptr = arguments[0].column;
@@ -1535,7 +1559,9 @@ private:
             if constexpr (std::is_same_v<ConcreteAction, IndexOfAssumeSorted>)
             {
                 /// The array is sorted by the numeric values of the enum, which is not the order of the names.
+                /// The cast of a container to the common type may not keep the order either.
                 if (enum_type
+                    || isContainerType(removeNullable(assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType()))
                     || isColumnNullableOrLowCardinalityNullable(
                         assert_cast<const ColumnArray &>(col_array->getDataColumn()).getData()))
                     current = Impl::Main<ConcreteAction, true>::linearSearchConst(arr, value);
