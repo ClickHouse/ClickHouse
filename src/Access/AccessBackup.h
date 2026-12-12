@@ -55,6 +55,13 @@ void restoreAccessEntitiesFromBackup(
     const AccessEntitiesToRestore & entities_to_restore,
     const RestoreSettings & restore_settings);
 
+/// Returns the access required to update the dependents of `entities_to_restore`,
+/// and adds the entities which are granted roles that way to `role_grantees`.
+[[nodiscard]] AccessRights getRequiredAccessToUpdateDependents(
+    const AccessEntitiesToRestore & entities_to_restore,
+    const AccessControl & access_control,
+    std::vector<std::pair<UUID, AccessEntityPtr>> & role_grantees);
+
 
 /// Loads access entities from a backup and prepares them for insertion into an access storage.
 class AccessRestorerFromBackup
@@ -72,6 +79,11 @@ public:
     /// Returns the access required to restore the loaded entities.
     /// `loadFromBackup` must be called first.
     [[nodiscard]] AccessRights getRequiredAccess() const;
+
+    /// Like getRequiredAccessToUpdateDependents(), for any entity of the backup which may exist on a host of `RESTORE ON CLUSTER`.
+    /// `loadFromBackup` must be called first.
+    [[nodiscard]] AccessRights getRequiredAccessToUpdateAnyDependent(
+        const AccessControl & access_control, std::vector<std::pair<UUID, AccessEntityPtr>> & role_grantees) const;
 
     /// Generates random IDs for access entities we're restoring to insert them into an access storage;
     /// and finds IDs of existing access entities which are used as dependencies.
