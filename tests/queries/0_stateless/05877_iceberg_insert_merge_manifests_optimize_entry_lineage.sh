@@ -64,6 +64,6 @@ describe_current_manifests
 
 ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${TABLE} SETTINGS allow_experimental_iceberg_compaction = 1"
 
-echo "--- after OPTIMIZE: merged entries stay EXISTING, statistics describe each file after deletes"
+echo "--- after OPTIMIZE: merged entries stay EXISTING, the replaced file is DELETED"
 describe_current_manifests
 ${CLICKHOUSE_CLIENT} --query "SELECT v FROM ${TABLE} ORDER BY v"

@@ -787,7 +787,7 @@ static size_t bytesPerRowOfMaterializedConstants(const ActionsDAG & dag)
     return bytes;
 }
 
-static std::optional<ActionsDAG> buildIdentityPartitionColumnsDag(
+std::optional<ActionsDAG> buildIdentityPartitionColumnsDag(
     const Block & header, const std::vector<std::pair<String, Field>> & identity_partition_columns)
 {
     std::unordered_map<std::string_view, const Field *> values_by_name;

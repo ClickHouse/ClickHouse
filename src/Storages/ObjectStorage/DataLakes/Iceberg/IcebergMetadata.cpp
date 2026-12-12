@@ -244,24 +244,6 @@ std::vector<Int32> getSourceIdsWithMismatchedNullOrder(const Poco::JSON::Object:
     return {};
 }
 
-/// Source ids of the default sort order's `truncate` fields over a `long` column of `schema`.
-VectorWithMemoryTracking<Int32> getSourceIdsOfTruncateOverLong(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema)
-{
-    const auto types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema->getArray(f_fields));
-    auto sort_fields = getDefaultSortOrderFields(metadata_object);
-    VectorWithMemoryTracking<Int32> result;
-    for (UInt32 i = 0; sort_fields && i < sort_fields->size(); ++i)
-    {
-        auto field = sort_fields->getObject(i);
-        auto transform = parseTransformAndArgument(field->getValue<String>(f_transform));
-        auto type = types.find(field->getValue<Int64>(f_source_id));
-        if (transform && transform->transform_name == "icebergTruncate" && type != types.end()
-            && (type->second == f_long || type->second == f_bigint))
-            result.push_back(field->getValue<Int32>(f_source_id));
-    }
-    return result;
-}
-
 }
 
 std::pair<Iceberg::PersistentTableComponents, Iceberg::MetadataFileWithInfo> IcebergMetadata::initializePersistentTableComponents(
@@ -615,7 +597,8 @@ bool IcebergMetadata::optimize(
     [[maybe_unused]] const StorageMetadataPtr & metadata_snapshot,
     ContextPtr context,
     [[maybe_unused]] const std::optional<FormatSettings> & format_settings,
-    std::shared_ptr<DataLake::ICatalog> catalog)
+    std::shared_ptr<DataLake::ICatalog> catalog,
+    [[maybe_unused]] const StorageID & storage_id)
 {
     checkTableRootIsQueriedPath("OPTIMIZE");
 
@@ -647,30 +630,17 @@ bool IcebergMetadata::optimize(
     iceberg_compaction_metadata_generator->waitUntilUpdated();
     return true;
 #else
-    /// `compactIcebergTable` rewrites files directly and cannot commit through a catalog.
-    if (catalog)
-        throw Exception(
-            ErrorCodes::NOT_IMPLEMENTED,
-            "OPTIMIZE is not supported for catalog-backed Iceberg tables in this build");
-
-    if (getMetadataLookupSettings()[DataLakeStorageSetting::iceberg_use_version_hint].value)
-        throw Exception(
-            ErrorCodes::NOT_IMPLEMENTED,
-            "OPTIMIZE is not supported with iceberg_use_version_hint on a standalone Iceberg table");
-
     if (settings[Setting::allow_experimental_iceberg_compaction])
     {
-        const auto sample_block = std::make_shared<const Block>(metadata_snapshot->getSampleBlock());
-        auto snapshots_info = getHistory(context);
         compactIcebergTable(
-            snapshots_info,
             persistent_components,
             object_storage,
             getMetadataLookupSettings(),
             format_settings,
-            sample_block,
             context,
-            write_format);
+            write_format,
+            catalog,
+            storage_id);
         return true;
     }
     else
@@ -1834,14 +1804,8 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
                     return false;
             }
 
-            for (Int32 source_id : truncate_over_long_source_ids)
-            {
-                auto bounds = file->parsed_entry->value_bounds.find(source_id);
-                String lower_bound;
-                if (bounds == file->parsed_entry->value_bounds.end() || !bounds->second.first.tryGet(lower_bound)
-                    || lower_bound.size() != sizeof(Int64))
-                    return false;
-            }
+            if (!hasLongBounds(*file->parsed_entry, truncate_over_long_source_ids))
+                return false;
         }
     }
     return true;
@@ -2371,8 +2335,9 @@ IcebergMetadata::getMinMaxCountStatistics(
     }
 
     const auto & manifest_list_entries = actual_data_snapshot->manifest_list_entries;
+    /// A delete manifest that the counts do not prove live is read below like the others, which fails on a live delete file.
     for (const auto & manifest_list_entry : manifest_list_entries)
-        if (manifest_list_entry.content_type == ManifestFileContentType::DELETE)
+        if (manifest_list_entry.content_type == ManifestFileContentType::DELETE && manifest_list_entry.live_files_count != 0)
             return {};
 
     const Int32 schema_id = actual_table_state_snapshot.schema_id;

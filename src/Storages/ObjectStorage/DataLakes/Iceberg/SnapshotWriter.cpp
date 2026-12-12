@@ -47,6 +47,8 @@ ManifestListEntry::ManifestListEntry(const Manifest & manifest)
     , added_rows_count(manifest.getAddedRowsCount())
     , existing_files_count(manifest.getExistingFilesCount())
     , existing_rows_count(manifest.getExistingRowsCount())
+    , deleted_files_count(manifest.getDeletedFilesCount())
+    , deleted_rows_count(manifest.getDeletedRowsCount())
     , min_sequence_number(manifest.getMinExistingSequenceNumber())
 {
 }
@@ -359,10 +361,10 @@ void Snapshot::writeManifestList(
 
         setVersionedField(entry, static_cast<Int32>(manifest.added_files_count), Iceberg::f_added_files_count);
         setVersionedField(entry, static_cast<Int32>(manifest.existing_files_count), Iceberg::f_existing_files_count);
-        setVersionedField(entry, 0, Iceberg::f_deleted_files_count);
+        setVersionedField(entry, static_cast<Int32>(manifest.deleted_files_count), Iceberg::f_deleted_files_count);
         setVersionedField(entry, manifest.added_rows_count, Iceberg::f_added_rows_count);
         setVersionedField(entry, manifest.existing_rows_count, Iceberg::f_existing_rows_count);
-        setVersionedField(entry, 0, Iceberg::f_deleted_rows_count);
+        setVersionedField(entry, manifest.deleted_rows_count, Iceberg::f_deleted_rows_count);
 
         /// Only data files get row ids, so a delete manifest leaves the field null.
         if (version > 2 && manifest.content_type == Iceberg::FileContentType::DATA)

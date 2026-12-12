@@ -58,8 +58,7 @@ PY
 echo "--- before OPTIMIZE"
 ${CLICKHOUSE_CLIENT} --query "SELECT p, v FROM ${TABLE} ORDER BY p, v"
 
-${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${TABLE} SETTINGS allow_experimental_iceberg_compaction = 1" 2>&1 \
-    | grep -o "NOT_IMPLEMENTED" | head -1
+${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${TABLE} SETTINGS allow_experimental_iceberg_compaction = 1"
 
 echo "--- after OPTIMIZE"
 ${CLICKHOUSE_CLIENT} --query "SELECT p, v FROM ${TABLE} ORDER BY p, v"

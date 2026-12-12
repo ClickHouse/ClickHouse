@@ -419,10 +419,14 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
     /// A carried-over file stays EXISTING, keeping the snapshot-id and sequence number that originally added it rather than re-stamping it as ADDED.
     const DataFileEntryLineage * entry_lineage = existing_lineage ? &*existing_lineage : nullptr;
 
-    record.field(Iceberg::f_status)
-        = avro::GenericDatum(entry_lineage ? static_cast<Int32>(ManifestEntryStatus::EXISTING)
-                                           : static_cast<Int32>(ManifestEntryStatus::ADDED));
-    Int64 entry_snapshot_id = (entry_lineage && entry_lineage->added_snapshot_id) ? *entry_lineage->added_snapshot_id : snapshot_id;
+    ManifestEntryStatus status = ManifestEntryStatus::ADDED;
+    if (entry_lineage)
+        status = entry_lineage->deleted ? ManifestEntryStatus::DELETED : ManifestEntryStatus::EXISTING;
+    record.field(Iceberg::f_status) = avro::GenericDatum(static_cast<Int32>(status));
+    /// A DELETED entry names the snapshot that deletes the file.
+    Int64 entry_snapshot_id = (entry_lineage && !entry_lineage->deleted && entry_lineage->added_snapshot_id)
+        ? *entry_lineage->added_snapshot_id
+        : snapshot_id;
 
     setVersionedField(record, entry_snapshot_id, Iceberg::f_snapshot_id);
 
@@ -689,7 +693,12 @@ void Manifest::addEntry(ManifestEntry entry)
     if (partition_summary)
         partition_summary->add(entry.partition_value);
     const auto rows = static_cast<Int64>(entry.record_count);
-    if (entry.existing_lineage)
+    if (entry.existing_lineage && entry.existing_lineage->deleted)
+    {
+        deleted_files_count += 1;
+        deleted_rows_count += rows;
+    }
+    else if (entry.existing_lineage)
     {
         existing_files_count += 1;
         existing_rows_count += rows;
