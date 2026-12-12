@@ -225,7 +225,7 @@ ProcessList::EntryPtr ProcessList::insert(
         {
             // A link of another unit comes from a resource being recreated with another cost unit: run without a slot
             if (ResourceLink link = query_context->getWorkloadClassifier()->get(query_resource_name); link.unit == CostUnit::QuerySlot)
-                query_slot = std::make_unique<QuerySlot>(link, admission_deadline);
+                query_slot = std::make_unique<QuerySlot>(link, admission_deadline, client_info.current_query_id);
         }
         String memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
         if (!memory_reservation_resource_name.empty())
