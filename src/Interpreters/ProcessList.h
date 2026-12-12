@@ -323,6 +323,8 @@ public:
     /// Optional argument `exception` allows to set an exception, a copy of which checkTimeLimit() will throw instead of "QUERY_WAS_CANCELLED".
     CancellationCode cancelQuery(CancelReason reason, std::exception_ptr exception = nullptr);
 
+    IAST::QueryKind getQueryKind() const { return query_kind; }
+
     bool isKilled() const { return is_killed; }
 
     /// Returns the reason `cancelQuery` was called with, or `UNDEFINED` if the query has not been cancelled.

@@ -1,3 +1,4 @@
+#include <IO/S3/ReadCancellationScope.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/AwsFormat.h>
 
@@ -11,6 +12,7 @@
 #include <Poco/URI.h>
 #include <aws/core/utils/crypto/Hash.h>
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
 #include <Common/Exception.h>
@@ -100,6 +102,11 @@ namespace CurrentMetrics
 
 namespace DB
 {
+namespace FailPoints
+{
+    extern const char s3_prefetch_before_retry[];
+}
+
 namespace Setting
 {
     extern const SettingsBool s3_use_adaptive_timeouts;
@@ -134,14 +141,19 @@ bool Client::RetryStrategy::ShouldRetry(const Aws::Client::AWSError<Aws::Client:
     if (attemptedRetries >= config.max_retries)
         return false;
 
-    if (CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled())
+    if ((CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled()) || ReadCancellationScope::isCancelled())
         return false;
 
     /// It does not make sense to retry when GCS suggest to use Rewrite
     if (useGCSRewrite(error))
         return false;
 
-    return error.ShouldRetry();
+    if (!error.ShouldRetry())
+        return false;
+
+    if (ReadCancellationScope::isEnabled())
+        FailPointInjection::pauseFailPoint(FailPoints::s3_prefetch_before_retry);
+    return true;
 }
 
 bool Client::RetryStrategy::useGCSRewrite(const Aws::Client::AWSError<Aws::Client::CoreErrors>& error)
@@ -883,20 +895,47 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
 
     std::optional<Stopwatch> expired_token_retry_watch;
     size_t expired_token_retries = 0;
-    for (size_t attempt = 0; ; ++attempt)
+    size_t attempt = 0;
+    if constexpr (std::is_same_v<RequestType, GetObjectRequest>)
+        ReadCancellationScope::check();
+
+    for (auto result = request_fn(request); ; ++attempt)
     {
         chassert(attempt >= expired_token_retries);
         const size_t effective_redirect_attempt = attempt - expired_token_retries;
         if (effective_redirect_attempt > max_redirects)
             break;
 
-        auto result = request_fn(request);
+        if (attempt)
+        {
+            if constexpr (std::is_same_v<RequestType, GetObjectRequest>)
+            {
+                if (ReadCancellationScope::isEnabled())
+                    FailPointInjection::pauseFailPoint(FailPoints::s3_prefetch_before_retry);
+                if (ReadCancellationScope::isCancelled())
+                {
+                    /// A retry can follow a blocking region lookup or credential refresh.
+                    const auto code = static_cast<int>(result.GetError().GetResponseCode());
+                    if (code >= 400 && code < 600)
+                        return result;
+                    ReadCancellationScope::check();
+                }
+            }
+            result = request_fn(request);
+        }
         if (result.IsSuccess())
             return result;
 
-        CurrentThread::checkIfNotCancelled();
-
         const auto & error = result.GetError();
+        if constexpr (std::is_same_v<RequestType, GetObjectRequest>)
+        {
+            /// Preserve a response from storage if cancellation prevents another attempt.
+            const auto response_code = static_cast<int>(error.GetResponseCode());
+            if (response_code >= 400 && response_code < 600 && ReadCancellationScope::isCancelled())
+                return result;
+        }
+
+        CurrentThread::checkIfNotCancelled();
 
         if (checkIfCredentialsChanged(error))
         {

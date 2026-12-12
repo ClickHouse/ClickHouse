@@ -83,6 +83,12 @@ class MockControl:
     def setup_at_object_get(self, **kwargs):
         self.setup_action("at_object_get", **kwargs)
 
+    def object_get_count(self):
+        return int(self._cluster.exec_in_container(
+            self._cluster.get_container_id(self._container),
+            ["curl", "-fsS", f"http://localhost:{self._port}/mock_settings/object_get_count"],
+        ))
+
     def setup_at_create_multi_part_upload(self, **kwargs):
         self.setup_action("at_create_multi_part_upload", **kwargs)
 
@@ -295,7 +301,18 @@ class _ServerRuntime:
             else:
                 request_handler.write_error(404, data)
 
+    class WrongRegionAction:
+        def inject_error(self, request_handler):
+            request_handler.write_error(
+                # Omit the region so `Client::doRequest` has to run `HeadBucket`.
+                400, "<Error><Code>AuthorizationHeaderMalformed</Code>"
+                "<Message>Wrong signing region</Message></Error>"
+            )
+
     class SlowDownAction:
+        def __init__(self, status=429):
+            self.status = int(status)
+
         def inject_error(self, request_handler):
             data = (
                 '<?xml version="1.0" encoding="UTF-8"?>'
@@ -305,7 +322,7 @@ class _ServerRuntime:
                 "<RequestId>txfbd566d03042474888193-00608d7537</RequestId>"
                 "</Error>"
             )
-            request_handler.write_error(429, data)
+            request_handler.write_error(self.status, data)
 
     # make sure that Alibaba errors (QpsLimitExceeded, TotalQpsLimitExceededAction) are retriable
     # we patched contrib/aws to achive it: https://github.com/ClickHouse/aws-sdk-cpp/pull/22 https://github.com/ClickHouse/aws-sdk-cpp/pull/23
@@ -463,6 +480,8 @@ class _ServerRuntime:
                 self.error_handler = _ServerRuntime.BrokenPipeAction()
             elif self.action == "redirect_to":
                 self.error_handler = _ServerRuntime.RedirectAction(*self.action_args)
+            elif self.action == "wrong_region":
+                self.error_handler = _ServerRuntime.WrongRegionAction()
             elif self.action == "slow_down":
                 self.error_handler = _ServerRuntime.SlowDownAction(*self.action_args)
             elif self.action == "qps_limit_exceeded":
@@ -527,6 +546,7 @@ class _ServerRuntime:
         self.at_listing = None
         self.at_object_get = None
         self.at_object_get_by_key = {}
+        self.object_get_count = 0
         self.at_complete_multi_part_upload = None
         self.at_abort_multi_part_upload = None
         self.at_object_delete = None
@@ -557,6 +577,7 @@ class _ServerRuntime:
             self.at_object_delete = None
             self.at_object_get = None
             self.at_object_get_by_key = {}
+            self.object_get_count = 0
 
 
 _runtime = _ServerRuntime()
@@ -591,12 +612,12 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
             return
         self.wfile.write(data)
 
-    def _ok(self):
+    def _ok(self, body=b"OK"):
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
-        self.send_header("Content-Length", "2")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.write_body(b"OK")
+        self.write_body(body)
 
     def _ping(self):
         self._ok()
@@ -837,6 +858,11 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
             self.log_message("set at_object_delete %s", _runtime.at_object_delete)
             return self._ok()
 
+        if path[1] == "object_get_count":
+            with _runtime.lock:
+                count = _runtime.object_get_count
+            return self._ok(str(count).encode())
+
         if path[1] == "at_object_get":
             params = urllib.parse.parse_qs(parts.query, keep_blank_values=False)
             rule = _ServerRuntime.CountAfter.from_cgi_params(_runtime.lock, params)
@@ -871,6 +897,8 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
                 return _runtime.at_listing.inject_error(self)
 
         if not is_listing:
+            with _runtime.lock:
+                _runtime.object_get_count += 1
             # `has_effect` takes `_runtime.lock` itself, so the lock must not be held here.
             for key, rule in list(_runtime.at_object_get_by_key.items()):
                 if key in parts.path and rule.has_effect():
