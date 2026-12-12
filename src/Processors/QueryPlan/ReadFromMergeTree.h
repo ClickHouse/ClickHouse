@@ -120,6 +120,10 @@ struct TopKFilterInfo
     std::shared_ptr<std::atomic<bool>> rows_equal_to_threshold_dropped = nullptr;
 };
 
+/// Whether the skip index `index` can select the top-K granules for `top_k_filter_info`.
+/// The caller checks `use_skip_indexes_for_top_k`.
+bool canSkipIndexBeUsedForTopKFiltering(const IndexDescription & index, const TopKFilterInfo & top_k_filter_info);
+
 namespace QueryPlanOptimizations
 {
 /// The PREWHERE that `installTopKDynamicFilter` gives a read whose current PREWHERE is `existing_prewhere_info`
@@ -411,6 +415,10 @@ public:
     /// `allow_query_condition_cache_ = false` also bypasses the query condition cache: an estimate runs
     /// before `tryOptimizeTopK`, so the `use_query_condition_cache_for_top_k` gate is not yet known.
     AnalysisResultPtr selectRangesToReadForEstimation(bool allow_query_condition_cache_) const;
+    /// The ranges to read with the skip indexes applied to the granules here, as they are where they cannot be while
+    /// the granules are read, for a read that takes the ranges and reads them otherwise. Not memoized either: this read
+    /// still reads as it would.
+    AnalysisResultPtr selectRangesToReadApplyingSkipIndexes() const;
 
     /// Range analysis charges whole granules, so an estimate must not enforce a throwing read row limit.
     bool hasThrowingReadRowLimit() const;
