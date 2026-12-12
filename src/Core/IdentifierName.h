@@ -53,6 +53,8 @@ struct IdentifierName
     explicit IdentifierName(std::vector<IdentifierPart> parts_) : parts(std::move(parts_)) {}
     /// All parts unquoted.
     explicit IdentifierName(const std::vector<String> & spellings);
+    /// A single unquoted part.
+    explicit IdentifierName(String spelling) : parts{IdentifierPart{std::move(spelling), IdentifierPartQuote::Unquoted}} {}
 
     [[nodiscard]] bool empty() const { return parts.empty(); }
     [[nodiscard]] size_t size() const { return parts.size(); }

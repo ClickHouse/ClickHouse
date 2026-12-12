@@ -4067,7 +4067,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         /// keeps the user's quote pin so it resolves like an exchange destination.
         auto make_identifier = [](const String & name, IdentifierPartQuote quote)
         {
-            IdentifierName parts(std::vector<String>{name});
+            IdentifierName parts(name);
             parts.front().quote = quote;
             return make_intrusive<ASTIdentifier>(std::move(parts));
         };

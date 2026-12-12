@@ -87,7 +87,7 @@ void ASTSystemQuery::setTable(const String & name)
 
 static ASTPtr makeQuotedIdentifier(const String & name, IdentifierPartQuote quote)
 {
-    IdentifierName parts(std::vector<String>{name});
+    IdentifierName parts(name);
     parts.front().quote = quote;
     return make_intrusive<ASTIdentifier>(std::move(parts));
 }

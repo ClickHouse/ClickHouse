@@ -53,7 +53,7 @@ static void readPartQuotesJSON(const JSONObjectReader & r, IdentifierName & name
 }
 
 ASTIdentifier::ASTIdentifier(const String & short_name, ASTPtr && name_param)
-    : full_name(short_name), name_parts(std::vector<String>{short_name}), semantic(std::make_shared<IdentifierSemanticImpl>())
+    : full_name(short_name), name_parts(short_name), semantic(std::make_shared<IdentifierSemanticImpl>())
 {
     if (!name_param)
         chassert(!full_name.empty());
@@ -189,7 +189,7 @@ void ASTIdentifier::readJSON(const Poco::JSON::Object & json)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "ASTIdentifier JSON with empty 'name' must have an ASTQueryParameter child during AST JSON deserialization");
             full_name.clear();
-            name_parts = IdentifierName(std::vector<String>{""});
+            name_parts = IdentifierName("");
         }
         else
         {
@@ -222,7 +222,7 @@ void ASTIdentifier::setShortName(const String & new_name)
     chassert(!new_name.empty());
 
     full_name = new_name;
-    name_parts = IdentifierName(std::vector<String>{new_name});
+    name_parts = IdentifierName(new_name);
 
     bool special = semantic->special;
     auto table = semantic->table;
@@ -492,7 +492,7 @@ void ASTTableIdentifier::readJSON(const Poco::JSON::Object & json)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "ASTTableIdentifier JSON with empty 'name' must have an ASTQueryParameter child during AST JSON deserialization");
             full_name.clear();
-            name_parts = IdentifierName(std::vector<String>{""});
+            name_parts = IdentifierName("");
         }
         else
         {

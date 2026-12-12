@@ -162,7 +162,7 @@ public:
         {
             if (name.empty())
                 return nullptr;
-            IdentifierName parts(std::vector<String>{name});
+            IdentifierName parts(name);
             parts.front().quote = IdentifierPartQuote::DoubleQuoted;
             ASTPtr ast = make_intrusive<ASTIdentifier>(std::move(parts));
             children.push_back(ast);
