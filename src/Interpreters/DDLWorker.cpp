@@ -607,6 +607,9 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
     try
     {
         auto query_context = task.makeQueryContext(context, zookeeper);
+        /// Names in a DDL log entry were canonicalized by the initiator; formatting does not
+        /// preserve quote pins, so folded re-resolution here could pick a different sibling.
+        query_context->setSetting("database_and_table_name_matching", Field{"sensitive"});
         /// Without the user, the query has the rights on named collections that its initiator required, see `executeDDLQueryOnCluster`.
         query_context->setReplayNamedCollectionRights(getNamedCollectionsOfQuery(task.query).getRights());
         /// Parallel replicas would send the `SELECT` of `CREATE ... AS SELECT` over the interserver secret, which a replay without a user cannot do.

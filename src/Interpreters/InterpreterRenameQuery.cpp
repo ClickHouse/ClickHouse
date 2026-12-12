@@ -22,11 +22,14 @@ namespace Setting
 {
     extern const SettingsBool check_table_dependencies;
     extern const SettingsBool check_referential_table_dependencies;
+    extern const SettingsNameMatchMode database_and_table_name_matching;
 }
 
 namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
+    extern const int DATABASE_ALREADY_EXISTS;
+    extern const int TABLE_ALREADY_EXISTS;
     extern const int LOGICAL_ERROR;
     extern const int UNFINISHED;
 }
@@ -41,20 +44,135 @@ InterpreterRenameQuery::InterpreterRenameQuery(const ASTPtr & query_ptr_, Contex
 {
 }
 
+namespace
+{
+
+void writeCanonicalNameBack(const ASTPtr & node, const String & canonical)
+{
+    auto * identifier = node ? node->as<ASTIdentifier>() : nullptr;
+    if (!identifier || canonical.empty())
+        return;
+    identifier->setShortName(canonical);
+    identifier->name_parts.front().quote = IdentifierPartQuote::DoubleQuoted;
+}
+
+/// An implicit database taken from the session context is canonical already.
+IdentifierPartQuote quoteForDatabaseNode(const ASTPtr & node)
+{
+    return node ? identifierPartQuoteFromAST(node) : IdentifierPartQuote::DoubleQuoted;
+}
+
+/// Under `standard` matching an unquoted new name must not be a case sibling of an existing object, the
+/// same as for `CREATE`. The renamed object itself does not count: `RENAME TABLE foo TO FOO` changes its case.
+void throwIfCaseSiblingDestination(const RenameDescription & description, const ASTPtr & to_node, bool is_database, ContextPtr context)
+{
+    if (context->isInternalQuery()
+        || context->getSettingsRef()[Setting::database_and_table_name_matching] != NameMatchMode::Standard
+        || identifierPartQuoteFromAST(to_node) == IdentifierPartQuote::DoubleQuoted)
+        return;
+
+    if (is_database)
+    {
+        String folded_match = DatabaseCatalog::instance().resolveDatabaseNameSpelling(
+            description.to_database_name, IdentifierPartQuote::Unquoted, context);
+        if (folded_match != description.to_database_name && folded_match != description.from_database_name)
+            throw Exception(ErrorCodes::DATABASE_ALREADY_EXISTS,
+                "Database cannot be renamed to {}: the name differs only in character case from existing database {}. "
+                "Double-quote the new name to rename it anyway",
+                backQuoteIfNeed(description.to_database_name), backQuoteIfNeed(folded_match));
+        return;
+    }
+
+    auto database = DatabaseCatalog::instance().tryGetDatabase(description.to_database_name);
+    if (!database)
+        return;
+
+    auto is_sibling = [&](const String & name)
+    {
+        bool is_source = description.to_database_name == description.from_database_name && name == description.from_table_name;
+        return name != description.to_table_name && !is_source;
+    };
+
+    try
+    {
+        auto folded = database->resolveTableName({description.to_table_name, IdentifierPartQuote::Unquoted}, context);
+        const String * sibling = nullptr;
+        if (folded.outcome == FoldedNameIndex::Outcome::Matched && is_sibling(folded.canonical))
+            sibling = &folded.canonical;
+        else if (folded.outcome == FoldedNameIndex::Outcome::Ambiguous)
+        {
+            for (const auto & candidate : folded.candidates)
+            {
+                if (is_sibling(candidate))
+                {
+                    sibling = &candidate;
+                    break;
+                }
+            }
+        }
+        if (sibling)
+            throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS,
+                "Table cannot be renamed to {}: the name differs only in character case from existing table {}. "
+                "Double-quote the new name to rename it anyway",
+                backQuoteIfNeed(description.to_table_name), backQuoteIfNeed(*sibling));
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::NOT_IMPLEMENTED)
+            throw;
+    }
+}
+
+/// `throwIfCaseSiblingDestination` checks every new name against the existing objects before any of them is
+/// renamed, so also check the new names of one statement against each other, in order: a later unquoted
+/// new name must not differ only in character case from an earlier one.
+void throwIfCaseSiblingDestinationsInQuery(const ASTRenameQuery & rename, const RenameDescriptions & descriptions, ContextPtr context)
+{
+    if (rename.exchange || rename.rename_if_cannot_exchange || context->isInternalQuery()
+        || context->getSettingsRef()[Setting::database_and_table_name_matching] != NameMatchMode::Standard)
+        return;
+
+    const auto & elements = rename.getElements();
+    chassert(elements.size() == descriptions.size());
+    auto new_name = [&](const RenameDescription & description) -> const String &
+    {
+        return rename.database ? description.to_database_name : description.to_table_name;
+    };
+
+    for (size_t i = 1; i < descriptions.size(); ++i)
+    {
+        const auto & to_node = rename.database ? elements[i].to.database : elements[i].to.table;
+        if (identifierPartQuoteFromAST(to_node) == IdentifierPartQuote::DoubleQuoted)
+            continue;
+
+        const auto & current = descriptions[i];
+        const String folded_name = foldIdentifierCaseASCII(new_name(current));
+        for (size_t j = 0; j < i; ++j)
+        {
+            const auto & previous = descriptions[j];
+            if (!rename.database && previous.to_database_name != current.to_database_name)
+                continue;
+            if (new_name(previous) == new_name(current) || foldIdentifierCaseASCII(new_name(previous)) != folded_name)
+                continue;
+
+            if (rename.database)
+                throw Exception(ErrorCodes::DATABASE_ALREADY_EXISTS,
+                    "Database cannot be renamed to {}: the name differs only in character case from {}, the new name of another "
+                    "database in the same query. Double-quote the new name to rename it anyway",
+                    backQuoteIfNeed(new_name(current)), backQuoteIfNeed(new_name(previous)));
+            throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS,
+                "Table cannot be renamed to {}: the name differs only in character case from {}, the new name of another "
+                "table in the same query. Double-quote the new name to rename it anyway",
+                backQuoteIfNeed(new_name(current)), backQuoteIfNeed(new_name(previous)));
+        }
+    }
+}
+
+}
 
 BlockIO InterpreterRenameQuery::execute()
 {
     const auto & rename = query_ptr->as<const ASTRenameQuery &>();
-
-    if (!rename.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
-    {
-        DDLQueryOnClusterParams params;
-        params.access_to_check = getRequiredAccess(rename.database ? RenameType::RenameDatabase : RenameType::RenameTable);
-        return executeDDLQueryOnCluster(query_ptr, getContext(), params);
-    }
-
-    if (!skip_access_check)
-        getContext()->checkAccess(getRequiredAccess(rename.database ? RenameType::RenameDatabase : RenameType::RenameTable));
 
     String current_database = getContext()->getCurrentDatabase();
 
@@ -68,10 +186,54 @@ BlockIO InterpreterRenameQuery::execute()
     /// Don't allow to drop tables (that we are renaming); don't allow to create tables in places where tables will be renamed.
     TableGuards table_guards;
 
+    auto & database_catalog = DatabaseCatalog::instance();
+
     for (const auto & elem : rename.getElements())
     {
         descriptions.emplace_back(elem, current_database);
-        const auto & description = descriptions.back();
+        auto & description = descriptions.back();
+
+        /// Canonicalize references to existing objects and write them back, so access checks,
+        /// ON CLUSTER dispatch, DDL guards and the rename agree. A new name stays as written.
+        if (rename.database)
+        {
+            description.from_database_name = database_catalog.resolveDatabaseNameSpelling(
+                description.from_database_name, identifierPartQuoteFromAST(elem.from.database), getContext());
+            writeCanonicalNameBack(elem.from.database, description.from_database_name);
+            throwIfCaseSiblingDestination(description, elem.to.database, /*is_database=*/ true, getContext());
+        }
+        else
+        {
+            StorageID from_id{description.from_database_name, description.from_table_name};
+            from_id.database_name_quote = quoteForDatabaseNode(elem.from.database);
+            from_id.table_name_quote = identifierPartQuoteFromAST(elem.from.table);
+            from_id = database_catalog.resolveStorageIDNames(std::move(from_id), getContext());
+            description.from_database_name = from_id.database_name;
+            description.from_table_name = from_id.table_name;
+            writeCanonicalNameBack(elem.from.database, description.from_database_name);
+            writeCanonicalNameBack(elem.from.table, description.from_table_name);
+
+            if (rename.exchange || rename.rename_if_cannot_exchange)
+            {
+                /// An exchange destination is an existing object too: a unique match selects it,
+                /// an ambiguous one throws, and an absent one keeps the new name as written.
+                StorageID to_id{description.to_database_name, description.to_table_name};
+                to_id.database_name_quote = quoteForDatabaseNode(elem.to.database);
+                to_id.table_name_quote = identifierPartQuoteFromAST(elem.to.table);
+                to_id = database_catalog.resolveStorageIDNames(std::move(to_id), getContext());
+                description.to_database_name = to_id.database_name;
+                description.to_table_name = to_id.table_name;
+                writeCanonicalNameBack(elem.to.database, description.to_database_name);
+                writeCanonicalNameBack(elem.to.table, description.to_table_name);
+            }
+            else
+            {
+                description.to_database_name = database_catalog.resolveDatabaseNameSpelling(
+                    description.to_database_name, quoteForDatabaseNode(elem.to.database), getContext());
+                writeCanonicalNameBack(elem.to.database, description.to_database_name);
+                throwIfCaseSiblingDestination(description, elem.to.table, /*is_database=*/ false, getContext());
+            }
+        }
 
         UniqueTableName from(description.from_database_name, description.from_table_name);
         UniqueTableName to(description.to_database_name, description.to_table_name);
@@ -80,7 +242,18 @@ BlockIO InterpreterRenameQuery::execute()
         table_guards[to];
     }
 
-    auto & database_catalog = DatabaseCatalog::instance();
+    throwIfCaseSiblingDestinationsInQuery(rename, descriptions, getContext());
+
+    if (!rename.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
+    {
+        DDLQueryOnClusterParams params;
+        params.access_to_check = getRequiredAccess(rename.database ? RenameType::RenameDatabase : RenameType::RenameTable);
+        return executeDDLQueryOnCluster(query_ptr, getContext(), params);
+    }
+
+    /// Check access against the resolved names, so the check covers the object the query acts on.
+    if (!skip_access_check)
+        getContext()->checkAccess(getRequiredAccess(rename.database ? RenameType::RenameDatabase : RenameType::RenameTable, descriptions));
 
     /// Must do it in consistent order.
     for (auto & table_guard : table_guards)
@@ -294,6 +467,35 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery &, const 
     }
 
     return {};
+}
+
+AccessRightsElements InterpreterRenameQuery::getRequiredAccess(InterpreterRenameQuery::RenameType type, const RenameDescriptions & descriptions) const
+{
+    AccessRightsElements required_access;
+    const auto & rename = query_ptr->as<const ASTRenameQuery &>();
+    for (const auto & elem : descriptions)
+    {
+        if (type == RenameType::RenameTable)
+        {
+            required_access.emplace_back(AccessType::SELECT | AccessType::DROP_TABLE, elem.from_database_name, elem.from_table_name);
+            required_access.emplace_back(AccessType::CREATE_TABLE | AccessType::INSERT, elem.to_database_name, elem.to_table_name);
+            if (rename.exchange)
+            {
+                required_access.emplace_back(AccessType::CREATE_TABLE | AccessType::INSERT, elem.from_database_name, elem.from_table_name);
+                required_access.emplace_back(AccessType::SELECT | AccessType::DROP_TABLE, elem.to_database_name, elem.to_table_name);
+            }
+        }
+        else if (type == RenameType::RenameDatabase)
+        {
+            required_access.emplace_back(AccessType::SELECT | AccessType::DROP_DATABASE, elem.from_database_name);
+            required_access.emplace_back(AccessType::CREATE_DATABASE | AccessType::INSERT, elem.to_database_name);
+        }
+        else
+        {
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown type of rename query");
+        }
+    }
+    return required_access;
 }
 
 AccessRightsElements InterpreterRenameQuery::getRequiredAccess(InterpreterRenameQuery::RenameType type) const

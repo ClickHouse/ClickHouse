@@ -13,6 +13,7 @@
 #include <Core/ParallelReplicasMode.h>
 #include <Core/QueryLogElementType.h>
 #include <Core/SchemaInferenceMode.h>
+#include <Core/IdentifierName.h>
 #include <Core/SettingsFields.h>
 #include <Core/ShortCircuitFunctionEvaluation.h>
 #include <Core/StreamingHandleErrorMode.h>
@@ -484,6 +485,7 @@ DECLARE_SETTING_ENUM_WITH_RENAME(InputFormatColumnMatchingCaseSensitivity, Forma
 
 DECLARE_SETTING_ENUM(SQLSecurityType)
 
+DECLARE_SETTING_ENUM(NameMatchMode)
 DECLARE_SETTING_ENUM(SQLSecurityViewIsolation)
 
 DECLARE_SETTING_ENUM(IdentifierQuotingRule)

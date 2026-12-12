@@ -236,7 +236,10 @@ std::vector<std::pair<ASTPtr, StoragePtr>> DatabaseMemory::getTablesForBackup(co
         if (!filter(table_name))
             continue;
 
-        auto storage_id = local_context->tryResolveStorageID(StorageID{"", table_name}, Context::ResolveExternal);
+        /// `table_name` is the registered name, so match it exactly regardless of `database_and_table_name_matching`.
+        StorageID registered_id{"", table_name};
+        registered_id.table_name_quote = IdentifierPartQuote::DoubleQuoted;
+        auto storage_id = local_context->tryResolveStorageID(std::move(registered_id), Context::ResolveExternal);
         if (!storage_id)
         {
             LOG_WARNING(log, "Couldn't resolve the name of temporary table {}", backQuoteIfNeed(table_name));

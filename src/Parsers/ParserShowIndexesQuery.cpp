@@ -26,7 +26,7 @@ bool ParserShowIndexesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
 
     if (!(ParserKeyword(Keyword::FROM).ignore(pos, expected) || ParserKeyword(Keyword::IN).ignore(pos, expected)))
         return false;
-    if (!parseTableNameWithOptionalFromDatabase(pos, expected, query->database, query->table))
+    if (!parseTableNameWithOptionalFromDatabase(pos, expected, query->database, query->table, query->database_quote, query->table_quote))
         return false;
 
     if (ParserKeyword(Keyword::WHERE).ignore(pos, expected))

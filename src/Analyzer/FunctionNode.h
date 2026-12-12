@@ -75,6 +75,11 @@ public:
     /// a legal identifier a user can define a function with.
     [[nodiscard]] bool isOperator() const { return is_operator; }
 
+    /// Quoting of the function name as written in the query. Under `standard` matching a double-quoted
+    /// name of a call to a lambda defined in the query is matched exactly.
+    [[nodiscard]] IdentifierPartQuote getNameQuote() const { return name_quote; }
+    void setNameQuote(IdentifierPartQuote name_quote_) { name_quote = name_quote_; }
+
     /// Get parameters
     [[nodiscard]] const ListNode & getParameters() const { return children[parameters_child_index]->as<const ListNode &>(); }
 
@@ -236,6 +241,7 @@ private:
     bool wrap_with_nullable = false;
     /// Function was parsed as operator. This option is only needed to make AST formatting more consistent.
     bool is_operator = false;
+    IdentifierPartQuote name_quote = IdentifierPartQuote::Unquoted;
 
     static constexpr size_t parameters_child_index = 0;
     static constexpr size_t arguments_child_index = 1;

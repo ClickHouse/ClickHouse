@@ -21,6 +21,8 @@
 #include <Interpreters/TableNameHints.h>
 
 #include <Analyzer/Utils.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/ColumnNode.h>
@@ -36,6 +38,7 @@
 #include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 #include <Analyzer/Resolve/ReplaceColumnsVisitor.h>
+#include <Analyzer/Resolve/StandardNameMatching.h>
 #include <Analyzer/Resolve/TypoCorrection.h>
 
 #include <Core/Settings.h>
@@ -48,6 +51,7 @@
 #include <Core/Joins.h>
 #include <base/scope_guard.h>
 #include <ranges>
+#include <set>
 #include <Databases/IDatabase.h>
 
 
@@ -60,6 +64,7 @@ namespace Setting
     extern const SettingsBool joined_subquery_requires_alias;
     extern const SettingsBool analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested;
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
+    extern const SettingsNameMatchMode column_and_query_name_matching;
     extern const SettingsBool enable_table_namespaces;
     extern const SettingsBool semi_join_include_columns_from_both_sides;
     extern const SettingsBool anti_join_include_columns_from_both_sides;
@@ -76,6 +81,20 @@ namespace ErrorCodes
     extern const int UNKNOWN_TABLE;
     extern const int TABLE_UUID_MISMATCH;
     extern const int SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED;
+}
+
+namespace
+{
+
+[[noreturn]] void throwAmbiguousIdentifier(const IdentifierLookup & identifier_lookup, const std::vector<String> & candidates, const IdentifierResolveScope & scope)
+{
+    throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
+        "Identifier '{}' is ambiguous under standard name matching. Candidates: {}. In scope {}",
+        identifier_lookup.identifier.getFullName(),
+        fmt::join(candidates, ", "),
+        scope.scope_node->formatASTForErrorMessage());
+}
+
 }
 
 QueryTreeNodePtr IdentifierResolver::convertJoinedColumnTypeToNullIfNeeded(
@@ -211,11 +230,16 @@ QueryTreeNodePtr IdentifierResolver::wrapExpressionNodeInTupleElement(QueryTreeN
 QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
     const Identifier & identifier,
     const AnalysisTableExpressionData & table_expression_data,
-    const ContextPtr & context)
+    const ContextPtr & context,
+    const IdentifierName & foldable_name)
 {
     QueryTreeNodes nested_column_nodes;
     DataTypes nested_types;
     Array nested_names_array;
+
+    const bool use_folded_matching = !foldable_name.empty() && foldable_name.size() == identifier.getPartsSize();
+    /// Canonical spelling of the matched prefix: under folded matching case-sibling prefixes are ambiguous.
+    std::set<String> matched_prefixes;
 
     bool allow_compound = context->getSettingsRef()[Setting::analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested];
 
@@ -228,15 +252,21 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
         IdentifierView suffix(column_identifier);
         size_t prefix_size = identifier.getPartsSize();
 
-        for (const auto & part : identifier.getParts())
+        for (size_t i = 0; i < prefix_size; ++i)
         {
-            if (suffix.empty() || part != suffix.front())
+            if (suffix.empty())
+                break;
+            if (use_folded_matching ? !identifierPartMatchesName(foldable_name[i], String(suffix.front())) : identifier[i] != suffix.front())
                 break;
 
             suffix.popFirst();
         }
 
         if (suffix.empty() || prefix_size + suffix.getPartsSize() != column_identifier.getPartsSize())
+            continue;
+
+        /// A pinned column matches only an exact reference.
+        if (use_folded_matching && table_expression_data.pinned_column_names.contains(column_name))
             continue;
 
         /// Ignore compound identifiers because of the compatibility setting.
@@ -273,10 +303,18 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
         nested_column_nodes.push_back(table_expression_data.tryGetColumnNode(column_name));
         nested_types.push_back(column_type);
         nested_names_array.push_back(suffix.getFullName());
+        if (use_folded_matching)
+            matched_prefixes.insert(column_identifier[0]);
     }
 
     if (nested_types.empty())
         return nullptr;
+
+    if (matched_prefixes.size() > 1)
+        throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
+            "Identifier '{}' is ambiguous under standard name matching: it matches Nested prefixes {}",
+            identifier.getFullName(),
+            fmt::join(matched_prefixes, ", "));
 
     auto nested_function_node = std::make_shared<FunctionNode>("nested");
     auto & nested_function_node_arguments = nested_function_node->getArguments().getNodes();
@@ -329,6 +367,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     const Identifier & table_identifier,
     const ContextPtr & context,
     bool allow_compound_table_identifier_qualification,
+    const ASTPtr & original_ast,
     const StoragePtr & replaced_storage)
 {
     const bool allow_table_namespaces = context->getSettingsRef()[Setting::enable_table_namespaces];
@@ -339,25 +378,58 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
             "Expected table identifier to contain 1 or 2 parts. Actual '{}'",
             table_identifier.getFullName());
 
+    /// The query tree keeps only spellings; recover per-part quoting from the original AST
+    /// so double-quoted parts stay exact under `standard` name matching.
+    std::vector<IdentifierPartQuote> part_quotes(parts_size, IdentifierPartQuote::Unquoted);
+    if (original_ast)
+    {
+        const ASTTableIdentifier * table_identifier_ast = nullptr;
+        if (const auto * table_expression_ast = original_ast->as<ASTTableExpression>())
+        {
+            if (table_expression_ast->database_and_table_name)
+                table_identifier_ast = table_expression_ast->database_and_table_name->as<ASTTableIdentifier>();
+        }
+        else
+        {
+            table_identifier_ast = original_ast->as<ASTTableIdentifier>();
+        }
+
+        if (table_identifier_ast && table_identifier_ast->name_parts.spellings() == table_identifier.getParts())
+            for (size_t i = 0; i < parts_size; ++i)
+                part_quotes[i] = table_identifier_ast->name_parts[i].quote;
+    }
+
+    /// The quote of a table path joined from several parts: exact if any part is double-quoted (fail-close).
+    auto joined_quote = [&](size_t start)
+    {
+        for (size_t i = start; i < parts_size; ++i)
+            if (part_quotes[i] == IdentifierPartQuote::DoubleQuoted)
+                return IdentifierPartQuote::DoubleQuoted;
+        return parts_size - start == 1 ? part_quotes[start] : IdentifierPartQuote::Unquoted;
+    };
+
     std::shared_ptr<TableNode> result;
     if (!table_identifier.isCompound())
     {
-        result = tryResolveTableIdentifier("", table_identifier[0], context, replaced_storage);
+        result = tryResolveTableIdentifier(
+            "", table_identifier[0], context, replaced_storage, IdentifierPartQuote::Unquoted, part_quotes[0]);
     }
     else if (!allow_table_namespaces)
     {
-        result = tryResolveTableIdentifier(table_identifier[0], table_identifier[1], context, replaced_storage);
+        result = tryResolveTableIdentifier(
+            table_identifier[0], table_identifier[1], context, replaced_storage, part_quotes[0], part_quotes[1]);
     }
     else
     {
         std::shared_ptr<TableNode> current_database_result;
         if (allow_compound_table_identifier_qualification && canBeTablePathInCurrentDatabase(table_identifier, context))
-            current_database_result = tryResolveTableIdentifier("", table_identifier.getFullName(), context, replaced_storage);
+            current_database_result = tryResolveTableIdentifier(
+                "", table_identifier.getFullName(), context, replaced_storage, IdentifierPartQuote::Unquoted, joined_quote(0));
 
         IdentifierView table_identifier_view = table_identifier;
         table_identifier_view.popFirst();
         auto specified_database_result = tryResolveTableIdentifier(
-            table_identifier[0], std::string(table_identifier_view.getFullName()), context, replaced_storage);
+            table_identifier[0], std::string(table_identifier_view.getFullName()), context, replaced_storage, part_quotes[0], joined_quote(1));
 
         if (current_database_result && specified_database_result)
         {
@@ -391,9 +463,13 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     const std::string & database_name,
     const std::string & table_name,
     const ContextPtr & context,
-    const StoragePtr & replaced_storage)
+    const StoragePtr & replaced_storage,
+    IdentifierPartQuote database_name_quote,
+    IdentifierPartQuote table_name_quote)
 {
     StorageID storage_id(database_name, table_name);
+    storage_id.database_name_quote = database_name_quote;
+    storage_id.table_name_quote = table_name_quote;
 
     /// The destination of `INSERT INTO FUNCTION ... RETURNING` is not in the database catalog,
     /// and the RETURNING query reads the inserted data from the view source.
@@ -596,9 +672,11 @@ IdentifierResolveResult IdentifierResolver::tryResolveTableIdentifierFromDatabas
     const Identifier & table_identifier,
     const ContextPtr & context,
     bool allow_compound_table_identifier_qualification,
+    const ASTPtr & original_ast,
     const StoragePtr & replaced_storage)
 {
-    if (auto result = tryResolveTableIdentifier(table_identifier, context, allow_compound_table_identifier_qualification, replaced_storage))
+    if (auto result = tryResolveTableIdentifier(
+            table_identifier, context, allow_compound_table_identifier_qualification, original_ast, replaced_storage))
         return { .resolved_identifier = std::move(result), .resolve_place = IdentifierResolvePlace::DATABASE_CATALOG };
 
     return {};
@@ -639,7 +717,8 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(
     const QueryTreeNodePtr & compound_expression,
     String compound_expression_source,
     IdentifierResolveScope & scope,
-    bool can_be_not_found)
+    bool can_be_not_found,
+    const IdentifierName & foldable_nested_path)
 {
     Identifier compound_expression_identifier;
     for (size_t i = 0; i < identifier_bind_size; ++i)
@@ -650,7 +729,25 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(
 
     auto expression_type = compound_expression->getResultType();
 
-    if (!expression_type->hasSubcolumn(nested_path.getFullName()))
+    String nested_path_name(nested_path.getFullName());
+
+    /// Under `standard` name matching the nested path is matched through ASCII case folding,
+    /// with double-quoted parts kept exact. Dynamic subcolumns (e.g. JSON paths) are not
+    /// enumerable, so when nothing is found the exact name is checked below.
+    if (!foldable_nested_path.empty() && foldable_nested_path.size() == nested_path.getPartsSize())
+    {
+        auto matches = collectFoldedNameMatchesInNames(expression_type->getSubcolumnNames(), foldable_nested_path);
+        if (matches.size() > 1)
+            throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
+                "Identifier '{}' is ambiguous under standard name matching. Candidates: {}. In scope {}",
+                expression_identifier.getFullName(),
+                fmt::join(matches, ", "),
+                scope.scope_node->formatASTForErrorMessage());
+        if (matches.size() == 1)
+            nested_path_name = std::move(matches.front());
+    }
+
+    if (!expression_type->hasSubcolumn(nested_path_name))
     {
         if (can_be_not_found)
             return {};
@@ -683,7 +780,7 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(
             scope.scope_node->formatASTForErrorMessage());
     }
 
-    return wrapExpressionNodeInSubcolumn(compound_expression, std::string(nested_path.getFullName()), scope.context);
+    return wrapExpressionNodeInSubcolumn(compound_expression, std::move(nested_path_name), scope.context);
 }
 
 /** Resolve identifier from expression arguments.
@@ -705,16 +802,62 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(
   */
 IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromExpressionArguments(const IdentifierLookup & identifier_lookup, IdentifierResolveScope & scope)
 {
-    auto it = scope.expression_argument_name_to_node.find(identifier_lookup.identifier.getFullName());
-    bool resolve_full_identifier = it != scope.expression_argument_name_to_node.end();
+    auto & argument_map = scope.expression_argument_name_to_node;
+    auto it = argument_map.end();
+    bool resolve_full_identifier = false;
 
-    if (!resolve_full_identifier)
+    NameMatchMode name_match_mode = scope.context->getSettingsRef()[Setting::column_and_query_name_matching];
+    auto foldable_name = getFoldableIdentifierSuffix(identifier_lookup, 0 /*qualifier_parts*/, name_match_mode);
+    if (!foldable_name.empty())
     {
-        const auto & identifier_bind_part = identifier_lookup.identifier.front();
+        auto argument_is_pinned = [&](const String & key, const QueryTreeNodePtr &)
+        {
+            return scope.pinned_expression_argument_names.contains(key);
+        };
 
-        it = scope.expression_argument_name_to_node.find(identifier_bind_part);
-        if (it == scope.expression_argument_name_to_node.end())
+        auto find_folded = [&](const IdentifierName & name) -> std::optional<decltype(it)>
+        {
+            auto matches = collectFoldedNameMatches(argument_map, name, argument_is_pinned);
+            if (matches.size() > 1)
+                throwAmbiguousIdentifier(identifier_lookup, matches, scope);
+            if (matches.size() == 1)
+                return argument_map.find(matches.front());
             return {};
+        };
+
+        if (auto full_match = find_folded(foldable_name))
+        {
+            it = *full_match;
+            resolve_full_identifier = true;
+        }
+        else if (foldable_name.front().isCaseFoldable())
+        {
+            auto bind_match = find_folded(IdentifierName({foldable_name.front()}));
+            if (!bind_match)
+                return {};
+            it = *bind_match;
+        }
+        else
+        {
+            /// A double-quoted first part binds exactly, including to pinned names.
+            it = argument_map.find(foldable_name.front().spelling);
+            if (it == argument_map.end())
+                return {};
+        }
+    }
+    else
+    {
+        it = argument_map.find(identifier_lookup.identifier.getFullName());
+        resolve_full_identifier = it != argument_map.end();
+
+        if (!resolve_full_identifier)
+        {
+            const auto & identifier_bind_part = identifier_lookup.identifier.front();
+
+            it = argument_map.find(identifier_bind_part);
+            if (it == argument_map.end())
+                return {};
+        }
     }
 
     /// The argument is invisible while an expression written outside of this lambda is resolved through it.
@@ -731,7 +874,9 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromExpressionAr
 
     if (!resolve_full_identifier && identifier_lookup.identifier.isCompound() && identifier_lookup.isExpressionLookup())
     {
-        if (auto resolved_identifier = tryResolveIdentifierFromCompoundExpression(identifier_lookup.identifier, 1 /*identifier_bind_size*/, it->second, {}, scope))
+        if (auto resolved_identifier = tryResolveIdentifierFromCompoundExpression(
+                identifier_lookup.identifier, 1 /*identifier_bind_size*/, it->second, {}, scope, false /*can_be_not_found*/,
+                getFoldableIdentifierSuffix(identifier_lookup, 1 /*qualifier_parts*/, name_match_mode)))
             return { .resolved_identifier = resolved_identifier, .resolve_place = IdentifierResolvePlace::EXPRESSION_ARGUMENTS };
         return {};
     }
@@ -741,7 +886,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromExpressionAr
 
 bool IdentifierResolver::tryBindIdentifierToAliases(const IdentifierLookup & identifier_lookup, const IdentifierResolveScope & scope)
 {
-    return scope.aliases.find(identifier_lookup, ScopeAliases::FindOption::FIRST_NAME) != nullptr;
+    return scope.aliases.find(identifier_lookup, ScopeAliases::FindOption::FIRST_NAME, scope.context->getSettingsRef()[Setting::column_and_query_name_matching]) != nullptr;
 }
 
 bool IdentifierResolver::tryBindIdentifierToJoinUsingColumn(const IdentifierLookup & identifier_lookup, const IdentifierResolveScope & scope)
@@ -778,6 +923,30 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromTableColumns(const 
 
     const auto & identifier = identifier_lookup.identifier;
     auto identifier_full_name = identifier.getFullName();
+
+    NameMatchMode name_match_mode = scope.context->getSettingsRef()[Setting::column_and_query_name_matching];
+    auto foldable_suffix = getFoldableIdentifierSuffix(identifier_lookup, 0 /*qualifier_parts*/, name_match_mode);
+    if (!foldable_suffix.empty())
+    {
+        using Outcome = AnalysisTableExpressionData::StandardMatchResult::Outcome;
+        auto match_result = scope.table_expression_data_for_alias_resolution->tryMatchColumnOrSubcolumnStandard(foldable_suffix);
+
+        if (match_result.outcome == Outcome::Ambiguous)
+            throwAmbiguousIdentifier(identifier_lookup, match_result.candidates, scope);
+
+        if (match_result.outcome == Outcome::NotFound)
+            return {};
+
+        if (match_result.subcolumn_name.empty())
+            return match_result.column_node;
+
+        auto canonical_full_name = match_result.column_name + "." + match_result.subcolumn_name;
+        if (scope.table_expression_data_for_alias_resolution->supports_subcolumns && !match_result.column_node->hasExpression())
+            return std::make_shared<ColumnNode>(NameAndTypePair{canonical_full_name, match_result.subcolumn_type}, match_result.column_node->getColumnSource());
+
+        return wrapExpressionNodeInSubcolumn(match_result.column_node, match_result.subcolumn_name, scope.context);
+    }
+
     if (auto column_node = scope.table_expression_data_for_alias_resolution->tryGetColumnNode(identifier_full_name))
         return column_node;
 
@@ -796,18 +965,64 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromTableColumns(const 
     return {};
 }
 
+/// Whether lookup part `index` matches the canonical `name`: quote-aware folding under `standard`
+/// when the lookup carries quote structure, exact spelling otherwise. `pinned` excludes folded matching.
+static bool lookupPartMatchesName(
+    const IdentifierLookup & identifier_lookup,
+    size_t index,
+    const String & name,
+    NameMatchMode name_match_mode,
+    bool pinned = false)
+{
+    if (name.empty())
+        return false;
+
+    const auto & structured_name = identifier_lookup.identifier_name;
+    if (name_match_mode == NameMatchMode::Standard && structured_name.size() == identifier_lookup.identifier.getPartsSize())
+        return identifierPartMatchesName(structured_name[index], name, pinned);
+
+    return identifier_lookup.identifier.getParts()[index] == name;
+}
+
+static bool lookupMatchesTableExpressionAlias(
+    const IdentifierLookup & identifier_lookup,
+    const QueryTreeNodePtr & table_expression_node,
+    NameMatchMode name_match_mode)
+{
+    if (!table_expression_node->hasAlias())
+        return false;
+
+    bool alias_pinned = table_expression_node->getAliasQuote() == IdentifierPartQuote::DoubleQuoted;
+    return lookupPartMatchesName(identifier_lookup, 0, table_expression_node->getAlias(), name_match_mode, alias_pinned);
+}
+
 namespace
 {
 
 /// Parts of the identifier consumed by the table name at `start`, "ns.t" eats 2 parts of
-/// ns.t.column, or 1 quoted dotted part. allow_multipart=0 keeps old single-part match
-size_t numberOfPartsMatchingTableName(const Identifier & identifier, size_t start, const String & table_name, bool allow_multipart)
+/// ns.t.column, or 1 quoted dotted part. allow_multipart=0 keeps old single-part match.
+/// With `structured_name` (`standard` name matching), every part matches its component of the table name
+/// with quote-aware folding, and `pinned` (a double-quoted table name) excludes folded matching.
+size_t numberOfPartsMatchingTableName(
+    const Identifier & identifier,
+    size_t start,
+    const String & table_name,
+    bool allow_multipart,
+    const IdentifierName * structured_name = nullptr,
+    bool pinned = false)
 {
     if (table_name.empty())
         return 0;
 
+    auto part_matches = [&](size_t part, std::string_view component)
+    {
+        if (structured_name)
+            return identifierPartMatchesName((*structured_name)[part], String(component), pinned);
+        return identifier[part] == component;
+    };
+
     if (!allow_multipart)
-        return (start < identifier.getPartsSize() && identifier[start] == table_name) ? 1 : 0;
+        return (start < identifier.getPartsSize() && part_matches(start, table_name)) ? 1 : 0;
 
     const auto & parts = identifier.getParts();
     size_t part = start;
@@ -815,10 +1030,12 @@ size_t numberOfPartsMatchingTableName(const Identifier & identifier, size_t star
 
     while (part < parts.size())
     {
-        const String & component = parts[part];
-        if (table_name.compare(offset, component.size(), component) != 0)
+        /// ASCII case folding keeps the length, so a folded part spans as many characters as its spelling.
+        const size_t component_size = parts[part].size();
+        if (offset + component_size > table_name.size()
+            || !part_matches(part, std::string_view(table_name).substr(offset, component_size)))
             return 0;
-        offset += component.size();
+        offset += component_size;
         ++part;
         if (offset == table_name.size())
             return part - start;
@@ -827,6 +1044,22 @@ size_t numberOfPartsMatchingTableName(const Identifier & identifier, size_t star
         ++offset;
     }
     return 0;
+}
+
+/// The same for the parts of a lookup, matched with its quote structure under `standard` name matching.
+size_t numberOfPartsMatchingTableName(
+    const IdentifierLookup & identifier_lookup,
+    size_t start,
+    const String & table_name,
+    bool allow_multipart,
+    NameMatchMode name_match_mode,
+    bool pinned)
+{
+    const auto & structured_name = identifier_lookup.identifier_name;
+    const bool use_structured_name
+        = name_match_mode == NameMatchMode::Standard && structured_name.size() == identifier_lookup.identifier.getPartsSize();
+    return numberOfPartsMatchingTableName(
+        identifier_lookup.identifier, start, table_name, allow_multipart, use_structured_name ? &structured_name : nullptr, pinned);
 }
 
 }
@@ -854,6 +1087,8 @@ bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLook
     const auto & table_name = table_expression_data.table_name;
     const auto & database_name = table_expression_data.database_name;
 
+    NameMatchMode name_match_mode = scope.context->getSettingsRef()[Setting::column_and_query_name_matching];
+
     /** A materialized CTE is registered under an internal temporary table name, but queries refer to it
       * by its CTE name, which is visible in the same way as a table name. Every place that decides whether
       * an identifier binds to a table expression has to know that name, otherwise a column of another table
@@ -876,31 +1111,37 @@ bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLook
                 identifier_lookup.identifier.getFullName(),
                 table_expression_node->formatASTForErrorMessage());
 
-        if (parts_size == 1 && path_start == table_name)
+        if (parts_size == 1 && lookupPartMatchesName(identifier_lookup, 0, table_name, name_match_mode, table_expression_data.table_name_pinned))
             return true;
+        /// Materialized CTE names stay exact under `standard` matching for now (fail-close).
         if (parts_size == 1 && !materialized_cte_name.empty() && path_start == materialized_cte_name)
             return true;
-        if (parts_size > 1)
-        {
-            IdentifierView identifier_view = identifier;
-            identifier_view.popFirst();
-            if (identifier[0] == database_name && identifier_view.getFullName() == table_name)
-                return true;
-        }
+        if (parts_size > 1 && lookupPartMatchesName(identifier_lookup, 0, database_name, name_match_mode)
+            && numberOfPartsMatchingTableName(
+                   identifier_lookup, 1, table_name, /*allow_multipart=*/ true, name_match_mode, table_expression_data.table_name_pinned) + 1
+                == parts_size)
+            return true;
         return false;
     }
 
-    if (table_expression_data.hasFullIdentifierName(IdentifierView(identifier)) || table_expression_data.canBindIdentifier(IdentifierView(identifier)))
+    auto foldable_name = getFoldableIdentifierSuffix(identifier_lookup, 0 /*qualifier_parts*/, name_match_mode);
+    if (!foldable_name.empty())
+    {
+        if (table_expression_data.canBindIdentifierStandard(foldable_name))
+            return true;
+    }
+    else if (table_expression_data.hasFullIdentifierName(IdentifierView(identifier)) || table_expression_data.canBindIdentifier(IdentifierView(identifier)))
         return true;
 
     if (identifier.getPartsSize() == 1)
         return false;
 
-    if (size_t consumed = numberOfPartsMatchingTableName(identifier, 0, table_name, allow_table_paths);
+    if (size_t consumed = numberOfPartsMatchingTableName(
+            identifier_lookup, 0, table_name, allow_table_paths, name_match_mode, table_expression_data.table_name_pinned);
         consumed > 0 && consumed < identifier.getPartsSize())
         return true;
 
-    if (table_expression_node->hasAlias() && path_start == table_expression_node->getAlias())
+    if (lookupMatchesTableExpressionAlias(identifier_lookup, table_expression_node, name_match_mode))
         return true;
 
     if (!materialized_cte_name.empty() && path_start == materialized_cte_name)
@@ -909,9 +1150,10 @@ bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLook
     if (identifier.getPartsSize() == 2)
         return false;
 
-    if (!database_name.empty() && identifier[0] == database_name)
+    if (lookupPartMatchesName(identifier_lookup, 0, database_name, name_match_mode))
     {
-        size_t consumed = numberOfPartsMatchingTableName(identifier, 1, table_name, allow_table_paths);
+        size_t consumed = numberOfPartsMatchingTableName(
+            identifier_lookup, 1, table_name, allow_table_paths, name_match_mode, table_expression_data.table_name_pinned);
         if (consumed > 0 && 1 + consumed < identifier.getPartsSize())
             return true;
     }
@@ -993,25 +1235,57 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromStorage(
         */
 
     QueryTreeNodePtr result_expression;
+    /// Canonical name of the column or subcolumn matched under `standard`; empty otherwise.
+    String canonical_full_name;
 
     const auto & identifier_full_name = identifier_without_column_qualifier.getFullName();
 
-    if (auto column_node = table_expression_data.tryGetColumnNode(identifier_full_name))
+    auto foldable_suffix = getFoldableIdentifierSuffix(identifier_lookup, identifier_column_qualifier_parts, scope.context->getSettingsRef()[Setting::column_and_query_name_matching]);
+    if (!foldable_suffix.empty())
     {
-        result_expression = std::move(column_node);
+        using Outcome = AnalysisTableExpressionData::StandardMatchResult::Outcome;
+        auto match_result = table_expression_data.tryMatchColumnOrSubcolumnStandard(foldable_suffix);
+
+        if (match_result.outcome == Outcome::Ambiguous)
+            throwAmbiguousIdentifier(identifier_lookup, match_result.candidates, scope);
+
+        if (match_result.outcome == Outcome::Matched)
+        {
+            if (match_result.subcolumn_name.empty())
+            {
+                result_expression = match_result.column_node;
+                canonical_full_name = match_result.column_name;
+            }
+            else
+            {
+                canonical_full_name = match_result.column_name + "." + match_result.subcolumn_name;
+                /// Aliases have no real subcolumns; extract them with `getSubcolumn` after alias evaluation.
+                if (table_expression_data.supports_subcolumns && !match_result.column_node->hasExpression())
+                    result_expression = std::make_shared<ColumnNode>(NameAndTypePair{canonical_full_name, match_result.subcolumn_type}, match_result.column_node->getColumnSource());
+                else
+                    result_expression = wrapExpressionNodeInSubcolumn(match_result.column_node, match_result.subcolumn_name, scope.context);
+            }
+        }
     }
-    /// Check if it's a subcolumn
     else
     {
-        if (auto subcolumn_info = table_expression_data.tryGetSubcolumnInfo(identifier_full_name))
+        if (auto column_node = table_expression_data.tryGetColumnNode(identifier_full_name))
         {
-            /// Don't read subcolumn of aliases directly, only using getSubcolumn,
-            /// because aliases don't have real subcolumns, they should be extracted
-            /// after alias expression evaluation.
-            if (table_expression_data.supports_subcolumns && !subcolumn_info->column_node->hasExpression())
-                result_expression = std::make_shared<ColumnNode>(NameAndTypePair{identifier_full_name, subcolumn_info->subcolumn_type}, subcolumn_info->column_node->getColumnSource());
-            else
-                result_expression = wrapExpressionNodeInSubcolumn(subcolumn_info->column_node, String(subcolumn_info->subcolumn_name), scope.context);
+            result_expression = std::move(column_node);
+        }
+        /// Check if it's a subcolumn
+        else
+        {
+            if (auto subcolumn_info = table_expression_data.tryGetSubcolumnInfo(identifier_full_name))
+            {
+                /// Don't read subcolumn of aliases directly, only using getSubcolumn,
+                /// because aliases don't have real subcolumns, they should be extracted
+                /// after alias expression evaluation.
+                if (table_expression_data.supports_subcolumns && !subcolumn_info->column_node->hasExpression())
+                    result_expression = std::make_shared<ColumnNode>(NameAndTypePair{identifier_full_name, subcolumn_info->subcolumn_type}, subcolumn_info->column_node->getColumnSource());
+                else
+                    result_expression = wrapExpressionNodeInSubcolumn(subcolumn_info->column_node, String(subcolumn_info->subcolumn_name), scope.context);
+            }
         }
     }
 
@@ -1023,7 +1297,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromStorage(
         /// For the identifier `x` and columns `x.a Array(String)` and `x.b Array(String)`
         /// we resolve `x` into Nested(a String, b String).
         if (auto nested_function_node = tryResolveIdentifierAsNestedPrefix(
-                identifier_without_column_qualifier, table_expression_data, scope.context))
+                identifier_without_column_qualifier, table_expression_data, scope.context, foldable_suffix))
         {
             clone_is_needed = false;
             result_expression = std::move(nested_function_node);
@@ -1041,6 +1315,15 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromStorage(
     }
 
     auto qualified_identifier = identifier;
+
+    /// Qualification and the projection name must use the canonical spelling, not the query spelling.
+    if (!canonical_full_name.empty() && canonical_full_name != identifier_full_name)
+    {
+        std::vector<std::string> canonical_parts(identifier.getParts().begin(), identifier.getParts().begin() + identifier_column_qualifier_parts);
+        auto canonical_column_identifier = Identifier(canonical_full_name);
+        canonical_parts.insert(canonical_parts.end(), canonical_column_identifier.getParts().begin(), canonical_column_identifier.getParts().end());
+        qualified_identifier = Identifier(std::move(canonical_parts));
+    }
 
     for (size_t i = 0; i < identifier_column_qualifier_parts; ++i)
     {
@@ -1091,6 +1374,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
 
     auto & table_expression_data = scope.getTableExpressionDataOrThrow(table_expression_node);
 
+    NameMatchMode name_match_mode = scope.context->getSettingsRef()[Setting::column_and_query_name_matching];
     const bool allow_table_paths = scope.context->getSettingsRef()[Setting::enable_table_namespaces];
 
     if (identifier_lookup.isTableExpressionLookup())
@@ -1105,10 +1389,14 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
         const auto & table_name = table_expression_data.table_name;
         const auto & database_name = table_expression_data.database_name;
 
-        if (numberOfPartsMatchingTableName(identifier, 0, table_name, allow_table_paths) == parts_size)
+        if (numberOfPartsMatchingTableName(
+                identifier_lookup, 0, table_name, allow_table_paths, name_match_mode, table_expression_data.table_name_pinned)
+            == parts_size)
             return { .resolved_identifier = table_expression_node, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
-        if (parts_size > 1 && !database_name.empty() && path_start == database_name
-            && numberOfPartsMatchingTableName(identifier, 1, table_name, allow_table_paths) + 1 == parts_size)
+        if (parts_size > 1 && lookupPartMatchesName(identifier_lookup, 0, database_name, name_match_mode)
+            && numberOfPartsMatchingTableName(
+                   identifier_lookup, 1, table_name, allow_table_paths, name_match_mode, table_expression_data.table_name_pinned) + 1
+                == parts_size)
             return { .resolved_identifier = table_expression_node, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
 
         /** A materialized CTE is stored under an internal temporary table name, but it has to be addressable
@@ -1138,10 +1426,10 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
         && identifier.getPartsSize() > 1)
     {
         const auto & table_name_compat = table_expression_data.table_name;
-        const size_t table_name_parts = numberOfPartsMatchingTableName(identifier, 0, table_name_compat, allow_table_paths);
+        const size_t table_name_parts = numberOfPartsMatchingTableName(
+            identifier_lookup, 0, table_name_compat, allow_table_paths, name_match_mode, table_expression_data.table_name_pinned);
         const bool prefix_matches_table_name = table_name_parts > 0 && table_name_parts < identifier.getPartsSize();
-        const bool prefix_matches_alias
-            = table_expression_node->hasAlias() && path_start == table_expression_node->getAlias();
+        const bool prefix_matches_alias = lookupMatchesTableExpressionAlias(identifier_lookup, table_expression_node, name_match_mode);
         /** A materialized CTE is stored under an internal temporary table name, so its `table_name` never
           * matches the qualifier the user wrote. Its visible CTE name is a qualifier carrier just like a
           * table name or an alias, and it has to take part in this compatibility path as well, otherwise
@@ -1181,10 +1469,20 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
        * Storage alias works for subquery, table function as well.
        * 3. Try to bind identifier first parts to database name and table name, if true remove them and try to get the rest of the identifier from table or return nothing.
        */
-    if (table_expression_data.hasFullIdentifierName(IdentifierView(identifier)))
+    auto foldable_name = getFoldableIdentifierSuffix(identifier_lookup, 0 /*qualifier_parts*/, name_match_mode);
+    if (!foldable_name.empty())
+    {
+        /// One binding gate; the folded lookup in `tryResolveIdentifierFromStorage` decides match, ambiguity or not found.
+        if (table_expression_data.canBindIdentifierStandard(foldable_name))
+        {
+            auto lookup_result = tryResolveIdentifierFromStorage(identifier_lookup, table_expression_node, table_expression_data, scope, 0 /*identifier_column_qualifier_parts*/);
+            if (lookup_result.resolved_identifier)
+                return lookup_result;
+        }
+    }
+    else if (table_expression_data.hasFullIdentifierName(IdentifierView(identifier)))
         return tryResolveIdentifierFromStorage(identifier_lookup, table_expression_node, table_expression_data, scope, 0 /*identifier_column_qualifier_parts*/);
-
-    if (table_expression_data.canBindIdentifier(IdentifierView(identifier)))
+    else if (table_expression_data.canBindIdentifier(IdentifierView(identifier)))
     {
         /** This check is insufficient to determine whether and identifier can be resolved from table expression.
           * A further check will be performed in `tryResolveIdentifierFromStorage` to see if we have such a subcolumn.
@@ -1209,8 +1507,9 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
       * Example: SELECT (SELECT db1.tbl.id FROM db2.db1 LIMIT 1) FROM db1.tbl;
       */
     /// An alias is a single qualifier part; a table path ("ns.t") consumes as many parts as it has components.
-    const bool prefix_matches_alias = table_expression_node->hasAlias() && path_start == table_expression_node->getAlias();
-    const size_t table_name_parts = numberOfPartsMatchingTableName(identifier, 0, table_name, allow_table_paths);
+    const bool prefix_matches_alias = lookupMatchesTableExpressionAlias(identifier_lookup, table_expression_node, name_match_mode);
+    const size_t table_name_parts = numberOfPartsMatchingTableName(
+        identifier_lookup, 0, table_name, allow_table_paths, name_match_mode, table_expression_data.table_name_pinned);
     const bool prefix_matches_table_name = table_name_parts > 0 && table_name_parts < identifier.getPartsSize();
 
     /// The alias is tried first, the table path only if the alias lookup finds nothing.
@@ -1235,6 +1534,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
 
     if (table_expression_node_type == QueryTreeNodeType::TABLE)
     {
+        /// Materialized CTE names stay exact under `standard` matching for now (fail-close).
         auto * table_node = table_expression_node->as<TableNode>();
         if (table_node->isMaterializedCTE() && path_start == table_node->getMaterializedCTE()->cte_name)
         {
@@ -1253,9 +1553,10 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
     if (identifier.getPartsSize() == 2)
         return {};
 
-    if (!database_name.empty() && path_start == database_name)
+    if (lookupPartMatchesName(identifier_lookup, 0, database_name, name_match_mode))
     {
-        if (size_t consumed = numberOfPartsMatchingTableName(identifier, 1, table_name, allow_table_paths);
+        if (size_t consumed = numberOfPartsMatchingTableName(
+                identifier_lookup, 1, table_name, allow_table_paths, name_match_mode, table_expression_data.table_name_pinned);
             consumed > 0 && consumed + 1 < identifier.getPartsSize())
             return tryResolveIdentifierFromStorage(identifier_lookup, table_expression_node, table_expression_data, scope, consumed + 1 /*identifier_column_qualifier_parts*/);
     }
@@ -1657,10 +1958,11 @@ static QueryTreeNodePtr getUnaliasedTableExpressionOfAmbiguousIdentifier(
 static std::optional<JoinTableSide> choseSideByQualifierAliasFromJoin(
     const QueryTreeNodePtr & left_resolved_identifier,
     const QueryTreeNodePtr & right_resolved_identifier,
-    const Identifier & identifier,
+    const IdentifierLookup & identifier_lookup,
     const IdentifierResolveScope & scope)
 {
-    const auto & qualifier = identifier.front();
+    const auto & qualifier = identifier_lookup.identifier.front();
+    NameMatchMode name_match_mode = scope.context->getSettingsRef()[Setting::column_and_query_name_matching];
     const bool allow_table_paths = scope.context->getSettingsRef()[Setting::enable_table_namespaces];
 
     auto get_column_source = [](QueryTreeNodePtr resolved_identifier) -> TableExpressionNodePtr
@@ -1692,7 +1994,7 @@ static std::optional<JoinTableSide> choseSideByQualifierAliasFromJoin(
 
     auto resolved_by_alias = [&](const TableExpressionNodePtr & source)
     {
-        return source && source->hasAlias() && source->getAlias() == qualifier;
+        return source && lookupMatchesTableExpressionAlias(identifier_lookup, source, name_match_mode);
     };
 
     auto resolved_by_table_name = [&](const TableExpressionNodePtr & source)
@@ -1705,10 +2007,12 @@ static std::optional<JoinTableSide> choseSideByQualifierAliasFromJoin(
             return false;
 
         /// A table name that consumes the whole identifier leaves no part for a column.
-        const size_t consumed = numberOfPartsMatchingTableName(identifier, 0, it->second.table_name, allow_table_paths);
-        if (consumed > 0 && consumed < identifier.getPartsSize())
+        const size_t consumed = numberOfPartsMatchingTableName(
+            identifier_lookup, 0, it->second.table_name, allow_table_paths, name_match_mode, it->second.table_name_pinned);
+        if (consumed > 0 && consumed < identifier_lookup.identifier.getPartsSize())
             return true;
 
+        /// Materialized CTE names stay exact under `standard` matching, as in `tryBindIdentifierToTableExpression`.
         if (const auto * table_node = source->as<TableNode>())
             if (table_node->isMaterializedCTE() && table_node->getMaterializedCTE()->cte_name == qualifier)
                 return true;
@@ -1789,7 +2093,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromCrossJoin(co
         else if (auto qualifier_alias_side = identifier_lookup.identifier.isShort()
                      ? std::optional<JoinTableSide>{}
                      : choseSideByQualifierAliasFromJoin(
-                         resolve_result.resolved_identifier, identifier.resolved_identifier, identifier_lookup.identifier, scope))
+                         resolve_result.resolved_identifier, identifier.resolved_identifier, identifier_lookup, scope))
         {
             if (*qualifier_alias_side == JoinTableSide::Right)
                 resolve_result = identifier;
@@ -1926,6 +2230,22 @@ QueryTreeNodePtr createProjectionForUsing(const ColumnNode & using_column_node, 
     if (arguments.size() < 2)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected at least 2 arguments for USING projection, but got {}", arguments.size());
 
+    /// Under `standard` matching the merged key keeps the pin of the double-quoted key columns it is made of.
+    bool using_column_is_pinned = false;
+    if (scope.context->getSettingsRef()[Setting::column_and_query_name_matching] == NameMatchMode::Standard)
+    {
+        for (const auto & argument : arguments)
+        {
+            const auto * argument_column = argument->as<ColumnNode>();
+            if (!argument_column)
+                continue;
+            auto data_it = scope.table_expression_node_to_data.find(argument_column->getColumnSourceOrNull());
+            if (data_it != scope.table_expression_node_to_data.end()
+                && data_it->second.pinned_column_names.contains(argument_column->getColumnName()))
+                using_column_is_pinned = true;
+        }
+    }
+
     /** When a disabled `semi_join_include_columns_from_both_sides` / `anti_join_include_columns_from_both_sides` hides one side of the JOIN, the
       * visible `USING` key must keep the preserved side's own type: widening it to the `USING`
       * supertype would expose the type of a table that is not part of the result at all.
@@ -1962,7 +2282,9 @@ QueryTreeNodePtr createProjectionForUsing(const ColumnNode & using_column_node, 
 
     auto merge_function = FunctionFactory::instance().get(function_name, scope.context);
     function_node->resolveAsFunction(merge_function->build(function_node->getArgumentColumns()));
-    function_node->setAlias(using_column_node.getColumnName());
+    function_node->setAlias(
+        using_column_node.getColumnName(),
+        using_column_is_pinned ? IdentifierPartQuote::DoubleQuoted : IdentifierPartQuote::Unquoted);
 
     return function_node;
 }
@@ -2139,6 +2461,8 @@ enum class QualifierBinding : UInt8
 
 /// Whether the leading parts of the identifier name a table expression of the subtree, read as `binding` says.
 /// The database-qualified readings are weaker and must not compete with a successful alias / table-name resolution.
+/// Under `standard` name matching aliases, table and database names are matched with the same
+/// quote-aware folding as in `tryBindIdentifierToTableExpression`.
 static bool qualifierBindsToJoinSubtree(
     const TableExpressionNodePtr & join_tree_node,
     const IdentifierLookup & identifier_lookup,
@@ -2154,7 +2478,9 @@ static bool qualifierBindsToJoinSubtree(
     if (qualifier.empty())
         return false;
 
-    if (binding == QualifierBinding::TableName && join_tree_node->hasAlias() && join_tree_node->getAlias() == qualifier)
+    NameMatchMode name_match_mode = scope.context->getSettingsRef()[Setting::column_and_query_name_matching];
+
+    if (binding == QualifierBinding::TableName && lookupMatchesTableExpressionAlias(identifier_lookup, join_tree_node, name_match_mode))
         return true;
 
     switch (join_tree_node->getNodeType())
@@ -2192,22 +2518,25 @@ static bool qualifierBindsToJoinSubtree(
     const bool allow_table_paths = scope.context->getSettingsRef()[Setting::enable_table_namespaces];
     if (binding != QualifierBinding::TableName)
     {
-        if (it->second.database_name.empty() || it->second.database_name != qualifier)
+        if (!lookupPartMatchesName(identifier_lookup, 0, it->second.database_name, name_match_mode))
             return false;
 
-        const size_t consumed = numberOfPartsMatchingTableName(identifier, 1, it->second.table_name, allow_table_paths);
+        const size_t consumed = numberOfPartsMatchingTableName(
+            identifier_lookup, 1, it->second.table_name, allow_table_paths, name_match_mode, it->second.table_name_pinned);
         if (binding == QualifierBinding::DatabaseAndTableNameRescue || identifier_lookup.isTableExpressionLookup())
             return consumed > 0;
         return consumed > 0 && 1 + consumed < identifier.getPartsSize();
     }
 
     /// An expression needs a part left for the column; a table lookup is the whole qualifier.
-    const size_t consumed = numberOfPartsMatchingTableName(identifier, 0, it->second.table_name, allow_table_paths);
+    const size_t consumed = numberOfPartsMatchingTableName(
+        identifier_lookup, 0, it->second.table_name, allow_table_paths, name_match_mode, it->second.table_name_pinned);
     if (consumed > 0 && (identifier_lookup.isTableExpressionLookup() || consumed < identifier.getPartsSize()))
         return true;
 
     /// A materialized CTE is registered under its internal temporary table name;
     /// the name visible to queries is the CTE name, and it qualifies like a table name.
+    /// Materialized CTE names stay exact under `standard` matching, as in `tryBindIdentifierToTableExpression`.
     if (const auto * table_node = join_tree_node->as<TableNode>())
         if (table_node->isMaterializedCTE() && table_node->getMaterializedCTE()->cte_name == qualifier)
             return true;
@@ -2434,14 +2763,35 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
         std::unordered_map<QueryTreeNodePtr, ProjectionName> & projection_name_mapping)
     {
         auto & resolved_column = resolved_identifier_candidate->as<ColumnNode &>();
-        auto using_column_node_it = using_column_name_to_column_node.find(resolved_column.getColumnName());
-        if (using_column_node_it == using_column_name_to_column_node.end())
-            return;
-
-        const auto & using_column_list = using_column_node_it->second->as<ColumnNode &>().getExpressionOrThrow()->as<const ListNode &>();
         auto matches_using_column = [&](const auto & node) { return node->isEqual(*resolved_identifier_candidate); };
-        if (std::ranges::none_of(using_column_list.getNodes(), matches_using_column))
-            return;
+
+        auto using_column_node_it = using_column_name_to_column_node.find(resolved_column.getColumnName());
+        if (using_column_node_it != using_column_name_to_column_node.end())
+        {
+            const auto & using_column_list = using_column_node_it->second->as<ColumnNode &>().getExpressionOrThrow()->as<const ListNode &>();
+            if (std::ranges::none_of(using_column_list.getNodes(), matches_using_column))
+                return;
+        }
+        else
+        {
+            /// Standard matching: the USING key is named as written and can differ from the canonical
+            /// per-side column names; detect the key by membership in its per-side column list instead.
+            if (current_scope.context->getSettingsRef()[Setting::column_and_query_name_matching] != NameMatchMode::Standard)
+                return;
+
+            for (auto it = using_column_name_to_column_node.begin(); it != using_column_name_to_column_node.end(); ++it)
+            {
+                const auto & using_column_list = it->second->as<ColumnNode &>().getExpressionOrThrow()->as<const ListNode &>();
+                if (std::ranges::any_of(using_column_list.getNodes(), matches_using_column))
+                {
+                    using_column_node_it = it;
+                    break;
+                }
+            }
+
+            if (using_column_node_it == using_column_name_to_column_node.end())
+                return;
+        }
 
         auto current_type = resolved_column.getColumnType();
         auto result_type = using_column_node_it->second->getColumnType();
@@ -2485,6 +2835,27 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
             auto & right_resolved_column = right_resolved_identifier->as<ColumnNode &>();
             if (left_resolved_column.getColumnName() == right_resolved_column.getColumnName())
                 using_column_node_it = join_using_column_name_to_column_node.find(left_resolved_column.getColumnName());
+
+            /// Standard matching: the USING key is named as written and can differ from the canonical
+            /// per-side column names; detect the key by membership of both resolved columns instead.
+            if (using_column_node_it == join_using_column_name_to_column_node.end()
+                && scope.context->getSettingsRef()[Setting::column_and_query_name_matching] == NameMatchMode::Standard)
+            {
+                for (auto it = join_using_column_name_to_column_node.begin(); it != join_using_column_name_to_column_node.end(); ++it)
+                {
+                    const auto & using_column_nodes = it->second->getExpressionOrThrow()->as<const ListNode &>().getNodes();
+                    if (using_column_nodes.size() < 2)
+                        continue;
+
+                    bool left_matches = std::any_of(using_column_nodes.begin(), using_column_nodes.end() - 1,
+                        [&](const auto & node) { return node->isEqual(*left_resolved_identifier); });
+                    if (left_matches && using_column_nodes.back()->isEqual(*right_resolved_identifier))
+                    {
+                        using_column_node_it = it;
+                        break;
+                    }
+                }
+            }
         }
         else
         {
@@ -2536,7 +2907,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
         else if (auto qualifier_alias_side = identifier_lookup.identifier.isShort()
                      ? std::optional<JoinTableSide>{}
                      : choseSideByQualifierAliasFromJoin(
-                         left_resolved_identifier, right_resolved_identifier, identifier_lookup.identifier, scope))
+                         left_resolved_identifier, right_resolved_identifier, identifier_lookup, scope))
         {
             resolved_side = qualifier_alias_side;
             resolved_identifier = (resolved_side == JoinTableSide::Left) ? left_resolved_identifier : right_resolved_identifier;
@@ -2822,6 +3193,10 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromArrayJoin(co
       * SELECT * FROM test_table_1 AS t1 ARRAY JOIN [1,2,3] AS id INNER JOIN test_table_2 AS t2 USING (id);
       * SELECT * FROM test_table_1 AS t1 ARRAY JOIN t1.id AS id INNER JOIN test_table_2 AS t2 USING (id);
       */
+    NameMatchMode name_match_mode = scope.context->getSettingsRef()[Setting::column_and_query_name_matching];
+    bool lookup_has_quote_structure = name_match_mode == NameMatchMode::Standard
+        && identifier_lookup.identifier_name.size() == identifier_lookup.identifier.getPartsSize();
+
     for (const auto & array_join_column_expression : array_join_column_expressions_nodes)
     {
         auto & array_join_column_expression_typed = array_join_column_expression->as<ColumnNode &>();
@@ -2832,7 +3207,15 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromArrayJoin(co
             ? array_join_column_expression_typed.getAlias()
             : array_join_column_expression_typed.getColumnName();
 
-        if (auto prefix_size = getCompoundIdentifierPrefixSize(identifier_lookup.identifier, alias_or_name))
+        if (array_join_column_expression_typed.hasAlias() && lookup_has_quote_structure)
+        {
+            /// Same quote-aware part 0 matching as table expression aliases: fold unless pinned.
+            bool alias_pinned = array_join_column_expression_typed.getAliasQuote() == IdentifierPartQuote::DoubleQuoted;
+            if (!lookupPartMatchesName(identifier_lookup, 0, alias_or_name, name_match_mode, alias_pinned))
+                continue;
+            identifier_view.popFirst(1);
+        }
+        else if (auto prefix_size = getCompoundIdentifierPrefixSize(identifier_lookup.identifier, alias_or_name))
             identifier_view.popFirst(*prefix_size);
         else
             continue;
@@ -2851,13 +3234,15 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromArrayJoin(co
         }
 
         /// Resolve subcolumns. Example : SELECT x.y.z FROM tab ARRAY JOIN arr AS x
+        size_t identifier_bind_size = identifier_lookup.identifier.getPartsSize() - identifier_view.getPartsSize();
         auto compound_expr = tryResolveIdentifierFromCompoundExpression(
             identifier_lookup.identifier,
-            identifier_lookup.identifier.getPartsSize() - identifier_view.getPartsSize() /*identifier_bind_size*/,
+            identifier_bind_size,
             array_join_column,
             {} /* compound_expression_source */,
             scope,
-            true /* can_be_not_found */);
+            true /* can_be_not_found */,
+            getFoldableIdentifierSuffix(identifier_lookup, identifier_bind_size, name_match_mode));
 
         if (compound_expr)
             return { .resolved_identifier = compound_expr, .resolve_place = IdentifierResolvePlace::JOIN_TREE };

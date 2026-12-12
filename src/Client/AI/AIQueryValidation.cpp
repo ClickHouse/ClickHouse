@@ -457,7 +457,7 @@ void checkNoTableAccessInSetExpression(const IAST & ast, bool allow_system_table
     {
         /// A name of any other number of parts cannot be a table, so it leaves the database empty.
         const auto & parts = identifier->name_parts;
-        const String database = parts.size() == 2 ? parts.front() : "";
+        const String database = parts.size() == 2 ? parts.front().spelling : "";
 
         /// The schema restriction hides every database the server owns (`system` and both
         /// spellings of `information_schema`). Because of the ambiguity above, an unqualified name
@@ -770,9 +770,9 @@ void collectNamedTables(const IAST & ast, std::vector<AIQueryTableReference> & r
             {
                 const auto & parts = identifier->name_parts;
                 if (parts.size() == 1)
-                    add("", parts.front());
+                    add("", parts.front().spelling);
                 else if (parts.size() == 2)
-                    add(parts.front(), parts.back());
+                    add(parts.front().spelling, parts.back().spelling);
             }
         }
     }

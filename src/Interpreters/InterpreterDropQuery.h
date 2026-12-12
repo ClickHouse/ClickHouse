@@ -61,6 +61,6 @@ private:
 
     BlockIO executeToDictionary(const String & database_name, const String & dictionary_name, ASTDropQuery::Kind kind, bool if_exists, bool is_temporary, bool no_ddl_lock);
 
-    BlockIO executeToTemporaryTable(const String & table_name, ASTDropQuery::Kind kind);
+    BlockIO executeToTemporaryTable(const StorageID & table_id, ASTDropQuery::Kind kind);
 };
 }

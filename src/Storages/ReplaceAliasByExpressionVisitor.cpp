@@ -58,7 +58,7 @@ void ReplaceAliasByExpressionMatcher::visit(const ASTIdentifier & column, ASTPtr
 
     /// A compound identifier rooted at a lambda parameter, e.g. `z.a` in `arrayMap(z -> z.a, arr)`, is a
     /// field of that parameter, even if an ALIAS column is literally named `z.a`.
-    if (column.name_parts.size() > 1 && data.private_aliases.contains(column.name_parts.front()))
+    if (column.name_parts.size() > 1 && data.private_aliases.contains(column.name_parts.front().spelling))
         return;
 
     if (data.columns.hasAlias(column_name))
@@ -78,7 +78,7 @@ void ReplaceAliasByExpressionMatcher::visit(const ASTIdentifier & column, ASTPtr
                 else if (const auto * identifier = sub_ast->as<ASTIdentifier>())
                 {
                     /// A compound identifier like `t.v` is captured when its root `t` is a lambda parameter.
-                    const String & root = identifier->name_parts.empty() ? identifier->name() : identifier->name_parts.front();
+                    const String & root = identifier->name_parts.empty() ? identifier->name() : identifier->name_parts.front().spelling;
                     if (bound.contains(root))
                         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "ALIAS column '{}' cannot be expanded inside a lambda: its expression references '{}', "

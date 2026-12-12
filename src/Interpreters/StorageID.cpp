@@ -23,6 +23,8 @@ StorageID::StorageID(const ASTQueryWithTableAndOutput & query)
 {
     database_name = query.getDatabase();
     table_name = query.getTable();
+    database_name_quote = identifierPartQuoteFromAST(query.database);
+    table_name_quote = identifierPartQuoteFromAST(query.table);
     uuid = query.uuid;
     assertNotEmpty();
 }
@@ -33,6 +35,12 @@ StorageID::StorageID(const ASTTableIdentifier & table_identifier_node)
     database_name = database_table.database;
     table_name = database_table.table;
     uuid = database_table.uuid;
+
+    /// Also for a table path of more than two parts: it is exact if any of its parts is double-quoted.
+    const auto table_id = table_identifier_node.getTableId();
+    database_name_quote = table_id.database_name_quote;
+    table_name_quote = table_id.table_name_quote;
+
     assertNotEmpty();
 }
 
