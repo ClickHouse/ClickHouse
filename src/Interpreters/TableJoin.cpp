@@ -295,6 +295,7 @@ TableJoin::TableJoin(SizeLimits limits, bool use_nulls, JoinKind kind, JoinStric
     clauses.emplace_back().key_names_right = key_names_right;
     table_join.kind = kind;
     table_join.strictness = strictness;
+    join_engine_table = true;
 }
 
 

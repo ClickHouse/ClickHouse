@@ -28,6 +28,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/hasNullable.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -901,6 +902,13 @@ void HashJoin::initRightBlockStructure(Block & saved_block_sample)
     {
         /// Save ASOF key
         saved_block_sample.insert(right_table_keys.safeGetByPosition(right_table_keys.columns() - 1));
+    }
+    else if (table_join->isJoinEngineTable())
+    {
+        /// The maps keep a float key with negative zeros replaced, and the table's rows are read back.
+        for (const auto & key : right_table_keys)
+            if (hasTypeThatCanContainFloat(key.type))
+                saved_block_sample.insert(key);
     }
 
     /// Save non key columns
@@ -1991,6 +1999,28 @@ void HashJoin::reuseJoinedData(const HashJoin & join)
     data = join.data;
     peak_build_bytes.store(join.peak_build_bytes.load(std::memory_order_relaxed), std::memory_order_relaxed);
     from_storage_join = true;
+
+    /// A float key also matches a left key that differs from it in the sign of zero,
+    /// so a selected key the table stores is read from the matched row.
+    Block restored_keys;
+    std::vector<String> restored_keys_sources;
+    for (size_t i = 0; i < required_right_keys.columns(); ++i)
+    {
+        const auto & key = required_right_keys.getByPosition(i);
+        const auto * stored = data->sample_block.findByName(key.name);
+        if (stored && hasTypeThatCanContainFloat(key.type) && stored->type->equals(*key.type))
+        {
+            if (!sample_block_with_columns_to_add.has(key.name))
+                sample_block_with_columns_to_add.insert({key.type->createColumn(), key.type, key.name});
+        }
+        else
+        {
+            restored_keys.insert(key);
+            restored_keys_sources.push_back(required_right_keys_sources[i]);
+        }
+    }
+    required_right_keys = std::move(restored_keys);
+    required_right_keys_sources = std::move(restored_keys_sources);
 
     bool flag_per_row = needUsedFlagsForPerRightTableRow(table_join);
     if (flag_per_row)

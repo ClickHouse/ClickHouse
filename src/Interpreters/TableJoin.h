@@ -234,6 +234,8 @@ private:
 
     std::shared_ptr<StorageJoin> right_storage_join;
 
+    bool join_engine_table = false;
+
     std::shared_ptr<const IKeyValueEntity> right_kv_storage;
 
     std::optional<bool> join_expression_value = std::nullopt;
@@ -526,6 +528,9 @@ public:
     std::shared_ptr<StorageJoin> getStorageJoin() const { return right_storage_join; }
 
     bool isSpecialStorage() const { return right_storage_join || right_kv_storage; }
+
+    /// The join of a `Join` engine table itself, whose stored rows are read back.
+    bool isJoinEngineTable() const { return join_engine_table; }
 
     std::shared_ptr<const IKeyValueEntity> getStorageKeyValue() { return right_kv_storage; }
 

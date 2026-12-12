@@ -34,3 +34,99 @@ JOIN
 SQLancer
 1
 1
+Join engine
+read inner	10	0
+read inner	20	-0
+read left	10	0
+read left	20	-0
+read right	10	0
+read right	20	-0
+read full	10	0
+read full	20	-0
+read any	20	-0
+read semi	20	-0
+read anti	20	-0
+read right semi	10	0
+read right semi	20	-0
+read Float32	10	0
+read Float32	20	-0
+read BFloat16	10	0
+read BFloat16	20	-0
+read Nullable	10	0
+read Nullable	20	-0
+read join_use_nulls	10	0
+read join_use_nulls	20	-0
+read mutated	10	0
+read mutated	20	-0
+inner	1	-0	10	0
+inner	1	-0	20	-0
+inner	2	0	10	0
+inner	2	0	20	-0
+left	1	-0	10	0
+left	1	-0	20	-0
+left	2	0	10	0
+left	2	0	20	-0
+left	3	7	0	0
+right	1	-0	10	0
+right	1	-0	20	-0
+right	2	0	10	0
+right	2	0	20	-0
+full	1	-0	10	0
+full	1	-0	20	-0
+full	2	0	10	0
+full	2	0	20	-0
+full	3	7	0	0
+any left	1	-0	20	-0
+any left	2	0	20	-0
+any left	3	7	0	0
+left semi	1	-0	20	-0
+left semi	2	0	20	-0
+left anti	3	7	0	0
+right semi	1	-0	10	0
+right semi	1	-0	20	-0
+join_use_nulls	1	-0	10	0
+join_use_nulls	1	-0	20	-0
+join_use_nulls	2	0	10	0
+join_use_nulls	2	0	20	-0
+join_use_nulls	3	7	\N	\N
+two keys	1	-0	10	0
+two keys	1	-0	20	-0
+two keys	2	0	10	0
+two keys	2	0	20	-0
+using right	1	0	10
+using right	1	-0	20
+using right	2	0	10
+using right	2	-0	20
+using inner	1	-0	10
+using inner	1	-0	20
+using inner	2	0	10
+using inner	2	0	20
+promoted using	3	0	
+promoted using	1	0	a
+promoted using	2	0	b
+promoted using	\N	1	null_row
+promoted on	\N	3		z
+promoted on	1	1	a	x
+promoted on	2	0	b	
+promoted on	\N	0	null_row	
+promoted on	-0	0	nz	r0
+promoted on	0	0	pz	r0
+read packed	10	-0	1
+read packed	20	0	1
+read packed	30	7	2
+read packed	40	-0	3
+read packed	50	-1.5	4
+read packed keys only	-0	1
+read packed keys only	-0	3
+read packed keys only	-1.5	4
+read packed keys only	0	1
+read packed keys only	7	2
+read packed by row	10	-0	1
+read packed by row	20	0	1
+read packed by row	30	7	2
+read packed by row	40	-0	3
+read packed by row	50	-1.5	4
+read left by row	10	0
+read left by row	20	-0
+read mixed	34	66	100
+read mixed by 7	34	66	100
