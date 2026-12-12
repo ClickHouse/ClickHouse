@@ -1,0 +1,42 @@
+#!/usr/bin/expect -f
+
+# In the `--vim` keymap, Escape and the next key read together, as when the client is slow to read them,
+# are the two keys, not a key with Alt. Every query is edited so that its result differs from any text
+# displayed while typing it.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max 100000
+
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT_BINARY \$CLICKHOUSE_CLIENT_EXPECT_OPT --history_file=$history_file --vim"
+expect ":) "
+
+# Escape and Ctrl-J submit the query.
+send -- "SELECT 7100 + 1\033\n"
+expect "7101"
+expect ":) "
+
+# Escape and `x` delete the last character in the normal mode.
+send -- "SELECT 7000 + 15\033x\n"
+expect "7001"
+expect ":) "
+
+send -- "\4"
+expect eof
