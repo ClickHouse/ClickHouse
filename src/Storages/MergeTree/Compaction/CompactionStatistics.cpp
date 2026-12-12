@@ -571,7 +571,10 @@ public:
         /// A stream name longer than max_file_name_length (or any name on a case-insensitive disk) is stored under
         /// its hash (replaceFileNameToHashIfNeeded), which keeps no column prefix. Map the hashes of the static
         /// stream names back to the names, so those files are attributed like any other.
-        const auto & storage_settings = *part.storage.getSettings();
+        /// Hold the settings snapshot: `getSettings` returns a temporary `shared_ptr`, and a concurrent
+        /// `ALTER TABLE ... MODIFY SETTING` may release the last other reference to it while the loops below run.
+        const auto storage_settings_ptr = part.storage.getSettings();
+        const auto & storage_settings = *storage_settings_ptr;
         std::unordered_map<String, String> static_name_by_hash;
         for (const auto & name : collectStaticStreamFileNames(part.getColumns(), ISerialization::StreamFileNameSettings(storage_settings)))
             if (String file_name = replaceFileNameToHashIfNeeded(name, storage_settings, &part.getDataPartStorage()); file_name != name)
