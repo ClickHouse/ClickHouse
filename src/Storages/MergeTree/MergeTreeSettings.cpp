@@ -38,13 +38,6 @@ constexpr UInt64 default_min_bytes_for_wide_part = 10485760lu;
 constexpr UInt64 default_min_bytes_for_wide_part = 1024lu * 1024lu * 1024lu;
 #endif
 
-/// ClickHouse Cloud configures the part formats for object storage on its own.
-#if !CLICKHOUSE_CLOUD
-constexpr UInt64 default_min_bytes_for_full_part_storage_on_object_storage = 1024lu * 1024lu * 1024lu;
-#else
-constexpr UInt64 default_min_bytes_for_full_part_storage_on_object_storage = 0;
-#endif
-
 namespace DB
 {
 
@@ -262,7 +255,7 @@ bytes) with some gap to avoid filesystem errors.
     DECLARE(UInt64, min_bytes_for_full_part_storage, 0, R"(
     Minimal uncompressed size in bytes to use full type of storage for data part instead of packed
     )", 0) \
-    DECLARE(UInt64, min_bytes_for_full_part_storage_on_object_storage, default_min_bytes_for_full_part_storage_on_object_storage, R"(
+    DECLARE(UInt64, min_bytes_for_full_part_storage_on_object_storage, 1_GiB, R"(
 The value of `min_bytes_for_full_part_storage` for a table that writes new data parts to object storage,
 that is, a table whose storage policy has a remote disk (such as S3, Azure Blob Storage, GCS or HDFS)
 in its first volume, where inserts go.
@@ -284,7 +277,7 @@ insert, a merge or a mutation that writes such a part takes more memory, up to t
 the part. The setting `max_bytes_to_buffer_for_packed_part` limits this memory by moving the data to
 temporary files.
 )", 0, \
-        {"26.12", 0, default_min_bytes_for_full_part_storage_on_object_storage, "New setting. A table that writes new data parts to object storage keeps the parts smaller than 1 GiB in packed storage by default. The previous value (0) keeps `min_bytes_for_full_part_storage` in effect for such tables, so older `compatibility` modes preserve the previous behavior."}) \
+        {"26.12", 0, 1_GiB, "New setting. A table that writes new data parts to object storage keeps the parts smaller than 1 GiB in packed storage by default. The previous value (0) keeps `min_bytes_for_full_part_storage` in effect for such tables, so older `compatibility` modes preserve the previous behavior."}) \
     DECLARE(UInt32, min_level_for_full_part_storage, 0, R"(
     Minimal part level to use full type of storage for data part instead of packed
     )", 0, \
