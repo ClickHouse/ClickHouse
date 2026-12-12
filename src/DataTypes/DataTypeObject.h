@@ -33,6 +33,11 @@ public:
     /// The key is back-quoted to handle special characters (dots, backticks, etc.).
     static String getCombinedSubcolumnName(const String & key);
 
+    /// Removes from `subcolumn_name` of `type` the type hints (`.:\`Type\``) without which it resolves to the same
+    /// subcolumn: a hint on a typed path of the hinted type. Index and key expressions are matched by column name,
+    /// so a subcolumn read with and without such a hint must have one name.
+    static String removeRedundantTypeHints(const IDataType & type, std::string_view subcolumn_name);
+
     /// The typed paths by name; the hasher takes a string_view, so a prefix of a name is looked up without a copy.
     using TypedPathsMap = std::unordered_map<String, DataTypePtr, StringHashForHeterogeneousLookup, std::equal_to<>>;
 
