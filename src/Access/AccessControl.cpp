@@ -30,13 +30,13 @@
 #include <IO/Operators.h>
 #include <base/range.h>
 #include <Common/Exception.h>
+#include <Common/ExpireAfterAccessCache.h>
 #include <Common/FailPoint.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/quoteString.h>
 #include <Common/re2.h>
 #include <Common/typeid_cast.h>
 
-#include <Poco/AccessExpireCache.h>
 #include <boost/algorithm/string/join.hpp>
 #include <base/pathToString.h>
 #include <filesystem>
@@ -99,26 +99,32 @@ namespace
 class AccessControl::ContextAccessCache
 {
 public:
-    explicit ContextAccessCache(const AccessControl & access_control_) : access_control(access_control_) {}
+    explicit ContextAccessCache(const AccessControl & access_control_) : access_control(access_control_), cache(std::chrono::minutes(10)) {}
 
     std::shared_ptr<const ContextAccess> getContextAccess(const ContextAccessParams & params)
     {
-        if (auto cached_access = cache.get(params))
+        std::optional<std::shared_ptr<const ContextAccess>> cached_access;
         {
-            /// Check that the user hasn't been dropped while it was in the cache.
-            if (!(*cached_access)->getUserID() || (*cached_access)->tryGetUser())
-                return *cached_access;
+            std::lock_guard lock{mutex};
+            cached_access = cache.get(params);
         }
+
+        /// Check that the user hasn't been dropped while it was in the cache.
+        if (cached_access && (!(*cached_access)->getUserID() || (*cached_access)->tryGetUser()))
+            return *cached_access;
 
         auto res = std::make_shared<ContextAccess>(access_control, params);
         res->initialize();
-        cache.add(params, res);
+
+        std::lock_guard lock{mutex};
+        cache.set(params, res);
         return res;
     }
 
 private:
     const AccessControl & access_control;
-    Poco::AccessExpireCache<ContextAccess::Params, std::shared_ptr<const ContextAccess>> cache;
+    std::mutex mutex;
+    ExpireAfterAccessCache<ContextAccessParams, std::shared_ptr<const ContextAccess>> cache TSA_GUARDED_BY(mutex);
 };
 
 
@@ -406,7 +412,11 @@ void AccessControl::setupFromMainConfig(const Poco::Util::AbstractConfiguration 
 
     addStoragesFromMainConfig(config_, config_path_, get_zookeeper_function_);
 
-    role_cache = std::make_unique<RoleCache>(*this, config_.getInt("access_control_improvements.role_cache_expiration_time_seconds", 600));
+    const auto role_cache_expiration_time_seconds = config_.getInt("access_control_improvements.role_cache_expiration_time_seconds", 600);
+    if (role_cache_expiration_time_seconds <= 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`access_control_improvements.role_cache_expiration_time_seconds` must be positive, got {}", role_cache_expiration_time_seconds);
+    role_cache = std::make_unique<RoleCache>(*this, role_cache_expiration_time_seconds);
 }
 
 

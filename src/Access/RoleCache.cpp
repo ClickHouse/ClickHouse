@@ -22,7 +22,7 @@ namespace ProfileEvents
 namespace DB
 {
 RoleCache::RoleCache(const AccessControl & access_control_, int expiration_time_seconds)
-    : access_control(access_control_), cache(expiration_time_seconds * 1000ll /* 10 minutes by default*/)
+    : access_control(access_control_), cache(std::chrono::seconds(expiration_time_seconds))
 {
 }
 
@@ -194,7 +194,7 @@ RolePtr RoleCache::getRole(const UUID & role_id)
     auto role = access_control.tryRead<Role>(role_id);
     if (role)
     {
-        cache.add(role_id, role);
+        cache.set(role_id, role);
         return role;
     }
 
@@ -206,13 +206,9 @@ void RoleCache::roleChanged(const UUID & role_id, const RolePtr & changed_role)
 {
     /// `mutex` is already locked.
 
-    auto role_from_cache = cache.get(role_id);
-    if (role_from_cache)
-    {
-        /// We update the role stored in a cache entry only if that entry has not expired yet.
-        *role_from_cache = changed_role;
-        cache.update(role_id, role_from_cache);
-    }
+    /// We update the role stored in a cache entry only if that entry has not expired yet.
+    if (cache.get(role_id))
+        cache.set(role_id, changed_role);
 
     /// Recalculate the access rights only if this role takes part in some enabled set.
     if (referenced_roles.contains(role_id))
