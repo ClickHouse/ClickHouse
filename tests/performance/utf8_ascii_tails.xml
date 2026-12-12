@@ -35,4 +35,13 @@
         SELECT sum(length(toValidUTF8(materialize('\xFF')))) AS total
         FROM numbers(1000000) FORMAT Null
     </query>
+    <!-- Short numbers, and the same with a stray byte in 1% of rows. -->
+    <query>
+        SELECT sum(length(toValidUTF8(toString(number)))) AS total
+        FROM numbers(10000000) FORMAT Null
+    </query>
+    <query>
+        SELECT sum(length(toValidUTF8(concat(toString(number), if(cityHash64(number) % 100 = 0, '\xFF', ''))))) AS total
+        FROM numbers(10000000) FORMAT Null
+    </query>
 </test>
