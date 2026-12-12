@@ -179,6 +179,7 @@ build_digest_config = Job.CacheDigestConfig(
         "./utils/prepare-time-trace/prepare-time-trace.sh",
         "./utils/CMakeLists.txt",
         "./utils/compact-symbols",
+        "./utils/startup-symbol-order",
         # The build job also assembles the deb, rpm and tgz packages, so changes to
         # their definitions and to the packaging script have to schedule a rebuild.
         "./packages",
@@ -633,7 +634,7 @@ class JobConfigs:
                 ArtifactNames.RPM_AMD_RELEASE,
                 ArtifactNames.TGZ_AMD_RELEASE,
             ],
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.AMD_LARGE,
             timeout=3 * 3600,
         ),
         Job.ParamSet(
@@ -687,7 +688,7 @@ class JobConfigs:
         Job.ParamSet(
             parameter=BuildTypes.AMD_RELEASE_PERFORMANCE_REFERENCE,
             provides=[ArtifactNames.CH_AMD_RELEASE_PERFORMANCE_REFERENCE],
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.AMD_LARGE,
             timeout=3 * 3600,
         ),
         Job.ParamSet(
