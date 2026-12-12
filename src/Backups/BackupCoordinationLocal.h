@@ -30,8 +30,8 @@ public:
 
     ~BackupCoordinationLocal() override;
 
-    void setBackupQueryIsSentToOtherHosts() override {}
-    bool isBackupQuerySentToOtherHosts() const override { return false; }
+    void setQueryIsSentToOtherHosts() override {}
+    bool isQuerySentToOtherHosts() const override { return false; }
     Strings setStage(const String &, const String &, bool) override { return {}; }
     void setError(std::exception_ptr, bool) override { is_error_set = true; }  /// BackupStarter::onException() has already logged the error.
     bool isErrorSet() const override { return is_error_set; }
@@ -68,6 +68,9 @@ public:
     /// against its own user (see `backupNamedCollections`).
     bool doesInitiatorTakeNamedCollectionsExportDecision() const override { return true; }
 
+    void addReplicatedSQLDefinedHandlersDir(const String & replication_id, const String & dir_path) override;
+    Strings getReplicatedSQLDefinedHandlersDirs(const String & replication_id) const override;
+
     void addKeeperMapTable(const String & table_zookeeper_root_path, const String & table_id, const String & data_path_in_backup) override;
     String getKeeperMapDataPath(const String & table_zookeeper_root_path) const override;
 
@@ -93,6 +96,7 @@ private:
     BackupCoordinationReplicatedDirectories<std::pair<String, UserDefinedSQLObjectType>> replicated_sql_objects TSA_GUARDED_BY(replicated_sql_objects_mutex);
     BackupCoordinationReplicatedDirectories<std::pair<String, WorkloadEntityType>> replicated_workload_entities TSA_GUARDED_BY(replicated_workload_entities_mutex);
     BackupCoordinationReplicatedDirectories<String> replicated_named_collections TSA_GUARDED_BY(replicated_named_collections_mutex);
+    BackupCoordinationReplicatedDirectories<String> replicated_sql_defined_handlers TSA_GUARDED_BY(replicated_sql_defined_handlers_mutex);
     BackupCoordinationFileInfos file_infos TSA_GUARDED_BY(file_infos_mutex);
     BackupCoordinationKeeperMapTables keeper_map_tables TSA_GUARDED_BY(keeper_map_tables_mutex);
     BackupCoordinationKeeperMapTables rocksdb_tables TSA_GUARDED_BY(rocksdb_tables_mutex);
@@ -103,6 +107,7 @@ private:
     mutable std::mutex replicated_sql_objects_mutex;
     mutable std::mutex replicated_workload_entities_mutex;
     mutable std::mutex replicated_named_collections_mutex;
+    mutable std::mutex replicated_sql_defined_handlers_mutex;
     mutable std::mutex file_infos_mutex;
     mutable std::mutex writing_files_mutex;
     mutable std::mutex keeper_map_tables_mutex;
