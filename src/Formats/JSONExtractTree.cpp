@@ -2323,7 +2323,7 @@ private:
                     return make_intrusive<DataTypeArray>(make_intrusive<DataTypeNothing>());
 
                 if (checkIfTypesAreEqual(types))
-                    return make_intrusive<DataTypeArray>(types.back());
+                    return make_intrusive<DataTypeArray>(json_inference_info.mergeNegativeIntegers(types));
 
                 /// For JSON if we have not complete types, we should not try to transform them
                 /// and return it as a Tuple.
