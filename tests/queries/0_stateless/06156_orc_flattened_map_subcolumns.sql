@@ -47,3 +47,6 @@ SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, `t.keys` Arra
 -- Requests under two spellings of one map root share its side read; two fields that differ only by case do not.
 SELECT * FROM file(currentDatabase() || '_I.orc', ORC, '`ipk.values` Array(UInt8), `IPK.keys` Array(IPv6)') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
 SELECT m.values, length(M.values[1]) FROM file(currentDatabase() || '_D.orc', ORC, '`m.values` Array(IPv6), `M.values` Array(String)') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+INSERT INTO FUNCTION file(currentDatabase() || '_P.orc', ORC) SELECT map('k', toDateTime64('2300-01-01 00:00:00.123', 3, 'UTC')) AS t, [toIPv6('::1')] AS `t.values`;
+-- A file column named like a side of the map is read as itself and is not decoded from the map.
+SELECT * FROM file(currentDatabase() || '_P.orc', ORC, '`t.values` Array(IPv6), `t.keys` Array(String)');
