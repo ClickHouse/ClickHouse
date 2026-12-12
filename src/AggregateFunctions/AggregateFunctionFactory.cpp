@@ -23,6 +23,8 @@
 #include <Common/assert_cast.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/quoteString.h>
 
 static constexpr size_t MAX_AGGREGATE_FUNCTION_NAME_LENGTH = 1000;
 
@@ -144,6 +146,51 @@ bool AggregateFunctionFactory::hasOrderByCombinator(const String & name) const
         nested_name = getAliasToOrName(nested_name.substr(0, nested_name.size() - combinator_name.size()));
     }
     return false;
+}
+
+String AggregateFunctionFactory::getNameWithOrderByCombinator(const String & name) const
+{
+    auto is_registered = [this](const String & function_name)
+    {
+        if (aggregate_functions.contains(function_name) || isAlias(function_name))
+            return true;
+        String function_name_lowercase = Poco::toLower(function_name);
+        return case_insensitive_aggregate_functions.contains(function_name_lowercase) || isAlias(function_name_lowercase);
+    };
+
+    auto is_state_combinator = [](const String & combinator_name)
+    {
+        return combinator_name == "State" || combinator_name == "SimpleState";
+    };
+
+    /// The combinators from the outermost one, e.g. `State`, `If` for `sumIfState`.
+    VectorWithMemoryTracking<String> combinator_names;
+    String nested_name = name;
+    while (!is_registered(nested_name))
+    {
+        auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(nested_name);
+        if (!combinator)
+            break;
+        combinator_names.push_back(combinator->getName());
+        nested_name.resize(nested_name.size() - combinator_names.back().size());
+    }
+
+    size_t outer_state_combinators = 0;
+    while (outer_state_combinators < combinator_names.size() && is_state_combinator(combinator_names[outer_state_combinators]))
+        ++outer_state_combinators;
+
+    for (size_t i = outer_state_combinators; i < combinator_names.size(); ++i)
+        if (is_state_combinator(combinator_names[i]))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "ORDER BY inside the arguments of aggregate function {} is not supported, because the {} combinator "
+                "is applied under another combinator. Use the {} combinator directly instead",
+                backQuote(name), backQuote(combinator_names[i]), backQuote("OrderBy"));
+
+    String suffix;
+    for (size_t i = outer_state_combinators; i > 0; --i)
+        suffix += combinator_names[i - 1];
+
+    return name.substr(0, name.size() - suffix.size()) + "OrderBy" + suffix;
 }
 
 AggregateFunctionPtr AggregateFunctionFactory::tryGetWithNullableOwnArgumentsOfOuterCombinator(

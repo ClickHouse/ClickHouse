@@ -109,6 +109,14 @@ public:
 
     [[nodiscard]] FunctionDocumentation getDocumentation(const String & name) const;
 
+    /// The name of the function for `f(x ORDER BY k)`: `f` with the `OrderBy` combinator applied as the outermost combinator,
+    /// except the outermost `State` and `SimpleState` combinators, which stay outside of it, e.g. `sumOrderByState` for `sumState`.
+    /// Otherwise a state would be produced from the rows ordered and limited in each part of the data separately,
+    /// and merging such states would give a result different from the result of the function over all the rows.
+    /// Throws if `State` or `SimpleState` is under another combinator, e.g. in `sumStateIf`, because `OrderBy`
+    /// cannot be applied inside it without moving the arguments of the outer combinators.
+    [[nodiscard]] String getNameWithOrderByCombinator(const String & name) const;
+
 private:
     /// The argument types after the conversion of the `Variant` arguments that the function, or the outermost combinator,
     /// does not support according to `AggregateFunctionProperties::variant_arguments_conversion` and `VariantArgumentsOfNestedFunction`.

@@ -3149,7 +3149,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             arguments_projection_names.end(), sort_expressions_projection_names.begin(), sort_expressions_projection_names.end());
 
         /// 6. Rename: f -> fOrderBy. From now on the factory dispatches to the OrderBy combinator.
-        function_name = function_name + "OrderBy";
+        ///    The outermost `State` combinators stay outside: `sumState` -> `sumOrderByState`, so the states can be merged.
+        function_name = AggregateFunctionFactory::instance().getNameWithOrderByCombinator(function_name);
 
         /// 7. Clear the combinator markers so subsequent passes don't try to re-process them.
         function_node.clearOrderByCombinator();
