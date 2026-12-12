@@ -1134,7 +1134,7 @@ size_t MergeTreeRangeReader::Stream::ceilRowsToCompleteGranules(size_t rows_num)
 }
 
 /// The rows from the current position to the end of the stripe of the columns cache that is the
-/// closest to `rows_num`, but at most twice as far; `rows_num` if the range has no such stripe end.
+/// closest to `rows_num`, but at most a quarter farther; `rows_num` if the range has no such stripe end.
 /// A block that is a whole stripe is served from the cache and written to it without a copy.
 /// A stripe that is served from the cache, or written to it, is read whole even if `rows_num` is
 /// less: the block shares the columns of the cache, so it is not copied. But not beyond twice
@@ -1176,7 +1176,11 @@ size_t MergeTreeRangeReader::Stream::alignRowsToColumnsCacheStripesImpl(size_t r
         }
         if (below && rows_num - below <= rows - rows_num)
             return below;
-        if (rows <= 2 * rows_num)
+        /// The block grows to reach the end of a stripe, but only by a quarter. With stripes of a few granules (a
+        /// column of long values, see `ColumnsCacheStripes::forColumn`) the end of a stripe is always near, and every
+        /// block would be up to twice what was asked for, of the heaviest columns. A whole stripe is read when the
+        /// cache serves or keeps it, see `alignRowsToColumnsCacheStripes`.
+        if (rows - rows_num <= rows_num / 4)
             return rows;
         return below ? below : rows_num;
     }

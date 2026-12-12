@@ -17,6 +17,8 @@ prewhere without the cache	50000	9420334996000092290
 prewhere	50000	9420334996000092290
 prewhere	50000	9420334996000092290
 together after prewhere	4770991951873869404	14999850000
+blocks without writes	1	4770991951873869404
+blocks with writes	32768	4770991951873869404
 cc_stripes_wide_first	0	13
 cc_stripes_narrow_first	0	13
 cc_stripes_wide_second	1	0

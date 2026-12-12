@@ -67,6 +67,15 @@ SELECT 'prewhere', count(), sum(cityHash64(s)) FROM t_columns_cache_stripes PREW
 SELECT 'prewhere', count(), sum(cityHash64(s)) FROM t_columns_cache_stripes PREWHERE n % 2 = 0;
 SELECT 'together after prewhere', sum(cityHash64(s)), sum(n) FROM t_columns_cache_stripes;
 
+-- A read that the cache neither serves nor keeps gets the blocks it asked for. With stripes of a few granules, as
+-- those of `s`, the end of a stripe is always near, and a block that grew to end there would be up to twice as large.
+SYSTEM DROP COLUMNS CACHE;
+SELECT 'blocks without writes', max(blockSize()) <= 8192, sum(cityHash64(s)) FROM t_columns_cache_stripes
+SETTINGS enable_writes_to_columns_cache = 0, max_block_size = 8192, preferred_block_size_bytes = 0;
+-- A stripe that the cache keeps is read whole, in one block that shares its columns with the cache.
+SELECT 'blocks with writes', max(blockSize()), sum(cityHash64(s)) FROM t_columns_cache_stripes
+SETTINGS max_block_size = 20000, preferred_block_size_bytes = 0;
+
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['ColumnsCacheHits'] > 0, ProfileEvents['ColumnsCacheMisses']
 FROM system.query_log
