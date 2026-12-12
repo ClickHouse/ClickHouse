@@ -19,9 +19,18 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置：用于测试，忽略自动并行副本成本模型中的读取线程上限，使小规模读取由比较结果决定，而不是被该上限直接短路。"}]}]} />
 
-用于测试自动并行副本成本模型：忽略单次读取可有效占用的线程数上限 (由 `merge_tree_min_bytes_per_task_for_remote_reading` 推导得出) 。若不忽略该上限，对于规模过小、无法占满 `max_threads` 的读取，它会将比较两侧都限制为同一个值，使比较退化为 `0 > output_bytes / replicas`，导致查询在参考成本模型之前就已被决定。
+用于测试自动并行副本成本模型：忽略在比较两个执行计划之前就对小规模读取作出决定的两个阈值。其一是单次读取可有效占用的线程数上限 (由 `merge_tree_min_bytes_per_task_for_remote_reading` 推导得出) ，对于规模过小、无法占满 `max_threads` 的读取，它会将比较两侧都限制为同一个值。其二是 `automatic_parallel_replicas_min_bytes_per_replica` 的自动值；显式设置的值仍然生效。若不启用此设置，无论两个执行计划的比较结果如何，针对小表的查询都永远不会被分布式执行。
 
-此设置刻意**不**影响 `automatic_parallel_replicas_min_bytes_per_replica`：如需禁用该启用条件，请将其设为 0，这正是该设置的用途。此设置也不会改变读取任务的资源规模规划，也不会阻止重新收集已发生漂移的统计信息——基于过时统计信息做出的决定，并非由成本模型做出的决定。
+此设置不会改变读取任务的资源规模规划，也不会阻止重新收集已发生漂移的统计信息。
+
+## automatic_parallel_replicas_max_counted_ranges {#automatic_parallel_replicas_max_counted_ranges}
+
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000000"},{"label": "新增设置。"}]}]} />
+
+自动并行副本在收集查询统计信息时，为统计查询读取的字节数而保留的压缩块范围的数量上限。超出该值时，会先计入已保留范围的字节数，再释放这些范围并重新开始计数，
+因此在此前后都被读取过的块会被重复计数。0 表示不限制。
 
 ## automatic_parallel_replicas_max_duplicated_read_ratio {#automatic_parallel_replicas_max_duplicated_read_ratio}
 
@@ -37,12 +46,20 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 ## automatic_parallel_replicas_min_bytes_per_replica {#automatic_parallel_replicas_min_bytes_per_replica}
 
-<SettingsInfoBlock type="UInt64" default_value="1048576" />
+<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "1048576"},{"label": "根据测试结果调整后的更优默认值"}]}, {"id": "row-2","items": [{"label": "25.12"},{"label": "0"},{"label": "新增设置"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "默认自动选择阈值，并与 `max_threads` 成比例"}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "1048576"},{"label": "根据测试结果采用更优的默认值"}]}, {"id": "row-3","items": [{"label": "25.12"},{"label": "0"},{"label": "新增设置"}]}]} />
 
-用于自动启用并行副本的每个副本读取字节数阈值 (仅在 `automatic_parallel_replicas_mode`=1 时适用) 。0 表示不设阈值。
-待读取的总字节数会根据已收集的统计信息进行估算。
+启用自动并行副本优化所需的每个副本读取字节数阈值 (仅在 `automatic_parallel_replicas_mode`=1 时生效) 。`auto` 表示阈值为 `max_threads` 个线程中每个线程各 `automatic_parallel_replicas_min_bytes_per_replica_thread` (默认 16 MiB) ，因此阈值会随副本规模增长。0 表示不设阈值。
+需要读取的总字节数根据已收集的统计信息估算得出。
+
+## automatic_parallel_replicas_min_bytes_per_replica_thread {#automatic_parallel_replicas_min_bytes_per_replica_thread}
+
+<SettingsInfoBlock type="UInt64" default_value="16777216" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16777216"},{"label": "新增设置"}]}]} />
+
+当 `automatic_parallel_replicas_min_bytes_per_replica` = `auto` 时，每个副本读取字节数的自动阈值按 `max_threads` 个线程计算，每个线程对应此设置指定的字节数：如果副本中每个线程读取的数据量大致低于该值，分布式读取的开销可能会超过其节省的成本。0 表示不使用自动阈值。当 `automatic_parallel_replicas_min_bytes_per_replica` 设置为具体数值时，此设置不生效。
 
 ## automatic_parallel_replicas_mode {#automatic_parallel_replicas_mode}
 

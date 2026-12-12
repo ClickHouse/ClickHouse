@@ -32,6 +32,7 @@ class OptimizeDateOrDateTimeConverterWithPreimageVisitor
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<OptimizeDateOrDateTimeConverterWithPreimageVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
 
     explicit OptimizeDateOrDateTimeConverterWithPreimageVisitor(ContextPtr context) : Base(std::move(context)) { }
 
@@ -129,6 +130,9 @@ public:
 
         auto preimage_range = converter_base->getPreimage(*(column_id->getColumnType()), literal->getValue());
         if (!preimage_range)
+            return;
+
+        if (readsGroupByKey(node))
             return;
 
         const auto new_node = generateOptimizedDateFilter(comparator, argument_node, *preimage_range);

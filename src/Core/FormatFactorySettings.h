@@ -456,7 +456,8 @@ Skip columns with unsupported types while schema inference for format Arrow
 The list of column names to use in schema inference for formats without column names. The format: 'column1,column2,column3,...'
 )", 0) \
     DECLARE(String, schema_inference_hints, "", R"(
-The list of column names and types to use as hints in schema inference for formats without schema.
+The list of column names and types to use as hints in schema inference.
+For `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro` and `Native`, the types from the hints replace the types stored in the data.
 
 Example:
 

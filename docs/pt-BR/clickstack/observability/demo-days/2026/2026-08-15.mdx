@@ -51,7 +51,11 @@ Você também pode editar ou excluir um alerta diretamente na página de detalhe
 
 A página continua condicionada à flag `NEXT_PUBLIC_ENABLE_ALERT_DETAILS`.
 
-**PRs relacionados:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) modelo de leitura das avaliações de alertas e `GET /alerts/:id/evaluations`, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) persistir erros e analytics das avaliações de alertas em AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) página de detalhes do alerta com histórico de avaliações, [#2928](https://github.com/hyperdxio/hyperdx/pull/2928) alinhar os marcadores do gráfico de alertas com o início do bucket avaliado, [#2931](https://github.com/hyperdxio/hyperdx/pull/2931) permitir editar e excluir alertas na página de detalhes do alerta
+<Note>
+  O histórico de avaliações está disponível na página de detalhes do alerta. O endpoint `GET /alerts/:id/evaluations` é de uso interno da UI: ele não faz parte da API pública do ClickStack (`/api/v2`) e não é exposto pela API do ClickHouse Cloud. Não é possível usar uma chave de API para obter o histórico de avaliações por meio desse endpoint.
+</Note>
+
+**PRs relacionados:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) modelo de leitura das avaliações de alertas e endpoint interno da UI, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) persistir erros e analytics das avaliações de alertas em AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) página de detalhes do alerta com histórico de avaliações, [#2928](https://github.com/hyperdxio/hyperdx/pull/2928) alinhar os marcadores do gráfico de alertas com o início do bucket avaliado, [#2931](https://github.com/hyperdxio/hyperdx/pull/2931) permitir editar e excluir alertas na página de detalhes do alerta
 
 ## Investigação de alertas e anotações de ferramentas MCP {#investigating-alerts-and-mcp-tool-annotations}
 
