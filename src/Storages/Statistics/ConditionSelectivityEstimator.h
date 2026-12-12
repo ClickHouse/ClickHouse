@@ -132,6 +132,8 @@ private:
 
     RelationProfile estimateRelationProfileImpl(std::vector<RPNElement> & rpn, const StorageMetadataPtr & metadata) const;
     bool extractAtomFromTree(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, RPNElement & out) const;
+    /// The type of a column, or of a subcolumn that has statistics (a path of a `JSON` column).
+    [[nodiscard]] DataTypePtr tryGetColumnType(const StorageMetadataPtr & metadata, const String & name) const;
 
     /// Selectivity of `column IN (set)` derived from the size of the set rather than from its contents:
     /// the share of rows inside the set's bounding range, capped by the share of distinct values the set
@@ -188,7 +190,9 @@ public:
     void subtractDeletedRows(UInt64 rows);
     /// See `ColumnStatistics::setCardinality`; the column must have statistics.
     void setCardinality(const String & column_name, UInt64 cardinality);
-    [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimator() const;
+    /// Keeps a `JSON` column only if it is in `required_columns`, and of its paths those in `required_columns` or all if
+    /// it is: a user may be allowed to read only some paths, and the statistics reach the client in logs.
+    [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimator(const NameSet & required_columns = {}) const;
 
 private:
     bool has_data = false;

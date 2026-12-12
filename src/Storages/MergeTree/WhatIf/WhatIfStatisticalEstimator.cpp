@@ -60,7 +60,7 @@ bool tryEstimateWithStatistics(
     if (!has_any_stats)
         return false;
 
-    auto estimator = builder.getEstimator();
+    auto estimator = builder.getEstimator(filter_input_columns);
     if (!estimator)
         return false;
 
