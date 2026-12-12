@@ -990,6 +990,8 @@ private:
 
     NodeNameAndNodeMinLevel visitExistsFunction(const QueryTreeNodePtr & node);
 
+    NodeNameAndNodeMinLevel visitStreamColumnAccessorFunction(const QueryTreeNodePtr & node, StreamColumn stream_column);
+
     NodeNameAndNodeMinLevel visitFunction(const QueryTreeNodePtr & node);
 
     NodeNameAndNodeMinLevel visitQuery(const QueryTreeNodePtr & node);
@@ -1395,7 +1397,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::ma
             PreparedSets::toString(set_key, set_element_types));
 
     auto name = DB::PlannerContext::createSetKey(in_first_argument->getResultType(), in_second_argument);
-    auto type = std::make_shared<DataTypeSet>();
+    auto type = make_intrusive<DataTypeSet>();
     ColumnConstPtr column = ColumnConst::create(ColumnSet::create(1, std::move(set)), 0);
 
     actions_stack[0].addConstantIfNecessary(name, column, type, name, in_second_is_deterministic);
@@ -1525,6 +1527,29 @@ void markFoldedSecretConstants(const FunctionNode & function_node, const Actions
         mark(index);
 }
 
+PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::visitStreamColumnAccessorFunction(const QueryTreeNodePtr & node, StreamColumn stream_column)
+{
+    const auto & function_node = node->as<FunctionNode &>();
+    const auto function_node_name = action_node_name_helper.calculateActionNodeName(node);
+
+    /// The outermost scope has the node under the name it has outside of lambdas, see `outer_node_names`.
+    const auto outer_function_node_name = actions_stack.size() > 1
+        ? action_node_name_helper.calculateActionNodeNameOutsideLambdas(node)
+        : function_node_name;
+
+    if (!actions_stack.front().containsInputOrConstantNode(outer_function_node_name))
+        throw Exception(ErrorCodes::ILLEGAL_STREAM,
+            "Function {} can't be evaluated at this point of the query.",
+            getStreamColumnAccessorName(stream_column));
+
+    actions_stack.front().addInputColumnIfNecessary(outer_function_node_name, function_node.getResultType());
+    for (size_t i = 1; i < actions_stack.size(); ++i)
+        actions_stack[i].addInputColumnIfNecessary(function_node_name, function_node.getResultType());
+
+    addOuterNodeName(function_node_name, outer_function_node_name);
+    return {function_node_name, Levels(0)};
+}
+
 PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::visitFunction(const QueryTreeNodePtr & node)
 {
     const auto & function_node = node->as<FunctionNode &>();
@@ -1533,20 +1558,10 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
         return visitIndexHintFunction(node);
     if (function_node.getFunctionName() == "exists")
         return visitExistsFunction(node);
+    if (const auto stream_column = tryGetStreamColumnOfFunctionNode(node))
+        return visitStreamColumnAccessorFunction(node, *stream_column);
 
     auto function_node_name = action_node_name_helper.calculateActionNodeName(node);
-
-    /// The outermost scope has the node under the name it has outside of lambdas, see `outer_node_names`.
-    auto outer_function_node_name = actions_stack.size() > 1
-        ? action_node_name_helper.calculateActionNodeNameOutsideLambdas(node)
-        : function_node_name;
-
-    if (const auto stream_column = tryGetStreamColumnOfFunctionNode(node))
-        if (!actions_stack.front().containsInputOrConstantNode(outer_function_node_name))
-            throw Exception(ErrorCodes::ILLEGAL_STREAM,
-                "Function {} reads the column {} of a stream, and the rows have no such column at this point of the query.",
-                getStreamColumnAccessorName(*stream_column),
-                getStreamColumnName(*stream_column));
 
     /// Fast path for the no-lambda case: when there is a single actions scope, an expression that
     /// has already been built can be reused as-is instead of re-traversing it. With the analyzer,
