@@ -10105,7 +10105,7 @@ void StorageReplicatedMergeTree::replacePartitionFrom(
     /// see `getPartitionOfAdoptedParts`. `REPLACE PARTITION` does not: it would replace a partition of this table
     /// with a part of it.
     const MergeTreeData & src_data = checkStructureAndGetMergeTreeData(
-        source_table, source_metadata_snapshot, metadata_snapshot, /*allow_different_partition_key=*/ !replace);
+        source_table, source_metadata_snapshot, metadata_snapshot, /*allow_different_partition_key=*/ !replace, query_context);
     const bool different_partition_key = !hasSamePartitionKey(*source_metadata_snapshot, *metadata_snapshot);
 
     /// The partition IDs of the source table.
@@ -10570,7 +10570,7 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
     /// The destination table can have a different partition key if the one of this table is more granular,
     /// see `getPartitionOfAdoptedParts`.
     MergeTreeData & src_data = dest_table_storage->checkStructureAndGetMergeTreeData(
-        *this, metadata_snapshot, dest_metadata_snapshot, /*allow_different_partition_key=*/ true);
+        *this, metadata_snapshot, dest_metadata_snapshot, /*allow_different_partition_key=*/ true, query_context);
     const bool different_partition_key = !hasSamePartitionKey(*metadata_snapshot, *dest_metadata_snapshot);
     auto src_data_id = src_data.getStorageID();
     String partition_id = getPartitionIDFromQuery(partition, query_context);

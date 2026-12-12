@@ -4366,7 +4366,7 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
     /// see `getPartitionOfAdoptedParts`. `REPLACE PARTITION` does not: it would replace a partition of this table
     /// with a part of it.
     MergeTreeData & src_data = checkStructureAndGetMergeTreeData(
-        source_table, source_metadata_snapshot, my_metadata_snapshot, /*allow_different_partition_key=*/ !replace);
+        source_table, source_metadata_snapshot, my_metadata_snapshot, /*allow_different_partition_key=*/ !replace, local_context);
     const bool different_partition_key = !hasSamePartitionKey(*source_metadata_snapshot, *my_metadata_snapshot);
 
     /// The partition ID of the source table. It is the partition ID of this table as well, unless the partition keys are different.
@@ -4407,7 +4407,7 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
     /// with the metadata that the parts are cloned with. The partition key of a table does not change.
     source_metadata_snapshot = source_table->getInMemoryMetadataPtr(local_context, false);
     my_metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
-    checkStructureAndGetMergeTreeData(source_table, source_metadata_snapshot, my_metadata_snapshot, /*allow_different_partition_key=*/ !replace);
+    checkStructureAndGetMergeTreeData(source_table, source_metadata_snapshot, my_metadata_snapshot, /*allow_different_partition_key=*/ !replace, local_context);
 
     Stopwatch watch;
     ProfileEventsScope profile_events_scope;
@@ -4710,7 +4710,7 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
     /// The destination table can have a different partition key if the one of this table is more granular,
     /// see `getPartitionOfAdoptedParts`.
     MergeTreeData & src_data = dest_table_storage->checkStructureAndGetMergeTreeData(
-        *this, metadata_snapshot, dest_metadata_snapshot, /*allow_different_partition_key=*/ true);
+        *this, metadata_snapshot, dest_metadata_snapshot, /*allow_different_partition_key=*/ true, local_context);
     const bool different_partition_key = !hasSamePartitionKey(*metadata_snapshot, *dest_metadata_snapshot);
     String partition_id = getPartitionIDFromQuery(partition, local_context);
 
