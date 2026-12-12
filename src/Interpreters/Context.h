@@ -1382,7 +1382,7 @@ public:
         const TableFunctionPtr & table_function_ptr,
         const ContextPtr & execution_context);
 
-    StoragePtr buildParameterizedViewStorage(const String & database_name, const String & table_name, const NameToNameMap & param_values) const;
+    StoragePtr buildParameterizedViewStorage(const String & database_name, const String & table_name, const Block & arguments) const;
 
     void addViewSource(const StoragePtr & storage);
     StoragePtr getViewSource() const;

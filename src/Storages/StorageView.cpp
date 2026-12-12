@@ -1,8 +1,10 @@
 #include <Access/AccessControl.h>
 #include <Access/DefinerDependencies.h>
 #include <Access/User.h>
+#include <Core/Block.h>
 #include <Formats/FormatSettings.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
@@ -1029,9 +1031,17 @@ static ASTTableExpression * getFirstTableExpression(ASTSelectQuery & select_quer
     return select_element->table_expression->as<ASTTableExpression>();
 }
 
-void StorageView::replaceQueryParametersIfParameterizedView(ASTPtr & outer_query, const NameToNameMap & parameter_values)
+void StorageView::replaceQueryParametersIfParameterizedView(ASTPtr & outer_query, const Block & arguments)
 {
-    ReplaceQueryParameterVisitor visitor(parameter_values);
+    NameToNameMap parameter_values;
+    for (const auto & argument : arguments)
+    {
+        WriteBufferFromOwnString buf;
+        argument.type->getDefaultSerialization()->serializeTextEscaped(*argument.column, 0, buf, getDefaultFormatSettings());
+        parameter_values[argument.name] = buf.str();
+    }
+
+    ReplaceQueryParameterVisitor visitor(parameter_values, &arguments);
     visitor.visit(outer_query);
 }
 
