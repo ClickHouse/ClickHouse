@@ -22,11 +22,15 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeQuery.h>
+#include <Parsers/ASTExplainQuery.h>
+#include <Parsers/ASTInsertQuery.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/parseQuery.h>
 #include <Poco/String.h>
 #include <Poco/Util/LayeredConfiguration.h>
+#include <Server/PostgreSQLQuoting.h>
 #include <Server/TCPServer.h>
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <base/find_symbols.h>
 #include <base/scope_guard.h>
@@ -74,10 +78,14 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_settings_after_format_in_insert;
+    extern const SettingsBool implicit_select;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
     extern const SettingsUInt64 max_insert_block_size_bytes;
     extern const SettingsUInt64 min_insert_block_size_rows;
     extern const SettingsUInt64 min_insert_block_size_bytes;
+    extern const SettingsUInt64 max_parser_backtracks;
+    extern const SettingsUInt64 max_parser_depth;
 }
 
 namespace ServerSetting
@@ -484,20 +492,12 @@ bool isSingleStatementQuery(const String & query)
 
         if (c == '\'')
         {
-            /// A string literal: `''` stands for an embedded quote. In the `E'...'` form a backslash
-            /// escapes the next character as well; ClickHouse reports
-            /// `standard_conforming_strings = on`, so a backslash is an escape only in that form.
-            const bool backslash_escapes = i > 0 && (query[i - 1] == 'E' || query[i - 1] == 'e')
-                && (i == 1 || !isWordCharASCII(query[i - 2]));
+            /// A string literal: `''` stands for an embedded quote. The query has passed through
+            /// `convertPostgreSQLQuoting`, so a backslash never escapes the closing quote.
             ++i;
             bool closed = false;
             while (i < size)
             {
-                if (backslash_escapes && query[i] == '\\' && i + 1 < size)
-                {
-                    i += 2;
-                    continue;
-                }
                 if (query[i] == '\'')
                 {
                     if (i + 1 < size && query[i + 1] == '\'')
@@ -1210,10 +1210,8 @@ void PostgreSQLHandler::sendParameterStatusData(PostgreSQLProtocol::Messaging::S
     message_transport->send(PostgreSQLProtocol::Messaging::ParameterStatus("server_version", VERSION_STRING));
     message_transport->send(PostgreSQLProtocol::Messaging::ParameterStatus("server_encoding", "UTF8"));
     message_transport->send(PostgreSQLProtocol::Messaging::ParameterStatus("DateStyle", "ISO"));
-    /// The simple-query scanner treats a backslash in a plain string literal as an ordinary character
-    /// (only the `E'...'` form escapes), which is PostgreSQL's `standard_conforming_strings = on`
-    /// behavior - report it, so libpq-based clients do not double backslashes in plain literals
-    /// (libpq assumes `off` when the parameter is not reported). `current_setting` reports the same.
+    /// Clients escape values by the rules this parameter reports. `convertPostgreSQLQuoting` makes every
+    /// query follow them: a backslash in '...' is an ordinary character. `current_setting` reports the same.
     message_transport->send(PostgreSQLProtocol::Messaging::ParameterStatus("standard_conforming_strings", "on"));
     message_transport->send(PostgreSQLProtocol::Messaging::ParameterStatus("integer_datetimes", "on"));
     message_transport->flush();
@@ -2242,7 +2240,7 @@ void PostgreSQLHandler::processQuery()
 
         /// PostgreSQL clients qualify catalog objects with the `pg_catalog` schema; the emulated
         /// catalog lives in per-session temporary views instead, so the qualifier is stripped here.
-        String query_text = rewritePgTableIsVisible(removePgCatalogQualifier(query->query));
+        String query_text = rewritePgTableIsVisible(removePgCatalogQualifier(convertPostgreSQLQuoting(query->query)));
 
         /// The message is split into statements without parsing them: a PostgreSQL simple-query
         /// message may mix ClickHouse SQL with statements only this handler understands (`BEGIN`,
@@ -2339,11 +2337,43 @@ void PostgreSQLHandler::processQuery()
     }
 }
 
+namespace
+{
+
+/// Inline rows after `INSERT ... FORMAT <name>` are not SQL, but `convertPostgreSQLQuoting` rewrites their quotes and
+/// the statement splitter cuts them at `;`. So they are rejected: a client sends rows with `COPY ... FROM STDIN`.
+/// `VALUES` rows are SQL literals and stay accepted.
+void throwIfInsertHasInlineData(const String & query, const Settings & settings)
+{
+    const char * begin = query.data();
+    const char * end = query.data() + query.size();
+    ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
+    String error_message;
+    const ASTPtr ast = tryParseQuery(parser, begin, end, error_message, /* hilite = */ false, /* description = */ "",
+        /* allow_multi_statements = */ false, /* max_query_size = */ 0, settings[Setting::max_parser_depth],
+        settings[Setting::max_parser_backtracks], /* skip_insignificant = */ true);
+    /// A query that does not parse is rejected by `executeQuery` with the same parser.
+    if (!ast)
+        return;
+
+    const auto * insert = ast->as<ASTInsertQuery>();
+    if (const auto * explain = ast->as<ASTExplainQuery>(); explain && explain->getExplainedQuery())
+        insert = explain->getExplainedQuery()->as<ASTInsertQuery>();
+    if (insert && insert->data && !boost::iequals(insert->format, "Values"))
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
+            "Inline data after `INSERT ... FORMAT {}` is not supported over the PostgreSQL protocol, use `COPY ... FROM STDIN`",
+            insert->format);
+}
+
+}
+
 UInt64 PostgreSQLHandler::executeQueryWithTracking(
     String && sql_query,
     ContextMutablePtr query_context,
     PostgreSQLProtocol::Messaging::CommandComplete::Command command)
 {
+    throwIfInsertHasInlineData(sql_query, query_context->getSettingsRef());
+
     /// Track affected rows using a progress callback (similar to the MySQL handler). The callback must
     /// own the counters: `processQuery` reuses one query context for every statement of a multipart
     /// query, so a callback left installed on the context outlives this frame and may be invoked (as the
@@ -2465,6 +2495,7 @@ void PostgreSQLHandler::processParseQuery()
     {
         std::unique_ptr<PostgreSQLProtocol::Messaging::ParseQuery> query =
             message_transport->receive<PostgreSQLProtocol::Messaging::ParseQuery>();
+        query->sql_query = convertPostgreSQLQuoting(query->sql_query);
 
         /// Extended-protocol `COPY` needs the dedicated CopyIn/CopyOut message exchange. It is currently
         /// implemented only for the simple-query path, so reject it during `Parse` rather than executing it
