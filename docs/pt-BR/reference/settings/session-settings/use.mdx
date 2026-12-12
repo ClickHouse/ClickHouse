@@ -11,6 +11,7 @@ doc_type: 'reference'
 import SettingsInfoBlock from "/snippets/pt-BR/components/SettingsInfoBlock/SettingsInfoBlock.jsx";
 import { VersionHistory } from "/snippets/pt-BR/components/VersionHistory/VersionHistory.jsx";
 import { ExperimentalBadge } from "/snippets/pt-BR/components/ExperimentalBadge/ExperimentalBadge.jsx";
+import { BetaBadge } from "/snippets/pt-BR/components/BetaBadge/BetaBadge.jsx";
 
 Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/system-tables/settings) e são autogeradas a partir do [código-fonte](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
@@ -21,6 +22,16 @@ Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "1"},{"label": "A conversão two-level do `GROUP BY` compara `group_by_two_level_threshold_bytes` apenas com a memória do estado de agregação, medida por um rastreador de memória dedicado (https:\/\/github.com\/ClickHouse\/ClickHouse\/pull\/107490). Antes da 26.7, era usado o crescimento do uso de memória da consulta inteira."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "Nova configuração para escolher como a conversão two-level do `GROUP BY` mede a memória da agregação. A alteração controlada por ela foi lançada na 26.7, e a regressão de memória associada foi corrigida na 26.9."}]}]} />
 
 Mede o tamanho do estado de agregação, que é comparado com `group_by_two_level_threshold_bytes`, usando o rastreador de memória dedicado à agregação. Quando desabilitada, o tamanho é medido como o crescimento do uso de memória da consulta inteira desde a criação da agregação; assim, uma agregação com um estado pequeno pode acabar sendo convertida para two-level.
+
+## use_ai_call_result_cache {#use_ai_call_result_cache}
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração"}]}]} />
+
+Quando habilitada, uma função de IA reutiliza uma resposta que o servidor já recebeu para a mesma requisição do mesmo usuário, nesta ou em uma consulta anterior, em vez de enviar a requisição ao provedor novamente. Requisições com `temperature` diferente de zero são sempre enviadas. O tamanho do cache é definido pela configuração do servidor [`ai_call_result_cache_size`](/pt-BR/reference/settings/server-settings/settings).
 
 ## use_async_executor_for_materialized_views {#use_async_executor_for_materialized_views}
 
@@ -46,11 +57,11 @@ Use o fuso horário do cliente para interpretar valores de string do tipo DateTi
 
 ## use_columns_cache {#use_columns_cache}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Nova configuração experimental para habilitar o cache de colunas em tabelas MergeTree, desabilitada por padrão."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "O cache de colunas passou para Beta."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "Nova configuração experimental para habilitar o cache de colunas em tabelas MergeTree, desabilitada por padrão."}]}]} />
 
 Define se o cache de colunas deve ser usado. Aceita 0 ou 1. O valor padrão é 0 (desabilitado).
 O cache de colunas armazena colunas desserializadas de tabelas `MergeTree`, evitando repetir a descompressão e a desserialização de dados acessados com frequência. Isso pode reduzir significativamente a latência de consultas repetidas sobre os mesmos dados. O cache é indexado pelo UUID da tabela, pelo nome da parte de dados, pelo nome da coluna e por um segmento de grânulos consecutivos com cerca de 65536 linhas.
