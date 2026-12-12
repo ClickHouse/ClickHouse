@@ -1,3 +1,5 @@
 rows counted by the view:	15
 sparsity filter plan:	1
 sparsity filter rows counted by the view:	14
+distributed plan rows counted by the view:	20
+query-local distributed plan rows counted by the view:	15
