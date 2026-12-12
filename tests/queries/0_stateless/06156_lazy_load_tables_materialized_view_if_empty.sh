@@ -29,4 +29,22 @@ $CLICKHOUSE_CLIENT -q "DETACH DATABASE \`$DB\` SYNC; ATTACH DATABASE \`$DB\`;"
 $CLICKHOUSE_CLIENT -q "DROP TABLE IF EMPTY \`$DB\`.mv" 2>&1 | grep -o -m1 'TABLE_NOT_EMPTY'
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM \`$DB\`.mv"
 
+# The same through an `Alias` of the view: the alias reports the row count of the view, which takes it from the inner table.
+$CLICKHOUSE_CLIENT -q "
+    SET allow_experimental_alias_table_engine = 1;
+    CREATE MATERIALIZED VIEW \`$DB\`.mv2 ENGINE = MergeTree ORDER BY x AS SELECT x FROM \`$DB\`.src;
+    INSERT INTO \`$DB\`.src VALUES (8);
+    CREATE TABLE \`$DB\`.a ENGINE = Alias(\`$DB\`, mv2);
+    DETACH DATABASE \`$DB\` SYNC;
+    ATTACH DATABASE \`$DB\`;
+"
+
+$CLICKHOUSE_CLIENT -q "TRUNCATE TABLE IF EMPTY \`$DB\`.a" 2>&1 | grep -o -m1 'TABLE_NOT_EMPTY'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM \`$DB\`.mv2"
+
+$CLICKHOUSE_CLIENT -q "DETACH DATABASE \`$DB\` SYNC; ATTACH DATABASE \`$DB\`;"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EMPTY \`$DB\`.a" 2>&1 | grep -o -m1 'TABLE_NOT_EMPTY'
+$CLICKHOUSE_CLIENT -q "EXISTS TABLE \`$DB\`.a"
+
 $CLICKHOUSE_CLIENT -q "DROP DATABASE \`$DB\` SYNC"

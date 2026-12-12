@@ -11,6 +11,7 @@
 #include <Interpreters/QueryLog.h>
 #include <IO/SharedThreadPools.h>
 #include <Access/Common/AccessRightsElement.h>
+#include <Access/ContextAccess.h>
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Storages/IStorage.h>
@@ -232,24 +233,55 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             /// A materialized view reports the row count of the inner table it owns, which can be
             /// such a stand-in as well, so it is loaded too. The operation removes or truncates
             /// the data of that inner table, so the right to do it on the view is required to load it.
-            if (const auto * view = dynamic_cast<const StorageMaterializedView *>(storage_to_count.get()); view && view->hasInnerTable())
+            const auto load_inner_table_of_view = [](const StoragePtr & storage, const std::function<bool()> & may_load)
             {
+                const auto * view = dynamic_cast<const StorageMaterializedView *>(storage.get());
+                if (!view || !view->hasInnerTable())
+                    return;
                 const auto target = view->tryGetTargetTable();
                 const auto * target_proxy = dynamic_cast<const StorageProxy *>(target.get());
-                if (target_proxy && target_proxy->isLazyStandIn() && !target_proxy->tryGetNested())
-                {
-                    check_access_before_loading();
+                if (target_proxy && target_proxy->isLazyStandIn() && !target_proxy->tryGetNested() && may_load())
                     target_proxy->getNested();
-                }
-            }
+            };
+            load_inner_table_of_view(storage_to_count, [&]
+            {
+                check_access_before_loading();
+                return true;
+            });
             /// An `Alias` reports the row count of its target, which can be such a stand-in as well.
             /// `TRUNCATE` goes on to the target, so the right to truncate it is required to load it,
             /// which was checked above. `DROP` and `DETACH` remove only the alias, so the target is loaded
             /// for a user who can see it, which is what the alias requires to report the count of a loaded target.
-            if (table->as<StorageAlias>())
+            if (const auto * alias = table->as<StorageAlias>())
             {
                 const bool is_truncate = query.kind == ASTDropQuery::Kind::Truncate;
                 loadTableIfLazy(table_id, context_, is_truncate ? AccessType::TRUNCATE : AccessType::SHOW_TABLES);
+
+                /// The target can be a materialized view, which reports the row count of its inner table,
+                /// so that inner table is loaded as well. `TRUNCATE` truncates the inner table, which requires
+                /// the right to truncate the view. For `DROP` and `DETACH` the alias reports the count only to a user
+                /// who may see every table of its chain, so the inner table is loaded only for such a user.
+                const auto chain = alias->getTargetChain();
+                if (!chain.empty())
+                {
+                    const StorageID last_id(chain.back().first, chain.back().second);
+                    if (auto last = DatabaseCatalog::instance().tryGetTable(last_id, context_))
+                    {
+                        load_inner_table_of_view(last, [&]
+                        {
+                            if (is_truncate)
+                            {
+                                context_->checkAccess(AccessType::TRUNCATE, last_id);
+                                return true;
+                            }
+                            const auto access = context_->getAccess();
+                            return std::ranges::all_of(chain, [&](const auto & hop)
+                            {
+                                return access->isGranted(AccessType::SHOW_TABLES, hop.first, hop.second);
+                            });
+                        });
+                    }
+                }
             }
             if (auto rows = storage_to_count->totalRows(getContext()); rows > 0)
                 throw Exception(ErrorCodes::TABLE_NOT_EMPTY, "Table {} is not empty", backQuoteIfNeed(table_id.table_name));
