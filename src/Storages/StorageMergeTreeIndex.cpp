@@ -55,6 +55,7 @@ public:
         SharedHeader index_header_,
         SharedHeader minmax_header_,
         MergeTreeData::DataPartsVector data_parts_,
+        StorageMetadataPtr source_metadata_snapshot_,
         ContextPtr context_,
         bool with_marks_)
         : ISource(header_)
@@ -63,6 +64,7 @@ public:
         , index_header(std::move(index_header_))
         , minmax_header(std::move(minmax_header_))
         , data_parts(std::move(data_parts_))
+        , source_metadata_snapshot(std::move(source_metadata_snapshot_))
         , with_marks(with_marks_)
     {
     }
@@ -97,6 +99,7 @@ protected:
         const auto & mark_number_column = StorageMergeTreeIndex::mark_number_column;
         const auto & rows_in_granule_column = StorageMergeTreeIndex::rows_in_granule_column;
         IMergeTreeDataPart::IndexPtr index_ptr;
+        Names part_primary_key_columns;
 
         Columns result_columns(num_columns);
         for (size_t pos = 0; pos < num_columns; ++pos)
@@ -107,13 +110,22 @@ protected:
             if (index_header->has(column_name))
             {
                 if (!index_ptr)
+                {
                     index_ptr = part->getIndex();
+                    /// The primary index of the part is built for the primary key that the part was written with.
+                    /// It is not the primary key of the table if the keys of the table were changed by ALTER afterwards.
+                    /// Resolve it against the metadata snapshot of the query rather than the current metadata of the table:
+                    /// a later ALTER may retire the previous key of an outdated part that the query still reads.
+                    part_primary_key_columns = part->getMetadataSnapshotWithKeysOfPart(source_metadata_snapshot)->getPrimaryKey().column_names;
+                }
 
-                size_t index_position = index_header->getPositionByName(column_name);
+                /// The column can be at another position in the primary key of the part, or not in it at all.
+                size_t index_position = std::ranges::find(part_primary_key_columns, column_name) - part_primary_key_columns.begin();
 
                 /// Some of the columns from suffix of primary index may be not loaded
                 /// according to setting 'primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns'.
-                if (index_position < index_ptr->size())
+                /// A column which is not in the key of the part has no column in its index.
+                if (index_position < part_primary_key_columns.size() && index_position < index_ptr->size())
                 {
                     auto index_column = index_ptr->at(index_position);
 
@@ -286,6 +298,7 @@ private:
     SharedHeader index_header;
     SharedHeader minmax_header;
     MergeTreeData::DataPartsVector data_parts;
+    StorageMetadataPtr source_metadata_snapshot;
     bool with_marks;
 
     size_t part_index = 0;
@@ -483,6 +496,7 @@ void ReadFromMergeTreeIndex::initializePipeline(QueryPipelineBuilder & pipeline,
         storage->key_sample_block,
         storage->minmax_sample_block,
         std::move(filtered_parts),
+        storage->source_metadata_snapshot,
         context,
         storage->with_marks)));
 }

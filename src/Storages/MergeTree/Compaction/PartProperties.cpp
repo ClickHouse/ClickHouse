@@ -90,6 +90,7 @@ PartProperties buildPartProperties(
         .projection_names = getCalculatedProjectionNames(part),
         .all_ttl_calculated_if_any = part->checkAllTTLCalculated(metadata_snapshot),
         .is_in_volume_where_merges_avoid = !part->shallParticipateInMerges(storage_policy),
+        .sorting_key_version = part->getSortingKeyVersion(),
         .size = part->getExistingBytesOnDisk(),
         .age = current_time - part->modification_time,
         .rows = part->rows_count,

@@ -1,0 +1,8 @@
+t_modify_key_delayed: either the mutation or the change of the sorting key is refused
+t_modify_key_delayed	10	10
+t_modify_key_delayed_twice: either the mutation or the change of the sorting key is refused
+t_modify_key_delayed_twice	20	10
+t_modify_key_delayed_r: either the mutation or the change of the sorting key is refused
+t_modify_key_delayed_r	10	10
+t_modify_key_delayed_twice_r: either the mutation or the change of the sorting key is refused
+t_modify_key_delayed_twice_r	20	10

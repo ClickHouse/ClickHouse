@@ -1,0 +1,17 @@
+1
+c0 AS x, c1
+-- the key with the name becomes a previous key
+c2	1
+all_1_1_0	0
+-- a column that the previous key reads is not renamed while a data part has the key
+-- the table is loaded, and the part is read with its primary index
+2	2	20
+3	3	10
+2	2	20
+1	1	30
+-- after the part is rewritten, the column is renamed, and the previous key becomes empty
+c2	1	0
+-- the table is loaded
+3	3	10
+2	2	20
+1	1	30

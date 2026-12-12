@@ -17,7 +17,10 @@
 #include <Common/MultiVersion.h>
 #include <Common/SecretString.h>
 
+#include <atomic>
+#include <mutex>
 #include <optional>
+#include <unordered_map>
 
 namespace DB
 {
@@ -61,6 +64,24 @@ struct StorageInMemoryMetadata
     KeyDescription sampling_key;
     /// UNIQUE KEY expression. Supported for MergeTree only. Experimental.
     KeyDescription unique_key;
+
+    /// A sorting key together with the primary key that a MergeTree table had before
+    /// `ALTER TABLE ... MODIFY ORDER BY` or `MODIFY PRIMARY KEY` replaced them with keys
+    /// that the data parts written earlier do not satisfy.
+    struct PreviousSortingKey
+    {
+        KeyDescription sorting_key;
+        /// `definition_ast` is nullptr if the primary key was not defined explicitly.
+        KeyDescription primary_key;
+    };
+
+    /// Previous sorting keys of a MergeTree table, indexed by the version of the sorting key.
+    /// Every data part records the version of the sorting key it was written with, and a part
+    /// with an older version stays sorted by the key from this list until a merge rewrites it.
+    /// The list only grows: an entry whose columns were dropped or altered is replaced by an empty key,
+    /// which means that the parts of that version are not sorted by anything known and have no usable primary index.
+    std::vector<PreviousSortingKey> previous_sorting_keys;
+
     /// Separate ttl expressions for columns
     TTLColumnsDescription column_ttls_by_name;
     /// TTL expressions for table (Move and Rows)
@@ -88,11 +109,46 @@ struct StorageInMemoryMetadata
     /// (zero-initialization is important)
     int32_t metadata_version = 0;
 
+    /// Version of `sorting_key` and `primary_key`.
+    /// For the metadata of a table it is equal to the number of the previous sorting keys.
+    /// It differs in the metadata returned by `getForSortingKeyVersion`.
+    /// (It is here to take the padding: there is an object of this structure for every table and every projection.)
+    UInt32 sorting_key_version = 0;
+
     ///  Current state of a datalake table.
     std::optional<DataLakeTableStateSnapshot> datalake_table_state;
 
     /// If metadata was cloned we need to extend lifetime of previous metadata.
     std::shared_ptr<const StorageInMemoryMetadata> cloned_from = nullptr;
+
+    /// Cache for `getForSortingKeyVersion`.
+    struct SortingKeyVersionsCache
+    {
+        std::mutex mutex;
+        std::unordered_map<UInt32, std::shared_ptr<const StorageInMemoryMetadata>> metadata_by_version TSA_GUARDED_BY(mutex);
+    };
+
+    /// The cache is created when it is needed for the first time, which never happens for most tables: it is needed
+    /// only if a data part has another version of the sorting key than the table. It belongs to one object:
+    /// a copy starts without a cache, and an assignment drops it, because the keys could have changed.
+    class SortingKeyVersionsCacheHolder
+    {
+    public:
+        SortingKeyVersionsCacheHolder() = default;
+        SortingKeyVersionsCacheHolder(const SortingKeyVersionsCacheHolder &) {} /// NOLINT(google-explicit-constructor)
+        SortingKeyVersionsCacheHolder(SortingKeyVersionsCacheHolder &&) noexcept {} /// NOLINT(google-explicit-constructor)
+        SortingKeyVersionsCacheHolder & operator=(const SortingKeyVersionsCacheHolder & other);
+        SortingKeyVersionsCacheHolder & operator=(SortingKeyVersionsCacheHolder && other) noexcept;
+        ~SortingKeyVersionsCacheHolder();
+
+        SortingKeyVersionsCache & get() const;
+
+    private:
+        void reset() noexcept;
+
+        mutable std::atomic<SortingKeyVersionsCache *> cache = nullptr;
+    };
+    SortingKeyVersionsCacheHolder sorting_key_versions_cache;
 
     StorageInMemoryMetadata() = default;
 
@@ -299,6 +355,28 @@ struct StorageInMemoryMetadata
 
     /// Columns of the partition, sorting and primary keys, with a subcolumn replaced by the column it is stored in.
     NameSet getStorageColumnsRequiredForKeys() const;
+
+    /// Version of the sorting key and the primary key, see `previous_sorting_keys`.
+    UInt32 getSortingKeyVersion() const { return sorting_key_version; }
+    bool hasPreviousSortingKeys() const { return !previous_sorting_keys.empty(); }
+
+    /// The previous sorting keys as they are written in the storage definition (`ASTStorage::previous_keys`):
+    /// a list with an element for every key, which is a list of the `ORDER BY` expression optionally followed
+    /// by the `PRIMARY KEY` expression. Returns nullptr if there are no previous sorting keys.
+    ASTPtr getPreviousSortingKeysAST() const;
+
+    /// Sets `previous_sorting_keys` and `sorting_key_version` from the AST described above (it can be nullptr).
+    /// `sorting_key` has to be set already: the previous sorting keys get the same additional columns.
+    void setPreviousSortingKeysFromAST(const ASTPtr & previous_keys_ast, const ContextPtr & context);
+
+    /// Returns the metadata of a table as a data part written with another version of the sorting key has to see it:
+    /// the same metadata, but with the sorting key and the primary key of that version.
+    /// For the version of `metadata` itself, returns `metadata`. For a version that is not known
+    /// (it is newer than the metadata, or it does not belong to this table), returns the metadata with empty keys:
+    /// nothing can be assumed about the order of such a part or about its primary index.
+    /// The result is cached inside `metadata`.
+    static std::shared_ptr<const StorageInMemoryMetadata> getForSortingKeyVersion(
+        const std::shared_ptr<const StorageInMemoryMetadata> & metadata, UInt32 version);
 
     /// Returns structure with unique key (UNIQUE KEY clause).
     const KeyDescription & getUniqueKey() const;

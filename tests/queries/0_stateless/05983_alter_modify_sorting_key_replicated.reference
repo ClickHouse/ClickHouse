@@ -1,0 +1,50 @@
+-- both replicas have the new keys and the previous ones
+CREATE TABLE default.t_modify_key_r1\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` String\n)\nENGINE = ReplicatedMergeTree(\'/clickhouse/tables/default/t_modify_key\', \'r1\')\nPARTITION BY intDiv(b, 10000)\nORDER BY (b, a)\nPREVIOUS ORDER BY (a, b)\nSETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, merge_parts_with_previous_sorting_key = 0
+CREATE TABLE default.t_modify_key_r2\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` String\n)\nENGINE = ReplicatedMergeTree(\'/clickhouse/tables/default/t_modify_key\', \'r2\')\nPARTITION BY intDiv(b, 10000)\nORDER BY (b, a)\nPREVIOUS ORDER BY (a, b)\nSETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, merge_parts_with_previous_sorting_key = 0
+1
+-- the parts
+0_0_0_0	10000	0
+1_0_0_0	10000	1
+0_0_0_0	10000	0
+1_0_0_0	10000	1
+-- the primary index of every part is used with the key of the part on both replicas
+200	1991000
+200	1991000
+1	45
+1	45
+0	0
+1	1
+2	2
+19999	99
+19998	98
+19997	97
+-- a replica is loaded with the previous keys, and its metadata is the same as in ZooKeeper
+0_0_0_0	10000	0
+1_0_0_0	10000	1
+200	1991000
+-- a mutation keeps the order and the primary index of a part
+9990	0
+9990	1
+9990	0
+9990	1
+200	1991000
+-- a merge writes the rows with the current sorting key, and the replicas have the same parts
+9990	1
+9990	1
+9990	1
+9990	1
+1
+1
+200	1991000
+1	45
+1	45
+-- the primary key
+CREATE TABLE default.t_modify_key_r1\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` String\n)\nENGINE = ReplicatedMergeTree(\'/clickhouse/tables/default/t_modify_key\', \'r1\')\nPARTITION BY intDiv(b, 10000)\nPRIMARY KEY b\nORDER BY (b, a)\nPREVIOUS ORDER BY (a, b)\nPREVIOUS ORDER BY (b, a)\nSETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, merge_parts_with_previous_sorting_key = 0
+9990	1
+9990	1
+1000	2
+3	135
+-- the columns of a previous sorting key
+CREATE TABLE default.t_modify_key_r2\n(\n    `b` UInt64,\n    `c` String\n)\nENGINE = ReplicatedMergeTree(\'/clickhouse/tables/default/t_modify_key\', \'r2\')\nPARTITION BY intDiv(b, 10000)\nPRIMARY KEY b\nORDER BY b\nPREVIOUS ORDER BY tuple()\nPREVIOUS ORDER BY tuple()\nSETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, merge_parts_with_previous_sorting_key = 0
+20980	220299360
+3

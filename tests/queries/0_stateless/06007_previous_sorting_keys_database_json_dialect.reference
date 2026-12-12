@@ -1,0 +1,9 @@
+-- SQL
+SYNTAX_ERROR
+-- the AST has the previous keys
+1
+-- AST
+UNKNOWN_ELEMENT_IN_AST
+0
+-- the same AST without the previous keys creates the database
+1

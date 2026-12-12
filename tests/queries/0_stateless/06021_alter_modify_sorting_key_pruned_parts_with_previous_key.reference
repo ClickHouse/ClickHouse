@@ -1,0 +1,18 @@
+-- the parts
+0	0	1
+1	1	1
+-- only the partition with the current sorting key is read
+1
+1
+2
+1000	500500	1
+-- the partition with the previous sorting key is read
+0
+1
+2
+1000	500500	1
+-- both partitions are read
+0
+1
+1
+2000	1001000	1

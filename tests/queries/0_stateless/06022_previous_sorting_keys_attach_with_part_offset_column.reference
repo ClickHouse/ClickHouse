@@ -1,0 +1,10 @@
+-- ATTACH with the whole definition
+cannot have a column named _part_offset
+0
+-- CREATE
+cannot have a column named _part_offset
+0
+-- without the column the definition is accepted, and the column cannot be added
+1
+cannot have a column named _part_offset
+cannot have a column named _part_offset

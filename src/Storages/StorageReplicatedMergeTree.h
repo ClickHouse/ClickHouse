@@ -151,6 +151,12 @@ public:
     std::string getName() const override { return "Replicated" + merging_params.getModeName() + "MergeTree"; }
 
     bool supportsReplication() const override { return true; }
+    bool supportsSortingKeyVersions() const override { return true; }
+    std::optional<String> getLightweightUpdateInProgress() const override;
+
+    /// Whether the table can have data parts whose version of the sorting key this replica does not know:
+    /// the parts that are being inserted, and the parts that the replica has to get from other replicas.
+    bool hasDataPartsWithUnknownSortingKeys(const zkutil::ZooKeeperPtr & zookeeper);
     bool supportsDeduplication() const override { return true; }
     bool supportsStreaming() const override { return true; }
 
@@ -197,7 +203,10 @@ public:
 
     QueryPipeline updateLightweight(const MutationCommands & commands, ContextPtr query_context) override;
     bool haveCommittingOps(const CommittingBlocks & committing_blocks, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops) const;
-    void waitForCommittingOpsToFinish(zkutil::ZooKeeperPtr zookeeper, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops, size_t backoff_ms, size_t sync_timeout_ms);
+    /// With `sync_queue`, it also waits until the replication queue has processed what the operations have committed.
+    void waitForCommittingOpsToFinish(
+        zkutil::ZooKeeperPtr zookeeper, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops,
+        size_t backoff_ms, size_t sync_timeout_ms, bool sync_queue = true);
 
     /** Removes a replica from ZooKeeper. If there are no other replicas, it deletes the entire table from ZooKeeper.
       */

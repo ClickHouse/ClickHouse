@@ -1,0 +1,13 @@
+the replica that lags behind has the previous sorting key: a
+ALTER_METADATA is still in its queue: 1
+its parts (level, rows, the version of the sorting key):
+0	100	0
+0	100	1
+the merge is assigned and it is not done while the replica lags behind: 1	0
+the merged part on the replica that lagged behind (level, rows, the version of the sorting key):
+1	200	1
+b
+200	19900	100100	1
+the merged part on the other replica (level, rows, the version of the sorting key):
+1	200	1
+200	19900	100100	1

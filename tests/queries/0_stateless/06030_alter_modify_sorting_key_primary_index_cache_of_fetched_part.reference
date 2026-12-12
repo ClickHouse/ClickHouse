@@ -1,0 +1,6 @@
+the replica that lags behind has the previous sorting key: a
+its parts (marks, the version of the sorting key): 1000	1
+a read while the replica lags behind: 999	1
+the sorting key of the replica that lagged behind: b
+the granules to read: Granules: 1/1000
+a read with the primary index: 999	1

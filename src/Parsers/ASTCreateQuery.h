@@ -28,6 +28,11 @@ public:
     IAST * partition_by = nullptr;
     IAST * primary_key = nullptr;
     IAST * order_by = nullptr;
+    /// Sorting keys that a MergeTree table had before `ALTER ... MODIFY ORDER BY / MODIFY PRIMARY KEY`, the oldest first:
+    /// an `ASTExpressionList` where every element is an `ASTExpressionList` of the `ORDER BY` expression
+    /// optionally followed by the `PRIMARY KEY` expression.
+    /// It is written as a sequence of `PREVIOUS [PRIMARY KEY expr] ORDER BY expr` clauses.
+    IAST * previous_keys = nullptr;
     IAST * sample_by = nullptr;
     IAST * ttl_table = nullptr;
     IAST * unique_key = nullptr;
@@ -56,6 +61,7 @@ public:
         f(&partition_by, nullptr);
         f(&primary_key, nullptr);
         f(&order_by, nullptr);
+        f(&previous_keys, nullptr);
         f(&sample_by, nullptr);
         f(&ttl_table, nullptr);
         f(&unique_key, nullptr);

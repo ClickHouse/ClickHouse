@@ -2331,6 +2331,11 @@ static bool splitReadInOrderIntoLayers(size_t prefix, ReadFromMergeTree & readin
     if (prefix == 0 || reading.isQueryWithFinal() || reading.isParallelReadingFromReplicas() || reading.getNumStreams() <= 1)
         return false;
 
+    /// The layers are ranges of the primary key, and the parts written with a previous sorting key of the table
+    /// cannot be compared with the others by their primary index. Only the parts that the query reads count.
+    if (reading.hasPartsToReadWithPreviousSortingKey())
+        return false;
+
     const auto & metadata = reading.getStorageMetadata();
     const auto & primary_key = metadata->getPrimaryKey();
     if (prefix > primary_key.column_names.size())
