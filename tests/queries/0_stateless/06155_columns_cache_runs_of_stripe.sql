@@ -22,6 +22,9 @@ OPTIMIZE TABLE t_columns_cache_runs FINAL;
 -- `clickhouse-test` randomizes the reads from and writes to the columns cache: the repeat read hits only with both.
 SET use_columns_cache = 1, enable_reads_from_columns_cache = 1, enable_writes_to_columns_cache = 1;
 SET max_threads = 1, max_block_size = 8192, preferred_block_size_bytes = 0;
+-- `clickhouse-test` randomizes the prefetched read pool. With it, on a remote disk, a block of the read of the whole
+-- table below ended inside a stripe, and the read wrote two runs of 32768 rows for that stripe instead of one run.
+SET allow_prefetched_read_pool_for_remote_filesystem = 0, allow_prefetched_read_pool_for_local_filesystem = 0;
 -- The index selects the ranges before the read, one granule each.
 SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 0;
 -- `enable_parallel_replicas = 0`: with parallel replicas another replica may do the reads,
