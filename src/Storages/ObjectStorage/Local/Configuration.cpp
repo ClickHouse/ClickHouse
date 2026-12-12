@@ -49,24 +49,42 @@ void LocalStorageParsedArguments::fromDisk(DiskPtr disk, ASTs & args, ContextPtr
     path_suffix = parsing_result.path_suffix;
 }
 
+namespace
+{
+/// The prefix a table path is read from. `getCanonicalTablePath` must resolve against the very
+/// same one, or the path it builds does not name the directory the reads go to.
+String getReadPathPrefix(ContextPtr context)
+{
+    if (context->getApplicationType() == Context::ApplicationType::LOCAL)
+        return "/";
+
+    chassert(context->getApplicationType() == Context::ApplicationType::SERVER);
+    String path_prefix = context->getUserFilesPath();
+    if (path_prefix.empty())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "User files path is not properly set, cannot use LocalObjectStorage in this server configuration at all");
+    return path_prefix;
+}
+}
+
 ObjectStoragePtr StorageLocalConfiguration::createObjectStorage(
     ContextPtr context, bool /* is_readonly */, CredentialsConfigurationCallback /*refresh_credentials_callback*/)
 {
-    String path_prefix;
-    if (context->getApplicationType() == Context::ApplicationType::LOCAL)
-    {
-        path_prefix = "/";
-    }
-    else
-    {
-        chassert(context->getApplicationType() == Context::ApplicationType::SERVER);
-        path_prefix = context->getUserFilesPath();
-        if (path_prefix.empty())
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "User files path is not properly set, cannot use LocalObjectStorage in this server configuration at all");
-    }
-    return std::make_shared<LocalObjectStorage>(LocalObjectStorageSettings(disk_name, path_prefix, /* read_only */ false));
+    return std::make_shared<LocalObjectStorage>(
+        LocalObjectStorageSettings(disk_name, getReadPathPrefix(context), /* read_only */ false));
+}
+
+String StorageLocalConfiguration::getCanonicalTablePath(const String & table_path, const ContextPtr & context) const
+{
+    /// Resolve the way the reads resolve, and only then canonicalize. Joining the prefix by hand would
+    /// be wrong for a table spelled `user_files/<table>`: the reads keep it as it is, because it
+    /// already lands inside the prefix, so the hand-joined identity would name
+    /// `<user_files>/user_files/<table>` -- not the directory that is read, and the directory of a
+    /// different table that happens to carry that name. Canonicalizing what was resolved is what
+    /// unifies the spellings of one directory: `table/./`, a repeated separator and a symlink all
+    /// name the same place, while two different directories stay two different keys.
+    return std::filesystem::weakly_canonical(resolvePathRelativelyToBase(table_path, getReadPathPrefix(context))).string();
 }
 
 void LocalStorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool with_structure)

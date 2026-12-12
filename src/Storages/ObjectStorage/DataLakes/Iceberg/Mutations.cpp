@@ -83,6 +83,11 @@ extern const DataLakeStorageSettingsBool iceberg_use_version_hint;
 extern const DataLakeStorageSettingsString iceberg_metadata_file_path;
 }
 
+namespace DB::Setting
+{
+extern const SettingsBool use_iceberg_metadata_files_cache;
+}
+
 namespace DB::FailPoints
 {
 extern const char iceberg_writes_cleanup[];
@@ -1235,10 +1240,18 @@ static bool writeMetadataFiles(
                 context,
                 getLogger("IcebergMutations").get(),
                 persistent_table_components.table_uuid,
+                persistent_table_components.table_identity,
                 persistent_table_components.metadata_compression_method,
                 /* ignore_metadata_pointer_overrides */ true);
             return getMetadataJSONObject(
-                latest.path, object_storage, nullptr, context, getLogger("IcebergMutations"), latest.compression_method, std::nullopt);
+                latest.path,
+                object_storage,
+                nullptr,
+                context,
+                getLogger("IcebergMutations"),
+                latest.compression_method,
+                /* table_uuid */ std::nullopt,
+                /* table_identity */ {});
         };
 
         if (!commitMetadataFile(
@@ -1447,16 +1460,19 @@ void mutate(
     {
         auto log = getLogger("IcebergMutations");
 
+        const auto effective_cache = context->getSettingsRef()[Setting::use_iceberg_metadata_files_cache]
+            ? persistent_table_components.metadata_cache : nullptr;
         auto [last_version, metadata_path, compression_method, base_catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
             object_storage,
             catalog,
             storage_id.getTableName(),
             persistent_table_components.table_path,
             data_lake_settings,
-            persistent_table_components.metadata_cache,
+            effective_cache,
             context,
             log.get(),
             persistent_table_components.table_uuid,
+            persistent_table_components.table_identity,
             persistent_table_components.metadata_compression_method);
 
         FileNamesGenerator filename_generator(
@@ -1467,7 +1483,7 @@ void mutate(
         filename_generator.setVersion(last_version + 1);
         filename_generator.setCompressionMethod(compression_method);
 
-        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, effective_cache, context, log, compression_method, persistent_table_components.table_uuid, persistent_table_components.table_identity));
 
         const auto format_version = metadata->getValue<Int32>(f_format_version);
         if (format_version < 2)
@@ -1727,16 +1743,19 @@ void alter(
     while (i < MAX_TRANSACTION_RETRIES)
     {
         auto log = getLogger("IcebergMutations");
+        const auto effective_cache = context->getSettingsRef()[Setting::use_iceberg_metadata_files_cache]
+            ? persistent_table_components.metadata_cache : nullptr;
         auto [last_version, metadata_path, compression_method, base_catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
             object_storage,
             catalog,
             storage_id.getTableName(),
             persistent_table_components.table_path,
             data_lake_settings,
-            persistent_table_components.metadata_cache,
+            effective_cache,
             context,
             log.get(),
             persistent_table_components.table_uuid,
+            persistent_table_components.table_identity,
             persistent_table_components.metadata_compression_method);
 
         FileNamesGenerator filename_generator(
@@ -1747,7 +1766,7 @@ void alter(
         filename_generator.setVersion(last_version + 1);
         filename_generator.setCompressionMethod(compression_method);
 
-        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, effective_cache, context, log, compression_method, persistent_table_components.table_uuid, persistent_table_components.table_identity));
 
         /// `ignore` comes from ClickHouse's copy of the schema, which may lag other writers, so the latest one must agree.
         const auto & command = params[0];
