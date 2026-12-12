@@ -169,7 +169,7 @@ private:
         std::optional<NullMapView> value_nulls;
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(values))
         {
-            value_nulls = nullable->getNullMapData();
+            value_nulls = nullable->tryGetNullMapData();
             values = &nullable->getNestedColumn();
         }
         const auto * value_column = checkAndGetColumn<ColumnDecimal<DateTime64>>(values);
