@@ -360,6 +360,24 @@ void AccessRestorerFromBackup::loadFromBackup()
     if (loaded)
         return;
 
+    /// The access to update an existing entity is computed from the entity read here, and the update is applied to the entity
+    /// found by `name` and `type`: a UUID must have the same name and type in every record of the backup.
+    auto get_entity_info = [&](const UUID & id, const String & name, AccessEntityType type, const String & file_path) -> EntityInfo &
+    {
+        auto it = entity_infos.find(id);
+        if (it == entity_infos.end())
+            return entity_infos.emplace(id, EntityInfo{.id = id, .name = name, .type = type}).first->second;
+        if ((it->second.name != name) || (it->second.type != type))
+            throw Exception(
+                ErrorCodes::CANNOT_RESTORE_TABLE,
+                "{} and {} have the same UUID {} in {} in backup",
+                AccessEntityTypeInfo::get(it->second.type).formatEntityNameWithType(it->second.name),
+                AccessEntityTypeInfo::get(type).formatEntityNameWithType(name),
+                id,
+                file_path);
+        return it->second;
+    };
+
     /// Parse files "access*.txt" found in the added data paths in the backup.
     for (size_t data_path_index = 0; data_path_index != data_paths_in_backup.size(); ++data_path_index)
     {
@@ -394,12 +412,7 @@ void AccessRestorerFromBackup::loadFromBackup()
 
             for (const auto & [id, entity] : ab.entities)
             {
-                auto it = entity_infos.find(id);
-                if (it == entity_infos.end())
-                {
-                    it = entity_infos.emplace(id, EntityInfo{.id = id, .name = entity->getName(), .type = entity->getType()}).first;
-                }
-                EntityInfo & entity_info = it->second;
+                EntityInfo & entity_info = get_entity_info(id, entity->getName(), entity->getType(), filepath_in_backup);
                 entity_info.entity = entity;
                 entity_info.restore = true;
                 entity_info.data_path_index = data_path_index;
@@ -407,23 +420,13 @@ void AccessRestorerFromBackup::loadFromBackup()
 
             for (const auto & [id, name_and_type] : ab.dependencies)
             {
-                auto it = entity_infos.find(id);
-                if (it == entity_infos.end())
-                {
-                    it = entity_infos.emplace(id, EntityInfo{.id = id, .name = name_and_type.first, .type = name_and_type.second}).first;
-                }
-                EntityInfo & entity_info = it->second;
+                EntityInfo & entity_info = get_entity_info(id, name_and_type.first, name_and_type.second, filepath_in_backup);
                 entity_info.is_dependency = true;
             }
 
             for (const auto & [id, entity] : ab.dependents)
             {
-                auto it = entity_infos.find(id);
-                if (it == entity_infos.end())
-                {
-                    it = entity_infos.emplace(id, EntityInfo{.id = id, .name = entity->getName(), .type = entity->getType()}).first;
-                }
-                EntityInfo & entity_info = it->second;
+                EntityInfo & entity_info = get_entity_info(id, entity->getName(), entity->getType(), filepath_in_backup);
                 if (!entity_info.restore)
                     entity_info.entity = entity;
             }
