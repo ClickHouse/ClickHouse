@@ -597,6 +597,12 @@ struct Operator
     std::string function_name;
 };
 
+/// The starting part of `?:`, `BETWEEN ... AND` or `NOT BETWEEN ... AND`: only its own closing part completes it.
+static bool isStartingPartOfOperator(OperatorType type)
+{
+    return type == OperatorType::StartIf || type == OperatorType::StartBetween || type == OperatorType::StartNotBetween;
+}
+
 template <typename... Args>
 static boost::intrusive_ptr<ASTFunction> makeASTFunction(Operator & op, Args &&... args)
 {
@@ -760,9 +766,7 @@ public:
             ASTPtr function;
 
             // We should not meet the starting part of the operator while finishing an element
-            if (cur_op.type == OperatorType::StartIf ||
-                cur_op.type == OperatorType::StartBetween ||
-                cur_op.type == OperatorType::StartNotBetween)
+            if (isStartingPartOfOperator(cur_op.type))
                 return false;
 
             if (cur_op.type == OperatorType::FinishIf)
@@ -4308,6 +4312,9 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
 
     while (layers.back()->previousPriority() >= op.priority)
     {
+        if (isStartingPartOfOperator(layers.back()->previousType()))
+            return Action::NONE;
+
         ASTPtr function;
         Operator prev_op;
         layers.back()->popOperator(prev_op);
