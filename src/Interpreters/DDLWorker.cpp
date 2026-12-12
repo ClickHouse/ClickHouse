@@ -1,6 +1,8 @@
 
 #include <Access/Common/AccessRightsElement.h>
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
+#include <Common/HiddenSecret.h>
 #include <Common/QueryScope.h>
 #include <Core/ServerSettings.h>
 #include <Core/ServerUUID.h>
@@ -25,6 +27,7 @@
 #include <Parsers/ASTOptimizeQuery.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTQueryWithTableAndOutput.h>
+#include <Parsers/ASTSQLClusterQuery.h>
 #include <Parsers/ASTUpdateQuery.h>
 #include <Parsers/ParserQuery.h>
 #include <Storages/IStorage.h>
@@ -74,9 +77,15 @@ namespace Setting
     extern const SettingsBool throw_on_unsupported_query_inside_transaction;
 }
 
+namespace FailPoints
+{
+    extern const char ddl_worker_quote_entry_query[];
+}
+
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int SYNTAX_ERROR;
     extern const int TIMEOUT_EXCEEDED;
     extern const int UNFINISHED;
     extern const int NOT_A_LEADER;
@@ -262,7 +271,14 @@ DDLTaskPtr DDLWorker::initAndCheckTask(const String & entry_name, String & out_r
 
     auto write_error_status = [&](const String & host_id, const ExecutionStatus & status, const String & reason)
     {
-        LOG_ERROR(log, "Cannot parse DDL task {}: {}. Will try to send error status: {}", entry_name, reason, status.message);
+        /// The error of `CREATE CLUSTER` or `ALTER CLUSTER` can quote `entry.query` with `secret` and `password`.
+        /// Keep it out of the server log; the initiator hides the same text in what it reports
+        /// (see `DDLOnClusterQueryStatusSource::publishedWorkerError`).
+        bool hide_message = task->query
+            && (task->query->as<ASTCreateSQLClusterQuery>() || task->query->as<ASTAlterSQLClusterQuery>())
+            && task->query->hasSecretParts();
+        LOG_ERROR(log, "Cannot parse DDL task {}: {}. Will try to send error status: {}",
+            entry_name, reason, hide_message ? String(HIDDEN_SECRET) : status.message);
         createStatusDirs(entry_path, zookeeper);
         zookeeper->tryCreate(zkutil::joinZooKeeperPath(entry_path, "finished", host_id), status.serializeText(), zkutil::CreateMode::Persistent);
     };
@@ -322,6 +338,15 @@ DDLTaskPtr DDLWorker::initAndCheckTask(const String & entry_name, String & out_r
     {
         /// Stage 3.1: parse query
         task->parseQueryFromEntry(context);
+
+        /// An upgraded worker parses the entry, but an older worker on the same `ON CLUSTER` target
+        /// rejects it and quotes `entry.query` (including `secret` and `password`) in the syntax error
+        /// the initiator reads back. The failpoint writes that shape of status through the parse-failure path.
+        fiu_do_on(FailPoints::ddl_worker_quote_entry_query,
+        {
+            throw Exception(ErrorCodes::SYNTAX_ERROR, "Syntax error: {}", task->entry.query);
+        });
+
         /// Stage 3.2: check cluster and find the host in cluster
         task->setClusterInfo(context, log);
         /// Stage 3.3: output rewritten query back to string

@@ -1,0 +1,8 @@
+-- both spellings find the SQL cluster with two shards
+2
+2
+-- a user without SQL CLUSTER ADMIN creates a Replicated database named like the spelling with the macro
+1
+-- both spellings still find the SQL cluster
+2
+2

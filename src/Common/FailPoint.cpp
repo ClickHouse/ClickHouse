@@ -227,6 +227,12 @@ namespace DB
     PAUSEABLE(smt_create_table_pause_before_replicas_check) \
     PAUSEABLE(storage_kafka_pause_heartbeat_of_first_consumer) \
     PAUSEABLE(dummy_pausable_failpoint) \
+    PAUSEABLE(sql_cluster_create_pause_after_namespace_check) \
+    PAUSEABLE(sql_cluster_create_pause_before_database_guard) \
+    PAUSEABLE_ONCE(distributed_async_insert_batch_pause_after_first_file) \
+    PAUSEABLE_ONCE(distributed_async_insert_queue_pause_after_version_snapshot) \
+    PAUSEABLE_ONCE(distributed_async_insert_queue_pause_in_create_pool) \
+    REGULAR(ddl_worker_quote_entry_query) \
     PAUSEABLE_ONCE(paimon_incremental_read_pause_before_processing_lock) \
     PAUSEABLE_ONCE(paimon_incremental_read_pause_before_watermark_commit) \
     PAUSEABLE(paimon_incremental_read_pause_after_watermark_commit) \
