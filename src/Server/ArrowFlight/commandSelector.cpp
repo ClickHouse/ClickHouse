@@ -556,6 +556,7 @@ static SQLSet commandGetPrimaryKeys(const arrow::flight::protocol::sql::CommandG
     {"File", "TABLE"},
     {"FileLog", "TABLE"},
     {"Filesystem", "TABLE"},
+    {"MMDB", "TABLE"},
     {"GenerateRandom", "TABLE"},
     {"FuzzJSON", "TABLE"},
     {"FuzzQuery", "TABLE"},
