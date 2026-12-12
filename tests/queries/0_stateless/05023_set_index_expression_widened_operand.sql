@@ -12,8 +12,8 @@ INSERT INTO t_widened_operand SELECT number FROM numbers(100) SETTINGS max_inser
 SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0,
     secondary_indices_enable_bulk_filtering = 1, enable_parallel_replicas = 0;
 
--- `t % toInt64(19)` renders as `t MOD 19`, the same name as the index expression, but its result
--- type is UInt64 while the granule holds UInt8.
+-- `t % toInt64(19)` renders as `t MOD 19`, but its result type is UInt64 while the granule holds UInt8.
+-- The index analysis names the constant `_CAST(19, 'Int64')`, so it does not match the index expression.
 SELECT 'index_consulted', countIf(explain LIKE '%Name: t_set%') > 0
 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_widened_operand WHERE t % toInt64(19) = 16);
 

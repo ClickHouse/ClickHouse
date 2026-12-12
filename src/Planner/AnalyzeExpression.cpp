@@ -17,18 +17,11 @@
 #include <Analyzer/UnionNode.h>
 #include <base/find_symbols.h>
 #include <Columns/IColumn.h>
-#include <Columns/ColumnConst.h>
 #include <Common/checkStackSize.h>
-#include <Common/FieldVisitorToString.h>
-#include <Common/quoteString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
-#include <IO/WriteBufferFromString.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/PreparedSets.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsMatcher.h>
@@ -43,12 +36,7 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Planner/Utils.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/FieldToDataType.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ExpressionListParsers.h>
-#include <Parsers/parseQuery.h>
 #include <Storages/ColumnsDescription.h>
-#include <Storages/MergeTree/RPNBuilder.h>
 #include <Storages/StorageDummy.h>
 
 #include <algorithm>
@@ -311,50 +299,16 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     /// `ExpressionAnalyzer` did.
     execution_context->setSetting("rewrite_in_to_join", false);
 
-    /// The Analyzer keeps scalar subqueries in the query tree, while the legacy
-    /// `TreeRewriter` executes them before compiling a standalone expression.
-    /// Do the same on a private AST copy: standalone actions have no surrounding
-    /// query plan that would otherwise evaluate a scalar subquery at execution
-    /// time.  In particular, row-policy actions used below a `Merge` read must
-    /// receive the scalar value rather than a set placeholder.
-    ASTPtr expression_ast_for_analysis = expr_list_ast->clone();
-
-    /// Inline SQL UDFs before that, mirroring `TreeRewriter::normalize`, which expands them ahead of
-    /// `executeScalarSubqueries`.  The Analyzer inlines a SQL UDF only later, in
-    /// `QueryAnalyzer::resolveFunction`, so a scalar subquery hidden inside a UDF body would survive
-    /// the visitor below and reach the DAG as a plain `QueryNode`.  A row policy such as
-    /// `USING udf(x)` with `CREATE FUNCTION udf AS x -> x <= (SELECT max(v) FROM limits)` then filters
-    /// against an unevaluated subquery and silently returns too few rows when the table is read
-    /// through `Merge`.  Callers that store the expanded AST in table metadata (`IndexDescription`,
-    /// `ConstraintsDescription`) inline the UDFs themselves before calling here; the pass is
-    /// idempotent, and callers that receive the expression outside DDL have no other chance.
-    if (!UserDefinedSQLFunctionFactory::instance().empty())
-        UserDefinedSQLFunctionVisitor::visit(expression_ast_for_analysis, execution_context);
-
-    Scalars scalars;
-    Scalars local_scalars;
-    ExecuteScalarSubqueriesMatcher::Data scalar_subquery_data{
-        WithContext{execution_context},
-        0,
-        scalars,
-        local_scalars,
-        false,
-        false,
-        false,
-        std::nullopt};
-    ExecuteScalarSubqueriesVisitor(scalar_subquery_data).visit(expression_ast_for_analysis);
-
-    if (execution_context->hasQueryContext())
-    {
-        for (const auto & scalar : scalars)
-            execution_context->getQueryContext()->addScalar(scalar.first, scalar.second);
-    }
+    /// The analyzer runs the scalar subqueries of the expression (also the ones in the bodies of SQL UDFs, which it inlines first),
+    /// because standalone actions have no query plan that would compute them later. `EXISTS` would also run as a scalar
+    /// subquery and become a constant, which a key does not allow, so keep it as `IN` with a set, as `ExpressionAnalyzer` did.
+    execution_context->setSetting("execute_exists_as_scalar_subquery", false);
 
     /// Analyze over the referenced columns only.  The suggestions for a typo still come from every
     /// available column, as they would if the expression were analyzed over all of them.
     NamesAndTypesList columns_for_dummy;
     const NamesAndTypesList * typo_correction_columns = nullptr;
-    if (auto referenced_columns = getReferencedColumns(*expression_ast_for_analysis, available_columns))
+    if (auto referenced_columns = getReferencedColumns(*expr_list_ast, available_columns))
     {
         typo_correction_columns = &available_columns;
 
@@ -402,7 +356,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
         storage->setInMemoryMetadata(metadata_without_virtuals);
     }
 
-    QueryTreeNodePtr fake_table_expression = std::make_shared<TableNode>(storage, execution_context);
+    auto fake_table_expression = std::make_shared<TableNode>(storage, execution_context);
 
     auto global_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
     auto planner_context = std::make_shared<PlannerContext>(execution_context, global_planner_context, SelectQueryOptions{});
@@ -412,31 +366,14 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     const StoragePtr view_source = getViewSourceIfRead(execution_context, /* reads_view_source */ true);
 
     QueryAnalyzer analyzer(
-        /* only_analyze */ true, /* positional_arguments_already_resolved */ false, /* replaced_storage */ nullptr,
+        /* only_analyze */ false, /* positional_arguments_already_resolved */ false, /* replaced_storage */ nullptr,
         /* view_source_in_subqueries */ view_source != nullptr,
         /* allow_compound_table_identifier_qualification */ true, identifier_typo_hint_columns, typo_correction_columns);
 
-    auto query_node = std::make_shared<QueryNode>(execution_context);
-
-    /// Analyzer error messages end with `In scope {}`, formatting the scope node - which here is the
-    /// synthetic `SELECT ... FROM _analyze_expression_db._analyze_expression_table` wrapper built
-    /// above. Reporting it would expose an internal name in a user-facing DDL error such as
-    /// `ALTER TABLE t ADD INDEX i ix TYPE minmax GRANULARITY 1`. The scope of a standalone
-    /// expression is the expression itself, so make `formatASTForErrorMessage` print that instead
-    /// (it prefers the original AST when one is set). Use the AST as the user wrote it, before UDF
-    /// inlining and scalar subquery substitution above rewrote a private copy of it.
-    query_node->setOriginalAST(expr_list_ast);
-
-    auto expression_list = buildQueryTree(expression_ast_for_analysis, execution_context);
-
-    query_node->getProjectionNode() = expression_list;
-    query_node->getJoinTreeNode() = fake_table_expression;
-
-    QueryTreeNodePtr query_tree = query_node;
-    analyzer.resolve(query_tree, nullptr, execution_context);
-
-    query_node = std::static_pointer_cast<QueryNode>(query_tree);
-    expression_list = query_node->getProjectionNode();
+    /// The expression is resolved over the table without a `SELECT` around it, so the analyzer reports errors in the scope
+    /// of the expression as the user wrote it.
+    auto expression_list = buildQueryTree(expr_list_ast, execution_context);
+    analyzer.resolve(expression_list, fake_table_expression, execution_context);
 
     AssertNoAggregatesOrWindowsVisitor().visit(expression_list);
 
@@ -619,84 +556,17 @@ static void sortNodesByAvailableColumnsOrder(
         });
 }
 
-/// The AST-style name of a constant: its literal spelling if a literal with this spelling has the
-/// type of the constant, e.g. `1` for `1_UInt8`. Otherwise the spelling alone would not identify
-/// the constant - `toUInt128(1)` is printed as `'1'`, a `String` - so name it as a `_CAST` of
-/// the spelling to its type, which keeps a typed key subexpression from matching a predicate over
-/// another type.
-static String getConstantASTName(const ColumnConst & constant, const DataTypePtr & type)
-{
-    Field field = constant.getField();
-    String spelling = applyVisitor(FieldVisitorToString(), field);
-
-    ParserExpression parser;
-    const char * begin = spelling.data();
-    String error_message;
-    ASTPtr ast = tryParseQuery(
-        parser, begin, spelling.data() + spelling.size(), error_message, /*hilite=*/ false, "constant", /*allow_multi_statements=*/ false,
-        /*max_query_size=*/ 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, /*skip_insignificant=*/ true);
-    if (const auto * literal = ast ? ast->as<ASTLiteral>() : nullptr)
-    {
-        if (applyVisitor(FieldToDataType(), literal->value)->equals(*type))
-            return spelling;
-    }
-
-    return "_CAST(" + spelling + ", " + quoteString(type->getName()) + ")";
-}
-
-/// Apply the `add_aliases=false` post-processing branch in place: rebuild constant
-/// and function `result_name`s in AST style (so KeyCondition can match subexpression
-/// names against WHERE clause names), override top-level output names from
+/// Apply the `add_aliases=false` post-processing branch in place: override top-level output names from
 /// `ast_column_names`, and append source columns to outputs (matching the old
-/// `ExpressionAnalyzer::getActions(false, false)` behavior).
+/// `ExpressionAnalyzer::getActions(false, false)` behavior). The intermediate nodes keep the names
+/// of `PlannerActionsVisitor`, e.g. `plus(x, 1_UInt8)`: index analysis names the key nodes itself,
+/// see `getKeyNodeNameForIndexAnalysis`.
 static void applyASTNamingAndAppendSourceColumns(
-    ActionsDAG & actions, const std::vector<String> & ast_column_names, const NamesAndTypesList & available_columns, const ContextPtr & context)
+    ActionsDAG & actions, const std::vector<String> & ast_column_names, const NamesAndTypesList & available_columns)
 {
     auto & outputs = actions.getOutputs();
 
-    /// Rename constant and function nodes to match AST naming conventions.
-    /// PlannerActionsVisitor names constants with type suffixes (e.g. "1_UInt8")
-    /// while the old ExpressionAnalyzer used AST-based names (e.g. "1").
-    /// KeyCondition matches key subexpression names against WHERE clause names
-    /// derived from ASTs, so intermediate nodes must use AST-compatible naming.
-    /// Process in topological order (getNodes() returns leaves first) so that
-    /// function node names are rebuilt from already-renamed children.
-    for (const auto & node : actions.getNodes())
-    {
-        /// A lambda - a capture function or a constant-folded one (a `ColumnFunction`, which holds only its
-        /// captured values, not its body) - is named `lambda(tuple(args), body)`, the way `KeyCondition`
-        /// names the same lambda in the query, so a key subexpression with a lambda
-        /// (`xxHash64(arrayMap(x -> x + 1, arr))`) still matches the predicate.
-        if ((node.type == ActionsDAG::ActionType::COLUMN || node.type == ActionsDAG::ActionType::FUNCTION)
-            && node.result_type && WhichDataType(node.result_type).isFunction())
-        {
-            const_cast<ActionsDAG::Node &>(node).result_name = RPNBuilderTreeNode(&node, context).getColumnName();
-        }
-        else if (node.type == ActionsDAG::ActionType::COLUMN
-            && node.column && isColumnConst(*node.column)
-            && (!node.result_type || node.result_type->getTypeId() != TypeIndex::Set))
-        {
-            const auto & constant = assert_cast<const ColumnConst &>(*node.column);
-            const_cast<ActionsDAG::Node &>(node).result_name = getConstantASTName(constant, node.result_type);
-        }
-        else if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base)
-        {
-            WriteBufferFromOwnString buf;
-            buf << node.function_base->getName() << '(';
-            for (size_t i = 0; i < node.children.size(); ++i)
-            {
-                if (i > 0)
-                    buf << ", ";
-                buf << node.children[i]->result_name;
-            }
-            buf << ')';
-            const_cast<ActionsDAG::Node &>(node).result_name = buf.str();
-        }
-    }
-
-    /// Rename outputs to match AST column names (overrides the above for
-    /// top-level expressions where AST formatting may differ from the
-    /// recursive function-name rebuild).
+    /// Rename outputs to match AST column names.
     ///
     /// An output can be an input node itself (e.g. a SQL UDF `x -> x` applied to a column) or
     /// a node shared by several outputs. Renaming such a node in place would change the
@@ -858,7 +728,7 @@ ActionsDAG analyzeExpressionToActionsDAG(
     }
     else
     {
-        applyASTNamingAndAppendSourceColumns(actions, ast_column_names, available_columns, context);
+        applyASTNamingAndAppendSourceColumns(actions, ast_column_names, available_columns);
     }
 
     return std::move(actions);
@@ -937,7 +807,7 @@ AnalyzedExpressionWithSampleBlock analyzeExpressionToActionsAndSampleBlock(
     /// Apply AST-style intermediate renaming and append source columns to outputs
     /// so the resulting `ExpressionActions` matches the legacy
     /// `ExpressionAnalyzer::getActions(false, false)` shape.
-    applyASTNamingAndAppendSourceColumns(actions, names_no_aliases, available_columns, context);
+    applyASTNamingAndAppendSourceColumns(actions, names_no_aliases, available_columns);
 
     AnalyzedExpressionWithSampleBlock result;
     result.expression = std::make_shared<ExpressionActions>(std::move(actions), ExpressionActionsSettings(context, compile_expressions));
