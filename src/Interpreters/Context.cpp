@@ -2867,6 +2867,8 @@ RowPolicyFilterPtr Context::getRowPolicyFilter(const String & database, const St
 
 std::shared_ptr<const EnabledQuota> Context::getQuota() const
 {
+    if (quota_accounted_by_caller)
+        return nullptr;
     return getAccess()->getQuota();
 }
 

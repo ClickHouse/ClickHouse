@@ -1,0 +1,11 @@
+asynchronous: 4 rows into the table and 2 rows into the view
+inserted
+synchronous: the same
+inserted
+the key, written_rows, written_bytes
+a	6	48
+s	6	48
+the rows of the view count: one more row exceeds the limit of 6 rows
+QUOTA_EXCEEDED
+QUOTA_EXCEEDED
+rows:	8	4

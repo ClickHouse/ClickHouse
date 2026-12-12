@@ -866,20 +866,12 @@ static bool chargesExemptQueryProfileEvents(const QueryStatusPtr & process_list_
 }
 
 /// Whether the query is charged against the quotas over profile events. Like the predefined `errors`
-/// counter, only the outer query of an internal one is, with one exception: the deferred flush of
-/// asynchronous inserts, which is internal but runs on behalf of the user who submitted the inserts
-/// and under their quota (it charges the predefined `written_bytes` as well).
-static bool chargesQuotaProfileEvents(const ASTPtr & query_ast, bool internal)
+/// counter, only the outer query of an internal one is. The deferred flush of asynchronous inserts is
+/// internal, and its context has no quota: `AsynchronousInsertQueue` charges what the flush did to the
+/// quotas of the queries that submitted the inserts (see `AsynchronousInsertQueue::chargeFlushToQuotas`).
+static bool chargesQuotaProfileEvents(bool internal)
 {
-    return !internal || isAsyncInsertFlush(query_ast);
-}
-
-/// The normalized query hash the quotas of a query are charged by. For the deferred flush of asynchronous inserts,
-/// it is the hash of the submitted inserts the quotas keyed by `normalized_query_hash` were checked against, which
-/// `AsynchronousInsertQueue` sets in the context, rather than the hash of the flush's own statement.
-static UInt64 quotaNormalizedQueryHash(const ASTPtr & query_ast, const ContextPtr & context, UInt64 normalized_query_hash)
-{
-    return isAsyncInsertFlush(query_ast) ? context->getNormalizedQueryHash() : normalized_query_hash;
+    return !internal;
 }
 
 /// A flush of asynchronous inserts run by a query (`SYSTEM FLUSH ASYNC INSERT QUEUE t`) has its thread group nested in
@@ -1201,12 +1193,13 @@ void logQueryFinish(
     auto query_pipeline_finalized_info = finalizeQueryPipelineBeforeLogging(std::move(query_pipeline), query_result_cache_usage, pulling_pipeline, context);
     logQueryFinishImpl(elem, context, query_ast, query_pipeline_finalized_info, pulling_pipeline, query_span, query_result_cache_usage, internal, log_as_internal, time_now);
 
-    /// The queries finished here (the deferred flush of asynchronous inserts, the tasks of a distributed
-    /// plan, refreshes of materialized views) are not run by `executeQuery`, whose finish callback charges
-    /// the quotas over profile events for the other queries, so they are charged here, by the same rule
-    /// as on the exception path (`logQueryException`); the counters have been finalized above.
-    if (chargesQuotaProfileEvents(query_ast, internal))
-        usedQuotaProfileEvents(context->getQuota(), context->getProcessListElementSafe(), quotaNormalizedQueryHash(query_ast, context, elem.normalized_query_hash));
+    /// The queries finished here (the tasks of a distributed plan, refreshes of materialized views) are not
+    /// run by `executeQuery`, whose finish callback charges the quotas over profile events for the other
+    /// queries, so they are charged here, by the same rule as on the exception path (`logQueryException`);
+    /// the counters have been finalized above. The deferred flush of asynchronous inserts is finished here
+    /// too, but it is internal and is charged by `AsynchronousInsertQueue` (see `chargesQuotaProfileEvents`).
+    if (chargesQuotaProfileEvents(internal))
+        usedQuotaProfileEvents(context->getQuota(), context->getProcessListElementSafe(), elem.normalized_query_hash);
     excludeFromOuterQueryQuota(query_ast, context->getProcessListElementSafe());
 }
 
@@ -1296,8 +1289,8 @@ void logQueryException(
     /// A query exempt from quotas (see `IInterpreter::ignoreQuota`) is not charged. This goes after
     /// `addStatusInfoToQueryLogElement`, which increments the time-based events (`QueryTimeMicroseconds`
     /// and friends), so that they are charged as on the success path.
-    if (charge_quota_profile_events && chargesQuotaProfileEvents(query_ast, internal))
-        usedQuotaProfileEvents(context->getQuota(), process_list_elem, quotaNormalizedQueryHash(query_ast, context, elem.normalized_query_hash));
+    if (charge_quota_profile_events && chargesQuotaProfileEvents(internal))
+        usedQuotaProfileEvents(context->getQuota(), process_list_elem, elem.normalized_query_hash);
     excludeFromOuterQueryQuota(query_ast, process_list_elem);
     logQueryMetricLogFinish(context, internal, elem.client_info.current_query_id, time_now, info);
 
@@ -1353,9 +1346,8 @@ void logExceptionBeforeStart(
     /// Exception before the query execution.
     /// A query exempt from quotas (see `IInterpreter::ignoreQuota`) is not charged.
     auto quota = context->getQuota();
-    const UInt64 quota_normalized_query_hash = quotaNormalizedQueryHash(ast, context, normalized_query_hash);
     if (quota && charge_quota)
-        quota->usedForQuery(quota_normalized_query_hash, QuotaType::ERRORS, 1, /* check_exceeded = */ false);
+        quota->usedForQuery(normalized_query_hash, QuotaType::ERRORS, 1, /* check_exceeded = */ false);
 
     const Settings & settings = context->getSettingsRef();
 
@@ -1466,14 +1458,14 @@ void logExceptionBeforeStart(
     }
 
     /// After `addStatusInfoToQueryLogElement`, so that the time-based events it increments are charged too.
-    if ((charge_quota || chargesExemptQueryProfileEvents(process_list_elem)) && chargesQuotaProfileEvents(ast, internal))
+    if ((charge_quota || chargesExemptQueryProfileEvents(process_list_elem)) && chargesQuotaProfileEvents(internal))
     {
         if (process_list_elem)
-            usedQuotaProfileEvents(quota, process_list_elem, quota_normalized_query_hash);
+            usedQuotaProfileEvents(quota, process_list_elem, normalized_query_hash);
         else if (quota && quota->hasProfileEventLimits())
         {
             auto failed_query_snapshot = get_counters_before_registration();
-            quota->usedProfileEvents(quota_normalized_query_hash, {&failed_query_snapshot}, /* check_exceeded = */ false);
+            quota->usedProfileEvents(normalized_query_hash, {&failed_query_snapshot}, /* check_exceeded = */ false);
         }
     }
     if (process_list_elem)

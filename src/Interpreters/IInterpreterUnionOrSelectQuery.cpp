@@ -128,12 +128,10 @@ StorageLimits IInterpreterUnionOrSelectQuery::getStorageLimits(const Context & c
 
 void IInterpreterUnionOrSelectQuery::setQuota(QueryPipeline & pipeline) const
 {
-    std::shared_ptr<const EnabledQuota> quota;
-
+    /// A pipeline exempt from the quota is not given one at all, so that it is not charged by the caller either
+    /// (see `QueryPipeline::setQuota`).
     if (!options.ignore_quota && (options.to_stage == QueryProcessingStage::Complete))
-        quota = context->getQuota();
-
-    pipeline.setQuota(quota);
+        pipeline.setQuota(context->getQuota());
     pipeline.setNormalizedQueryHash(context->getNormalizedQueryHash());
 }
 

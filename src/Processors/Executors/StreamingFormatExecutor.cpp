@@ -81,6 +81,21 @@ MutableColumns StreamingFormatExecutor::getResultColumns()
     return ret_columns;
 }
 
+size_t StreamingFormatExecutor::getResultBytes() const
+{
+    size_t res = 0;
+    for (const auto & column : result_columns)
+        res += column->byteSize();
+    return res;
+}
+
+void StreamingFormatExecutor::rollbackLastExecute()
+{
+    /// `execute` moves the checkpoints to the state of the columns before it reads anything.
+    for (size_t i = 0; i < result_columns.size(); ++i)
+        result_columns[i]->rollback(*checkpoints[i]);
+}
+
 void StreamingFormatExecutor::setQueryParameters(const NameToNameMap & parameters)
 {
     if (!format)

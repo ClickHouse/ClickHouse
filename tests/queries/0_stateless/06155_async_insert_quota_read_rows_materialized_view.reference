@@ -1,0 +1,8 @@
+the scalar subquery exceeds the limit of 10 rows to read
+QUOTA_EXCEEDED
+QUOTA_EXCEEDED
+the rows of the scalar subquery are charged in both cases
+2	1
+rows:	2	0
+one flush for two buckets: both are charged, the one with more rows more
+2	1	1

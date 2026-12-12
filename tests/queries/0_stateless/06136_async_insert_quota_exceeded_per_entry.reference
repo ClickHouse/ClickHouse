@@ -1,0 +1,14 @@
+the insert of the client b exceeds the bucket of b
+a: inserted
+b: QUOTA_EXCEEDED
+c: inserted
+[1,2,6]
+the bucket of b is exhausted, the insert of a exceeds the bucket of a, the bucket of c has room for one row
+a: QUOTA_EXCEEDED
+b: QUOTA_EXCEEDED
+c: inserted
+[1,2,6,9]
+the key, written_rows
+a	3
+b	3
+c	2

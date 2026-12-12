@@ -36,6 +36,13 @@ public:
         process_elem = elem;
     }
 
+    /// The quota of the context is accounted by the caller (see `Context::setQuotaAccountedByCaller`), so there
+    /// is no `quota` to charge: what is written is added to the counters of the query for the caller instead.
+    void setQuotaAccountedByCaller(bool value)
+    {
+        quota_accounted_by_caller = value;
+    }
+
     void onConsume(Chunk chunk) override;
     GenerateResult onGenerate() override
     {
@@ -51,6 +58,7 @@ protected:
     /// Quota is used to limit amount of written bytes.
     std::shared_ptr<const EnabledQuota> quota;
     UInt64 normalized_query_hash = 0;
+    bool quota_accounted_by_caller = false;
     Chunk cur_chunk;
 };
 

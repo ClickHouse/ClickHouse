@@ -71,6 +71,10 @@ public:
     /// an overflow of one counter does not leave the others underreported for the same chunk of work.
     void usedForQuery(UInt64 normalized_query_hash, std::initializer_list<std::pair<QuotaType, QuotaValue>> usages, bool check_exceeded = true) const;
 
+    /// Returns whether no quota governs this user/context, so there is nothing to track and nothing to check.
+    /// This is a single atomic flag maintained by `QuotaCache`, the one the tracking functions start with.
+    [[nodiscard]] bool isEmpty() const { return empty.load(); }
+
     /// Returns whether any of the governing quotas defines a limit over a profile event.
     /// This is a single atomic flag maintained by `QuotaCache`, so the check is cheap; callers
     /// use it to avoid taking a snapshot of the query's profile events counters when no quota
@@ -110,6 +114,12 @@ public:
 
     /// Returns whether any of the governing quotas is keyed by `normalized_query_hash`, i.e. whether its bucket depends on the query.
     bool isKeyedByNormalizedQueryHash() const;
+
+    /// Returns whether the query with `normalized_query_hash` in this context is charged to exactly the same buckets
+    /// as the query with `other_normalized_query_hash` in the context of `other`, and there is at least one of them.
+    /// The quota objects of two contexts can differ by what none of the governing quotas is keyed by (e.g. the client
+    /// key under a quota keyed by the user name), and still charge the same buckets.
+    bool chargesSameBucketsAs(UInt64 normalized_query_hash, const EnabledQuota & other, UInt64 other_normalized_query_hash) const;
 
     /// Same as `checkExceeded(quota_type)`, but for `NORMALIZED_QUERY_HASH` quotas the check is
     /// performed against the intervals resolved for `normalized_query_hash`.
