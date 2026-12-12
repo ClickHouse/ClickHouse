@@ -15,6 +15,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/assert_cast.h>
 #include <Common/HashTable/Hash.h>
+#include <base/arithmeticOverflow.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <algorithm>
@@ -46,7 +47,7 @@ namespace
     /// still needs them. The filtered column is written back to `nested`, which is never left moved-from:
     /// the temporary array is allocated (empty) before `nested` is consumed, the restoration guard exists
     /// before `IColumn::mutate` releases the slot, and handing the result over to the temporary cannot throw.
-    void filterNestedArrayElements(ColumnPtr & nested, const ColumnPtr & offsets, const IColumn::Filter & filt)
+    void filterNestedArrayElements(ColumnPtr & nested, const ColumnPtr & offsets, IColumn::FilterView filt)
     {
         auto temporary = ColumnArray::create(nested->cloneEmpty(), ColumnArray::ColumnOffsets::create());
         temporary->getOffsetsPtr() = IColumn::mutate(offsets);
@@ -64,6 +65,198 @@ namespace
   * will take less than 500ms on your machine.
   */
 static constexpr size_t max_array_size_as_field = 1000000;
+
+static constexpr size_t max_average_array_size_to_gather = 2;
+static constexpr size_t max_elements_to_gather_at_once = 65536;
+/// From about this many elements per range, one `insertRangeFrom` per range of consecutive rows is cheaper than gathering the elements.
+static constexpr size_t RANGE_COPY_MIN_ELEMENTS_PER_RANGE = 8;
+
+namespace
+{
+
+/// Gathers `limit` rows of an array column, the row `i` of the result is the row `source_row(i)` of the column.
+/// `source_row` is called with non-decreasing `i` in each of the passes over the rows, and every pass starts from 0.
+template <typename SourceRow>
+ColumnPtr gatherArrayRows(
+    const IColumn & data, ColumnArray::OffsetsView offsets, size_t limit, bool for_replication, SourceRow && source_row)
+{
+    if (limit == 0)
+        return ColumnArray::create(data.cloneEmpty());
+
+    auto offset_at = [&](size_t row) -> size_t { return offsets[static_cast<ssize_t>(row) - 1]; };
+    auto size_at = [&](size_t row) -> size_t { return offsets[row] - offsets[static_cast<ssize_t>(row) - 1]; };
+
+    auto res_offsets_column = ColumnArray::ColumnOffsets::create(limit);
+    ColumnArray::Offsets & res_offsets = res_offsets_column->getData();
+    ColumnArray::Offset total_size = 0;
+    /// Raw pointers, so the stores do not reload the data pointer of `res_offsets`.
+    ColumnArray::Offset * res_offsets_data = res_offsets.data();
+    const ColumnArray::Offset * offsets_data = offsets.data();
+    for (size_t i = 0; i < limit; ++i)
+    {
+        const size_t row = source_row(i);
+        if (common::addOverflow(total_size, offsets_data[row] - offsets_data[static_cast<ssize_t>(row) - 1], total_size))
+            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large total size of arrays: the number of elements overflows");
+        res_offsets_data[i] = total_size;
+    }
+    const size_t current_offset = total_size;
+
+    /// Writes the positions of the elements of the result rows [begin, end) to `out`.
+    auto fill_nested_indexes = [&]<typename Index>(size_t begin, size_t end, Index * out)
+    {
+        for (size_t i = begin; i < end; ++i)
+        {
+            const size_t row = source_row(i);
+            const size_t offset = offsets_data[static_cast<ssize_t>(row) - 1];
+            const size_t size = offsets_data[row] - offset;
+            if (size == 1)
+            {
+                *out++ = static_cast<Index>(offset);
+                continue;
+            }
+            for (size_t j = 0; j < size; ++j)
+                out[j] = static_cast<Index>(offset + j);
+            out += size;
+        }
+    };
+
+    /// Fixed-size elements of consecutive source rows are copied as one range each into the exactly reserved result.
+    if (current_offset != 0 && data.isFixedAndContiguous())
+    {
+        size_t num_ranges = 1;
+        size_t prev_row = source_row(0);
+        for (size_t i = 1; i < limit; ++i)
+        {
+            const size_t row = source_row(i);
+            num_ranges += row != prev_row + 1;
+            prev_row = row;
+        }
+
+        if (current_offset / num_ranges >= RANGE_COPY_MIN_ELEMENTS_PER_RANGE)
+        {
+            auto res_data = data.cloneEmpty();
+            res_data->reserve(current_offset);
+            for (size_t i = 0; i < limit;)
+            {
+                const size_t first_row = source_row(i);
+                size_t last_row = first_row;
+                size_t j = i + 1;
+                for (; j < limit; ++j)
+                {
+                    const size_t row = source_row(j);
+                    if (row != last_row + 1)
+                        break;
+                    last_row = row;
+                }
+                res_data->insertRangeFrom(data, offset_at(first_row), offsets[last_row] - offset_at(first_row));
+                i = j;
+            }
+            return ColumnArray::create(std::move(res_data), std::move(res_offsets_column));
+        }
+    }
+
+    /// Copying a row as one range beats gathering its elements unless rows are tiny.
+    if (for_replication && current_offset > limit * max_average_array_size_to_gather)
+    {
+        auto res_data = data.cloneEmpty();
+        for (size_t i = 0; i < limit; ++i)
+        {
+            const size_t row = source_row(i);
+            res_data->insertRangeFrom(data, offset_at(row), size_at(row));
+        }
+        return ColumnArray::create(std::move(res_data), std::move(res_offsets_column));
+    }
+
+    /// A replicated `LowCardinality` copies only the used values, not a dictionary shared with the source.
+    bool copy_dictionaries = false;
+    if (for_replication)
+    {
+        copy_dictionaries = data.lowCardinality();
+        data.forEachSubcolumnRecursively([&](const IColumn & subcolumn) { copy_dictionaries |= subcolumn.lowCardinality(); });
+    }
+
+    if (current_offset == 0)
+        return ColumnArray::create(data.cloneEmpty(), std::move(res_offsets_column));
+
+    /// Gathers with an index of `Index`, the smallest type that holds the positions in `data`.
+    auto gather = [&]<typename Index>() -> ColumnPtr
+    {
+        /// One `index` sizes the result exactly. In replication, only for elements much wider than the index.
+        const size_t min_element_bytes = for_replication ? 4 * sizeof(UInt64) : sizeof(UInt64);
+        if (!copy_dictionaries && ((!for_replication && data.lowCardinality()) || data.byteSize() > data.size() * min_element_bytes))
+        {
+            auto nested_indexes_column = ColumnVector<Index>::create(current_offset);
+            fill_nested_indexes(0, limit, nested_indexes_column->getData().data());
+            return ColumnArray::create(data.index(*nested_indexes_column, current_offset), std::move(res_offsets_column));
+        }
+
+        /// Do not `mutate` a chunk: it shares parts of `data`, like a `LowCardinality` dictionary, which would be copied whole.
+        /// Clone the first chunk, not `data`: for `Dynamic` an empty clone of `data` is as deep as the data.
+        ColumnPtr first_part;
+        MutableColumnPtr res_data;
+        auto get_res_data = [&]() -> IColumn &
+        {
+            if (!res_data)
+            {
+                res_data = first_part ? first_part->cloneEmpty() : data.cloneEmpty();
+                if (first_part)
+                    res_data->insertRangeFrom(*first_part, 0, first_part->size());
+                first_part = nullptr;
+            }
+            return *res_data;
+        };
+        auto append = [&](ColumnPtr part)
+        {
+            if (!res_data && !first_part)
+                first_part = std::move(part);
+            else
+                get_res_data().insertRangeFrom(*part, 0, part->size());
+        };
+
+        auto nested_indexes_column = ColumnVector<Index>::create(std::min(current_offset, max_elements_to_gather_at_once));
+        Index * nested_indexes = nested_indexes_column->getData().data();
+
+        size_t begin = 0;
+        while (begin < limit)
+        {
+            const size_t chunk_start = res_offsets[static_cast<ssize_t>(begin) - 1];
+            const size_t end = std::upper_bound(
+                res_offsets.begin() + begin, res_offsets.begin() + limit, chunk_start + max_elements_to_gather_at_once) - res_offsets.begin();
+
+            if (end == begin)
+            {
+                const size_t row = source_row(begin);
+                get_res_data().insertRangeFrom(data, offset_at(row), size_at(row));
+                ++begin;
+                continue;
+            }
+
+            const size_t chunk_size = res_offsets[end - 1] - chunk_start;
+            if (chunk_size != 0)
+            {
+                fill_nested_indexes(begin, end, nested_indexes);
+                append(data.index(*nested_indexes_column, chunk_size));
+            }
+            begin = end;
+        }
+
+        if (first_part && !copy_dictionaries)
+            return ColumnArray::create(first_part, std::move(res_offsets_column));
+        get_res_data();
+        return ColumnArray::create(std::move(res_data), std::move(res_offsets_column));
+    };
+
+    const size_t data_size = data.size();
+    if (data_size <= std::numeric_limits<UInt8>::max())
+        return gather.template operator()<UInt8>();
+    if (data_size <= std::numeric_limits<UInt16>::max())
+        return gather.template operator()<UInt16>();
+    if (data_size <= std::numeric_limits<UInt32>::max())
+        return gather.template operator()<UInt32>();
+    return gather.template operator()<UInt64>();
+}
+
+}
 
 
 ColumnArray::ColumnArray(MutableColumnPtr && nested_column, MutableColumnPtr && offsets_column)
@@ -460,6 +653,9 @@ void ColumnArray::doInsertFrom(const IColumn & src_, size_t n)
     size_t size = src.sizeAt(n);
     size_t offset = src.offsetAt(n);
 
+    if (size > std::numeric_limits<Offset>::max() - getOffsets().back())
+        throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many elements in array column: {} + {}", getOffsets().back(), size);
+
     getData().insertRangeFrom(src.getData(), offset, size);
     getOffsets().push_back(getOffsets().back() + size);
 }
@@ -664,7 +860,7 @@ void ColumnArray::reserve(size_t n)
 
 size_t ColumnArray::capacity() const
 {
-    return getOffsets().capacity();
+    return getOffsetsColumn().capacity();
 }
 
 void ColumnArray::prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr> & source_columns, size_t factor)
@@ -732,7 +928,7 @@ size_t ColumnArray::byteSizeAt(size_t n) const
 
 size_t ColumnArray::allocatedBytes() const
 {
-    return getData().allocatedBytes() + getOffsets().allocated_bytes();
+    return getData().allocatedBytes() + getOffsetsColumn().allocatedBytes();
 }
 
 
@@ -748,8 +944,8 @@ bool ColumnArray::hasEqualOffsets(const ColumnArray & other) const
     if (offsets == other.offsets)
         return true;
 
-    const Offsets & offsets1 = getOffsets();
-    const Offsets & offsets2 = other.getOffsets();
+    OffsetsView offsets1 = getOffsets();
+    OffsetsView offsets2 = other.getOffsets();
     return offsets1.size() == offsets2.size()
         && (offsets1.empty() || 0 == memcmp(offsets1.data(), offsets2.data(), sizeof(offsets1[0]) * offsets1.size()));
 }
@@ -797,12 +993,15 @@ void ColumnArray::doInsertRangeFrom(const IColumn & src, size_t start, size_t le
     size_t nested_length = src_concrete.getOffsets()[static_cast<ssize_t>(start + length) - 1] - nested_offset;
 
     Offsets & cur_offsets = getOffsets();
+    if (nested_length > std::numeric_limits<Offset>::max() - cur_offsets.back())
+        throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many elements in array column: {} + {}", cur_offsets.back(), nested_length);
+
     /// Reserve offsets before to make it more exception safe (in case of MEMORY_LIMIT_EXCEEDED)
     cur_offsets.reserve(cur_offsets.size() + length);
 
     getData().insertRangeFrom(src_concrete.getData(), nested_offset, nested_length);
 
-    const Offsets & src_offsets = src_concrete.getOffsets();
+    OffsetsView src_offsets = src_concrete.getOffsets();
     if (start == 0 && cur_offsets.empty())
     {
         cur_offsets.assign(src_offsets.begin(), src_offsets.begin() + length);
@@ -834,7 +1033,97 @@ MutableColumnPtr ColumnArray::getDataInRange(size_t start, size_t length) const
 }
 
 
-ColumnPtr ColumnArray::filter(const Filter & filt, ssize_t result_size_hint) const
+void ColumnArray::insertFromEither(
+    const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, IColumn::FilterView condition)
+{
+    /// Above this average number of bytes per row, the elements are copied with one `insertRangeFrom` per row:
+    /// its virtual call is cheap compared with the copy, and the gather below would copy every element three times.
+    static constexpr size_t max_average_bytes_to_gather = 128;
+
+    const ColumnArray & src_true = assert_cast<const ColumnArray &>(src_true_);
+    const ColumnArray & src_false = assert_cast<const ColumnArray &>(src_false_);
+    OffsetsView true_offsets = src_true.getOffsets();
+    OffsetsView false_offsets = src_false.getOffsets();
+
+    const size_t rows = condition.size();
+    const UInt8 * condition_data = condition.data();
+
+    auto true_row = [&](size_t i) -> ssize_t { return src_true_is_const ? 0 : i; };
+    auto false_row = [&](size_t i) -> ssize_t { return src_false_is_const ? 0 : i; };
+
+    Offsets & res_offsets = getOffsets();
+    const size_t old_rows = res_offsets.size();
+    const Offset old_elements = res_offsets[static_cast<ssize_t>(old_rows) - 1];
+    res_offsets.resize(old_rows + rows);
+
+    Offset offset = old_elements;
+    for (size_t i = 0; i < rows; ++i)
+    {
+        const size_t size_true = true_offsets[true_row(i)] - true_offsets[true_row(i) - 1];
+        const size_t size_false = false_offsets[false_row(i)] - false_offsets[false_row(i) - 1];
+        offset += condition_data[i] ? size_true : size_false;
+        res_offsets[old_rows + i] = offset;
+    }
+
+    const size_t elements = offset - old_elements;
+    if (elements == 0)
+        return;
+
+    /// The gather below copies all elements of both sources, a constant source contributes the elements of its row.
+    const size_t true_begin = src_true_is_const ? true_offsets[-1] : 0;
+    const size_t true_end = src_true_is_const ? true_offsets[0] : true_offsets.back();
+    const size_t false_begin = src_false_is_const ? false_offsets[-1] : 0;
+    const size_t false_end = src_false_is_const ? false_offsets[0] : false_offsets.back();
+    const size_t source_elements = true_end - true_begin + false_end - false_begin;
+
+    /// Discarded rows count too: in a `LEFT JOIN` with few matches, the unmatched arrays would be copied only to be dropped.
+    /// The size of a value that is not fixed (`String`, `Array`) is unbounded, so such values are not gathered.
+    if (!getData().valuesHaveFixedSize()
+        || std::max(elements, source_elements) * getData().sizeOfValueIfFixed() > rows * max_average_bytes_to_gather)
+    {
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const ColumnArray & src = condition_data[i] ? src_true : src_false;
+            const ssize_t row = condition_data[i] ? true_row(i) : false_row(i);
+            getData().insertRangeFrom(src.getData(), src.offsetAt(row), src.sizeAt(row));
+        }
+        return;
+    }
+
+    /// The elements of the two sources do not line up with the rows, so the nested column cannot use `insertFromEither`.
+    /// Instead, the elements of both sources are concatenated and the result is gathered from them with `index`: a
+    /// constant number of virtual calls instead of one per row.
+    MutableColumnPtr concatenated = getData().cloneEmpty();
+    concatenated->reserve(source_elements);
+    concatenated->insertRangeFrom(src_true.getData(), true_begin, true_end - true_begin);
+    concatenated->insertRangeFrom(src_false.getData(), false_begin, false_end - false_begin);
+
+    /// Position in `concatenated` of the first element of a row: elements of `src_false` follow those of `src_true`.
+    auto true_start = [&](size_t i) { return true_offsets[true_row(i) - 1] - true_begin; };
+    auto false_start = [&](size_t i) { return false_offsets[false_row(i) - 1] - false_begin + (true_end - true_begin); };
+
+    auto indexes = ColumnUInt64::create(elements);
+    UInt64 * out = indexes->getData().data();
+    for (size_t i = 0; i < rows; ++i)
+    {
+        /// Both are computed so that the select is a `cmov`: a branch on a random condition is mispredicted.
+        const size_t start_if_true = true_start(i);
+        const size_t start_if_false = false_start(i);
+        const size_t start = condition_data[i] ? start_if_true : start_if_false;
+        const size_t size = res_offsets[old_rows + i] - res_offsets[static_cast<ssize_t>(old_rows + i) - 1];
+        for (size_t k = 0; k < size; ++k)
+            out[k] = start + k;
+        out += size;
+    }
+
+    ColumnPtr gathered = concatenated->index(*indexes, 0);
+    if (getData().empty())
+        data = std::move(gathered);
+    else
+        getData().insertRangeFrom(*gathered, 0, elements);
+}
+
+ColumnPtr ColumnArray::filter(FilterView filt, ssize_t result_size_hint) const
 {
     if (typeid_cast<const ColumnUInt8 *>(data.get()))
         return filterNumber<UInt8>(filt, result_size_hint);
@@ -848,6 +1137,8 @@ ColumnPtr ColumnArray::filter(const Filter & filt, ssize_t result_size_hint) con
         return filterNumber<UInt128>(filt, result_size_hint);
     if (typeid_cast<const ColumnUInt256 *>(data.get()))
         return filterNumber<UInt256>(filt, result_size_hint);
+    if (typeid_cast<const ColumnUInt512 *>(data.get()))
+        return filterNumber<UInt512>(filt, result_size_hint);
     if (typeid_cast<const ColumnInt8 *>(data.get()))
         return filterNumber<Int8>(filt, result_size_hint);
     if (typeid_cast<const ColumnInt16 *>(data.get()))
@@ -860,6 +1151,8 @@ ColumnPtr ColumnArray::filter(const Filter & filt, ssize_t result_size_hint) con
         return filterNumber<Int128>(filt, result_size_hint);
     if (typeid_cast<const ColumnInt256 *>(data.get()))
         return filterNumber<Int256>(filt, result_size_hint);
+    if (typeid_cast<const ColumnInt512 *>(data.get()))
+        return filterNumber<Int512>(filt, result_size_hint);
     if (typeid_cast<const ColumnBFloat16 *>(data.get()))
         return filterNumber<BFloat16>(filt, result_size_hint);
     if (typeid_cast<const ColumnFloat32 *>(data.get()))
@@ -874,6 +1167,8 @@ ColumnPtr ColumnArray::filter(const Filter & filt, ssize_t result_size_hint) con
         return filterNumber<Decimal128>(filt, result_size_hint);
     if (typeid_cast<const ColumnDecimal<Decimal256> *>(data.get()))
         return filterNumber<Decimal256>(filt, result_size_hint);
+    if (typeid_cast<const ColumnDecimal<Decimal512> *>(data.get()))
+        return filterNumber<Decimal512>(filt, result_size_hint);
     if (typeid_cast<const ColumnString *>(data.get()))
         return filterString(filt, result_size_hint);
     if (typeid_cast<const ColumnTuple *>(data.get()))
@@ -883,7 +1178,7 @@ ColumnPtr ColumnArray::filter(const Filter & filt, ssize_t result_size_hint) con
     return filterGeneric(filt, result_size_hint);
 }
 
-void ColumnArray::filter(const Filter & filt)
+void ColumnArray::filter(FilterView filt)
 {
     /// `data.get()` from a non-const method goes through `WrappedPtr::operator->` ->
     /// `assumeMutableRef`, which `chassert(use_count() == 1)`. The typeid checks below
@@ -1004,7 +1299,7 @@ void ColumnArray::filter(const Filter & filt)
     filterGeneric(filt);
 }
 
-void ColumnArray::expand(const IColumn::Filter & mask, bool inverted)
+void ColumnArray::expand(IColumn::FilterView mask, bool inverted)
 {
     auto & offsets_data = getOffsets();
     if (mask.size() < offsets_data.size())
@@ -1034,7 +1329,7 @@ void ColumnArray::expand(const IColumn::Filter & mask, bool inverted)
 }
 
 template <typename T>
-ColumnPtr ColumnArray::filterNumber(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnArray::filterNumber(FilterView filt, ssize_t result_size_hint) const
 {
     using ColVecType = ColumnVectorOrDecimal<T>;
 
@@ -1050,7 +1345,7 @@ ColumnPtr ColumnArray::filterNumber(const Filter & filt, ssize_t result_size_hin
     return res;
 }
 
-ColumnPtr ColumnArray::filterString(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnArray::filterString(FilterView filt, ssize_t result_size_hint) const
 {
     size_t col_size = getOffsets().size();
     if (col_size != filt.size())
@@ -1062,9 +1357,9 @@ ColumnPtr ColumnArray::filterString(const Filter & filt, ssize_t result_size_hin
     auto res = ColumnArray::create(data->cloneEmpty());
 
     const ColumnString & src_string = typeid_cast<const ColumnString &>(*data);
-    const ColumnString::Chars & src_chars = src_string.getChars();
-    const Offsets & src_string_offsets = src_string.getOffsets();
-    const Offsets & src_offsets = getOffsets();
+    ColumnString::CharsView src_chars = src_string.getChars();
+    OffsetsView src_string_offsets = src_string.getOffsets();
+    OffsetsView src_offsets = getOffsets();
 
     ColumnString::Chars & res_chars = typeid_cast<ColumnString &>(res->getData()).getChars();
     Offsets & res_string_offsets = typeid_cast<ColumnString &>(res->getData()).getOffsets();
@@ -1118,7 +1413,7 @@ ColumnPtr ColumnArray::filterString(const Filter & filt, ssize_t result_size_hin
     return res;
 }
 
-ColumnPtr ColumnArray::filterGeneric(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnArray::filterGeneric(FilterView filt, ssize_t result_size_hint) const
 {
     size_t size = getOffsets().size();
     if (size != filt.size())
@@ -1163,7 +1458,7 @@ ColumnPtr ColumnArray::filterGeneric(const Filter & filt, ssize_t result_size_hi
     return ColumnArray::create(res_data, std::move(res_offsets_column));
 }
 
-ColumnPtr ColumnArray::filterNullable(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnArray::filterNullable(FilterView filt, ssize_t result_size_hint) const
 {
     if (getOffsets().empty())
         return ColumnArray::create(data);
@@ -1177,7 +1472,7 @@ ColumnPtr ColumnArray::filterNullable(const Filter & filt, ssize_t result_size_h
 
     auto res_null_map = ColumnUInt8::create();
 
-    filterArraysImplOnlyData(nullable_elems.getNullMapData(), getOffsets(), res_null_map->getData(), filt, result_size_hint);
+    filterArraysImplOnlyData<UInt8>(nullable_elems.getNullMapData(), getOffsets(), res_null_map->getData(), filt, result_size_hint);
 
     return ColumnArray::create(
         ColumnNullable::create(
@@ -1186,7 +1481,7 @@ ColumnPtr ColumnArray::filterNullable(const Filter & filt, ssize_t result_size_h
         filtered_offsets);
 }
 
-ColumnPtr ColumnArray::filterTuple(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnArray::filterTuple(FilterView filt, ssize_t result_size_hint) const
 {
     if (getOffsets().empty())
         return ColumnArray::create(data);
@@ -1222,7 +1517,7 @@ ColumnPtr ColumnArray::filterTuple(const Filter & filt, ssize_t result_size_hint
 }
 
 template <typename T>
-void ColumnArray::filterNumber(const Filter & filt)
+void ColumnArray::filterNumber(FilterView filt)
 {
     using ColVecType = ColumnVectorOrDecimal<T>;
 
@@ -1235,7 +1530,7 @@ void ColumnArray::filterNumber(const Filter & filt)
     filterArraysImplInPlace<T>(res_elems, res_offsets, filt);
 }
 
-void ColumnArray::filterString(const Filter & filt)
+void ColumnArray::filterString(FilterView filt)
 {
     size_t col_size = getOffsets().size();
     if (col_size != filt.size())
@@ -1293,7 +1588,7 @@ void ColumnArray::filterString(const Filter & filt)
     getOffsets().resize_assume_reserved(prev_res_array_offset);
 }
 
-void ColumnArray::filterTuple(const Filter & filt)
+void ColumnArray::filterTuple(FilterView filt)
 {
     if (getOffsets().empty())
         return;
@@ -1370,7 +1665,7 @@ void ColumnArray::filterTuple(const Filter & filt)
     res_offsets.resize_assume_reserved(offset_size);
 }
 
-void ColumnArray::filterNullable(const Filter & filt)
+void ColumnArray::filterNullable(FilterView filt)
 {
     if (getOffsets().empty())
         return;
@@ -1427,7 +1722,7 @@ void ColumnArray::filterNullable(const Filter & filt)
     }
 }
 
-void ColumnArray::filterGeneric(const Filter & filt)
+void ColumnArray::filterGeneric(FilterView filt)
 {
     size_t size = getOffsets().size();
     if (size != filt.size())
@@ -1465,7 +1760,7 @@ void ColumnArray::filterGeneric(const Filter & filt)
     res_offsets.resize_assume_reserved(offset_size);
 }
 
-ColumnPtr ColumnArray::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnArray::permute(PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -1476,33 +1771,10 @@ ColumnPtr ColumnArray::index(const IColumn & indexes, size_t limit) const
 }
 
 template <typename T>
-ColumnPtr ColumnArray::indexImpl(const PaddedPODArray<T> & indexes, size_t limit) const
+ColumnPtr ColumnArray::indexImpl(PaddedSpan<const T> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
-    if (limit == 0)
-        return ColumnArray::create(data->cloneEmpty());
-
-    /// Convert indexes to UInt64 in case of overflow.
-    auto nested_indexes_column = ColumnUInt64::create();
-    PaddedPODArray<UInt64> & nested_indexes = nested_indexes_column->getData();
-    nested_indexes.reserve_exact(getOffsets().back());
-
-    auto res_offsets_column = ColumnOffsets::create(limit);
-    Offsets & res_offsets = res_offsets_column->getData();
-    size_t current_offset = 0;
-
-    for (size_t i = 0; i < limit; ++i)
-    {
-        for (size_t j = 0; j < sizeAt(indexes[i]); ++j)
-            nested_indexes.push_back(offsetAt(indexes[i]) + j);
-        current_offset += sizeAt(indexes[i]);
-        res_offsets[i] = current_offset;
-    }
-
-    /// Build the nested result first: an empty clone of `data` copies its whole nested structure, which for
-    /// `Dynamic` is as deep as the data, and every level of this recursion would hold one.
-    ColumnPtr res_data = current_offset != 0 ? data->index(*nested_indexes_column, current_offset) : data->cloneEmpty();
-    return ColumnArray::create(res_data, std::move(res_offsets_column));
+    return gatherArrayRows(*data, getOffsets(), limit, /*for_replication=*/ false, [&](size_t i) -> size_t { return indexes[i]; });
 }
 
 INSTANTIATE_INDEX_IMPL(ColumnArray)
@@ -1607,10 +1879,15 @@ ColumnPtr ColumnArray::compress(bool force_compression) const
         std::move(parts));
 }
 
-ColumnPtr ColumnArray::replicate(const Offsets & replicate_offsets) const
+ColumnPtr ColumnArray::replicate(OffsetsView replicate_offsets) const
 {
     if (replicate_offsets.empty() || replicate_offsets.back() == 0)
         return cloneEmpty();
+
+    /// All arrays are empty, as in a default value materialized from a `ColumnConst`: the result is `replicate_offsets.back()`
+    /// empty arrays and no element is copied. The size check keeps a mismatch on the path below, which reports it.
+    if (size() == replicate_offsets.size() && data->empty())
+        return ColumnArray::create(data->cloneEmpty(), ColumnOffsets::create(replicate_offsets.back(), 0));
 
     if (typeid_cast<const ColumnUInt8 *>(data.get()))
         return replicateNumber<UInt8>(replicate_offsets);
@@ -1624,6 +1901,8 @@ ColumnPtr ColumnArray::replicate(const Offsets & replicate_offsets) const
         return replicateNumber<UInt128>(replicate_offsets);
     if (typeid_cast<const ColumnUInt256 *>(data.get()))
         return replicateNumber<UInt256>(replicate_offsets);
+    if (typeid_cast<const ColumnUInt512 *>(data.get()))
+        return replicateNumber<UInt512>(replicate_offsets);
     if (typeid_cast<const ColumnInt8 *>(data.get()))
         return replicateNumber<Int8>(replicate_offsets);
     if (typeid_cast<const ColumnInt16 *>(data.get()))
@@ -1636,6 +1915,8 @@ ColumnPtr ColumnArray::replicate(const Offsets & replicate_offsets) const
         return replicateNumber<Int128>(replicate_offsets);
     if (typeid_cast<const ColumnInt256 *>(data.get()))
         return replicateNumber<Int256>(replicate_offsets);
+    if (typeid_cast<const ColumnInt512 *>(data.get()))
+        return replicateNumber<Int512>(replicate_offsets);
     if (typeid_cast<const ColumnBFloat16 *>(data.get()))
         return replicateNumber<BFloat16>(replicate_offsets);
     if (typeid_cast<const ColumnFloat32 *>(data.get()))
@@ -1650,6 +1931,8 @@ ColumnPtr ColumnArray::replicate(const Offsets & replicate_offsets) const
         return replicateNumber<Decimal128>(replicate_offsets);
     if (typeid_cast<const ColumnDecimal<Decimal256> *>(data.get()))
         return replicateNumber<Decimal256>(replicate_offsets);
+    if (typeid_cast<const ColumnDecimal<Decimal512> *>(data.get()))
+        return replicateNumber<Decimal512>(replicate_offsets);
     if (typeid_cast<const ColumnString *>(data.get()))
         return replicateString(replicate_offsets);
     if (typeid_cast<const ColumnNullable *>(data.get()))
@@ -1661,7 +1944,7 @@ ColumnPtr ColumnArray::replicate(const Offsets & replicate_offsets) const
 
 
 template <typename T>
-ColumnPtr ColumnArray::replicateNumber(const Offsets & replicate_offsets) const
+ColumnPtr ColumnArray::replicateNumber(OffsetsView replicate_offsets) const
 {
     using ColVecType = ColumnVectorOrDecimal<T>;
 
@@ -1676,8 +1959,8 @@ ColumnPtr ColumnArray::replicateNumber(const Offsets & replicate_offsets) const
 
     ColumnArray & res_arr = typeid_cast<ColumnArray &>(*res);
 
-    const typename ColVecType::Container & src_data = typeid_cast<const ColVecType &>(*data).getData();
-    const Offsets & src_offsets = getOffsets();
+    typename ColVecType::ContainerView src_data = typeid_cast<const ColVecType &>(*data).getData();
+    OffsetsView src_offsets = getOffsets();
 
     typename ColVecType::Container & res_data = typeid_cast<ColVecType &>(res_arr.getData()).getData();
     Offsets & res_offsets = res_arr.getOffsets();
@@ -1726,7 +2009,7 @@ ColumnPtr ColumnArray::replicateNumber(const Offsets & replicate_offsets) const
 }
 
 
-ColumnPtr ColumnArray::replicateString(const Offsets & replicate_offsets) const
+ColumnPtr ColumnArray::replicateString(OffsetsView replicate_offsets) const
 {
     size_t col_size = size();
     if (col_size != replicate_offsets.size())
@@ -1740,9 +2023,9 @@ ColumnPtr ColumnArray::replicateString(const Offsets & replicate_offsets) const
     ColumnArray & res_arr = assert_cast<ColumnArray &>(*res);
 
     const ColumnString & src_string = typeid_cast<const ColumnString &>(*data);
-    const ColumnString::Chars & src_chars = src_string.getChars();
-    const Offsets & src_string_offsets = src_string.getOffsets();
-    const Offsets & src_offsets = getOffsets();
+    ColumnString::CharsView src_chars = src_string.getChars();
+    OffsetsView src_string_offsets = src_string.getOffsets();
+    OffsetsView src_offsets = getOffsets();
 
     ColumnString::Chars & res_chars = typeid_cast<ColumnString &>(res_arr.getData()).getChars();
     Offsets & res_string_offsets = typeid_cast<ColumnString &>(res_arr.getData()).getOffsets();
@@ -1804,33 +2087,33 @@ ColumnPtr ColumnArray::replicateString(const Offsets & replicate_offsets) const
 }
 
 
-ColumnPtr ColumnArray::replicateGeneric(const Offsets & replicate_offsets) const
+ColumnPtr ColumnArray::replicateGeneric(OffsetsView replicate_offsets) const
 {
     size_t col_size = size();
     if (col_size != replicate_offsets.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of offsets doesn't match size of column.");
 
-    MutableColumnPtr res = cloneEmpty();
-    ColumnArray & res_concrete = assert_cast<ColumnArray &>(*res);
-
     if (0 == col_size)
-        return res;
+        return cloneEmpty();
 
-    IColumn::Offset prev_offset = 0;
-    for (size_t i = 0; i < col_size; ++i)
+    /// The source row of a replicated row, found by a cursor over `replicate_offsets` that restarts with every pass.
+    size_t row = 0;
+    size_t last = 0;
+    auto source_row = [&](size_t i) -> size_t
     {
-        size_t size_to_replicate = replicate_offsets[i] - prev_offset;
-        prev_offset = replicate_offsets[i];
+        if (i < last)
+            row = 0;
+        last = i;
+        while (replicate_offsets[row] <= i)
+            ++row;
+        return row;
+    };
 
-        for (size_t j = 0; j < size_to_replicate; ++j)
-            res_concrete.insertFrom(*this, i);
-    }
-
-    return res;
+    return gatherArrayRows(*data, getOffsets(), replicate_offsets.back(), /*for_replication=*/ true, source_row);
 }
 
 
-ColumnPtr ColumnArray::replicateNullable(const Offsets & replicate_offsets) const
+ColumnPtr ColumnArray::replicateNullable(OffsetsView replicate_offsets) const
 {
     const ColumnNullable & nullable = assert_cast<const ColumnNullable &>(*data);
 
@@ -1854,7 +2137,7 @@ ColumnPtr ColumnArray::replicateNullable(const Offsets & replicate_offsets) cons
 }
 
 
-ColumnPtr ColumnArray::replicateTuple(const Offsets & replicate_offsets) const
+ColumnPtr ColumnArray::replicateTuple(OffsetsView replicate_offsets) const
 {
     const ColumnTuple & tuple = assert_cast<const ColumnTuple &>(*data);
 

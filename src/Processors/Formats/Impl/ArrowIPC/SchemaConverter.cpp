@@ -498,9 +498,7 @@ int arrowTimeUnitForScale(UInt32 scale)
 /// zone". Normalize only those two intended forms: a full [+|-]HH:MM[:SS] offset (the minute component
 /// is mandatory) and the "fixed" marker. Everything else (misspelled IANA names, bare-hour strings like
 /// "12" or "+05") is passed through unchanged so `DataTypeDateTime64` still rejects genuinely-malformed
-/// producer metadata with "Cannot load time zone" instead of silently masking it. This mirrors
-/// `normalizeArrowTimezone` in the Apache-Arrow-library reader (`ArrowColumnToCHColumn.cpp`), so the
-/// native reader interprets fixed-offset timezones identically.
+/// producer metadata with "Cannot load time zone" instead of silently masking it.
 String normalizeArrowTimezone(const String & timezone)
 {
     if (timezone.empty())
@@ -798,6 +796,11 @@ buildField(
             case TypeIndex::UInt256:
                 type_type = flatbuf::Type_FixedSizeBinary;
                 type_offset = flatbuf::CreateFixedSizeBinary(b, 32).Union();
+                break;
+            case TypeIndex::Int512:
+            case TypeIndex::UInt512:
+                type_type = flatbuf::Type_FixedSizeBinary;
+                type_offset = flatbuf::CreateFixedSizeBinary(b, 64).Union();
                 break;
             case TypeIndex::Interval:
             {
@@ -1151,10 +1154,10 @@ DataTypePtr intToCHType(const ArrowType & type)
     {
         switch (type.bit_width)
         {
-            case 8: return std::make_shared<DataTypeInt8>();
-            case 16: return std::make_shared<DataTypeInt16>();
-            case 32: return std::make_shared<DataTypeInt32>();
-            case 64: return std::make_shared<DataTypeInt64>();
+            case 8: return make_intrusive<DataTypeInt8>();
+            case 16: return make_intrusive<DataTypeInt16>();
+            case 32: return make_intrusive<DataTypeInt32>();
+            case 64: return make_intrusive<DataTypeInt64>();
             default: break;
         }
     }
@@ -1162,10 +1165,10 @@ DataTypePtr intToCHType(const ArrowType & type)
     {
         switch (type.bit_width)
         {
-            case 8: return std::make_shared<DataTypeUInt8>();
-            case 16: return std::make_shared<DataTypeUInt16>();
-            case 32: return std::make_shared<DataTypeUInt32>();
-            case 64: return std::make_shared<DataTypeUInt64>();
+            case 8: return make_intrusive<DataTypeUInt8>();
+            case 16: return make_intrusive<DataTypeUInt16>();
+            case 32: return make_intrusive<DataTypeUInt32>();
+            case 64: return make_intrusive<DataTypeUInt64>();
             default: break;
         }
     }
@@ -1194,6 +1197,50 @@ bool isNullableField(const ArrowField & field)
     return field.nullable;
 }
 
+namespace
+{
+
+/// The parameterless type named `name` that the ClickHouse writer stores as the Arrow type inferred as
+/// `inferred`, or null. The writer names a union child after its type's family. A `date32` child is not
+/// re-declared as `Date`: narrowing it after decoding would bypass `date_time_overflow_behavior`.
+DataTypePtr writerTypeOfUnionChild(const DataTypePtr & inferred, const String & name)
+{
+    const WhichDataType which(inferred);
+    const size_t width = which.isFixedString() ? assert_cast<const DataTypeFixedString &>(*inferred).getN() : 0;
+    const bool stored_as = (width == 16 && (name == "UUID" || name == "IPv6" || name == "Int128" || name == "UInt128"))
+        || (width == 32 && (name == "Int256" || name == "UInt256"))
+        || (width == 64 && (name == "Int512" || name == "UInt512"))
+        || (which.isUInt32() && (name == "IPv4" || name == "DateTime"))
+        || (which.isUInt16() && name == "Date");
+    return stored_as ? DataTypeFactory::instance().get(name) : nullptr;
+}
+
+}
+
+DataTypes unionElementTypes(const ArrowType & type, const FormatSettings & settings, bool allow_null_type)
+{
+    DataTypes inferred;
+    VectorWithMemoryTracking<const String *> names;
+    for (const ArrowField & child : type.children)
+    {
+        if (child.type.kind == TypeKind::Null)
+            continue;
+        inferred.push_back(removeNullable(fieldToCHType(child, settings, /*make_nullable=*/false, allow_null_type)));
+        names.push_back(&child.name);
+    }
+
+    DataTypes elements = inferred;
+    for (size_t i = 0; i < inferred.size(); ++i)
+    {
+        const String inferred_name = inferred[i]->getName();
+        if (std::ranges::count_if(inferred, [&](const DataTypePtr & t) { return t->getName() == inferred_name; }) < 2)
+            continue;
+        if (DataTypePtr named = writerTypeOfUnionChild(inferred[i], *names[i]))
+            elements[i] = std::move(named);
+    }
+    return elements;
+}
+
 DataTypePtr fieldToCHType(
     const ArrowField & field, const FormatSettings & settings, bool make_nullable, bool allow_null_type)
 {
@@ -1207,8 +1254,8 @@ DataTypePtr fieldToCHType(
             break;
         case TypeKind::FloatingPoint:
             result = type.float_precision == flatbuf::Precision_DOUBLE
-                ? DataTypePtr(std::make_shared<DataTypeFloat64>())
-                : DataTypePtr(std::make_shared<DataTypeFloat32>());
+                ? DataTypePtr(make_intrusive<DataTypeFloat64>())
+                : DataTypePtr(make_intrusive<DataTypeFloat32>());
             break;
         case TypeKind::Bool:
             result = DataTypeFactory::instance().get("Bool");
@@ -1218,8 +1265,8 @@ DataTypePtr fieldToCHType(
             break;
         case TypeKind::Date:
             result = type.unit == flatbuf::DateUnit_DAY
-                ? DataTypePtr(std::make_shared<DataTypeDate32>())
-                : DataTypePtr(std::make_shared<DataTypeDateTime>());
+                ? DataTypePtr(make_intrusive<DataTypeDate32>())
+                : DataTypePtr(make_intrusive<DataTypeDateTime>());
             break;
         case TypeKind::Timestamp:
         {
@@ -1227,8 +1274,8 @@ DataTypePtr fieldToCHType(
             /// Normalize a fixed numeric UTC offset ("+05:30") or the "fixed" marker to a cctz-loadable
             /// name; a genuinely-malformed zone is passed through so `DataTypeDateTime64` rejects it.
             result = type.timezone.empty()
-                ? std::make_shared<DataTypeDateTime64>(scale)
-                : std::make_shared<DataTypeDateTime64>(scale, normalizeArrowTimezone(type.timezone));
+                ? make_intrusive<DataTypeDateTime64>(scale)
+                : make_intrusive<DataTypeDateTime64>(scale, normalizeArrowTimezone(type.timezone));
             break;
         }
         case TypeKind::Time:
@@ -1236,11 +1283,11 @@ DataTypePtr fieldToCHType(
             /// Arrow `time32`/`time64` → ClickHouse `Time64(unit * 3)`. `Time` carries no timezone, so the
             /// stored value is timezone-independent, matching the library reader (`readColumnWithTimeData`).
             UInt32 scale = static_cast<UInt32>(type.unit) * 3;
-            result = std::make_shared<DataTypeTime64>(scale);
+            result = make_intrusive<DataTypeTime64>(scale);
             break;
         }
         case TypeKind::Duration:
-            result = std::make_shared<DataTypeInterval>(timeUnitToIntervalKind(type.unit));
+            result = make_intrusive<DataTypeInterval>(timeUnitToIntervalKind(type.unit));
             break;
         case TypeKind::Utf8:
         case TypeKind::LargeUtf8:
@@ -1248,13 +1295,13 @@ DataTypePtr fieldToCHType(
         case TypeKind::LargeBinary:
         case TypeKind::BinaryView:
         case TypeKind::Utf8View:
-            result = std::make_shared<DataTypeString>();
+            result = make_intrusive<DataTypeString>();
             break;
         case TypeKind::FixedSizeBinary:
             if (isUUIDField(field))
-                result = std::make_shared<DataTypeUUID>();
+                result = make_intrusive<DataTypeUUID>();
             else
-                result = std::make_shared<DataTypeFixedString>(type.byte_width);
+                result = make_intrusive<DataTypeFixedString>(type.byte_width);
             break;
         case TypeKind::List:
         case TypeKind::LargeList:
@@ -1263,7 +1310,7 @@ DataTypePtr fieldToCHType(
         case TypeKind::LargeListView:
         {
             const ArrowField & element = type.children.at(0);
-            result = std::make_shared<DataTypeArray>(fieldToCHType(element, settings, isNullableField(element), allow_null_type));
+            result = make_intrusive<DataTypeArray>(fieldToCHType(element, settings, isNullableField(element), allow_null_type));
             break;
         }
         case TypeKind::Struct:
@@ -1278,9 +1325,9 @@ DataTypePtr fieldToCHType(
                 names.push_back(child.name);
             }
             if (type.positional_fields)
-                result = std::make_shared<DataTypeTuple>(elems);
+                result = make_intrusive<DataTypeTuple>(elems);
             else
-                result = std::make_shared<DataTypeTuple>(elems, names);
+                result = make_intrusive<DataTypeTuple>(elems, names);
             break;
         }
         case TypeKind::Map:
@@ -1290,26 +1337,16 @@ DataTypePtr fieldToCHType(
             const ArrowField & key = entries.type.children.at(0);
             const ArrowField & value = entries.type.children.at(1);
             /// ClickHouse map keys are never nullable.
-            result = std::make_shared<DataTypeMap>(
+            result = make_intrusive<DataTypeMap>(
                 fieldToCHType(key, settings, /*make_nullable=*/false),
                 fieldToCHType(value, settings, isNullableField(value), allow_null_type));
             break;
         }
         case TypeKind::Union:
-        {
             /// Map an Arrow union to a ClickHouse Variant. Children of the Arrow `null` type are the
             /// placeholder used by the ClickHouse writer for NULL rows; they are not Variant elements.
-            DataTypes variants;
-            variants.reserve(type.children.size());
-            for (const ArrowField & child : type.children)
-            {
-                if (child.type.kind == TypeKind::Null)
-                    continue;
-                variants.push_back(removeNullable(fieldToCHType(child, settings, /*make_nullable=*/false, allow_null_type)));
-            }
-            result = std::make_shared<DataTypeVariant>(variants);
+            result = make_intrusive<DataTypeVariant>(unionElementTypes(type, settings, allow_null_type));
             break;
-        }
         case TypeKind::Null:
             /// An Arrow `null`-typed field is an all-null column. For the data reader map it to
             /// `Nullable(Nothing)` (the library reader wraps its `Nothing` column the same way because the
@@ -1317,7 +1354,7 @@ DataTypePtr fieldToCHType(
             /// as NULLs (or column DEFAULTs with `null_as_default`). Return directly — it is already
             /// nullable. Schema inference infers the same type.
             if (allow_null_type)
-                return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>());
+                return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>());
             throw Exception(
                 ErrorCodes::UNKNOWN_TYPE,
                 "Native Arrow IPC reader does not support the `null` type in schema inference (field '{}')",
@@ -1334,21 +1371,21 @@ DataTypePtr fieldToCHType(
             switch (type.unit)
             {
                 case flatbuf::IntervalUnit_YEAR_MONTH:
-                    result = std::make_shared<DataTypeInterval>(IntervalKind::Kind::Month);
+                    result = make_intrusive<DataTypeInterval>(IntervalKind::Kind::Month);
                     break;
                 case flatbuf::IntervalUnit_DAY_TIME:
-                    result = std::make_shared<DataTypeTuple>(
+                    result = make_intrusive<DataTypeTuple>(
                         DataTypes{
-                            std::make_shared<DataTypeInterval>(IntervalKind::Kind::Day),
-                            std::make_shared<DataTypeInterval>(IntervalKind::Kind::Millisecond)},
+                            make_intrusive<DataTypeInterval>(IntervalKind::Kind::Day),
+                            make_intrusive<DataTypeInterval>(IntervalKind::Kind::Millisecond)},
                         Names{"days", "milliseconds"});
                     break;
                 default:
-                    result = std::make_shared<DataTypeTuple>(
+                    result = make_intrusive<DataTypeTuple>(
                         DataTypes{
-                            std::make_shared<DataTypeInterval>(IntervalKind::Kind::Month),
-                            std::make_shared<DataTypeInterval>(IntervalKind::Kind::Day),
-                            std::make_shared<DataTypeInterval>(IntervalKind::Kind::Nanosecond)},
+                            make_intrusive<DataTypeInterval>(IntervalKind::Kind::Month),
+                            make_intrusive<DataTypeInterval>(IntervalKind::Kind::Day),
+                            make_intrusive<DataTypeInterval>(IntervalKind::Kind::Nanosecond)},
                         Names{"months", "days", "nanoseconds"});
                     break;
             }
@@ -1372,7 +1409,7 @@ DataTypePtr fieldToCHType(
         /// Without it the struct is read as a plain Tuple (its null map is dropped), as before `Nullable(Tuple)`
         /// was supported. The decode path applies the same gate.
         if (!WhichDataType(result).isTuple() || settings.schema_inference_allow_nullable_tuple_type)
-            result = std::make_shared<DataTypeNullable>(result);
+            result = make_intrusive<DataTypeNullable>(result);
     }
 
     return result;

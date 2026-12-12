@@ -14,6 +14,8 @@
 #include <Columns/ColumnNullable.h>
 #include <Common/Logger_fwd.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -208,7 +210,7 @@ private:
     mutable std::unique_ptr<DiskSet> disk_set;
 
     /// Computes the disk keys of key columns. It is selected when the set spills.
-    using ComputeDiskSetKeys = ColumnPtr (*)(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr);
+    using ComputeDiskSetKeys = ColumnPtr (*)(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
     mutable ComputeDiskSetKeys compute_disk_set_keys = nullptr;
 
     /// Set by the first lookup that finds that the set has to spill while it is used, and never reset. Only
@@ -227,6 +229,10 @@ private:
 
     /// Do we need to additionally store all elements of the set in explicit form for subsequent use for index.
     bool fill_set_elements = false;
+
+    /// Whether `insertFromColumns` finds the keys a block adds with a filter of all its rows, which is cheaper when most of
+    /// them are new, or with the numbers of the rows that add a key. Decided by the previous block.
+    bool find_new_set_elements_by_filter = true;
 
     /// Check if set contains all the data.
     std::atomic<bool> is_created = false;
@@ -269,18 +275,20 @@ private:
         const ColumnRawPtrs & key_columns,
         size_t rows,
         SetVariants & variants,
-        ConstNullMapPtr null_map,
+        std::optional<NullMapView> null_map,
         ColumnUInt8::Container * out_filter,
+        ColumnUInt64::Container * out_new_rows,
         size_t max_keys);
 
-    template <typename Method, bool has_null_map, bool build_filter>
+    template <typename Method, bool has_null_map, bool build_filter, bool collect_new_rows>
     size_t insertFromBlockImplCase(
         Method & method,
         const ColumnRawPtrs & key_columns,
         size_t rows,
         SetVariants & variants,
-        ConstNullMapPtr null_map,
+        std::optional<NullMapView> null_map,
         ColumnUInt8::Container * out_filter,
+        ColumnUInt64::Container * out_new_rows,
         size_t max_keys);
 
     template <typename Method>
@@ -290,7 +298,7 @@ private:
         ColumnUInt8::Container & vec_res,
         bool negative,
         size_t rows,
-        ConstNullMapPtr null_map) const;
+        std::optional<NullMapView> null_map) const;
 
     template <typename Method, bool has_null_map>
     void executeImplCase(
@@ -299,7 +307,7 @@ private:
         ColumnUInt8::Container & vec_res,
         bool negative,
         size_t rows,
-        ConstNullMapPtr null_map) const;
+        std::optional<NullMapView> null_map) const;
 
     /// Returns whether the keys of the set, its table and arena, take at least the smallest run of its
     /// builder (see `DiskSetBuilder::getMinBytesInRun`). Spilling fewer keys would release less
@@ -358,7 +366,7 @@ private:
     std::unique_ptr<DiskSetBuilder> createDiskSetBuilderWithKeys(
         const Method & method, const SizeLimits & builder_limits, bool requested) const;
 
-    void executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, ConstNullMapPtr null_map) const;
+    void executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const;
 };
 
 using SetPtr = std::shared_ptr<Set>;
@@ -443,7 +451,7 @@ private:
     using FieldValueRanges = std::vector<FieldValueRange>;
 
     /// Buffer reused across checkInRange calls (which run once per mark during index analysis)
-    /// to avoid per-call column allocations. For fixed-width key types it is a per-thread cache
+    /// to avoid per-call column allocations. For fixed-width key types (and tuples of them) it is a per-thread cache
     /// (invalidated by the next call on the same thread) whose retained size is small and bounded.
     /// Variable-width key types (e.g. String) could pin arbitrarily large reserved capacity in
     /// thread-local storage after the query ends, so for them the given query-scoped scratch
@@ -457,7 +465,7 @@ private:
     std::shared_ptr<const Columns> shared_ordered_set;
     std::vector<KeyTuplePositionMapping> indexes_mapping;
     const UInt64 instance_id;
-    /// Whether all key columns have fixed-width values, making the ranges buffer cacheable.
+    /// Whether all key columns have fixed-width values (or tuples of them), making the ranges buffer cacheable.
     bool cache_ranges = false;
 };
 

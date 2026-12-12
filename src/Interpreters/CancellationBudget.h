@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <string>
 
 
 namespace DB
@@ -26,6 +27,9 @@ struct CancellationBudget
     /// One iteration of an unbounded loop, plus the bytes of data that iteration touched.
     void charge(size_t bytes = 0) { chargeUnits(1 + bytes / bytes_per_unit); }
 
+    /// Parsing or formatting SQL text, where each byte costs about a whole unit.
+    void chargeParsedBytes(size_t bytes) { chargeUnits(1 + bytes); }
+
     /// Work that is not proportional to the amount of data, e.g. constructing a matcher from a pattern.
     void chargeUnits(size_t units)
     {
@@ -47,6 +51,6 @@ private:
 /// Observes the running query's elapsed-time limit and killed flag, and throws when either is reached.
 /// Empty when there is no query to observe. Out of line so that including this header does not pull in
 /// `ProcessList`.
-std::function<void()> makeCancellationCheck(const char * function_name);
+std::function<void()> makeCancellationCheck(std::string function_name);
 
 }
