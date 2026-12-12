@@ -12503,6 +12503,63 @@ Set to 0 to leave the input unsplit: the whole pipeline block is passed in one c
 Maximum number of WebAssembly UDF instances that can run in parallel per function.
 )", EXPERIMENTAL, \
         {"26.3", 32, 32, "New setting to limit the number of parallel WebAssembly UDF instances per function."}) \
+    DECLARE(Bool, use_declared_schema_for_parameterized_views, false, R"(
+Allow to show schemas declared in parameterized views.
+
+The schema declared in a parameterized view is only exposed when this setting is enabled.
+For example (note the `SET` before `CREATE VIEW`, without it the declared schema is not shown):
+
+```sql
+SET use_declared_schema_for_parameterized_views = 1;
+
+CREATE VIEW v_nums
+(
+    `n` UInt64
+)
+AS SELECT number AS n
+FROM numbers({upper_bound:UInt64});
+
+SHOW COLUMNS FROM v_nums;
+```
+
+returns
+
+```text
+   ┌─field─┬─type───┬─null─┬─key─┬─default─┬─extra─┐
+1. │ n     │ UInt64 │ NO   │     │ ᴺᵁᴸᴸ    │       │
+   └───────┴────────┴──────┴─────┴─────────┴───────┘
+```
+
+The setting is read when the view is created, and the outcome is stored with the view definition:
+a view created while it was enabled is stored with the `ENFORCED` marker after its column list
+and keeps exposing its declared schema afterwards, on every replica and across restarts:
+
+```sql
+SHOW CREATE VIEW v_nums;
+```
+
+```text
+CREATE VIEW default.v_nums
+(
+    `n` UInt64
+) ENFORCED
+AS SELECT number AS n
+FROM numbers({upper_bound:UInt64})
+```
+
+A view created while it was disabled is stored without the column list and is never exposed later.
+Turning the setting on or off does not change views that already exist.
+
+Only a definition with the `ENFORCED` marker exposes and enforces its column list. A view created before
+the setting was introduced, whose stored definition has a column list but no marker, keeps ignoring that list.
+Writing `ENFORCED` by hand requires this setting to be enabled, and it is allowed only for a parameterized view
+with a column list. A server that predates the marker cannot read a definition that carries it.
+
+> [!WARNING]
+> A view that exposes a declared schema also enforces it: querying it throws `TYPE_MISMATCH` if the
+> actual schema after parameter substitution differs from the declared one.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New experimental setting. When enabled, the column schema declared explicitly in a parameterized view is exposed (e.g. in `SHOW COLUMNS`/`system.columns`) and validated after parameter substitution, throwing `TYPE_MISMATCH` if the actual schema differs from the declared one."}) \
     DECLARE_WITH_ALIAS(Bool, enable_eval_table_function, false, R"(
 Enable table function `eval`.
 )", EXPERIMENTAL, allow_experimental_eval_table_function, \

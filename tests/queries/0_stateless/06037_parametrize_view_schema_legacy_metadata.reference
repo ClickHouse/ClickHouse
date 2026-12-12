@@ -1,0 +1,10 @@
+1
+-- setting = 0: the view is callable and the list is not exposed
+3
+0
+-- setting = 1: the view is callable and the list is not exposed
+3
+0
+-- the stored definition is left untouched and carries no marker
+unchanged
+0

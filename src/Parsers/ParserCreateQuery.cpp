@@ -1491,6 +1491,7 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     bool attach = false;
     bool if_not_exists = false;
     bool is_ordinary_view = false;
+    bool is_schema_enforced = false;
     bool is_materialized_view = false;
     bool is_populate = false;
     bool is_create_empty = false;
@@ -1577,6 +1578,13 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
         {
             if (!s_rparen.ignore(pos, expected))
                 return false;
+            /// `ENFORCED` marks the column list of a parameterized view as its declared schema.
+            if (ParserKeyword{Keyword::ENFORCED}.ignore(pos, expected))
+            {
+                if (!is_ordinary_view)
+                    return false;
+                is_schema_enforced = true;
+            }
             if (s_lparen.ignore(pos, expected))
             {
                 has_aliases = true;
@@ -1689,6 +1697,7 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     query->attach = attach;
     query->if_not_exists = if_not_exists;
     query->is_ordinary_view = is_ordinary_view;
+    query->is_schema_enforced = is_schema_enforced;
     query->is_materialized_view = is_materialized_view;
     query->is_populate = is_populate;
     query->is_create_empty = is_create_empty;
@@ -3459,13 +3468,52 @@ The above creates a view for table which can be used as table function by substi
 SELECT * FROM view(column1=value1, column2=value2 ...)
 ```
 
-Since the parameterized view depends on the parameter values, it doesn't have a schema when parameters are not provided.
-That means there's no information about parameterized views in the `system.columns` table.
-Also, `DESCRIBE` queries would work only if parameters are provided.
+Since the parameterized view depends on the parameter values, it doesn't have a schema of its own when parameters are not provided.
+That means there's no information about such a parameterized view in the `system.columns` table,
+and `DESCRIBE` queries work only if parameters are provided.
 
 ```sql
 DESCRIBE view(column1=value1, column2=value2 ...)
 ```
+
+A parameterized view can instead declare its schema explicitly, by writing a column list in its definition,
+while the experimental setting [`use_declared_schema_for_parameterized_views`](/operations/settings/settings#use_declared_schema_for_parameterized_views) is enabled:
+
+```sql
+SET use_declared_schema_for_parameterized_views = 1;
+
+CREATE VIEW view
+(
+    `n` UInt64
+)
+AS SELECT number AS n FROM numbers({upper_bound:UInt64});
+```
+
+Such a view exposes the declared schema without parameters: it appears in the `system.columns` table,
+`SHOW COLUMNS` lists its columns, and a bare `DESCRIBE view` returns them.
+It also enforces the declared schema, throwing `TYPE_MISMATCH` when the schema after parameter substitution differs from the declared one.
+
+The setting is read when the view is created, and the outcome is stored with the view definition as the `ENFORCED` marker after the column list:
+
+```sql
+SHOW CREATE VIEW view;
+```
+
+```text
+CREATE VIEW default.view
+(
+    `n` UInt64
+) ENFORCED
+AS SELECT number AS n
+FROM numbers({upper_bound:UInt64})
+```
+
+Only a definition with the `ENFORCED` marker exposes and enforces its column list.
+It is therefore the same on every replica and across restarts, and turning the setting on or off does not change views that already exist.
+A view created before the setting was introduced, whose stored definition has a column list but no marker, keeps ignoring that list, as it always did.
+When the setting is disabled, the column list is ignored and dropped from the stored definition, and writing `ENFORCED` by hand is rejected.
+`ENFORCED` is allowed only after the column list of a parameterized view.
+A server that predates the `ENFORCED` marker cannot read a definition that carries it.
 
 ## Materialized View {#materialized-view}
 

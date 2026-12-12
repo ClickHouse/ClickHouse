@@ -180,6 +180,7 @@ namespace Setting
     extern const SettingsBool restore_replace_external_engines_to_null;
     extern const SettingsBool restore_replace_external_table_functions_to_null;
     extern const SettingsBool restore_replace_external_dictionary_source_to_null;
+    extern const SettingsBool use_declared_schema_for_parameterized_views;
     extern const SettingsBool stop_refreshable_materialized_views_on_startup;
     extern const SettingsBool use_legacy_to_time;
 }
@@ -1355,13 +1356,71 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
         if (create.columns_list->columns)
         {
-            /// An ordinary view and an external-target (`TO`) materialized view never evaluate their own
-            /// column defaults over an insert block (a `TO` MV forwards inserts to the target using the
-            /// target metadata), so a default over a virtual column is inert there and must not be rejected.
-            const bool check_defaults_over_virtual_columns
-                = !(create.is_ordinary_view || create.is_materialized_view_with_external_target());
-            properties.columns = getColumnsDescription(
-                *create.columns_list, getContext(), mode, is_restore_from_backup, check_defaults_over_virtual_columns);
+            /// A parameterized view usually infers its schema only after parameter substitution, so
+            /// its declared column list is honoured only when the stored definition carries the
+            /// `ENFORCED` marker (`CREATE VIEW v (n UInt64) ENFORCED AS SELECT ...`).
+            ///
+            /// `use_declared_schema_for_parameterized_views` is consulted exactly once, at the initial
+            /// `CREATE` (neither a restore nor a replay), and the outcome is *persisted* in the stored
+            /// definition: when it is enabled the list is kept and the marker is added, when it is
+            /// disabled the list is dropped, because it is ignored anyway. Reloading a stored
+            /// definition (`ATTACH`, server startup, `Replicated` database replay, `RESTORE`) trusts the
+            /// text and never consults the setting, so one definition always materializes the same way
+            /// on every replica and across restarts. A list without the marker is metadata written
+            /// before the feature: it stays as written and is neither exposed nor enforced.
+            if (create.is_schema_enforced && !create.isParameterizedView())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The ENFORCED clause is allowed only for a parameterized view");
+
+            if (create.isParameterizedView() && mode == LoadingStrictnessLevel::CREATE && !is_restore_from_backup)
+            {
+                const bool declared_schema_enabled = getContext()->getSettingsRef()[Setting::use_declared_schema_for_parameterized_views];
+                if (create.is_schema_enforced && !declared_schema_enabled)
+                    throw Exception(
+                        ErrorCodes::SUPPORT_IS_DISABLED,
+                        "The ENFORCED clause requires the setting 'use_declared_schema_for_parameterized_views' to be enabled");
+                if (!create.is_schema_enforced)
+                {
+                    if (declared_schema_enabled)
+                        create.is_schema_enforced = true;
+                    else
+                        create.columns_list->reset(create.columns_list->columns);
+                }
+            }
+
+            if (!create.columns_list->columns)
+            {
+                /// The declared list was dropped above.
+            }
+            else if (create.isParameterizedView() && !create.is_schema_enforced)
+            {
+                /// A pre-feature definition: the list is ignored.
+            }
+            else
+            {
+                /// An ordinary view and an external-target (`TO`) materialized view never evaluate their own
+                /// column defaults over an insert block (a `TO` MV forwards inserts to the target using the
+                /// target metadata), so a default over a virtual column is inert there and must not be rejected.
+                const bool check_defaults_over_virtual_columns
+                    = !(create.is_ordinary_view || create.is_materialized_view_with_external_target());
+                properties.columns = getColumnsDescription(
+                    *create.columns_list, getContext(), mode, is_restore_from_backup, check_defaults_over_virtual_columns);
+
+                /// A latched schema is validated against the output of the substituted `SELECT` and the
+                /// view is executed with that output, so only ordinary columns can be declared: an `ALIAS`,
+                /// `MATERIALIZED` or `EPHEMERAL` column would be exposed but could never be produced.
+                if (create.isParameterizedView())
+                {
+                    for (const auto & column : properties.columns)
+                    {
+                        if (column.default_desc.kind != ColumnDefaultKind::Default)
+                            throw Exception(
+                                ErrorCodes::BAD_ARGUMENTS,
+                                "The declared schema of a parameterized view can contain only ordinary columns, but column {} is {}",
+                                backQuoteIfNeed(column.name),
+                                toString(column.default_desc.kind));
+                    }
+                }
+            }
         }
         else if (create.columns_list->codec_declarations)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Codec declarations require a list of columns");
@@ -1587,7 +1646,13 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     else if (create.select)
     {
         if (create.isParameterizedView())
+        {
+            /// A parameterized view without a declared column list infers its schema only after
+            /// parameter substitution, so there is nothing to do here. A declared column list
+            /// (`create.columns_list`) is handled by the branch above, which also decides - once,
+            /// at CREATE time - whether the list is persisted in the stored definition.
             return properties;
+        }
 
         if (create.aliases_list)
         {
@@ -2572,9 +2637,12 @@ AccessType getDropAccessType(const IStorage & table)
 }
 
 /// A stub ATTACH has no definition of its own, the table is attached from its stored metadata.
+/// A parameterized view with a `SELECT` is a full definition even without a column list: that is
+/// its canonical stored form when the declared schema is not latched, and a full `ATTACH VIEW` of
+/// it is replayed in exactly that form on the replicas of a `Replicated` database.
 bool isStubAttach(const ASTCreateQuery & create)
 {
-    return create.attach && (!create.storage || !create.storage->engine) && !create.columns_list;
+    return create.attach && (!create.storage || !create.storage->engine) && !create.columns_list && !create.isParameterizedView();
 }
 
 /// The query-scoped snapshot cache keeps every table the query has read alive until the query ends.
@@ -2657,7 +2725,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     DDLGuardPtr ddl_guard;
 
-    // If this is a stub ATTACH query, read the query definition from the database
+    /// If this is a stub ATTACH query, read the query definition from the database.
     if (isStubAttach(create))
     {
         /// First, reject any user-supplied storage clauses or top-level fields that the
