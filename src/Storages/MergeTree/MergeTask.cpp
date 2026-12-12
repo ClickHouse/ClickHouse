@@ -1633,7 +1633,8 @@ static bool readsAliasColumn(const IAST & ast, const ColumnsDescription & column
 }
 
 /// Whether the source part's copy of the text index exists and contains every substream the merged index writes.
-/// An older copy (e.g. no `.pos` while the index now has `support_phrase_search = 1`) is rebuilt from the rows instead.
+/// An older copy (e.g. no `.pos` while the index now has `support_phrase_search = 1`, or no `.dl` while it has
+/// `scoring = 'bm25'`) is rebuilt from the rows instead.
 static bool canMergeTextIndexFromIndexFiles(const IMergeTreeIndex & index, const IMergeTreeDataPart & part)
 {
     auto format = index.getDeserializedFormat(part, index.getFileName());
@@ -1642,7 +1643,7 @@ static bool canMergeTextIndexFromIndexFiles(const IMergeTreeIndex & index, const
 
     for (const auto & substream : index.getSubstreams())
     {
-        if (!std::ranges::contains(format.substreams, substream.type, &MergeTreeIndexSubstream::type))
+        if (!format.hasSubstream(substream.type))
             return false;
     }
 
@@ -1670,6 +1671,10 @@ bool MergeTask::needRebuildTextIndexes(const GlobalRuntimeContext & global_ctx)
             return true;
 
         auto index_ptr = MergeTreeIndexFactory::instance().get(global_ctx.metadata_snapshot, index, *global_ctx.data_settings);
+
+        /// The merge of a scoring index cannot derive the sum of document lengths of the surviving rows.
+        if (typeid_cast<const MergeTreeIndexText &>(*index_ptr).getParams().hasScoring())
+            return true;
 
         /// A part without a compatible index would build it from all of its rows, dropped ones included.
         for (const auto & part : global_ctx.future_part->parts)
@@ -3228,6 +3233,7 @@ bool MergeTask::MergeTextIndexStage::prepare() const
         auto task = std::make_unique<MergeTextIndexesTask>(
             std::move(segments),
             global_ctx->new_data_part,
+            global_ctx->to->getIndexGranularity(),
             global_ctx->rows_written,
             index_ptr,
             built_for_result ? nullptr : global_ctx->merged_part_offsets,
