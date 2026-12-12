@@ -137,7 +137,7 @@ public:
 
             if (arguments[0]->onlyNull() || arguments[1]->onlyNull()
                 || (arguments.size() == 3 && arguments[2]->onlyNull()))
-                return makeNullable(std::make_shared<DataTypeNothing>());
+                return makeNullable(make_intrusive<DataTypeNothing>());
         }
 
         const DataTypePtr & first_arg = arguments[0];
@@ -166,7 +166,7 @@ public:
                 getName(),
                 elem_type->getName());
 
-        return std::make_shared<DataTypeArray>(elem_type);
+        return make_intrusive<DataTypeArray>(elem_type);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override

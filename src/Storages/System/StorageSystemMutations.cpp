@@ -79,44 +79,44 @@ ColumnsDescription StorageSystemMutations::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        { "database",                      std::make_shared<DataTypeString>(), "The name of the database to which the mutation was applied."},
-        { "table",                         std::make_shared<DataTypeString>(), "The name of the table to which the mutation was applied."},
-        { "mutation_id",                   std::make_shared<DataTypeString>(), "The ID of the mutation. For replicated tables these IDs correspond to znode names in the `<table_path_in_clickhouse_keeper>/mutations/` directory in ClickHouse Keeper. For non-replicated tables the IDs correspond to file names in the data directory of the table."},
-        { "command",                       std::make_shared<DataTypeString>(), "The mutation command string (the part of the query after ALTER TABLE [db.]table)."},
-        { "create_time",                   std::make_shared<DataTypeDateTime>(), "Date and time when the mutation command was submitted for execution."},
-        { "finish_time",                   std::make_shared<DataTypeDateTime>(),
+        { "database",                      make_intrusive<DataTypeString>(), "The name of the database to which the mutation was applied."},
+        { "table",                         make_intrusive<DataTypeString>(), "The name of the table to which the mutation was applied."},
+        { "mutation_id",                   make_intrusive<DataTypeString>(), "The ID of the mutation. For replicated tables these IDs correspond to znode names in the `<table_path_in_clickhouse_keeper>/mutations/` directory in ClickHouse Keeper. For non-replicated tables the IDs correspond to file names in the data directory of the table."},
+        { "command",                       make_intrusive<DataTypeString>(), "The mutation command string (the part of the query after ALTER TABLE [db.]table)."},
+        { "create_time",                   make_intrusive<DataTypeDateTime>(), "Date and time when the mutation command was submitted for execution."},
+        { "finish_time",                   make_intrusive<DataTypeDateTime>(),
             "Date and time when the mutation was completed. Zero if the mutation is not completed yet or if its completion time is unknown. "
             "For non-replicated tables the value is tracked in memory and is reset when the table is reloaded (e.g. on server restart). "
             "For replicated tables the value is per-replica; after a restart, the completion time of the most recently completed mutation "
             "is restored from Keeper, while older completed mutations report zero."
         },
-        { "block_numbers.partition_id",    std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "For mutations of replicated tables, the array contains the partitions' IDs (one record for each partition). For mutations of non-replicated tables the array is empty."},
-        { "block_numbers.number",          std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt64>()),
+        { "block_numbers.partition_id",    make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "For mutations of replicated tables, the array contains the partitions' IDs (one record for each partition). For mutations of non-replicated tables the array is empty."},
+        { "block_numbers.number",          make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt64>()),
             "For mutations of replicated tables, the array contains one record for each partition, with the block number that was acquired by the mutation. "
             "Only parts that contain blocks with numbers less than this number will be mutated in the partition. "
             "In non-replicated tables, block numbers in all partitions form a single sequence. "
             "This means that for mutations of non-replicated tables, the column will contain one record with a single block number acquired by the mutation."
         },
-        { "parts_in_progress_names",        std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "An array of names of data parts that are currently being mutated."},
-        { "parts_to_do_names",             std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "An array of names of data parts that need to be mutated for the mutation to complete."},
-        { "parts_to_do",                   std::make_shared<DataTypeInt64>(), "The number of data parts that need to be mutated for the mutation to complete. Note: even if `parts_to_do` = 0, a mutation of a replicated table may not be completed yet due to a long-running INSERT that is creating a new data part that will need to be mutated."},
-        { "parts_postpone_reasons",        std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()), "A map of part names to reasons why they are postponed."},
-        { "is_done",                       std::make_shared<DataTypeUInt8>(),
+        { "parts_in_progress_names",        make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "An array of names of data parts that are currently being mutated."},
+        { "parts_to_do_names",             make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "An array of names of data parts that need to be mutated for the mutation to complete."},
+        { "parts_to_do",                   make_intrusive<DataTypeInt64>(), "The number of data parts that need to be mutated for the mutation to complete. Note: even if `parts_to_do` = 0, a mutation of a replicated table may not be completed yet due to a long-running INSERT that is creating a new data part that will need to be mutated."},
+        { "parts_postpone_reasons",        make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()), "A map of part names to reasons why they are postponed."},
+        { "is_done",                       make_intrusive<DataTypeUInt8>(),
             "The flag whether the mutation is done or not. Possible values: "
             "1 if the mutation is completed, "
             "0 if the mutation is still in process. "
         },
-        { "is_killed", std::make_shared<DataTypeUInt8>(),
+        { "is_killed", make_intrusive<DataTypeUInt8>(),
             "Indicates whether a mutation has been killed. Only available in ClickHouse Cloud. "
             "Note: is_killed=1 does not necessarily mean the mutation is completely finalized. "
             "It is possible for a mutation to remain in a state where is_killed=1 and is_done=0 for an extended period. "
             "This can occur if another long-running mutation is blocking the killed mutation. This is a normal situation."
         },
-        { "latest_failed_part",           std::make_shared<DataTypeString>(), "The name of the most recent part that could not be mutated."},
-        { "latest_fail_time",             std::make_shared<DataTypeDateTime>(), "The date and time of the most recent part mutation failure."},
-        { "latest_fail_reason",           std::make_shared<DataTypeString>(), "The exception message that caused the most recent part mutation failure."},
-        { "latest_fail_error_code_name",  std::make_shared<DataTypeString>(), "The error code of the exception that caused the most recent part mutation failure."},
-        { "affected_rows",                std::make_shared<DataTypeUInt64>(),
+        { "latest_failed_part",           make_intrusive<DataTypeString>(), "The name of the most recent part that could not be mutated."},
+        { "latest_fail_time",             make_intrusive<DataTypeDateTime>(), "The date and time of the most recent part mutation failure."},
+        { "latest_fail_reason",           make_intrusive<DataTypeString>(), "The exception message that caused the most recent part mutation failure."},
+        { "latest_fail_error_code_name",  make_intrusive<DataTypeString>(), "The error code of the exception that caused the most recent part mutation failure."},
+        { "affected_rows",                make_intrusive<DataTypeUInt64>(),
             "The number of rows of `MergeTree` and `ReplicatedMergeTree` tables affected by the command in the parts mutated so far: deleted by a `DELETE` command or updated by an `UPDATE` command. "
             "A row is counted for the first command that deletes it, and for each command that updates it, even if its values do not change. "
             "The value is best effort and tracked in memory: `0` can also mean that the rows were not counted."
@@ -127,8 +127,8 @@ ColumnsDescription StorageSystemMutations::getColumnsDescription()
 Block StorageSystemMutations::getFilterSampleBlock() const
 {
     return {
-        { {}, std::make_shared<DataTypeString>(), "database" },
-        { {}, std::make_shared<DataTypeString>(), "table" },
+        { {}, make_intrusive<DataTypeString>(), "database" },
+        { {}, make_intrusive<DataTypeString>(), "table" },
     };
 }
 
@@ -189,8 +189,8 @@ void StorageSystemMutations::fillData(MutableColumns & res_columns, ContextPtr c
     {
         Block filtered_block
         {
-            { col_database, std::make_shared<DataTypeString>(), "database" },
-            { col_table, std::make_shared<DataTypeString>(), "table" },
+            { col_database, make_intrusive<DataTypeString>(), "database" },
+            { col_table, make_intrusive<DataTypeString>(), "table" },
         };
 
         VirtualColumnUtils::filterBlockWithPredicate(predicate, filtered_block, context);

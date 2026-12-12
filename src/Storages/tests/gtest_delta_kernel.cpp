@@ -54,8 +54,8 @@ TEST_F(DeltaKernelTest, ExpressionVisitor)
     {
         auto dag = DeltaLake::visitExpression(
             predicate,
-            DB::NamesAndTypesList({DB::NameAndTypePair("col", std::make_shared<DB::DataTypeString>())}),
-            DB::NamesAndTypesList({DB::NameAndTypePair("col", std::make_shared<DB::DataTypeString>())}));
+            DB::NamesAndTypesList({DB::NameAndTypePair("col", DB::make_intrusive<DB::DataTypeString>())}),
+            DB::NamesAndTypesList({DB::NameAndTypePair("col", DB::make_intrusive<DB::DataTypeString>())}));
     }
     catch (DB::Exception & e)
     {
