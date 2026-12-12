@@ -2564,7 +2564,10 @@ class ClickHouseCluster:
         exported to the CI Logs cluster in CI (see helpers/ci_logs_export.py).
         Turn it off for a server whose memory or CPU budget the test measures:
         the export materialises every log table at startup and keeps a sender
-        per table running.
+        per table running. Turn it off as well for a server whose `system.errors`
+        the test checks for errors that it does not expect: the errors that the
+        senders receive from the CI Logs cluster (it does not answer, it is short
+        of memory) are counted there.
 
         name - the name of the instance directory and the value of the 'instance' macro in ClickHouse.
         base_config_dir - a directory with config.xml and users.xml files which will be copied to /etc/clickhouse-server/ directory
