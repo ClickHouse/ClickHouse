@@ -17,7 +17,6 @@
 #include <IO/WriteHelpers.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/ActionsDAG.h>
-#include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Parsers/NullsAction.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -197,13 +196,15 @@ WindowStep::WindowStep(
     const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions_,
     bool streams_fan_out_,
     const SortingStep::Settings & sort_settings_,
-    const WindowFunctionSettings & function_settings_)
+    const WindowFunctionSettings & function_settings_,
+    ContextPtr context_)
     : ITransformingStep(input_header_, std::make_shared<const Block>(addWindowFunctionResultColumns(*input_header_, window_functions_)), getTraits(!streams_fan_out_))
     , window_description(window_description_)
     , window_functions(window_functions_)
     , streams_fan_out(streams_fan_out_)
     , sort_settings(sort_settings_)
     , function_settings(function_settings_)
+    , context(std::move(context_))
 {
     // We don't remove any columns, only add, so probably we don't have to update
     // the output DataStream::distinct_columns.
@@ -229,7 +230,7 @@ void WindowStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
             pipeline, sort_settings, window_description.full_sort_description, /*limit_=*/0,
             /*skip_partial_sort=*/false, /*threshold_tracker=*/nullptr, /*sort_totals=*/true);
 
-    std::optional<ActionsDAG> range_bounds = tryBuildRangeBounds(*input_headers.front(), window_description, Context::getGlobalContextInstance());
+    std::optional<ActionsDAG> range_bounds = tryBuildRangeBounds(*input_headers.front(), window_description, context);
     const bool has_range_bounds = range_bounds.has_value();
     if (has_range_bounds)
     {
@@ -628,7 +629,8 @@ QueryPlanStepPtr WindowStep::deserialize(Deserialization & ctx)
         window_description.window_functions,
         streams_fan_out,
         SortingStep::Settings(ctx.settings),
-        WindowFunctionSettings::create(ctx.settings));
+        WindowFunctionSettings::create(ctx.settings),
+        ctx.context);
 }
 
 void registerWindowStep(QueryPlanStepRegistry & registry);

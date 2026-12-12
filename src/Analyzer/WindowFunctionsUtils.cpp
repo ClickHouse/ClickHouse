@@ -152,6 +152,8 @@ void checkNumberOffsetOfRangeFrame(const ConstantNode & offset, const DataTypePt
     const DataTypePtr number_type = tryGetNumberTypeOfColumn(*key_type);
     if (number_type)
         convertFieldToTypeOrThrow(offset.getValue(), *number_type, nullptr, {}, /*convert_inexact_floats=*/true);
+    else if (isDecimal(key_type))
+        convertFieldToTypeOrThrow(offset.getValue(), *key_type, nullptr, {}, /*convert_inexact_floats=*/true);
     else if (!isColumnedAsDecimal(key_type))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "The RANGE OFFSET frame for '{}' ORDER BY column is not implemented", key_type->getName());
