@@ -1,4 +1,5 @@
 #include <base/pathToString.h>
+#include <base/scope_guard.h>
 #include <algorithm>
 #include <atomic>
 #include <future>
@@ -37,6 +38,8 @@
 #include <Common/getMultipleKeysFromConfig.h>
 #include <Common/callOnce.h>
 #include <Common/SharedLockGuard.h>
+#include <Common/MemoryTrackerSwitcher.h>
+#include <Common/GlobalMemoryAllocator.h>
 #include <Common/PageCache.h>
 #if USE_GPU
 #include <GPU/GPUDevice.h>
@@ -524,6 +527,7 @@ namespace FailPoints
 
 namespace ErrorCodes
 {
+    extern const int FAULT_INJECTED;
     extern const int BAD_ARGUMENTS;
 #if USE_GPU
     extern const int GPU_ERROR;
@@ -1753,6 +1757,46 @@ ContextMutablePtr Context::createCopy(const ContextMutablePtr & other)
     return createCopy(std::const_pointer_cast<const Context>(other));
 }
 
+namespace
+{
+
+/// Weak references can retain the control block after query detachment.
+template <typename T>
+struct QueryContextControlBlockAllocator : GlobalMemoryAllocator<T>
+{
+    using value_type = T;
+
+    QueryContextControlBlockAllocator() = default;
+    template <typename U>
+    explicit QueryContextControlBlockAllocator(const QueryContextControlBlockAllocator<U> &)
+    {
+    }
+
+    T * allocate(size_t count)
+    {
+        MemoryTrackerSwitcher scope(&total_memory_tracker);
+        fiu_do_on("query_context_control_block_allocation_failure",
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected query context control block allocation failure");
+        });
+        return std::allocator<T>{}.allocate(count);
+    }
+
+    template <typename U>
+    bool operator==(const QueryContextControlBlockAllocator<U> &) const noexcept
+    {
+        return true;
+    }
+};
+
+}
+
+ContextMutablePtr Context::createCopyForQuery(const ContextPtr & other)
+{
+    SharedLockGuard lock(other->mutex);
+    return ContextMutablePtr(new Context(*other), std::default_delete<Context>{}, QueryContextControlBlockAllocator<Context>{});
+}
+
 Context::~Context() = default;
 
 InterserverIOHandler & Context::getInterserverIOHandler() { return shared->interserver_io_handler; }
@@ -2486,7 +2530,17 @@ void Context::setUser(const UUID & user_id_, const std::vector<UUID> & external_
 
     auto default_roles = user->granted_roles.findGranted(user->default_roles);
     auto enabled_roles = access_control.getEnabledRolesInfo(default_roles, {});
-    auto enabled_profiles = access_control.getEnabledSettingsInfo(user_id_, user->settings, enabled_roles->enabled_roles, enabled_roles->settings_from_enabled_roles);
+    /// The cache can replace this shared snapshot during a profile update. Its last reference may then
+    /// be released here; neither creating nor destroying the snapshot belongs to this query's setup.
+    auto enabled_profiles = [&]
+    {
+        ServerOwnedMemoryScope memory_scope;
+        return access_control.getEnabledSettingsInfo(user_id_, user->settings, enabled_roles->enabled_roles, enabled_roles->settings_from_enabled_roles);
+    }();
+    SCOPE_EXIT({
+        ServerOwnedMemoryScope memory_scope;
+        enabled_profiles.reset();
+    });
     const auto & database = user->default_database;
     if (!database.empty())
         DatabaseCatalog::instance().assertDatabaseExists(database);
@@ -3355,7 +3409,10 @@ SessionQueryIdsHistory & Context::getSessionQueryIdsHistory() const
 
     std::lock_guard lock(mutex);
     if (!session_query_ids_history)
+    {
+        MemoryTrackerSwitcher history_memory_scope(&total_memory_tracker);
         session_query_ids_history = std::make_shared<SessionQueryIdsHistory>();
+    }
     return *session_query_ids_history;
 }
 
