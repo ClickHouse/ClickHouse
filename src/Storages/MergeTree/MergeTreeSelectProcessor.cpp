@@ -203,7 +203,7 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
 /// `__topKFilter` would have dropped all of them. With the filter as a conjunct of the PREWHERE, the mark does not
 /// match the PREWHERE either, and the query condition cache entry of the PREWHERE is salted with the top-K plan
 /// (see `MergeTreeSelectProcessor::read`), so it is only reused by the same plan over the same parts.
-static bool prewhereFiltersByTopKThreshold(const PrewhereInfoPtr & prewhere_info, const MergeTreeReaderSettings & reader_settings)
+bool MergeTreeSelectProcessor::prewhereFiltersByTopKThreshold(const PrewhereInfoPtr & prewhere_info, const MergeTreeReaderSettings & reader_settings)
 {
     if (!prewhere_info || !reader_settings.query_condition_cache_top_k_salt)
         return false;
@@ -229,6 +229,82 @@ static bool prewhereFiltersByTopKThreshold(const PrewhereInfoPtr & prewhere_info
     if (output->type != ActionsDAG::ActionType::FUNCTION || output->function_base->getName() != "and")
         return false;
     return std::ranges::any_of(output->children, is_top_k_filter);
+}
+
+std::optional<std::pair<UInt64, String>> MergeTreeSelectProcessor::getPrewhereConditionForQueryConditionCache(
+    const PrewhereInfoPtr & prewhere_info, const MergeTreeReaderSettings & reader_settings)
+{
+    /// Determine the condition under which PREWHERE-filtered granules can be recorded in the query
+    /// condition cache. A deterministic PREWHERE condition is cached under its own hash. A condition
+    /// that is non-deterministic only because of folded current-time constants (e.g.
+    /// `time >= now() - INTERVAL 10 DAY`) is cached under the hash of the deterministic condition
+    /// derived by rounding the constants onto a time grid (issue #115504). Since this is a write
+    /// side, the rounding must *strengthen* the condition: "PREWHERE matched no rows of this granule"
+    /// then implies "the derived condition matches no rows of this granule". The consult side in
+    /// MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache probes the weakened variant.
+    std::optional<std::pair<UInt64, String>> result;
+    if (!prewhere_info || !reader_settings.use_query_condition_cache)
+        return result;
+
+    for (const auto * output : prewhere_info->prewhere_actions.getOutputs())
+    {
+        if (output->result_name == prewhere_info->prewhere_column_name)
+        {
+            if (VirtualColumnUtils::isDeterministic(output))
+            {
+                result.emplace(
+                    queryConditionCacheHash(output->getHash(), reader_settings.query_condition_cache_settings_salt),
+                    prewhere_info->prewhere_actions.getNames()[0]);
+                break;
+            }
+
+            /// A TopK read composes the dynamic `__topKFilter` into the PREWHERE, so the
+            /// granules it drops depend on the running threshold. They can still be
+            /// recorded: for a fixed plan and data the threshold only tightens, so a
+            /// granule with no surviving rows has no row that could have reached the
+            /// final top-N. The entry is keyed with the TopK plan salt (mirroring the
+            /// WHERE write path in `updateQueryConditionCache` and the consult in
+            /// `filterPartsByQueryConditionCache`), so only the same TopK plan, part set,
+            /// and post-PREWHERE predicate ever reuses it. The consult side salts every
+            /// non-deterministic PREWHERE of a TopK read, so do the same here, also for a
+            /// condition involving the current time. The latter never contains `__topKFilter`
+            /// (see `deriveDeterministicTimeCondition`), so its granule drops do not depend on
+            /// the running threshold.
+            const auto & top_k_salt = reader_settings.query_condition_cache_top_k_salt;
+            std::optional<std::pair<UInt64, String>> condition;
+            if (top_k_salt && VirtualColumnUtils::isDeterministicAllowingTopKFilter(output))
+            {
+                condition.emplace(output->getHash(), prewhere_info->prewhere_actions.getNames()[0]);
+            }
+            else if (reader_settings.use_query_condition_cache_for_time_conditions)
+            {
+                if (auto derived = deriveDeterministicTimeCondition(
+                        output,
+                        TimeConditionRounding::Strengthen,
+                        reader_settings.query_condition_cache_time_condition_grid_factor,
+                        time(nullptr)))
+                    condition.emplace(derived->hash, derived->condition);
+            }
+
+            if (condition && top_k_salt)
+            {
+                /// `size_t` (not `UInt64`) so `boost::hash_combine` binds on platforms where
+                /// they differ (e.g. Apple, where `size_t` is `unsigned long` but `UInt64` is
+                /// `unsigned long long`).
+                size_t condition_hash = queryConditionCacheHash(condition->first, reader_settings.query_condition_cache_settings_salt);
+                boost::hash_combine(condition_hash, *top_k_salt);
+                result.emplace(condition_hash, std::move(condition->second));
+            }
+            else if (condition)
+            {
+                result.emplace(
+                    queryConditionCacheHash(condition->first, reader_settings.query_condition_cache_settings_salt),
+                    std::move(condition->second));
+            }
+            break;
+        }
+    }
+    return result;
 }
 
 MergeTreeSelectProcessor::MergeTreeSelectProcessor(
@@ -264,82 +340,15 @@ MergeTreeSelectProcessor::MergeTreeSelectProcessor(
         if (step->actions)
             set_spillables.add(step->actions->getActionsDAG());
 
-    /// Determine the condition under which PREWHERE-filtered granules can be recorded in the query
-    /// condition cache. A deterministic PREWHERE condition is cached under its own hash. A condition
-    /// that is non-deterministic only because of folded current-time constants (e.g.
-    /// `time >= now() - INTERVAL 10 DAY`) is cached under the hash of the deterministic condition
-    /// derived by rounding the constants onto a time grid (issue #115504). Since this is a write
-    /// side, the rounding must *strengthen* the condition: "PREWHERE matched no rows of this granule"
-    /// then implies "the derived condition matches no rows of this granule". The consult side in
-    /// MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache probes the weakened variant.
-    if (prewhere_info && reader_settings.use_query_condition_cache)
+    prewhere_condition_for_query_condition_cache = getPrewhereConditionForQueryConditionCache(prewhere_info, reader_settings);
+
+    /// Only a read step of its own evaluates the query conjuncts apart from the runtime filter, see `MergeTreeReadersChain`.
+    if (prewhere_info && reader_settings.use_query_condition_cache && !prewhere_condition_for_query_condition_cache
+        && reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere
+        && std::ranges::any_of(prewhere_actions.steps, [](const auto & step) { return step->type == PrewhereExprStep::Filter && step->is_query_prewhere; }))
     {
-        for (const auto * output : prewhere_info->prewhere_actions.getOutputs())
-        {
-            if (output->result_name == prewhere_info->prewhere_column_name)
-            {
-                if (VirtualColumnUtils::isDeterministic(output))
-                {
-                    prewhere_condition_for_query_condition_cache.emplace(
-                        queryConditionCacheHash(output->getHash(), reader_settings.query_condition_cache_settings_salt),
-                        prewhere_info->prewhere_actions.getNames()[0]);
-                    break;
-                }
-
-                /// A TopK read composes the dynamic `__topKFilter` into the PREWHERE, so the
-                /// granules it drops depend on the running threshold. They can still be
-                /// recorded: for a fixed plan and data the threshold only tightens, so a
-                /// granule with no surviving rows has no row that could have reached the
-                /// final top-N. The entry is keyed with the TopK plan salt (mirroring the
-                /// WHERE write path in `updateQueryConditionCache` and the consult in
-                /// `filterPartsByQueryConditionCache`), so only the same TopK plan, part set,
-                /// and post-PREWHERE predicate ever reuses it. The consult side salts every
-                /// non-deterministic PREWHERE of a TopK read, so do the same here, also for a
-                /// condition involving the current time. The latter never contains `__topKFilter`
-                /// (see `deriveDeterministicTimeCondition`), so its granule drops do not depend on
-                /// the running threshold.
-                const auto & top_k_salt = reader_settings.query_condition_cache_top_k_salt;
-                std::optional<std::pair<UInt64, String>> condition;
-                if (top_k_salt && VirtualColumnUtils::isDeterministicAllowingTopKFilter(output))
-                {
-                    condition.emplace(output->getHash(), prewhere_info->prewhere_actions.getNames()[0]);
-                }
-                else if (reader_settings.use_query_condition_cache_for_time_conditions)
-                {
-                    if (auto derived = deriveDeterministicTimeCondition(
-                            output,
-                            TimeConditionRounding::Strengthen,
-                            reader_settings.query_condition_cache_time_condition_grid_factor,
-                            time(nullptr)))
-                        condition.emplace(derived->hash, derived->condition);
-                }
-
-                if (condition && top_k_salt)
-                {
-                    /// `size_t` (not `UInt64`) so `boost::hash_combine` binds on platforms where
-                    /// they differ (e.g. Apple, where `size_t` is `unsigned long` but `UInt64` is
-                    /// `unsigned long long`).
-                    size_t condition_hash = queryConditionCacheHash(condition->first, reader_settings.query_condition_cache_settings_salt);
-                    boost::hash_combine(condition_hash, *top_k_salt);
-                    prewhere_condition_for_query_condition_cache.emplace(condition_hash, std::move(condition->second));
-                }
-                else if (condition)
-                {
-                    prewhere_condition_for_query_condition_cache.emplace(
-                        queryConditionCacheHash(condition->first, reader_settings.query_condition_cache_settings_salt),
-                        std::move(condition->second));
-                }
-                break;
-            }
-        }
-
-        /// Only a read step of its own evaluates the query conjuncts apart from the runtime filter, see `MergeTreeReadersChain`.
-        if (!prewhere_condition_for_query_condition_cache && reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere
-            && std::ranges::any_of(prewhere_actions.steps, [](const auto & step) { return step->type == PrewhereExprStep::Filter && step->is_query_prewhere; }))
-        {
-            prewhere_condition_for_query_condition_cache = reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere;
-            prewhere_query_condition_cache_records_dropped_marks = true;
-        }
+        prewhere_condition_for_query_condition_cache = reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere;
+        prewhere_query_condition_cache_records_dropped_marks = true;
     }
 
     bool has_prewhere_actions_steps = !prewhere_actions.steps.empty();

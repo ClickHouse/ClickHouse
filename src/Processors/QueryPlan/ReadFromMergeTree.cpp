@@ -92,6 +92,7 @@
 #include <Storages/MergeTree/QueryConditionCacheReadRangesRefiner.h>
 #include <Storages/MergeTree/RuntimeFilterReadRangesRefiner.h>
 #include <Storages/MergeTree/SealGatedReadTransform.h>
+#include <Storages/MergeTree/TopKPartBoundsReadRangesRefiner.h>
 #include <Processors/Transforms/CopyTransform.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
@@ -503,6 +504,7 @@ namespace Setting
     extern const SettingsUInt64 join_runtime_filter_exact_values_limit;
     extern const SettingsBool use_skip_indexes_for_top_k;
     extern const SettingsBool use_top_k_dynamic_filtering;
+    extern const SettingsBool use_statistics_for_top_k;
     extern const SettingsBool use_query_condition_cache;
     extern const SettingsBool use_query_condition_cache_for_top_k;
     extern const SettingsBool use_query_condition_cache_for_time_conditions;
@@ -844,6 +846,16 @@ static MergeTreeReadRangesRefinerPtr createIndexReadRangesRefiner(
     return std::make_shared<IndexReadRangesRefiner>(index_build_context, metadata_snapshot);
 }
 
+/// A top-K read skips the parts whose statistics show that all their rows lie beyond the threshold.
+static MergeTreeReadRangesRefinerPtr addTopKPartBoundsReadRangesRefiner(
+    const TopKPartBoundsPtr & top_k_part_bounds, const MergeTreeIndexBuildContextPtr & index_build_context, MergeTreeReadRangesRefinerPtr refiner)
+{
+    if (!top_k_part_bounds)
+        return refiner;
+
+    return std::make_shared<TopKPartBoundsReadRangesRefiner>(top_k_part_bounds, index_build_context, std::move(refiner));
+}
+
 /// Looks through aliases. Functions must be the same object: one with the same name may have captured other settings.
 static bool isSameCondition(const ActionsDAG::Node * lhs, const ActionsDAG::Node * rhs)
 {
@@ -1152,7 +1164,8 @@ Pipe ReadFromMergeTree::readFromPool(
         if (seal_gate_refiner)
             read_pool->setReadRangesRefiner(seal_gate_refiner);
         else
-            read_pool->setReadRangesRefiner(createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, settings));
+            read_pool->setReadRangesRefiner(addTopKPartBoundsReadRangesRefiner(
+                top_k_part_bounds, index_build_context, createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, settings)));
         pool = std::move(read_pool);
     }
 
@@ -1447,8 +1460,10 @@ Pipe ReadFromMergeTree::readInOrder(
         if (seal_gate_refiner)
             in_order_pool->setReadRangesRefiner(seal_gate_refiner);
         else
-            in_order_pool->setReadRangesRefiner(
-                createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, context->getSettingsRef()));
+            in_order_pool->setReadRangesRefiner(addTopKPartBoundsReadRangesRefiner(
+                read_type == ReadType::Default ? top_k_part_bounds : nullptr,
+                index_build_context,
+                createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, context->getSettingsRef())));
         pool = std::move(in_order_pool);
     }
 
@@ -1599,6 +1614,13 @@ Pipe ReadFromMergeTree::read(
     if (read_type == ReadType::ParallelReplicas)
         return readFromPoolParallelReplicas(
             std::move(parts_with_range), index_build_context, std::move(required_columns), std::move(pool_settings));
+
+    /// The parts with the best top-K bounds are read first, so that the threshold soon excludes the other parts.
+    if (top_k_part_bounds && !top_k_part_bounds->bounds.empty() && read_type == ReadType::Default)
+    {
+        top_k_part_bounds->sortParts(parts_with_range);
+        pool_settings.assign_parts_round_robin = true;
+    }
 
     /// Reading from default thread pool is beneficial for remote storage because of new prefetches.
     if (read_type == ReadType::Default && (max_streams > 1 || checkAllPartsOnRemoteFS(parts_with_range)))
@@ -6920,6 +6942,31 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             if (!is_reversed && position < primary_key.data_types.size() && primary_key.data_types[position]->equals(*column_type))
                 top_k_primary_key_column_position = position;
         }
+    }
+
+    /// The same gates bound the top-K column of a whole part by its column statistics, for any column (see `TopKPartBounds`).
+    /// A pending metadata mutation can rename columns, so the statistics stored under a name may describe another column.
+    top_k_part_bounds = nullptr;
+    if (top_k_filter_info && top_k_filter_info->threshold_tracker
+        && !top_k_filter_info->threshold_tracker->getCollator()
+        && context->getSettingsRef()[Setting::use_statistics_for_top_k]
+        && !query_info.isFinal()
+        && !pending_mutations
+        && !mutations_snapshot->hasMetadataMutations()
+        && !isParallelReadingFromReplicas()
+        && !anyInTypeTree(*top_k_filter_info->data_type, [](const IDataType & type) { return type.isNullable() || isFloat(type); }))
+    {
+        /// A skipped part has all its rows beyond the threshold, so the `__topKFilter` of the PREWHERE would have dropped them too.
+        std::optional<std::pair<UInt64, String>> query_condition_cache_condition;
+        if (!query_info.row_level_filter && MergeTreeSelectProcessor::prewhereFiltersByTopKThreshold(query_info.prewhere_info, reader_settings))
+            query_condition_cache_condition = MergeTreeSelectProcessor::getPrewhereConditionForQueryConditionCache(query_info.prewhere_info, reader_settings);
+
+        top_k_part_bounds = std::make_shared<TopKPartBounds>(
+            top_k_filter_info->column_name,
+            top_k_filter_info->data_type,
+            top_k_filter_info->threshold_tracker,
+            std::move(query_condition_cache_condition),
+            result.parts_with_ranges);
     }
 
     /// Use a callback to isolate MergeTreeReader from JoinRuntimeFilter. The global row index descriptors get a predicate
