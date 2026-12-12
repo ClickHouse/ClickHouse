@@ -177,14 +177,29 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// files at once, as before.
 ///
 /// Rules for this version:
-/// - Bump it at most once per release: the first change in a release that needs it bumps it, later changes
-///   in the same release reuse the value. Whoever bumps it also updates the "Last bumped for release" line below.
-/// - What needs it: a new step name, or a new plan setting name written by `serializeSettings`. An older
-///   peer cannot read either, so the writer sends them only to a peer at the value of the current release
-///   or above.
-/// - What does not need it: a change to the bytes a step writes in `IQueryPlanStep::serialize`. The step
-///   bumps its own serialization version instead, with the value of the current release as `since_plan_version`
+/// - Bump it once in every release, on master right after the previous release is cut: 26.12 is 22, the next release 23.
+///   Every change of the release cycle uses that value. Whoever bumps it also updates the "Last bumped for release" line
+///   below. A release branch never changes it, so the formats of a released version never change.
+/// - It is the version of everything an initiator and its stateless workers exchange: the plan, the task and the data of
+///   the tasks. The initiator writes at this constant. A worker reads every version from
+///   `DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION` up to its own, and writes the data that others read in the
+///   layout of the initiator's version.
+/// - Workers are never older than their initiator: the deployment upgrades them first, and nothing checks it. An older
+///   worker refuses the plan.
+/// - A change of any of them (a step name, a plan setting name written by `serializeSettings`, a field of the task or of
+///   the exchanged data) is written only at the value of the release that ships it or above. A change to the bytes a step
+///   writes in `IQueryPlanStep::serialize` is a new version of the step, with that value as `since_plan_version`
 ///   (see `QueryPlanStepRegistry::StepVersions`).
+/// - A format of the exchanged data pinned to a constant (`DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION`,
+///   `DBMS_DISTRIBUTED_PLAN_READ_BUCKET_MARKS_VERSION`) is written and read at that constant on both sides. Before raising
+///   it, make both sides take its value from the initiator's version (`ctx.version` of the step that carries the data, or a
+///   version written with the data), else a newer worker misreads the data of an older initiator.
+///   TODO: the next PR derives each pinned value from the plan version that the worker keeps with the task.
+/// - The workers of a query run one version, so a hash that they rely on (the row split between workers in
+///   `ScatterByPartitionTransform`, the two-level aggregation bucket, the hash of a runtime filter Bloom filter) may change
+///   between releases, but never on a release branch.
+/// - The task carries `compatibility` set to the initiator's release, so a newer worker resets the setting defaults changed
+///   after it. A change of behaviour needs a setting whose history record keeps the old value.
 ///
 /// Last bumped for release 26.12.
 static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 22;
@@ -464,4 +479,10 @@ static constexpr auto DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INF
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
 static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54499;
+
+/// The `Native` revision of exchange data, its temporary files and runtime filter sets in a distributed plan. Fixed, so a bump of
+/// `DBMS_TCP_PROTOCOL_VERSION` does not change them. Before raising it, see the rules above
+/// `DBMS_QUERY_PLAN_SERIALIZATION_VERSION`.
+static constexpr auto DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION = 54498;
+static_assert(DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION <= DBMS_TCP_PROTOCOL_VERSION);
 }

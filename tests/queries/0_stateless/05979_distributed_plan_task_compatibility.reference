@@ -1,0 +1,7 @@
+4999950000
+4999950000
+-- release: the tasks ran and carry the release of this server, the initiator itself has no compatibility.
+-- user_compatibility: the tasks ran and carry the compatibility of the query, 26.11.
+log_comment	tasks_ran	initiator_compatibility	sent_is_this_release	sent_by_user
+05979_release	1		1	
+05979_user_compatibility	1	26.11	0	26.11

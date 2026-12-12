@@ -26,7 +26,7 @@ void NativeCompressedSink::initWriterOnce()
     if (!writer)
     {
         compressed_buf = std::make_unique<CompressedWriteBuffer>(out);
-        writer = std::make_unique<NativeWriter>(*compressed_buf, DBMS_TCP_PROTOCOL_VERSION, input.getSharedHeader());
+        writer = std::make_unique<NativeWriter>(*compressed_buf, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION, input.getSharedHeader());
     }
 }
 
