@@ -103,6 +103,7 @@ struct SocketInterruptablePollWrapper
     int sockfd;
     PipeFDs pipe;
     ReadBufferFromFileDescriptor response_in;
+    bool poll_socket = true;
 
 #if defined(POCO_HAVE_FD_EPOLL)
     int epollfd;
@@ -147,6 +148,18 @@ struct SocketInterruptablePollWrapper
     int getResponseFD() const
     {
         return pipe.fds_rw[1];
+    }
+
+    void stopPollingSocket()
+    {
+        /// The half-closed socket stays readable, so this is called again on every later wake.
+        if (!poll_socket)
+            return;
+#if defined(POCO_HAVE_FD_EPOLL)
+        if (epoll_ctl(epollfd, EPOLL_CTL_DEL, sockfd, nullptr) < 0)
+            throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot remove socket from epoll queue");
+#endif
+        poll_socket = false;
     }
 
     /// Poll of a legacy connection: the handler reads one request per wake-up.
@@ -247,7 +260,7 @@ private:
             }
 #else
             pollfd poll_buf[2];
-            poll_buf[0].fd = sockfd;
+            poll_buf[0].fd = poll_socket ? sockfd : -1;
             poll_buf[0].events = POLLIN;
             poll_buf[1].fd = pipe.fds_rw[0];
             poll_buf[1].events = POLLIN;
@@ -779,6 +792,22 @@ void KeeperTCPHandler::runImpl()
                 if (requests_read > 1)
                     ProfileEvents::increment(ProfileEvents::KeeperHandlerBufferedRequests, requests_read - 1);
             }
+            else if (result.has_requests)
+            {
+                /// Drop post-`Close` requests so the next poll reaches EOF; buffers are drained first, so `eof` never blocks.
+                if (getReadBuffer().available())
+                    getReadBuffer().ignore(getReadBuffer().available());
+                else if (in->available())
+                    in->ignore(in->available());
+                else if (in->eof())
+                {
+                    LOG_DEBUG(log, "Client closed connection after close request, session id #{}", session_id);
+                    if (operations.empty())
+                        break;
+                    /// Requests sent before `Close` still get their responses, so wait for them without polling the socket.
+                    poll_wrapper->stopPollingSocket();
+                }
+            }
 
             /// Process exact amount of responses from pipe
             /// otherwise state of responses queue and signaling pipe
@@ -1301,6 +1330,11 @@ void KeeperTCPHandler::closeAllConnections()
     {
         conn->closing_for_shutdown.store(true, std::memory_order_release);
         shutdownSocketDescriptor(conn->socket());
+
+        /// A handler that stopped polling its socket waits only on the response pipe, so wake it there.
+        /// Safe because the drain flag is set first and checked right after `poll`, before any response is read.
+        UInt8 single_byte = 1;
+        [[maybe_unused]] ssize_t result = write(conn->poll_wrapper->getResponseFD(), &single_byte, sizeof(single_byte));
     }
 }
 
