@@ -86,6 +86,17 @@ public:
     /// Get table schema parsed from metadata.
     NamesAndTypesList getTableSchema(ContextPtr local_context) const override;
 
+    /// Resolve current metadata once for the schema and key accessors, independent of historical read settings.
+    Poco::JSON::Object::Ptr getCurrentMetadataJSON(ContextPtr local_context) const;
+
+    /// Get the current schema from resolved metadata without accessing object storage.
+    static NamesAndTypesList getTableSchema(
+        const Poco::JSON::Object::Ptr & metadata_object, ContextPtr local_context, const String & timezone_for_timestamptz);
+
+    /// An empty AST means no key; `nullopt` means the key cannot be represented in ClickHouse.
+    static std::optional<ASTPtr> getPartitionKeyAST(const Poco::JSON::Object::Ptr & metadata_object);
+    static std::optional<ASTPtr> getSortingKeyAST(const Poco::JSON::Object::Ptr & metadata_object);
+
     std::optional<DataLakeTableStateSnapshot> getTableStateSnapshot(ContextPtr local_context) const override;
     std::unique_ptr<StorageInMemoryMetadata> buildStorageMetadataFromState(const DataLakeTableStateSnapshot &, ContextPtr local_context) const override;
     SettingsChanges getSettingsToResolveState(const DataLakeTableStateSnapshot & state) const override;

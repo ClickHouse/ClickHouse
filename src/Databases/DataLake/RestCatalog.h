@@ -60,6 +60,10 @@ public:
         const std::string & table_name,
         TableMetadata & result) const override;
 
+    bool tryGetTableDefinition(
+        const std::string & namespace_name, const std::string & table_name,
+        TableDefinition & result, DB::ContextPtr local_context, const String & timezone_for_timestamptz) const override;
+
     std::optional<StorageType> getStorageType() const override;
 
     DB::DatabaseDataLakeCatalogType getCatalogType() const override
@@ -239,10 +243,12 @@ protected:
 
     DB::Names parseTables(DB::ReadBuffer & buf, const std::string & base_namespace, size_t limit, String & next_page_token) const;
 
-    bool getTableMetadataImpl(
-        const std::string & namespace_name,
-        const std::string & table_name,
-        TableMetadata & result) const;
+    Poco::JSON::Object::Ptr loadTable(
+        const std::string & namespace_name, const std::string & table_name, bool request_credentials) const;
+    Poco::JSON::Object::Ptr tryLoadTable(
+        const std::string & namespace_name, const std::string & table_name, bool request_credentials) const;
+    void parseTableMetadata(
+        const Poco::JSON::Object::Ptr & response, const std::string & table_name, TableMetadata & result) const;
 
     /// Load catalog config (special http handler) utilizing information from catalog_state and auth_headers.
     /// `catalog_state.config` must not have a `uri`: the config is always requested from `base_url`.

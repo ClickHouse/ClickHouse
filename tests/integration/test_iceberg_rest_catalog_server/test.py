@@ -1013,7 +1013,7 @@ def test_clickhouse_rest_catalog_client_location_not_a_uri(started_cluster):
         create_namespace([ns], properties={"location": f"{BASE_LOCATION}/custom/{ns}/{directory}"})
         create_table(ns, "events")
     encoded_ns = f"client_location_e_{suffix}"
-    create_namespace([encoded_ns], properties={"location": f"{BASE_LOCATION}/custom/{encoded_ns}/a%20b"})
+    create_namespace([encoded_ns], properties={"location": f"{BASE_LOCATION}/custom/{encoded_ns}/a b"})
     create_table(encoded_ns, "events")
 
     node.query(f"""
@@ -1027,7 +1027,8 @@ def test_clickhouse_rest_catalog_client_location_not_a_uri(started_cluster):
     try:
         for ns in directories:
             assert node.query(f"SELECT count() FROM rest_client_location_db.`{ns}.events`") == "0\n"
-        # A location the catalog returns already encoded keeps its escape.
+        # A space in the object key is encoded as `%20` in the displayed URI.
+        assert node.query(f"SELECT count() FROM rest_client_location_db.`{encoded_ns}.events`") == "0\n"
         assert f"/custom/{encoded_ns}/a%20b/{TABLES_DIRECTORY}/" in node.query(
             f"SHOW CREATE TABLE rest_client_location_db.`{encoded_ns}.events`"
         )
@@ -2825,4 +2826,3 @@ def test_vended_credentials_readonly_user(started_cluster):
 
     response = create_table(ns, "forbidden", auth=readonly_auth, headers=VENDING_HEADERS, expected_code=403)
     assert_error_shape(response, "ForbiddenException")
-

@@ -2483,6 +2483,59 @@ NamesAndTypesList IcebergMetadata::getTableSchema(ContextPtr local_context) cons
     return *persistent_components.schema_processor->getClickHouseTableSchemaById(actual_table_state_snapshot.schema_id);
 }
 
+Poco::JSON::Object::Ptr IcebergMetadata::getCurrentMetadataJSON(ContextPtr local_context) const
+{
+    /// The metadata configuration already carries the committed catalog metadata pointer.
+    const auto latest = fetchLatestMetadata(
+        local_context, /* force_fetch_latest_metadata */ true, /* ignore_metadata_pointer_overrides */ false);
+    return getMetadataJSONObject(
+        latest.path, object_storage, persistent_components.metadata_cache, local_context, log,
+        latest.compression_method, persistent_components.table_uuid);
+}
+
+NamesAndTypesList IcebergMetadata::getTableSchema(
+    const Poco::JSON::Object::Ptr & metadata_object, ContextPtr local_context, const String & timezone_for_timestamptz)
+{
+    validateTableMetadata(*metadata_object, "Iceberg table definition");
+    IcebergSchemaProcessor::checkTableSchemas(*metadata_object);
+    IcebergSchemaProcessor schema_processor(local_context->getSettingsRef()[Setting::allow_geo_types_in_iceberg], timezone_for_timestamptz);
+    auto schema_id = parseTableSchema(metadata_object, schema_processor);
+    return *schema_processor.getClickHouseTableSchemaById(schema_id);
+}
+
+std::optional<ASTPtr> IcebergMetadata::getPartitionKeyAST(const Poco::JSON::Object::Ptr & metadata_object)
+{
+    if (auto specs = metadata_object->getArray(f_partition_specs))
+    {
+        const auto default_spec_id = metadata_object->getValue<Int32>(f_default_spec_id);
+        for (UInt32 i = 0; i < specs->size(); ++i)
+        {
+            auto spec = specs->getObject(i);
+            if (spec->getValue<Int32>(f_spec_id) == default_spec_id)
+                return getKeyASTFromFields(metadata_object, spec->getArray(f_fields), false);
+        }
+        throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "No partition spec with id {}", default_spec_id);
+    }
+    return getKeyASTFromFields(metadata_object, metadata_object->getArray(f_partition_spec), false);
+}
+
+std::optional<ASTPtr> IcebergMetadata::getSortingKeyAST(const Poco::JSON::Object::Ptr & metadata_object)
+{
+    /// Version 1 metadata may omit sorting entirely.
+    if (!metadata_object->has(f_default_sort_order_id))
+    {
+        if (metadata_object->getValue<Int32>(f_format_version) == 1)
+            return ASTPtr{};
+        throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Default sort order id is missing from metadata");
+    }
+    if (!metadata_object->getArray(f_sort_orders))
+        throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Sort orders are missing from metadata");
+    auto fields = getDefaultSortOrderFields(metadata_object);
+    if (!fields)
+        throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Default sort order is missing from metadata");
+    return getKeyASTFromFields(metadata_object, fields, true);
+}
+
 std::optional<DataLakeTableStateSnapshot> IcebergMetadata::getTableStateSnapshot(ContextPtr local_context) const
 {
     auto [actual_data_snapshot, actual_table_state_snapshot] = getRelevantState(local_context);

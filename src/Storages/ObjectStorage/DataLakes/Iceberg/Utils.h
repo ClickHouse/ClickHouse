@@ -285,6 +285,11 @@ FileCategory inspectFileCategory(const String & relative_path);
 /// The fields of the table's default sort order; null if it has none.
 Poco::JSON::Array::Ptr getDefaultSortOrderFields(const Poco::JSON::Object::Ptr & metadata_object);
 
+/// Convert key fields to an AST. An engaged null AST denotes an empty key;
+/// `std::nullopt` denotes a transform or source column that cannot be represented.
+std::optional<ASTPtr> getKeyASTFromFields(
+    const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Array::Ptr & fields, bool sorting);
+
 /// Whether ClickHouse orders every field of the default sort order as Iceberg does, by its source type in `schema` and its transform.
 bool isDefaultSortOrderOrderedAsInIceberg(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema);
 

@@ -1550,7 +1550,7 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id)
 
 static Poco::JSON::Object::Ptr getPartitionField(
     ASTPtr partition_by_element,
-    const std::unordered_map<String, Int32> & column_name_to_source_id,
+    const IcebergSchemaProcessor & schema_processor,
     Int32 & partition_iter)
 {
     const auto * partition_function = partition_by_element->as<ASTFunction>();
@@ -1562,11 +1562,11 @@ static Poco::JSON::Object::Ptr getPartitionField(
 
         Poco::JSON::Object::Ptr result = new Poco::JSON::Object;
         auto field = ast_identifier->name();
-        auto it = column_name_to_source_id.find(field);
-        if (it == column_name_to_source_id.end())
+        auto source_id = schema_processor.tryGetColumnIDByName(/*schema_id=*/ 0, field);
+        if (!source_id)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown field to partition {}", field);
         result->set(Iceberg::f_name, field);
-        result->set(Iceberg::f_source_id, it->second);
+        result->set(Iceberg::f_source_id, *source_id);
         result->set(Iceberg::f_field_id, ++partition_iter);
         result->set(Iceberg::f_transform, "identity");
         return result;
@@ -1602,9 +1602,10 @@ static Poco::JSON::Object::Ptr getPartitionField(
     Poco::JSON::Object::Ptr result = new Poco::JSON::Object;
     result->set(Iceberg::f_name, field.value());
 
-    if (!column_name_to_source_id.contains(*field))
+    auto source_id = schema_processor.tryGetColumnIDByName(/*schema_id=*/ 0, *field);
+    if (!source_id)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown field to partition {}", *field);
-    result->set(Iceberg::f_source_id, column_name_to_source_id.at(*field));
+    result->set(Iceberg::f_source_id, *source_id);
     result->set(Iceberg::f_field_id, ++partition_iter);
 
     const String function_name = normalizeIcebergTransformFunctionName(partition_function->name);
@@ -1653,7 +1654,7 @@ static Poco::JSON::Object::Ptr getPartitionField(
 
 static std::pair<Poco::JSON::Object::Ptr, Int32> getPartitionSpec(
     ASTPtr partition_by,
-    const std::unordered_map<String, Int32> & column_name_to_source_id)
+    const IcebergSchemaProcessor & schema_processor)
 {
     Poco::JSON::Object::Ptr result = new Poco::JSON::Object;
     result->set(Iceberg::f_spec_id, 0);
@@ -1670,14 +1671,14 @@ static std::pair<Poco::JSON::Object::Ptr, Int32> getPartitionSpec(
                 const auto * expression_list = child->as<ASTExpressionList>();
                 for (const auto & expression_list_child : expression_list->children)
                 {
-                    auto partition_field = getPartitionField(expression_list_child, column_name_to_source_id, partition_iter);
+                    auto partition_field = getPartitionField(expression_list_child, schema_processor, partition_iter);
                     fields->add(partition_field);
                 }
             }
         }
         else
         {
-            auto partition_field = getPartitionField(partition_by, column_name_to_source_id, partition_iter);
+            auto partition_field = getPartitionField(partition_by, schema_processor, partition_iter);
             fields->add(partition_field);
         }
     }
@@ -1851,7 +1852,6 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
     ContextPtr context,
     UInt64 format_version)
 {
-    std::unordered_map<String, Int32> column_name_to_source_id;
     static Poco::UUIDGenerator uuid_generator;
 
     Poco::JSON::Object::Ptr new_metadata_file_content = new Poco::JSON::Object;
@@ -1889,7 +1889,6 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
         checkIcebergTypeSupportedByFormatVersion(type.first, format_version, column.name);
         field->set(Iceberg::f_required, type.second);
         field->set(Iceberg::f_type, type.first);
-        column_name_to_source_id[column.name] = iter_for_initial_columns;
         schema_fields->add(field);
     }
     new_metadata_file_content->set(Iceberg::f_last_column_id, iter);
@@ -1898,23 +1897,35 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
     schema_array->add(schema_representation);
     new_metadata_file_content->set(Iceberg::f_schemas, schema_array);
 
+    /// Resolve both keys against the generated schema, including fields nested in structs.
+    IcebergSchemaProcessor schema_processor(/*allow_geo_parser=*/ true);
+    if (partition_by || order_by)
+        schema_processor.addIcebergTableSchema(schema_representation);
+
     new_metadata_file_content->set(Iceberg::f_default_spec_id, 0);
     Poco::JSON::Object::Ptr partition_spec = new Poco::JSON::Object;
     partition_spec->set(Iceberg::f_spec_id, 0);
     partition_spec->set(Iceberg::f_fields, Poco::JSON::Array::Ptr(new Poco::JSON::Array));
     Poco::JSON::Array::Ptr partition_specs = new Poco::JSON::Array;
-    const auto & [part_spec, last_partition_id] = getPartitionSpec(partition_by, column_name_to_source_id);
+    const auto & [part_spec, last_partition_id] = getPartitionSpec(partition_by, schema_processor);
     const auto partition_fields = part_spec->getArray(Iceberg::f_fields);
     for (UInt32 i = 0; i < partition_fields->size(); ++i)
     {
         const auto partition_field = partition_fields->getObject(i);
         const auto source_id = partition_field->getValue<Int32>(Iceberg::f_source_id);
-        if (icebergTypeContainsVariant(schema_fields->getObject(source_id - 1)->get(Iceberg::f_type)))
+        const auto source_type = removeNullable(schema_processor.getFieldCharacteristics(/*schema_version=*/ 0, source_id).type);
+        if (isDynamic(source_type))
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Cannot partition an Iceberg table by the column {}: the Iceberg type `variant` cannot be a partition source, "
                 "only primitive types can",
                 partition_field->getValue<String>(Iceberg::f_name));
+        if (isTuple(source_type) || isArray(source_type) || isMap(source_type))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Cannot partition an Iceberg table by {}: a partition source must have a primitive type, got {}",
+                partition_field->getValue<String>(Iceberg::f_name),
+                source_type->getName());
     }
     partition_specs->add(part_spec);
     new_metadata_file_content->set(Iceberg::f_partition_specs, partition_specs);
@@ -1948,10 +1959,6 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
                 sort_columns.size(),
                 transform_and_column_pairs.size());
 
-        /// Resolves columns and struct fields nested in them, but nothing inside a list or a map.
-        IcebergSchemaProcessor schema_processor(/*allow_geo_parser=*/ true);
-        schema_processor.addIcebergTableSchema(schema_representation);
-
         Poco::JSON::Array::Ptr sorting_fields = new Poco::JSON::Array;
         for (size_t i = 0; i < transform_and_column_pairs.size(); ++i)
         {
@@ -1968,7 +1975,7 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
                     ErrorCodes::BAD_ARGUMENTS,
                     "Cannot sort an Iceberg table by {}: the Iceberg type `variant` cannot be a sort source, only primitive types can",
                     column_name);
-            if (!column_name_to_source_id.contains(column_name))
+            if (!columns.has(column_name))
             {
                 if (isTuple(source_type) || isArray(source_type) || isMap(source_type))
                     throw Exception(
@@ -2758,79 +2765,99 @@ bool isDefaultSortOrderOrderedAsInIceberg(const Poco::JSON::Object::Ptr & metada
     return true;
 }
 
-KeyDescription getSortingKeyDescriptionFromMetadata(Poco::JSON::Object::Ptr metadata_object, const NamesAndTypesList & ch_schema, ContextPtr local_context, SortDescription * sort_description)
+std::optional<ASTPtr> getKeyASTFromFields(
+    const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Array::Ptr & fields, bool sorting)
 {
-    auto fields = getDefaultSortOrderFields(metadata_object);
     if (!fields || fields->size() == 0)
-        return KeyDescription{};
+        return ASTPtr{};
 
+    auto schema = parseCurrentTableSchema(metadata_object).first;
     std::unordered_map<Int64, String> source_id_to_column_name;
-    auto [schema, current_schema_id] = parseCurrentTableSchema(metadata_object);
-
     auto mapper = createColumnMapper(schema)->getStorageColumnEncoding();
-    for (const auto & [col_name, source_id] : mapper)
-    {
-        source_id_to_column_name[source_id] = col_name;
-    }
+    for (const auto & [column_name, source_id] : mapper)
+        source_id_to_column_name.emplace(source_id, column_name);
 
-    String order_by_str;
-    std::vector<int> nulls_directions;
-
-    for (UInt32 field_index = 0; field_index < fields->size(); ++field_index)
+    auto expressions = make_intrusive<ASTExpressionList>();
+    for (UInt32 i = 0; i < fields->size(); ++i)
     {
-        auto field = fields->getObject(field_index);
-        auto source_id = field->getValue<Int64>(f_source_id);
-        auto column = source_id_to_column_name.find(source_id);
-        /// No such column in the current schema: drop the sort order, as for an unknown transform.
+        auto field = fields->getObject(i);
+        auto transform_name = field->getValue<String>(f_transform);
+        if (!sorting && transform_name == "void")
+            continue;
+        /// Multi-column transforms are valid in newer metadata but cannot be displayed here.
+        if (!field->has(f_source_id))
+            return std::nullopt;
+        auto column = source_id_to_column_name.find(field->getValue<Int64>(f_source_id));
         if (column == source_id_to_column_name.end())
-            return KeyDescription{};
-        const auto & column_name = column->second;
-        int direction = field->getValue<String>(f_direction) == "asc" ? 1 : -1;
-        nulls_directions.push_back(field->optValue<String>(f_null_order, "") == "nulls-first" ? -direction : direction);
-        auto iceberg_transform_name = field->getValue<String>(f_transform);
-        std::optional<TransformAndArgument> clickhouse_transform_name;
+            return std::nullopt;
+
+        std::optional<TransformAndArgument> transform;
         try
         {
-            clickhouse_transform_name = parseTransformAndArgument(iceberg_transform_name);
+            transform = parseTransformAndArgument(transform_name);
         }
         catch (const Exception & e)
         {
             if (e.code() != ErrorCodes::BAD_ARGUMENTS)
                 throw;
         }
-        if (!clickhouse_transform_name.has_value())
+        if (!transform)
+            return std::nullopt;
+
+        ASTPtr expression = make_intrusive<ASTIdentifier>(column->second);
+        if (transform->transform_name != "identity")
         {
-            /// An unknown or malformed transform is not a reason to reject the table: an Iceberg
-            /// sort order is only an optimization hint, so drop it and read/write the table as unsorted.
-            return KeyDescription{};
+            auto function = make_intrusive<ASTFunction>();
+            function->name = transform->transform_name;
+            function->arguments = make_intrusive<ASTExpressionList>();
+            if (transform->argument)
+                function->arguments->children.push_back(make_intrusive<ASTLiteral>(UInt64(*transform->argument)));
+            function->arguments->children.push_back(expression);
+            function->children.push_back(function->arguments);
+            expression = function;
         }
-        /// Quote the column name so identifiers with special characters (e.g. `@timestamp`)
-        /// produce a parseable ORDER BY clause.
-        auto quoted_column_name = backQuoteIfNeed(column_name);
-        String full_argument;
-        if (clickhouse_transform_name->transform_name != "identity")
+        if (sorting)
         {
-            full_argument = clickhouse_transform_name->transform_name + "(";
-            if (clickhouse_transform_name->argument)
-            {
-                full_argument += std::to_string(*clickhouse_transform_name->argument) +  ", ";
-            }
-            full_argument += quoted_column_name + ")";
+            /// NOTE: Omit Iceberg's NULL placement here; replaying this definition uses the ClickHouse defaults.
+            ///       Readers and writers preserve Iceberg's NULL placement separately in `SortDescription`.
+            auto element = make_intrusive<ASTStorageOrderByElement>();
+            element->direction = field->getValue<String>(f_direction) == "asc" ? 1 : -1;
+            element->children.push_back(expression);
+            expression = element;
         }
-        else
-        {
-            full_argument = quoted_column_name;
-        }
-        if (direction == 1)
-            order_by_str += fmt::format("{} ASC,", full_argument);
-        else
-            order_by_str += fmt::format("{} DESC,", full_argument);
+        expressions->children.push_back(expression);
     }
-    order_by_str.pop_back();
-    auto key = KeyDescription::parse(order_by_str, ColumnsDescription(ch_schema), {}, local_context, true);
+    if (expressions->children.empty())
+        return ASTPtr{};
+    if (expressions->children.size() == 1)
+        return expressions->children.front();
+    auto tuple = make_intrusive<ASTFunction>();
+    tuple->name = "tuple";
+    tuple->setIsOperator(true);
+    tuple->arguments = expressions;
+    tuple->children.push_back(expressions);
+    return tuple;
+}
+
+KeyDescription getSortingKeyDescriptionFromMetadata(Poco::JSON::Object::Ptr metadata_object, const NamesAndTypesList & ch_schema, ContextPtr local_context, SortDescription * sort_description)
+{
+    auto fields = getDefaultSortOrderFields(metadata_object);
+    if (!fields || fields->size() == 0)
+        return KeyDescription{};
+
+    auto ast = getKeyASTFromFields(metadata_object, fields, true);
+    /// Unsupported sorting remains an optimization hint that readers and writers can ignore.
+    if (!ast || !*ast)
+        return KeyDescription{};
+    auto key = KeyDescription::getKeyFromAST(*ast, ColumnsDescription(ch_schema), {}, local_context);
     if (sort_description)
         for (size_t i = 0; i < key.column_names.size(); ++i)
-            sort_description->emplace_back(key.column_names[i], key.reverse_flags.empty() || !key.reverse_flags[i] ? 1 : -1, nulls_directions[i]);
+        {
+            int direction = key.reverse_flags.empty() || !key.reverse_flags[i] ? 1 : -1;
+            auto field = fields->getObject(static_cast<UInt32>(i));
+            int nulls_direction = field->optValue<String>(f_null_order, "") == "nulls-first" ? -direction : direction;
+            sort_description->emplace_back(key.column_names[i], direction, nulls_direction);
+        }
     return key;
 }
 
