@@ -1,3 +1,4 @@
+#include <cmath>
 #include <string>
 #include <base/types.h>
 
@@ -295,4 +296,72 @@ TEST(DDSketch, ValidPayloadStillWorks)
     ASSERT_NO_THROW(sketch.deserialize(buf));
     ASSERT_DOUBLE_EQ(sketch.getCount(), 5.0);
     ASSERT_DOUBLE_EQ(sketch.getGamma(), 2.0);
+}
+
+TEST(DDSketch, MergeWithEmptyPreservesMapping)
+{
+    using namespace DB;
+
+    const Float64 fine_acc = 0.001;
+    const Float64 coarse_acc = 0.05;
+    const Float64 fine_gamma = (1.0 + fine_acc) / (1.0 - fine_acc);
+    const Float64 coarse_gamma = (1.0 + coarse_acc) / (1.0 - coarse_acc);
+
+    /// Non-empty fine merged with empty coarse: fine mapping must not be coarsened
+    {
+        DDSketchDenseLogarithmic fine(fine_acc);
+        DDSketchDenseLogarithmic empty_coarse(coarse_acc);
+        fine.add(100.0);
+
+        fine.merge(empty_coarse);
+        ASSERT_DOUBLE_EQ(fine.getCount(), 1.0);
+        ASSERT_DOUBLE_EQ(fine.getGamma(), fine_gamma);
+        ASSERT_LE(std::abs(fine.get(0.5) - 100.0) / 100.0, fine_acc * (1.0 + 1e-9));
+    }
+
+    /// Empty coarse merged with non-empty fine: empty accumulator adopts the fine mapping
+    {
+        DDSketchDenseLogarithmic empty_coarse(coarse_acc);
+        DDSketchDenseLogarithmic fine(fine_acc);
+        fine.add(100.0);
+
+        empty_coarse.merge(fine);
+        ASSERT_DOUBLE_EQ(empty_coarse.getCount(), 1.0);
+        ASSERT_DOUBLE_EQ(empty_coarse.getGamma(), fine_gamma);
+        ASSERT_LE(std::abs(empty_coarse.get(0.5) - 100.0) / 100.0, fine_acc * (1.0 + 1e-9));
+    }
+
+    /// Empty fine merged with non-empty coarse: empty accumulator adopts the coarse mapping
+    {
+        DDSketchDenseLogarithmic empty_fine(fine_acc);
+        DDSketchDenseLogarithmic coarse(coarse_acc);
+        coarse.add(100.0);
+
+        empty_fine.merge(coarse);
+        ASSERT_DOUBLE_EQ(empty_fine.getCount(), 1.0);
+        ASSERT_DOUBLE_EQ(empty_fine.getGamma(), coarse_gamma);
+    }
+
+    /// Two empty sketches of different accuracies stay empty
+    {
+        DDSketchDenseLogarithmic empty_fine(fine_acc);
+        DDSketchDenseLogarithmic empty_coarse(coarse_acc);
+
+        empty_fine.merge(empty_coarse);
+        ASSERT_DOUBLE_EQ(empty_fine.getCount(), 0.0);
+        ASSERT_TRUE(std::isnan(empty_fine.get(0.5)));
+    }
+
+    /// Two non-empty sketches of different accuracies still remap to the coarser mapping
+    {
+        DDSketchDenseLogarithmic fine(fine_acc);
+        DDSketchDenseLogarithmic coarse(coarse_acc);
+        fine.add(100.0);
+        coarse.add(0.0);
+
+        fine.merge(coarse);
+        ASSERT_DOUBLE_EQ(fine.getCount(), 2.0);
+        ASSERT_DOUBLE_EQ(fine.getGamma(), coarse_gamma);
+        ASSERT_LE(std::abs(fine.get(1.0) - 100.0) / 100.0, coarse_acc * (1.0 + 1e-9));
+    }
 }
