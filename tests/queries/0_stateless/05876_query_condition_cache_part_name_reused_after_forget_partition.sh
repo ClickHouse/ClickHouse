@@ -14,10 +14,19 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # The uncompressed and mmapped file caches are keyed by file path, so they can serve the dropped part's data here too.
 SETTINGS="SET use_query_condition_cache = 1, use_uncompressed_cache = 0, min_bytes_to_use_mmap_io = 0, insert_keeper_fault_injection_probability = 0;"
 
+# Ends a case that cannot go on: its table may still have the parts that the rest of the case expects to be gone.
+function give_up()
+{
+    local table=$1 reason=$2
+    echo "$table: $reason" >&2
+    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS $table SYNC"
+}
+
 function check()
 {
     local table=$1 rows_before=$2 rows_after=$3 lost_reply=${4:-}
 
+    # If a query fails before `DROP PARTITION`, the part of the first `INSERT` stays, and nothing below removes it.
     $CLICKHOUSE_CLIENT -m -q "
         $SETTINGS
         CREATE TABLE $table (p UInt8, k UInt64, s String)
@@ -28,13 +37,17 @@ function check()
         SELECT name, marks FROM system.parts WHERE database = currentDatabase() AND table = '$table' AND active;
         SELECT sum(k) FROM $table WHERE length(s) = 5;
         ALTER TABLE $table DROP PARTITION 1;
-    "
+    " || { give_up "$table" "the setup failed"; return 1; }
 
     # `DROP PARTITION` does not wait until the dropped parts are removed, and `FORGET PARTITION` needs it.
     # Without `_state`, `system.parts` omits the parts that are being deleted.
-    while [[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = '$table' AND notEmpty(_state)") != 0 ]]; do
+    # An empty answer means that the query failed: it is neither "no parts" nor a reason to ask again.
+    local parts
+    while parts=$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = '$table' AND notEmpty(_state)") \
+        && [[ $parts != 0 ]] && clickhouse_test_time_left; do
         sleep 0.5
     done
+    [[ $parts == 0 ]] || { give_up "$table" "the parts of the dropped partition were not removed"; return 1; }
 
     local forget="ALTER TABLE $table FORGET PARTITION 1;"
     if [[ -n $lost_reply ]]; then
