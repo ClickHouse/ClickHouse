@@ -988,7 +988,7 @@ std::optional<String> tryGetJSONPathElement(const QueryTreeNodePtr & node, bool 
 /// Optimizes:
 ///   tupleElement(... tupleElement(arrayElement(ColumnNode(Dynamic), N), 'f1') ..., 'fK')
 /// to:
-///   arrayElement(ColumnNode("col.:`Array(JSON)`.f1...fK", type), N)
+///   arrayElement(ColumnNode("col.:`Array(JSON)`.@`f1`...fK", type), N)
 ///
 /// intermediate_functions contains the chain from outermost to innermost,
 /// e.g. [inner_tupleElement_1, ..., inner_tupleElement_M, arrayElement].
@@ -1066,10 +1066,11 @@ void optimizeJSONArrayElement(
     if (!found_json_ancestor)
         return;
 
-    /// Build the new subcolumn name: "col.:`Array(JSON)`.f1.f2...fK".
-    String new_col_name = ctx.column.name + ".:`Array(JSON)`";
-    for (const auto & field : field_names)
-        new_col_name += "." + field;
+    /// Build the new subcolumn name: "col.:`Array(JSON)`.@`f1`.f2...fK". The combined (`@`) subcolumn also returns
+    /// a sub-object at the path, like tupleElement does, while the literal one returns NULL for it.
+    String new_col_name = ctx.column.name + ".:`Array(JSON)`." + DataTypeObject::getCombinedSubcolumnName(field_names[0]);
+    for (size_t i = 1; i < field_names.size(); ++i)
+        new_col_name += "." + field_names[i];
 
     /// Verify the subcolumn exists in storage.
     auto new_column = storage_snapshot->tryGetColumn(
