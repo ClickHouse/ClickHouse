@@ -20,6 +20,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 
 #include <algorithm>
 #include <unordered_set>
@@ -199,9 +200,11 @@ bool injectRequiredColumnsRecursively(
         return false;
     }
 
-    /// collect identifiers required for evaluation
-    IdentifierNameSet identifiers;
-    default_expression->collectIdentifierNames(identifiers);
+    /// Collect the source columns required for evaluation: not the formals of its lambdas or its aliases, which may
+    /// share a name with a table column the expression never reads (e.g. `x` in `arrayMap(x -> x + 1, [1])`).
+    RequiredSourceColumnsVisitor::Data columns_context;
+    RequiredSourceColumnsVisitor(columns_context).visit(default_expression);
+    const NameSet identifiers = columns_context.requiredColumns();
 
     bool result = false;
     for (const auto & identifier : identifiers)
