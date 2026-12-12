@@ -16,6 +16,8 @@
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Parsers/ASTPartition.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTViewTargets.h>
+#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Parsers/stripQuerySettings.h>
@@ -98,6 +100,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <DataTypes/hasNullable.h>
 
 #include <Databases/DatabaseBackup.h>
@@ -338,6 +341,7 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
         create.attach = true;
         create.attach_short_syntax = true;
         create.setDatabase(database_name);
+        getContext()->addReplayNamedCollectionRights(getNamedCollectionsOfDefinition(create).getRights());
     }
     else if (!create.storage || !create.storage->engine)
     {
@@ -647,7 +651,7 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
     if (!col_type)
     {
         /// we're creating dummy DataTypeUInt8 in order to prevent the NullPointerException in ExpressionActions
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     DataTypePtr column_type = DataTypeFactory::instance().get(col_type);
@@ -687,7 +691,7 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
         {
             const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(column_type.get());
             chassert(low_cardinality_type);
-            column_type = std::make_shared<DataTypeLowCardinality>(makeNullable(low_cardinality_type->getDictionaryType()));
+            column_type = make_intrusive<DataTypeLowCardinality>(makeNullable(low_cardinality_type->getDictionaryType()));
         }
         else
             column_type = makeNullable(column_type);
@@ -2300,19 +2304,10 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
         }
         else if (as_create.is_time_series_table)
         {
-            /// Only the engine is inherited here: the settings and the inner tables are copied by normalizeTimeSeriesDefinition.
+            /// Only the engine is inherited here: the settings and the inner tables are copied (and their secrets checked) by normalizeTimeSeriesDefinition.
             storage_def = make_intrusive<ASTStorage>();
             storage_def->set(storage_def->engine, as_create.storage->engine->clone());
             create.is_time_series_table = true;
-
-            /// normalizeTimeSeriesDefinition copies the settings and the inner engines of the source,
-            /// and this query inherits each one it does not give itself
-            if (as_create.storage->settings && !(create.storage && create.storage->settings))
-                check_access_to_inherited_definition(*as_create.storage->settings);
-            if (as_create.targets)
-                for (const auto & target : as_create.targets->targets)
-                    if (target.inner_engine && !create.getTargetInnerEngine(target.kind))
-                        check_access_to_inherited_definition(*target.inner_engine);
         }
         else if (as_create.storage)
         {
@@ -2737,6 +2732,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         create.attach = true;
         create.attach_short_syntax = true;
         create.if_not_exists = if_not_exists;
+        getContext()->addReplayNamedCollectionRights(getNamedCollectionsOfDefinition(create).getRights());
 
         /// Compatibility setting which should be enabled by default on attach
         /// Otherwise server will be unable to start for some old-format of IPv6/IPv4 types
@@ -2864,10 +2860,8 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// The definition persisted below must not depend on the session setting, because reloads and
     /// replicas re-derive the key type from the stored text. This must happen after normalization:
     /// `CREATE TABLE ... AS` materializes copied columns and key expressions only there. A replayed
-    /// definition (short attach, metadata load, backup restore, the target that a refreshable view
-    /// recreates) already records its spelling.
+    /// definition (short attach, metadata load, backup restore) already records its spelling.
     if (!create.is_clone_as && !create.attach_short_syntax && !is_restore_from_backup
-        && !getContext()->isRecoveryFromStoredMetadata()
         && getContext()->getSettingsRef()[Setting::use_legacy_to_time]
         && replaceLegacyToTime(*query_ptr))
     {
@@ -3212,6 +3206,16 @@ void checkForUnsupportedColumns(
             "because storage {} doesn't support columns with dynamic structure",
             storage.getName());
     }
+
+    if (!isReplayedTableDefinition(mode, create, context))
+    {
+        for (const auto & column : metadata_snapshot->getColumns().getAll())
+        {
+            if (hasQuantizedCodec(*column.type) && !storage.supportsQuantizedCodec())
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't support the Quantized codec of column {}",
+                    storage.getName(), backQuote(column.name));
+        }
+    }
 }
 
 void validateVirtualColumns(IStorage & storage, const ASTCreateQuery & create, LoadingStrictnessLevel mode, ContextPtr context)
@@ -3232,8 +3236,9 @@ try
 }
 catch (...)
 {
-    /// Only a new table owns its data; an attached or restored one may reference existing external data.
-    if (mode == LoadingStrictnessLevel::CREATE)
+    /// Only a new table owns its data: an attached or restored one and a table from a table function
+    /// may reference existing external data, which `drop` would delete (e.g. an Iceberg table).
+    if (mode == LoadingStrictnessLevel::CREATE && !create.as_table_function)
     {
         try
         {
@@ -4686,11 +4691,6 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     else if (create.is_dictionary)
     {
         required_access.emplace_back(AccessType::CREATE_DICTIONARY, create.getDatabase(), create.getTable());
-
-        /// The dictionary is loaded with the global context, which has access to every named collection.
-        /// So the privilege to use the collection of its source, required by table engines and table functions, is required here.
-        if (auto collection_name = getNamedCollectionOfDictionarySource(create))
-            required_access.emplace_back(AccessType::NAMED_COLLECTION, *collection_name);
     }
     else if (create.isView())
     {
@@ -4771,6 +4771,12 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     required_access.append_range(StorageFactory::instance().getExportAccess(create));
     required_access.append_range(StorageFactory::instance().getCreateAccess(create));
 
+    /// Required here, not where the collections are read: `ON CLUSTER`, `Replicated` databases and the loading of a dictionary
+    /// read them with full access.
+    /// A dictionary is loaded with the global context, so the grant on the collection of its source is required here. The
+    /// rest of the definition is built with this context, which checks its collections.
+    if (auto collection_name = getNamedCollectionOfDictionarySource(create); collection_name && !collection_name->empty())
+        required_access.emplace_back(AccessType::NAMED_COLLECTION, *collection_name);
     if (!create.cluster.empty() && DiskFromAST::usesCustomDisk(query_ptr, getContext()))
         required_access.emplace_back(AccessType::READ | AccessType::WRITE);
 

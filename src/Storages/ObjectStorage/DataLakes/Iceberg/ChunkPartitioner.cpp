@@ -47,7 +47,7 @@ DataTypePtr icebergPartitionFieldType(
     if (!isTruncateOfInt(transform_function_name, source_iceberg_type))
         return transform_result_type;
 
-    DataTypePtr field_type = std::make_shared<DataTypeInt32>();
+    DataTypePtr field_type = make_intrusive<DataTypeInt32>();
     return transform_result_type->isNullable() ? makeNullable(field_type) : field_type;
 }
 
@@ -98,6 +98,7 @@ ChunkPartitioner::ChunkPartitioner(
         functions.push_back(function);
         function_params.push_back(transform_and_argument->argument);
         columns_to_apply.push_back(column_name);
+        partition_field_names.push_back(partition_specification_field->getValue<String>(Iceberg::f_name));
     }
 }
 
@@ -141,7 +142,7 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
         ColumnsWithTypeAndName arguments;
         if (function_params[transform_ind].has_value())
         {
-            auto type = std::make_shared<DataTypeUInt64>();
+            auto type = make_intrusive<DataTypeUInt64>();
             auto column_value = ColumnUInt64::create();
             column_value->insert(*function_params[transform_ind]);
             auto const_column = ColumnConst::create(std::move(column_value), chunk.getNumRows());
