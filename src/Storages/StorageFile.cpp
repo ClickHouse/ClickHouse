@@ -3601,7 +3601,7 @@ std::unique_ptr<LazilyReadFromFile> ReadFromFile::keepOnlyRequiredColumnsAndCrea
     return lazy_step;
 }
 
-void StorageFile::checkAccessForRenamingFiles(const ContextPtr & context)
+void StorageFile::checkAccessForWritingFiles(const ContextPtr & context)
 {
     const auto access = context->getAccess();
     access->checkAccessWithFilter(AccessType::WRITE, toStringSource(AccessTypeObjects::Source::FILE), /* filter */ "");
@@ -3632,7 +3632,7 @@ void StorageFile::read(
     /// (`StorageFileSource::beforeDestroy`), so reading it needs `WRITE` on the source besides `READ`.
     /// This context is the reading query's, not that of the query which built the storage.
     if (!file_renamer.isEmpty())
-        checkAccessForRenamingFiles(context);
+        checkAccessForWritingFiles(context);
 
     if (distributed_processing && context->getSettingsRef()[Setting::max_streams_for_files_processing_in_cluster_functions])
         num_streams = clampClusterFunctionNumStreams(

@@ -100,7 +100,7 @@ namespace
 void checkWriteAccessIfFilesAreRenamed(const ContextPtr & context)
 {
     if (!context->getSettingsRef()[Setting::rename_files_after_processing].value.empty())
-        StorageFile::checkAccessForRenamingFiles(context);
+        StorageFile::checkAccessForWritingFiles(context);
 }
 
 }

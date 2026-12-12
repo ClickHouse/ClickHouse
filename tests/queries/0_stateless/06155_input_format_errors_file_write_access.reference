@@ -1,0 +1,25 @@
+--- fixture control: a direct write into the FILE source is refused
+(ACCESS_DENIED)
+--- control: the same query without recording errors is allowed
+1	1
+3	3
+--- no FILE grant, input_format_parallel_parsing = 0
+(ACCESS_DENIED)
+absent
+--- no FILE grant, input_format_parallel_parsing = 1
+(ACCESS_DENIED)
+absent
+--- WRITE ON FILE, input_format_parallel_parsing = 0
+1	1
+3	3
+recorded
+--- WRITE ON FILE, input_format_parallel_parsing = 1
+1	1
+3	3
+recorded
+--- WRITE ON FILE, readonly = 2
+(READONLY)
+absent
+--- WRITE ON FILE, HTTP GET
+method GET implies readonly
+absent
