@@ -85,6 +85,7 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterCreateQuery.h>
+#include <Interpreters/checkDefinitionFunctionsAccess.h>
 #include <Interpreters/replaceLegacyToTime.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -2888,6 +2889,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         checkDictionaryEngineAccess(create);
     }
 
+    /// Check the functions of the definition after UDF expansion and `AS` resolution, before the handoff to `ON CLUSTER`
+    /// or the `Replicated` database. Skip definitions rebuilt from stored metadata (checked when created) and `RESTORE`.
+    if (isFreshDefinition(mode) && mode != LoadingStrictnessLevel::RESTORE && !getContext()->isRecoveryFromStoredMetadata())
+        checkDefinitionFunctionsAccess(create, getContext());
+
     /// The definition persisted below must not depend on the session setting, because reloads and
     /// replicas re-derive the key type from the stored text. This must happen after normalization:
     /// `CREATE TABLE ... AS` materializes copied columns and key expressions only there. A replayed
@@ -4675,6 +4681,10 @@ BlockIO InterpreterCreateQuery::execute()
         NormalizeAndEvaluateConstantsVisitor::Data visitor_data{getContext()};
         NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(create.dictionary->source->ptr());
     }
+
+    /// Check the functions of the table overrides of `CREATE DATABASE` before the handoff to `ON CLUSTER`.
+    if (is_create_database && create.table_overrides && !internal)
+        checkDefinitionFunctionsAccess(create, getContext());
 
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
     {
