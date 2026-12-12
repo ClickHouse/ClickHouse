@@ -416,6 +416,40 @@ def test_nats_big_message(nats_cluster):
     ), "ClickHouse lost some messages: {}".format(result)
 
 
+def test_nats_message_with_malformed_headers(nats_cluster):
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, value UInt64)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_subjects = 'malformed_headers',
+                     nats_format = 'JSONEachRow';
+        CREATE TABLE test.view (key UInt64, value UInt64)
+            ENGINE = MergeTree
+            ORDER BY key;
+        """
+    )
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+
+    instance.query(
+        """
+        CREATE MATERIALIZED VIEW test.consumer TO test.view AS
+            SELECT * FROM test.nats;
+        """
+    )
+    nats_helpers.wait_for_mv_attached_to_table(instance, "test.nats")
+
+    asyncio.run(nats_helpers.publish_with_malformed_headers(nats_cluster, "malformed_headers", 20, 10))
+
+    expected = "[{}]".format(",".join(str(key) for key in range(1, 21)))
+    result = instance.query_with_retry(
+        "SELECT groupArray(key) FROM (SELECT key FROM test.view ORDER BY key)",
+        retry_count = 60,
+        sleep_time = 1,
+        check_callback = lambda keys: keys.strip() == expected)
+    assert result.strip() == expected
+
+
 def test_nats_mv_combo(nats_cluster):
     NUM_MV = 5
     NUM_CONSUMERS = 4
