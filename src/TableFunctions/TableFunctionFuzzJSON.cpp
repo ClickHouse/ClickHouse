@@ -24,7 +24,7 @@ void TableFunctionFuzzJSON::parseArguments(const ASTPtr & ast_function, ContextP
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' must have arguments", getName());
 
     auto args = args_func.at(0)->children;
-    configuration = StorageFuzzJSON::getConfiguration(args, context);
+    configuration = StorageFuzzJSON::getConfiguration(args, context, nullptr, arguments_from_stored_definition);
 }
 
 ColumnsDescription TableFunctionFuzzJSON::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
@@ -78,7 +78,7 @@ fuzzJSON({ named_collection [, option=value [,..]] | json_str[, random_seed] })
 | `max_array_size` (UInt64)          | The maximum allowed size of a JSON array.                                                   |
 | `max_object_size` (UInt64)         | The maximum allowed number of fields on a single level of a JSON object.                    |
 | `max_string_value_length` (UInt64) | The maximum length of a String value.                                                       |
-| `min_key_length` (UInt64)          | The minimum key length. Should be at least 1.                                               |
+| `min_key_length` (UInt64)          | The minimum key length. Must be within [1, 65536] range.                                    |
 | `max_key_length` (UInt64)          | The maximum key length. Should be greater or equal than the `min_key_length`, if specified. |
 
 ## Returned value {#returned-value}
