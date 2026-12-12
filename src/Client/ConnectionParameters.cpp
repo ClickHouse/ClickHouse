@@ -12,6 +12,7 @@
 #include <Common/isLocalAddress.h>
 #include <Common/DNSResolver.h>
 #include <Client/ClientBaseHelpers.h>
+#include <Client/TerminalPrompts.h>
 
 #include "config.h"
 
@@ -28,6 +29,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ABORTED;
     extern const int BAD_ARGUMENTS;
     extern const int SSH_AGENT_ERROR;
     extern const int SUPPORT_IS_DISABLED;
@@ -111,10 +113,11 @@ String readPublicKeyBlob(const String & private_key_filename)
 
 String askPassphrase(const String & key_name)
 {
-    String prompt = fmt::format("Enter the passphrase for the SSH key {}: ", key_name);
-    char buf[1000] = {};
-    if (auto * result = readpassphrase(prompt.c_str(), buf, sizeof(buf), 0))
-        return result;
+    String prompt = fmt::format("Enter the passphrase for the SSH key {}: ", escapeForPrompt(key_name));
+    /// Do not throw across `libssh`'s C callback frame: returning an empty passphrase causes
+    /// `ssh_pki_import_privkey_file` to fail cleanly without unwinding through C code.
+    if (auto passphrase = readPassword(prompt))
+        return std::move(*passphrase);
     return {};
 }
 
@@ -359,10 +362,11 @@ ConnectionParameters::ConnectionParameters(const Poco::Util::AbstractConfigurati
         }
         if (password_prompt)
         {
-            std::string prompt{"Password for user (" + user + "): "};
-            char buf[1000] = {};
-            if (auto * result = readpassphrase(prompt.c_str(), buf, sizeof(buf), 0))
-                password = result;
+            String prompt = fmt::format("Password for user ({}): ", escapeForPrompt(user));
+            if (auto typed = readPassword(prompt))
+                password = std::move(*typed);
+            else
+                throw Exception(ErrorCodes::ABORTED, "Password input was cancelled");
         }
 
         if (config.has("one-time-password"))
@@ -372,7 +376,7 @@ ConnectionParameters::ConnectionParameters(const Poco::Util::AbstractConfigurati
         }
         else if (config.getBool("ask-password-2fa", false))
         {
-            std::string prompt{"TOTP for user (" + user + "): "};
+            String prompt = fmt::format("TOTP for user ({}): ", escapeForPrompt(user));
             char buf[1000] = {};
             if (auto * result = readpassphrase(prompt.c_str(), buf, sizeof(buf), RPP_ECHO_ON))
                 password += "+" + std::string(result);
