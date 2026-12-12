@@ -1281,6 +1281,29 @@ private:
         bool all_keys_are_const,
         MemoryTracker * local_memory_tracker) const;
 
+    /// The frozen path of a lone `count` for a block whose key columns are replicated with common indexes
+    /// (see `groupRowsOfReplicatedColumns`): `key_columns` hold the keys of the groups of rows, one row per
+    /// group. Every key is looked up once: a key of the local table gets the rows of its group, and any
+    /// other key stages one record that counts them.
+    void executeFrozenCountOfGroups(
+        const Columns & columns,
+        const ReplicatedRowsGroups & groups,
+        AggregatedDataVariants & result,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveAggregationProducer & adaptive) const;
+
+    /// `rows_in_group` are the rows of the block in every group.
+    template <typename LocalMethod, typename SharedMethod>
+    void executeFrozenCountOfGroupsImpl(
+        LocalMethod & local_method,
+        std::type_identity<SharedMethod>,
+        const Columns & columns,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveAggregationProducer & adaptive,
+        const PaddedPODArray<UInt32> & rows_in_group) const;
+
     /// Stages a frozen block without the frozen kernel when every row misses: the probe is bypassed and the
     /// tails are closed. Only for a key-only aggregation or a lone `count` by a fixed-width key without a
     /// slot for the `NULL` key, whose rows then do nothing but stage. The block gets the records of an
