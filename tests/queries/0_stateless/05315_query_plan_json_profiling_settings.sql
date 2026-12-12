@@ -40,30 +40,28 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT
     log_comment,
-    JSONExtractBool(plan, 'Collected', 'Time'),
-    JSONExtractBool(plan, 'Collected', 'JoinMatches'),
-    -- Whether any step reports the `Time` and `Concurrency` groups, which come from the work intervals.
-    arrayExists(n -> JSONHas(n, 'Statistics', 'Time'), JSONExtractArrayRaw(plan, 'Nodes')),
-    arrayExists(n -> JSONHas(n, 'Statistics', 'Concurrency'), JSONExtractArrayRaw(plan, 'Nodes')),
+    toUInt8(plan.Collected.Time),
+    toUInt8(plan.Collected.JoinMatches),
+    -- Whether any step measured a `Time` and a `Concurrency`, which come from the work intervals.
+    arrayExists(n -> n.Statistics.Time.StepTimeNs > 0, plan.Nodes),
+    arrayExists(n -> n.Statistics.Concurrency.Branch.Denominator > 0, plan.Nodes),
     -- The query-level split of the execution time comes from the work intervals too.
-    JSONHas(plan, 'ExecutionTimeBreakdown'),
-    JSONExtractUInt(plan, 'ExecutionTimeBreakdown', 'InStepsNs') > 0,
+    plan.ExecutionTimeBreakdown.InStepsNs + plan.ExecutionTimeBreakdown.IdleNs > 0,
+    plan.ExecutionTimeBreakdown.InStepsNs > 0,
     -- Which table ends up on the build side is the optimiser's choice, so the count is not pinned.
-    JSONExtractUInt(join_stats, 'Right', 'Matched') > 0
+    join_stats.Join.Build.Matched > 0
 FROM
 (
     SELECT
         log_comment,
-        toJSONString(query_plan) AS plan,
-        JSONExtractRaw(
-            arrayFilter(n -> JSONExtractString(n, 'NodeType') = 'Join', JSONExtractArrayRaw(plan, 'Nodes'))[1],
-            'Statistics') AS join_stats
+        query_plan AS plan,
+        arrayFilter(n -> n.NodeType = 'Join', plan.Nodes)[1].Statistics AS join_stats
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05315_default', '05315_time', '05315_matches', '05315_both')
 )
 ORDER BY log_comment;
 
-SELECT 'off', count(), anyLast(toJSONString(query_plan))
+SELECT 'off', count(), anyLast(query_plan.Version)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05315_off';
 

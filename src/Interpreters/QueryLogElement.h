@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
+#include <Core/Field.h>
 #include <Core/QueryLogElementType.h>
 #include <Interpreters/Cache/QueryResultCacheUsage.h>
 #include <Interpreters/ClientInfo.h>
@@ -131,10 +132,10 @@ struct QueryLogElement
 
     QueryResultCacheUsage query_result_cache_usage = QueryResultCacheUsage::Unknown;
 
-    /// The query's plan as JSON text, parsed into the `JSON` column when the row is appended. On a
-    /// row for a query that threw, this is the plan it had built by then, which it may never have run.
-    /// Only filled when `log_query_plans` is enabled.
-    String query_plan;
+    /// The value of the `query_plan` column, of the type `QueryPlanLogColumn::getType`, or `Null` for a row
+    /// without a plan. On a row for a query that threw, this is the plan it had built by then, which it
+    /// may never have run. Only filled when `log_query_plans` is enabled.
+    Field query_plan;
 
     static std::string name() { return "QueryLog"; }
 

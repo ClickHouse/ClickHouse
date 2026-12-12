@@ -1,17 +1,13 @@
 -- Tags: no-old-analyzer
 
 -- Verifies `system.query_log.query_plan`: which queries get a plan, which do not, and that the
--- stored value is the JSON of the plan that actually ran, with its runtime statistics.
+-- stored value is the plan that actually ran, with its runtime statistics.
 --
 -- Rows are matched on `log_comment` and on `currentDatabase()`, so the assertions cannot see
 -- themselves, an earlier run, or another test running in parallel.
 --
--- The column has the JSON type, so it is turned back into text with toJSONString before being
--- inspected, which keeps the assertions independent of how JSON subcolumns are addressed.
---
--- The plan is stored flat: `{"Version": <n>, "Root": <id>, "ExecutionTimeNs": <ns>,
--- "MaxThreads": <n>, "Output": [...], "Nodes": [...]}`, with each node naming its children by
--- id, a number. Anything a reader can compute from those is not stored -- see FlatJSONPlanRenderer.
+-- The column is a named `Tuple` and the plan is stored flat: `Version`, `Root`, `ExecutionTimeNs`,
+-- `MaxThreads`, `Output` and an array of `Nodes`, with each node naming its children by `NodeId`.
 
 SET log_query_plans = 0;
 SELECT count() FROM numbers(1000) WHERE number > 900 SETTINGS log_comment = '05045_off' FORMAT Null;
@@ -29,31 +25,32 @@ SELECT throwIf(number = 5, '05045_throw') FROM numbers(10) SETTINGS log_comment 
 SET log_query_plans = 0;
 SYSTEM FLUSH LOGS query_log;
 
--- Nothing is stored while the setting is off, and the column takes its default, an empty object.
-SELECT 'off', count(), anyLast(toJSONString(query_plan))
+-- Nothing is stored while the setting is off, and the column takes its default, with `Version` 0.
+SELECT 'off', count(), anyLast(query_plan.Version)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
   AND log_comment = '05045_off';
 
 -- The QueryStart row of a captured query carries no plan: none exists yet at that point.
-SELECT 'query_start', count(), anyLast(toJSONString(query_plan))
+SELECT 'query_start', count(), anyLast(query_plan.Version)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryStart'
   AND log_comment = '05045_finish';
 
--- The captured plan is valid JSON, describes the tree that ran, and carries statistics.
+-- A plan was logged, describes the tree that ran, and carries statistics.
 SELECT
     'finish',
     count(),
-    anyLast(isValidJSON(toJSONString(query_plan))),
-    anyLast(JSONExtractUInt(toJSONString(query_plan), 'Version')),
-    anyLast(JSONType(toJSONString(query_plan), 'Root')) IN ('Int64', 'UInt64'),
-    anyLast(JSONHas(toJSONString(query_plan), 'Nodes')),
-    anyLast(position(toJSONString(query_plan), '"Statistics"')) > 0,
-    anyLast(position(toJSONString(query_plan), 'ReadFromSystemNumbers')) > 0,
-    anyLast(position(toJSONString(query_plan), '"WallClockTimeNs"')) > 0,
-    anyLast(position(toJSONString(query_plan), 'Filter column: number MOD 7 = 0')) > 0,
-    anyLast(position(toJSONString(query_plan), 'Sort description: number DESC')) > 0
+    anyLast(query_plan.Version != 0),
+    anyLast(query_plan.Version),
+    -- The root it names is one of its nodes.
+    anyLast(has(arrayMap(n -> n.NodeId, query_plan.Nodes), query_plan.Root)),
+    anyLast(notEmpty(query_plan.Nodes)),
+    anyLast(arrayExists(n -> n.Statistics.IO.OutputRows > 0, query_plan.Nodes)),
+    anyLast(arrayExists(n -> n.NodeType = 'ReadFromSystemNumbers', query_plan.Nodes)),
+    anyLast(arrayExists(n -> n.Statistics.Main.WallClockTimeNs > 0, query_plan.Nodes)),
+    anyLast(arrayExists(n -> n.NodeType = 'Filter', query_plan.Nodes)),
+    anyLast(arrayExists(n -> n.NodeType = 'Sorting', query_plan.Nodes))
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
   AND log_comment = '05045_finish';
@@ -62,9 +59,10 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish'
 SELECT
     'exception',
     count(),
-    anyLast(isValidJSON(toJSONString(query_plan))),
-    anyLast(JSONType(toJSONString(query_plan), 'Root')) IN ('Int64', 'UInt64'),
-    anyLast(position(toJSONString(query_plan), '"Statistics"')) > 0
+    anyLast(query_plan.Version != 0),
+    anyLast(has(arrayMap(n -> n.NodeId, query_plan.Nodes), query_plan.Root)),
+    -- Every step has `Statistics` in the typed column, all zeros when nothing was measured.
+    anyLast(arrayExists(n -> n.Statistics.IO.OutputRows > 0 OR n.Statistics.Main.Processors > 0, query_plan.Nodes))
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'ExceptionWhileProcessing'
   AND log_comment = '05045_throw';

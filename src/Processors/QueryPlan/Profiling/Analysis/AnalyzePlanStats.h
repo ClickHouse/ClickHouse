@@ -55,8 +55,8 @@ public:
     /// Empty when the work intervals were not collected, that is without the `time` setting.
     [[nodiscard]] std::optional<ExecutionTimeBreakdown> executionTimeBreakdown() const;
 
-    /// The analysis of one step, format-neutral: the ASCII rendering below and the JSON one in
-    /// `FlatJSONPlanRenderer` are two readings of this. Must run while the pipeline is alive.
+    /// The analysis of one step, format-neutral: the ASCII rendering below and the `query_plan` column of
+    /// `system.query_log` (`QueryPlanLogColumn`) are two readings of this. Must run while the pipeline is alive.
     [[nodiscard]] AnalyzedStepData analyzeStep(const IQueryPlanStep * step) const;
 
     /// The same, for a caller that no longer has the step -- the logged plan, after execution.

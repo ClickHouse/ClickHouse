@@ -1,134 +1,49 @@
--- `planToASCII` renders the `query_plan` JSON of the query log as the text tree of
--- `EXPLAIN ANALYZE`. The plans below are written by hand, so the output does not depend on timings.
+-- `planToASCII` renders the `query_plan` column of the query log as the text tree of `EXPLAIN ANALYZE`.
+-- The plans below are written by hand into a table of the type of the column, so the output does not
+-- depend on timings. A field left out of a row holds its default, as a statistic that does not apply
+-- to a step does in the column.
 
--- Every kind of line: details, a detail that a statistics group replaces (`Cost:` and `Left:`),
--- indexes, projections, metric groups whose keys are out of order (a `JSON` column sorts them), metrics that
--- were not collected (null), a group this function does not know, the time and concurrency
--- groups, labelled and unlabelled stages, inline stage metrics, and a stage that did no work. The plan
--- is rendered from its text and then as a `JSON` column holds it: keys sorted and null values left out,
--- so the metrics that were not collected are not printed at all.
-SELECT arrayJoin([planToASCII(plan), planToASCII(plan::JSON)]) FROM (SELECT '{
-    "Version": 1,
-    "Root": "Expression_3",
-    "ExecutionTimeNs": 2000000,
-    "MaxThreads": 4,
-    "Output": ["k", "c"],
-    "Nodes": [
-        {"NodeType": "Expression", "NodeId": "Expression_3", "Description": "Project names", "Details": [], "Children": ["Join_2"],
-         "Statistics": {
-            "IO": {"InputRows": 10, "OutputRows": 10, "InputBytes": 0, "OutputBytes": 0},
-            "Time": {"StepTimeNs": 1000, "StepTimeShare": 0.05, "BranchTimeNs": 1500000, "BranchTimeShare": 75},
-            "Concurrency": {"Step": {"Numerator": 1, "Denominator": 4}, "Branch": null},
-            "Stages": [{"Name": "", "GroupId": 0, "WallClockTimeNs": 1200, "Processors": 1, "ProcessorTimeNs": {"Min": 1000, "Median": 1000, "Max": 1000, "Sum": 1000}}]}},
-        {"NodeType": "Join", "NodeId": "Join_2", "Description": "JOIN FillRightFirst",
-         "Details": ["t1 ⋈ t2", "Type: inner", "Cost: estimated 100", "Left: rows estimated 50", "Join conditions: k = k"],
-         "Children": ["ReadFromMergeTree_0", "ReadFromSystemNumbers_1"],
-         "Statistics": {
-            "Right": {"Rows": 40, "RowsEstimated": null, "Matched": null},
-            "Left": {"Fanout": 1, "QError": 100, "Rows": 5000, "RowsEstimated": 50, "MatchRate": 100, "Matched": 5000},
-            "Output": {"QError": 1, "Actual": 10, "Estimated": 10},
-            "Cost": {"Estimated": 100, "Actual": 5000},
-            "HashTable": {"UniqueKeys": 40, "Memory": 4096},
-            "FutureGroup": {"NewMetric": 7},
-            "IO": {"InputRows": 5040, "OutputRows": 10, "InputBytes": 80640, "OutputBytes": 160},
-            "Stages": [
-                {"Name": "build", "GroupId": 1, "WallClockTimeNs": 300000, "Processors": 1, "ProcessorTimeNs": {"Sum": 290000}},
-                {"Name": "probe", "GroupId": 2, "WallClockTimeNs": 500000, "Processors": 8, "ProcessorTimeNs": {"Sum": 1500000},
-                 "Metrics": {"SortShare": 12.5, "SortTime": 62500}}]}},
-        {"NodeType": "ReadFromMergeTree", "NodeId": "ReadFromMergeTree_0", "Description": "default.t", "Details": ["Read type: Default"], "Children": [],
-         "Indexes": [
-            {"Type": "MinMax", "Keys": ["d"], "Condition": "true", "Selected Parts": 2, "Selected Granules": 10},
-            {"Type": "PrimaryKey", "Keys": ["k", "d"], "Condition": "(k in [1, +Inf))", "Initial Parts": 2, "Selected Parts": 1,
-             "Initial Granules": 10, "Selected Granules": 3, "Search Algorithm": "binary search"}],
-         "Projections": [
-            {"Selected Rows": 8192, "Selected Ranges": 1, "Selected Parts": 1, "Selected Marks": 1, "Name": "p_by_d",
-             "Filtered Parts": 1, "Description": "Projection has been analyzed and is used for part-level filtering",
-             "Condition": "(d in [1, 1])", "Search Algorithm": "binary search"}],
-         "Statistics": {"IO": {"InputRows": 0, "OutputRows": 5000, "InputBytes": 0, "OutputBytes": 80000}, "Stages": []}},
-        {"NodeType": "ReadFromSystemNumbers", "NodeId": "ReadFromSystemNumbers_1", "Details": [], "Children": [],
-         "Statistics": {"IO": {"InputRows": 0, "OutputRows": 40, "InputBytes": 0, "OutputBytes": 640},
-            "Stages": [{"Name": "", "GroupId": 0, "WallClockTimeNs": 0, "Processors": 1}]}}
-    ]
-}' AS plan) FORMAT TSVRaw;
+SET input_format_json_ignore_unknown_keys_in_named_tuple = 0;
 
--- Runtime filters: the `RuntimeFilter` group is printed on one line, as `EXPLAIN ANALYZE` does,
--- with the reason of a disabled filter after its type, the unique keys not rounded, and a null count
--- printed as not collected.
-SELECT planToASCII('{
-    "Version": 1,
-    "Root": "BuildRuntimeFilter_1",
-    "Output": ["k"],
-    "Nodes": [
-        {"NodeType": "BuildRuntimeFilter", "NodeId": "BuildRuntimeFilter_1", "Details": [], "Children": ["BuildRuntimeFilter_0"],
-         "Statistics": {
-            "RuntimeFilter": {"UniqueKeys": 123456, "Type": "exact set", "Size": 32768, "Replaced": "bloom filter"},
-            "Probe": {"RowsSkipped": 0, "RowsPassed": 50, "RowsChecked": 200, "PassRate": 25, "RowsBeforeReady": 0},
-            "IO": {"InputRows": 100, "OutputRows": 100, "InputBytes": 0, "OutputBytes": 0},
-            "Stages": []}},
-        {"NodeType": "BuildRuntimeFilter", "NodeId": "BuildRuntimeFilter_0", "Details": [], "Children": [],
-         "Statistics": {
-            "RuntimeFilter": {"SetBits": 0.07, "Size": 524288, "Reason": "bloom filter saturated", "UniqueKeys": null, "Type": "disabled"},
-            "Probe": {"RowsSkipped": 1000, "RowsPassed": 0, "RowsChecked": 0, "RowsBeforeReady": 10},
-            "IO": {"InputRows": 100, "OutputRows": 100, "InputBytes": 0, "OutputBytes": 0},
-            "Stages": []}}
-    ]
-}') FORMAT TSVRaw;
+DROP TABLE IF EXISTS plans;
+CREATE TABLE plans ENGINE = Memory AS SELECT 0::UInt8 AS id, query_plan AS plan FROM system.query_log WHERE current_database = currentDatabase() LIMIT 0;
+
+-- Every kind of line: indexes, projections, the time and concurrency groups, a concurrency that is unknown, labelled and unlabelled
+-- stages, a stage with what the join reported about it, and a stage that did no work.
+INSERT INTO plans FORMAT JSONEachRow {"id": 1, "plan": {"Version": 1, "Root": 3, "ExecutionTimeNs": 2000000, "MaxThreads": 4, "Collected": {"Time": true}, "Nodes": [{"NodeType": "Expression", "NodeId": 3, "Children": [2], "Statistics": {"IO": {"InputRows": 10, "OutputRows": 10}, "Time": {"StepTimeNs": 1000, "StepTimeShare": 0.05, "BranchTimeNs": 1500000, "BranchTimeShare": 75}, "Concurrency": {"Step": {"Numerator": 1, "Denominator": 4}}, "Main": {"WallClockTimeNs": 1200, "Processors": 1, "ProcessorTimeNs": {"Min": 1000, "Median": 1000, "Max": 1000, "Sum": 1000}}}}, {"NodeType": "Join", "NodeId": 2, "Children": [0, 1], "Statistics": {"IO": {"InputRows": 5040, "OutputRows": 10, "InputBytes": 80640, "OutputBytes": 160}, "Join": {"HashTable": {"UniqueKeys": 40, "Memory": 4096}, "Cost": {"Estimated": 100, "Actual": 5000}, "Output": {"Estimated": 10, "Actual": 10, "QError": 1}, "Build": {"GroupId": 1, "WallClockTimeNs": 300000, "Processors": 1, "ProcessorTimeNs": {"Sum": 290000}, "Rows": 40}, "Probe": {"GroupId": 2, "WallClockTimeNs": 500000, "Processors": 8, "ProcessorTimeNs": {"Sum": 1500000}, "SortTimeNs": 62500, "SortShare": 12.5, "RowsEstimated": 50, "Rows": 5000, "QError": 100, "Matched": 5000, "MatchRate": 100, "Fanout": 1}}}}, {"NodeType": "ReadFromMergeTree", "NodeId": 0, "Indexes": [{"Type": "MinMax", "Selected Parts": 2, "Selected Granules": 10}, {"Type": "PrimaryKey", "Initial Parts": 2, "Selected Parts": 1, "Initial Granules": 10, "Selected Granules": 3, "Search Algorithm": "binary search"}], "Projections": [{"Name": "p_by_d", "Search Algorithm": "binary search", "Selected Parts": 1, "Selected Marks": 1, "Selected Ranges": 1, "Selected Rows": 8192, "Filtered Parts": 1}], "Statistics": {"IO": {"OutputRows": 5000, "OutputBytes": 80000}}}, {"NodeType": "ReadFromSystemNumbers", "NodeId": 1, "Statistics": {"IO": {"OutputRows": 40, "OutputBytes": 640}, "Main": {"Processors": 1}}}]}}
+
+-- Runtime filters: the `RuntimeFilter` group is printed on one line, as `EXPLAIN ANALYZE` does, with the
+-- reason of a disabled filter after its type and the unique keys not rounded.
+INSERT INTO plans FORMAT JSONEachRow {"id": 2, "plan": {"Version": 1, "Root": 1, "Nodes": [{"NodeType": "BuildRuntimeFilter", "NodeId": 1, "Children": [0], "Statistics": {"IO": {"InputRows": 100, "OutputRows": 100}, "RuntimeFilter": {"Type": "exact set", "Replaced": "bloom filter", "UniqueKeys": 123456, "Size": 32768, "Probe": {"RowsChecked": 200, "RowsPassed": 50, "PassRate": 25}}}}, {"NodeType": "BuildRuntimeFilter", "NodeId": 0, "Statistics": {"IO": {"InputRows": 100, "OutputRows": 100}, "RuntimeFilter": {"Type": "disabled", "Reason": "bloom filter saturated", "Size": 524288, "SetBits": 0.07, "Probe": {"RowsSkipped": 1000, "RowsBeforeReady": 10}}}}]}}
 
 -- The plan of a query that threw has no statistics: only the tree is printed.
-SELECT planToASCII('{"Version": 1, "Root": "Expression_1", "Output": ["x"], "Nodes": [
-    {"NodeType": "Expression", "NodeId": "Expression_1", "Details": [], "Children": ["ReadFromSystemOne_0"]},
-    {"NodeType": "ReadFromSystemOne", "NodeId": "ReadFromSystemOne_0", "Details": [], "Children": []}]}') FORMAT TSVRaw;
+INSERT INTO plans FORMAT JSONEachRow {"id": 3, "plan": {"Version": 1, "Root": 1, "Nodes": [{"NodeType": "Expression", "NodeId": 1, "Children": [0]}, {"NodeType": "ReadFromSystemOne", "NodeId": 0}]}}
 
--- The argument can be the `JSON` column itself, not only its text.
-SELECT planToASCII('{"Version": 1, "Root": "ReadFromSystemOne_0", "Output": ["dummy"], "Nodes": [
-    {"NodeType": "ReadFromSystemOne", "NodeId": "ReadFromSystemOne_0", "Details": [], "Children": [],
-     "Statistics": {"IO": {"InputRows": 0, "OutputRows": 1, "InputBytes": 0, "OutputBytes": 1}, "Stages": []}}]}'::JSON) FORMAT TSVRaw;
+-- No plan, as on a `QueryStart` row: the default of the column.
+INSERT INTO plans (id) VALUES (4);
 
--- No plan: `NULL`, an empty string, and the default of the column, an empty object.
-SELECT planToASCII(NULL), planToASCII(''), planToASCII('{}'), planToASCII('{}'::JSON);
+-- A step that spilled says so, and a join also says how much from each side.
+INSERT INTO plans FORMAT JSONEachRow {"id": 5, "plan": {"Version": 1, "Root": 2, "Nodes": [{"NodeId": 2, "NodeType": "Join", "Children": [1], "Statistics": {"Spilled": 3145728, "Join": {"Probe": {"Spilled": 1048576}, "Build": {"Spilled": 2097152}}}}, {"NodeId": 1, "NodeType": "Sorting", "Statistics": {"Spilled": 524288}}]}}
 
--- A plan that could not be logged is replaced by its reason.
-SELECT planToASCII('{"Error": "The query plan is too large"}') FORMAT TSVRaw;
+-- A version this server does not read renders as an error of its own row, so the other rows of a query
+-- over the query log still render.
+INSERT INTO plans FORMAT JSONEachRow {"id": 6, "plan": {"Version": 99, "Nodes": [{"NodeType": "T"}]}}
+{"id": 7, "plan": {"Version": 1, "Nodes": [{"NodeType": "T"}]}}
 
--- A version this server does not read renders as an error of its own row, so the other rows of a
--- query over the query log still render.
-SELECT planToASCII(arrayJoin(['{"Version": 99, "Root": "A", "Nodes": []}', '{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A"}]}'])) FORMAT TSVRaw;
+SELECT id, planToASCII(plan) FROM plans WHERE id <= 7 ORDER BY id FORMAT TSVRaw;
 
-SELECT planToASCII('not json'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('[1, 2]'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Root": "A", "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": null, "Root": "A", "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "Root": "A"}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Children": ["B"]}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Children": ["A"]}]}'); -- { serverError BAD_ARGUMENTS }
+-- A tree that refers to a node it does not have, one that holds a node twice, and two nodes with one id.
+INSERT INTO plans FORMAT JSONEachRow {"id": 8, "plan": {"Version": 1, "Root": 0, "Nodes": [{"NodeType": "T", "Children": [1]}]}}
+{"id": 9, "plan": {"Version": 1, "Root": 0, "Nodes": [{"NodeType": "T", "Children": [0]}]}}
+{"id": 10, "plan": {"Version": 1, "Root": 0, "Nodes": [{"NodeType": "T"}, {"NodeType": "U"}]}}
+
+SELECT planToASCII(plan) FROM plans WHERE id = 8; -- { serverError BAD_ARGUMENTS }
+SELECT planToASCII(plan) FROM plans WHERE id = 9; -- { serverError BAD_ARGUMENTS }
+SELECT planToASCII(plan) FROM plans WHERE id = 10; -- { serverError BAD_ARGUMENTS }
+
+-- The argument is the column, not some other value.
 SELECT planToASCII(1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT planToASCII('{"Version": 1}'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT planToASCII(tuple(1)); -- { serverError BAD_ARGUMENTS }
 
--- A count that is not a non-negative integer fitting `UInt64`: negative, too large, 2^64 as a
--- double (which rounds to the same double as the maximum of `UInt64`), fractional, or not a number.
-SELECT planToASCII('{"Version": 1, "MaxThreads": -1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A"}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "MaxThreads": 1e30, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A"}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "MaxThreads": 1.5, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A"}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "MaxThreads": "-1", "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A"}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 18446744073709551616.0, "Root": "A", "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": "18446744073709551616", "Root": "A", "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": "one", "Root": "A", "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {"Stages": [{"WallClockTimeNs": 10, "Processors": 18446744073709551616.0}]}}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {"HashTable": {"Memory": "lots"}}}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {"HashTable": {"Memory": "inf"}}}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {"Time": {"StepTimeNs": "nan"}}}]}'); -- { serverError BAD_ARGUMENTS }
-
--- A `null` count is taken as absent, as a `JSON` column leaves it out.
-SELECT planToASCII('{"Version": 1, "Root": "A", "MaxThreads": null, "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {"Stages": [{"Name": "", "WallClockTimeNs": 10, "Processors": null}]}}]}') FORMAT TSVRaw;
-
--- Numbers quoted as strings, as `toJSONString` writes them with `output_format_json_quote_64bit_integers = 1`,
--- render the same as unquoted ones, in the format of their metric.
-SELECT planToASCII('{"Version": 1, "Root": "A", "MaxThreads": 2, "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {
-    "HashTable": {"UniqueKeys": 40, "Memory": 4096},
-    "Time": {"StepTimeNs": 1000, "StepTimeShare": 50, "BranchTimeNs": 2000, "BranchTimeShare": 100},
-    "Stages": [{"Name": "", "WallClockTimeNs": 2000, "Processors": 2, "ProcessorTimeNs": {"Sum": 2000}}]}}]}') AS unquoted,
-    unquoted = planToASCII('{"Version": "1", "Root": "A", "MaxThreads": "2", "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {
-    "HashTable": {"UniqueKeys": "40", "Memory": "4096"},
-    "Time": {"StepTimeNs": "1000", "StepTimeShare": 50, "BranchTimeNs": "2000", "BranchTimeShare": 100},
-    "Stages": [{"Name": "", "WallClockTimeNs": "2000", "Processors": "2", "ProcessorTimeNs": {"Sum": "2000"}}]}}]}') AS same
-FORMAT Vertical;
+DROP TABLE plans;

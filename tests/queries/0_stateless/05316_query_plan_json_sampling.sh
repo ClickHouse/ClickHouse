@@ -33,8 +33,8 @@ $CLICKHOUSE_CLIENT -q "
         log_comment,
         count(),
         multiIf(
-            log_comment = '05316_half', toString(countIf(toJSONString(query_plan) != '{}') BETWEEN 51 AND 149),
-            toString(countIf(toJSONString(query_plan) != '{}')))
+            log_comment = '05316_half', toString(countIf(query_plan.Version != 0) BETWEEN 51 AND 149),
+            toString(countIf(query_plan.Version != 0)))
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish'
       AND log_comment IN ('05316_never', '05316_always', '05316_half')

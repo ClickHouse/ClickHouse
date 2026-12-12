@@ -18,14 +18,12 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
-#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Formats/FormatSettings.h>
 #include <IO/AsyncReadCounters.h>
-#include <IO/ReadBufferFromString.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Interpreters/ProfileEventsExt.h>
+#include <Processors/QueryPlan/Profiling/QueryPlanLogColumn.h>
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>
 #include <Common/ClickHouseRevision.h>
@@ -181,7 +179,7 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
 
         {"is_internal", make_intrusive<DataTypeUInt8>(), "Indicates whether it is an auxiliary query executed internally."},
 
-        {"query_plan", make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON), "The query plan of the query this row describes, serialized as JSON, with per-step runtime statistics. Only filled when the `log_query_plans` setting is enabled, and empty for `QueryStart` rows, because no plan exists yet at that point. On a row for a query that threw, the plan is the one the query had built when it threw, and it carries no statistics: a query that failed while running had its plan executed in part, and one that failed before running never executed it at all. The plan is masked with `query_masking_rules`; a query in which a rule matches, or one with secret arguments, stores no plan."},
+        {"query_plan", QueryPlanLogColumn::getType(), "The query plan of the query this row describes, with per-step runtime statistics. A step is an element of `Nodes`, which refers to the steps below it by `NodeId` in `Children`. Under `Statistics`, what every step reports (`IO`, `Time`, `Concurrency`, the unnamed stage `Main`, the bytes it spilled to temporary files, `Spilled`) is followed by one tuple per kind of step (`Join`, `Aggregate`, `Sort`, `RuntimeFilter`, `LazyFinal`), with the stages of that kind as its fields, such as `Join.Probe`. A value that does not apply to a step is zero, an empty string or `false`, except for the estimates of the join-order optimizer, which are `NULL` when there is none. Only filled when the `log_query_plans` setting is enabled; on other rows, and on `QueryStart` rows, where no plan exists yet, `Version` is 0, and so it is when the plan could not be logged, such as one longer than `log_query_plans_max_size`. On a row for a query that threw, the plan is the one the query had built when it threw, and it carries no statistics: a query that failed while running had its plan executed in part, and one that failed before running never executed it at all. The plan is masked with `query_masking_rules`; a query in which a rule matches, or one with secret arguments, stores no plan."},
     };
 }
 
@@ -405,38 +403,11 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
 
     typeid_cast<ColumnUInt8 &>(*columns[i++]).getData().push_back(is_internal);
 
-    {
-        auto & query_plan_column = *columns[i++];
-        const size_t row_before_plan = query_plan_column.size();
-        if (query_plan.empty())
-        {
-            query_plan_column.insertDefault();
-        }
-        else
-        {
-            /// A `SerializationJSON` carries mutable per-use caches, so one cannot be shared
-            /// across queries.
-            const auto plan_type = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
-            const auto plan_serialization = plan_type->getDefaultSerialization();
-
-            try
-            {
-                ReadBufferFromString plan_buffer(query_plan);
-                plan_serialization->deserializeWholeText(query_plan_column, plan_buffer, getDefaultFormatSettings());
-            }
-            catch (...)
-            {
-                tryLogCurrentException(
-                    "QueryLog",
-                    "Could not parse the query plan of query " + client_info.current_query_id + ", storing it empty");
-
-                if (query_plan_column.size() > row_before_plan)
-                    query_plan_column.popBack(query_plan_column.size() - row_before_plan);
-
-                query_plan_column.insertDefault();
-            }
-        }
-    }
+    /// Built for the type of the column when the plan was attached, so inserting it cannot fail on its shape.
+    if (query_plan.isNull())
+        columns[i++]->insertDefault();
+    else
+        columns[i++]->insert(query_plan);
 }
 
 void QueryLogElement::appendClientInfo(const ClientInfo & client_info, MutableColumns & columns, size_t & i)

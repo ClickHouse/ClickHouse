@@ -276,9 +276,14 @@ def test_stable_with_non_default_create_settings(start_cluster):
 
     node5.query("SELECT 'test_non_default_create_settings_marker'")
     node5.query("SYSTEM FLUSH LOGS query_log")
+    node3.query("SYSTEM FLUSH LOGS query_log")
 
-    # The declared structure of the system log tables must not be reshaped by them.
-    assert "Nullable" not in node5.query("DESCRIBE TABLE system.query_log")
+    # The declared structure of the system log tables must not be reshaped by them: it is the
+    # same as on `node3`, which runs with the default settings. A column may still hold `Nullable`
+    # parts of its own, as `query_plan` does.
+    assert node5.query("DESCRIBE TABLE system.query_log") == node3.query(
+        "DESCRIBE TABLE system.query_log"
+    )
     assert node5.query("DESCRIBE TABLE system.all_query_log") == node5.query(
         "DESCRIBE TABLE system.query_log"
     )

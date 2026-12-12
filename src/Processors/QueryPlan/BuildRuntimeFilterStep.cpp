@@ -603,7 +603,7 @@ StepAnalysisReport runtimeFilterAnalysisReport(const RuntimeFilter & filter)
 
     StepAnalysisReport report;
     report.push_back({MetricGroupKey::RuntimeFilter, std::move(filter_metrics)});
-    report.push_back({MetricGroupKey::Probe, std::move(probe_metrics)});
+    report.push_back({MetricGroupKey::FilterProbe, std::move(probe_metrics)});
     return report;
 }
 

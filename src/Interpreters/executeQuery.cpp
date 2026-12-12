@@ -29,7 +29,6 @@
 #include <IO/WriteBufferFromVector.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/ReadBuffer.h>
-#include <IO/MemoryReadWriteBuffer.h>
 #include <IO/copyData.h>
 
 #include <QueryPipeline/BlockIO.h>
@@ -87,7 +86,7 @@
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
-#include <Processors/QueryPlan/Profiling/Render/FlatJSONPlanRenderer.h>
+#include <Processors/QueryPlan/Profiling/QueryPlanLogColumn.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/SessionQueryIdsHistory.h>
 #include <IO/AsyncReadCounters.h>
@@ -937,34 +936,6 @@ static String formatHidingSecretsOnly(const IAST & ast)
     return buf.str();
 }
 
-/// The document is written into a buffer that grows from here up to the limit, rather than
-/// starting at `DBMS_DEFAULT_BUFFER_SIZE`, which every plan would then allocate in full.
-static constexpr size_t PLAN_RENDER_INITIAL_CHUNK_SIZE = 4096;
-
-/// A row whose plan could not be written says why, in place of the plan.
-static void writeQueryPlanError(String & query_plan, String reason)
-{
-    /// The reason can be the message of any exception thrown while rendering the plan, which may
-    /// quote what it was rendering.
-    maskSecretsInText(reason);
-    if (auto masker = SensitiveDataMasker::getInstance())
-        masker->wipeSensitiveData(reason);
-
-    query_plan.clear();
-    try
-    {
-        WriteBufferFromString out(query_plan);
-        FlatJSONPlanRenderer::renderError(reason, out);
-        out.finalize();
-    }
-    catch (...)
-    {
-        /// Ok to swallow: writing the error itself failed. An empty column takes its default of an
-        /// empty JSON object; a half-written document would not be valid JSON.
-        query_plan.clear();
-    }
-}
-
 static void attachQueryPlan(const ContextPtr & context, QueryLogElement & elem)
 {
     auto plan_log_capture = context->getPlanLogCapture();
@@ -976,38 +947,26 @@ static void attachQueryPlan(const ContextPtr & context, QueryLogElement & elem)
         return;
 
     /// Runs on the logging path of a query that has already returned its result, so failing to
-    /// write the plan must not fail the query.
+    /// log the plan must not fail the query. A plan that is not logged leaves the row without one.
     LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
 
     const size_t max_size = context->getSettingsRef()[Setting::log_query_plans_max_size];
 
     try
     {
-        /// A query decides how much text its own plan contains, so the document is written into a
-        /// buffer that cannot grow past the limit rather than measured once it already has.
-        /// `MemoryWriteBuffer` throws rather than allocate the chunk that would cross it.
-        MemoryWriteBuffer plan_buffer(max_size, PLAN_RENDER_INITIAL_CHUNK_SIZE);
-        FlatJSONPlanRenderer renderer;
-        renderer.render(*captured, plan_buffer);
-        plan_buffer.finalize();
+        if (auto plan = QueryPlanLogColumn::fromCapturedPlan(*captured, max_size))
+        {
+            elem.query_plan = std::move(*plan);
+            return;
+        }
 
-        WriteBufferFromString out(elem.query_plan);
-        copyData(*plan_buffer.tryGetReadBuffer(), out);
-        out.finalize();
-    }
-    catch (const WriteBuffer::CurrentBufferExhausted &)
-    {
-        /// Not logged: a plan over the limit is a query's own doing, not a fault of the server,
-        /// and the row carries the reason. The exception says only that a buffer ran out, naming
-        /// neither the plan nor the setting, so the message is written here instead.
-        writeQueryPlanError(
-            elem.query_plan,
-            fmt::format("The query plan does not fit in {} bytes, the limit set by log_query_plans_max_size", max_size));
+        /// A plan over the limit is the query's own doing, not a fault of the server.
+        LOG_INFO(getLogger("executeQuery"),
+            "The query plan is not logged: its text is longer than {} bytes, the limit set by log_query_plans_max_size", max_size);
     }
     catch (...)
     {
-        tryLogCurrentException(__PRETTY_FUNCTION__);
-        writeQueryPlanError(elem.query_plan, getCurrentExceptionMessage(/*with_stacktrace=*/ false));
+        tryLogCurrentException(__PRETTY_FUNCTION__, "The query plan is not logged");
     }
 }
 

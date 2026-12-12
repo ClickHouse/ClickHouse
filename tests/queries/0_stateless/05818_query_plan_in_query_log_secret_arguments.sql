@@ -14,6 +14,6 @@ SET log_query_plans = 0;
 SYSTEM FLUSH LOGS query_log;
 
 -- The column takes its default, an empty object.
-SELECT count(), anyLast(toJSONString(query_plan)), countIf(position(query, 'mysecretkey12345') > 0)
+SELECT count(), anyLast(query_plan.Version), countIf(position(query, 'mysecretkey12345') > 0)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05818_secret';

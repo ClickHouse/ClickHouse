@@ -36,9 +36,9 @@ SELECT
     replaceOne(log_comment, '05185_', '') AS shape,
     -- A plan was stored, and it is the set operation's own plan: the step that performs it is there
     -- along with a source per branch.
-    length(JSONExtractArrayRaw(toJSONString(query_plan), 'Nodes')) > 0 AS captured,
-    countSubstrings(toJSONString(query_plan), '"NodeType":"IntersectOrExcept"') AS set_op_steps,
-    countSubstrings(toJSONString(query_plan), '"NodeType":"ReadFromSystemNumbers"') AS sources
+    notEmpty(query_plan.Nodes) AS captured,
+    arrayCount(n -> n.NodeType = 'IntersectOrExcept', query_plan.Nodes) AS set_op_steps,
+    arrayCount(n -> n.NodeType = 'ReadFromSystemNumbers', query_plan.Nodes) AS sources
 FROM system.query_log
 -- Named one by one rather than matched by prefix: `clickhouse-test` gives every statement it runs
 -- a default `log_comment` of `<test file name>-<database>`, which starts with `05185_` too, so a

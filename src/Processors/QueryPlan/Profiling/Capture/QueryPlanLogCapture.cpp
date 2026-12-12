@@ -15,8 +15,6 @@
 #include <Common/JSONBuilder.h>
 #include <Processors/QueryPlan/Profiling/Analysis/AnalyzePlanStats.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
-#include <Processors/QueryPlan/Profiling/Render/FlatJSONPlanRenderer.h>
-#include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Interpreters/PreparedSets.h>
@@ -47,20 +45,6 @@ bool isSupportedQuery(const ASTPtr & ast)
     return ast && (ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>());
 }
 
-/// `compact` and `pretty` are necessary as they are the only settings which makes describe
-/// methods not read the `ActionsDAG`, that `buildQueryPipeline` has moved out.
-ExplainPlanOptions planExplainOptions()
-{
-    return ExplainPlanOptions
-    {
-        .actions = true,
-        .indexes = true,
-        .projections = true,
-        .compact = true,
-        .pretty = true,
-    };
-}
-
 void maskMetrics(MetricList & metrics, const SensitiveDataMasker * masker)
 {
     for (auto & metric : metrics)
@@ -75,9 +59,9 @@ void maskMetrics(MetricList & metrics, const SensitiveDataMasker * masker)
 }
 
 /// Applies `query_masking_rules` and `maskCredentialsInText` to the text the statistics hold, as `CapturedPlan::capture` does
-/// for the rest of the plan. Some of it comes from the query: a join reports the columns of its
-/// inputs, and a constant column is named by its value. Only values are masked -- the keys of the
-/// document are fixed names, given by the renderer.
+/// for the names of indexes and projections. Some of it comes from the query: a join reports the
+/// columns of its inputs, and a constant column is named by its value. Only values are masked -- the keys of the
+/// column are fixed names, given by its type.
 void maskStatistics(AnalyzedStepData & statistics, const SensitiveDataMasker * masker)
 {
     for (auto & group : statistics.step_metric_groups)
@@ -192,13 +176,13 @@ void QueryPlanLogCapture::dropCapturedPlan()
     captured.reset();
 }
 
-void QueryPlanLogCapture::capturePlanStructure(const PlanWalk & walk, const PrettyNamesPerPlan & pretty_names, size_t max_description_length)
+void QueryPlanLogCapture::capturePlanStructure(const PlanWalk & walk)
 {
     /// One plan per query, and nothing is asked of this before it.
     chassert(!captured);
 
     /// Without statistics: the query has not run yet. They are filled in by `captureStatistics`.
-    captured = CapturedPlan::capture(walk, planExplainOptions(), max_description_length, /*steps_to_stats=*/ nullptr, &pretty_names);
+    captured = CapturedPlan::capture(walk, /*steps_to_stats=*/ nullptr);
     captured->collected = collected;
 }
 
