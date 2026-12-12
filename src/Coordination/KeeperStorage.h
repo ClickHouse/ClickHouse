@@ -13,6 +13,8 @@
 #include <Coordination/KeeperReadThreadPool.h>
 #include <Coordination/KeeperStorage_fwd.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/SharedMutex.h>
 #include <Common/Concepts.h>
 
@@ -161,6 +163,17 @@ public:
     Watches persistent_list_watches;
     Watches persistent_recursive_watches;
 
+    /// ACLs of the nodes removed by the request being processed: its commit releases them, the watches fire later.
+    /// One request can remove a path many times, so whether a session passes all of them is found out once.
+    struct RemovedNodeACLs
+    {
+        VectorWithMemoryTracking<Coordination::ACLs> acls;
+        UnorderedMapWithMemoryTracking<int64_t, bool> readable_by_session;
+    };
+    UnorderedMapWithMemoryTracking<
+        String, RemovedNodeACLs, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal>
+        removed_nodes_acls;
+
     /// Mapping session_id -> set of watched nodes paths
     SessionAndWatcher sessions_and_watchers;
 
@@ -280,6 +293,7 @@ public:
     /// Used internally by `preprocess` and `processLocal` implementations.
     /// They usually have acl_id readily available, so we don't have to look up the node here.
     bool checkACL(ACLId acl_id, int32_t permissions, int64_t session_id, bool committed) const;
+    bool checkACL(const Coordination::ACLs & node_acls, int32_t permissions, int64_t session_id, bool committed) const;
 
     /// Used externally. Locks storage mutex and looks up the node.
     bool checkCommittedACL(std::string_view path, int32_t permissions, int64_t session_id);
@@ -380,6 +394,8 @@ public:
         std::string_view path, Coordination::Event event_type);
 
     std::pair<KeeperResponsesForSessions, Int64> processACLChangeWatchesImpl(std::string_view path);
+
+    bool canReadWatchedNode(std::string_view path, int64_t session_id);
 
     void prepareAddAuth(std::shared_ptr<KeeperStorage::AuthID> new_auth, int64_t session_id);
 };
