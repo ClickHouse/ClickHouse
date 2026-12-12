@@ -105,6 +105,7 @@ void FunctionNode::resolveAsFunction(FunctionBasePtr function_value)
     function = std::move(function_value);
     kind = FunctionKind::ORDINARY;
     nulls_action = NullsAction::EMPTY;
+    is_internal = false;
 }
 
 void FunctionNode::resolveAsAggregateFunction(AggregateFunctionPtr aggregate_function_value)
@@ -196,7 +197,7 @@ bool FunctionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*comp
     if (isResolved() != rhs_typed.isResolved())
         return false;
     if (!isResolved())
-        return true;
+        return is_internal == rhs_typed.is_internal;
 
     auto lhs_result_type = getResultType();
     auto rhs_result_type = rhs.getResultType();
@@ -226,7 +227,10 @@ void FunctionNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*c
         hash_state.update(is_operator);
 
     if (!isResolved())
+    {
+        hash_state.update(is_internal);
         return;
+    }
 
     if (auto result_type = getResultType())
         result_type->updateHash(hash_state);
@@ -244,6 +248,7 @@ QueryTreeNodePtr FunctionNode::cloneImpl() const
     result_function->nulls_action = nulls_action;
     result_function->wrap_with_nullable = wrap_with_nullable;
     result_function->is_operator = is_operator;
+    result_function->is_internal = is_internal;
 
     return result_function;
 }

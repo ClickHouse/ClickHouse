@@ -93,6 +93,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsBool in_null_as_unknown;
     extern const SettingsBool enable_function_early_short_circuit;
     extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
     extern const SettingsBool execute_exists_as_scalar_subquery;
@@ -1508,6 +1509,120 @@ static QueryTreeNodePtr buildScalarInComparison(
     return raw_if;
 }
 
+/// The first opt-in form is a list of scalar numeric expressions. Express its
+/// three-valued result with ordinary functions.
+static QueryTreeNodePtr buildNullAwareNumericInList(
+    const QueryTreeNodePtr & left,
+    const QueryTreeNodePtr & right,
+    bool is_not_in,
+    const String & bound_name)
+{
+    const auto make_internal_function = [](const char * name)
+    {
+        auto function = std::make_shared<FunctionNode>(name);
+        function->markAsInternal();
+        return function;
+    };
+
+    QueryTreeNodes members;
+    if (const auto * tuple_function = right->as<FunctionNode>(); tuple_function && tuple_function->getFunctionName() == "tuple")
+    {
+        members = tuple_function->getArguments().getNodes();
+    }
+    else if (const auto * constant = right->as<ConstantNode>(); constant && isTuple(constant->getResultType()))
+    {
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(constant->getResultType().get());
+        chassert(tuple_type);
+        const auto values = constant->getValue().safeGet<Tuple>();
+        const auto & types = tuple_type->getElements();
+        chassert(values.size() == types.size());
+        members.reserve(values.size());
+        for (size_t i = 0; i < values.size(); ++i)
+            members.push_back(std::make_shared<ConstantNode>(values[i], types[i]));
+    }
+    else
+    {
+        members.push_back(right);
+    }
+
+    const auto bare_left = removeNullable(removeLowCardinality(left->getResultType()));
+    const bool left_only_null = left->getResultType()->onlyNull();
+    const auto supported_numeric_type = [](const DataTypePtr & type)
+    {
+        return isNumber(type) && !isBool(type) && !isEnum(type);
+    };
+    if (!left_only_null && !supported_numeric_type(bare_left))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Setting 'in_null_as_unknown' currently supports only scalar numeric lists, got {}",
+            left->getResultType()->getName());
+
+    for (const auto & member : members)
+    {
+        if (!member->getResultType())
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "The right argument of IN must be a value expression");
+        const auto bare_member = removeNullable(removeLowCardinality(member->getResultType()));
+        const bool member_only_null = member->getResultType()->onlyNull();
+        if (!member_only_null && !supported_numeric_type(bare_member))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Setting 'in_null_as_unknown' currently supports only scalar numeric lists, got {}",
+                member->getResultType()->getName());
+        if (!left_only_null && !member_only_null
+            && !tryGetLeastSupertype(DataTypes{bare_left, bare_member}))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Setting 'in_null_as_unknown' requires losslessly comparable numeric types, got {} and {}",
+                left->getResultType()->getName(), member->getResultType()->getName());
+    }
+
+    const bool bind_left = members.size() > 1;
+    auto make_left = [&]() -> QueryTreeNodePtr
+    {
+        return bind_left ? std::make_shared<IdentifierNode>(Identifier{bound_name}) : left;
+    };
+
+    QueryTreeNodes comparisons;
+    comparisons.reserve(members.size());
+    for (const auto & member : members)
+    {
+        auto equals = make_internal_function("equals");
+        equals->getArguments().getNodes() = {make_left(), member};
+        comparisons.push_back(std::move(equals));
+    }
+
+    QueryTreeNodePtr result;
+    if (comparisons.size() == 1)
+        result = std::move(comparisons.front());
+    else
+    {
+        auto any_match = make_internal_function("or");
+        any_match->getArguments().getNodes() = std::move(comparisons);
+        result = std::move(any_match);
+    }
+    if (is_not_in)
+    {
+        auto negate = make_internal_function("not");
+        negate->getArguments().getNodes().push_back(std::move(result));
+        result = std::move(negate);
+    }
+    auto nullable = make_internal_function("toNullable");
+    nullable->getArguments().getNodes().push_back(std::move(result));
+    result = std::move(nullable);
+
+    if (bind_left)
+    {
+        auto input = make_internal_function("array");
+        input->getArguments().getNodes().push_back(left);
+        auto lambda = std::make_shared<LambdaNode>(
+            std::make_shared<LambdaArgumentsNode>(Names{bound_name}), std::move(result), false /*is_operator*/);
+        auto mapped = make_internal_function("arrayMap");
+        mapped->getArguments().getNodes() = {std::move(lambda), std::move(input)};
+        auto first = make_internal_function("arrayElement");
+        first->getArguments().getNodes() = {std::move(mapped), std::make_shared<ConstantNode>(Field{1u})};
+        result = std::move(first);
+    }
+    return result;
+}
+
 /// converts tuple to array with proper type handling
 QueryTreeNodePtr QueryAnalyzer::convertTupleToArray(
     const QueryTreeNodes & tuple_args,
@@ -1639,7 +1754,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
     //// If function node is not window function try to lookup function node name as lambda identifier.
     QueryTreeNodePtr lambda_expression_untyped;
-    if (!function_node_ptr->isWindowCall())
+    if (!function_node_ptr->isWindowCall() && !function_node_ptr->isInternal())
     {
         auto function_lookup_result = tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
@@ -2583,8 +2698,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     if (is_special_function_in)
     {
         checkFunctionNodeHasEmptyNullsAction(function_node);
-        if (scope.context->getSettingsRef()[Setting::transform_null_in])
-            function_name = getNullInFunctionName(function_name);
+        if (scope.context->getSettingsRef()[Setting::in_null_as_unknown]
+            && (function_name == "globalIn" || function_name == "globalNotIn"))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Setting 'in_null_as_unknown' does not yet support global set membership");
 
         auto & function_in_arguments_nodes = function_node.getArguments().getNodes();
         if (function_in_arguments_nodes.size() != 2)
@@ -2592,10 +2709,56 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
         auto & in_first_argument = function_in_arguments_nodes[0];
         auto & in_second_argument = function_in_arguments_nodes[1];
+
+        const auto * right_tuple_function = in_second_argument->as<FunctionNode>();
+        const auto * tuple_constant = in_second_argument->as<ConstantNode>();
+        const bool empty_list = (right_tuple_function && right_tuple_function->getFunctionName() == "tuple"
+                && right_tuple_function->getArguments().getNodes().empty())
+            || (tuple_constant && isTuple(tuple_constant->getResultType())
+                && tuple_constant->getValue().safeGet<Tuple>().empty());
+        const auto right_node_type = in_second_argument->getNodeType();
+        const bool right_uses_set_path = right_node_type == QueryTreeNodeType::QUERY
+            || right_node_type == QueryTreeNodeType::UNION
+            || right_node_type == QueryTreeNodeType::TABLE
+            || right_node_type == QueryTreeNodeType::TABLE_FUNCTION
+            || (in_second_argument->getResultType()
+                && (isArray(in_second_argument->getResultType())
+                    || typeid_cast<const DataTypeSet *>(in_second_argument->getResultType().get())));
+        const bool use_null_as_unknown = scope.context->getSettingsRef()[Setting::in_null_as_unknown]
+            && (function_name == "in" || function_name == "notIn") && !empty_list && !right_uses_set_path;
+
+        /// An empty set has a definite result even for a NULL probe. Keep the
+        /// original set operation so aggregate and arrayJoin arguments still run.
+        if ((scope.context->getSettingsRef()[Setting::transform_null_in]
+                || (scope.context->getSettingsRef()[Setting::in_null_as_unknown] && empty_list))
+            && !use_null_as_unknown)
+            function_name = getNullInFunctionName(function_name);
+
         if (isCorrelatedQueryOrUnionNode(function_in_arguments_nodes[0]) || isCorrelatedQueryOrUnionNode(function_in_arguments_nodes[1]))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Correlated subqueries are not supported as IN function arguments yet, but found in expression: {}",
                 node->formatASTForErrorMessage());
+
+        if (use_null_as_unknown)
+        {
+            if (right_node_type == QueryTreeNodeType::LAMBDA)
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "The right argument of IN must be a value expression");
+            if (in_first_argument->getNodeType() == QueryTreeNodeType::QUERY
+                || in_first_argument->getNodeType() == QueryTreeNodeType::UNION
+                || in_first_argument->getNodeType() == QueryTreeNodeType::LAMBDA)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Setting 'in_null_as_unknown' currently supports only scalar numeric expression lists");
+
+            String bound_name = "__in_null_list_left";
+            while (tryResolveIdentifier({Identifier{bound_name}, IdentifierLookupContext::EXPRESSION}, scope).resolved_identifier)
+                bound_name += '_';
+
+            auto projection_name = calculateFunctionProjectionName(node, parameters_projection_names, arguments_projection_names);
+            node = buildNullAwareNumericInList(in_first_argument, in_second_argument, function_name == "notIn", bound_name);
+            resolveFunction(node, scope);
+            return ProjectionNames{projection_name};
+        }
 
         /// Table expressions are only allowed as the second (right) argument of IN.
         /// A table on the left side is not a value expression, so reject it with a clear
