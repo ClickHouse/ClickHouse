@@ -5573,7 +5573,7 @@ static void extractSubcolumnsAfterFinal(
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} of subcolumn {} is not in the result of the FINAL merge",
                 subcolumn.getNameInStorage(), subcolumn.name);
 
-        auto subcolumn_name_type = std::make_shared<DataTypeString>();
+        auto subcolumn_name_type = make_intrusive<DataTypeString>();
         auto subcolumn_name_column = subcolumn_name_type->createColumnConst(0, subcolumn.getSubcolumnName());
         const auto & subcolumn_name_node = extract_subcolumns_dag.addColumn(
             std::move(subcolumn_name_column), std::move(subcolumn_name_type), subcolumn.getSubcolumnName());
