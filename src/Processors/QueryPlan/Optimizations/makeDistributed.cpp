@@ -1286,7 +1286,7 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & subtree_root, const
     const auto & window_input_header = root_child.step->getOutputHeader();
     auto bucket_window = std::make_unique<WindowStep>(
         window_input_header, window_description, window_step->getWindowFunctions(), /*streams_fan_out_=*/false,
-        window_step->getSortSettings(), window_step->getFunctionSettings());
+        window_step->getSortSettings(), window_step->getFunctionSettings(), window_step->getContext());
     bucket_window->setStepDescription(*window_step);
     gather_step->updateInputHeader(bucket_window->getOutputHeader());
 

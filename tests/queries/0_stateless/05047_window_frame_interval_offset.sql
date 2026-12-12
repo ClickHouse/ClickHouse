@@ -84,7 +84,8 @@ SELECT dt,
 FROM (SELECT arrayJoin([toDate('2149-05-01'), toDate('2149-05-20'), toDate('2149-06-01')]) AS dt)
 ORDER BY dt;
 
--- The same for a Date32 key, whose range is [0000-01-01, 9999-12-31]: a bound past it is below or above every key.
+-- For a Date32 key, whose range is [0000-01-01, 9999-12-31], a bound past the range is for now what the date
+-- arithmetic gives, a date inside the range, and not a value below or above every key.
 SELECT 'Date32 key, INTERVAL MONTH and YEAR bounds below 0000-01-01';
 SELECT dt,
     count() OVER (ORDER BY dt RANGE BETWEEN INTERVAL 1 MONTH PRECEDING AND CURRENT ROW) AS month_preceding,
