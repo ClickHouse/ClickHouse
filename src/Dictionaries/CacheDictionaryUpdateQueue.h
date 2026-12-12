@@ -71,13 +71,22 @@ private:
     template <DictionaryKeyType>
     friend class CacheDictionaryUpdateQueue;
 
+    enum class Status : uint8_t
+    {
+        Pending,
+        Done,
+        /// The update threw, see `current_exception`.
+        Failed,
+        /// The queue finished before a thread took the request.
+        Discarded,
+        /// No thread was free to start the update.
+        Refused,
+    };
+
     mutable std::mutex update_mutex;
     mutable std::condition_variable is_update_finished;
 
-    bool is_done{false};
-    bool is_discarded{false};
-    /// No thread was free to start the update.
-    bool is_refused{false};
+    Status status{Status::Pending};
     std::exception_ptr current_exception{nullptr}; /// NOLINT
 
     /// While UpdateUnit is alive, it is accounted in update_queue size.
@@ -140,6 +149,9 @@ public:
         an exception will be thrown.
 
         If queue already finished an exception will be thrown.
+
+        If no worker runs for this queue and the thread pool gives no thread in update_queue_push_timeout_milliseconds,
+        all pending update units are refused and an exception will be thrown.
     */
     void tryPushToUpdateQueueOrThrow(CacheDictionaryUpdateUnitPtr<dictionary_key_type> & update_unit_ptr);
 
@@ -151,6 +163,8 @@ public:
         an exception will be thrown.
 
         If queue already finished an exception will be thrown.
+
+        If the update unit was refused because the thread pool gave no thread, an exception will be thrown.
     */
     void waitForCurrentUpdateFinish(CacheDictionaryUpdateUnitPtr<dictionary_key_type> & update_unit_ptr) const;
 
@@ -158,6 +172,7 @@ private:
     void updateThreadFunction();
 
     using UpdateQueue = ConcurrentBoundedQueue<CacheDictionaryUpdateUnitPtr<dictionary_key_type>>;
+    using UpdateUnitStatus = typename CacheDictionaryUpdateUnit<dictionary_key_type>::Status;
 
     String dictionary_name_for_logs;
 

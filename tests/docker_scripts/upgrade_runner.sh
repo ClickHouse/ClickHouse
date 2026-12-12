@@ -830,9 +830,19 @@ cat /etc/clickhouse-server/users.d/compatibility.xml
 # List of allowed reasons why the server cannot start up
 # ADD ENTRIES HERE ONLY IF YOU ARE CERTAIN THEY DO NOT INTRODUCE BACKWARD-INCOMPATIBLE CHANGES
 # 1. Lazy database engine has been removed in a backward-incompatible manner
+# 2. The substitutions `include`, `from_env` and `from_zk` have been removed from dynamic disks in a
+#    backward-incompatible manner (https://github.com/ClickHouse/ClickHouse/pull/139731): a table whose stored
+#    definition uses one of them is refused when the metadata is loaded. The previous release's tests of these
+#    substitutions leave such tables behind: `05495_custom_disk_identity_across_credentials_setting` never drops its
+#    `t_named` and `t_unnamed`, and `--fake-drop` keeps the tables of the other ones. Remove the entry when the
+#    previous release is 26.12 or newer: its tests do not create such tables.
 check_allow_list() {
     local log="/var/log/clickhouse-server/clickhouse-server.log"
-    if [ -f "$log" ] && rg -q "Unknown database engine: Lazy" "$log"; then
+    if [ -f "$log" ] && rg -q --text \
+        -e "Unknown database engine: Lazy" \
+        -e "Caught exception while loading metadata: .*not supported in the configuration of a dynamic disk" \
+        "$log"
+    then
         # cleanup errors
         echo -e "Found allow-listed error in logs. Suppressing failure"$OK > /test_output/test_results.tsv
         # Finishing tests because following checks would fail
@@ -957,7 +967,8 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       failing a TTL merge on purpose: the column TTL resets `x` to 0, from which the `MATERIALIZED intDiv(100, x)` column
 #       of `t_column_ttl_materialized_undefined` cannot be computed. In a stress worker's shared `--database=test_N` the
 #       table outlives the test, as `--fake-drop` ignores its `DROP`, and both the previous release and the upgraded server
-#       retry the merge without end (issue #123953). The entry pins the code, the fixture's expression and the TTL context,
+#       retry the merge without end (issue #123953). The two entries, one per spelling of the constant (`100`, or
+#       `100_UInt8` when the analyzer builds the expression), pin the code, the fixture's expression and the TTL context,
 #       so any other failing TTL merge still fails this job.
 # `SystemLogQueue` + `Queue had been full` overflow happens under heavy stress test load and is not a
 #       compatibility bug. Filtered via regex in the secondary pipe below to require both the component name
@@ -980,32 +991,6 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       divergent data of the part's own columns (`uncompressed hash of compressed files`), a different number of files
 #       and the KILL MUTATION `different columns hash` case still fail this job. Each projection is one uncompressed
 #       `<name>.proj` entry of the parent part's checksums, so divergent projection data is not detected here.
-# `rdk:FAIL` + `Connect to` + `Connection refused` is a librdkafka broker connection error when the Kafka
-#       broker is unavailable during upgrade (several tests point at a deliberately unreachable broker). Filtered
-#       via regex in the secondary pipe below to require the `rdk:FAIL` tag AND the specific connection-refused
-#       message together, so real Kafka regressions (auth, protocol, config) that also emit `rdk:FAIL` are
-#       not masked.
-# `StorageKafka2` + `Exception during get topic partitions from Kafka: Local: Broker transport failure` is
-#       the wrapper-exception variant of the same class of error: the `KafkaConsumer2` background poll loop
-#       (`KafkaConsumer2::getAllTopicPartitionOffsets` -> `cppkafka::HandleException`) keeps polling while the
-#       Redpanda broker is in transition during the upgrade restart sequence and logs `<Error>` for each retry.
-#       Filtered via regex in the secondary pipe below to require both the `StorageKafka2` engine context AND
-#       the `Broker transport failure` symptom together, so real `StorageKafka2` regressions (auth errors,
-#       timeouts, protocol errors, other broker errors) still surface.
-# `StorageKafka` + `Consumer error: Broker: Unknown topic or partition`, and the aggregate count line after
-#       it, are the deleted-topic variant of the same class. The six `NNNNN_kafka*` stateless tests that
-#       create real topics (03918, 03919, 03920, 03921, 03922, 03923) clean up in two halves that fail
-#       independently: the `DROP TABLE`s go through the server, the `rpk topic delete`s straight to the
-#       Redpanda started above, which runs for the whole job. A server death between a test's last query and
-#       its cleanup (here the stress-phase server aborted) leaves the Kafka table and its view behind, topic
-#       already gone. The upgrade restart reattaches the table, the surviving view keeps it streaming, and the
-#       consumer polls a topic the broker no longer has; topic auto-creation is off on both sides, hence
-#       `UNKNOWN_TOPIC_OR_PART` rather than the transport failure covered above. Both lines come from
-#       `StorageKafkaUtils::eraseMessageErrors`, so the entries cover `Kafka2` too. Both anchor the
-#       `NNNNN_kafka` token to the start of the backquoted table name, so a database or a longer name carrying
-#       it does not match. That scope is needed because the count line carries no error text of its own and
-#       `Authentication failed` above can already remove its partner line. Removable once the previous
-#       release's copies of these tests stop deleting a topic whose table may survive.
 # `No stream (column1_renamedcolumn1.bin) file checksum for column column1_renamed` is the unique signature of
 #       issue #102259 (`getFileNameForRenamedColumnStream` uses `substr(0, N)` instead of `substr(N)`, producing
 #       `<renamed><original>.bin` instead of `<renamed>.bin`). The fix is in PR #102689; until it lands, the
@@ -1199,8 +1184,6 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
            -e "DistributedInsertQueue" \
            -e "TABLE_IS_READ_ONLY" \
            -e "Code: 1000, e.code() = 111, Connection refused" \
-           -e "[rdk:FAIL]" \
-           -e "[rdk:ERROR]" \
            -e "Error during draining" \
            -e "Timeout during draining" \
            -e "UNFINISHED" \
@@ -1241,9 +1224,9 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
            -e "Tuple element name 'null' is reserved" \
            -e "No stream (column1_renamedcolumn1.bin) file checksum for column column1_renamed" \
            -e "No stream (ba1.bin) file checksum for column b" \
-           -e "Exception during get topic partitions from Kafka: Local: Broker transport failure" \
            -e "Query memory tracker: fault injected" \
            -e "Code: 153. DB::Exception: Division by zero: while executing 'FUNCTION intDiv(100 :: 1, x :: 0) -> intDiv(100, x) Int8 : 3': While executing TTL. (ILLEGAL_DIVISION)" \
+           -e "Code: 153. DB::Exception: Division by zero: while executing 'FUNCTION intDiv(100_UInt8 :: 1, x :: 0) -> intDiv(100_UInt8, x) Int8 : 3': While executing TTL. (ILLEGAL_DIVISION)" \
     /test_output/clickhouse-server.upgrade.log \
     | grep -av -e "_repl_01111_.*Mapping for table with UUID" \
     | grep -av -e "Error on initialization of rdb_test_.*Mapping for table with UUID=.*already exists.*TABLE_ALREADY_EXISTS" \
@@ -1258,10 +1241,6 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "TraceCollector.*CANNOT_READ_FROM_FILE_DESCRIPTOR" \
     | grep -av -e "while loading statistics.*ILLEGAL_STATISTICS" \
     | grep -av -e "(\(Merge\|Mutate\)FromLogEntryTask): Code: 40\. DB::Exception: Checksums of parts don't match: hash of uncompressed files doesn't match ([0-9a-f]* vs [0-9a-f]*)\. (CHECKSUM_DOESNT_MATCH) (version .*)\. Data after \(merge\|mutation\) is not byte-identical to data on another replicas\." \
-    | grep -av -e "rdk:FAIL.*Connect to.*failed: Connection refused" \
-    | grep -av -e "StorageKafka2.*Exception during get topic partitions from Kafka: Local: Broker transport failure" \
-    | grep -av -e "StorageKafka.*\.\`[0-9]\{5\}_kafka.*Consumer error: Broker: Unknown topic or partition" \
-    | grep -av -e "StorageKafka.*\.\`[0-9]\{5\}_kafka.*There were [0-9][0-9]* messages with an error" \
     | grep -av -e "wrong_metadata.*Detaching broken part.*backward incompatibility" \
     | grep -av -e "RaftInstance: session.*failed to read rpc header from socket.*due to error" \
     | grep -av -e "SystemLog.*Failed to flush system log system\.metric_log.*DEADLOCK_AVOIDED" \

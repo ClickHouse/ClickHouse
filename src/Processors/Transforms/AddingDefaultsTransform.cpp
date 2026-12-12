@@ -96,7 +96,7 @@ static void mixNumberColumns(
             }
             if (auto col_defs = checkAndGetColumn<ColVecType>(col_defaults.get()))
             {
-                auto & src = col_defs->getData();
+                const auto & src = col_defs->getData();
                 for (size_t i = 0; i < defaults_mask.size(); ++i)
                     if (defaults_mask[i])
                         dst[i] = src[i];
@@ -345,7 +345,7 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
 
         if (!evaluate_block.columns())
             evaluate_block.insert({ColumnConst::create(ColumnUInt8::create(1, static_cast<UInt8>(0)), num_rows),
-                                   std::make_shared<DataTypeUInt8>(), "_dummy"});
+                                   make_intrusive<DataTypeUInt8>(), "_dummy"});
 
         /// Evaluate defaults for the ready columns
         auto dag = evaluateMissingDefaults(evaluate_block, required_columns_list, columns, context, false);
