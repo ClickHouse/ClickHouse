@@ -9208,6 +9208,9 @@ Use cache for remote filesystem. This setting does not turn on/off cache for dis
 Filesystem cache name to use for stateless table engines or data lakes, including `hdfs`, `hdfsCluster`, and the `HDFS` engine.
 For HDFS, enabling this cache requires fully written, immutable files: do not modify or append to cached files,
 and do not reuse their paths for different contents. The HDFS modification time and size do not reliably identify overwrites.
+HDFS nameservice and host aliases must continue to refer to the same filesystem namespace while cached entries are retained.
+Before pointing an alias at a different namespace, stop affected reads and clear the selected filesystem cache on every
+ClickHouse server that uses it, or use a new cache with a separate, empty path. Changing only the cache name does not isolate its contents.
 )", 0, \
         {"24.10", "", "", "Filesystem cache name to use for stateless table engines or data lakes"}) \
     DECLARE(Bool, enable_filesystem_cache_on_write_operations, false, R"(

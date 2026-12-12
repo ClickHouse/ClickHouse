@@ -3,6 +3,7 @@
         <hdfs_cache>
             <path>/var/lib/clickhouse/hdfs_cache</path>
             <max_size>64Mi</max_size>
+            <max_file_segment_size>16Mi</max_file_segment_size>
         </hdfs_cache>
     </filesystem_caches>
 </clickhouse>

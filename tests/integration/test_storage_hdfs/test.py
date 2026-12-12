@@ -103,11 +103,19 @@ def test_filesystem_cache_read_permission(started_cluster):
     fs.set_permission(path, permission="444")
     query = (
         f"SELECT * FROM hdfs('hdfs://cache_reader@hdfs1:9000{path}', 'TSV', 'x UInt64') "
-        "SETTINGS filesystem_cache_name = 'hdfs_cache', enable_filesystem_cache = 1"
+        "SETTINGS filesystem_cache_name = 'hdfs_cache', enable_filesystem_cache = 1, "
+        "use_query_cache = 0, use_page_cache_for_object_storage = 0"
     )
     try:
         assert node1.query(query) == "42\n"
-        assert node1.query(query) == "42\n"
+        query_id = uuid.uuid4().hex
+        assert node1.query(query, query_id=query_id) == "42\n"
+        node1.query("SYSTEM FLUSH LOGS")
+        assert node1.query(
+            "SELECT ProfileEvents['CachedReadBufferReadFromCacheBytes'] > 0, "
+            "ProfileEvents['CachedReadBufferReadFromSourceBytes'] "
+            f"FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+        ) == "1\t0\n"
         fs.set_permission(path, permission="000")
         assert "Permission denied" in node1.query_and_get_error(query)
     finally:
