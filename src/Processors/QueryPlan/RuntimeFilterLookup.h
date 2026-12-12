@@ -287,6 +287,20 @@ public:
     /// matches while filling the mask, so the caller must not rescan the mask to collect stats.
     ColumnPtr find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const;
     void mergeFrom(const ApproximateSetRuntimeFilter & source);
+
+    struct BitCounts
+    {
+        size_t set_bits = 0;
+        size_t total_bits = 0;
+
+        /// If too many bits are set, the filter rejects little.
+        [[nodiscard]] bool exceed(Float64 max_ratio_of_set_bits) const
+        {
+            return static_cast<Float64>(set_bits) > max_ratio_of_set_bits * static_cast<Float64>(total_bits);
+        }
+    };
+
+    [[nodiscard]] BitCounts countBits() const;
     [[nodiscard]] bool isWorthUsing(Float64 max_ratio_of_set_bits_in_bloom_filter) const;
     [[nodiscard]] RuntimeFilterDescription describe() const;
 
@@ -325,6 +339,39 @@ private:
     std::vector<UInt64> words; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- must not be refused at the memory limit, see above
 };
 
+/// The Bloom filters that the streams of a pipeline fill for one runtime filter are merged when the streams end, and
+/// only the merged filter shows that too many of its bits are set and that it has to be dropped: by then every key
+/// of the build side has been hashed in vain. The filters that have this object in common add their bits to it from
+/// time to time while they are filled, so that all of them stop as soon as their bits together are too many.
+class RuntimeBloomFilterSaturation
+{
+public:
+    /// `filters_` is the number of the filters that have this object in common.
+    explicit RuntimeBloomFilterSaturation(size_t filters_);
+
+    /// Whether the bits added so far are too many. Once true, it stays true.
+    [[nodiscard]] bool isReached() const { return reached.load(std::memory_order_relaxed); }
+
+    /// Adds the bits of `partial`, a filter that is still being filled and that has taken `rows_since_last_add` rows
+    /// since it was added last; all the filters added have the same size and layout. Returns nullopt if the bits
+    /// are too many now, see `isReached`. Otherwise returns the number of rows that `partial` can take before it
+    /// has to be added again. It is the number of keys that the bits have room for until they are too many,
+    /// divided among the filters as if all of them took keys equally fast, and multiplied by the number of rows
+    /// that it took `partial` to add one new key: rows that repeat the keys do not bring the bits closer to that.
+    std::optional<size_t> add(
+        const ApproximateSetRuntimeFilter & partial, Float64 max_ratio_of_set_bits, UInt64 bits_set_per_key, size_t rows_since_last_add);
+
+private:
+    const size_t filters;
+    std::atomic<bool> reached{false};
+    std::mutex mutex;
+    std::optional<ApproximateSetRuntimeFilter> bits TSA_GUARDED_BY(mutex);
+    /// The number of different keys that set as many bits as `bits` has, by the estimate of `add`.
+    Float64 keys TSA_GUARDED_BY(mutex) = 0;
+};
+
+using RuntimeBloomFilterSaturationPtr = std::shared_ptr<RuntimeBloomFilterSaturation>;
+
 /// Starts with an exact set. Once the exact set becomes too large, switches to a dense bitset for (U)Int8 and
 /// (U)Int16 keys, and to an approximate set otherwise.
 class AdaptiveSetRuntimeFilter
@@ -360,6 +407,18 @@ public:
     /// `exact_bytes_limit` to the estimated keys times the key width, and the hash table buffer would
     /// reach that bound long before the keys do. A local filter keeps the buffer bound. Call before inserts.
     void boundExactSetByKeyBytes();
+
+    /// Bounds the work that is spent on a Bloom filter which is going to be dropped. It is for a filter that is built
+    /// in addition to other filters and may reject no row that they pass, such as the filter on the tuple of the keys
+    /// of a JOIN: the build side pays for it on every row, while its use is not known before the probe.
+    ///
+    /// The Bloom filter keeps the size of the geometry even when `distinct_keys_hint` asks for more, so a build
+    /// side with many distinct keys saturates it. With the hint the filter is not even started then. Without it, the
+    /// filters that have `saturation` in common stop being filled as soon as their bits together are too many,
+    /// instead of all the keys being hashed to find that out when the filters are merged. `saturation` may be
+    /// nullptr: then a filter stops only by the hint. Call before inserts.
+    void boundBloomFilterBuild(RuntimeBloomFilterSaturationPtr saturation);
+
     /// Empty if tracking is off or the range is not known.
     [[nodiscard]] std::optional<Range> getKeyRange() const { return key_range.getRange(); }
 
@@ -395,6 +454,9 @@ private:
     void switchToDenseBitset(Filter & filter, const ColumnPtr & block, size_t first_row);
     ApproximateSetRuntimeFilter * switchToApproximateFilter(Filter & filter, const ColumnPtr & block = nullptr, size_t first_row = 0);
 
+    /// Inserts `values` in parts and checks `bloom_filter_saturation` in between.
+    void insertUntilBloomFilterSaturated(const ColumnPtr & values);
+
     /// Disables approximate filter if it is likely to have bad selectivity.
     void checkApproximateFilterWorthiness(
         RuntimeFilterEvaluationState & evaluation_state, const ApproximateSetRuntimeFilter & approximate_filter) const;
@@ -420,6 +482,14 @@ private:
     bool state_serialized = false;
     bool dense_bitset_allowed = true;
     bool split_block_bloom_allowed = true;
+
+    /// See `boundBloomFilterBuild`.
+    bool bloom_filter_growth_allowed = true;
+    RuntimeBloomFilterSaturationPtr bloom_filter_saturation;
+    /// The rows that the Bloom filter takes between two additions of its bits to `bloom_filter_saturation`, and
+    /// the rows it has taken since the last one.
+    size_t rows_between_saturation_checks = 0;
+    size_t rows_since_saturation_check = 0;
 };
 
 /// Runtime filter that delegates probe to a function captured at publication time.

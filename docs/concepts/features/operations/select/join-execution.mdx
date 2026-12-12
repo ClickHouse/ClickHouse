@@ -395,6 +395,8 @@ For eligible hash-based JOINs, including `INNER`, `RIGHT`, `SEMI`, and `ANTI` JO
 
 A JOIN on several keys gets a filter for each key, and with the setting `join_runtime_filter_on_composite_key`, enabled by default since version 26.12, one more filter on the tuple of all the keys. The filters of the single keys pass every combination of the key values of the build side, so they reject little when each key alone has many of its values there. The filter on the tuple passes only the combinations that the build side has. A `LEFT ANTI` JOIN on several keys has only the filter on the tuple.
 
+The filter on the tuple may reject no row that the filters of the single keys pass, for example when one of the keys determines the others, and this is known only on the probe side. So the work on it is bounded. Its bloom filter keeps the size of `join_runtime_bloom_filter_bytes` and is not made larger by the hash table statistics. A build side with more key tuples than such a bloom filter can hold drops the filter on the tuple early: before it is started if the statistics predict that, and otherwise as soon as the bits set by all the build streams together exceed the maximum set-bit ratio.
+
 A runtime filter adapts its internal representation to the number and type of distinct build-side keys:
 
 - **Exact set:** the filter starts as an exact set of distinct key values. Empty sets evaluate to a constant mask, and single-value non-`Nullable` sets optimize to a direct equality comparison.

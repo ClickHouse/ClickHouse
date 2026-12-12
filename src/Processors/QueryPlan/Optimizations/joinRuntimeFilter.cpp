@@ -694,6 +694,11 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
         /// on the tuple of the keys passes only the combinations that the build side has. The filters of the single keys
         /// are kept: unlike the tuple, each of them can be moved down to the table of its key and has a key range for
         /// the index analysis.
+        ///
+        /// Whether the tuple rejects anything that the single keys pass is known only on the probe side, e.g. it
+        /// rejects nothing if one of the keys determines the others, while the build side pays for the filter on
+        /// every row. So its Bloom filter is bounded, see `AdaptiveSetRuntimeFilter::boundBloomFilterBuild`: a large
+        /// build side drops it early, by the statistics of the hash table or by the bits that are set.
         if (optimization_settings.join_runtime_filter_on_composite_key && join_keys_build_side.size() > 1)
         {
             all_filter_conditions.push_back(&addJoinKeyTupleRuntimeFilter(
@@ -709,7 +714,8 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
                     .polarity = RuntimeFilterPolarity::Contains,
                     .track_key_range = optimization_settings.enable_join_runtime_filters_index_analysis,
                     .distinct_keys_hint = distinct_keys_hint,
-                    .distinct_keys_hint_matches_filter_key = join_keys_build_side.size() == hash_table_keys_count}));
+                    .distinct_keys_hint_matches_filter_key = join_keys_build_side.size() == hash_table_keys_count,
+                    .bound_bloom_filter_build = true}));
         }
 
         if (all_filter_conditions.size() == 1)

@@ -297,6 +297,9 @@ void BuildRuntimeFilterStep::transformPipeline(QueryPipelineBuilder & pipeline, 
 
     auto streams = pipeline.getNumStreams();
     auto query_context = CurrentThread::get().tryGetQueryContext();
+    RuntimeBloomFilterSaturationPtr bloom_filter_saturation;
+    if (build_options.bound_bloom_filter_build)
+        bloom_filter_saturation = std::make_shared<RuntimeBloomFilterSaturation>(streams);
     pipeline.addSimpleTransform([&, query_context](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type)-> ProcessorPtr
     {
         /// Build the filter only from the main stream
@@ -311,7 +314,8 @@ void BuildRuntimeFilterStep::transformPipeline(QueryPipelineBuilder & pipeline, 
             filter_key,
             /*filters_to_merge_=*/streams - 1,
             build_options,
-            query_context);
+            query_context,
+            bloom_filter_saturation);
     });
 }
 

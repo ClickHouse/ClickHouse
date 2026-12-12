@@ -3,6 +3,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <bit>
+#include <cmath>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -61,6 +62,7 @@ namespace ProfileEvents
     extern const Event RuntimeFilterRowsPassed;
     extern const Event RuntimeFilterRowsSkipped;
     extern const Event RuntimeFilterBloomFilterBuildsSkipped;
+    extern const Event RuntimeFilterBloomFilterBuildsStopped;
     extern const Event RuntimeFilterDenseBitsetsBuilt;
 }
 
@@ -224,6 +226,25 @@ static void mergeBloomFilters(BloomFilter & destination, const BloomFilter & sou
 
 static constexpr UInt64 BLOOM_FILTER_SEED = 42;
 static constexpr size_t HASH_BATCH_SIZE = 1024;
+
+/// A check of `RuntimeBloomFilterSaturation` reads the whole Bloom filter, which takes about as long as the inserts
+/// of one key per this many bytes of the filter. So the filter takes at least that many keys between two checks,
+/// and no less than a batch of hashes.
+static constexpr size_t BLOOM_FILTER_BYTES_PER_ROW_BETWEEN_SATURATION_CHECKS = 32;
+/// The filter takes at most this many times more keys between two checks: the bits of the other filters are known
+/// only as of their last checks, and the keys they take since then are not. So the checks of a filter that never
+/// gets saturated, such as one of a build side that repeats a few keys, add about 1/16 to the time of its inserts.
+static constexpr size_t MAX_SLOWDOWN_OF_SATURATION_CHECKS = 16;
+/// A block is inserted in parts only if it has more rows left after the check that is due than this share of the
+/// rows between two checks: a part of a block is a copy of its rows.
+static constexpr size_t MAX_SHARE_OF_ROWS_PAST_SATURATION_CHECK = 4;
+/// Keeps the number of rows until the next check in the range of `size_t`.
+static constexpr Float64 MAX_ROWS_UNTIL_SATURATION_CHECK = 1e18;
+
+static size_t minRowsBetweenSaturationChecks(UInt64 bloom_filter_bytes)
+{
+    return std::max<size_t>(HASH_BATCH_SIZE, bloom_filter_bytes / BLOOM_FILTER_BYTES_PER_ROW_BETWEEN_SATURATION_CHECKS);
+}
 
 bool detail::RuntimeFilterIndexAnalysis::supportsDataType(const DataTypePtr & data_type)
 {
@@ -1082,11 +1103,7 @@ void ApproximateSetRuntimeFilter::mergeFrom(const ApproximateSetRuntimeFilter & 
         source.bloom_filter);
 }
 
-struct BloomFilterBitCounts
-{
-    size_t set_bit_count{0};
-    size_t total_bit_count{0};
-};
+using BloomFilterBitCounts = ApproximateSetRuntimeFilter::BitCounts;
 
 static BloomFilterBitCounts countBloomFilterBits(const BloomFilter & bloom_filter)
 {
@@ -1112,12 +1129,15 @@ static BloomFilterBitCounts countBloomFilterBits(const std::variant<SplitBlockBl
     return std::visit([](const auto & filter) { return countBloomFilterBits(filter); }, bloom_filter);
 }
 
+ApproximateSetRuntimeFilter::BitCounts ApproximateSetRuntimeFilter::countBits() const
+{
+    return countBloomFilterBits(bloom_filter);
+}
+
 bool ApproximateSetRuntimeFilter::isWorthUsing(Float64 max_ratio_of_set_bits_in_bloom_filter) const
 {
-    const auto [set_bits, total_bits] = countBloomFilterBits(bloom_filter);
-
     /// If too many bits are set then it is likely that the filter will not filter out much.
-    return static_cast<double>(set_bits) <= max_ratio_of_set_bits_in_bloom_filter * static_cast<double>(total_bits);
+    return !countBits().exceed(max_ratio_of_set_bits_in_bloom_filter);
 }
 
 RuntimeFilterDescription ApproximateSetRuntimeFilter::describe() const
@@ -1255,6 +1275,59 @@ RuntimeFilterDescription DenseBitsetRuntimeFilter::describe() const
     return description;
 }
 
+RuntimeBloomFilterSaturation::RuntimeBloomFilterSaturation(size_t filters_)
+    : filters(std::max<size_t>(1, filters_))
+{
+}
+
+std::optional<size_t> RuntimeBloomFilterSaturation::add(
+    const ApproximateSetRuntimeFilter & partial, Float64 max_ratio_of_set_bits, UInt64 bits_set_per_key, size_t rows_since_last_add)
+{
+    std::lock_guard lock(mutex);
+    if (reached.load(std::memory_order_relaxed))
+        return std::nullopt;
+
+    if (bits)
+        bits->mergeFrom(partial);
+    else
+        bits.emplace(partial);
+
+    /// The same condition as in `ApproximateSetRuntimeFilter::isWorthUsing`: the merged filter has all these bits, so
+    /// `AdaptiveSetRuntimeFilter::checkApproximateFilterWorthiness` would drop it as well.
+    const auto counts = bits->countBits();
+    if (counts.exceed(max_ratio_of_set_bits))
+    {
+        /// Nothing is added from now on.
+        bits.reset();
+        reached.store(true, std::memory_order_relaxed);
+        ProfileEvents::increment(ProfileEvents::RuntimeFilterBloomFilterBuildsStopped);
+        return std::nullopt;
+    }
+
+    if (max_ratio_of_set_bits >= 1 || counts.total_bits == 0 || bits_set_per_key == 0)
+        return std::numeric_limits<size_t>::max();
+
+    /// A filter of `m` bits where every key sets `k` of them has the share `r` of its bits set by about
+    /// `-m / k * ln(1 - r)` different keys.
+    const auto keys_by_ratio_of_set_bits = [&](Float64 ratio)
+    {
+        return -static_cast<Float64>(counts.total_bits) / static_cast<Float64>(bits_set_per_key) * std::log1p(-ratio);
+    };
+
+    const Float64 keys_before = keys;
+    keys = keys_by_ratio_of_set_bits(static_cast<Float64>(counts.set_bits) / static_cast<Float64>(counts.total_bits));
+    const Float64 keys_until_reached = std::max(0.0, keys_by_ratio_of_set_bits(max_ratio_of_set_bits) - keys);
+
+    /// The keys that the bits got from `partial` now are the keys of its `rows_since_last_add` rows that neither it
+    /// nor another filter had added before. The keys that it had when it left the exact set are among them the first
+    /// time, so they may be more than the rows.
+    const Float64 new_keys = std::max(1.0, keys - keys_before);
+    const Float64 rows_per_new_key = std::max(1.0, static_cast<Float64>(rows_since_last_add) / new_keys);
+
+    return static_cast<size_t>(
+        std::min(MAX_ROWS_UNTIL_SATURATION_CHECK, keys_until_reached / static_cast<Float64>(filters) * rows_per_new_key));
+}
+
 bool AdaptiveSetRuntimeFilter::isDataTypeSupported(const DataTypePtr & data_type)
 {
     return ApproximateSetRuntimeFilter::isDataTypeSupported(data_type);
@@ -1284,13 +1357,80 @@ void AdaptiveSetRuntimeFilter::boundExactSetByKeyBytes()
         exact_filter->boundKeyBytes();
 }
 
+void AdaptiveSetRuntimeFilter::boundBloomFilterBuild(RuntimeBloomFilterSaturationPtr saturation)
+{
+    bloom_filter_growth_allowed = false;
+    bloom_filter_saturation = std::move(saturation);
+    rows_between_saturation_checks = minRowsBetweenSaturationChecks(bloom_filter_bytes);
+    rows_since_saturation_check = 0;
+}
+
 void AdaptiveSetRuntimeFilter::insert(ColumnPtr values)
 {
     if (state_serialized)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to insert into runtime filter after its state was serialized");
 
     key_range.insert(*values);
-    insert(std::move(values), filter);
+    if (bloom_filter_saturation)
+        insertUntilBloomFilterSaturated(values);
+    else
+        insert(std::move(values), filter);
+}
+
+void AdaptiveSetRuntimeFilter::insertUntilBloomFilterSaturated(const ColumnPtr & values)
+{
+    const size_t min_rows_between_saturation_checks = minRowsBetweenSaturationChecks(bloom_filter_bytes);
+    const size_t max_rows_between_saturation_checks = min_rows_between_saturation_checks * MAX_SLOWDOWN_OF_SATURATION_CHECKS;
+
+    const size_t rows = values->size();
+    size_t first_row = 0;
+    while (first_row < rows)
+    {
+        if (std::holds_alternative<KeySetDropped>(filter))
+            return;
+
+        /// The filters of the other streams are saturated already, and this one is going to be merged with them.
+        if (bloom_filter_saturation->isReached())
+        {
+            dropKeySet(filter, RuntimeFilterDisabledReason::BloomFilterSaturated);
+            return;
+        }
+
+        /// The check is due after `rows_until_check` rows. The rest of a block is taken at once if it does not go
+        /// far beyond that, and otherwise only the rows until the check are: a block of millions of rows, such as
+        /// one of a `Memory` table, must not be hashed to the end before the first check. The rows are counted only
+        /// by the Bloom filter. The exact set stops by itself when it is full, but then the rest of the rows it was
+        /// given go to the Bloom filter at once, so it is given the rows by the same rule.
+        const size_t rows_until_check = rows_between_saturation_checks - rows_since_saturation_check;
+        const size_t max_rows_past_check
+            = std::max(min_rows_between_saturation_checks, rows_between_saturation_checks / MAX_SHARE_OF_ROWS_PAST_SATURATION_CHECK);
+        size_t part_rows = rows - first_row;
+        if (part_rows > rows_until_check + max_rows_past_check)
+            part_rows = rows_until_check;
+
+        insert(part_rows == rows ? values : values->cut(first_row, part_rows), filter);
+        first_row += part_rows;
+
+        const auto * approximate_filter = std::get_if<ApproximateSetRuntimeFilter>(&filter);
+        if (!approximate_filter)
+            continue;
+
+        rows_since_saturation_check += part_rows;
+        if (rows_since_saturation_check < rows_between_saturation_checks)
+            continue;
+
+        const auto rows_until_next_check = bloom_filter_saturation->add(
+            *approximate_filter, maxRatioOfSetBits(), bitsSetPerKey(), rows_since_saturation_check);
+        if (!rows_until_next_check)
+        {
+            dropKeySet(filter, RuntimeFilterDisabledReason::BloomFilterSaturated);
+            return;
+        }
+
+        rows_between_saturation_checks
+            = std::clamp(*rows_until_next_check, min_rows_between_saturation_checks, max_rows_between_saturation_checks);
+        rows_since_saturation_check = 0;
+    }
 }
 
 void AdaptiveSetRuntimeFilter::insert(ColumnPtr values, Filter & filter_)
@@ -1474,8 +1614,9 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
 
     if (distinct_keys_hint)
     {
-        grown_bloom_filter_bytes = growRuntimeBloomFilterBytesFromStats(
-            *distinct_keys_hint, bits_set_per_key, bloom_filter_bytes, max_ratio_of_set_bits);
+        if (bloom_filter_growth_allowed)
+            grown_bloom_filter_bytes = growRuntimeBloomFilterBytesFromStats(
+                *distinct_keys_hint, bits_set_per_key, bloom_filter_bytes, max_ratio_of_set_bits);
 
         /// The filter size is capped, so a build side with more distinct keys would produce a Bloom filter
         /// that `checkApproximateFilterWorthiness` discards. Predict that fill rate before constructing it.

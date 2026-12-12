@@ -12356,6 +12356,8 @@ For a JOIN on several keys, such as `ON a.k1 = b.k1 AND a.k2 = b.k2`, build one 
 The filters of the single keys pass every combination of the key values of the right side: a row whose `k1` is in one row of the right side and whose `k2` is in another. The filter on the tuple passes only the combinations that the right side has. It is what filters the left side when no key is selective on its own, for example when every row of the right side has a different pair made of a few values of each key.
 
 With `enable_join_runtime_filters_index_analysis`, the exact tuples are also used to prune granules by the primary key of the left side.
+
+The filter on the tuple may reject no row that the filters of the single keys pass, for example when one of the keys determines the others, while the right side pays for building it. So the work on it is bounded: its Bloom filter has `join_runtime_bloom_filter_bytes` bytes and is not made larger by `join_runtime_filter_size_from_hash_table_stats`, and a right side with more key tuples than such a Bloom filter can hold drops the filter on the tuple early. Increase `join_runtime_bloom_filter_bytes` to keep it for a larger right side.
 )", 0, \
         {"26.12", false, true, "New setting. A JOIN on several keys gets one more runtime filter, on the tuple of all the keys."}) \
     DECLARE(Bool, join_runtime_filter_from_fixed_hash_table, true, R"(
