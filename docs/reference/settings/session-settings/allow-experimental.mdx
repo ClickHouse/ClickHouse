@@ -26,6 +26,27 @@ Obsolete since v26.9: the analyzer cannot be disabled anymore.
 
 The analyzer is the query analysis and planning infrastructure that has been the default since v24.3. In v26.9 this setting was frozen at its only supported value, `1`, and the `compatibility` setting no longer reverts it. In v26.10 the query analysis it used to switch to was removed. For backward compatibility, setting it to `0` is accepted and replaced with `1`, so queries, session settings, settings profiles and client configurations that still set `enable_analyzer = 0` keep working, with the analyzer. To compare the behaviour or the performance of a query with the old query analysis, use a ClickHouse version older than v26.9.
 
+## allow_experimental_gpu_aggregation {#allow_experimental_gpu_aggregation}
+
+<ExperimentalBadge/>
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New experimental setting to compute supported aggregations on a GPU."}]}]}/>
+
+Compute a `GROUP BY` over a `MergeTree` table on a CUDA GPU: the compressed blocks of the columns are sent to the device,
+which decompresses them, evaluates the `PREWHERE`, computes the aggregated expressions and groups the rows, and only the
+groups are sent back. `EXPLAIN` shows `ReadFromGPUCompressedColumns` and `GPUAggregating` when the device is used.
+
+The device takes `sum`, `min`, `max`, `count` and `avg` (the last two only with `GROUP BY`) of numeric columns, or of
+expressions of them, grouped by integer or `String` columns, over wide parts. The rest - other aggregate functions,
+`Nullable`, `Decimal` and `LowCardinality` columns, sums of `Float32`, `min` and `max` of floats, `ROLLUP`, `CUBE`,
+`GROUPING SETS`, `FINAL`, sampling, mutations not yet materialized, distributed queries - is aggregated on the CPU, so the
+setting changes where a query is computed, not what it returns. A sum of floats adds the values in another order than
+the CPU, so its last bits can differ.
+
+Requires a build with `-DENABLE_GPU=1`. A query the device takes fails on a machine without a usable device.
+
 ## allow_experimental_hash_functions {#allow_experimental_hash_functions}
 
 <ExperimentalBadge/>

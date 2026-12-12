@@ -932,7 +932,7 @@ Write column index and offset index (i.e. statistics about each data page, which
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "auto"},{"label": "Setting is changed to allow also for auto value, disabling ANSI escapes if output is not a tty"}]}]}/>
 
-Use ANSI escape sequences in Pretty formats. 0 - disabled, 1 - enabled, 'auto' - enabled if a terminal.
+Use ANSI escape sequences in Pretty formats and in the `unicode` output of the `Chart` format. 0 - disabled, 1 - enabled, 'auto' - enabled if a terminal. The heatmaps of the `Chart` format need a terminal with 24-bit colors.
 
 ## output_format_pretty_display_control_characters {#output_format_pretty_display_control_characters}
 
@@ -940,9 +940,18 @@ Use ANSI escape sequences in Pretty formats. 0 - disabled, 1 - enabled, 'auto' -
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "New setting to display non-printable control characters as Unicode \"Control Pictures\" in the `Vertical` and `Pretty*` output formats."}]}]}/>
 
-If enabled, non-printable control characters (NUL, SOH, CR, DEL, etc.) in the values and column names of the `Vertical` and `Pretty*` output formats are displayed as Unicode "Control Pictures" (such as ␀, ␁, ␍, ␡) instead of being printed as raw bytes that are usually swallowed by the terminal.
+If enabled, the `Vertical` and `Pretty*` output formats show the control characters in the values and in the column names as visible symbols. Otherwise, a terminal would swallow or interpret these raw bytes.
 
-`TAB`, the line feed and `ESC` are exceptions: they are always printed as is, because a terminal interprets them rather than swallowing them. A tab advances to the next tab stop, a multi-line value keeps being broken across lines so that it stays easy to read and copy-paste, and the ANSI escape sequences contained in the data keep being interpreted, which is needed for visualizations. A column name is the exception to that exception: it is rendered on a single line, so a line feed in a name is replaced like any other control character.
+- The C0 controls (such as NUL, SOH, CR and `ESC`) and DEL are shown as Unicode "Control Pictures", such as ␀, ␁, ␍, ␛ and ␡.
+- The C1 controls (U+0080 to U+009F) and the bytes that are not valid UTF-8 are shown as U+FFFD (�).
+
+There are three exceptions:
+
+- `TAB` is printed as is. It advances to the next tab stop.
+- A line feed in a value is printed as is, so that a multi-line value stays easy to read and copy-paste. A line feed in a column name is replaced, because a name is rendered on a single line.
+- A complete SGR sequence (`ESC [`, then digits, `;` or `:`, then `m`) is printed as is. It only sets the colors and the style of the text, which is what visualizations use. Any other `ESC` is replaced, and the bytes after it are printed as text. So the data cannot move the cursor, clear the screen or switch the terminal to another mode.
+
+Since version 26.12, `ESC` (except in an SGR sequence), the C1 controls and the bytes that are not valid UTF-8 are replaced as well. Before, they were printed as is.
 
 ## output_format_pretty_display_footer_column_names {#output_format_pretty_display_footer_column_names}
 
@@ -1033,7 +1042,7 @@ If the data rendered in Pretty formats arrived in multiple chunks, even after a 
 
 <SettingsInfoBlock type="String" default_value="UTF-8" />
 
-Charset for printing grid borders. Available charsets: ASCII, UTF-8 (default).
+Charset for printing grid borders. Available charsets: ASCII, UTF-8 (default). It is also the charset of the `unicode` output of the [`Chart`](/reference/formats/Chart) format: with `ASCII`, a chart is drawn with ASCII characters only.
 
 In interactive mode, `clickhouse-client` automatically switches to `ASCII` when the terminal does not support UTF-8 (as determined by the `LC_ALL`, `LC_CTYPE` and `LANG` environment variables), unless this setting is specified explicitly.
 
@@ -1299,6 +1308,14 @@ The preset of the compressor that writes `Vortex` files. Possible values:
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "New setting to select the preset of the `Vortex` compressor for single columns."}]}]}/>
 
 Overrides the `Vortex` compression preset for individual top-level output columns. Keys are exact output column names, including aliases. Values are `default` or `compact`. Columns absent from the map use [output_format_vortex_compression](/reference/settings/formats/output-format#output_format_vortex_compression).
+
+## output_format_vortex_parallel_encoding {#output_format_vortex_parallel_encoding}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "New setting to compress `Vortex` files in multiple threads. Before, the thread that writes the file compressed everything."}]}]}/>
+
+Compress the data of a `Vortex` file in up to [max_threads](/reference/settings/formats/other#max_threads) threads, the thread that writes the file included. The file is the same, byte for byte, as with the setting disabled, which compresses everything on the thread that writes the file.
 
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 

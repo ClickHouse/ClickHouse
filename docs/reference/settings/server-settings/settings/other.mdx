@@ -410,12 +410,12 @@ Also, users can add nonce that must be 12 bytes long (by default encryption and 
 </encryption_codecs>
 ```
 
-Or it can be set in hex:
+Or it can be set in hex, as 24 hex digits:
 
 ```xml
 <encryption_codecs>
     <aes_128_gcm_siv>
-        <nonce_hex>abcdefabcdef</nonce_hex>
+        <nonce_hex>abcdefabcdefabcdefabcdef</nonce_hex>
     </aes_128_gcm_siv>
 </encryption_codecs>
 ```
