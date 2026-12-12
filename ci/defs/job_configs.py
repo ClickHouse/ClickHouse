@@ -9,6 +9,7 @@ from ci.jobs.scripts.test_selection_config import SELECTION_CONFIG
 
 from ci.defs.defs import (
     ASAN_IT_NUM_BATCHES,
+    GH_AUTH_WRITE_LAMBDA_NAME,
     LLVM_ARTIFACTS_LIST,
     LLVM_FT_NUM_BATCHES,
     LLVM_FT_S3_DB_REPL_NUM_BATCHES,
@@ -461,6 +462,8 @@ class JobConfigs:
         # level on an infrastructure error (`do_not_block_pipeline_on_failure` in
         # `codex_review_job.py`), so the build/test matrix keeps running.
         enable_gh_auth=True,
+        # needs permissions to resolve review comments
+        gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
     )
     fast_test = Job.Config(
         name=JobNames.FAST_TEST,
@@ -1961,6 +1964,7 @@ class JobConfigs:
                 "./tests/config/config.d/keeper_port.xml",
                 "./tests/config/config.d/zookeeper.xml",
                 "./tests/config/config.d/macros.xml",
+                "./tests/config/config.d/filesystem_isolation.xml",
                 # `run-fuzzer.sh` starts the S3 emulator with it
                 "./ci/jobs/scripts/functional_tests/setup_seaweedfs.sh",
                 "./tests/config/config.d/jemalloc_enable_global_profiler.yaml",
@@ -2028,6 +2032,7 @@ class JobConfigs:
                 "./tests/config/config.d/keeper_port.xml",
                 "./tests/config/config.d/zookeeper.xml",
                 "./tests/config/config.d/macros.xml",
+                "./tests/config/config.d/filesystem_isolation.xml",
                 # `run-fuzzer.sh` starts the S3 emulator with it
                 "./ci/jobs/scripts/functional_tests/setup_seaweedfs.sh",
                 "./tests/config/config.d/jemalloc_enable_global_profiler.yaml",
