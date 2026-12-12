@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-random-detach
 # zookeeper: the test edits the `leader_election` node of a replicated table in Keeper by hand.
 # no-shared-merge-tree: `leader_election` is a `ReplicatedMergeTree` node that the substituted
 #   engine never creates, so none of the three states below can be set up.
 # no-replicated-database: the nodes are addressed by the table's literal ZooKeeper path, which a
 #   `Replicated` database rewrites.
+# no-random-detach: a reattached table runs the old-leader check in its attach thread, where the
+#   `Poco::Exception` it throws is not caught (https://github.com/ClickHouse/ClickHouse/issues/140366).
 
 # `zkutil::checkNoOldLeaders` (src/Storages/MergeTree/LeaderElection.h) runs once per replica, from
 # `StorageReplicatedMergeTree::startBeingLeader`. Replication is "asynchronous and multi-master"

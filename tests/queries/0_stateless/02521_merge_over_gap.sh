@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database, no-ordinary-database
+# Tags: no-fasttest, no-replicated-database, no-ordinary-database, no-random-detach
+# no-random-detach: the test checks outdated parts, which an extra reattachment removes.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
