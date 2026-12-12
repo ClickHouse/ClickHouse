@@ -940,18 +940,17 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
 {
     CommitSettings commit_settings_copy;
     AfterProcessingSettings after_processing_settings_copy;
-    bool add_deduplication_info = false;
+    bool is_deduplication_v2 = false;
     {
         std::lock_guard lock(mutex);
         commit_settings_copy = commit_settings;
         after_processing_settings_copy = after_processing_settings;
-        add_deduplication_info = deduplication_v2 && !is_direct_select;
+        /// Mirrors `is_deduplication_v2` computed in `streamToViews`.
+        is_deduplication_v2 = deduplication_v2 && !is_direct_select
+            && local_context->getSettingsRef()[Setting::deduplicate_blocks_in_dependent_materialized_views];
     }
     if (max_processed_files_override)
         commit_settings_copy.max_processed_files_before_commit = max_processed_files_override;
-    /// Mirrors `is_deduplication_v2` computed in `streamToViews`.
-    const bool is_deduplication_v2 = add_deduplication_info
-        && local_context->getSettingsRef()[Setting::deduplicate_blocks_in_dependent_materialized_views];
     return std::make_shared<ObjectStorageQueueSource>(
         getName(),
         processor_id,
@@ -974,7 +973,7 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
         log,
         commit_once_processed,
         is_direct_select,
-        add_deduplication_info,
+        /*add_deduplication_info=*/is_deduplication_v2,
         is_deduplication_v2,
         *this);
 }
