@@ -6,8 +6,10 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
+#include <optional>
 #include <type_traits>
 #include <unordered_map>
+#include <Common/LoggingFormatStringHelpers.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
@@ -80,6 +82,10 @@ enum class FilterResult
 /// True if the subtree can produce totals, also through a remote server, the query result cache or a nested plan.
 [[nodiscard]] bool canProduceTotals(QueryPlan::Node & root);
 
+/// The reason `make_distributed_plan` cannot distribute the plan, or nullopt.
+[[nodiscard]] std::optional<PreformattedMessage>
+getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings);
+
 [[nodiscard]] bool dagContainsNonReadySet(const ActionsDAG & dag);
 
 [[nodiscard]] bool dagContainsNonDeterministicFunction(const ActionsDAG & dag);
@@ -127,7 +133,10 @@ using ConstantColumns = UnorderedMapWithMemoryTracking<const QueryPlan::Node *, 
 [[nodiscard]] bool isPreparedJoinStorage(const QueryPlan::Node & side_node);
 
 /// Whether no two rows that `node` outputs agree on all of `columns`; with no columns, whether it outputs at most one row.
-[[nodiscard]] bool isUniqueByColumns(const QueryPlan::Node & node, NameSet columns);
+/// Once no columns are left, the walk stops at a node of `at_most_one_row`, whose answer it holds.
+[[nodiscard]] bool isUniqueByColumns(
+    const QueryPlan::Node & node, NameSet columns,
+    const UnorderedMapWithMemoryTracking<const QueryPlan::Node *, bool> * at_most_one_row = nullptr);
 
 /// Whether a row of the other side matches at most one row of `side`, whose input is `side_node`: the key
 /// equalities of the join determine columns that this input is unique by.
