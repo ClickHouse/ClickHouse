@@ -101,7 +101,9 @@ public:
 
     Path getRawPath() const override { return blob_path; }
     void setRawPath(const Path & path) override { blob_path = path; }
-    std::string_view getRawURI() const override { return blob_path.path; }
+    /// The URL of the blob, so that a source grant filter also names the account and the container.
+    String getRawURI() const override;
+    String getURIForAccessCheck(const String & write_path) const override;
 
     String getNamespace() const override { return connection_params.getContainer(); }
 

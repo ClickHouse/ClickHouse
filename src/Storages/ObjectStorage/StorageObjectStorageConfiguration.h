@@ -113,8 +113,8 @@ public:
     [[nodiscard]] virtual Path getRawPath() const = 0;
     virtual void setRawPath(const Path & path) = 0;
 
-    /// Raw URI, specified by a user. Used in permission check.
-    [[nodiscard]] virtual std::string_view getRawURI() const = 0;
+    /// The URI that source grant filters are matched against: as the user specified it, for Azure the URL of the blob.
+    [[nodiscard]] virtual String getRawURI() const = 0;
 
     /// The function returns the URI of the object at `write_path` in the form the source access check uses, so that a
     /// write to a path computed at write time is checked against the same filtered grants. It returns an empty string

@@ -968,6 +968,16 @@ GRANT READ ON S3('s3://foo/.*') TO john
 GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
+For `AZURE`, the filter is matched against the URL of the blob, without the query.
+It is the storage account URL (for a connection string, its blob endpoint), then the container and the blob path.
+Since version 26.12, a filter that names only the blob path matches no blob.
+
+```sql
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/mycontainer/data/.*') TO john
+```
+
+A storage account URL or a container with `%`, `?`, `#`, a dot segment or an empty segment needs the grant on the whole source.
+
 <Warning>
 Source filter takes **regexp** as a parameter, so a grant
 `GRANT READ ON URL('http://www.google.com') TO john;`

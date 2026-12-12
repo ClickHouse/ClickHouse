@@ -318,6 +318,22 @@ String ConnectionParams::getConnectionURLWithoutQuery() const
     return String(stripQueryAndFragment(endpoint.storage_account_url));
 }
 
+String ConnectionParams::getContainerURLWithoutSAS() const
+{
+    if (endpoint.sas_auth.empty() && endpoint.additional_params.empty() && std::holds_alternative<ConnectionString>(auth_method))
+    {
+        String url = getConnectionURLWithoutQuery();
+        if (url.ends_with('/'))
+            url.pop_back();
+        return url + "/" + endpoint.container_name;
+    }
+
+    Endpoint without_sas = endpoint;
+    without_sas.sas_auth.clear();
+    without_sas.additional_params.clear();
+    return without_sas.getContainerEndpoint();
+}
+
 std::unique_ptr<ServiceClient> ConnectionParams::createForService() const
 {
     try

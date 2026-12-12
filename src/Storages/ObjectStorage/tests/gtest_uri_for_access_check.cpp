@@ -6,7 +6,7 @@
 #endif
 
 #if USE_AZURE_BLOB_STORAGE
-#include <Storages/ObjectStorage/Azure/Configuration.h>
+#include <TableFunctions/ITableFunction.h>
 #endif
 
 /// The tests check that `getURIForAccessCheck` puts the key that is written into the URI the user typed,
@@ -142,28 +142,20 @@ TEST(URIForAccessCheck, S3SchemaHash)
 
 #if USE_AZURE_BLOB_STORAGE
 
-namespace
-{
-
-String azureURIForAccessCheck(const String & granted_path, const String & write_path)
-{
-    DB::StorageAzureConfiguration configuration;
-    configuration.setRawPath(DB::StorageObjectStorageConfiguration::Path{granted_path});
-    return configuration.getURIForAccessCheck(write_path);
-}
-
-}
-
-/// For `azureBlobStorage` the raw URI is the blob path itself, so the result is the key.
+/// For `azureBlobStorage` the URI is the URL of the container followed by the key.
 TEST(URIForAccessCheck, AzureBlobPath)
 {
-    EXPECT_EQ(azureURIForAccessCheck("data/{_partition_id}.tsv", "data/a.tsv"), "data/a.tsv");
+    EXPECT_EQ(
+        DB::ITableFunction::getAzureURIForAccessCheck("http://localhost:10000/devstoreaccount1/cont", "data/a.tsv"),
+        "http://localhost:10000/devstoreaccount1/cont/data/a.tsv");
 }
 
 /// The blob path is not parsed as a URI, so escapes in it are kept as literal characters.
 TEST(URIForAccessCheck, AzurePercentEscapes)
 {
-    EXPECT_EQ(azureURIForAccessCheck("data/%41/{_partition_id}.tsv", "data/%41/a.tsv"), "data/%41/a.tsv");
+    EXPECT_EQ(
+        DB::ITableFunction::getAzureURIForAccessCheck("http://localhost:10000/devstoreaccount1/cont", "data/%41/a.tsv"),
+        "http://localhost:10000/devstoreaccount1/cont/data/%41/a.tsv");
 }
 
 #endif

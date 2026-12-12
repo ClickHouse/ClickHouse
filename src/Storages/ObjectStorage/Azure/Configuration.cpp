@@ -29,6 +29,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <TableFunctions/ITableFunction.h>
 #include <base/scope_guard.h>
 
 namespace DB
@@ -76,6 +77,16 @@ namespace ErrorCodes
     "client_id",
     "tenant_id",
 };
+
+String StorageAzureConfiguration::getRawURI() const
+{
+    return ITableFunction::getAzureURIForAccessCheck(connection_params.getContainerURLWithoutSAS(), blob_path.path);
+}
+
+String StorageAzureConfiguration::getURIForAccessCheck(const String & write_path) const
+{
+    return ITableFunction::getAzureURIForAccessCheck(connection_params.getContainerURLWithoutSAS(), write_path);
+}
 
 void StorageAzureConfiguration::check(ContextPtr context)
 {

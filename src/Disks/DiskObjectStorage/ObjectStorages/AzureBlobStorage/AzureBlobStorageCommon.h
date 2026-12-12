@@ -177,6 +177,8 @@ struct ConnectionParams
     [[nodiscard]] String getConnectionURL() const;
     /// Without the query, which can be a SAS, for where the url only names the endpoint (logs, errors, cache keys).
     [[nodiscard]] String getConnectionURLWithoutQuery() const;
+    /// The URL of the container that `createForContainer` builds the client from, without a SAS.
+    [[nodiscard]] String getContainerURLWithoutSAS() const;
 
     [[nodiscard]] std::unique_ptr<ServiceClient> createForService() const;
     [[nodiscard]] std::unique_ptr<ContainerClient> createForContainer() const;

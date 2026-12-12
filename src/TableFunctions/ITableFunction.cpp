@@ -50,7 +50,7 @@ void ITableFunction::checkSourceAccess(ContextPtr context, bool is_insert_query)
         if (is_insert_query)
             type_to_check = AccessType::WRITE;
 
-        checkSourceAccessForURI(context, type_to_check, *access_object, String(getFunctionURI()));
+        checkSourceAccessForURI(context, type_to_check, *access_object, getFunctionURI());
     }
 }
 
@@ -265,8 +265,16 @@ String escapeGlobCharacters(const String & name)
 /// Filter subjects for `uri`: glob characters as written and escaped. Both empty: only the whole-source grant passes.
 std::pair<String, String> getSourceAccessSubjects(AccessTypeObjects::Source source, const String & uri)
 {
-    /// A blob path and a local path are names, used as written, but their dot and empty segments may be resolved on access.
-    if (source == AccessTypeObjects::Source::AZURE || source == AccessTypeObjects::Source::FILE)
+    /// Composed and checked by `getAzureURIForAccessCheck`.
+    if (source == AccessTypeObjects::Source::AZURE)
+    {
+        if (!uri.contains("://"))
+            return {};
+        return {uri, escapeGlobCharacters(uri)};
+    }
+
+    /// A local path is a name, used as written, but its dot and empty segments may be resolved on access.
+    if (source == AccessTypeObjects::Source::FILE)
     {
         if (hasDotSegment(uri) || uri.contains("//"))
             return {};
@@ -328,6 +336,22 @@ bool isSourceAccessGrantedForURI(
 
 }
 
+String ITableFunction::getAzureURIForAccessCheck(const String & container_url, const String & blob_path)
+{
+    /// A container URL is requested as a URL: an escape, a query, a fragment, a dot or an empty segment can change where it points.
+    const String prefix = container_url + "/";
+    const size_t scheme_end = prefix.find("://");
+    if (scheme_end == String::npos || prefix.find_first_of("%?#") != String::npos)
+        return {};
+    const std::string_view path = std::string_view(prefix).substr(scheme_end + 3);
+    if (hasDotSegment(path) || path.contains("//"))
+        return {};
+    /// A blob path is a name, used as written, but its dot and empty segments may be resolved on access.
+    if (hasDotSegment(blob_path) || blob_path.contains("//"))
+        return {};
+    return prefix + blob_path;
+}
+
 void ITableFunction::checkSourceAccessForURI(
     const ContextPtr & context, const AccessFlags & flags, AccessTypeObjects::Source source, const String & uri)
 {
@@ -340,7 +364,7 @@ bool ITableFunction::isSourceAccessGranted(ContextPtr context, bool is_insert_qu
     const auto access_object = getSourceAccessObject();
     return !access_object
         || isSourceAccessGrantedForURI(
-            context, is_insert_query ? AccessType::WRITE : AccessType::READ, *access_object, String(getFunctionURI()));
+            context, is_insert_query ? AccessType::WRITE : AccessType::READ, *access_object, getFunctionURI());
 }
 
 void ITableFunction::appendNamedArgumentIndexes(
