@@ -41,8 +41,10 @@ ATTACH DATABASE $db;
 SELECT 'rows in dep', count() FROM $db.dep;
 SELECT 'rows in def_good', count() FROM $db.def_good;
 
--- Define the wrapped disk again, so that the database can be dropped.
+-- Define the wrapped disk again, so that the table on the cache disk can be loaded to be dropped. It is dropped before
+-- the database: \`DROP DATABASE\` does not know that it depends on \`def_other_again\` and may drop that one first.
 CREATE TABLE $db.def_other_again (a Int32) ENGINE = MergeTree() ORDER BY tuple() SETTINGS disk = $other_definition;
+DROP TABLE $db.uses_cache SYNC;
 DROP DATABASE $db SYNC;
 SELECT 'disks after drop', count() FROM system.disks WHERE name IN ('$good', '$other', '$cache');
 "

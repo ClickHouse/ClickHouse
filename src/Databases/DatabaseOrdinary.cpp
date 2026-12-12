@@ -214,22 +214,23 @@ NameSet getMissingDisksReferencedByName(const ASTCreateQuery & create_query, con
         return {};
 
     const auto & changes = create_query.storage->settings->changes;
-    NameSet referenced;
+    NameSet missing;
+    /// The implicit storage policy is created by the table defining the disk after the disk itself, and the table
+    /// requires the policy to exist (see `MergeTreeSettings::resolveDiskSetting`). So the disk counts as missing until
+    /// its policy exists: while the defining table is being loaded by another query, the disk may exist already.
     if (const Field * policy_setting = changes.tryGet("storage_policy"); policy_setting && policy_setting->getType() == Field::Types::String)
     {
         const auto & policy_name = policy_setting->safeGet<String>();
-        if (policy_name.starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX))
-            referenced.insert(policy_name.substr(strlen(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX)));
+        if (policy_name.starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX) && !context->tryGetStoragePolicy(policy_name))
+            missing.insert(policy_name.substr(strlen(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX)));
     }
     if (const Field * disk_setting = changes.tryGet("disk"); disk_setting && disk_setting->getType() == Field::Types::String)
-        referenced.insert(disk_setting->safeGet<String>());
-
-    if (referenced.empty())
-        return {};
-
-    auto disks = context->getDisksMap();
-    std::erase_if(referenced, [&](const String & name) { return disks.contains(name); });
-    return referenced;
+    {
+        const auto & disk_name = disk_setting->safeGet<String>();
+        if (!context->getDisksMap().contains(disk_name))
+            missing.insert(disk_name);
+    }
+    return missing;
 }
 
 /// With `lazy_load_tables`, a table defining a disk inline with `disk(...)` creates the disk only when it is loaded on first
