@@ -111,6 +111,7 @@ public:
         Polygon,
         Ring,
         MultiPoint,
+        GeometryCollection,
     };
 
     explicit FunctionReadWKTCommon() = default;
@@ -136,6 +137,7 @@ public:
         MultiLineStringSerializer multilinestring_serializer;
         MultiPolygonSerializer multipolygon_serializer;
         RingSerializer ring_serializer;
+        GeometryCollectionSerializer geometry_collection_serializer;
 
         auto discriminators_column = ColumnVariant::ColumnDiscriminators::create();
 
@@ -146,6 +148,7 @@ public:
         Geo::MultiPolygon multipolygon;
         Geo::Ring ring;
         Geo::MultiPoint multipoint;
+        Geo::GeometryCollection geometry_collection;
 
         /// The type prefix may be preceded by whitespace, which the WKT grammar (and the typed
         /// readWKT* readers) accept; strip it before matching so readWKT stays consistent.
@@ -226,6 +229,14 @@ public:
                 continue;
             }
 
+            if (has_prefix(str, "geometrycollection"))
+            {
+                readGeometry(str, geometry_collection);
+                geometry_collection_serializer.add(geometry_collection);
+                add_type(WKTTypes::GeometryCollection);
+                continue;
+            }
+
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect WKT format value: {}", str);
         }
 
@@ -237,6 +248,7 @@ public:
         result_columns.push_back(polygon_serializer.finalize());
         result_columns.push_back(ring_serializer.finalize());
         result_columns.push_back(multipoint_serializer.finalize());
+        result_columns.push_back(geometry_collection_serializer.finalize());
 
         return ColumnVariant::create(std::move(discriminators_column), result_columns);
     }
@@ -279,6 +291,11 @@ struct ReadWKTPolygonNameHolder
 struct ReadWKTMultiPolygonNameHolder
 {
     static constexpr const char * name = "readWKTMultiPolygon";
+};
+
+struct ReadWKTGeometryCollectionNameHolder
+{
+    static constexpr const char * name = "readWKTGeometryCollection";
 };
 
 }
@@ -467,8 +484,44 @@ MultiPolygon	[[[(2,0),(10,0),(10,10),(0,10),(2,0)],[(4,4),(5,4),(5,5),(4,5),(4,4
 
     factory.registerFunction<FunctionReadWKT<DataTypeMultiPolygonName, Geo::MultiPolygon, MultiPolygonSerializer, ReadWKTMultiPolygonNameHolder>>(function_documentation_multipolygon);
 
+    FunctionDocumentation::Description description_geometry_collection = R"(
+Parses a Well-Known Text (WKT) representation of a GeometryCollection and returns it in the internal ClickHouse format.
+
+The members keep the order of the text. A member that is a collection is not stored as such: its members are put in its place.
+The nesting of collections is limited by 128 levels. An empty point (`POINT EMPTY`) cannot be a member.
+    )";
+    FunctionDocumentation::Syntax syntax_geometry_collection = "readWKTGeometryCollection(wkt_string)";
+    FunctionDocumentation::Arguments arguments_geometry_collection = {
+        {"wkt_string", "String starting with `GEOMETRYCOLLECTION`", {"String"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value_geometry_collection = {"Returns a GeometryCollection", {"GeometryCollection"}};
+    FunctionDocumentation::Examples examples_geometry_collection =
+    {
+    {
+        "Usage example",
+        "SELECT readWKTGeometryCollection('GEOMETRYCOLLECTION(POINT(1 2), LINESTRING(0 0, 1 1))') AS gc, toTypeName(gc);",
+        R"(
+┌─gc────────────────────┬─toTypeName(gc)─────┐
+│ [(1,2),[(0,0),(1,1)]] │ GeometryCollection │
+└───────────────────────┴────────────────────┘
+        )"
+    },
+    {
+        "Nested collections are flattened",
+        "SELECT wkt(readWKTGeometryCollection('GEOMETRYCOLLECTION(POINT(1 2), GEOMETRYCOLLECTION(POINT(3 4), GEOMETRYCOLLECTION EMPTY))'));",
+        "GEOMETRYCOLLECTION(POINT(1 2),POINT(3 4))"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in_geometry_collection = {26, 12};
+    FunctionDocumentation::Category category_geometry_collection = FunctionDocumentation::Category::Geo;
+    FunctionDocumentation function_documentation_geometry_collection = {description_geometry_collection, syntax_geometry_collection, arguments_geometry_collection, {}, returned_value_geometry_collection, examples_geometry_collection, introduced_in_geometry_collection, category_geometry_collection};
+
+    factory.registerFunction<FunctionReadWKT<DataTypeGeometryCollectionName, Geo::GeometryCollection, GeometryCollectionSerializer, ReadWKTGeometryCollectionNameHolder>>(function_documentation_geometry_collection);
+
     FunctionDocumentation::Description description_common = R"(
 Parses a Well-Known Text (WKT) representation of Geometry and returns it in the internal ClickHouse format.
+
+The type of the geometry is taken from the text: `POINT`, `MULTIPOINT`, `LINESTRING`, `MULTILINESTRING`, `POLYGON`, `MULTIPOLYGON` or `GEOMETRYCOLLECTION`.
     )";
     FunctionDocumentation::Syntax syntax_common = "readWKT(wkt_string)";
     FunctionDocumentation::Arguments arguments_common = {{"wkt_string", "The input WKT string representing a LineString geometry.", {"String"}}};

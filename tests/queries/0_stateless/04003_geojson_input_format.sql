@@ -83,7 +83,7 @@ FROM format('GeoJSON', '{
 -- Schema inference returns the fixed schema.
 DESCRIBE format('GeoJSON', '{"type":"FeatureCollection","features":[]}');
 
--- GeometryCollection: default behaviour is to throw.
+-- GeometryCollection is representable in the Geometry type.
 SELECT variantType(geometry)
 FROM format('GeoJSON', '{
     "type": "FeatureCollection",
@@ -99,9 +99,9 @@ FROM format('GeoJSON', '{
             "properties": {}
         }
     ]
-}'); -- { serverError INCORRECT_DATA }
+}');
 
--- GeometryCollection: with null handling inserts NULL for geometry.
+-- The unsupported geometry handling does not apply to GeometryCollection, the geometry is stored.
 SELECT isNull(geometry)
 FROM format('GeoJSON', '{
     "type": "FeatureCollection",
@@ -351,8 +351,8 @@ FROM format('GeoJSON', '{
 }')
 SETTINGS input_format_geojson_unsupported_geometry_handling = 'null'; -- { serverError INCORRECT_DATA }
 
--- A GeometryCollection whose members are all well-formed (including a nested collection) is still
--- inserted as NULL under null handling.
+-- A GeometryCollection whose members are all well-formed (including a nested collection) is stored,
+-- also under null handling.
 SELECT isNull(geometry)
 FROM format('GeoJSON', '{
     "type": "FeatureCollection",

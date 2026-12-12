@@ -2857,7 +2857,8 @@ void writeFileFooter(FileWriteState & file,
                 type->getCustomName()->getName() == WKBLineStringTransform::name ||
                 type->getCustomName()->getName() == WKBPolygonTransform::name ||
                 type->getCustomName()->getName() == WKBMultiLineStringTransform::name ||
-                type->getCustomName()->getName() == WKBMultiPolygonTransform::name))
+                type->getCustomName()->getName() == WKBMultiPolygonTransform::name ||
+                type->getCustomName()->getName() == WKBGeometryCollectionTransform::name))
             {
                 Poco::JSON::Object::Ptr geom_meta = new Poco::JSON::Object;
                 geom_meta->set("encoding", "WKB");

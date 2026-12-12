@@ -5,9 +5,64 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <Common/typeid_cast.h>
+
+#include <array>
+#include <string_view>
 
 namespace DB
 {
+
+bool isGeometryCollectionType(const IDataType & type)
+{
+    return typeid_cast<const DataTypeGeometryCollectionName *>(type.getCustomName()) != nullptr;
+}
+
+bool hasStructureOfGeometryCollectionMember(const IDataType & type)
+{
+    /// The deepest member is `MultiPolygon`: three levels of arrays of points.
+    static constexpr size_t max_array_levels = 3;
+
+    const IDataType * nested = &type;
+    for (size_t level = 0; level < max_array_levels; ++level)
+    {
+        const auto * array_type = typeid_cast<const DataTypeArray *>(nested);
+        if (!array_type)
+            break;
+        nested = array_type->getNestedType().get();
+    }
+
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested);
+    if (!tuple_type)
+        return false;
+
+    const auto & elements = tuple_type->getElements();
+    return elements.size() == 2 && WhichDataType(elements[0]).isFloat64() && WhichDataType(elements[1]).isFloat64();
+}
+
+bool isGeometryCollectionMemberType(const IDataType & type)
+{
+    const auto * variant_type = typeid_cast<const DataTypeVariant *>(&type);
+    if (!variant_type)
+        return false;
+
+    /// In the order of `GeometryCollectionMemberDiscriminator`.
+    static constexpr std::array<std::string_view, GEOMETRY_COLLECTION_NUM_MEMBER_TYPES> member_names
+        = {"LineString", "MultiLineString", "MultiPoint", "MultiPolygon", "Point", "Polygon"};
+
+    const auto & variants = variant_type->getVariants();
+    if (variants.size() != member_names.size())
+        return false;
+
+    for (size_t i = 0; i < variants.size(); ++i)
+    {
+        const auto * custom_name = variants[i]->getCustomName();
+        if (!custom_name || custom_name->getName() != member_names[i])
+            return false;
+    }
+
+    return true;
+}
 
 void registerDataTypeDomainGeo(DataTypeFactory & factory)
 {
@@ -156,9 +211,54 @@ SELECT mpg, toTypeName(mpg) FROM geo_multipolygon;
 └─────────────────────────────────────────────────────────────────────────────────────────────────┴─────────────────┘
 ```
 
+## GeometryCollection {#geometrycollection}
+
+`GeometryCollection` is a collection of geometries of different types. It is stored as an array of the geometries: [Array](/reference/data-types/array)([Variant](/reference/data-types/variant)(`LineString`, `MultiLineString`, `MultiPoint`, `MultiPolygon`, `Point`, `Polygon`)).
+
+- The members keep the order of the input.
+- A collection can be empty.
+- A collection does not contain other collections. When a nested collection is read from WKB, WKT or GeoJSON, its members are put in its place.
+- A `Ring` cannot be a member of a collection.
+
+The functions that read and write geometries (`readWKT`, `readWKB`, `wkt`, `wkb`) support `GeometryCollection`.
+So do the formats that carry the types of geometries: `GeoJSON` and `Parquet` read and write it, and `Arrow` reads it.
+Most of the other functions for geometries do not accept it.
+
+The text of a value, as written by the text formats such as `JSONEachRow`, `TabSeparated` or `Values`, does not carry the types of the members.
+When such a text is read, a member is read as the first type that fits: an array of points becomes a `LineString` rather than a `MultiPoint`, and an array of arrays of points becomes a `MultiLineString` rather than a `Polygon`.
+
+The text does not tell a collection from the other types either. When it is read into a `Geometry` column, `GeometryCollection` is the last type that is tried, so that a text is read as a collection only if no other type accepts it: `[(1,2),[(0,0),(1,1)]]` is a collection of a point and a line string, while `[(1,2),(3,4)]` is a `LineString`, as it was before `GeometryCollection` was added.
+So a collection that was written as such a text is read back as a collection if no other type has the same text: if its members differ in the depth of nesting, like a point and a line string, or if they are multipolygons.
+Otherwise it is read back as another type: a collection of points as a `LineString`, a collection of arrays of points (`LineString`, `MultiPoint`) as a `MultiLineString`, a collection of arrays of arrays of points (`Polygon`, `MultiLineString`) as a `MultiPolygon`, and an empty collection as an empty `MultiPolygon`.
+Use WKT, WKB or `GeoJSON` to transfer collections without loss.
+
+**Example**
+
+```sql title="Query"
+CREATE TABLE geo_collection (gc GeometryCollection) ENGINE = Memory();
+INSERT INTO geo_collection VALUES (readWKTGeometryCollection('GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))'));
+SELECT gc, toTypeName(gc), wkt(gc) FROM geo_collection;
+```
+
+```text title="Response"
+┌─gc────────────────────┬─toTypeName(gc)─────┬─wkt(gc)────────────────────────────────────────────┐
+│ [(1,2),[(0,0),(1,1)]] │ GeometryCollection │ GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1)) │
+└───────────────────────┴────────────────────┴────────────────────────────────────────────────────┘
+```
+
 ## Geometry {#geometry}
 
 `Geometry` is a common type for all the types above. It is equivalent to a Variant of those types.
+
+<Note>
+`GeometryCollection` became a member of `Geometry` in version 26.12. It changed the representation of every `Geometry` column in the `Native` format, which is also the format of the native protocol (see the [format specification](/resources/develop-contribute/native-protocol/format#type-aliases)), whether the column contains collections or not.
+
+- Tables of the `MergeTree` family written by the versions before 26.12 are read, merged and mutated as before. The `RowBinary` format and the text formats did not change.
+- A version before 26.12 and a version since 26.12 cannot exchange `Geometry` columns in the `Native` format. It applies to the files in this format, to the tables with the `StripeLog` engine, and to the data sent between a client and a server or between the servers of a cluster with different versions (a `SELECT` or an `INSERT` of such a column, a distributed query that transfers it). The reader usually reports an error. A version before 26.12 can also read wrong values from the data of a newer version without an error, so do not let it read such data.
+- A version before 26.12 cannot read a data part in the compact format that has a `Geometry` column and was written by a version since 26.12 (it reports an error), and it cannot read a column that contains a collection. A part in the wide format without collections is read.
+
+If the tables have `Geometry` columns, upgrade the clients together with the servers, do not query these columns through a cluster while it runs different versions, and transfer the data between the versions in another format, such as `RowBinary` or `Parquet`.
+</Note>
 
 **Example**
 
@@ -280,6 +380,42 @@ SELECT * FROM geo_dst;
         .related = {"Point"},
     });
 
+    /// Custom type for a collection of geometries of different types, stored as Array(Variant(...)) of the other geo types.
+    factory.registerSimpleDataTypeCustom("GeometryCollection", []
+    {
+        const auto & type_factory = DataTypeFactory::instance();
+
+        /// The order defines the discriminators of the members (`GeometryCollectionMemberDiscriminator`), which are persisted
+        /// in data. It is the order of the names, the same as a `Variant` of these types has without the fixed order.
+        /// For backward compatibility, a new kind of member is appended at the end.
+        /// A `Ring` is not a member (there is no such geometry in WKB, WKT and GeoJSON), and a collection is not a member either:
+        /// a `Variant` cannot contain itself, so the readers flatten nested collections.
+        DataTypes member_types
+        {
+            type_factory.get(DataTypeLineStringName().getName()),      /// 0
+            type_factory.get(DataTypeMultiLineStringName().getName()), /// 1
+            type_factory.get(DataTypeMultiPointName().getName()),      /// 2
+            type_factory.get(DataTypeMultiPolygonName().getName()),    /// 3
+            type_factory.get(DataTypePointName().getName()),           /// 4
+            type_factory.get(DataTypePolygonName().getName()),         /// 5
+        };
+
+        auto member_type = std::make_shared<DataTypeVariant>(member_types, DataTypeVariant::FixedDiscriminatorOrder{});
+
+        /// The serialization is the one of a plain `Array(Variant(...))`: the `Variant` of the members has a prefix
+        /// (the mode of its discriminators), which is written also for a column without rows. So when this type was added
+        /// to `Geometry`, every `Geometry` column got eight more bytes in the `Native` format, and this format is not
+        /// compatible with the versions before that. The parts of `MergeTree` tables written before are read as they were
+        /// (a part lists its substreams), and the `RowBinary` format has no prefixes.
+        return std::make_pair(DataTypePtr(std::make_shared<DataTypeArray>(member_type)),
+            std::make_unique<DataTypeCustomDesc>(std::make_unique<DataTypeGeometryCollectionName>()));
+    }, DataTypeFactory::Case::Sensitive, Documentation{
+        .description = R"DOCS_MD(A `GeometryCollection` is a collection of geometries of different types, stored as an `Array(Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon))`.)DOCS_MD",
+        .syntax = "GeometryCollection",
+        .examples = {},
+        .related = {"Geometry"},
+    });
+
     factory.registerSimpleDataTypeCustom("Geometry", []
     {
         const auto & type_factory = DataTypeFactory::instance();
@@ -295,6 +431,7 @@ SELECT * FROM geo_dst;
             type_factory.get(DataTypePolygonName().getName()),         /// 4
             type_factory.get(DataTypeRingName().getName()),            /// 5
             type_factory.get(DataTypeMultiPointName().getName()),      /// 6
+            type_factory.get(DataTypeGeometryCollectionName().getName()), /// 7
         };
 
         auto variant_type = make_intrusive<DataTypeVariant>(geo_types, DataTypeVariant::FixedDiscriminatorOrder{});
@@ -302,7 +439,7 @@ SELECT * FROM geo_dst;
         return std::make_pair(variant_type,
             std::make_unique<DataTypeCustomDesc>(std::make_unique<DataTypeGeometryName>()));
     }, DataTypeFactory::Case::Sensitive, Documentation{
-        .description = R"DOCS_MD(`Geometry` is a `Variant` type that can hold any of the geometric data types: `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon`, `MultiPolygon`, or `Ring`.)DOCS_MD",
+        .description = R"DOCS_MD(`Geometry` is a `Variant` type that can hold any of the geometric data types: `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon`, `MultiPolygon`, `Ring`, or `GeometryCollection`.)DOCS_MD",
         .syntax = "Geometry",
         .examples = {},
         .related = {"Point"},

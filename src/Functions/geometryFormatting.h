@@ -19,4 +19,8 @@ class WriteBuffer;
 /// - a geometry without points is written without them: `LINESTRING()`, `POLYGON()`.
 void writeWKT(WriteBuffer & out, const Geo::GeometryView & geometry, GeometryKind kind);
 
+/// Writes the geometry collection of a row: `GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(1 2,3 4))`,
+/// the members in the form above, in their order. A collection without members is `GEOMETRYCOLLECTION EMPTY`.
+void writeWKT(WriteBuffer & out, ColumnGeometryCollections & collections, size_t row);
+
 }

@@ -58,14 +58,14 @@ public:
             transform = std::make_shared<WKBMultiLineStringTransform>();
         else if (arguments[0].type->getName() == WKBMultiPolygonTransform::name)
             transform = std::make_shared<WKBMultiPolygonTransform>();
+        else if (arguments[0].type->getName() == WKBGeometryCollectionTransform::name)
+            transform = std::make_shared<WKBGeometryCollectionTransform>();
         else
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "wkb function is not supported for type {}", arguments[0].type->getName());
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            Field field;
-            arguments[0].column->get(i, field);
-            std::string serialized = transform->dumpObject(field);
+            std::string serialized = transform->dumpObject(*arguments[0].column, i);
             res_column->insertData(serialized.data(), serialized.size());
         }
 
@@ -81,7 +81,8 @@ REGISTER_FUNCTION(WKB)
 {
     factory.registerFunction<FunctionWKB>(FunctionDocumentation{
         .description = R"(
-    Parses a Well-Known Binary (WKB) representation of a Point geometry and returns it in the internal ClickHouse format.
+    Converts a ClickHouse geometry object to its Well-Known Binary (WKB) representation in the little-endian byte order.
+    The geometry is a `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon`, `MultiPolygon`, `GeometryCollection`, or a `Geometry` with a value of one of these types.
     )",
         .syntax = "wkb(geometry)",
         .arguments{{"geometry", "The input geometry type to convert into WKB."}},

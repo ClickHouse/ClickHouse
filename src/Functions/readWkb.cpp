@@ -120,6 +120,11 @@ struct ReadWKBMultiPolygonNameHolder
     static constexpr const char * name = "readWKBMultiPolygon";
 };
 
+struct ReadWKBGeometryCollectionNameHolder
+{
+    static constexpr const char * name = "readWKBGeometryCollection";
+};
+
 class FunctionReadWKBCommon final : public IFunction
 {
 public:
@@ -133,6 +138,7 @@ public:
         Polygon,
         Ring,
         MultiPoint,
+        GeometryCollection,
     };
 
     explicit FunctionReadWKBCommon(UInt32 max_wkb_elements_) : max_wkb_elements(max_wkb_elements_) {}
@@ -164,6 +170,7 @@ public:
         MultiLineStringSerializer multilinestring_serializer;
         MultiPolygonSerializer multipolygon_serializer;
         RingSerializer ring_serializer;
+        GeometryCollectionSerializer geometry_collection_serializer;
 
         auto discriminators_column = ColumnVariant::ColumnDiscriminators::create();
 
@@ -204,6 +211,11 @@ public:
                 multipoint_serializer.add(std::get<Geo::MultiPoint>(object));
                 converted_type = static_cast<UInt8>(WKBTypes::MultiPoint);
             }
+            else if (std::holds_alternative<Geo::GeometryCollection>(object))
+            {
+                geometry_collection_serializer.add(std::get<Geo::GeometryCollection>(object));
+                converted_type = static_cast<UInt8>(WKBTypes::GeometryCollection);
+            }
             else
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect WKB format value: {}", str);
 
@@ -218,6 +230,7 @@ public:
         result_columns.push_back(polygon_serializer.finalize());
         result_columns.push_back(ring_serializer.finalize());
         result_columns.push_back(multipoint_serializer.finalize());
+        result_columns.push_back(geometry_collection_serializer.finalize());
 
         return ColumnVariant::create(std::move(discriminators_column), result_columns);
     }
@@ -394,6 +407,35 @@ readWKBMultiPolygon(unhex('01060000000200000001030000000200000005000000000000000
 
     factory.registerFunction<FunctionReadWKB<DataTypeMultiPolygonName, Geo::MultiPolygon, MultiPolygonSerializer, ReadWKBMultiPolygonNameHolder>>(function_documentation_multipolygon);
 
+    FunctionDocumentation::Description description_geometry_collection = R"(
+Parses a Well-Known Binary (WKB) representation of a GeometryCollection and returns it in the internal ClickHouse format.
+
+The members keep the order of the input. A member that is a collection is not stored as such: its members are put in its place.
+The nesting of collections is limited by 128 levels.
+The setting `max_wkb_geometry_elements` limits the number of members of every collection of the input and of the result.
+    )";
+    FunctionDocumentation::Syntax syntax_geometry_collection = "readWKBGeometryCollection(wkb_string)";
+    FunctionDocumentation::Arguments arguments_geometry_collection = {{"wkb_string", "The input WKB string representing a GeometryCollection.", {"String"}}};
+    FunctionDocumentation::ReturnedValue returned_value_geometry_collection = {"Returns a GeometryCollection", {"GeometryCollection"}};
+    FunctionDocumentation::Examples examples_geometry_collection =
+    {
+    {
+        "Usage example",
+        R"(
+SELECT readWKBGeometryCollection(unhex('0107000000020000000101000000000000000000F03F000000000000004001020000000200000000000000000000000000000000000000000000000000F03F000000000000F03F')) AS gc, toTypeName(gc);
+        )",
+        R"DOCS_MD(
+[(1,2),[(0,0),(1,1)]]	GeometryCollection
+        )DOCS_MD"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in_geometry_collection = {26, 12};
+    FunctionDocumentation::Category category_geometry_collection = FunctionDocumentation::Category::Geo;
+    FunctionDocumentation function_documentation_geometry_collection = {description_geometry_collection, syntax_geometry_collection, arguments_geometry_collection, {}, returned_value_geometry_collection, examples_geometry_collection, introduced_in_geometry_collection, category_geometry_collection};
+
+    factory.registerFunction<FunctionReadWKB<DataTypeGeometryCollectionName, Geo::GeometryCollection, GeometryCollectionSerializer, ReadWKBGeometryCollectionNameHolder>>(function_documentation_geometry_collection);
+
+    factory.registerAlias("ST_GeomCollFromWKB", ReadWKBGeometryCollectionNameHolder::name);
     factory.registerAlias("ST_PointFromWKB", ReadWKBPointNameHolder::name);
     factory.registerAlias("ST_LineFromWKB", ReadWKBLineStringNameHolder::name);
     factory.registerAlias("ST_MPointFromWKB", ReadWKBMultiPointNameHolder::name);
