@@ -2,7 +2,9 @@
 
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Metadata/FsSnapshot.h>
 
+#include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace DB
@@ -40,10 +42,42 @@ using PlainRewritableRemoteLayout = std::unordered_map<std::string, DirectoryRem
   */
 static constexpr UInt64 SNAPSHOT_FORMAT_VERSION = 1;
 
-void writePlainRewritableSnapshot(const PlainRewritableRemoteLayout & layout, WriteBuffer & out);
+/** A file with this format version has no state in it, and the readers load the state by listing the object storage,
+  * as if there were no file. A disk that could not write its changes to the snapshot file replaces the file with
+  * such one (see `MetadataStorageFromPlainRewritableObjectStorage::SnapshotBase`). The file is not removed instead,
+  * because it is replaced by conditional writes, and some object storages apply a write that is conditional on the ETag
+  * of an object to an object that does not exist.
+  *
+  * The rest of the file is a random string, so that every such file, and so its ETag, differs from every other one.
+  */
+static constexpr UInt64 SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE = 0;
 
+/** A file with this format version has a publication identifier, a `String`, right after the format version, and the
+  * rest of the file is the same as with `SNAPSHOT_FORMAT_VERSION`. The readers ignore the identifier.
+  *
+  * It is the format of a storage that several servers write to. There the file is replaced by writes that are
+  * conditional on its ETag (see `MetadataStorageFromPlainRewritableObjectStorage::SnapshotBase`), and the ETag of an
+  * object is a function of its content on most object storages. A state is serialized to the same bytes every time, so
+  * without the identifier a file would have the ETag of every earlier file with the same state: a server that still
+  * has to publish an older state could replace a newer file once the storage has returned to the state of the file that
+  * the server remembers (a part was written and removed again). The identifier is never repeated, so the ETag tells
+  * one publication from another, not one state from another.
+  *
+  * The format of a storage with one writer is not changed, so that the read-only disks of the older versions keep
+  * reading it. A disk of a version that does not know this format version lists the object storage instead, as for
+  * any file that it cannot read.
+  */
+static constexpr UInt64 SNAPSHOT_FORMAT_VERSION_WITH_PUBLICATION_ID = 2;
+
+/// Writes `SNAPSHOT_FORMAT_VERSION`, or `SNAPSHOT_FORMAT_VERSION_WITH_PUBLICATION_ID` if `publication_id` is not empty.
+void writePlainRewritableSnapshot(const PlainRewritableRemoteLayout & layout, WriteBuffer & out, std::string_view publication_id = {});
+
+/// Writes a file without the state, see `SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE`.
+void writePlainRewritableSnapshotWithoutState(WriteBuffer & out);
+
+/// Returns nothing for a file without the state (see `SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE`).
 /// Throws `UNKNOWN_FORMAT_VERSION` if the file was written by a newer version that changed the format,
 /// and other exceptions on malformed content.
-PlainRewritableRemoteLayout readPlainRewritableSnapshot(ReadBuffer & in);
+std::optional<PlainRewritableRemoteLayout> readPlainRewritableSnapshot(ReadBuffer & in);
 
 }

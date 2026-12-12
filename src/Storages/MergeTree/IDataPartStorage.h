@@ -205,6 +205,9 @@ public:
     [[nodiscard]] virtual std::optional<String> getCacheName() const { return std::nullopt; }
     [[nodiscard]] virtual bool supportZeroCopyReplication() const { return false; }
     [[nodiscard]] virtual bool supportParallelWrite() const = 0;
+    /// Whether the files are stored on a disk with the `plain` or `plain_rewritable` metadata type
+    /// (see `IDisk::isPlain`), where a file that is not a hard link is rewritten under the object key it has.
+    [[nodiscard]] virtual bool isStoredOnPlainDisk() const = 0;
     [[nodiscard]] virtual bool isBroken() const = 0;
     [[nodiscard]] virtual bool isReadonly() const = 0;
 
@@ -221,6 +224,26 @@ public:
     /// Return some uniq string for file.
     /// Required for distinguish different copies of the same part on remote FS.
     [[nodiscard]] virtual String getUniqueId() const = 0;
+
+    /// The identity of the directory of the part on a shared object storage (see `IDisk::getDirectoryIdentity`).
+    /// Another directory created later under the same name has another identity, even if its part has the same
+    /// name and its files are hard links to the same blobs (see `MergeTreeData::getPartSharedStorageIncarnation`).
+    /// `std::nullopt` if the disk does not have such identities or there is no directory.
+    [[nodiscard]] virtual std::optional<String> getSharedStorageIdentity() const { return std::nullopt; }
+
+    /// Binds this storage to the directory with the given identity (see `getSharedStorageIdentity`), which must be
+    /// the one it refers to now. Files are opened by the name of the directory, and on a storage shared between
+    /// servers (a `MergeTree` table with `leader_election`) another server can remove the directory and create a new
+    /// one with the same name while a query still reads the part. From now on, opening a file throws
+    /// `DATA_PART_CHANGED_ON_SHARED_STORAGE` if the name no longer refers to the directory with this identity, so
+    /// that a reader cannot combine the files of two different parts. A projection storage created from this one
+    /// is bound to the directory of the projection that belongs to this directory.
+    virtual void pinSharedStorageIdentity(const String & /*identity*/) {}
+    [[nodiscard]] virtual bool isPinnedToSharedStorageIdentity() const { return false; }
+
+    /// Throws `DATA_PART_CHANGED_ON_SHARED_STORAGE` if this storage is bound to a directory
+    /// (see `pinSharedStorageIdentity`) and its name no longer refers to it. Does nothing otherwise.
+    virtual void assertSharedStorageIdentityUnchanged() const {}
 
     /// Represents metadata which is required for fetching of part.
     struct ReplicatedFilesDescription
@@ -287,6 +310,9 @@ public:
         /// It is not moved if `max_bytes_to_buffer_for_packed_part` is 0.
         TemporaryDataOnDiskScopePtr temporary_data = nullptr;
         size_t max_bytes_to_buffer_for_packed_part = 0;
+        /// If the copy fails, the directory it was written to is removed, unless this is set and returns false:
+        /// see `MergeTreeData::getRemovalGuardOfFailedCopy`.
+        std::function<bool()> may_remove_after_failure = {};
     };
 
     /// For packed storage the whole data.packed archive is rewritten (copied) during a clone whenever
@@ -315,6 +341,9 @@ public:
     const ClonePartParams & params) const = 0;
 
     /// Make a full copy of a data part into 'to/dir_path' (possibly to a different disk).
+    /// If the copy fails, the partially copied directory is removed, unless `may_remove_after_failure`
+    /// is set and returns false (the destination may then belong to someone else, see
+    /// `MergeTreePartsMover::clonePart`).
     virtual std::shared_ptr<IDataPartStorage> clonePart(
         const std::string & to,
         const std::string & dir_path,
@@ -322,7 +351,8 @@ public:
         const ReadSettings & read_settings,
         const WriteSettings & write_settings,
         LoggerPtr log,
-        const std::function<void()> & cancellation_hook
+        const std::function<void()> & cancellation_hook,
+        const std::function<bool()> & may_remove_after_failure
         ) const = 0;
 
     /// Change part's root. from_root should be a prefix path of current root path.

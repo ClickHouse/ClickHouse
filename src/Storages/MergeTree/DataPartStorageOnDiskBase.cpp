@@ -42,6 +42,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int FILE_DOESNT_EXIST;
     extern const int CORRUPTED_DATA;
+    extern const int DATA_PART_CHANGED_ON_SHARED_STORAGE;
 }
 
 namespace
@@ -339,6 +340,11 @@ bool DataPartStorageOnDiskBase::supportZeroCopyReplication() const
     return volume->getDisk()->supportZeroCopyReplication();
 }
 
+bool DataPartStorageOnDiskBase::isStoredOnPlainDisk() const
+{
+    return volume->getDisk()->isPlain();
+}
+
 bool DataPartStorageOnDiskBase::supportParallelWrite() const
 {
     return volume->getDisk()->supportParallelWrite();
@@ -588,7 +594,8 @@ MutableDataPartStoragePtr DataPartStorageOnDiskBase::freeze(
         /* max_level= */ {},
         params.copy_instead_of_hardlink,
         params.files_to_copy_instead_of_hardlinks,
-        params.external_transaction);
+        params.external_transaction,
+        params.may_remove_after_failure);
 
     if (save_metadata_callback)
         save_metadata_callback(disk);
@@ -605,7 +612,7 @@ MutableDataPartStoragePtr DataPartStorageOnDiskBase::freeze(
         params.external_transaction->removeFileIfExists(pathToGenericString(fs::path(to) / dir_path / VersionMetadata::TXN_VERSION_METADATA_FILE_NAME));
         if (!params.keep_metadata_version)
             params.external_transaction->removeFileIfExists(pathToGenericString(fs::path(to) / dir_path / IMergeTreeDataPart::METADATA_VERSION_FILE_NAME));
-        IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*params.external_transaction, fs::path(to) / dir_path, params.invalidated_columns_to_write, write_settings);
+        IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*params.external_transaction, *disk, fs::path(to) / dir_path, params.invalidated_columns_to_write, write_settings);
     }
     else
     {
@@ -665,7 +672,8 @@ MutableDataPartStoragePtr DataPartStorageOnDiskBase::freezeRemote(
         /* max_level= */ {},
         true,
         /* files_to_copy_intead_of_hardlinks= */ {},
-        params.external_transaction);
+        params.external_transaction,
+        params.may_remove_after_failure);
 
     /// The save_metadata_callback function acts on the target dist.
     if (save_metadata_callback)
@@ -683,7 +691,7 @@ MutableDataPartStoragePtr DataPartStorageOnDiskBase::freezeRemote(
         params.external_transaction->removeFileIfExists(pathToGenericString(fs::path(to) / dir_path / VersionMetadata::TXN_VERSION_METADATA_FILE_NAME));
         if (!params.keep_metadata_version)
             params.external_transaction->removeFileIfExists(pathToGenericString(fs::path(to) / dir_path / IMergeTreeDataPart::METADATA_VERSION_FILE_NAME));
-        IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*params.external_transaction, fs::path(to) / dir_path, params.invalidated_columns_to_write, write_settings);
+        IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*params.external_transaction, *dst_disk, fs::path(to) / dir_path, params.invalidated_columns_to_write, write_settings);
     }
     else
     {
@@ -714,7 +722,8 @@ MutableDataPartStoragePtr DataPartStorageOnDiskBase::clonePart(
     const ReadSettings & read_settings,
     const WriteSettings & write_settings,
     LoggerPtr log,
-    const std::function<void()> & cancellation_hook) const
+    const std::function<void()> & cancellation_hook,
+    const std::function<bool()> & may_remove_after_failure) const
 {
     String path_to_clone = pathToGenericString(fs::path(to) / dir_path / "");
     auto src_disk = volume->getDisk();
@@ -736,7 +745,22 @@ MutableDataPartStoragePtr DataPartStorageOnDiskBase::clonePart(
         /// It's safe to remove it recursively (even with zero-copy-replication)
         /// because we've just did full copy through copyDirectoryContent
         LOG_WARNING(log, "Removing directory {} after failed attempt to move a data part", path_to_clone);
-        dst_disk->removeRecursive(path_to_clone);
+        if (!may_remove_after_failure)
+        {
+            dst_disk->removeRecursive(path_to_clone);
+            throw;
+        }
+
+        /// On a storage shared with other servers the removal may be refused, and it must not replace the error
+        /// of the copy: the directory is left then.
+        try
+        {
+            removeDirectoryOfFailedCopy(dst_disk, path_to_clone, /*keep_all_shared_data=*/ false, may_remove_after_failure);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Cannot remove directory {} after failed attempt to move a data part", path_to_clone));
+        }
         throw;
     }
 
@@ -1163,6 +1187,110 @@ bool DataPartStorageOnDiskBase::isCaseInsensitive() const
     return getDisk()->isCaseInsensitive();
 }
 
+std::optional<String> DataPartStorageOnDiskBase::getSharedStorageIdentity(const IDisk & disk, const String & directory)
+{
+    /// The identity is the one that the disk gives to the directory itself (on `plain_rewritable`, the key prefix
+    /// that the directory got when it was created). It does not depend on the files of the directory: the key of
+    /// a file is the key of its blob, and a hard link keeps the blob of its source, so the files of a part cloned
+    /// with hard links have the keys of the files of the source, and so have the files of another clone made
+    /// later under the same name.
+    return disk.getDirectoryIdentity(directory);
+}
+
+std::optional<String> DataPartStorageOnDiskBase::getSharedStorageIdentity() const
+{
+    return getSharedStorageIdentity(*volume->getDisk(), pathToGenericString(pathFromString(root_path) / pathFromString(part_dir)));
+}
+
+DataPartStorageOnDiskBase::~DataPartStorageOnDiskBase()
+{
+    /// Owns the identity the storage is bound to, and through it the previous ones.
+    delete pinned_shared_storage_identity.load(std::memory_order_acquire);
+}
+
+void DataPartStorageOnDiskBase::pinSharedStorageIdentity(const String & identity)
+{
+    const auto * current = pinned_shared_storage_identity.load(std::memory_order_acquire);
+    while (!current || current->identity != identity)
+    {
+        auto pinned = std::make_unique<PinnedSharedStorageIdentity>();
+        pinned->identity = identity;
+        /// The previous identity stays alive: another thread may be reading it right now.
+        pinned->previous.reset(current);
+
+        if (pinned_shared_storage_identity.compare_exchange_strong(
+                current, pinned.get(), std::memory_order_release, std::memory_order_acquire))
+        {
+            [[maybe_unused]] const auto * owned_by_the_storage_now = pinned.release();
+            return;
+        }
+
+        /// Another thread has bound the storage in between, and what it published keeps the previous identity
+        /// alive. The object that was not published must not delete it.
+        [[maybe_unused]] const auto * owned_by_the_published_identity = pinned->previous.release();
+    }
+}
+
+bool DataPartStorageOnDiskBase::isPinnedToSharedStorageIdentity() const
+{
+    return pinned_shared_storage_identity.load(std::memory_order_acquire) != nullptr;
+}
+
+std::optional<DataPartStorageOnDiskBase::SharedStorageIdentityCheck> DataPartStorageOnDiskBase::getSharedStorageIdentityCheck() const
+{
+    const auto * pinned = pinned_shared_storage_identity.load(std::memory_order_acquire);
+    if (!pinned)
+        return std::nullopt;
+
+    return SharedStorageIdentityCheck{
+        .disk = volume->getDisk(),
+        .directory = pathToGenericString(pathFromString(root_path) / pathFromString(part_dir)),
+        .identity = pinned->identity};
+}
+
+void DataPartStorageOnDiskBase::SharedStorageIdentityCheck::operator()() const
+{
+    const auto current_identity = getSharedStorageIdentity(*disk, directory);
+    if (current_identity && *current_identity == identity)
+        return;
+
+    /// A file may have been opened in the other directory, or the index of an archive read from it, before this check.
+    /// The caller does not use what it got.
+    if (current_identity)
+        throw Exception(ErrorCodes::DATA_PART_CHANGED_ON_SHARED_STORAGE,
+            "The directory {} of a data part on disk {} was replaced by another directory with the same name "
+            "on the shared storage by another server while the part was in use. "
+            "The data of the other directory was not used. Retry the query",
+            directory, disk->getName());
+
+    throw Exception(ErrorCodes::DATA_PART_CHANGED_ON_SHARED_STORAGE,
+        "The directory {} of a data part on disk {} was removed from the shared storage by another server "
+        "while the part was in use. Retry the query",
+        directory, disk->getName());
+}
+
+void DataPartStorageOnDiskBase::assertSharedStorageIdentityUnchanged() const
+{
+    if (const auto check = getSharedStorageIdentityCheck())
+        (*check)();
+}
+
+void DataPartStorageOnDiskBase::pinProjectionStorage(DataPartStorageOnDiskBase & projection_storage) const
+{
+    const auto check = getSharedStorageIdentityCheck();
+    if (!check)
+        return;
+
+    /// The directory of the projection is found by the name of this directory, so it belongs to the bound directory
+    /// only if the name still refers to that directory afterwards (see `getSharedStorageIdentityCheck`). A projection
+    /// directory that does not exist (yet) has no identity and stays unbound.
+    if (const auto projection_identity = projection_storage.getSharedStorageIdentity())
+    {
+        (*check)();
+        projection_storage.pinSharedStorageIdentity(*projection_identity);
+    }
+}
+
 std::shared_ptr<const PackedFilesReader> DataPartStorageOnDiskBase::getArchiveReaderForFile(const std::string & name) const
 {
     /// Prefix gate: only "skp_idx_..." names can be archive members, so unrelated files never load
@@ -1201,15 +1329,24 @@ void DataPartStorageOnDiskBase::prepareRead(
         /// The archive's current location is captured here, so the reader holds no path of its own.
         auto disk = volume->getDisk();
         String archive_path = pathToGenericString(pathFromString(root_path) / pathFromString(part_dir) / pathFromString(SKIP_INDICES_PACKED_FILENAME));
+        /// The archive is opened when the pipeline is built, so that is when the directory is checked.
         ReadPipeline::BufferCreator creator =
-            [reader, disk, archive_path, name, read_hint](const StoredObject &, const ReadSettings & s, bool, bool)
+            [reader, disk, archive_path, name, read_hint, identity_check = getSharedStorageIdentityCheck()]
+            (const StoredObject &, const ReadSettings & s, bool, bool)
             {
-                return reader->readFile(disk, archive_path, name, s, read_hint);
+                auto buf = reader->readFile(disk, archive_path, name, s, read_hint);
+                if (identity_check)
+                    (*identity_check)();
+                return buf;
             };
         pipeline.setSource(std::move(creator), StoredObjects{StoredObject{}}, settings);
         return;
     }
     prepareReadImpl(name, settings, read_hint, pipeline);
+
+    /// The pipeline of a file on the disk already holds the objects it will read. A storage that opens its files
+    /// when the pipeline is built (`Packed`) checks the directory again at that point.
+    assertSharedStorageIdentityUnchanged();
 }
 
 std::unique_ptr<ReadBufferFromFileBase> DataPartStorageOnDiskBase::readFileIfExists(
@@ -1217,12 +1354,19 @@ std::unique_ptr<ReadBufferFromFileBase> DataPartStorageOnDiskBase::readFileIfExi
     const ReadSettings & settings,
     std::optional<size_t> read_hint) const
 {
+    std::unique_ptr<ReadBufferFromFileBase> buf;
     if (auto reader = getArchiveReaderForFile(name))
-        return reader->readFile(
+        buf = reader->readFile(
             volume->getDisk(),
             pathToGenericString(pathFromString(root_path) / pathFromString(part_dir) / pathFromString(SKIP_INDICES_PACKED_FILENAME)),
             name, settings, read_hint);
-    return readFileIfExistsImpl(name, settings, read_hint);
+    else
+        buf = readFileIfExistsImpl(name, settings, read_hint);
+
+    /// The file is resolved to its objects by now. A file reported as missing is checked too: it may be missing
+    /// only in the directory that replaced the one this storage is bound to.
+    assertSharedStorageIdentityUnchanged();
+    return buf;
 }
 
 std::shared_ptr<const PackedFilesReader> DataPartStorageOnDiskBase::getSkipIndicesPackedReader() const
@@ -1237,6 +1381,9 @@ std::shared_ptr<const PackedFilesReader> DataPartStorageOnDiskBase::getSkipIndic
     auto disk = volume->getDisk();
     if (disk->existsFile(packed_path))
     {
+        std::shared_ptr<const PackedFilesReader> found_reader;
+        bool found_unsupported = false;
+
         /// On shared storage another replica may delete or relocate skp_idx.packed between the
         /// existence check above and the open below, so the open fails with a "no such key" error.
         /// Expect404ResponseScope keeps that 404 from being logged or counted as a DiskS3NoSuchKeyError
@@ -1251,8 +1398,8 @@ std::shared_ptr<const PackedFilesReader> DataPartStorageOnDiskBase::getSkipIndic
         {
             auto buf = disk->readFile(packed_path, ReadSettings{}.adjustBufferSize(4096));
             auto index = readSkipIndicesPackedIndex(*buf, packed_path);
-            skip_indices_packed_unsupported = !index;
-            skip_indices_packed_reader = std::make_shared<PackedFilesReader>(index ? std::move(*index) : PackedFilesIO::Index{});
+            found_unsupported = !index;
+            found_reader = std::make_shared<PackedFilesReader>(index ? std::move(*index) : PackedFilesIO::Index{});
         }
         catch (const Exception &)
         {
@@ -1260,6 +1407,14 @@ std::shared_ptr<const PackedFilesReader> DataPartStorageOnDiskBase::getSkipIndic
                 throw;
             return nullptr;
         }
+
+        /// The index was read from the directory the name of the part refers to now, and it is remembered for the
+        /// lifetime of this storage. So it is kept only if that is still the directory this storage is bound to.
+        /// See `pinSharedStorageIdentity`.
+        assertSharedStorageIdentityUnchanged();
+
+        skip_indices_packed_unsupported = found_unsupported;
+        skip_indices_packed_reader = std::move(found_reader);
     }
 
     skip_indices_packed_probed = true;

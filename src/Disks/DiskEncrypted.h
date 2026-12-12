@@ -227,6 +227,12 @@ public:
         return delegate->getStorageObjectsIfExist(wrapped_path);
     }
 
+    [[nodiscard]] std::optional<String> getDirectoryIdentity(const String & path) const override
+    {
+        auto wrapped_path = wrappedPath(path);
+        return delegate->getDirectoryIdentity(wrapped_path);
+    }
+
     std::unique_ptr<ReadBufferFromFileBase> readEncryptedFile(const String & path, const ReadSettings & settings) const override
     {
         auto wrapped_path = wrappedPath(path);

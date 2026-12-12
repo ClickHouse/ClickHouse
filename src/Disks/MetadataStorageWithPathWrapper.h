@@ -115,6 +115,11 @@ public:
         delegate->removeRecursive(wrappedPath(path), unwrapped_should_remove_objects);
     }
 
+    void expectDirectoryIdentity(const std::string & path, const std::string & identity) override
+    {
+        delegate->expectDirectoryIdentity(wrappedPath(path), identity);
+    }
+
     void createHardLink(const std::string & path_from, const std::string & path_to) override
     {
         delegate->createHardLink(wrappedPath(path_from), wrappedPath(path_to));
@@ -144,6 +149,7 @@ public:
     void recordBlobsReplication(const StoredObject & blob, const Locations & missing_locations) override { delegate->recordBlobsReplication(blob, missing_locations); }
     StoredObjects getSubmittedForRemovalBlobs() override { return delegate->getSubmittedForRemovalBlobs(); }
     BatchIds getSubmittedForRemovalBatches() override { return delegate->getSubmittedForRemovalBatches(); }
+    [[nodiscard]] bool hasAbandonedRollback() const override { return delegate->hasAbandonedRollback(); }
 };
 
 class MetadataStorageWithPathWrapper final : public IMetadataStorage
@@ -191,6 +197,13 @@ public:
     [[nodiscard]] bool supportsInlineData() const override { return delegate->supportsInlineData(); }
 
     [[nodiscard]] bool appliesOperationsEagerly() const override { return delegate->appliesOperationsEagerly(); }
+
+    void registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer) override
+    {
+        delegate->registerPathSharedWithOtherServers(wrappedPath(path), std::move(writer));
+    }
+
+    [[nodiscard]] std::optional<std::chrono::steady_clock::time_point> getListedStateTime() const override { return delegate->getListedStateTime(); }
 
     [[nodiscard]] bool areBlobPathsRandom() const override
     {
@@ -264,6 +277,11 @@ public:
     [[nodiscard]] StoredObjects getStorageObjects(const std::string & path) const override
     {
         return delegate->getStorageObjects(wrappedPath(path));
+    }
+
+    [[nodiscard]] std::optional<std::string> getDirectoryIdentity(const std::string & path) const override
+    {
+        return delegate->getDirectoryIdentity(wrappedPath(path));
     }
 
     [[nodiscard]] bool isReadOnly() const override

@@ -156,6 +156,12 @@ public:
         delegate_transaction->removeRecursive(wrapped_path);
     }
 
+    void expectDirectoryIdentity(const std::string & path, const std::string & identity) override
+    {
+        auto wrapped_path = wrappedPath(path);
+        delegate_transaction->expectDirectoryIdentity(wrapped_path, identity);
+    }
+
     /// Remove file. Throws exception if file doesn't exists or if directory is not empty.
     /// Differs from removeFile for S3/HDFS disks
     /// Second bool param is a flag to remove (true) or keep (false) shared data on S3

@@ -4898,8 +4898,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
             for (const auto & remaining_ranges : remaining)
             {
                 const auto & data_part = remaining_ranges.data_part;
-                String part_name = data_part->isProjectionPart() ? fmt::format("{}:{}", data_part->getParentPartName(), data_part->name)
-                                                                 : data_part->name;
+                String part_name = data_part->getNameForQueryConditionCache();
                 query_condition_cache->write(
                     data_part->storage.getStorageID().uuid,
                     part_name,
@@ -7779,20 +7778,15 @@ void ReadFromMergeTree::setTopKColumn(const TopKFilterInfo & top_k_filter_info_)
     /// no longer holds. Fold a hash of the whole part-set snapshot into the salt so that any
     /// change to the set of parts read (`DROP PARTITION`, mutation, merge, new `INSERT`) yields a
     /// fresh key and the now-stale decisions of the unchanged parts are never reused.
+    ///
+    /// Each part is hashed by the same identity as the query condition cache key of the part
+    /// (`getNameForQueryConditionCache`): projection parts, which are all named after their
+    /// projection, are `parent_part:projection`, and under `leader_election` the identity also
+    /// has the incarnation of the directory, so a part replaced on shared storage by another one
+    /// with the same name changes the snapshot too.
     SipHash parts_hash;
     for (const auto & part_with_ranges : getParts())
-    {
-        const auto & data_part = part_with_ranges.data_part;
-        if (data_part->isProjectionPart())
-        {
-            /// Projection parts are all named after their projection. Use the same
-            /// `parent_part:projection` identity as the query condition cache key, so
-            /// a change to one projection's parent part invalidates the snapshot.
-            parts_hash.update(data_part->getParentPartName());
-            parts_hash.update(":");
-        }
-        parts_hash.update(data_part->name);
-    }
+        parts_hash.update(part_with_ranges.data_part->getNameForQueryConditionCache());
 
     /// `size_t` (not `UInt64`) so `boost::hash_combine` binds its seed argument on platforms where
     /// they differ (e.g. Apple, where `size_t` is `unsigned long` but `UInt64` is `unsigned long long`).

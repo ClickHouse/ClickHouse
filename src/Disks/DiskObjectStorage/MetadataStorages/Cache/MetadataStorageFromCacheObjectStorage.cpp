@@ -174,6 +174,11 @@ std::optional<StoredObjects> MetadataStorageFromCacheObjectStorage::getStorageOb
     return underlying->getStorageObjectsIfExist(path);
 }
 
+std::optional<std::string> MetadataStorageFromCacheObjectStorage::getDirectoryIdentity(const std::string & path) const
+{
+    return underlying->getDirectoryIdentity(path);
+}
+
 bool MetadataStorageFromCacheObjectStorage::isReadOnly() const
 {
     return underlying->isReadOnly();
@@ -197,6 +202,16 @@ bool MetadataStorageFromCacheObjectStorage::isPlain() const
 bool MetadataStorageFromCacheObjectStorage::isWriteOnce() const
 {
     return underlying->isWriteOnce();
+}
+
+void MetadataStorageFromCacheObjectStorage::registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer)
+{
+    underlying->registerPathSharedWithOtherServers(path, std::move(writer));
+}
+
+std::optional<std::chrono::steady_clock::time_point> MetadataStorageFromCacheObjectStorage::getListedStateTime() const
+{
+    return underlying->getListedStateTime();
 }
 
 bool MetadataStorageFromCacheObjectStorage::supportsHardLinks() const
@@ -413,6 +428,11 @@ void MetadataStorageFromCacheObjectStorageTransaction::removeRecursive(const std
     underlying->removeRecursive(path, should_remove_objects);
 }
 
+void MetadataStorageFromCacheObjectStorageTransaction::expectDirectoryIdentity(const std::string & path, const std::string & identity)
+{
+    underlying->expectDirectoryIdentity(path, identity);
+}
+
 void MetadataStorageFromCacheObjectStorageTransaction::createHardLink(const std::string & path_from, const std::string & path_to)
 {
     underlying->createHardLink(path_from, path_to);
@@ -451,6 +471,11 @@ StoredObjects MetadataStorageFromCacheObjectStorageTransaction::getSubmittedForR
 BatchIds MetadataStorageFromCacheObjectStorageTransaction::getSubmittedForRemovalBatches()
 {
     return underlying->getSubmittedForRemovalBatches();
+}
+
+bool MetadataStorageFromCacheObjectStorageTransaction::hasAbandonedRollback() const
+{
+    return underlying->hasAbandonedRollback();
 }
 
 void MetadataStorageFromCacheObjectStorageTransaction::createMetadataFile(const std::string & path, const StoredObjects & objects)

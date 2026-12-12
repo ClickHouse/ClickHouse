@@ -1,0 +1,9 @@
+-- a mutation that does not run while the merges are stopped
+1
+1
+-- the mutation is killed
+0
+0
+-- it is not applied, and the next mutation is
+100	5050
+0

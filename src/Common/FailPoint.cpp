@@ -88,6 +88,33 @@ namespace DB
     ONCE(smt_lightweight_update_sleep_after_block_allocation) \
     PAUSEABLE_ONCE(mt_lightweight_update_pause_after_block_allocation) \
     ONCE(smt_merge_task_sleep_in_prepare) \
+    REGULAR(merge_tree_leader_election_stale_epoch_before_commit) \
+    REGULAR(merge_tree_leader_election_stale_epoch_before_detached_clone) \
+    REGULAR(merge_tree_leader_election_stale_lease_cleanup) \
+    ONCE(merge_tree_deduplication_log_throw_on_load) \
+    REGULAR(merge_tree_leader_election_stale_lease_before_clear_empty) \
+    REGULAR(merge_tree_leader_election_stale_lease_during_takeover_scan) \
+    REGULAR(merge_tree_leader_election_stale_lease_detached_ddl) \
+    REGULAR(merge_tree_leader_election_stale_lease_mid_batch_rename) \
+    REGULAR(merge_tree_leader_election_stale_lease_before_commit) \
+    REGULAR(merge_tree_leader_election_stale_lease_between_move_publishes) \
+    REGULAR(merge_tree_leader_election_stale_lease_between_move_commits) \
+    REGULAR(merge_tree_leader_election_stale_lease_mid_cleanup) \
+    REGULAR(merge_tree_leader_election_stale_lease_mid_clear_empty_parts) \
+    REGULAR(merge_tree_leader_election_stale_lease_mid_clear_old_mutations) \
+    REGULAR(merge_tree_grab_old_parts_skip) \
+    REGULAR(merge_tree_refresh_parts_skip) \
+    REGULAR(merge_tree_create_empty_part_inject_failure) \
+    REGULAR(merge_tree_leader_election_stale_lease_mid_detached_mutation) \
+    REGULAR(merge_tree_leader_election_stale_lease_mid_detached_rename) \
+    ONCE(merge_tree_leader_election_fail_recording_detached_change) \
+    ONCE(merge_tree_leader_election_fail_parsing_lease) \
+    ONCE(merge_tree_leader_election_no_lease_renewal_after_mutation_published) \
+    REGULAR(merge_tree_leader_election_stale_lease_dedup_log_write) \
+    REGULAR(merge_tree_leader_election_stale_lease_dedup_log_mid_batch) \
+    REGULAR(merge_tree_leader_election_stale_lease_dedup_log_before_rotate) \
+    REGULAR(merge_tree_leader_election_stale_lease_before_restore_detach_broken) \
+    REGULAR(merge_tree_restored_part_load_failure) \
     ONCE(rmt_lightweight_update_sleep_after_block_allocation) \
     ONCE(rmt_merge_task_sleep_in_prepare) \
     ONCE(merge_tree_refresh_parts_throw_once) \
@@ -298,11 +325,16 @@ namespace DB
     REGULAR(zero_copy_lock_zk_fail_after_op) \
     REGULAR(plain_object_storage_write_fail_on_directory_create) \
     REGULAR(plain_object_storage_write_fail_on_directory_move) \
+    REGULAR(plain_object_storage_write_fail_on_shared_directory_move_after_first) \
     PAUSEABLE(plain_object_storage_pause_before_unlink_file_finalize) \
     PAUSEABLE(plain_object_storage_pause_before_remove_recursive_finalize) \
     PAUSEABLE(plain_object_storage_pause_before_remove_recursive_metadata) \
+    PAUSEABLE(plain_object_storage_pause_before_conditional_directory_rename) \
+    PAUSEABLE(plain_object_storage_pause_before_conditional_file_list_write) \
+    PAUSEABLE_ONCE(plain_object_storage_pause_before_first_conditional_snapshot_write) \
     REGULAR(plain_object_storage_fail_on_finalize) \
     ONCE(plain_object_storage_fail_after_copy_on_file_move) \
+    ONCE(plain_object_storage_fail_after_shared_directory_rename) \
     REGULAR(zero_copy_unlock_zk_fail_before_op) \
     REGULAR(zero_copy_unlock_zk_fail_after_op) \
     REGULAR(plain_rewritable_object_storage_azure_not_found_on_init) \
@@ -403,6 +435,10 @@ namespace DB
     PAUSEABLE_ONCE(merge_checkpoint_pause_before_column_commit) \
     REGULAR(mutate_task_random_sleep_in_prepare) \
     PAUSEABLE(merge_task_projection_stage_pause) \
+    PAUSEABLE(merge_task_pause_after_temporary_directory_created) \
+    PAUSEABLE(merge_tree_leader_election_pause_after_restore_admission) \
+    PAUSEABLE(merge_tree_leader_election_pause_heartbeat) \
+    PAUSEABLE_ONCE(merge_tree_readers_chain_pause_before_next_reader) \
     PAUSEABLE_ONCE(merge_text_indexes_task_pause_before_reading_headers) \
     PAUSEABLE(merge_mutate_task_pause_after_part_handoff) \
     REGULAR(merge_task_throw_while_preparing_next_column) \
@@ -418,6 +454,7 @@ namespace DB
     ONCE(mt_alter_throw_in_start_mutation) \
     ONCE(mt_alter_settings_throw_before_metadata_commit) \
     ONCE(mt_throw_after_renaming_empty_parts) \
+    ONCE(mt_throw_in_the_middle_of_storing_removal_of_parts) \
     PAUSEABLE_ONCE(mt_alter_settings_pause_before_metadata_commit) \
     PAUSEABLE_ONCE(mt_alter_readonly_pause_after_metadata_commit) \
     PAUSEABLE_ONCE(mt_move_partition_pause_before_commit) \

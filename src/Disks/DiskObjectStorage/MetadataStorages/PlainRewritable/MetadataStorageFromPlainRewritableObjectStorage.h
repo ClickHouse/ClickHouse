@@ -7,14 +7,18 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/PlainRewritableMetrics.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Transactions/PathLocks.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Transactions/UncommittedState.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/UndoWithRetries.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/MetadataOperationsHolder.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/NormalizedPath.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Common/Logger.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -75,6 +79,90 @@ namespace DB
   * Additionally, `/__meta/snapshot.bin` may contain a compact copy of the whole state (see `PlainRewritableSnapshotFile.h`),
   * which is written by the disk that owns the data and allows read-only disks to load the state in a single request instead
   * of listing the metadata directory and reading every `prefix.path`.
+  *
+  * Several servers may write to the same storage if they coordinate the writes among themselves (a `MergeTree` table with
+  * `leader_election` does). What a server keeps only in its memory is not coordinated by that, so such a table declares its
+  * directory with `registerPathSharedWithOtherServers`, and then:
+  *
+  * - A hard link between two files under that directory is a hard link. The links are stored in the `prefix.path` objects,
+  *   and only the server that writes under the directory (the one with the lease) adds and removes them, so that server
+  *   knows the number of links to every blob under the directory: it has loaded the storage in full when it took over the
+  *   writes, and every change since then is its own. The other servers count the links from their own listings, which
+  *   may be older, but they remove nothing under the directory.
+  *
+  * - A hard link that crosses the border of that directory (from or to a file outside of it, also inside another declared
+  *   directory) is made as a copy, as with `enable_hard_links` disabled. The file on the other side is not written under
+  *   the same lease: the server that writes it finds a link made by this server only when it loads the storage again,
+  *   and until then it would remove the blob with what it believes is its last link. So no blob is linked from both
+  *   sides of the border, and a server needs the exact number of links only for the directories it writes itself.
+  *
+  * - What an operation under that directory leaves when it is not finished (see `PlainRewritableLayout::REMOVED_NAME_PREFIX`)
+  *   is rolled back or deleted only by the server that writes under the directory, when it loads the storage in full
+  *   (`dropCache`, which a table does when it takes over the writes). The marker of such an operation tells the directory
+  *   (see `PlainRewritableLayout::makeTombstoneOwner`). A server that starts cannot tell an operation of a server that
+  *   died from one that the writer is in the middle of: it would delete the backup that the writer needs to reverse the
+  *   operation, or copy the previous content of a file over the new one. So every other load only skips what is under
+  *   the name of the marker, as a load that runs next to the operation in the same process does. What a writer that
+  *   died has left stays until the next server takes over, which is when it has to be resolved anyway.
+  *
+  * - A recursive removal under that directory moves the directories under the reserved name without the files whose blobs
+  *   stay (the blobs that are linked from outside of the removed subtree), so what is left of the removal lists only the
+  *   blobs that the removal deletes (see `MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation`), and the
+  *   server that deletes them later does not have to know the links.
+  *
+  * - The snapshot file is replaced only by a state that is not older than the file: the state of a server that wrote the
+  *   file itself, or a state built by a listing of the whole object storage that started after the file was seen. The
+  *   write is conditional on the ETag of that file (see `SnapshotBase`), so of two servers that publish at once, one does
+  *   not publish and lists the object storage again. Without the condition, a server with a state from an older listing
+  *   (e.g. one that has just lost the lease, or is shutting down) would replace a newer snapshot, and the readers would
+  *   keep the older state until the next change. Every such file has an identifier of its publication in it (see
+  *   `SNAPSHOT_FORMAT_VERSION_WITH_PUBLICATION_ID`), so its ETag is not the ETag of any earlier file, also of one with
+  *   the same state: otherwise a server with an older state would pass the condition after the storage has returned
+  *   to the state of the file that the server remembers. For the same reason the condition never names a file of
+  *   a server that did not know that other servers write to the storage, nor the absence of the file: such a server
+  *   writes the same bytes for the same state, and without a condition, so it can put its file back over a newer
+  *   one, and it removes the file of an empty disk. A server that finds such a file, or no file, replaces it with
+  *   a file without the state before it lists the object storage, and names that file in the condition
+  *   (see `replaceSnapshotThatMayComeBack`).
+  *
+  *   Every server publishes its own changes, and a server that takes over the writes of another one publishes what it
+  *   has listed. What a server picks up from the others by the periodic refresh, it does not publish. So while one
+  *   server makes all the changes, it rewrites its own file and never lists the object storage for that.
+  *
+  *   A server that cannot publish its changes replaces the file with a file without the state (see
+  *   `SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE`), so that the readers list the object storage instead of using a state
+  *   without these changes, and lists the whole object storage in the background to publish again. When several servers
+  *   make changes at the same time, every publication of one of them makes the others do that, so the pauses between
+  *   these listings grow, and the readers mostly list the object storage themselves, as without the snapshot file.
+  *   A server with the snapshots disabled does only the first half: it never writes the state, and it replaces the file
+  *   with a file without the state after its changes. So the setting may differ between the servers.
+  *
+  *   These servers never remove the file, even when nothing else is left in the storage: a server that saw no file
+  *   creates it on the condition that there is still none, and that would be true again after a removal, whatever
+  *   was written in between.
+  *
+  *   The file tells that it was written this way (by the token of its writer in the attributes), so a server that starts
+  *   applies these rules from its first load, before a table declares the directory. It publishes what that load has
+  *   listed, as a server that takes over the writes does: the file may lack the changes that nobody else is going to
+  *   publish, e.g. the ones that this server made right before it was killed. (The access check of a disk that starts
+  *   is a change of this server as well, so most of the time the server would publish anyway.)
+  *
+  *   A server that has not learned yet that other servers write to the storage (it has started when nothing told that,
+  *   and its table has not declared the directory yet) writes the file as the only writer of a storage does: without
+  *   the condition and without the token, and it removes the file when the storage looks empty to it. Such a file may
+  *   replace a newer one, written by a server that follows these rules already. So the storage has a marker,
+  *   `/__meta/multiple_writers`: a server writes it before it does anything under these rules, and nobody
+  *   removes it. Then:
+  *   - a read-only disk does not use a snapshot file without the token while the marker is there, and lists the object
+  *     storage instead (it looks at the marker after the file: without the marker, nobody has written a file under
+  *     these rules before, so the file has replaced nothing newer). That includes a file with the content that the disk
+  *     has already applied: such a server can write the same content once more, over a newer file;
+  *   - a server that starts applies these rules from its first load if the marker is there, also when there is
+  *     no snapshot file, or the file has no token;
+  *   - a server looks at the marker before it removes the file, and again after that. If the marker is there, the server
+  *     switches to these rules and writes a file without the state (also in place of a file that it has just removed).
+  *     If the marker is still not there after the removal, no server has looked at the file under these rules before
+  *     the removal.
   */
 
 struct PlainRewritableSnapshotSettings
@@ -104,7 +192,13 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
     };
 
     /// Must be called under `load_mutex`.
-    void load(LoadMode mode);
+    /// After the first load and after a load in full of a storage shared with other servers (see
+    /// `registerPathSharedWithOtherServers`), what was listed is published; `schedule_snapshot_write` is false if the
+    /// caller writes the snapshot itself. What a periodic refresh of such a storage picks up is not published.
+    /// With `resolve_unfinished_operations_of_this_writer`, the unfinished operations under the paths that this server
+    /// writes are rolled back or reclaimed (see `getOwnersOfThisWriter`): the caller holds all the path locks,
+    /// so none of them is an operation of this server in flight.
+    void load(LoadMode mode, bool schedule_snapshot_write = true, bool resolve_unfinished_operations_of_this_writer = false);
 
     struct SnapshotFileContents
     {
@@ -125,6 +219,8 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
     struct TombstoneMarkerObject
     {
         std::string removed_name;
+        /// See `PlainRewritableLayout::makeTombstoneOwner`. Empty if the operation is not under a path shared with other servers.
+        std::string owner;
         std::string marker_path;
         std::string content;
     };
@@ -146,9 +242,30 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
 
     /// Lists the object storage and publishes the result in `fs`. If `base` is provided, directories whose `prefix.path`
     /// has the same ETag as in `base` are taken from it without reading `prefix.path` and listing their files.
+    /// A path shared with other servers that this server writes, as the owner of the markers of the operations under
+    /// it (see `PlainRewritableLayout::makeTombstoneOwner`).
+    struct OwnerOfThisWriter
+    {
+        /// Null if the path was declared without a writer: then this server is taken as the writer at any time.
+        SharedPathWriterPtr writer;
+        /// The epoch in which the writer said that this server writes under the path.
+        UInt64 epoch = 0;
+
+        /// The server may stop being the writer while a load runs (the listing of a large disk is long), and another
+        /// server resolves the same operations then. So the writer is asked again right before every change.
+        [[nodiscard]] bool isStillWriter() const { return !writer || writer->isWriterInEpoch(epoch); }
+    };
+    using OwnersOfThisWriter = UnorderedMapWithMemoryTracking<std::string, OwnerOfThisWriter>;
+
     /// Returns whether the disk has nothing but the empty root. The initial load of a writable disk also rolls back or
-    /// reclaims the unfinished operations (see `PlainRewritableLayout::REMOVED_NAME_PREFIX`). Must be called under `load_mutex`.
-    bool loadRemoteLayout(const PlainRewritableRemoteLayout * base, bool is_initial_load, const LoggerPtr & log);
+    /// reclaims the unfinished operations (see `PlainRewritableLayout::REMOVED_NAME_PREFIX`), except the ones under a path
+    /// shared with other servers: of those, any load of a writable disk resolves the ones whose owner is in
+    /// `owners_of_this_writer`, and no other. Must be called under `load_mutex`.
+    bool loadRemoteLayout(
+        const PlainRewritableRemoteLayout * base,
+        bool is_initial_load,
+        const OwnersOfThisWriter & owners_of_this_writer,
+        const LoggerPtr & log);
     PlainRewritableRemoteLayout getCurrentLayout() const;
     static PlainRewritableRemoteLayout getLayoutOf(const FsSnapshot & tree);
 
@@ -157,7 +274,7 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
     bool isReadOnlyDisk() const { return read_only_disk || object_storage->isReadOnly(); }
 
     /// The role of the disk regarding the snapshot file. It is chosen once when the disk is created: the task that writes
-    /// the snapshot exists only for a writer, and a reader must never publish its own state over the one of the writer.
+    /// the snapshot does not exist for a reader, which must never publish its own state over the one of the writer.
     /// Changing `readonly` of the object storage by `SYSTEM RELOAD CONFIG` does not change it, that requires a restart.
     enum class SnapshotRole : uint8_t
     {
@@ -170,13 +287,83 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
     SnapshotRole chooseSnapshotRole() const;
     bool isSnapshotWriter() const { return snapshot_role == SnapshotRole::Writer; }
     bool isSnapshotReader() const { return snapshot_role == SnapshotRole::Reader; }
+    /// A writable disk with the snapshots disabled. It never writes the state, but if other servers write to the storage
+    /// as well (see `registerPathSharedWithOtherServers`), one of them may: so after its changes this disk replaces the
+    /// snapshot file with a file without the state, as a writer that cannot publish its changes does.
+    bool onlyInvalidatesSnapshot() const { return snapshot_role == SnapshotRole::None && snapshot_write_task; }
     /// Called after the in-memory state was changed; writes the snapshot right away or schedules the write.
     void onLayoutChanged();
-    /// Writes the current state to the snapshot file (or removes the file if the disk is empty) if there were changes.
-    /// Only one write is performed even if there were several changes, since the latest state is written.
+    /// Records that the current state has to be written to the snapshot, and returns its version.
+    UInt64 markSnapshotDirty();
+    /// Writes the current state to the snapshot file if there were changes (or removes the file if the disk is empty and
+    /// no other server writes to the storage). Only one write is performed even if there were several changes, since the
+    /// latest state is written.
     /// If `required_generation` is non-zero, nothing is done if a previous write already included the change of this generation.
-    void writeSnapshotIfDirty(UInt64 required_generation = 0);
+    /// If the state cannot be published because it is not known to include the current snapshot file (see `SnapshotBase`),
+    /// it is left for the background task, which lists the object storage first; the task itself (`is_snapshot_task`),
+    /// when it could not do that, replaces the file with a file without the state.
+    void writeSnapshotIfDirty(UInt64 required_generation = 0, bool is_snapshot_task = false);
+    /// Replaces the snapshot file with a file without the state, unless that was done after the latest change.
+    /// Must be called under `snapshot_write_mutex`.
+    void writeSnapshotWithoutState(const LoggerPtr & log, UInt64 generation);
     void snapshotWriteTask();
+
+    /// What is known about the snapshot file when other servers write to the storage as well
+    /// (see `registerPathSharedWithOtherServers`); otherwise this server is the only writer of the file, and nothing
+    /// has to be known.
+    struct SnapshotBase
+    {
+        /// The current state includes everything that the snapshot file with the ETag `etag` contains: either this server
+        /// wrote that file, or the state was built by a listing of the object storage that started after the file was seen
+        /// and took nothing from the memory. A listing that keeps the directories whose `prefix.path` did not change is
+        /// not enough: another server may have changed the files of such a directory, and the file may tell that.
+        bool known = false;
+        /// This server has started to replace the file with the ETag `etag`, and has not seen the file since then. The
+        /// request may have failed with the file as it was, or after the object storage applied it, so the file is
+        /// looked at again before anything else is done with it (see `confirmSnapshotBase`).
+        bool write_not_confirmed = false;
+        /// Empty if there was no snapshot file.
+        std::string etag;
+    };
+
+    /// Whether the storage has the marker of a storage shared with other servers (see the comment on the class).
+    [[nodiscard]] bool hasMarkerOfStorageSharedWithOtherServers() const;
+    /// Writes the marker unless it is there. A server does it before it writes anything under the rules of such a storage.
+    void ensureMarkerOfStorageSharedWithOtherServers();
+    /// The marker is never removed, so once it is found, it is not looked for again.
+    mutable std::atomic<bool> marker_of_storage_shared_with_other_servers_found = false;
+
+    /// Looks at the snapshot file before a listing of the object storage. Also tells if the file was written under
+    /// the rules of a storage shared with other servers.
+    SnapshotBase observeSnapshotBase(bool & written_for_storage_shared_with_other_servers) const;
+    /// Looks at the snapshot file after this server tried to replace the file of the given base. The base is known if
+    /// the file is what this server wrote, or if it is still the file of the given base.
+    SnapshotBase confirmSnapshotBase(const SnapshotBase & base_before_write) const;
+    /// Makes the base of a listing a file that never comes back after it is replaced. `observed` is a file without
+    /// the token of its writer, or no file (see the comment on the class): it is replaced with a file without the state,
+    /// on the condition that it is still there, and the result is the base with the ETag of the new file. If another
+    /// server has put a file with a token there meanwhile, that file is the base. The base is not known if neither
+    /// could be done.
+    SnapshotBase replaceSnapshotThatMayComeBack(SnapshotBase observed, const LoggerPtr & log) const;
+    /// Lists the whole object storage again if nothing is in flight, so that the state includes the current snapshot
+    /// file. Returns false if it has to be retried.
+    bool tryReloadToPublishSnapshot();
+    bool isSnapshotDirty() const { return snapshot_written_generation < snapshot_dirty_generation.load(); }
+
+    /// The innermost of the paths declared with `registerPathSharedWithOtherServers` that contains `path`, if any.
+    std::optional<std::string> getPathSharedWithOtherServers(const NormalizedPath & path) const;
+    /// The owner of the marker of an operation on `path` (see `PlainRewritableLayout::makeTombstoneOwner`): tells the
+    /// path shared with other servers that contains `path`, and is empty if there is none.
+    std::string getTombstoneOwner(const NormalizedPath & path) const;
+    /// The owners of the markers under the paths that this server writes now: the declared paths whose writer says so
+    /// (see `ISharedPathWriter`), and the ones declared without a writer.
+    OwnersOfThisWriter getOwnersOfThisWriter() const;
+    /// Whether one of the two paths is under a path declared with `registerPathSharedWithOtherServers` and the other
+    /// one is not under the same declared path.
+    bool crossesPathSharedWithOtherServers(const NormalizedPath & path_from, const NormalizedPath & path_to) const;
+    /// Adds to `fence` the writers of the paths declared with `registerPathSharedWithOtherServers` that contain the
+    /// given normalized paths, each of them once.
+    void addWritersOfSharedPaths(const std::vector<std::string> & paths, UndoFence & fence) const;
 
 public:
     MetadataStorageFromPlainRewritableObjectStorage(
@@ -198,7 +385,11 @@ public:
     /// Blobs are removed right in the transaction, and there is nothing to replicate.
     bool hasDeadBlobsQueue() const override { return false; }
     bool hasMissingBlobsQueue() const override { return false; }
+    /// For the storage as a whole: a hard link that crosses the border of a path declared with
+    /// `registerPathSharedWithOtherServers` is a copy even when this is true.
     bool supportsHardLinks() const override { return hard_links_enabled; }
+    void registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer) override;
+    std::optional<std::chrono::steady_clock::time_point> getListedStateTime() const override;
 
     MetadataTransactionPtr createTransaction() override;
 
@@ -219,6 +410,9 @@ public:
 
     StoredObjects getStorageObjects(const std::string & path) const override;
     std::optional<StoredObjects> getStorageObjectsIfExist(const std::string & path) const override;
+
+    /// The key prefix of the directory in the object storage (see the comment on the class).
+    [[nodiscard]] std::optional<std::string> getDirectoryIdentity(const std::string & path) const override;
 
     Poco::Timestamp getLastModified(const std::string & path) const override;
     std::optional<Poco::Timestamp> getLastModifiedIfExists(const std::string & path) const override;
@@ -264,10 +458,44 @@ private:
     std::string superseded_snapshot_etag;
     AtomicStopwatch previous_refresh;
 
+    /// See `getListedStateTime`. The default value means that the state was never built by listing the object storage.
+    std::atomic<std::chrono::steady_clock::time_point> listed_state_time{std::chrono::steady_clock::time_point{}};
+
+    /// See `registerPathSharedWithOtherServers`. The paths are normalized, and are never removed.
+    struct SharedPath
+    {
+        std::string path;
+        /// Can be null.
+        SharedPathWriterPtr writer;
+    };
+    mutable std::mutex shared_paths_mutex;
+    VectorWithMemoryTracking<SharedPath> shared_paths;
+    /// The innermost of the declared paths that contains the given normalized path, if any. Under `shared_paths_mutex`.
+    [[nodiscard]] const SharedPath * findInnermostSharedPath(const std::string & normalized_path) const;
+    /// Whether other servers write to the storage: there are such paths, or this server has found the marker of such
+    /// a storage or a snapshot file written by a server that had such paths. Set under `snapshot_write_mutex`, so that
+    /// a snapshot write in progress finishes before the first conditional one starts.
+    std::atomic<bool> shared_with_other_servers = false;
+
     /// The version of `fs` after the latest change that has to be written to the snapshot.
     std::atomic<UInt64> snapshot_dirty_generation = 0;
-    /// Serializes the snapshot writes.
+    /// Serializes the snapshot writes. A load of a storage shared with other servers holds it from the moment it looks
+    /// at the snapshot file until it records the base, so it is taken after `load_mutex` and the path locks.
     std::mutex snapshot_write_mutex;
+    /// Protected by `snapshot_write_mutex`.
+    SnapshotBase snapshot_base;
+    /// The version of `fs` that this server could not publish, so it replaced the snapshot file with a file without
+    /// the state. Every state that is published after that includes the changes up to this version: it is built by
+    /// a listing that starts after that file is seen. Protected by `snapshot_write_mutex`.
+    UInt64 snapshot_without_state_generation = 0;
+    /// See `snapshotWriteTask`, which is the only one to use them.
+    std::chrono::steady_clock::time_point snapshot_relist_finished{};
+    std::chrono::steady_clock::duration snapshot_relist_pause{};
+    /// Identifies the snapshot files written by this object: it is stored in the attributes of the file.
+    const std::string snapshot_writer_token;
+    /// The number of the snapshot files with the state that this object has started to write to a storage shared with
+    /// other servers. With the token, it is the identifier of a publication. Protected by `snapshot_write_mutex`.
+    UInt64 snapshot_publication_number = 0;
     /// The version of `fs` in the last successfully written snapshot. The snapshot is dirty while it is less than
     /// `snapshot_dirty_generation`. Modified under `snapshot_write_mutex`.
     std::atomic<UInt64> snapshot_written_generation = 0;
@@ -305,6 +533,9 @@ protected:
     /// Normalized paths of the files and directories the operations modify; locked for the duration of the commit.
     std::vector<std::string> affected_paths;
 
+    /// Decides whether a commit that failed may still reverse what it changed (see `ISharedPathWriter`).
+    UndoFence undo_fence;
+
     void addAffectedPath(const std::string & path);
     /// The same for a file, and also for its directory if the operation may rewrite the `prefix.path` of the directory.
     void addAffectedFilePath(const std::string & path);
@@ -326,6 +557,7 @@ public:
     void unlinkFile(const std::string & path, bool if_exists, bool should_remove_objects) override;
     void removeDirectory(const std::string & path) override;
     void removeRecursive(const std::string & path, const ShouldRemoveObjectsPredicate & should_remove_objects) override;
+    void expectDirectoryIdentity(const std::string & path, const std::string & identity) override;
 
     void createHardLink(const std::string & path_from, const std::string & path_to) override;
     void moveFile(const std::string & path_from, const std::string & path_to) override;
@@ -333,6 +565,7 @@ public:
 
     ObjectStorageKey generateObjectKeyForPath(const std::string & path) override;
     StoredObjects getSubmittedForRemovalBlobs() override;
+    [[nodiscard]] bool hasAbandonedRollback() const override { return undo_fence.hasRefused(); }
 };
 
 }

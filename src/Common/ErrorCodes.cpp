@@ -725,6 +725,7 @@
     M(1028, ICEBERG_COMMIT_REJECTED) \
     M(1029, ICEBERG_COMMIT_STATE_UNKNOWN) \
     M(1030, PROMETHEUS_REMOTE_WRITE_TIMEOUT) \
+    M(1031, DATA_PART_CHANGED_ON_SHARED_STORAGE) \
     /* Error codes do not have to be contiguous, they only have to be unique - this is checked by a `static_assert` below. */
 
 #ifdef APPLY_FOR_EXTERNAL_ERROR_CODES
