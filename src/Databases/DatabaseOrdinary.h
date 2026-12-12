@@ -173,6 +173,11 @@ private:
         const ASTPtr & ast,
         LoadingStrictnessLevel mode);
 
+    /// Drops a marked temporary table of an interrupted `CREATE OR REPLACE` instead of loading it.
+    /// Returns false if the table has to be loaded as usual.
+    bool dropLeftoverOfInterruptedReplace(
+        const String & file_name, const String & full_path, const ASTCreateQuery * create_query, bool is_startup);
+
     void convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const QualifiedTableName & qualified_name, const String & file_name);
     void restoreMetadataAfterConvertingToReplicated(StoragePtr table, const QualifiedTableName & name);
     /// The flag lives in the table's data directory. Take the create query for a table that is not
