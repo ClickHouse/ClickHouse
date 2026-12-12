@@ -1,0 +1,49 @@
+#!/usr/bin/expect -f
+
+# The line editor counts the word that is being typed in code points, and the completion compared it with the
+# candidates in bytes of UTF-8. Two characters of two bytes each were taken for the first of them, so Tab replaced
+# `ав` with `абракадабра`, an identifier of the same query that only begins with the same letter.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max 100000
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+# The identifiers of the query that is being typed are completed without the suggestions and the highlighting.
+exec bash -c "rm -f $history_file"
+spawn bash -c "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --disable_suggestion --highlight 0 --progress-table off --progress no --format TSV --history_file=$history_file"
+expect ":) "
+
+# No identifier begins with `ав`, so Tab leaves it as it is, and there is no such column.
+send -- "SELECT 1 AS `абракадабра`, `ав"
+expect "`ав"
+send -- "\t`\r"
+expect "UNKNOWN_IDENTIFIER"
+expect ":) "
+
+# An identifier that does begin with what is typed is completed, and the query returns the column twice.
+send -- "SELECT 1 AS `абракадабра`, `аб"
+expect "`аб"
+send -- "\t`\r"
+expect -re {\r\n1\t1\r\n}
+expect ":) "
+
+send -- "\004"
+expect eof
+
+exec bash -c "rm -f $history_file"

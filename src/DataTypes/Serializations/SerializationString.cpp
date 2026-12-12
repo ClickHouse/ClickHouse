@@ -603,7 +603,7 @@ void SerializationString::enumerateStreamsWithoutSize(
         settings.path.push_back(Substream::InlinedStringSizes);
 
         auto substream_data = SubstreamData(sizes_serialization)
-                                  .withType(type_string ? std::make_shared<DataTypeUInt64>() : nullptr)
+                                  .withType(type_string ? make_intrusive<DataTypeUInt64>() : nullptr)
                                   .withColumn(nullptr)
                                   .withSerializationInfo(data.serialization_info);
 
@@ -1018,7 +1018,7 @@ void SerializationString::enumerateStreamsWithSize(
     settings.path.push_back(Substream::StringSizes);
 
     auto substream_data = SubstreamData(sizes_serialization)
-                              .withType(type_string ? std::make_shared<DataTypeUInt64>() : nullptr)
+                              .withType(type_string ? make_intrusive<DataTypeUInt64>() : nullptr)
                               .withColumn(nullptr)
                               .withSerializationInfo(data.serialization_info);
 
