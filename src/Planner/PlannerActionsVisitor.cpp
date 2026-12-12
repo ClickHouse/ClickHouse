@@ -1264,6 +1264,15 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
             "Function {} can't be evaluated at this point of the query.",
             getStreamColumnAccessorName(stream_column));
 
+    for (const auto & actions_stack_node : actions_stack)
+        if (const auto * lambda_node = actions_stack_node.getScopeNode() ? actions_stack_node.getScopeNode()->as<LambdaNode>() : nullptr;
+            lambda_node && std::ranges::contains(lambda_node->getArguments().getNames(), function_node_name))
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "Function {} reads the column {} of a stream, so it cannot be used inside lambda {}, which has an argument of that name",
+                getStreamColumnAccessorName(stream_column),
+                function_node_name,
+                lambda_node->formatASTForErrorMessage());
+
     for (auto & actions_stack_node : actions_stack)
         actions_stack_node.addInputColumnIfNecessary(function_node_name, function_node.getResultType());
 

@@ -38,5 +38,9 @@ SELECT * FROM (SELECT x, ts AS __window_end FROM t_streaming_time_attribute_name
 
 -- A lambda argument cannot take the place of a stream column for a function inside the lambda that reads it.
 SELECT arrayMap(__time_attribute -> timeAttribute(), [ts + INTERVAL 100 SECOND]) FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError ILLEGAL_STREAM }
+WITH a -> arrayMap(__time_attribute -> a, [ts + INTERVAL 100 SECOND]) AS f SELECT f(timeAttribute()) FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError ILLEGAL_STREAM }
 SELECT arrayMap(t -> timeAttribute(), [ts + INTERVAL 100 SECOND]) FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts;
 SELECT arrayMap(__time_attribute -> __time_attribute + INTERVAL 1 SECOND, [ts]) FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts;
+
+-- The argument of a lambda that is inlined is replaced by its value, so it cannot take the place of a stream column.
+WITH __time_attribute -> timeAttribute() AS f SELECT f(ts + INTERVAL 100 SECOND) FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts;
