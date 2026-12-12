@@ -1772,13 +1772,16 @@ bool Reader::columnIndexCanPruneRows() const
             /// The same check as `applyColumnIndex` does for a page, with the range of the whole column chunk
             /// in place of the range of the page. The range of a page is inside it, so a condition that
             /// cannot be false for the column chunk is true for every page.
+            /// The conditions of a JOIN runtime filter do not count: the rows that they leave are filtered
+            /// by the JOIN runtime filter itself, which is cheap, so the index is not worth opening the file for.
             Range & range = hyperrectangle[column_info.idx_in_output_block];
             range = row_group.hyperrectangle[column_info.idx_in_output_block];
             const bool can_be_false = std::ranges::any_of(
                 column_info.column_index_conditions,
                 [&](const PrimitiveColumnInfo::ColumnIndexCondition & c)
                 {
-                    return c.condition->checkInHyperrectangle(hyperrectangle, extended_sample_block_data_types).can_be_false;
+                    return !c.from_join_runtime_filter
+                        && c.condition->checkInHyperrectangle(hyperrectangle, extended_sample_block_data_types).can_be_false;
                 });
             range = Range::createWholeUniverse();
             if (can_be_false)
