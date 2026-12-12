@@ -1865,6 +1865,7 @@ void NativeORCBlockInputFormat::prepareFileReader()
 
     UnorderedSetWithMemoryTracking<UInt64> include_typeids;
     VectorWithMemoryTracking<const ORC::Type *> requested_structs;
+    VectorWithMemoryTracking<const ORC::Type *> maps_with_requested_subcolumns;
     /// A same-named field of an absent column has another field id: it is not read. The filter push-down resolves the
     /// columns of the filter by name, so it is disabled if that is not the field that the reader reads by field id.
     bool absent_column_has_namesake = false;
@@ -1937,14 +1938,13 @@ void NativeORCBlockInputFormat::prepareFileReader()
         }
         if (orc_type)
             updateIncludeTypeIds(adjusted_type, orc_type, ignore_case, include_typeids, requested_structs);
-        /// A subcolumn of a map (its keys, values or sizes) is read from the whole map.
         else if (!column_mapper)
         {
             const String root_name = Nested::extractTableName(column.name);
             const auto field = root_name == column.name ? std::nullopt : find_top_level_field(root_name);
             const auto * root = field ? file_schema.getSubtype(*field) : nullptr;
             if (root && root->getKind() == ORC::MAP && isORCSubcolumn(*root, column.name.substr(root_name.size() + 1), format_settings))
-                include_typeids.insert(root->getColumnId());
+                maps_with_requested_subcolumns.push_back(root);
         }
     }
 
@@ -1962,6 +1962,11 @@ void NativeORCBlockInputFormat::prepareFileReader()
         if (&narrowest != orc_struct)
             count_only_fields.insert(narrowest.getColumnId());
     }
+    /// A subcolumn of a map (its keys, values or sizes) is read from the map: from the part of it that another request
+    /// selects, else from the whole map.
+    for (const auto * map : maps_with_requested_subcolumns)
+        if (!isORCTypeRead(file_schema, *map, include_typeids))
+            include_typeids.insert(map->getColumnId());
     include_indices.assign(include_typeids.begin(), include_typeids.end());
 
     /// A struct is read with only its selected fields, so whether they are matched by field id is told on the file's struct.

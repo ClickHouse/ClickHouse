@@ -50,3 +50,7 @@ SELECT m.values, length(M.values[1]) FROM file(currentDatabase() || '_D.orc', OR
 INSERT INTO FUNCTION file(currentDatabase() || '_P.orc', ORC) SELECT map('k', toDateTime64('2300-01-01 00:00:00.123', 3, 'UTC')) AS t, [toIPv6('::1')] AS `t.values`;
 -- A file column named like a side of the map is read as itself and is not decoded from the map.
 SELECT * FROM file(currentDatabase() || '_P.orc', ORC, '`t.values` Array(IPv6), `t.keys` Array(String)');
+INSERT INTO FUNCTION file(currentDatabase() || '_S.orc', ORC) SELECT map('k', tuple(42, toDateTime64('2300-01-01 00:00:00.123', 3, 'UTC')))::Map(String, Tuple(x UInt64, t DateTime64(3, 'UTC'))) AS m;
+-- Next to a request of the map that prunes a field of its values, the subcolumns are read from the part of the map it selects.
+SELECT * FROM file(currentDatabase() || '_S.orc', ORC, 'm Map(String, Tuple(x UInt64)), `m.keys` Array(String), `m.values` Array(Tuple(x UInt64)), `m.size0` UInt64');
+SELECT * FROM file(currentDatabase() || '_S.orc', ORC, 'm Map(String, Tuple(x UInt64)), `m.key_k` Tuple(x UInt64)');
