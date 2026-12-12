@@ -97,7 +97,7 @@ struct ProjectionDescription
     /// The optimizer will use a projection only if the query's WHERE implies this condition.
     ASTPtr where_clause_ast;
 
-    /// Parse projection from definition AST.
+    /// Parse projection from definition AST
     /// `check_row_policies`: whether the query is new user input, checked against the row policies of the user;
     /// unset means a fresh definition is new.
     static ProjectionDescription getProjectionFromAST(
