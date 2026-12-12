@@ -382,6 +382,10 @@ public:
     /// `allow_query_condition_cache_ = false` also bypasses the query condition cache: an estimate runs
     /// before `tryOptimizeTopK`, so the `use_query_condition_cache_for_top_k` gate is not yet known.
     AnalysisResultPtr selectRangesToReadForEstimation(bool allow_query_condition_cache_) const;
+    /// The ranges to read with the skip indexes applied to the granules here, as they are where they cannot be while
+    /// the granules are read, for a read that takes the ranges and reads them otherwise. Not memoized either: this read
+    /// still reads as it would.
+    AnalysisResultPtr selectRangesToReadApplyingSkipIndexes() const;
 
     /// Range analysis charges whole granules, so an estimate must not enforce a throwing read row limit.
     bool hasThrowingReadRowLimit() const;
@@ -589,6 +593,19 @@ public:
     /// `selectivity_estimator_columns` are the columns whose statistics would order the conditions,
     /// or nullptr if statistics are not used for that.
     PartsForPrewhere getPartsForPrewhere(const Names * selectivity_estimator_columns) const;
+
+    /// What `optimizePrewhere` ordered the conditions of this read by: the compressed sizes of the columns and the
+    /// statistics, over the parts its index analysis left at that time. A read of the probe plan of automatic parallel
+    /// replicas has no index analysis of its own, so it orders its conditions by those of the single-node read it
+    /// stands for, and both plans put them in the same order.
+    struct PrewhereSizing
+    {
+        UnorderedMapWithMemoryTracking<String, UInt64> column_compressed_sizes;
+        ConditionSelectivityEstimatorPtr selectivity_estimator;
+    };
+    void setPrewhereSizing(std::shared_ptr<const PrewhereSizing> sizing) { prewhere_sizing = std::move(sizing); }
+    const std::shared_ptr<const PrewhereSizing> & getPrewhereSizing() const { return prewhere_sizing; }
+
     IStorage::ColumnSizeByName getColumnSizesForPrewhere(const Names & columns, const RangesInDataParts & parts) const;
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns, const RangesInDataParts & parts) const;
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns) const;
@@ -1063,6 +1080,8 @@ private:
     bool allow_top_k_prewhere_query_condition_cache = true;
     bool allow_spreading_small_read = true;
     bool no_rows_needed = false;
+
+    std::shared_ptr<const PrewhereSizing> prewhere_sizing;
 
     LazyMaterializingRowsPtr lazy_materializing_rows;
 
