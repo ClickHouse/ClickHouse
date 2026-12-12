@@ -29,10 +29,15 @@ SELECT count(), sum(id) FROM tab WHERE str LIKE '% 34567 %';
 
 SYSTEM FLUSH LOGS query_log;
 
+-- The initial query and the queries of the replicas: a replica of plan-based parallel replicas logs a plan, not the query.
 SELECT
     sum(ProfileEvents['ParallelReplicasUsedCount']) > 0,
     sum(ProfileEvents['TextIndexUsedEmbeddedPostings']) > 0
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - 600 AND (current_database = currentDatabase() OR position(query, currentDatabase()) > 0) AND query LIKE '%SELECT%tab%hasAnyTokens%' AND type IN ('QueryFinish', 'ExceptionWhileProcessing');
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
+    AND initial_query_id IN (
+        SELECT query_id FROM system.query_log
+        WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase() AND is_initial_query
+            AND query LIKE '%SELECT%tab%hasAnyTokens%' AND type IN ('QueryFinish', 'ExceptionWhileProcessing'));
 
 DROP TABLE tab;
