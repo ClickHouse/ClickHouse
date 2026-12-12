@@ -117,7 +117,7 @@ IMergeTreeReader::IMergeTreeReader(
 
     for (const auto & column : getColumns())
     {
-        requested_nested_leaf_dropped.push_back(alter_conversions && isNestedLeafDropped(column));
+        requested_nested_leaf_dropped.push_back(alter_conversions && isRequestedSubcolumnOfDroppedLeaf(column));
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
         auto & serialization = column_and_serialization_in_part.serialization;
@@ -252,6 +252,19 @@ bool IMergeTreeReader::isColumnOrNestedLeafDropped(const NameAndTypePair & colum
 {
     bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
     return alter_conversions->isColumnDropped(column.getNameInStorage(), share_nested) || isNestedLeafDropped(column);
+}
+
+bool IMergeTreeReader::isRequestedSubcolumnOfDroppedLeaf(const NameAndTypePair & column) const
+{
+    if (!column.isSubcolumn())
+        return false;
+
+    /// The drop is recorded under the name the leaf has in the part, so a renamed leaf is looked up by its old name.
+    auto leaf_name = column.getNameInStorage();
+    if (alter_conversions->isColumnRenamed(leaf_name))
+        leaf_name = alter_conversions->getColumnOldName(leaf_name);
+
+    return alter_conversions->isColumnDropped(leaf_name, (*storage_settings)[MergeTreeSetting::share_nested_offsets]);
 }
 
 bool IMergeTreeReader::isNestedLeafDropped(const NameAndTypePair & column) const

@@ -255,6 +255,9 @@ protected:
     /// of its parent. alter_conversions must not be null.
     [[nodiscard]] bool isColumnOrNestedLeafDropped(const NameAndTypePair & column) const;
 
+    /// A subcolumn (`n.d.size0`) of a leaf dropped under its name in the part. alter_conversions must not be null.
+    [[nodiscard]] bool isRequestedSubcolumnOfDroppedLeaf(const NameAndTypePair & column) const;
+
     /// The `Nested` leaf check of `isColumnOrNestedLeafDropped` alone. alter_conversions must not be null.
     [[nodiscard]] bool isNestedLeafDropped(const NameAndTypePair & column) const;
 
