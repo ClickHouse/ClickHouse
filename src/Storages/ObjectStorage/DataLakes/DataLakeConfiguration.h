@@ -302,9 +302,10 @@ public:
             BaseStorageConfiguration::check(context);
     }
 
-    std::optional<ColumnsDescription> tryGetTableStructureFromMetadata(ContextPtr local_context) const override
+    std::optional<ColumnsDescription>
+    tryGetTableStructureFromMetadata(ContextPtr local_context, const std::optional<FormatSettings> & format_settings) const override
     {
-        if (auto schema = getMetadata()->getTableSchema(local_context); !schema.empty())
+        if (auto schema = getMetadata()->getTableSchemaForFormatSettings(local_context, format_settings); !schema.empty())
         {
             validateLakeSchemaColumnNames(schema, DataLakeMetadata::name);
             return ColumnsDescription(std::move(schema));

@@ -4,6 +4,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <IO/ReadHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
+#include <Storages/ObjectStorage/DataLakes/HudiAvroSchema.h>
 #include <Storages/ObjectStorage/DataLakes/HudiMetadata.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <base/find_symbols.h>
@@ -13,6 +14,7 @@
 #include <Common/Hex.h>
 #include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/re2.h>
 
@@ -27,12 +29,16 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <Formats/FormatFactory.h>
+#include <IO/ReadBufferFromString.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <QueryPipeline/QueryPipeline.h>
 #endif
 
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -253,16 +259,14 @@ std::optional<std::unordered_map<String, String>> parseJavaProperties(std::strin
     return properties;
 }
 
-/// The timeline Hudi reads, chosen by `hoodie.timeline.layout.version` of `hoodie.properties`, else of its backup.
-/// Nothing if neither is readable or the version is absent.
-std::optional<ActiveTimeline> getActiveTimeline(
+/// `hoodie.properties`, or its backup when it cannot be read. Nothing if neither is readable.
+std::optional<std::unordered_map<String, String>> readTableProperties(
     std::optional<RelativePathWithMetadata> & properties_file,
     std::optional<RelativePathWithMetadata> & backup_file,
     const ObjectStoragePtr & object_storage,
     const ContextPtr & context,
     const LoggerPtr & log)
 {
-    std::optional<std::unordered_map<String, String>> properties;
     for (auto * file : {&properties_file, &backup_file})
     {
         if (!*file)
@@ -270,26 +274,41 @@ std::optional<ActiveTimeline> getActiveTimeline(
         auto buf = createReadBuffer(**file, object_storage, context, log);
         String content;
         readStringUntilEOF(content, *buf);
-        properties = parseJavaProperties(content);
-        if (properties)
-            break;
+        if (auto properties = parseJavaProperties(content))
+            return properties;
     }
-    if (!properties)
-        return std::nullopt;
+    return std::nullopt;
+}
 
-    auto layout = properties->find("hoodie.timeline.layout.version");
-    if (layout == properties->end())
+/// The timeline Hudi reads, chosen by `hoodie.timeline.layout.version`. Nothing if the version is absent.
+std::optional<ActiveTimeline> getActiveTimeline(const std::unordered_map<String, String> & properties)
+{
+    auto layout = properties.find("hoodie.timeline.layout.version");
+    if (layout == properties.end())
         return std::nullopt;
     if (layout->second == "0" || layout->second == "1")
         return ActiveTimeline{".hoodie", false, {}};
     if (layout->second != "2")
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unsupported Hudi timeline layout version {}", layout->second);
 
-    if (auto path = properties->find("hoodie.timeline.path"); path != properties->end() && path->second != "timeline")
+    if (auto path = properties.find("hoodie.timeline.path"); path != properties.end() && path->second != "timeline")
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED, "Reading a Hudi table with a custom hoodie.timeline.path ('{}') is not supported", path->second);
-    auto history = properties->find("hoodie.timeline.history.path");
-    return ActiveTimeline{".hoodie/timeline", true, ".hoodie/timeline/" + (history == properties->end() ? "history" : history->second)};
+    auto history = properties.find("hoodie.timeline.history.path");
+    return ActiveTimeline{".hoodie/timeline", true, ".hoodie/timeline/" + (history == properties.end() ? "history" : history->second)};
+}
+
+Poco::JSON::Object::Ptr readJSONInstant(
+    RelativePathWithMetadata & instant, const ObjectStoragePtr & object_storage, const ContextPtr & context, const LoggerPtr & log)
+{
+    auto buf = createReadBuffer(instant, object_storage, context, log);
+    String content;
+    readStringUntilEOF(content, *buf);
+    Poco::JSON::Parser parser;
+    auto json = parser.parse(content);
+    if (json.type() != typeid(Poco::JSON::Object::Ptr))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Hudi instant {} is not a JSON object", instant.relative_path);
+    return json.extract<Poco::JSON::Object::Ptr>();
 }
 
 void collectReplacedFileGroups(
@@ -355,14 +374,7 @@ void collectReplacedFileGroups(
     }
     else
     {
-        auto buf = createReadBuffer(instant, object_storage, context, log);
-        String content;
-        readStringUntilEOF(content, *buf);
-        Poco::JSON::Parser parser;
-        auto json = parser.parse(content);
-        if (json.type() != typeid(Poco::JSON::Object::Ptr))
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Hudi instant {} is not a JSON object", instant.relative_path);
-        const auto & root = json.extract<Poco::JSON::Object::Ptr>();
+        const auto root = readJSONInstant(instant, object_storage, context, log);
         /// An absent or null field means that nothing is replaced.
         if (root->has("partitionToReplaceFileIds") && !root->isNull("partitionToReplaceFileIds"))
         {
@@ -385,6 +397,102 @@ void collectReplacedFileGroups(
 
     LOG_TRACE(log, "Hudi instant {} replaces {} file groups", instant.relative_path, num_replaced);
 }
+
+#if USE_AVRO && USE_PARQUET
+Exception unexpectedExtraMetadata(const RelativePathWithMetadata & instant)
+{
+    return Exception(ErrorCodes::INCORRECT_DATA, "Unexpected type of extraMetadata in Hudi instant {}", instant.relative_path);
+}
+
+String readSchemaOfJSONCommit(
+    RelativePathWithMetadata & instant, const ObjectStoragePtr & object_storage, const ContextPtr & context, const LoggerPtr & log)
+{
+    const auto root = readJSONInstant(instant, object_storage, context, log);
+    /// An absent or null field means that the commit has no schema.
+    if (!root->has("extraMetadata") || root->isNull("extraMetadata"))
+        return {};
+    auto extra_metadata = root->getObject("extraMetadata");
+    if (!extra_metadata)
+        throw unexpectedExtraMetadata(instant);
+    return extra_metadata->optValue<String>("schema", {});
+}
+
+/// `extraMetadata.schema` of a completed commit: the Avro schema of the table after this commit. Empty without one.
+String readSchemaOfCommit(
+    RelativePathWithMetadata & instant, const ObjectStoragePtr & object_storage, const ContextPtr & context, const LoggerPtr & log)
+{
+    /// Hudi reads an empty instant as empty metadata.
+    if (instant.metadata && instant.metadata->is_size_known && instant.metadata->size_bytes == 0)
+        return {};
+    /// Only a layout 2 instant with a completion time is Avro, the others are JSON.
+    if (!instant.getFileName().contains('_'))
+        return readSchemaOfJSONCommit(instant, object_storage, context, log);
+
+    String schema;
+    /// NOLINTBEGIN(clang-analyzer-core.uninitialized.UndefReturn)
+    /// A false positive on the `*std::any_cast` of `avro::GenericDatum::value`.
+    Iceberg::forEachAvroEntry(
+        instant.relative_path,
+        object_storage,
+        context,
+        "HudiMetadata",
+        [&](const avro::GenericDatum & datum)
+        {
+            const auto & record = datum.value<avro::GenericRecord>();
+            if (!record.hasField("extraMetadata"))
+                return;
+            const auto & field = record.field("extraMetadata");
+            if (field.type() == avro::AVRO_NULL)
+                return;
+            if (field.type() != avro::AVRO_MAP)
+                throw unexpectedExtraMetadata(instant);
+            for (const auto & [key, value] : field.value<avro::GenericMap>().value())
+            {
+                if (key != "schema")
+                    continue;
+                if (value.type() != avro::AVRO_STRING)
+                    throw unexpectedExtraMetadata(instant);
+                schema = value.value<std::string>();
+            }
+        });
+    /// NOLINTEND(clang-analyzer-core.uninitialized.UndefReturn)
+    return schema;
+}
+
+/// As Hudi does, the partition columns that `hoodie.datasource.write.drop.partition.columns` leaves out are added as strings.
+/// Only with a hive-style partitioning: once the table has base files, such a column is read from the names of their
+/// directories.
+void addDroppedPartitionColumns(
+    NamesAndTypesList & columns, const std::unordered_map<String, String> & properties, const String & table_path)
+{
+    auto drop_partition_columns = properties.find("hoodie.datasource.write.drop.partition.columns");
+    if (drop_partition_columns == properties.end() || Poco::toLower(drop_partition_columns->second) != "true")
+        return;
+    auto hive_style_partitioning = properties.find("hoodie.datasource.write.hive_style_partitioning");
+    if (hive_style_partitioning == properties.end() || Poco::toLower(hive_style_partitioning->second) != "true")
+        return;
+    auto partition_fields = properties.find("hoodie.table.partition.fields");
+    if (partition_fields == properties.end())
+        return;
+
+    Strings fields;
+    splitInto<','>(fields, partition_fields->second);
+    Names partition_columns;
+    for (const auto & field : fields)
+        if (!field.empty())
+            partition_columns.push_back(field.substr(0, field.find(':')));
+
+    auto missing = std::ranges::count_if(partition_columns, [&](const String & name) { return !columns.contains(name); });
+    if (missing == 0)
+        return;
+    if (missing != std::ssize(partition_columns))
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA, "Only some of the partition columns of Hudi table {} are in the schema of its commit", table_path);
+    for (const auto & name : partition_columns)
+        columns.emplace_back(name, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
+}
+
+#endif
 
 /// The files of the latest snapshot of the timeline history: the manifest named by `_version_`, else the newest one, as
 /// Hudi reads it. The other files in `history_path` are superseded by a compaction of the history or not committed.
@@ -597,8 +705,8 @@ Strings HudiMetadata::getDataFilesImpl(const ContextPtr & local_context) const
     /// A completed `replacecommit` (insert_overwrite, clustering) removes file groups, whose files stay on
     /// storage until the cleaner deletes them.
     std::optional<ActiveTimeline> timeline;
-    if (properties_file || backup_file)
-        timeline = getActiveTimeline(properties_file, backup_file, object_storage, local_context, log);
+    if (auto properties = readTableProperties(properties_file, backup_file, object_storage, local_context, log))
+        timeline = getActiveTimeline(*properties);
     if (!timeline && !instants.empty())
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
@@ -763,6 +871,117 @@ HudiMetadata::HudiMetadata(ObjectStoragePtr object_storage_, StorageObjectStorag
     , table_path(configuration_->getPathForRead().path)
     , format(configuration_->format)
 {
+}
+
+NamesAndTypesList HudiMetadata::getTableSchema(ContextPtr local_context) const
+{
+    return getTableSchemaForFormatSettings(local_context, std::nullopt);
+}
+
+/// The structure of a table that has base files is inferred from one of them, so nothing is returned for it. Without a
+/// base file, the schema is the one of the latest completed commit that has one, then `hoodie.table.create.schema`, as in
+/// Hudi. A view created before the first base file reads it with the types of this schema. The inference uses
+/// `format_settings`, so that the same format settings apply before and after the first base file is written.
+NamesAndTypesList
+HudiMetadata::getTableSchemaForFormatSettings(ContextPtr local_context, const std::optional<FormatSettings> & format_settings) const
+{
+#if USE_AVRO && USE_PARQUET
+    if (!getDataFiles(nullptr, local_context).empty())
+        return {};
+
+    auto log = getLogger("HudiMetadata");
+    std::optional<RelativePathWithMetadata> properties_file;
+    std::optional<RelativePathWithMetadata> backup_file;
+    std::vector<RelativePathWithMetadata> instants;
+    listFiles(
+        *object_storage,
+        table_path,
+        ".hoodie/",
+        [&](const RelativePathWithMetadata & object)
+        {
+            const String & key = object.relative_path;
+            if (!key.starts_with(table_path))
+                return false;
+            std::string_view path_in_table = std::string_view(key).substr(table_path.size());
+            std::string_view directory = directoryInTable(key, table_path);
+            if (path_in_table == ".hoodie/hoodie.properties")
+            {
+                properties_file.emplace(object);
+                return false;
+            }
+            if (path_in_table == ".hoodie/hoodie.properties.backup")
+            {
+                backup_file.emplace(object);
+                return false;
+            }
+            if (directory == ".hoodie" || directory == ".hoodie/timeline")
+                instants.push_back(object);
+            return false;
+        });
+
+    auto properties = readTableProperties(properties_file, backup_file, object_storage, local_context, log);
+    if (!properties)
+        return {};
+    auto timeline = getActiveTimeline(*properties);
+    if (!timeline)
+        return {};
+    /// The types are the ones of the Parquet reader, so they are given only to a table whose base files are Parquet files
+    /// and that is read as such. Hudi reads the format of the base files from `hoodie.table.base.file.format`, then from its
+    /// former name, and Parquet is the default.
+    auto declared_format = properties->find("hoodie.table.base.file.format");
+    if (declared_format == properties->end())
+        declared_format = properties->find("hoodie.table.ro.file.format");
+    const String base_file_format = declared_format == properties->end() ? "parquet" : declared_format->second;
+    if (Poco::toLower(base_file_format) != "parquet" || Poco::toLower(format) != "parquet")
+        return {};
+
+    /// Requested time -> completed commit, the latest first. Hudi compares the requested times as strings. A time has 14
+    /// digits, to the second, or 17 digits, to the millisecond.
+    std::map<String, RelativePathWithMetadata *, std::greater<>> commits;
+    for (auto & instant : instants)
+    {
+        if (directoryInTable(instant.relative_path, table_path) != timeline->directory)
+            continue;
+        const String file_name = instant.getFileName();
+        auto completed = parseCompletedInstantName(file_name, timeline->layout_2);
+        if (!completed || (completed->action != "commit" && completed->action != "deltacommit" && completed->action != "replacecommit"))
+            continue;
+        commits.emplace(String(completed->requested), &instant);
+    }
+
+    String schema;
+    for (const auto & [requested, commit] : commits)
+    {
+        schema = readSchemaOfCommit(*commit, object_storage, local_context, log);
+        if (!schema.empty())
+            break;
+    }
+    if (auto created = properties->find("hoodie.table.create.schema"); schema.empty() && created != properties->end())
+        schema = created->second;
+    if (schema.empty())
+        return {};
+
+    /// As Hudi does, the meta fields come first.
+    static constexpr std::string_view meta_fields[]
+        = {"_hoodie_commit_time", "_hoodie_commit_seqno", "_hoodie_record_key", "_hoodie_partition_path", "_hoodie_file_name"};
+    NamesAndTypesList columns;
+    auto populate_meta_fields = properties->find("hoodie.populate.meta.fields");
+    const bool has_meta_fields = populate_meta_fields == properties->end() || Poco::toLower(populate_meta_fields->second) == "true";
+    if (has_meta_fields)
+        for (const auto & field : meta_fields)
+            columns.emplace_back(String(field), make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
+    auto data_columns = getColumnsOfHudiAvroSchema(schema, table_path, format_settings, local_context);
+    addDroppedPartitionColumns(data_columns, *properties, table_path);
+    for (auto & column : data_columns)
+        if (!has_meta_fields || !std::ranges::contains(meta_fields, column.name))
+            columns.push_back(std::move(column));
+    return columns;
+#else
+    /// A commit can be an Avro file, and the types of a table are the ones of the Parquet reader.
+    UNUSED(local_context);
+    UNUSED(format_settings);
+    return {};
+#endif
 }
 
 Strings HudiMetadata::getDataFiles(const ActionsDAG *, const ContextPtr & local_context) const

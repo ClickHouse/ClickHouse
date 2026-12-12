@@ -21,7 +21,9 @@ public:
 
     HudiMetadata(ObjectStoragePtr object_storage_, StorageObjectStorageConfigurationPtr configuration_, ContextPtr context_);
 
-    NamesAndTypesList getTableSchema(ContextPtr /*local_context*/) const override { return {}; }
+    NamesAndTypesList getTableSchema(ContextPtr local_context) const override;
+    NamesAndTypesList
+    getTableSchemaForFormatSettings(ContextPtr local_context, const std::optional<FormatSettings> & format_settings) const override;
 
     bool operator ==(const IDataLakeMetadata & other) const override
     {
