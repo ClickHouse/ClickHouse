@@ -526,7 +526,8 @@ REGISTER_FUNCTION(Array)
     FunctionDocumentation::Description description = R"(
 Creates an array from the function arguments.
 
-The arguments should be constants and have types that share a common supertype.
+The arguments should be constants. If their types share a common supertype, it becomes the type of the array elements.
+Otherwise the elements have the [`Variant`](/reference/data-types/variant) type, unless the setting [`use_variant_as_common_type`](/reference/settings/session-settings/use-variant#use_variant_as_common_type) is disabled, in which case an exception is thrown.
 At least one argument must be passed, because otherwise it isn't clear which type of array to create.
 This means that you can't use this function to create an empty array. To do so, use the `emptyArray*` function.
 
@@ -546,7 +547,7 @@ SELECT array(toInt32(1), toUInt16(2), toInt8(3)) AS a, toTypeName(a)
 │ [1,2,3] │ Array(Int32)  │
 └─────────┴───────────────┘
     )"},
-    {"Invalid usage", R"(
+    {"Arguments without a common supertype", R"(
 SELECT array(toInt32(5), toDateTime('1998-06-16'), toInt8(5)) AS a, toTypeName(a)
     )",
 R"(
