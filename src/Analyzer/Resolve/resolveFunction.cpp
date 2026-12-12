@@ -1687,8 +1687,20 @@ NO_INLINE bool QueryAnalyzer::isResolvedIntoOneNode(const QueryTreeNodePtr & exp
             if (!isLambdaCall(*function, scope))
                 return true;
 
-            /// A SQL user defined function is not followed.
+            /** A SQL user defined function is not followed. An alias of a lambda is followed to the lambda:
+              *
+              * WITH (x -> x) AS g, g AS h, ((x, y) -> sum(x) + y) AS f SELECT f(untuple((h(number), toUInt64(if(isNullable(number), '1', 'invalid')))))
+              * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+              */
             const auto * lambda = find_alias(function->getFunctionName(), IdentifierLookupContext::FUNCTION);
+            while (lambda && followed_nodes < max_followed_nodes)
+            {
+                const auto * lambda_identifier = lambda->as<IdentifierNode>();
+                if (!lambda_identifier || !lambda_identifier->getIdentifier().isShort())
+                    break;
+                lambda = find_alias(lambda_identifier->getIdentifier().getFullName(), IdentifierLookupContext::FUNCTION);
+                ++followed_nodes;
+            }
             const auto * lambda_node = lambda ? lambda->as<LambdaNode>() : nullptr;
             if (!lambda_node)
                 return false;

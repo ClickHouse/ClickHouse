@@ -118,3 +118,44 @@ a call of a lambda as an element of untuple
 2
 4
 \N
+an alias defined inside of a nested lambda in a named APPLY lambda
+0
+2
+4
+6
+0
+2
+4
+6
+an alias of an alias of a lambda in a named APPLY lambda
+10
+11
+12
+33
+10
+11
+12
+33
+a lambda with an array argument in another element of a named APPLY lambda
+10
+11
+12
+33
+a call of an alias of a lambda as an element of untuple
+1
+2
+3
+4
+1
+2
+3
+4
+a list-form COLUMNS of lambda arguments
+0
+2
+4
+\N
+0
+2
+4
+\N

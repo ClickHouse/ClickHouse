@@ -44,6 +44,9 @@
 #include <Common/NamePrompter.h>
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Common/iota.h>
@@ -63,7 +66,6 @@
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/TypeTree.h>
@@ -2760,7 +2762,8 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveQualifiedMatcher(Qu
 QueryTreeNodePtr createProjectionForUsing(const ColumnNode & using_column_node, JoinKind join_kind, IdentifierResolveScope & scope, std::optional<JoinTableSide> preserved_side);
 
 /// Resolve non qualified matcher, using scope join tree node.
-QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope)
+QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
+    QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope, std::optional<size_t> only_column_identifier)
 {
     auto & matcher_node_typed = matcher_node->as<MatcherNode &>();
     chassert(matcher_node_typed.isUnqualified());
@@ -2798,6 +2801,8 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
     if (matcher_node_typed.getMatcherType() == MatcherNodeType::COLUMNS_LIST)
     {
         auto identifiers = matcher_node_typed.getColumnsIdentifiers();
+        if (only_column_identifier)
+            identifiers = Identifiers{identifiers.at(*only_column_identifier)};
         result.reserve(identifiers.size());
 
         /// Old-analyzer parity: under two or more JOINs a list-form `COLUMNS` item keeps the written
@@ -3346,7 +3351,8 @@ ProjectionNames QueryAnalyzer::resolveColumnTransformer(
     const String & column_name,
     QueryTreeNodePtr & node,
     IdentifierResolveScope & scope,
-    ExpressionArgumentResolver resolve_node_before_aggregation)
+    ExpressionArgumentResolver resolve_node_before_aggregation,
+    const QueryTreeNodePtr & lambda_expression_with_aliases)
 {
     if (auto * replace_transformer = transformer->as<ReplaceColumnTransformerNode>())
     {
@@ -3362,7 +3368,7 @@ ProjectionNames QueryAnalyzer::resolveColumnTransformer(
         auto lambda_expression_to_resolve = expression_node->clone();
         auto & lambda_scope = createIdentifierResolveScope(lambda_expression_to_resolve, /*parent_scope=*/&scope);
         lambda_scope.resolve_expression_argument_before_aggregation = std::move(resolve_node_before_aggregation);
-        auto projection_names = resolveLambda(expression_node, lambda_expression_to_resolve, {node}, lambda_scope);
+        auto projection_names = resolveLambda(expression_node, lambda_expression_to_resolve, {node}, lambda_scope, lambda_expression_with_aliases);
 
         node = lambda_expression_to_resolve->as<LambdaNode &>().getExpression();
         return projection_names;
@@ -3395,145 +3401,6 @@ ProjectionNames QueryAnalyzer::resolveColumnTransformer(
         scope.scope_node->formatASTForErrorMessage());
 }
 
-namespace
-{
-
-/// Collects the nodes with aliases in the expression that are visible in its scope, the same as `QueryExpressionsAliasVisitor`:
-/// an alias inside of a lambda or a subquery belongs to its own scope.
-void collectAliasDefinitions(const QueryTreeNodePtr & expression, std::unordered_map<std::string, QueryTreeNodePtr> & definitions)
-{
-    VectorWithMemoryTracking<QueryTreeNodePtr> nodes_to_visit{expression};
-    while (!nodes_to_visit.empty())
-    {
-        auto node = std::move(nodes_to_visit.back());
-        nodes_to_visit.pop_back();
-
-        if (node->hasAlias())
-            definitions.emplace(node->getAlias(), node);
-
-        auto node_type = node->getNodeType();
-        if (node_type == QueryTreeNodeType::LAMBDA || node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
-            continue;
-
-        for (const auto & child : node->getChildren())
-            if (child)
-                nodes_to_visit.push_back(child);
-    }
-}
-
-/// The names that an expression can refer to.
-struct ReferencedNames
-{
-    /// The first parts of the identifiers (also of the qualified matchers and of the identifiers in `COLUMNS`).
-    /// They can name any alias.
-    std::unordered_set<std::string> identifiers;
-
-    /// The names of the functions. They can name only an alias of a lambda: `plus` in `n + 1` does not refer
-    /// to `... AS plus`.
-    std::unordered_set<std::string> functions;
-};
-
-/// Collects the names that the expression can refer to. The names hidden by the arguments of the lambdas and by the aliases
-/// of the subqueries are not collected inside of them. The other names inside of the subqueries are collected,
-/// even if they are hidden there by the columns of their tables.
-void collectReferencedNames(const IQueryTreeNode * expression, ReferencedNames & names)
-{
-    using HiddenNames = std::shared_ptr<const std::unordered_set<std::string>>;
-    VectorWithMemoryTracking<std::pair<const IQueryTreeNode *, HiddenNames>> nodes_to_visit;
-    nodes_to_visit.emplace_back(expression, std::make_shared<const std::unordered_set<std::string>>());
-
-    while (!nodes_to_visit.empty())
-    {
-        auto [node, hidden_names] = std::move(nodes_to_visit.back());
-        nodes_to_visit.pop_back();
-
-        auto add_name = [&](std::unordered_set<std::string> & to, const std::string & name)
-        {
-            if (!hidden_names->contains(name))
-                to.insert(name);
-        };
-
-        if (const auto * identifier_node = node->as<IdentifierNode>())
-        {
-            add_name(names.identifiers, identifier_node->getIdentifier().getParts().front());
-        }
-        else if (const auto * function_node = node->as<FunctionNode>())
-        {
-            add_name(names.functions, function_node->getFunctionName());
-        }
-        else if (const auto * matcher_node = node->as<MatcherNode>())
-        {
-            if (matcher_node->isQualified())
-                add_name(names.identifiers, matcher_node->getQualifiedIdentifier().getParts().front());
-            if (matcher_node->getMatcherType() == MatcherNodeType::COLUMNS_LIST)
-                for (const auto & column_identifier : matcher_node->getColumnsIdentifiers())
-                    add_name(names.identifiers, column_identifier.getParts().front());
-        }
-        else if (const auto * lambda_node = node->as<LambdaNode>())
-        {
-            auto names_in_lambda = std::make_shared<std::unordered_set<std::string>>(*hidden_names);
-            for (const auto & argument_name : lambda_node->getArguments().getNames())
-                names_in_lambda->insert(argument_name);
-            hidden_names = std::move(names_in_lambda);
-        }
-        else if (node->getNodeType() == QueryTreeNodeType::QUERY)
-        {
-            std::unordered_map<std::string, QueryTreeNodePtr> aliases_in_query;
-            for (const auto & child : node->getChildren())
-                if (child)
-                    collectAliasDefinitions(child, aliases_in_query);
-
-            auto names_in_query = std::make_shared<std::unordered_set<std::string>>(*hidden_names);
-            for (const auto & [alias, _] : aliases_in_query)
-                names_in_query->insert(alias);
-            hidden_names = std::move(names_in_query);
-        }
-
-        for (const auto & child : node->getChildren())
-            if (child)
-                nodes_to_visit.emplace_back(child.get(), hidden_names);
-    }
-}
-
-/// The nodes with aliases in the siblings of the element that the element can refer to, and the ones that they can refer to
-/// in turn. The other aliases of the siblings do not matter for the element.
-QueryTreeNodes collectAliasDefinitionsOfSiblingsUsedBy(const QueryTreeNodePtr & element, const QueryTreeNodes & siblings)
-{
-    std::unordered_map<std::string, QueryTreeNodePtr> definitions_of_siblings;
-    for (const auto & sibling : siblings)
-        collectAliasDefinitions(sibling, definitions_of_siblings);
-
-    QueryTreeNodes used_definitions;
-    if (definitions_of_siblings.empty())
-        return used_definitions;
-
-    std::unordered_set<const IQueryTreeNode *> used_definition_nodes;
-    VectorWithMemoryTracking<const IQueryTreeNode *> expressions_to_visit{element.get()};
-    while (!expressions_to_visit.empty())
-    {
-        const auto * expression = expressions_to_visit.back();
-        expressions_to_visit.pop_back();
-
-        ReferencedNames names;
-        collectReferencedNames(expression, names);
-
-        for (const auto & [alias, definition] : definitions_of_siblings)
-        {
-            bool is_used = names.identifiers.contains(alias)
-                || (definition->getNodeType() == QueryTreeNodeType::LAMBDA && names.functions.contains(alias));
-            if (is_used && used_definition_nodes.insert(definition.get()).second)
-            {
-                used_definitions.push_back(definition);
-                expressions_to_visit.push_back(definition.get());
-            }
-        }
-    }
-
-    return used_definitions;
-}
-
-}
-
 /** If only one of the nodes that the matched column is resolved into is needed, see `MatchedNodeToResolve`,
   * returns the transformer that makes only this node of it. Otherwise returns the transformer itself.
   *
@@ -3549,6 +3416,7 @@ QueryTreeNodePtr QueryAnalyzer::tryGetTransformerOfNeededNode(
     const String & column_name,
     bool is_last_transformer,
     MatchedNodeToResolve * node_to_resolve,
+    QueryTreeNodePtr & lambda_expression_with_aliases,
     IdentifierResolveScope & scope)
 {
     if (!node_to_resolve || !is_last_transformer || node_to_resolve->nodes_count < 2)
@@ -3574,72 +3442,21 @@ QueryTreeNodePtr QueryAnalyzer::tryGetTransformerOfNeededNode(
 
     /// The argument of the lambda hides the functions with its name.
     for (const auto & argument_name : lambda.getArguments().getNames())
-        if (argument_name == "untuple" || argument_name == "tuple" || argument_name == "tupleElement")
+        if (argument_name == "untuple" || argument_name == "tuple")
             return transformer;
 
     auto element = tryGetUntupledElementAsWritten(lambda.getExpression(), node_to_resolve->node, node_to_resolve->nodes_count, scope);
     if (!element)
         return transformer;
 
-    /** The aliases of the lambda are collected from its body, so the aliases of the other elements that the element refers to
-      * are kept in the body, but not the rest of these elements, which can be valid only after the aggregation:
-      * `tupleElement(tuple(e_k, d_1, ..., d_m), 1)`, where `d_i` are the expressions with these aliases.
+    /** The aliases of the lambda are collected from its whole body, as written, while only the element is resolved.
+      * An alias is resolved only where it is used, so the element sees the aliases of the other elements, as it would
+      * in the whole body, but the rest of these elements, which can be valid only after the aggregation, is not resolved:
       *
       * WITH 1000 AS a, ((x, y, z) -> sum(y) + z) AS f SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + 10,
       * toUInt64(if(isNullable(n), '1', 'invalid')))), 'p_')) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
       */
-    const auto & elements = lambda.getExpression()->as<FunctionNode &>().getArguments().getNodes().front()->as<FunctionNode &>().getArguments().getNodes();
-    QueryTreeNodes siblings;
-    for (size_t element_index = 0; element_index < elements.size(); ++element_index)
-        if (element_index != node_to_resolve->node)
-            siblings.push_back(elements[element_index]);
-
-    auto alias_definitions = collectAliasDefinitionsOfSiblingsUsedBy(element, siblings);
-    if (!alias_definitions.empty())
-    {
-        auto tuple_function = std::make_shared<FunctionNode>("tuple");
-        auto & tuple_arguments = tuple_function->getArguments().getNodes();
-        tuple_arguments.push_back(std::move(element));
-        for (const auto & alias_definition : alias_definitions)
-        {
-            if (const auto * lambda_definition = alias_definition->as<LambdaNode>())
-            {
-                /** A lambda is not a value, so it is passed to `arrayMap` with empty arrays, where it can be:
-                  *
-                  * WITH ((x, y) -> sum(y)) AS f SELECT f(* APPLY (n -> untuple((arrayMap((z -> z + n) AS g, [n]), g(10))), 'p_'))
-                  * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
-                  */
-                size_t arguments_count = lambda_definition->getArguments().getNames().size();
-                if (arguments_count == 0)
-                    return transformer;
-
-                auto array_map_function = std::make_shared<FunctionNode>("arrayMap");
-                if (isLambdaCall(*array_map_function, scope))
-                    return transformer;
-
-                auto & array_map_arguments = array_map_function->getArguments().getNodes();
-                array_map_arguments.push_back(alias_definition->clone());
-                for (size_t i = 0; i < arguments_count; ++i)
-                    array_map_arguments.push_back(std::make_shared<ConstantNode>(Array{}, make_intrusive<DataTypeArray>(make_intrusive<DataTypeNothing>())));
-
-                tuple_arguments.push_back(std::move(array_map_function));
-            }
-            else
-            {
-                tuple_arguments.push_back(alias_definition->clone());
-            }
-        }
-
-        auto tuple_element_function = std::make_shared<FunctionNode>("tupleElement");
-        tuple_element_function->getArguments().getNodes().push_back(std::move(tuple_function));
-        tuple_element_function->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(static_cast<UInt64>(1)));
-
-        /// The functions must be the builtin ones, not lambdas with their names.
-        if (isLambdaCall(*tuple_element_function, scope) || isLambdaCall(tuple_element_function->getArguments().getNodes().front()->as<FunctionNode &>(), scope))
-            return transformer;
-
-        element = std::move(tuple_element_function);
-    }
+    lambda_expression_with_aliases = lambda.getExpression();
 
     auto lambda_of_element = apply_transformer->getExpressionNode()->clone();
     lambda_of_element->as<LambdaNode &>().getExpression() = std::move(element);
@@ -3664,6 +3481,22 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
     std::unordered_map<std::string, QueryTreeNodePtr> replace_transformer_mappings;
 
+    /** If only the nodes made of one matched column are needed, a list-form `COLUMNS` resolves only the identifier
+      * of this column: another one can be an argument of a lambda that is valid only after the aggregation:
+      *
+      * WITH ((a, b) -> sum(a) + b) AS f, ((x, y) -> f(COLUMNS(x, y))) AS g SELECT g(number, if(isNullable(number), number, toUInt64('invalid')))
+      * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      */
+    std::optional<size_t> only_column_identifier;
+    if (node_to_resolve && matcher_node_typed.isUnqualified() && matcher_node_typed.getMatcherType() == MatcherNodeType::COLUMNS_LIST)
+        only_column_identifier = node_to_resolve->column;
+
+    /// The index of the matched column among all the columns of the matcher.
+    auto get_matched_column_index = [&](size_t matched_node_index)
+    {
+        return only_column_identifier ? *only_column_identifier : matched_node_index;
+    };
+
     /// The matched expression nodes as they are where the matcher is resolved now.
     auto resolve_matched_expression_nodes = [&]
     {
@@ -3672,7 +3505,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
         if (matcher_node_typed.isQualified())
             matched_expression_nodes_with_names = resolveQualifiedMatcher(matcher_node, scope);
         else
-            matched_expression_nodes_with_names = resolveUnqualifiedMatcher(matcher_node, scope);
+            matched_expression_nodes_with_names = resolveUnqualifiedMatcher(matcher_node, scope, only_column_identifier);
 
         auto * join_tree_scope = findNearestScopeWithNonEmpty(scope, &IdentifierResolveScope::registered_table_expression_nodes);
 
@@ -3772,7 +3605,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
     for (size_t matched_node_index = 0; matched_node_index < matched_expression_nodes_with_names.size(); ++matched_node_index)
     {
-        if (node_to_resolve && matched_node_index != node_to_resolve->column)
+        if (node_to_resolve && get_matched_column_index(matched_node_index) != node_to_resolve->column)
             continue;
 
         auto & [node, column_name] = matched_expression_nodes_with_names[matched_node_index];
@@ -3890,9 +3723,11 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     /// A lambda body can only learn a matched column's name from this map; the FUNCTION branch below also reads its alias.
                     node_to_projection_name.emplace(node, result_projection_names.back());
 
+                    QueryTreeNodePtr lambda_expression_with_aliases;
+                    auto transformer_to_resolve = tryGetTransformerOfNeededNode(
+                        transformer, column_name, is_last_transformer, node_to_resolve, lambda_expression_with_aliases, scope);
                     node_projection_names = resolveColumnTransformer(
-                        tryGetTransformerOfNeededNode(transformer, column_name, is_last_transformer, node_to_resolve, scope),
-                        column_name, node, scope, resolve_node_before_aggregation);
+                        transformer_to_resolve, column_name, node, scope, resolve_node_before_aggregation, lambda_expression_with_aliases);
 
                     /// A lambda that ignores its argument (`x -> 0`, `x -> b + c`) names the result after its body alone, so
                     /// qualifying the matched column would not change that name.
@@ -3970,8 +3805,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
                 replace_transformer_mappings[column_name] = replace_expression;
 
+                QueryTreeNodePtr lambda_expression_with_aliases;
                 node_projection_names = resolveColumnTransformer(
-                    tryGetTransformerOfNeededNode(transformer, column_name, is_last_transformer, node_to_resolve, scope),
+                    tryGetTransformerOfNeededNode(transformer, column_name, is_last_transformer, node_to_resolve, lambda_expression_with_aliases, scope),
                     column_name, node, scope);
                 applied_transformers.push_back(transformer);
 
@@ -4037,7 +3873,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                             {
                                 list->getNodes().push_back(node_list_nodes[i]);
                                 if (matched_column_of_nodes)
-                                    matched_column_of_nodes->push_back(matched_node_index);
+                                    matched_column_of_nodes->push_back(get_matched_column_index(matched_node_index));
                             }
                         }
                         node = node_list_nodes.back();
@@ -4154,7 +3990,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
         {
             list->getNodes().push_back(node);
             if (matched_column_of_nodes)
-                matched_column_of_nodes->push_back(matched_node_index);
+                matched_column_of_nodes->push_back(get_matched_column_index(matched_node_index));
         }
         else
         {
@@ -4556,7 +4392,8 @@ ProjectionName QueryAnalyzer::resolveWindow(QueryTreeNodePtr & node, IdentifierR
 ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_node,
     const QueryTreeNodePtr & lambda_node_to_resolve,
     const QueryTreeNodes & lambda_arguments,
-    IdentifierResolveScope & scope)
+    IdentifierResolveScope & scope,
+    const QueryTreeNodePtr & expression_with_aliases)
 {
     /// The caller sets it for the scope of the lambda. It is used only while the body is resolved,
     /// and what it refers to can live no longer than that.
@@ -4594,7 +4431,15 @@ ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_nod
 
     /// Initialize aliases in lambda scope
     QueryExpressionsAliasVisitor visitor(scope.aliases, scope.context);
-    visitor.visit(lambda_to_resolve.getExpression());
+    if (expression_with_aliases)
+    {
+        auto expression_with_aliases_to_visit = expression_with_aliases->clone();
+        visitor.visit(expression_with_aliases_to_visit);
+    }
+    else
+    {
+        visitor.visit(lambda_to_resolve.getExpression());
+    }
 
     /** Bind lambda arguments to the provided argument nodes.
       * Additionally validate that there are no aliases with same name as lambda arguments.

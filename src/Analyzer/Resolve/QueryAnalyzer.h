@@ -274,7 +274,9 @@ private:
 
     QueryTreeNodesWithNames resolveQualifiedMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope);
 
-    QueryTreeNodesWithNames resolveUnqualifiedMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope);
+    /// If `only_column_identifier` is set, a list-form `COLUMNS` matcher resolves only the identifier with this index.
+    QueryTreeNodesWithNames resolveUnqualifiedMatcher(
+        QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope, std::optional<size_t> only_column_identifier = {});
 
     /// A matched column before the column transformers replaced it.
     struct MatchedColumnBeforeTransformers
@@ -297,16 +299,19 @@ private:
         const String & column_name,
         QueryTreeNodePtr & node,
         IdentifierResolveScope & scope,
-        ExpressionArgumentResolver resolve_node_before_aggregation = {});
+        ExpressionArgumentResolver resolve_node_before_aggregation = {},
+        const QueryTreeNodePtr & lambda_expression_with_aliases = {});
 
     ProjectionNames resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope);
 
     ProjectionName resolveWindow(QueryTreeNodePtr & window_node, IdentifierResolveScope & scope);
 
+    /// If `expression_with_aliases` is set, the aliases of the lambda are collected from it instead of the body.
     ProjectionNames resolveLambda(const QueryTreeNodePtr & lambda_node,
         const QueryTreeNodePtr & lambda_node_to_resolve,
         const QueryTreeNodes & lambda_arguments,
-        IdentifierResolveScope & scope);
+        IdentifierResolveScope & scope,
+        const QueryTreeNodePtr & expression_with_aliases = {});
 
     struct ArgumentsAsWritten;
 
@@ -480,11 +485,14 @@ private:
     MatchedNodeToResolve * matched_node_to_resolve = nullptr;
 
     /// The transformer that makes only the needed node of a matched column, see `MatchedNodeToResolve`, or the transformer itself.
+    /// If it is a lambda whose body is narrowed to the needed node, `lambda_expression_with_aliases` is set to its whole body,
+    /// from which the aliases of the lambda are collected, see `resolveLambda`.
     QueryTreeNodePtr tryGetTransformerOfNeededNode(
         const QueryTreeNodePtr & transformer,
         const String & column_name,
         bool is_last_transformer,
         MatchedNodeToResolve * node_to_resolve,
+        QueryTreeNodePtr & lambda_expression_with_aliases,
         IdentifierResolveScope & scope);
 
     /// Whether the function is replaced with the body of a lambda: of a lambda with this name in the scope,
