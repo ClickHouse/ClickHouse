@@ -105,6 +105,18 @@ ISerialization::KindStack ISerialization::getKindStack(const IColumn & column)
         return kind_stack;
     }
 
+    /// Only a non-native LowCardinality column corresponds to the LOW_CARDINALITY kind.
+    /// A genuine LowCardinality(T) column carries its cardinality in the data type, so its kind is DEFAULT.
+    if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
+    {
+        if (!column_low_cardinality->isNativeLowCardinality())
+        {
+            auto kind_stack = getKindStack(*column_low_cardinality->getDictionary().getNestedColumn());
+            kind_stack.push_back(Kind::LOW_CARDINALITY);
+            return kind_stack;
+        }
+    }
+
     return {Kind::DEFAULT};
 }
 
@@ -120,6 +132,8 @@ String ISerialization::kindToString(ISerialization::Kind kind)
             return "Detached";
         case ISerialization::Kind::REPLICATED:
             return "Replicated";
+        case ISerialization::Kind::LOW_CARDINALITY:
+            return "LowCardinality";
     }
 }
 
@@ -153,6 +167,8 @@ static ISerialization::Kind stringToKind(std::string_view str)
         return ISerialization::Kind::DETACHED;
     else if (str == "Replicated")
         return ISerialization::Kind::REPLICATED;
+    else if (str == "LowCardinality")
+        return ISerialization::Kind::LOW_CARDINALITY;
     /// The name comes from stored data, so an unknown name is a data error.
     throw Exception(ErrorCodes::CORRUPTED_DATA, "Unknown serialization kind '{}'", str);
 }
@@ -178,12 +194,14 @@ bool ISerialization::hasKind(const KindStack & kind_stack, Kind kind)
     return std::find(kind_stack.begin(), kind_stack.end(), kind) != kind_stack.end();
 }
 
-/// The order in which the kinds wrap each other, innermost first: `ColumnSparse` can sit inside
-/// `ColumnReplicated` but not the other way round (see `removeSpecialRepresentations`), and nothing
-/// wraps a `ColumnBLOB`. Not the order of the enum, whose values are part of the Native format.
+/// The order in which the kinds wrap each other, innermost first: a non-native `ColumnLowCardinality`
+/// always wraps the full column directly, `ColumnSparse` can sit inside `ColumnReplicated` but not the
+/// other way round (see `removeSpecialRepresentations`), and nothing wraps a `ColumnBLOB`. Not the
+/// order of the enum, whose values are part of the Native format.
 static constexpr std::array canonical_kind_order
 {
     ISerialization::Kind::DEFAULT,
+    ISerialization::Kind::LOW_CARDINALITY,
     ISerialization::Kind::SPARSE,
     ISerialization::Kind::REPLICATED,
     ISerialization::Kind::DETACHED,
@@ -209,6 +227,12 @@ void ISerialization::checkKindStack(const KindStack & kind_stack, KindSet allowe
 
         ++expected;
     }
+
+    /// Both kinds encode the same full column in their own way, so no writer stacks one over the other.
+    if (hasKind(kind_stack, Kind::LOW_CARDINALITY) && hasKind(kind_stack, Kind::SPARSE))
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Serialization kinds LowCardinality and Sparse cannot be combined in a kind stack");
 
     /// A well-formed stack is checked from the outermost kind, the first one a consumer would have to unwrap.
     for (auto it = kind_stack.rbegin(); it != kind_stack.rend(); ++it)

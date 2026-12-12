@@ -8211,6 +8211,13 @@ IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
         if (!canReadColumnsAhead({column}, getParts()))
             return false;
 
+        /// a `String`/`FixedString` column with automatic `LowCardinality` serialization has no substreams
+        /// of its type on disk, the same check as in `FunctionToSubcolumnsPass`
+        const auto in_storage = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), column);
+        if (in_storage && isStringOrFixedString(in_storage->getTypeInStorage())
+            && data.hasAutomaticLowCardinalitySerialization(in_storage->getNameInStorage(), storage_snapshot))
+            return false;
+
         const auto & type = output_header->getByName(column).type;
         return std::ranges::all_of(subcolumns, [&](const auto & subcolumn)
         {

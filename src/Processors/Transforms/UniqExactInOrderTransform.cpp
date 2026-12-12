@@ -46,7 +46,10 @@ void UniqExactInOrderTransform::consume(Chunk chunk)
         return;
     has_rows = true;
 
-    const ColumnPtr column = chunk.getColumns()[key_position]->convertToFullIfWrapped();
+    /// Also materialize non-native `LowCardinality` columns (automatic `LowCardinality` serialization):
+    /// consecutive chunks can come from parts with and without the encoding, and `compareAt` with the
+    /// last row of the previous chunk requires both columns to have the same representation.
+    const ColumnPtr column = recursiveRemoveNonNativeLowCardinality(chunk.getColumns()[key_position]->convertToFullIfWrapped());
     /// The aggregate function takes the argument without `LowCardinality`, as in the ordinary aggregation.
     const ColumnPtr argument = is_float ? recursiveRemoveLowCardinality(column) : column;
     const IColumn * values = argument.get();

@@ -288,7 +288,28 @@ bool canOptimizeToExpectedSubcolumn(
         return false;
 
     const auto path = tryGetPathOfSubcolumnOfColumn(storage_snapshot, ctx.column.name, subcolumn_name, expected_type);
-    return path && is_expected_subcolumn(*path);
+    if (!path || !is_expected_subcolumn(*path))
+        return false;
+
+    /// A `String`/`FixedString` column stored with automatic (non-native) `LowCardinality`
+    /// serialization is dictionary-encoded, so the substreams of its data type (here the `.size`
+    /// substream) are not on disk and reading the subcolumn would throw.
+    /// The decision cannot be made from the current active parts: a part that encodes the column may
+    /// be committed after the query has been analyzed and still end up in the parts the query reads,
+    /// which would make a valid query throw depending on insert and merge timing. The storage answers
+    /// per column whether such a part can be read at all, which is `true` while the column can still
+    /// be encoded, and depends on the existing parts only once it cannot. The type is checked first,
+    /// because it is the cheaper of the two conditions and automatic `LowCardinality` applies to no
+    /// other type.
+    auto resolved = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), subcolumn_name);
+    if (resolved && isStringOrFixedString(resolved->getTypeInStorage()))
+    {
+        auto storage = getStorageForColumnSource(ctx.column_source);
+        if (storage && storage->hasAutomaticLowCardinalitySerialization(resolved->getNameInStorage(), storage_snapshot))
+            return false;
+    }
+
+    return true;
 }
 
 /// The type of the `size` subcolumn of a String or Nullable(String) column.
