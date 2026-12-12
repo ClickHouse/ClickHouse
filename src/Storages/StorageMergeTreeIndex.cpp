@@ -18,11 +18,11 @@
 #include <Storages/MergeTree/MergeTreeMarksLoader.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Access/Common/AccessFlags.h>
-#include <Storages/getEffectiveRowPolicyFilter.h>
+#include <Access/EnabledRowPolicies.h>
+#include <Common/CurrentThread.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/escapeForFileName.h>
-#include <Common/iota.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -115,19 +115,7 @@ protected:
                 /// according to setting 'primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns'.
                 if (index_position < index_ptr->size())
                 {
-                    auto index_column = index_ptr->at(index_position);
-
-                    /// The index holds the key column in the representation the part was written with, while
-                    /// column_type is the current one. Wrapping or unwrapping LowCardinality on a key column
-                    /// is allowed and does not rewrite parts that already exist.
-                    DataTypePtr index_column_type = removeLowCardinality(column_type);
-                    if (index_column->lowCardinality())
-                        index_column_type = make_intrusive<DataTypeLowCardinality>(index_column_type);
-
-                    if (!index_column_type->equals(*column_type))
-                        index_column = recursiveLowCardinalityTypeConversion(index_column, index_column_type, column_type);
-
-                    result_columns[pos] = std::move(index_column);
+                    result_columns[pos] = index_ptr->at(index_position);
                 }
                 else
                 {
@@ -162,7 +150,7 @@ protected:
                 auto & data = assert_cast<ColumnUInt64 &>(*column).getData();
 
                 data.resize(num_rows);
-                iota(data.data(), data.size(), UInt64{0});
+                std::iota(data.begin(), data.end(), 0);
 
                 result_columns[pos] = std::move(column);
             }
@@ -291,15 +279,14 @@ private:
     size_t part_index = 0;
 };
 
-const ColumnWithTypeAndName StorageMergeTreeIndex::part_name_column{make_intrusive<DataTypeString>(), "part_name"};
-const ColumnWithTypeAndName StorageMergeTreeIndex::mark_number_column{make_intrusive<DataTypeUInt64>(), "mark_number"};
-const ColumnWithTypeAndName StorageMergeTreeIndex::rows_in_granule_column{make_intrusive<DataTypeUInt64>(), "rows_in_granule"};
+const ColumnWithTypeAndName StorageMergeTreeIndex::part_name_column{std::make_shared<DataTypeString>(), "part_name"};
+const ColumnWithTypeAndName StorageMergeTreeIndex::mark_number_column{std::make_shared<DataTypeUInt64>(), "mark_number"};
+const ColumnWithTypeAndName StorageMergeTreeIndex::rows_in_granule_column{std::make_shared<DataTypeUInt64>(), "rows_in_granule"};
 const Block StorageMergeTreeIndex::virtuals_sample_block{part_name_column, mark_number_column, rows_in_granule_column};
 
 StorageMergeTreeIndex::StorageMergeTreeIndex(
     const StorageID & table_id_,
     const StoragePtr & source_table_,
-    const StorageMetadataPtr & source_metadata_snapshot_,
     const ColumnsDescription & columns,
     bool with_marks_,
     bool with_minmax_)
@@ -307,7 +294,6 @@ StorageMergeTreeIndex::StorageMergeTreeIndex(
     , source_table(source_table_)
     , with_marks(with_marks_)
     , with_minmax(with_minmax_)
-    , source_metadata_snapshot(source_metadata_snapshot_)
 {
     const auto * merge_tree = castStorage<MergeTreeData>(source_table, DeferredTable::Load).get();
     if (!merge_tree)
@@ -316,13 +302,15 @@ StorageMergeTreeIndex::StorageMergeTreeIndex(
     data_parts = merge_tree->getDataPartsVectorForInternalUsage();
     std::erase_if(data_parts, [](const MergeTreeData::DataPartPtr & part) { return part->isEmpty(); });
 
-    key_sample_block = std::make_shared<const Block>(source_metadata_snapshot->getPrimaryKey().sample_block);
+    auto primary_key_metadata = merge_tree->getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    key_sample_block = std::make_shared<const Block>(primary_key_metadata->getPrimaryKey().sample_block);
 
     if (with_minmax)
     {
         Block minmax_block;
-        for (const auto & column : MergeTreeData::getMinMaxColumns(*source_metadata_snapshot, merge_tree->getSettings()))
-            minmax_block.insert({nullptr, make_intrusive<DataTypeTuple>(DataTypes{makeNullableSafe(column.type), makeNullableSafe(column.type)}), fmt::format("minmax_{}", column.name)});
+        const auto metadata_snapshot = merge_tree->getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+        for (const auto & column : MergeTreeData::getMinMaxColumns(*metadata_snapshot, merge_tree->getSettings()))
+            minmax_block.insert({nullptr, std::make_shared<DataTypeTuple>(DataTypes{makeNullableSafe(column.type), makeNullableSafe(column.type)}), fmt::format("minmax_{}", column.name)});
         minmax_sample_block = std::make_shared<const Block>(std::move(minmax_block));
     }
 
@@ -335,15 +323,15 @@ StorageMergeTreeIndex::StorageMergeTreeIndex(
 VirtualColumnsDescription StorageMergeTreeIndex::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
 class ReadFromMergeTreeIndex : public SourceStepWithFilter
 {
 public:
-    [[nodiscard]] std::string getName() const override { return "ReadFromMergeTreeIndex"; }
+    std::string getName() const override { return "ReadFromMergeTreeIndex"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
     ReadFromMergeTreeIndex(
@@ -380,7 +368,7 @@ void ReadFromMergeTreeIndex::applyFilters(ActionDAGNodes added_filter_nodes)
     {
         Block block_to_filter
         {
-            { {}, make_intrusive<DataTypeString>(), StorageMergeTreeIndex::part_name_column.name },
+            { {}, std::make_shared<DataTypeString>(), StorageMergeTreeIndex::part_name_column.name },
         };
 
         auto dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &block_to_filter, context);
@@ -399,29 +387,12 @@ void StorageMergeTreeIndex::readImpl(
     size_t /*max_block_size*/,
     size_t /*num_streams*/)
 {
-    /// Resolve the requested names against the schema the index data was taken from in the constructor, not the current
-    /// one: a concurrent `ALTER` could otherwise change which column a dotted name refers to between the two.
-    const auto & storage_columns = source_metadata_snapshot->getColumns();
+    const auto storage_metadata = source_table->getInMemoryMetadataPtr(context, false);
+    const auto & storage_columns = storage_metadata->getColumns();
     Names columns_from_storage;
 
-    /// Classify each requested name in the same order as `MergeTreeIndexSource::generate`, so the access check authorizes
-    /// the column the output is actually computed from. Otherwise an output name that also happens to be a column or
-    /// subcolumn of the source table (e.g. a column literally named `minmax_t`) would authorize that column instead.
-    static constexpr std::string_view minmax_prefix = "minmax_";
     for (const auto & column_name : column_names)
     {
-        /// `minmax_<name>` holds the range of the partition key column (or subcolumn) `<name>`.
-        if (!key_sample_block->has(column_name) && minmax_sample_block && minmax_sample_block->has(column_name)
-            && column_name.starts_with(minmax_prefix))
-        {
-            auto source_column_name = column_name.substr(minmax_prefix.size());
-            if (storage_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, source_column_name))
-            {
-                columns_from_storage.push_back(std::move(source_column_name));
-                continue;
-            }
-        }
-
         if (storage_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name))
         {
             columns_from_storage.push_back(column_name);
@@ -442,16 +413,13 @@ void StorageMergeTreeIndex::readImpl(
     }
 
     auto source_storage_id = source_table->getStorageID();
-
-    /// Column-level grants are tracked against top-level storage columns only, so map any requested
-    /// subcolumns (e.g. `t.a`) to their parent storage column (e.g. `t`).
-    context->checkAccess(
-        AccessType::SELECT,
-        source_storage_id,
-        storage_columns.getColumnNamesForSelectAccessCheck(columns_from_storage, context, source_storage_id));
+    context->checkAccess(AccessType::SELECT, source_storage_id, columns_from_storage);
 
     /// We cannot apply a row policy to granules, but the index leaks keys of the rows it hides
-    if (getEffectiveRowPolicyFilter(*source_table, context))
+    auto row_policy_filter = context->getRowPolicyFilter(
+        source_storage_id.getDatabaseName(), source_storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
+
+    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot read from `mergeTreeIndex` because a row policy is applied on table {}. "
             "Reading the index could violate the row policy",

@@ -28,12 +28,6 @@ namespace ErrorCodes
 namespace
 {
 
-/// The temporary-cache mode is a variant of the bypass in which misses are still cached.
-bool skipCacheOnMiss(const FilesystemCacheSettings & settings)
-{
-    return settings.read_if_exists_otherwise_bypass && !settings.cache_temporarily;
-}
-
 /// Shared zero-copy pread of `[overlap_start, overlap_start + overlap_size)`
 /// (object-local) out of `segment`, appending a single file-level `ChainedBufferNode`
 /// (logical offset `overlap_start + object_file_offset`) to `result`. Opens a fresh
@@ -133,8 +127,7 @@ size_t segmentCommittedEnd(const FileSegment & segment)
 /// Read the part of `sub_in_object` (object-local) that `segment` holds committed into `result`,
 /// via `preadSegmentNode`. Shared by the read buffer and the write buffer's served-prefix read; the
 /// buffer owns exactly one segment - no loop over a holder.
-/// Returns the object-local range it read; empty if none.
-ByteRange readSegmentInto(
+void readSegmentInto(
     ChainedBuffers & result,
     FileSegment & segment,
     ByteRange sub_in_object,
@@ -147,24 +140,23 @@ ByteRange readSegmentInto(
         && state != FileSegmentState::PARTIALLY_DOWNLOADED
         && state != FileSegmentState::PARTIALLY_DOWNLOADED_NO_CONTINUATION
         && state != FileSegmentState::DOWNLOADING)
-        return {};
+        return;
 
     const auto & seg_range = segment.range();
     const size_t seg_left = seg_range.left;
     const size_t downloaded_end = segmentCommittedEnd(segment);
 
     if (downloaded_end <= sub_in_object.offset || seg_left >= sub_in_object.end())
-        return {};
+        return;
 
     const size_t overlap_start = std::max<size_t>(seg_left, sub_in_object.offset);
     const size_t overlap_end = std::min(downloaded_end, sub_in_object.end());
     if (overlap_end <= overlap_start)
-        return {};
+        return;
 
     preadSegmentNode(
         result, segment, overlap_start, overlap_end - overlap_start,
         object_file_offset, local_throttler, anchors);
-    return {overlap_start, overlap_end - overlap_start};
 }
 
 }
@@ -174,14 +166,12 @@ DiskCacheReader::DiskCacheReader(
     ByteRange range_in_file,
     size_t object_file_offset_,
     ThrottlerPtr local_throttler_,
-    ReaderAnchorCache * anchors_,
-    bool counts_hits_)
+    ReaderAnchorCache * anchors_)
     : segment_holder(std::move(segment_holder_))
     , hit_range(range_in_file)
     , object_file_offset(object_file_offset_)
     , local_throttler(std::move(local_throttler_))
     , anchors(anchors_)
-    , counts_hits(counts_hits_)
 {
     chassert(segment_holder && segment_holder->size() == 1);
     /// The hit range (file-space) must fall inside this segment's file-space span.
@@ -209,11 +199,8 @@ ChainedBuffers DiskCacheReader::read(ByteRange subrange)
     chassert(subrange.offset >= object_file_offset);
     ByteRange sub_in_object{subrange.offset - object_file_offset, subrange.size};
 
-    const auto read_range = readSegmentInto(result, segment(), sub_in_object, object_file_offset,
+    readSegmentInto(result, segment(), sub_in_object, object_file_offset,
         local_throttler, anchors);
-    /// The temporary-cache mode does not count a read of a temporary file segment: it leaves the cache at its last release.
-    if (counts_hits || !segment().isTemporary())
-        segment().markRead(read_range.offset, read_range.size);
     return result;
 }
 
@@ -236,9 +223,9 @@ DiskCacheWriter::DiskCacheWriter(
         && aligned_range.end() <= seg_range.right + 1 + object_file_offset);
 }
 
-size_t DiskCacheWriter::write(ChainedBuffers data, const FillRole & role)
+size_t DiskCacheWriter::write(ChainedBuffers data, const Claim & claim)
 {
-    if (skipCacheOnMiss(cache_settings))
+    if (cache_settings.read_if_exists_otherwise_bypass)
         return 0;
 
     /// `FileSegment::range()` is object-local; shift `data` so `ChainedBuffers::copyTo`
@@ -250,15 +237,15 @@ size_t DiskCacheWriter::write(ChainedBuffers data, const FillRole & role)
     const size_t miss_obj_end = miss_obj_off + aligned_range.size;
 
     /// Append append-only at our one segment's live current write offset, never completing it
-    /// here (kept appendable across windows; the role's release / the destructor finalize it). NEVER
+    /// here (kept appendable across windows; the claim's release / the destructor finalize it). NEVER
     /// throws on the soft skips (unclaimed / no-op).
     FileSegment & seg = segment();
     const auto & seg_range = seg.range();
 
-    /// `takeFillRole` is the sole role-acquisition site; `write` never takes one. So a caller reaches
-    /// here only under a held `role` that won this segment's role - assert the caller's proof and the
+    /// `claimLeadRole` is the sole role-acquisition site; `write` never takes one. So a caller reaches
+    /// here only under a held `claim` that won this segment's role - assert the caller's proof and the
     /// live state.
-    chassert(role);
+    chassert(claim);
     chassert(seg.isDownloader());
 
     /// Append-only: start at the live current write offset.
@@ -269,7 +256,7 @@ size_t DiskCacheWriter::write(ChainedBuffers data, const FillRole & role)
         return 0;
 
     /// A gap inside `data` caps the write; the segment stays claimed (partial) for continuation in a
-    /// later call under the same role.
+    /// later call under the same claim.
     const ByteRange target{write_offset, write_end_max - write_offset};
     size_t contiguous = target.size;
     if (auto data_gaps = data.gaps(target); !data_gaps.empty())
@@ -310,20 +297,18 @@ size_t DiskCacheWriter::write(ChainedBuffers data, const FillRole & role)
     }
 
     const bool written_ok = tryWriteToSegment(seg, flat_buf.data(), contiguous, write_offset);
-    /// Keep the segment appendable; the downloader role stays with the open role (its release
+    /// Keep the segment appendable; the downloader role stays with the open claim (its release
     /// finalizes it). Only wake the readers waiting on the committed prefix.
     seg.notifyDownloadProgress();
 
     if (!written_ok)
         return 0;
 
-    /// Only the last run: the executor serves a filled window from the cache before it fills the next one. So when
-    /// a run starts, the earlier runs are served already, and a later read of them (after a seek back) is a reuse.
-    /// A run starts again after a gap at `write_offset`: another writer appended there, and its bytes are a reuse too.
-    if (own_fill.size == 0 || own_fill.end() != write_offset)
-        own_fill = ByteRange{write_offset, contiguous};
-    else
-        own_fill.size += contiguous;
+    /// File-level committed interval.
+    {
+        std::lock_guard lock(committed_mutex);
+        committed_ranges.add(ByteRange{write_offset + object_file_offset, contiguous});
+    }
 
     LOG_TRACE(log, "DiskCacheWriter::write: wrote {} bytes to [{}, {}] at offset {}",
         contiguous, seg_range.left, seg_range.right, write_offset);
@@ -338,49 +323,48 @@ ChainedBuffers DiskCacheWriter::read(ByteRange subrange)
 
     /// Serve an already-committed prefix from this buffer's own segment (a fresh pread reader,
     /// unthrottled, unanchored).
-    const auto read_range = readSegmentInto(result, segment(), sub_in_object, object_file_offset,
+    readSegmentInto(result, segment(), sub_in_object, object_file_offset,
         /*local_throttler=*/nullptr, /*anchors=*/nullptr);
-    markReadFromCache(read_range);
     return result;
 }
 
-void DiskCacheWriter::markReadFromCache(ByteRange range)
+CacheWriter::Lead DiskCacheWriter::claimLeadRole(ByteRange range)
 {
-    if (cache_settings.cache_temporarily && segment().isTemporary())
-        return;
-    const auto [before, after] = range.subtract(own_fill);
-    segment().markRead(before.offset, before.size);
-    segment().markRead(after.offset, after.size);
-}
+    /// `range` is FILE-space, within our one segment. `available` is the committed prefix; for the
+    /// uncommitted tail we either win the role (hold the returned claim, fetch+write it) or a
+    /// concurrent downloader leads it (hold nothing; the caller derives the remainder and waits).
+    Lead lead;
+    lead.available = ByteRange{range.offset, 0};
 
-size_t DiskCacheWriter::committed() const
-{
-    /// The segment's committed prefix in file space (append-only from its start), clamped to our range.
-    /// Reads the segment's live frontier directly - no separate bookkeeping - so it also reflects a
-    /// prefix another downloader committed on the same segment.
-    const size_t seg_committed_file_end = segmentCommittedEnd(segment()) + object_file_offset;
-    return std::clamp(seg_committed_file_end, aligned_range.offset, aligned_range.end());
-}
-
-CacheWriter::FillRole DiskCacheWriter::takeFillRole()
-{
-    /// Our one segment. If it has an uncommitted tail we either win the role (hold the role, fetch+write
-    /// it) or a concurrent downloader leads it (hold nothing; the caller reads `committed()` and waits).
     FileSegment & seg = segment();
-    const size_t seg_file_end = seg.range().right + 1 + object_file_offset;
+    const auto & seg_range = seg.range();
+    const size_t seg_file_lo = seg_range.left + object_file_offset;
+    const size_t seg_file_hi = seg_range.right + 1 + object_file_offset;
+
+    const size_t lo = std::max(range.offset, seg_file_lo);
+    const size_t hi = std::min(range.end(), seg_file_hi);
+    if (lo >= hi)
+        return lead;
 
     if (seg.state() == FileSegmentState::DOWNLOADED)
-        return {};   /// fully cached: readable via committed(), no role
+    {
+        lead.available = ByteRange{lo, hi - lo};   // fully cached: whole overlap readable now, no role
+        return lead;
+    }
 
-    /// The write offset is readable without the role; if it already covers the segment, nothing to fill.
-    if (seg.getCurrentWriteOffset() + object_file_offset >= seg_file_end)
-        return {};
+    /// The write offset is monotonic and readable without the role. If it already covers the overlap,
+    /// the whole range is available now - take NO role, skipping a needless acquire+release.
+    if (seg.getCurrentWriteOffset() + object_file_offset >= hi)
+    {
+        lead.available = ByteRange{lo, hi - lo};
+        return lead;
+    }
 
-    /// Acquire the role for the tail. Never nested (one role per write), so we do not already hold it.
+    /// Acquire the role for the tail. Never nested (one claim per write), so we do not already hold it.
     chassert(!seg.isDownloader());
     const bool won = seg.getOrSetDownloader() == FileSegment::getCallerId();
 
-    /// If we won, release the role on any exit below unless we hand it to the FillRole: a leaked
+    /// If we won, release the role on any exit below unless we hand it to the Claim: a leaked
     /// DOWNLOADING segment aborts the writer's holder dtor and deadlocks a later waitAndRead.
     bool safe_guard_armed = true;
     SCOPE_EXIT({
@@ -398,15 +382,21 @@ CacheWriter::FillRole DiskCacheWriter::takeFillRole()
         }
     });
 
+    /// `cwo` after the role decision: exact if we hold the role, else a lower bound. Shift to file space.
+    const size_t current_write_offset = seg.getCurrentWriteOffset() + object_file_offset;
+    const size_t avail_hi = std::min(hi, current_write_offset);
+    lead.available = ByteRange{lo, avail_hi > lo ? avail_hi - lo : 0};
+    const size_t fetch_lo = std::max(lo, current_write_offset);
+
     if (!won)
-        return {};   /// a concurrent downloader leads the tail: hold nothing, the caller waits on it
+        return lead;   /// a concurrent downloader leads the tail: hold nothing, the caller waits on it
 
-    if (seg.getCurrentWriteOffset() + object_file_offset >= seg_file_end)
-        return {};   /// filled since the pre-check: nothing left (the guard releases the role)
+    if (fetch_lo >= hi)
+        return lead;   /// committed prefix already covers the range: nothing to fill (the guard releases)
 
-    /// Hand the role to the FillRole (disarming the guard). The release captures the segment (a shared
+    /// Hand the role to the Claim (disarming the guard). The release captures the segment (a shared
     /// ref), not the writer.
-    FillRole role = makeFillRole(/*held=*/true, [seg_ptr = segment_holder->getSingleFileSegment(), logger = log]() noexcept
+    lead.claim = makeClaim(/*held=*/true, [seg_ptr = segment_holder->getSingleFileSegment(), logger = log]() noexcept
     {
         chassert(seg_ptr->isDownloader());
         try
@@ -420,7 +410,7 @@ CacheWriter::FillRole DiskCacheWriter::takeFillRole()
         }
     });
     safe_guard_armed = false;
-    return role;
+    return lead;
 }
 
 ChainedBuffers DiskCacheWriter::waitAndRead(ByteRange subrange)
@@ -430,11 +420,11 @@ ChainedBuffers DiskCacheWriter::waitAndRead(ByteRange subrange)
     /// cannot deadlock.
     FileSegment & seg = segment();
     const auto & seg_range = seg.range();
-    const size_t seg_file_begin = seg_range.left + object_file_offset;
-    const size_t seg_file_end = seg_range.right + 1 + object_file_offset;
+    const size_t seg_file_lo = seg_range.left + object_file_offset;
+    const size_t seg_file_hi = seg_range.right + 1 + object_file_offset;
 
-    const size_t lo = std::max(subrange.offset, seg_file_begin);
-    const size_t hi = std::min(subrange.end(), seg_file_end);
+    const size_t lo = std::max(subrange.offset, seg_file_lo);
+    const size_t hi = std::min(subrange.end(), seg_file_hi);
     const auto st = seg.state();
     const bool readable = st == FileSegmentState::DOWNLOADED
         || st == FileSegmentState::PARTIALLY_DOWNLOADED
@@ -462,7 +452,7 @@ bool DiskCacheWriter::tryWriteToSegment(FileSegment & file_segment, char * data,
     /// quota are fail-open; other errors honour `skipCacheOnDiskFailure`.
     try
     {
-        file_segment.write(data, size, offset, /*keep_temporary=*/cache_settings.cache_temporarily);
+        file_segment.write(data, size, offset);
         return true;
     }
     catch (ErrnoException & e)
@@ -497,7 +487,7 @@ DiskCacheReader::~DiskCacheReader()
     /// fresh inserts isn't aged below them. A segment still DOWNLOADING (another thread fills its
     /// tail) is skipped; the fill itself gives it insert priority. The `segment_holder` member then
     /// completes the segment as it is destroyed.
-    if (!served || !segment_holder || !counts_hits)
+    if (!served || !segment_holder)
         return;
     try
     {
@@ -517,6 +507,7 @@ DiskCacheReader::~DiskCacheReader()
 DiskCacheProvider::DiskCacheProvider(
     FileCachePtr cache_,
     const FilesystemCacheSettings & cache_settings_,
+    const String & query_id_,
     ThrottlerPtr local_throttler_,
     std::optional<FileCacheKey> custom_cache_key_,
     std::optional<FileCacheOriginInfo> custom_origin_)
@@ -529,6 +520,9 @@ DiskCacheProvider::DiskCacheProvider(
     /// byte cap an entry count.
     , reader_anchors(CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes=*/16)
 {
+    /// Register a per-query context; null when no download budget is configured
+    /// (`filesystem_cache_max_download_size == 0` / no query limit), the unbounded path.
+    query_context_holder = cache->getQueryContextHolder(query_id_, cache_settings);
 }
 
 /// The disk tier's residency walk. One `resolve` = one cache transaction, no per-call state (shared
@@ -564,11 +558,9 @@ VectorWithMemoryTracking<ICacheProvider::CacheResolution> DiskCacheProvider::res
         ICacheProvider::CacheResolution hit;
         hit.kind = ICacheProvider::CacheResolution::Kind::Hit;
         hit.range = ByteRange{seg_left + object_file_offset, committed_end - seg_left};
-        /// In the temporary-cache mode the reader counts no hit and keeps no open fd: a segment it reads can be
-        /// removed at its last release.
         hit.reader = std::make_unique<DiskCacheReader>(
-            seg_holder, hit.range, object_file_offset, local_throttler,
-            cache_settings.cache_temporarily ? nullptr : &reader_anchors, !cache_settings.cache_temporarily);
+            seg_holder, hit.range, object_file_offset,
+            local_throttler, &reader_anchors);
         out.push_back(std::move(hit));
     };
 
@@ -577,7 +569,7 @@ VectorWithMemoryTracking<ICacheProvider::CacheResolution> DiskCacheProvider::res
     /// the ask. The bypass side never fills, so a miss carries no fill geometry - it only tells
     /// the executor which bytes to read from source. Nothing created/reserved/evicted, so a bypass
     /// read (a merge) never perturbs the cache.
-    if (skipCacheOnMiss(cache_settings))
+    if (!populatesOnMiss())
     {
         auto got_holder = cache->get(
             resolved_key, ask_lo_obj, ask_hi_obj - ask_lo_obj,
@@ -623,14 +615,12 @@ VectorWithMemoryTracking<ICacheProvider::CacheResolution> DiskCacheProvider::res
     /// back whole, virgin territory comes back as demand-shaped segments cut by
     /// the cache's `splitRange` on its own grid - the edge overhang is the
     /// grid rounding `getOrSet` itself applies.
-    CreateFileSegmentSettings create_settings;
-    create_settings.temporary = cache_settings.cache_temporarily;
     auto got_holder = cache->getOrSet(
         resolved_key,
         ask_lo_obj,
         ask_hi_obj - ask_lo_obj,
         object_size,
-        create_settings,
+        CreateFileSegmentSettings{},
         /*file_segments_limit=*/0,
         resolved_origin,
         cache_settings.boundary_alignment);

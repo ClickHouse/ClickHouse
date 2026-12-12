@@ -13,72 +13,19 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Эти настройки доступны в [system.settings](/ru/reference/system-tables/settings) и автоматически генерируются на основе [исходного кода](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## iceberg_insert_commit_retry_initial_backoff_ms {#iceberg_insert_commit_retry_initial_backoff_ms}
+<div id="iceberg_insert_max_bytes_in_data_file">
+  ## iceberg_insert_max_bytes_in_data_file
+</div>
 
-<SettingsInfoBlock type="UInt64" default_value="10" />
+<SettingsInfoBlock type="UInt64" default_value="1073741824" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "10"},{"label": "Новая настройка. Коммит `INSERT` в Iceberg, проигравший конкуренцию параллельному коммиту, повторно выполняется не сразу, а после случайной экспоненциальной задержки."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.9"},{"label": "1073741824"},{"label": "Новая настройка"}]}]} />
 
-Верхняя граница задержки перед первой повторной попыткой `INSERT` в таблицу Iceberg, если коммит проиграл конкуренцию параллельному коммиту.
-Граница удваивается с каждой следующей повторной попыткой вплоть до `iceberg_insert_commit_retry_max_backoff_ms`, а каждая задержка выбирается случайным образом
-в диапазоне от нуля до границы, чтобы пишущие стороны, проигравшие одну и ту же гонку, не повторяли попытку одновременно и снова не сталкивались.
-Задержка выполняется до получения актуальных метаданных, поэтому при большом количестве параллельных пишущих сторон она также ограничивает частоту получения списка содержимого каталога
-метаданных. При значении `0` повторные попытки выполняются без задержки.
+Максимальный размер файла данных Parquet в Iceberg при выполнении операции вставки.
 
-## iceberg_insert_commit_retry_max_backoff_ms {#iceberg_insert_commit_retry_max_backoff_ms}
-
-<SettingsInfoBlock type="UInt64" default_value="5000" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "5000"},{"label": "Новая настройка. Если коммит `INSERT` в Iceberg проигрывает параллельному коммиту, он повторно выполняется не сразу, а после случайной экспоненциальной задержки."}]}]} />
-
-Максимальное значение границы задержки перед повторной попыткой `INSERT` в таблицу Iceberg, если её коммит проиграл параллельному коммиту;
-см. `iceberg_insert_commit_retry_initial_backoff_ms`.
-
-## iceberg_insert_manifest_min_count_to_merge {#iceberg_insert_manifest_min_count_to_merge}
-
-<SettingsInfoBlock type="UInt64" default_value="20" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "20"},{"label": "Новая настройка"}]}]} />
-
-Минимальное количество файлов манифеста в партиции (с учётом нового файла манифеста, создаваемого при `INSERT` в таблицу Iceberg),
-при достижении которого выполняется их слияние. См. [iceberg&#95;insert&#95;merge&#95;manifests](/ru/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests).
-
-## iceberg_insert_manifest_target_size_bytes {#iceberg_insert_manifest_target_size_bytes}
-
-<SettingsInfoBlock type="UInt64" default_value="8388608" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8388608"},{"label": "Новая настройка"}]}]} />
-
-Максимальный суммарный размер файлов манифеста предыдущего снимка, которые включаются в новый файл манифеста при выполнении `INSERT` в
-таблицу Iceberg. См. также
-[iceberg&#95;insert&#95;merge&#95;manifests](/ru/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests).
-
-## iceberg_insert_max_bytes_in_data_file {#iceberg_insert_max_bytes_in_data_file}
-
-<SettingsInfoBlock type="UInt64" default_value="536870912" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "536870912"},{"label": "Приведено в соответствие с документированным значением по умолчанию свойства таблицы Iceberg `write.target-file-size-bytes` (512 МиБ), см. https:\/\/iceberg.apache.org\/docs\/1.5.2\/configuration\/."}]}, {"id": "row-2","items": [{"label": "25.9"},{"label": "1073741824"},{"label": "Новая настройка."}]}]} />
-
-Максимальный размер в байтах файла данных Parquet Iceberg при выполнении операции вставки.
-
-Значение по умолчанию повторяет документированное значение по умолчанию свойства таблицы Iceberg `write.target-file-size-bytes` (512 МиБ),
-см. https://iceberg.apache.org/docs/1.5.2/configuration/. Это ограничение сравнивается с размером файла,
-записанного к текущему моменту, то есть с размером сжатых данных, поэтому файл может превысить его на объём данных, которые ещё удерживаются в буфере записи, например
-незавершённых групп строк Parquet и групп, находящихся в процессе кодирования. `iceberg_insert_max_rows_in_data_file` ограничивает файл
-независимо от его размера.
-
-## iceberg_insert_max_data_files_in_upload {#iceberg_insert_max_data_files_in_upload}
-
-<SettingsInfoBlock type="UInt64" default_value="8" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "8"},{"label": "Новая настройка. INSERT в Iceberg на S3 или Azure больше не ожидает завершения загрузки каждого готового файла данных."}]}]} />
-
-Максимальное количество готовых файлов данных одного потока вставки, загрузка которых может продолжаться, пока `INSERT` записывает следующий
-файл. Применяется к объектным хранилищам с фоновой загрузкой (S3, Azure). Буферы загрузки такого файла остаются в памяти до завершения
-загрузки, поэтому увеличение значения позволяет лучше компенсировать задержку загрузки за счёт большего потребления памяти. При `0` перед записью
-следующего файла ожидается завершение загрузки каждого файла данных.
-
-## iceberg_insert_max_partitions {#iceberg_insert_max_partitions}
+<div id="iceberg_insert_max_partitions">
+  ## iceberg_insert_max_partitions
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="100" />
 
@@ -86,72 +33,14 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Максимально допустимое количество партиций для одной операции вставки в движке таблицы Iceberg.
 
-## iceberg_insert_max_rows_in_data_file {#iceberg_insert_max_rows_in_data_file}
+<div id="iceberg_insert_max_rows_in_data_file">
+  ## iceberg_insert_max_rows_in_data_file
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="1000000" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.9"},{"label": "1000000"},{"label": "Новая настройка"}]}]} />
 
 Максимальное количество строк в файле данных Parquet Iceberg при выполнении операции вставки.
-
-## iceberg_insert_max_sort_buffer_bytes {#iceberg_insert_max_sort_buffer_bytes}
-
-<SettingsInfoBlock type="UInt64" default_value="1073741824" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1073741824"},{"label": "Новая настройка"}]}]} />
-
-Максимальный объём несжатых данных в байтах, который `INSERT` в таблицу Iceberg с заданным порядком сортировки буферизует по всем партициям, прежде
-чем записать их в отсортированном виде. При превышении этого порога самый большой буфер досрочно записывается в виде отсортированного файла данных меньшего размера. 0 означает отсутствие ограничения.
-
-## iceberg_insert_merge_manifests {#iceberg_insert_merge_manifests}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Новая настройка"}]}]} />
-
-`INSERT` в таблицу Iceberg с версией формата 2 выполняет слияние своих новых файлов манифеста с небольшими файлами манифеста
-предыдущего снимка (так же, как это делает `MergeAppend` в Iceberg Java), а не просто добавляет новые файлы манифеста. Это ограничивает
-количество файлов манифеста, остающихся после множества небольших вставок: без слияния оно растёт с каждой вставкой и замедляет
-чтение, пока не будет выполнена команда `OPTIMIZE TABLE ... MANIFEST`.
-
-Новый файл манифеста партиции забирает записи самых новых файлов манифеста предыдущего снимка с той же
-единственной партицией (не более [iceberg&#95;insert&#95;manifest&#95;target&#95;size&#95;bytes](/ru/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_target_size_bytes) байт
-таких записей), как только вместе с новым файлом набирается не менее [iceberg&#95;insert&#95;manifest&#95;min&#95;count&#95;to&#95;merge](/ru/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_min_count_to_merge)
-файлов манифеста. Таким способом сливаются только файлы манифеста с той же спецификацией партиционирования, схемой и форматом файлов, что и у
-вставки, только в пределах одной партиции и только при выключенной настройке
-[iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/ru/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions).
-
-Затем оставшиеся небольшие файлы манифеста данных предыдущего снимка, независимо от их партиций, спецификаций партиционирования и
-схем, сливаются в меньшее количество файлов, если в новом снимке их оказалось бы больше, чем
-[iceberg&#95;manifest&#95;min&#95;count&#95;to&#95;compact](/ru/reference/settings/session-settings/iceberg#iceberg_manifest_min_count_to_compact), или больше значения свойства таблицы Iceberg
-`commit.manifest.min-count-to-merge`, если оно задано. Файл манифеста, полученный таким слиянием, может содержать файлы данных нескольких
-партиций, и `ALTER TABLE ... DROP PARTITION` переписывает его без файлов удалённой партиции. Свойство таблицы
-Iceberg `commit.manifest-merge.enabled` = `false` отключает только это второе слияние.
-
-## iceberg_insert_single_manifest_for_all_partitions {#iceberg_insert_single_manifest_for_all_partitions}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Новая настройка."}]}]} />
-
-`INSERT` в партиционированную таблицу Iceberg записывает один файл манифеста для всех затронутых партиций, как это делают Spark
-и PyIceberg, а не отдельный файл манифеста для каждой партиции. Потоки вставки выполняют коммит совместно, поэтому на каждый снимок, который коммитит `INSERT`,
-создаётся один манифест, см. `iceberg_insert_snapshot_interval_minutes`.
-Кроме того, `OPTIMIZE TABLE ... MANIFEST` в этом случае выполняет слияние манифестов разных партиций в один.
-`ALTER TABLE ... DROP PARTITION` переписывает такой манифест, исключая из него файлы удалённой партиции.
-
-## iceberg_insert_snapshot_interval_minutes {#iceberg_insert_snapshot_interval_minutes}
-
-<SettingsInfoBlock type="Float" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка"}]}]} />
-
-Периодичность (в минутах), с которой `INSERT` в таблицу Iceberg коммитит уже вставленные строки, чтобы они становились видимыми
-до завершения `INSERT`. Допускаются дробные значения минут. Каждый поток вставки коммитит записанные им файлы данных
-в собственном снимке на первом блоке, который он читает и обрабатывает после того, как с момента его запуска или начала его
-последнего коммита прошёл этот интервал; остальные файлы коммитятся в конце. Таким образом, если `max_insert_threads` больше `1`, каждый поток коммитит
-собственные снимки. При значении `0` `INSERT` коммитит один снимок. Инкрементальное обновление materialized view всегда
-коммитит один снимок. Сбой `INSERT` не откатывает уже закоммиченные им снимки, а после неудачного коммита
-какого-либо снимка `INSERT` больше не коммитит новые снимки.
 
 {/*AUTOGENERATED_END*/}

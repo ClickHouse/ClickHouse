@@ -1,7 +1,5 @@
-#include <base/pathToString.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Common/CurrentThread.h>
-#include <Common/ThreadStatus.h>
 
 #include <Access/ContextAccess.h>
 
@@ -62,9 +60,6 @@
 namespace CurrentMetrics
 {
     extern const Metric TablesToDropQueueSize;
-    extern const Metric DatabaseCatalogThreads;
-    extern const Metric DatabaseCatalogThreadsActive;
-    extern const Metric DatabaseCatalogThreadsScheduled;
 }
 
 namespace DB
@@ -78,7 +73,6 @@ namespace ServerSetting
 
 namespace ErrorCodes
 {
-    extern const int ABORTED;
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_TABLE;
     extern const int TABLE_UUID_MISMATCH;
@@ -97,6 +91,7 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsBool fsync_metadata;
+    extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsBool show_data_lake_catalogs_in_system_tables;
     extern const SettingsBool show_remote_databases_in_system_tables;
 }
@@ -109,7 +104,6 @@ namespace MergeTreeSetting
 namespace FailPoints
 {
     extern const char database_catalog_drop_finally_before_id_erase[];
-    extern const char database_catalog_drop_finally_after_notify[];
 }
 
 class DatabaseNameHints : public IHints<>
@@ -121,7 +115,7 @@ public:
         : database_catalog(database_catalog_)
     {}
 
-    [[nodiscard]] VectorWithMemoryTracking<String> getAllRegisteredNames() const override
+    VectorWithMemoryTracking<String> getAllRegisteredNames() const override
     {
         auto context = CurrentThread::tryGetQueryContext();
         if (!context)
@@ -171,18 +165,8 @@ TemporaryTableHolder::TemporaryTableHolder(ContextPtr context_, const TemporaryT
         global_name = "_tmp_" + toString(id);
     }
     auto table_id = StorageID(DatabaseCatalog::TEMPORARY_DATABASE, global_name, id);
-    /// Reserve the UUID first, so the storage constructor never registers the UUID of another table (e.g. in `DefinerDependencies`).
+    auto table = creator(table_id);
     DatabaseCatalog::instance().addUUIDMapping(id);
-    StoragePtr table;
-    try
-    {
-        table = creator(table_id);
-    }
-    catch (...)
-    {
-        DatabaseCatalog::instance().removeUUIDMappingFinally(id);
-        throw;
-    }
     getDatabase()->createTable(getContext(), global_name, table, original_create);
     table->startup();
 }
@@ -312,232 +296,6 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
     /// Because some databases might use them until their shutdown is called, but calling shutdown
     /// on temporary database means clearing its set of tables, which will lead to unnecessary errors like "table not found".
     std::vector<DatabasePtr> databases_with_delayed_shutdown;
-    std::vector<DatabasePtr> databases_to_shutdown;
-    for (const auto & database : current_databases)
-    {
-        if (database.first == TEMPORARY_DATABASE || database.first == SYSTEM_DATABASE)
-            databases_with_delayed_shutdown.push_back(database.second);
-        else
-            databases_to_shutdown.push_back(database.second);
-    }
-
-    /// Runs the shutdown work whose order does not matter: stopping background writers and shutting databases down.
-    /// Each database waits for its tables in the shared shutdown pool, so as many threads as that pool keep it busy.
-    /// Its threads are not from the global pool, as the table workers that a database waits for are taken from there.
-    auto & tables_pool = getDatabaseCatalogShutdownTablesThreadPool();
-    tables_pool.initializeWithDefaultSettingsIfNotInitialized();
-    FreeThreadPool shutdown_pool(
-        CurrentMetrics::DatabaseCatalogThreads,
-        CurrentMetrics::DatabaseCatalogThreadsActive,
-        CurrentMetrics::DatabaseCatalogThreadsScheduled,
-        tables_pool.get().getMaxThreads(),
-        /*max_free_threads=*/ 0,
-        /*queue_size=*/ 0,
-        /*shutdown_on_exception=*/ false);
-
-    /// Runs inline if the OS refuses a new thread, so the work is still done.
-    auto run_concurrently = [&](const std::function<void()> & task)
-    {
-        auto job = [task]
-        {
-            ThreadStatus thread_status;
-            task();
-        };
-
-        if (!shutdown_pool.trySchedule(job))
-            task();
-    };
-
-    auto wait_for_concurrent_work = [&]
-    {
-        try
-        {
-            shutdown_pool.wait();
-        }
-        catch (...)
-        {
-            tryLogCurrentException(log, "Failed to wait for the shutdown work");
-        }
-    };
-
-    /** Hand the buffered rows over before any database goes away.
-      *
-      * A `Buffer` table flushes into its destination when it is prepared for shutdown below, one table
-      * at a time: its destination can already be prepared and reject the rows by then, and a chain
-      * of `Buffer` tables moves rows at most one link per pass, so the rows left in an
-      * already-prepared `Buffer` die with it. Both are silent losses of acknowledged rows on a
-      * graceful shutdown.
-      *
-      * So drain every table of every database here, repeating while a pass still moves something -
-      * one pass per link of the longest chain. The number of tables bounds the number of passes; a
-      * `Buffer` whose destination is itself would otherwise keep the loop alive forever.
-      */
-    {
-        auto list_user_tables = [&]
-        {
-            std::vector<StoragePtr> tables;
-            for (const auto & database : current_databases)
-            {
-                /// The predefined databases shut down last, and `list_tables` takes their tables.
-                if (isPredefinedDatabase(database.first))
-                    continue;
-
-                /// Neither a data lake catalog nor a `Remote` database: listing their tables is a request
-                /// to another server, which can be retried for minutes when that server is unreachable,
-                /// and their tables hold no buffered rows.
-                if (database.second->isDatalakeCatalog() || database.second->isRemoteDatabase())
-                    continue;
-
-                /// Nor an `Overlay` database: it forwards the listing to its sources, which can be the databases
-                /// skipped above, and returns `StorageAlias` tables, which hold no buffered rows either.
-                /// Its sources are visited by this loop on their own.
-                if (!database.second->ownsTables())
-                    continue;
-
-                try
-                {
-                    for (auto it = database.second->getTablesIterator(getContext(), {}, /*skip_not_loaded=*/ true); it->isValid(); it->next())
-                        tables.push_back(it->table());
-                }
-                catch (...)
-                {
-                    tryLogCurrentException(
-                        log, fmt::format("Failed to list tables of database {} before shutdown", backQuoteIfNeed(database.first)));
-                }
-            }
-            return tables;
-        };
-
-        /// Also the tables already attached to the predefined databases, such as a user's `Buffer` table.
-        /// Enumerating such a database would create its lazily created system tables during shutdown.
-        auto list_tables = [&]
-        {
-            auto tables = list_user_tables();
-            for (const auto & database : current_databases)
-            {
-                if (!isPredefinedDatabase(database.first))
-                    continue;
-                if (const auto * own_tables = dynamic_cast<const DatabaseWithOwnTablesBase *>(database.second.get()))
-                    for (const auto & [_, table] : own_tables->getAttachedTables())
-                        tables.push_back(table);
-            }
-            return tables;
-        };
-
-        /// Background writers do not depend on each other, so they stop concurrently, and all of them before returning.
-        /// Returns whether it stopped a writer for the first time.
-        std::unordered_set<StoragePtr> stopped_writers;
-        auto stop_background_writes = [&](const std::vector<StoragePtr> & tables)
-        {
-            bool stopped_new = false;
-            for (const auto & table : tables)
-            {
-                try
-                {
-                    if (!table || stopped_writers.contains(table) || !table->hasBackgroundWrites())
-                        continue;
-                    stopped_writers.insert(table);
-                }
-                catch (...)
-                {
-                    tryLogCurrentException(log, "Failed to check whether a table writes in the background");
-                    continue;
-                }
-
-                stopped_new = true;
-                run_concurrently([this, table]
-                {
-                    auto component_guard = Coordination::setCurrentComponent("DatabaseCatalog::shutdown");
-                    try
-                    {
-                        table->stopBackgroundWrites();
-                    }
-                    catch (...)
-                    {
-                        tryLogCurrentException(log, fmt::format("Failed to stop background writes of table {}", table->getStorageID().getNameForLogs()));
-                    }
-                });
-            }
-            wait_for_concurrent_work();
-            return stopped_new;
-        };
-
-        /// Returns whether a pass moved nothing.
-        auto drain_buffers = [&](const std::vector<StoragePtr> & tables)
-        {
-            for (size_t pass = 0; pass <= tables.size(); ++pass)
-            {
-                size_t flushed = 0;
-                for (const auto & table : tables)
-                {
-                    if (!table)
-                        continue;
-
-                    try
-                    {
-                        flushed += table->flushBufferedRowsBeforeShutdown();
-                    }
-                    catch (...)
-                    {
-                        tryLogCurrentException(
-                            log, fmt::format("Failed to flush buffered rows of table {}", table->getStorageID().getNameForLogs()));
-                    }
-                }
-
-                if (flushed == 0)
-                    return true;
-
-                LOG_TRACE(log, "Flushed {} buffers of tables before shutdown (pass {})", flushed, pass + 1);
-            }
-            return false;
-        };
-
-        drain_buffers(list_tables());
-
-        /// After the drain, which can wait for a destination that is still starting, nothing may load,
-        /// start or replicate tables anymore. Replicated DDL must not drop or detach a table prepared below.
-        for (const auto & database : databases_to_shutdown)
-        {
-            try
-            {
-                database->stopLoading();
-                if (database->hasReplicationThread())
-                    database->stopReplication();
-            }
-            catch (...)
-            {
-                tryLogCurrentException(log, fmt::format("Failed to stop loading or replication of database {}", backQuoteIfNeed(database->getDatabaseName())));
-            }
-        }
-
-        /// Collect what was written until loading and replication stopped.
-        bool drained = drain_buffers(list_tables());
-
-        /// Background writers stop before all tables are prepared, and what they wrote is drained while destinations still accept it.
-        /// Every call lists the tables anew, so a writer that a stop creates or a drain loads is found by the next stop.
-        while (stop_background_writes(list_tables()))
-            drained = drain_buffers(list_tables());
-
-        if (!drained)
-            LOG_WARNING(log, "Buffered rows still move between tables after all flush passes, the tables likely write into each other in a loop");
-
-        /// List again to include the tables that finished loading meanwhile.
-        for (const auto & table : list_user_tables())
-        {
-            if (!table)
-                continue;
-
-            try
-            {
-                table->flushAndPrepareForShutdown();
-            }
-            catch (...)
-            {
-                tryLogCurrentException(log, fmt::format("Failed to prepare to shut down table {}", table->getStorageID().getNameForLogs()));
-            }
-        }
-    }
-
     /// A database shutdown() can throw (e.g. a table flushAndShutdown hitting a ZooKeeper timeout).
     /// It must not skip the steps below: shutdown_system_logs() joins the system log flush threads,
     /// and if one stays alive into the static thread pool teardown in `main` its lazy backing-table
@@ -545,23 +303,23 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
     /// user databases -> system logs -> system / temporary databases. The throwing shutdown() still
     /// releases that database's table references (see DatabaseWithOwnTablesBase::shutdown), so the
     /// UUID mappings below are emptied as usual.
-    for (const auto & database : databases_to_shutdown)
+    for (auto & database : current_databases)
     {
-        run_concurrently([this, database]
+        if (database.first == TEMPORARY_DATABASE || database.first == SYSTEM_DATABASE)
         {
-            auto component_guard = Coordination::setCurrentComponent("DatabaseCatalog::shutdown");
-            try
-            {
-                LOG_TRACE(log, "Shutting down database {}", database->getDatabaseName());
-                database->shutdown();
-            }
-            catch (...)
-            {
-                tryLogCurrentException(log, fmt::format("Failed to shut down database {}", backQuoteIfNeed(database->getDatabaseName())));
-            }
-        });
+            databases_with_delayed_shutdown.push_back(database.second);
+            continue;
+        }
+        LOG_TRACE(log, "Shutting down database {}", database.first);
+        try
+        {
+            database.second->shutdown();
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Failed to shut down database {}", backQuoteIfNeed(database.first)));
+        }
     }
-    wait_for_concurrent_work();
 
     LOG_TRACE(log, "Shutting down system logs");
     shutdown_system_logs();
@@ -642,6 +400,7 @@ DatabaseAndTable DatabaseCatalog::getTableImpl(
         return {};
     }
 
+    bool analyzer = context_->getSettingsRef()[Setting::allow_experimental_analyzer];
     if (table_id.hasUUID())
     {
         /// Shortcut for tables which have persistent UUID
@@ -671,7 +430,8 @@ DatabaseAndTable DatabaseCatalog::getTableImpl(
             }
             return {};
         }
-        else
+        /// In old analyzer resolving done in multiple places, so we ignore TABLE_UUID_MISMATCH error.
+        else if (analyzer)
         {
             const auto & table_storage_id = db_and_table.second->getStorageID();
             if (db_and_table.first->getDatabaseName() != table_id.database_name ||
@@ -781,12 +541,8 @@ DatabaseAndTable DatabaseCatalog::getTableImpl(
 
 bool DatabaseCatalog::isPredefinedTable(const StorageID & table_id) const
 {
-    static const char * information_schema_views[] = {
-        "schemata", "tables", "views", "columns", "key_column_usage", "referential_constraints", "statistics",
-        "engines", "character_sets", "collations", "user_privileges", "schema_privileges", "table_privileges", "column_privileges"};
-    static const char * information_schema_views_uppercase[] = {
-        "SCHEMATA", "TABLES", "VIEWS", "COLUMNS", "KEY_COLUMN_USAGE", "REFERENTIAL_CONSTRAINTS", "STATISTICS",
-        "ENGINES", "CHARACTER_SETS", "COLLATIONS", "USER_PRIVILEGES", "SCHEMA_PRIVILEGES", "TABLE_PRIVILEGES", "COLUMN_PRIVILEGES"};
+    static const char * information_schema_views[] = {"schemata", "tables", "views", "columns"};
+    static const char * information_schema_views_uppercase[] = {"SCHEMATA", "TABLES", "VIEWS", "COLUMNS"};
 
     auto check_database_and_table_name = [&](const String & database_name, const String & table_name)
     {
@@ -795,14 +551,15 @@ bool DatabaseCatalog::isPredefinedTable(const StorageID & table_id) const
             auto storage = getSystemDatabase()->tryGetTable(table_name, getContext());
             return storage && storage->isSystemStorage();
         }
-        /// Each view is attached under both its lowercase and its UPPERCASE name in both databases
-        /// (see attachInformationSchema), so both spellings are predefined in both databases.
-        if (database_name == INFORMATION_SCHEMA || database_name == INFORMATION_SCHEMA_UPPERCASE)
+        if (database_name == INFORMATION_SCHEMA)
         {
             return std::find(std::begin(information_schema_views), std::end(information_schema_views), table_name)
-                    != std::end(information_schema_views)
-                || std::find(std::begin(information_schema_views_uppercase), std::end(information_schema_views_uppercase), table_name)
-                    != std::end(information_schema_views_uppercase);
+                != std::end(information_schema_views);
+        }
+        if (database_name == INFORMATION_SCHEMA_UPPERCASE)
+        {
+            return std::find(std::begin(information_schema_views_uppercase), std::end(information_schema_views_uppercase), table_name)
+                != std::end(information_schema_views_uppercase);
         }
         return false;
     };
@@ -892,14 +649,6 @@ void DatabaseCatalog::assertDatabaseDoesntExistUnlocked(const String & database_
 void DatabaseCatalog::attachDatabase(const String & database_name, const DatabasePtr & database)
 {
     std::lock_guard lock{databases_mutex};
-    /// Shutdown sets the flag before it copies the databases under this mutex, so a database attached later never shuts down.
-    if (is_shutting_down)
-        throw Exception(ErrorCodes::ABORTED, "Cannot attach database {}, the server is shutting down", backQuoteIfNeed(database_name));
-    attachDatabaseUnlocked(database_name, database);
-}
-
-void DatabaseCatalog::attachDatabaseUnlocked(const String & database_name, const DatabasePtr & database)
-{
     assertDatabaseDoesntExistUnlocked(database_name);
     databases.emplace(database_name, database);
     if (!database->isDatalakeCatalog())
@@ -964,8 +713,7 @@ DatabasePtr DatabaseCatalog::detachDatabase(ContextPtr local_context, const Stri
         }
         catch (...)
         {
-            std::lock_guard lock{databases_mutex};
-            attachDatabaseUnlocked(database_name, db);
+            attachDatabase(database_name, db);
             throw;
         }
     }
@@ -983,8 +731,7 @@ DatabasePtr DatabaseCatalog::detachDatabase(ContextPtr local_context, const Stri
         }
         catch (...)
         {
-            std::lock_guard lock{databases_mutex};
-            attachDatabaseUnlocked(database_name, db);
+            attachDatabase(database_name, db);
             throw;
         }
 
@@ -1000,8 +747,8 @@ DatabasePtr DatabaseCatalog::detachDatabase(ContextPtr local_context, const Stri
         {
             /// Old ClickHouse versions did not store database.sql files
             /// Remove metadata dir (if exists) to avoid recreation of .sql file on server startup
-            default_db_disk->removeDirectoryIfExists(pathToGenericString(getMetadataDirPath(database_name)));
-            default_db_disk->removeFileIfExists(pathToGenericString(getMetadataFilePath(database_name)));
+            default_db_disk->removeDirectoryIfExists(getMetadataDirPath(database_name));
+            default_db_disk->removeFileIfExists(getMetadataFilePath(database_name));
         }
 
         if (db_uuid != UUIDHelpers::Nil)
@@ -1013,12 +760,6 @@ DatabasePtr DatabaseCatalog::detachDatabase(ContextPtr local_context, const Stri
 void DatabaseCatalog::updateDatabaseName(const String & old_name, const String & new_name, const Strings & tables_in_database)
 {
     std::lock_guard lock{databases_mutex};
-
-    /// Re-check under the same lock as the rewrite: a concurrent `CREATE TABLE` in another database may
-    /// have added an edge to a table under the new name since the preflight check of the caller.
-    /// Nothing is modified yet, so the exception leaves the catalog intact.
-    checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(old_name, new_name, tables_in_database);
-
     chassert(!databases.contains(new_name));
     auto it = databases.find(old_name);
     chassert(it != databases.end());
@@ -1056,14 +797,14 @@ void DatabaseCatalog::updateDatabaseName(const String & old_name, const String &
         for (const auto & the_table_from : tables_from)
         {
             view_dependencies.removeDependency(the_table_from, StorageID{old_name, table_name}, /* remove_isolated_tables= */ true);
-            addViewDependencyUnlocked(the_table_from, StorageID{new_name, table_name});
+            view_dependencies.addDependency(the_table_from, StorageID{new_name, table_name});
         }
 
         auto views_from = view_dependencies.getDependencies(StorageID{old_name, table_name});
         for (const auto & view : views_from)
         {
             view_dependencies.removeDependency(StorageID{old_name, table_name}, view, /* remove_isolated_tables= */ true);
-            addViewDependencyUnlocked(StorageID{new_name, table_name}, view);
+            view_dependencies.addDependency(StorageID{new_name, table_name}, view);
         }
     }
 }
@@ -1089,18 +830,18 @@ void DatabaseCatalog::updateMetadataFile(const String & database_name, const AST
 
     writeMetadataFile(
         default_db_disk,
-        pathToGenericString(metadata_tmp_file_path),
+        /*file_path=*/metadata_tmp_file_path,
         /*content=*/statement,
         getContext()->getSettingsRef()[Setting::fsync_metadata]);
 
     try
     {
         /// rename atomically replaces the old file with the new one.
-        default_db_disk->replaceFile(pathToGenericString(metadata_tmp_file_path), pathToGenericString(metadata_file_path));
+        default_db_disk->replaceFile(metadata_tmp_file_path, metadata_file_path);
     }
     catch (...)
     {
-        default_db_disk->removeFileIfExists(pathToGenericString(metadata_tmp_file_path));
+        default_db_disk->removeFileIfExists(metadata_tmp_file_path);
         throw;
     }
 }
@@ -1295,22 +1036,6 @@ void DatabaseCatalog::updateUUIDMapping(const UUID & uuid, DatabasePtr database,
     prev_table = std::move(table);
 }
 
-bool DatabaseCatalog::replaceUnusedTableInUUIDMapping(const UUID & uuid, const StoragePtr & old_table, StoragePtr new_table)
-{
-    chassert(uuid != UUIDHelpers::Nil && getFirstLevelIdx(uuid) < uuid_map.size());
-    chassert(old_table && new_table);
-    UUIDToStorageMapPart & map_part = uuid_map[getFirstLevelIdx(uuid)];
-    std::lock_guard lock{map_part.mutex};
-    auto it = map_part.map.find(uuid);
-    if (it == map_part.map.end() || it->second.second != old_table)
-        return false;
-    /// The mapping and the caller.
-    if (old_table.use_count() != 2)
-        return false;
-    it->second.second = std::move(new_table);
-    return true;
-}
-
 bool DatabaseCatalog::hasUUIDMapping(const UUID & uuid)
 {
     chassert(uuid != UUIDHelpers::Nil && getFirstLevelIdx(uuid) < uuid_map.size());
@@ -1370,12 +1095,6 @@ DatabasePtr DatabaseCatalog::getDatabase(const String & database_name, ContextPt
     return getDatabase(resolved_database);
 }
 
-void DatabaseCatalog::addViewDependencyUnlocked(const StorageID & source_table_id, const StorageID & view_id)
-{
-    /// By name only, see the comment for `view_dependencies`.
-    view_dependencies.addDependency(StorageID{source_table_id.getQualifiedName()}, StorageID{view_id.getQualifiedName()});
-}
-
 void DatabaseCatalog::removeViewDependency(const StorageID & source_table_id, const StorageID & view_id)
 {
     std::lock_guard lock{databases_mutex};
@@ -1385,10 +1104,7 @@ void DatabaseCatalog::removeViewDependency(const StorageID & source_table_id, co
 std::vector<StorageID> DatabaseCatalog::getDependentViews(const StorageID & source_table_id) const
 {
     std::lock_guard lock{databases_mutex};
-    auto views = view_dependencies.getDependencies(source_table_id);
-    /// See the comment for `view_dependencies`.
-    chassert(std::ranges::none_of(views, &StorageID::hasUUID));
-    return views;
+    return view_dependencies.getDependencies(source_table_id);
 }
 
 std::vector<StorageID> DatabaseCatalog::takeSourceViewDependencies(const StorageID & source_table_id)
@@ -1406,7 +1122,7 @@ void DatabaseCatalog::addSourceViewDependencies(const StorageID & source_table_i
         return;
     std::lock_guard lock{databases_mutex};
     for (const auto & view_id : view_ids)
-        addViewDependencyUnlocked(source_table_id, view_id);
+        view_dependencies.addDependency(source_table_id, view_id);
 }
 
 std::vector<StorageID> DatabaseCatalog::getReadyDependentViews(const StorageID & source_table_id, const ContextPtr & query_context) const
@@ -1455,77 +1171,6 @@ DDLGuardPtr DatabaseCatalog::getDDLGuard(const String & database, const String &
     if (expected_database && expected_database != tryGetDatabase(database).get())
         throw Exception(ErrorCodes::UNFINISHED, "The database {} was dropped or renamed concurrently", database);
 
-    return guard;
-}
-
-DDLGuardPtr DatabaseCatalog::tryGetDDLGuard(
-    const String & database, const String & table, const IDatabase * expected_database, std::chrono::milliseconds table_lock_timeout)
-{
-    if (database.empty())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot obtain lock for empty database");
-
-    DDLGuardPtr guard;
-    {
-        std::unique_lock lock(ddl_guards_mutex);
-        auto db_guard_iter = TSA_SUPPRESS_WARNING_FOR_WRITE(ddl_guards).try_emplace(database).first;
-        DatabaseGuard & db_guard = db_guard_iter->second;
-        guard = std::make_unique<DDLGuard>(db_guard.table_guards, db_guard.database_ddl_mutex, std::move(lock), table, database, table_lock_timeout);
-    }
-
-    if (!guard->ownsTableLock())
-        return guard;
-
-    if (expected_database && expected_database != tryGetDatabase(database).get())
-        throw Exception(ErrorCodes::UNFINISHED, "The database {} was dropped or renamed concurrently", database);
-
-    return guard;
-}
-
-DDLGuardPtr DatabaseCatalog::tryGetDDLGuardForStorage(
-    const StoragePtr & storage,
-    const Poco::Timespan & timeout,
-    std::function<bool()> is_alive)
-{
-    /// Wait in short chunks: each chunk blocks on the guard mutex and wakes up as soon as it is
-    /// released, the chunk boundary only re-checks `is_alive` and the rename check below.
-    static constexpr auto wait_chunk = std::chrono::milliseconds(50);
-
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(timeout.totalMicroseconds());
-    /// A zero or exhausted budget still gets one attempt, `try_lock_for` degrades to `try_lock`.
-    for (bool attempted = false; is_alive(); attempted = true)
-    {
-        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
-        if (attempted && remaining <= std::chrono::milliseconds::zero())
-            return nullptr;
-        const auto attempt_timeout = std::max(std::chrono::milliseconds::zero(), std::min(wait_chunk, remaining));
-
-        StorageID before = storage->getStorageID();
-        DDLGuardPtr guard = tryGetDDLGuard(before.database_name, before.table_name, /*expected_database=*/nullptr, attempt_timeout);
-        if (guard->ownsTableLock())
-        {
-            /// Re-check StorageID: a RENAME could have moved the storage while we were waiting.
-            StorageID after = storage->getStorageID();
-            if (after.database_name == before.database_name
-                && after.table_name == before.table_name
-                && after.uuid == before.uuid)
-                return guard;
-            continue;
-        }
-
-        /// An exclusive database DDL is running, waiting it out on the table mutex is pointless.
-        if (guard->databaseLockBusy())
-            return nullptr;
-    }
-    return nullptr;
-}
-
-DDLGuardPtr DatabaseCatalog::getDDLGuardForStorage(const StoragePtr & storage, const Poco::Timespan & timeout)
-{
-    auto guard = tryGetDDLGuardForStorage(storage, timeout);
-    if (!guard)
-        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
-            "Cannot acquire the DDL guard for {}, lock_acquire_timeout is {} ms",
-            storage->getStorageID().getNameForLogs(), timeout.totalMilliseconds());
     return guard;
 }
 
@@ -1616,7 +1261,7 @@ void DatabaseCatalog::loadMarkedAsDroppedTables()
     // Because some DBs might have a `disk` setting defining the disk to store the table metadata files,
     // we need to check the dropped metadata on these disks, not just the default database disk.
     std::map<String, std::pair<StorageID, DiskPtr>> dropped_metadata;
-    String path = pathToGenericString(fs::path("metadata_dropped") / "");
+    String path = fs::path("metadata_dropped") / "";
 
     auto db_map = getDatabases(GetDatabasesOptions{.with_datalake_catalogs = true, .with_remote_databases = true});
     std::set<DiskPtr> metadata_disk_list;
@@ -1707,12 +1352,12 @@ void DatabaseCatalog::loadMarkedAsDroppedTables()
 
 String DatabaseCatalog::getPathForDroppedMetadata(const StorageID & table_id) const
 {
-    return pathToGenericString(fs::path("metadata_dropped")
+    return fs::path("metadata_dropped")
         / fmt::format(
                "{}.{}.{}.sql",
                escapeForFileName(table_id.getDatabaseName()),
                escapeForFileName(table_id.getTableName()),
-               toString(table_id.uuid)));
+               toString(table_id.uuid));
 }
 
 String DatabaseCatalog::getPathForMetadata(const StorageID & table_id) const
@@ -1758,7 +1403,7 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
 
         if (create)
         {
-            String data_path = pathToGenericString(getStoreDirPath(table_id.uuid));
+            String data_path = getStoreDirPath(table_id.uuid);
             create->setDatabase(table_id.database_name);
             create->setTable(table_id.table_name);
             try
@@ -1815,13 +1460,7 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
 
 void DatabaseCatalog::undropTable(StorageID table_id, std::function<void()> throw_if_cancelled)
 {
-    auto database = getDatabase(table_id.database_name);
-    auto db_disk = database->getDisk();
-
-    /// The table limit is checked below; wait for the database to finish loading first, otherwise
-    /// its table list is incomplete and the check would undercount. Do it before taking
-    /// `tables_marked_dropped_mutex`, because startup can drop tables.
-    database->waitDatabaseStarted();
+    auto db_disk = getDatabase(table_id.database_name)->getDisk();
 
     String latest_metadata_dropped_path;
     TableMarkedAsDropped dropped_table;
@@ -1832,9 +1471,7 @@ void DatabaseCatalog::undropTable(StorageID table_id, std::function<void()> thro
         for (auto it = tables_marked_dropped.begin(); it != tables_marked_dropped.end(); ++it)
         {
             auto storage_ptr = it->table;
-            if (it->table_id.uuid == table_id.uuid &&
-                it->table_id.database_name == table_id.database_name &&
-                it->table_id.table_name == table_id.table_name)
+            if (it->table_id.uuid == table_id.uuid)
             {
                 it_dropped_table = it;
                 dropped_table = *it;
@@ -1852,15 +1489,10 @@ void DatabaseCatalog::undropTable(StorageID table_id, std::function<void()> thro
                 dropped_table = *it;
             }
         }
-        if (it_dropped_table == tables_marked_dropped.end() || !dynamic_cast<DatabaseOnDisk *>(database.get()))
+        if (it_dropped_table == tables_marked_dropped.end())
             throw Exception(ErrorCodes::UNKNOWN_TABLE,
                 "Table {} is being dropped, has been dropped, or the database engine does not support UNDROP",
                 table_id.getNameForLogs());
-        /// Check the limit before moving the metadata file: a table that cannot be attached must
-        /// stay in the dropped-table queue, so that `UNDROP` can be retried after freeing a slot.
-        if (auto * database_on_disk = dynamic_cast<DatabaseOnDisk *>(database.get()))
-            database_on_disk->checkTablesLimit();
-
         latest_metadata_dropped_path = it_dropped_table->metadata_path;
         String table_metadata_path = getPathForMetadata(it_dropped_table->table_id);
 
@@ -2010,9 +1642,6 @@ void DatabaseCatalog::dropTablesParallel(TablesMarkedAsDropped tables_to_drop)
                 /// tables_marked_dropped_ids until the guarded erase below: window for a same-UUID re-drop.
                 FailPointInjection::pauseFailPoint(FailPoints::database_catalog_drop_finally_before_id_erase);
 
-                /// The dropped storage is destroyed before the waiters of `DROP ... SYNC` see the drop finished.
-                table_iterator->table.reset();
-
                 TableMarkedAsDropped table_to_delete_without_lock;
                 {
                     std::lock_guard lock(tables_marked_dropped_mutex);
@@ -2030,8 +1659,6 @@ void DatabaseCatalog::dropTablesParallel(TablesMarkedAsDropped tables_to_drop)
 
                     wait_table_finally_dropped.notify_all();
                 }
-
-                FailPointInjection::pauseFailPoint(FailPoints::database_catalog_drop_finally_after_notify);
             }
             catch (...)
             {
@@ -2095,7 +1722,7 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
     ///   or it is better to bypass it e.g. to avoid interactions with a remote storage
     auto is_disk_eligible_for_search = [](DiskPtr disk, std::shared_ptr<MergeTreeData> storage)
     {
-        bool is_disk_eligible = !disk->isBroken() && !disk->isReadOnly();
+        bool is_disk_eligible = !disk->isReadOnly();
 
         /// Disk is not actually used by MergeTree table
         if (is_disk_eligible && storage && !storage->getStoragePolicy()->tryGetVolumeIndexByDiskName(disk->getName()).has_value())
@@ -2110,7 +1737,7 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
     /// Even if table is not loaded, try remove its data from disks.
     for (const auto & [disk_name, disk] : getContext()->getDisksMap())
     {
-        String data_path = pathToGenericString(getStoreDirPath(table.table_id.uuid));
+        String data_path = getStoreDirPath(table.table_id.uuid);
         auto table_merge_tree = castStorage<MergeTreeData>(table.table, DeferredTable::Skip);
         if (!is_disk_eligible_for_search(disk, table_merge_tree) || !disk->existsDirectory(data_path))
             continue;
@@ -2120,7 +1747,7 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
     }
 
     LOG_INFO(log, "Removing metadata {} of dropped table {}", table.metadata_path, table.table_id.getNameForLogs());
-    db_disk->removeFileIfExists(pathToGenericString(fs::path(table.metadata_path)));
+    db_disk->removeFileIfExists(fs::path(table.metadata_path));
 
     removeUUIDMappingFinally(table.table_id.uuid);
     CurrentMetrics::sub(CurrentMetrics::TablesToDropQueueSize, 1);
@@ -2171,7 +1798,7 @@ void DatabaseCatalog::addDependencies(
     if (!new_view_dependencies.empty())
     {
         for (const auto & new_view_dependency : new_view_dependencies)
-            addViewDependencyUnlocked(new_view_dependency, table_id);
+            view_dependencies.addDependency(new_view_dependency, table_id);
     }
 }
 
@@ -2192,7 +1819,7 @@ void DatabaseCatalog::addDependencies(
     if (!new_view_dependencies.empty())
     {
         for (const auto & new_view_dependency : new_view_dependencies)
-            addViewDependencyUnlocked(StorageID{new_view_dependency}, StorageID{table_name});
+            view_dependencies.addDependency(StorageID{new_view_dependency}, StorageID{table_name});
     }
     view_dependencies.log();
 }
@@ -2209,7 +1836,7 @@ void DatabaseCatalog::addDependencies(
     for (auto & table_id : new_view_dependencies.getTables())
     {
         for (auto & dependency : new_view_dependencies.getDependencies(table_id))
-            addViewDependencyUnlocked(table_id, dependency);
+            view_dependencies.addDependency(table_id, dependency);
     }
 }
 
@@ -2279,8 +1906,7 @@ void DatabaseCatalog::updateDependencies(
     if (!new_view_dependencies.empty())
     {
         chassert(new_view_dependencies.size() == 1);
-        /// `table_id` comes from `ALTER` and has the UUID of the view, unlike the ids of the other queries.
-        addViewDependencyUnlocked(StorageID{*new_view_dependencies.begin()}, table_id);
+        view_dependencies.addDependency(StorageID{*new_view_dependencies.begin()}, table_id);
     }
 }
 
@@ -2437,50 +2063,6 @@ void DatabaseCatalog::checkTablesCanBeExchangedWithNoCyclicDependencies(const St
     check(loading_dependencies);
 }
 
-/// `RENAME DATABASE` re-keys every table of the database under the new name (see `updateDatabaseName`),
-/// which can merge a renamed table into a node that other tables already reference by the future name -
-/// the simplest case being a table `db.t = Alias(<new name>, t)` accepted at `CREATE` because the target
-/// database did not exist yet, and thus becoming a self-reference. Such a cycle in the server-wide
-/// dependency graph then makes every later DDL statement that adds a dependency edge fail with
-/// `INFINITE_LOOP`, anywhere on the server, and the database stops being listable after a restart.
-/// The check applies the rename to a copy of the graph and refuses the rename if it becomes cyclic, the
-/// same way `RENAME TABLE` and `EXCHANGE TABLES` do for a single table. The caller passes the exact set
-/// of tables it is about to re-key and holds the locks that keep that set stable until `updateDatabaseName`.
-/// This is a preflight check that lets the rename fail before anything is modified; `updateDatabaseName`
-/// repeats it in the same critical section as the rewrite, because DDL in other databases can add edges
-/// to the dependency graph in between.
-void DatabaseCatalog::checkDatabaseCanBeRenamedWithNoCyclicDependencies(
-    const String & old_database_name, const String & new_database_name, const Strings & tables_in_database)
-{
-    std::lock_guard lock{databases_mutex};
-    checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(old_database_name, new_database_name, tables_in_database);
-}
-
-void DatabaseCatalog::checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(
-    const String & old_database_name, const String & new_database_name, const Strings & tables_in_database) const
-{
-    auto check = [&](const TablesDependencyGraph & dependencies)
-    {
-        TablesDependencyGraph after_rename = dependencies;
-        for (const auto & table_name : tables_in_database)
-        {
-            auto old_dependencies = after_rename.removeDependencies(StorageID{old_database_name, table_name}, /* remove_isolated_tables= */ true);
-            after_rename.addDependencies(StorageID{new_database_name, table_name}, old_dependencies);
-        }
-
-        if (after_rename.hasCyclicDependencies())
-            throw Exception(
-                ErrorCodes::INFINITE_LOOP,
-                "Cannot rename database {} to {}, because it will lead to cyclic dependencies: {}",
-                backQuoteIfNeed(old_database_name),
-                backQuoteIfNeed(new_database_name),
-                after_rename.describeCyclicDependencies());
-    };
-
-    check(referential_dependencies);
-    check(loading_dependencies);
-}
-
 void DatabaseCatalog::reloadDisksTask()
 {
     std::set<String> disks;
@@ -2583,37 +2165,15 @@ TemporaryLockForUUIDDirectory & TemporaryLockForUUIDDirectory::operator = (Tempo
 }
 
 
-DDLGuard::DDLGuard(Map & map_, SharedMutex & db_mutex_, std::unique_lock<std::mutex> guards_lock_, const String & elem, const String & database_name, std::optional<std::chrono::milliseconds> try_timeout)
+DDLGuard::DDLGuard(Map & map_, SharedMutex & db_mutex_, std::unique_lock<std::mutex> guards_lock_, const String & elem, const String & database_name)
         : map(map_), db_mutex(db_mutex_), guards_lock(std::move(guards_lock_))
 {
-    it = map.emplace(elem, Entry{std::make_unique<std::timed_mutex>(), 0}).first;
+    it = map.emplace(elem, Entry{std::make_unique<std::mutex>(), 0}).first;
     ++it->second.counter;
     guards_lock.unlock();
-    if (try_timeout)
-    {
-        table_lock = std::unique_lock(*it->second.mutex, std::defer_lock);
-        if (!table_lock.try_lock_for(*try_timeout))
-            return;
-    }
-    else
-    {
-        table_lock = std::unique_lock(*it->second.mutex);
-    }
+    table_lock = std::unique_lock(*it->second.mutex);
     is_database_guard = elem.empty();
-    if (is_database_guard)
-        return;
-
-    if (try_timeout)
-    {
-        /// Single attempt: try-variant callers handle contention themselves, never sleep or throw here.
-        if (!db_mutex.try_lock_shared())
-        {
-            database_lock_busy = true;
-            table_lock.unlock();
-            return;
-        }
-    }
-    else
+    if (!is_database_guard)
     {
         static constexpr int MAX_TRY = 10;
         static constexpr UInt64 INTERVAL_MS = 100;
@@ -2642,7 +2202,6 @@ DDLGuard::DDLGuard(Map & map_, SharedMutex & db_mutex_, std::unique_lock<std::mu
                 MAX_TRY * INTERVAL_MS);
         }
     }
-    db_mutex_held = true;
 }
 
 void DDLGuard::releaseTableLock() noexcept
@@ -2653,8 +2212,7 @@ void DDLGuard::releaseTableLock() noexcept
     table_lock_removed = true;
     guards_lock.lock();
     UInt32 counter = --it->second.counter;
-    if (table_lock.owns_lock())
-        table_lock.unlock();
+    table_lock.unlock();
     if (counter == 0)
         map.erase(it);
     guards_lock.unlock();
@@ -2662,11 +2220,10 @@ void DDLGuard::releaseTableLock() noexcept
 
 DDLGuard::~DDLGuard()
 {
-    if (db_mutex_held)
+    if (!is_database_guard)
         db_mutex.unlock_shared();
     releaseTableLock();
 }
-
 
 std::pair<String, String> TableNameHints::getHintForTable(const String & table_name) const
 {

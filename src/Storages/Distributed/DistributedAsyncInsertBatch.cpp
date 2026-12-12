@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Storages/Distributed/DistributedAsyncInsertBatch.h>
 #include <Storages/Distributed/DistributedAsyncInsertHelpers.h>
 #include <Storages/Distributed/DistributedAsyncInsertHeader.h>
@@ -19,7 +18,6 @@
 #include <Interpreters/Context.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromFile.h>
-#include <IO/ReadHelpers.h>
 
 #include <fmt/ranges.h>
 #include <filesystem>
@@ -163,7 +161,7 @@ void DistributedAsyncInsertBatch::send(const SettingsChanges & settings_changes,
     total_rows = 0;
     total_bytes = 0;
 
-    std::filesystem::resize_file(pathFromString(parent.current_batch_file_path), 0);
+    std::filesystem::resize_file(parent.current_batch_file_path, 0);
 }
 
 void DistributedAsyncInsertBatch::serialize()
@@ -172,14 +170,14 @@ void DistributedAsyncInsertBatch::serialize()
     String tmp_file{parent.current_batch_file_path + ".tmp"};
 
     auto dir_sync_guard = parent.getDirectorySyncGuard(parent.relative_path);
-    if (std::filesystem::exists(pathFromString(tmp_file)))
+    if (std::filesystem::exists(tmp_file))
         LOG_ERROR(parent.log, "Temporary file {} exists. Unclean shutdown?", backQuote(tmp_file));
 
     {
         WriteBufferFromFile out{tmp_file, O_WRONLY | O_TRUNC | O_CREAT};
         for (const auto & file : files)
         {
-            UInt64 file_index = parse<UInt64>(pathToGenericString(pathFromString(file).stem()));
+            UInt64 file_index = parse<UInt64>(std::filesystem::path(file).stem());
             out << file_index << '\n';
         }
 
@@ -188,7 +186,7 @@ void DistributedAsyncInsertBatch::serialize()
             out.sync();
     }
 
-    std::filesystem::rename(pathFromString(tmp_file), pathFromString(parent.current_batch_file_path));
+    std::filesystem::rename(tmp_file, parent.current_batch_file_path);
 }
 
 bool DistributedAsyncInsertBatch::recoverBatch()
@@ -200,20 +198,37 @@ bool DistributedAsyncInsertBatch::recoverBatch()
         {
             UInt64 idx = 0;
             in >> idx >> "\n";
-            files.push_back(pathToGenericString(std::filesystem::absolute(pathFromString(fmt::format("{}/{}.bin", parent.path, idx)))));
+            files.push_back(std::filesystem::absolute(fmt::format("{}/{}.bin", parent.path, idx)).string());
         }
+    }
+
+    /// A quarantined file proves that every preceding file was already processed,
+    /// because split batches handle files in order. File names are not reused after
+    /// restart because initialization scans the broken directory too. Finalize any
+    /// acknowledged predecessors left behind by an abnormal shutdown.
+    size_t processed_files = 0;
+    for (size_t i = 0; i != files.size(); ++i)
+    {
+        const auto broken_file = fs::path(parent.broken_path) / fs::path(files[i]).filename();
+        if (fs::exists(broken_file))
+            processed_files = i + 1;
+    }
+
+    if (processed_files)
+    {
+        auto dir_sync_guard = parent.getDirectorySyncGuard(parent.relative_path);
+        for (size_t i = 0; i != processed_files; ++i)
+        {
+            if (fs::exists(files[i]))
+                parent.markAsSend(files[i]);
+        }
+        files.erase(files.begin(), files.begin() + processed_files);
     }
 
     /// Files are removed in order, so a missing prefix was already processed
     /// before an abnormal shutdown. Keep the surviving suffix in its persisted order.
-    ///
-    /// A quarantined twin in the broken directory does not prove that the files listed
-    /// before it were sent: older servers skipped files that failed with a transient
-    /// error and went on with the next one, so a batch written by such a server can
-    /// hold an unsent file in front of a quarantined one. Never finalize a file that
-    /// still exists here. Resending it may duplicate rows, deleting it loses them.
     auto first_existing_file = files.begin();
-    while (first_existing_file != files.end() && !fs::exists(pathFromString(*first_existing_file)))
+    while (first_existing_file != files.end() && !fs::exists(*first_existing_file))
     {
         LOG_WARNING(parent.log, "File {} does not exist, likely due abnormal shutdown", *first_existing_file);
         ++first_existing_file;
@@ -228,7 +243,7 @@ bool DistributedAsyncInsertBatch::recoverBatch()
     /// A missing file inside the surviving suffix cannot be recovered safely.
     for (const auto & file : files)
     {
-        if (!fs::exists(pathFromString(file)))
+        if (!fs::exists(file))
         {
             LOG_WARNING(parent.log, "File {} does not exist, likely due abnormal shutdown", file);
             return false;
