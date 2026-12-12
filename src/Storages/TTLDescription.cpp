@@ -53,6 +53,7 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
 #include <Common/SipHash.h>
+#include <Common/quoteString.h>
 
 #include <optional>
 #include <unordered_set>
@@ -71,6 +72,7 @@ extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 TTLAggregateDescription::TTLAggregateDescription(const TTLAggregateDescription & other)
     : column_name(other.column_name)
     , expression_result_column_name(other.expression_result_column_name)
+    , requires_sets_from_subqueries(other.requires_sets_from_subqueries)
     , expression_ast(other.expression_ast ? other.expression_ast->clone() : nullptr)
     , expression_source_columns(other.expression_source_columns)
 {
@@ -85,6 +87,7 @@ TTLAggregateDescription & TTLAggregateDescription::operator=(const TTLAggregateD
 
     column_name = other.column_name;
     expression_result_column_name = other.expression_result_column_name;
+    requires_sets_from_subqueries = other.requires_sets_from_subqueries;
     if (other.expression)
         expression = other.expression->clone();
     else
@@ -1506,6 +1509,19 @@ ExpressionAndSets TTLDescription::buildExpression(const ContextPtr & context) co
     return buildExpressionAndSets(ast, expression_source_columns, getTTLAggregationContext(context));
 }
 
+/// A `GROUP BY ... SET` assignment whose `IN` needs a set built from a subquery or a table read cannot run:
+/// `TTLTransform` collects the subqueries of the timestamp and `WHERE` expressions only, so the set stays unbuilt.
+void TTLDescription::checkSetPartsAreExecutable() const
+{
+    for (const auto & set_part : set_parts)
+        if (set_part.requires_sets_from_subqueries)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "TTL GROUP BY SET expression for column {} contains a subquery or a table in the 'IN' "
+                "operator, which cannot be evaluated during a TTL merge. Rewrite the expression without "
+                "that 'IN'; for a table that already stores this TTL, use ALTER TABLE ... MODIFY TTL to "
+                "replace it", backQuote(set_part.column_name));
+}
+
 ExpressionAndSets TTLDescription::buildWhereExpression(const ContextPtr & context) const
 {
     if (where_expression_ast)
@@ -1699,6 +1715,10 @@ TTLDescription TTLDescription::getTTLFromAST(
                 set_part.expression_ast = std::move(assignment_ast);
                 set_part.expression_source_columns = syntax_result->required_source_columns;
 
+                /// `hasSubqueries()` covers exactly the sets that stay empty until their caller builds them;
+                /// a literal set and a `Set`-engine table are complete already and are not reported here.
+                set_part.requires_sets_from_subqueries = expr_analyzer.getPreparedSets()->hasSubqueries();
+
                 record_read_columns_named_like_functions(value, set_part.expression_source_columns);
                 record_if_stored(set_part.expression_result_column_name);
                 for (const auto & aggregate : syntax_result->aggregates)
@@ -1732,6 +1752,9 @@ TTLDescription TTLDescription::getTTLFromAST(
                     result.aggregate_descriptions.push_back(descr);
                 }
             }
+
+            if (!skip_validation)
+                result.checkSetPartsAreExecutable();
         }
         else if (ttl_element->mode == TTLMode::RECOMPRESS)
         {
