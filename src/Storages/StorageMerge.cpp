@@ -2527,7 +2527,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
 
         /// The constant keeps the type of the virtual column: a child that executes the query itself
         /// re-analyzes it, and an expression requiring `LowCardinality` must see that type there too.
-        auto lc_string_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+        auto lc_string_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
 
         auto add_child_name_constant = [&](const String & column_name, const String & value)
         {
@@ -2542,7 +2542,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             /// a child that executes the query itself sends this expression to the shards, and older
             /// servers reject an argument of `__actionName` of any type other than `String`.
             auto action_name_function_node = std::make_shared<FunctionNode>("__actionName");
-            action_name_function_node->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(value, std::make_shared<DataTypeString>()));
+            action_name_function_node->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(value, make_intrusive<DataTypeString>()));
             action_name_function_node->getArguments().getNodes().push_back(std::move(action_name_node));
             action_name_function_node->resolveAsFunction(FunctionFactory::instance().get("__actionName", modified_context));
 
@@ -2879,7 +2879,7 @@ void ReadFromMerge::addVirtualColumns(
         return next_input < inputs.size() ? inputs[next_input++] : nullptr;
     };
 
-    auto lc_string_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto lc_string_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     for (const auto & column_name : all_column_names)
     {
         if (producedByMerge(column_name))
