@@ -4,9 +4,7 @@ SET query_plan_optimize_join_order_limit = 10, query_plan_optimize_join_order_ra
 SET query_plan_optimize_join_order_algorithm = 'dpsub,greedy', use_hash_table_stats_for_join_reordering = 0;
 SET enable_join_runtime_filters = 0, enable_parallel_replicas = 0;
 
-DROP TABLE IF EXISTS visits;
-DROP TABLE IF EXISTS years;
-DROP TABLE IF EXISTS selected_ids;
+DROP TABLE IF EXISTS visits, years, selected_ids;
 
 CREATE TABLE visits (id UInt64, d Date, ts DateTime('UTC'), sparse Date)
 ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic,uniq_v2';
@@ -54,6 +52,4 @@ SELECT countIf(endsWith(explain, 'Selectivity: estimated (NDV) 0.01'))
 FROM (EXPLAIN SELECT count() FROM (SELECT toDayOfMonth(d) AS dom FROM visits) AS a
     ALL INNER JOIN (SELECT toDayOfMonth(d) AS dom FROM visits) AS b ON a.dom = b.dom);
 
-DROP TABLE selected_ids;
-DROP TABLE years;
-DROP TABLE visits;
+DROP TABLE selected_ids, years, visits;

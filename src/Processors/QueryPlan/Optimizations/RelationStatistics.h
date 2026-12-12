@@ -59,8 +59,7 @@ namespace QueryPlanOptimizations
 void keepOnlyEnclosingValueRange(ColumnStats & stats);
 void keepOnlyEnclosingValueRanges(UnorderedMapWithMemoryTracking<String, ColumnStats> & column_stats);
 
-/// Estimate the non-NULL distinct count of a computed key from its input count and the size of its output range.
-/// Used both for projected columns and for expressions written directly in `JOIN ON`.
+/// Projections pass the known input statistics. Inline `JOIN ON` keys resolve them from `inputs`.
 std::optional<UInt64> estimateExpressionDistinctValues(
     const ActionsDAG::Node & expression,
     const UnorderedMapWithMemoryTracking<String, ColumnStats> & inputs,

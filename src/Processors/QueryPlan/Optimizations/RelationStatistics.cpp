@@ -69,7 +69,6 @@ void updateJoinKeyDistinctCounts(
         right_stats.num_distinct_values = minimum;
 }
 
-/// Skip wrappers which preserve every value, including those around a computed column.
 static const ActionsDAG::Node & skipValuePreservingActions(const ActionsDAG::Node & expression)
 {
     const auto * node = &expression;
@@ -83,35 +82,6 @@ static const ActionsDAG::Node & skipValuePreservingActions(const ActionsDAG::Nod
     return *node;
 }
 
-static std::optional<Int128> getMonotonicOutputSpan(const ActionsDAG::Node & node, const ColumnStats & stats)
-{
-    const auto & function = node.function_base;
-    if (node.children.size() != 1 || !function->hasInformationAboutMonotonicity() || !function->isSuitableForConstantFolding())
-        return {};
-
-    const auto & input_type = node.children.front()->result_type;
-    const WhichDataType source(removeLowCardinalityAndNullable(input_type));
-    const WhichDataType result(removeLowCardinalityAndNullable(node.result_type));
-    if (input_type->lowCardinality() || !(source.isNativeInteger() || source.isDateOrDate32OrDateTimeOrDateTime64())
-        || !(result.isNativeInteger() || result.isDateOrDate32() || result.isDateTime()))
-        return {};
-
-    const auto range = stats.valueRange(ValueRangeGuarantee::Superset);
-    if (!range || range->min.isNull() || range->max.isNull() || range->min > range->max)
-        return {};
-
-    /// Require monotonicity over the entire range, including gaps between parts.
-    const auto bounds = KeyCondition::applyMonotonicFunctionsChainToRange(Range(range->min, true, range->max, true), {function}, 0, input_type);
-    if (!bounds || !isInt64OrUInt64FieldType(bounds->left.getType()) || bounds->left.getType() != bounds->right.getType()
-        || bounds->left > bounds->right)
-        return {};
-
-    /// The inclusive span can be 2^64, even when both endpoints fit in `Int64`.
-    return bounds->left.getType() == Field::Types::UInt64
-        ? Int128(bounds->right.safeGet<UInt64>()) - bounds->left.safeGet<UInt64>() + 1
-        : Int128(bounds->right.safeGet<Int64>()) - bounds->left.safeGet<Int64>() + 1;
-}
-
 std::optional<UInt64> estimateExpressionDistinctValues(
     const ActionsDAG::Node & expression,
     const UnorderedMapWithMemoryTracking<String, ColumnStats> & inputs,
@@ -122,12 +92,10 @@ std::optional<UInt64> estimateExpressionDistinctValues(
     if (node.type != ActionsDAG::ActionType::FUNCTION || !function || node.children.empty() || !function->isDeterministic())
         return {};
 
-    const auto & argument = *node.children.front();
-    const auto & input = skipValuePreservingActions(argument);
+    const auto & input_type = node.children.front()->result_type;
+    const auto & input = skipValuePreservingActions(*node.children.front());
     if (input.type != ActionsDAG::ActionType::INPUT)
         return {};
-
-    /// Projections have already resolved the input through `traceActionsDAGLineage`.
     if (!input_stats)
     {
         const auto it = inputs.find(input.result_name);
@@ -137,15 +105,37 @@ std::optional<UInt64> estimateExpressionDistinctValues(
         return {};
 
     /// A function mapping NULL to a value could add another distinct key.
-    if (isNullableOrLowCardinalityNullable(argument.result_type) && (!node.function || !node.function->isNullPropagating(node.result_type)))
+    if (isNullableOrLowCardinalityNullable(input_type) && (!node.function || !node.function->isNullPropagating(node.result_type)))
         return {};
 
     const UInt64 input_ndv = input_stats->num_distinct_values;
     if (const auto divisor = getUnsignedModuloDivisor(node))
         return std::min(input_ndv, *divisor);
-    if (const auto span = getMonotonicOutputSpan(node, *input_stats))
-        return static_cast<UInt64>(std::min<Int128>(input_ndv, *span));
-    return {};
+
+    if (node.children.size() != 1 || !function->hasInformationAboutMonotonicity() || !function->isSuitableForConstantFolding())
+        return {};
+
+    const WhichDataType source(removeLowCardinalityAndNullable(input_type));
+    const WhichDataType result(removeLowCardinalityAndNullable(node.result_type));
+    if (input_type->lowCardinality() || !(source.isNativeInteger() || source.isDateOrDate32OrDateTimeOrDateTime64())
+        || !(result.isNativeInteger() || result.isDateOrDate32() || result.isDateTime()))
+        return {};
+
+    const auto range = input_stats->valueRange(ValueRangeGuarantee::Superset);
+    if (!range || range->min.isNull() || range->max.isNull() || range->min > range->max)
+        return {};
+
+    /// Require monotonicity over the entire range, including gaps between parts.
+    const auto bounds = KeyCondition::applyMonotonicFunctionsChainToRange({range->min, true, range->max, true}, {function}, 0, input_type);
+    if (!bounds || !isInt64OrUInt64FieldType(bounds->left.getType()) || bounds->left.getType() != bounds->right.getType()
+        || bounds->left > bounds->right)
+        return {};
+
+    /// The inclusive span can be 2^64, even when both endpoints fit in `Int64`.
+    const auto span = bounds->left.getType() == Field::Types::UInt64
+        ? Int128(bounds->right.safeGet<UInt64>()) - bounds->left.safeGet<UInt64>() + 1
+        : Int128(bounds->right.safeGet<Int64>()) - bounds->left.safeGet<Int64>() + 1;
+    return static_cast<UInt64>(std::min<Int128>(input_ndv, span));
 }
 
 void remapColumnStats(UnorderedMapWithMemoryTracking<String, ColumnStats> & mapped, const ActionsDAG & actions)

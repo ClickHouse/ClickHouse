@@ -14,31 +14,20 @@
     <substitutions>
         <substitution>
             <name>year_key</name>
-            <values>
-                <value>toYear(event_date)</value>
-                <value>event_year</value>
-            </values>
+            <values><value>toYear(event_date)</value><value>event_year</value></values>
         </substitution>
     </substitutions>
 
-    <create_query>
-        CREATE TABLE join_order_events (id UInt64, event_date Date, event_year UInt16)
-        ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic,uniq_v2'
-    </create_query>
-    <create_query>
-        CREATE TABLE join_order_years (y UInt16)
-        ENGINE = MergeTree ORDER BY y SETTINGS auto_statistics_types = 'basic,uniq_v2'
-    </create_query>
-    <create_query>
-        CREATE TABLE join_order_ids (id UInt64)
-        ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic,uniq_v2'
-    </create_query>
+    <create_query>CREATE TABLE join_order_events (id UInt64, event_date Date, event_year UInt16)
+        ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic,uniq_v2'</create_query>
+    <create_query>CREATE TABLE join_order_years (y UInt16)
+        ENGINE = MergeTree ORDER BY y SETTINGS auto_statistics_types = 'basic,uniq_v2'</create_query>
+    <create_query>CREATE TABLE join_order_ids (id UInt64)
+        ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic,uniq_v2'</create_query>
 
-    <fill_query>
-        INSERT INTO join_order_events
+    <fill_query>INSERT INTO join_order_events
         SELECT number, toDate('2016-01-01') + toUInt32(number % 3653) AS d, toYear(d)
-        FROM numbers(5000000)
-    </fill_query>
+        FROM numbers(5000000)</fill_query>
     <fill_query>INSERT INTO join_order_years SELECT 2016 + number % 10 FROM numbers(100)</fill_query>
     <fill_query>INSERT INTO join_order_ids SELECT number * 10 FROM numbers(500000)</fill_query>
 

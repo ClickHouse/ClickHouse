@@ -127,13 +127,10 @@ inline SelectivityEstimate computeSelectivity(
     if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
         return estimate;
 
-    auto get_key_stats = [&](const JoinActionRef & key)
-    {
-        const auto * node = key.getNode();
-        return getColumnStats(query_graph, dp_table, key.getSourceRelations(), node->result_name, node);
-    };
-    const auto lhs_ndv = get_key_stats(lhs);
-    const auto rhs_ndv = get_key_stats(rhs);
+    const auto * left = lhs.getNode();
+    const auto * right = rhs.getNode();
+    const auto lhs_ndv = getColumnStats(query_graph, dp_table, lhs.getSourceRelations(), left->result_name, left);
+    const auto rhs_ndv = getColumnStats(query_graph, dp_table, rhs.getSourceRelations(), right->result_name, right);
     applyEquiKeyDistinctValues(
         estimate,
         std::max(lhs_ndv.ndv.value_or(0), rhs_ndv.ndv.value_or(0)),

@@ -787,8 +787,7 @@ std::optional<UInt64> getUnsignedModuloDivisor(const ActionsDAG::Node & node)
     if (node.children.size() != 2 || !node.function_base || node.function_base->getName() != "modulo")
         return {};
     const auto & divisor = *node.children[1];
-    if (!isNativeUInt(node.children[0]->result_type) || !isNativeUInt(divisor.result_type) || !divisor.column
-        || !isColumnConst(*divisor.column))
+    if (!isNativeUInt(node.children[0]->result_type) || !isNativeUInt(divisor.result_type) || !divisor.column)
         return {};
     const UInt64 modulus = divisor.column->getUInt(0);
     return modulus ? std::optional{modulus} : std::nullopt;
