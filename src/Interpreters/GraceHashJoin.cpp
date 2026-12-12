@@ -5,6 +5,7 @@
 #include <Interpreters/GraceHashJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
+#include <Interpreters/QueryJoinSpillBudget.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Common/FailPoint.h>
@@ -343,7 +344,8 @@ GraceHashJoin::GraceHashJoin(
     TemporaryDataOnDiskScopePtr tmp_data_,
     bool any_take_last_row_,
     size_t external_join_threshold_,
-    size_t max_threads_)
+    size_t max_threads_,
+    std::shared_ptr<QueryJoinSpillBudget> spill_budget_)
     : log{getLogger("GraceHashJoin")}
     , table_join{std::move(table_join_)}
     , left_sample_block{left_sample_block_}
@@ -364,6 +366,7 @@ GraceHashJoin::GraceHashJoin(
         }, table_join->temporaryFilesBufferSize(), table_join->temporaryFilesCodec()))
     , hash_join(makeInMemoryJoin("grace0"))
     , hash_join_sample_block(hash_join->savedBlockSample())
+    , spill_budget(std::move(spill_budget_))
 {
     if (!GraceHashJoin::isSupported(table_join))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "GraceHashJoin is not supported for this join type");
@@ -385,6 +388,10 @@ GraceHashJoin::GraceHashJoin(
             "max_bytes_before_external_join, or set max_bytes_ratio_before_external_join on a server that has memory limits "
             "configured (the ratio is ignored without them). Leaving join_algorithm at its default lets ClickHouse "
             "pick an algorithm that fits the settings you have");
+
+    if (!spill_budget && external_join_threshold > 0)
+        if (const size_t query_budget = table_join->maxBytesInQueryBeforeExternalJoin())
+            spill_budget = std::make_shared<QueryJoinSpillBudget>(query_budget, external_join_threshold);
 }
 
 void GraceHashJoin::initBuckets()
@@ -970,6 +977,10 @@ bool GraceHashJoin::startNextBucket(size_t num_streams)
             continue;
         }
 
+        {
+            std::lock_guard lock(hash_join_mutex);
+            min_bytes_for_share_split = 0;
+        }
         auto right_parts = current_bucket->startJoining();
         /// A build stream of the hash table for every stream that can have a part of its own, but no more than
         /// `max_threads` of them: that is how many an in-memory join made later for this bucket has.
@@ -1118,6 +1129,17 @@ bool GraceHashJoin::canForceRepartition() const
         && getNumBuckets() * 2 <= max_num_buckets;
 }
 
+size_t GraceHashJoin::shareForSplit()
+{
+    if (!spill_budget)
+        return 0;
+
+    const size_t share = spill_budget->getShareWhenOverBudget();
+    if (!share || !canForceRepartition() || hash_join->getTotalByteCount() < min_bytes_for_share_split)
+        return 0;
+    return share;
+}
+
 /// Split the bucket held in memory: `rehashBuckets` doubles the bucket count, so about half of its rows
 /// move to the new bucket on disk. Caller holds `hash_join_mutex`; `leftover` is not in the table yet.
 void GraceHashJoin::repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context)
@@ -1222,14 +1244,16 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
     {
         std::shared_lock load_lock(load_mutex);
         if (hash_join && hash_join->supportParallelJoin() && buckets_snapshot.size() == getNumBuckets()
-            && !(external_join_threshold > 0 && hash_join->getTotalByteCount() * 2 >= external_join_threshold))
+            && !(external_join_threshold > 0 && hash_join->getTotalByteCount() * 2 >= external_join_threshold)
+            && !(spill_budget && spill_budget->getShareWhenOverBudget()))
         {
             /// Record the rows without a key that are added here as well: a later block that takes the path below
             /// must not mistake a bucket that holds such rows for a bucket of one key.
             if (!hash_join_has_rows_without_keys && hasRightRowsWithoutKeys(current_block))
                 hash_join_has_rows_without_keys = true;
             hash_join->addBlockToJoin(current_block, current_block.rows(), context.callerChecksLimits());
-            if (!hasMemoryOverflow(hash_join->getTotalRowCount(), hash_join->getTotalByteCount()))
+            if (!hasMemoryOverflow(hash_join->getTotalRowCount(), hash_join->getTotalByteCount())
+                && !(spill_budget && spill_budget->getShareWhenOverBudget()))
                 return;
             block_added = true;
         }
@@ -1286,24 +1310,44 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
         if (!hash_join_has_rows_without_keys)
             hash_join_has_rows_without_keys = hasRightRowsWithoutKeys(current_block);
         const bool one_key_bucket = prev_keys_num == 1 && !hash_join_has_rows_without_keys;
-        const bool pre_threshold_overflow
+        const bool pre_own_overflow
             = !one_key_bucket && external_join_threshold > 0 && pre_total_bytes * 2 >= external_join_threshold;
+        size_t share = shareForSplit();
+        const bool pre_threshold_overflow = pre_own_overflow || (share && pre_total_bytes * 2 >= share);
+        bool split_by_share_only = pre_threshold_overflow && !pre_own_overflow;
 
         if (!block_added && !pre_threshold_overflow)
         {
             hash_join->addBlockToJoin(current_block, current_block.rows(), context.callerChecksLimits());
             block_added = true;
+        }
+
+        if (block_added)
+        {
+            /// The insert, or a join that starts building meanwhile, can change the share.
+            share = shareForSplit();
             size_t hash_join_total_keys = hash_join->getTotalRowCount();
             size_t hash_join_total_bytes = hash_join->getTotalByteCount();
-            if (!hasMemoryOverflow(hash_join_total_keys, hash_join_total_bytes))
+            const bool own_overflow = hasMemoryOverflow(hash_join_total_keys, hash_join_total_bytes);
+            const bool share_overflow = share && hash_join_total_keys >= 2 && hash_join_total_bytes * 2 >= share;
+            if (!own_overflow && !share_overflow)
                 return;
+            split_by_share_only = !own_overflow;
         }
+
+        if (split_by_share_only)
+            LOG_TRACE(log, "Bucket of {} reached half of its share {} of the query's join spill budget ({})",
+                ReadableSize(hash_join->getTotalByteCount()), ReadableSize(share), spill_budget->describe());
 
         if (block_added)
             current_block = {};
         /// else: we did not add the block, so we must include it when re-scattering after rehash.
 
-        repartitionCurrentBucket(prev_keys_num, std::move(current_block), context);
+        /// A share-only split can follow the insert: reserve for the rows the bucket holds now.
+        repartitionCurrentBucket(split_by_share_only ? hash_join->getTotalRowCount() : prev_keys_num, std::move(current_block), context);
+
+        if (split_by_share_only)
+            min_bytes_for_share_split = 2 * hash_join->getTotalByteCount();
 
         /// One split per block, so a bucket can end the build phase above the threshold - a single huge block,
         /// or one whose rows nearly all belong here. The threshold says when to start spilling, it is not a
