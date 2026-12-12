@@ -233,25 +233,39 @@ void writeQueryConditionCachePayloadFrame(WriteBuffer & out, const std::vector<Q
 
 std::vector<QueryConditionCacheDelta::Entry> readQueryConditionCachePayload(ReadBuffer & in)
 {
+    /// The counts come from the wire, so nothing is sized from them up front: a truncated payload throws while reading.
     size_t num_entries = 0;
     readVarUInt(num_entries, in);
-    std::vector<QueryConditionCacheDelta::Entry> entries(num_entries);
-    for (auto & entry : entries)
+    std::vector<QueryConditionCacheDelta::Entry> entries;
+    for (size_t i = 0; i < num_entries; ++i)
     {
+        auto & entry = entries.emplace_back();
         readBinary(entry.table_id, in);
         readStringBinary(entry.part_name, in);
         readVarUInt(entry.condition_hash, in);
         readStringBinary(entry.condition, in);
         size_t num_ranges = 0;
         readVarUInt(num_ranges, in);
-        entry.unmatched_marks.resize(num_ranges);
-        for (auto & range : entry.unmatched_marks)
+        for (size_t j = 0; j < num_ranges; ++j)
         {
+            auto & range = entry.unmatched_marks.emplace_back();
             readVarUInt(range.begin, in);
             readVarUInt(range.end, in);
         }
         readVarUInt(entry.marks_count, in);
         readBinary(entry.has_final_mark, in);
+
+        /// `QueryConditionCache::write` indexes the marks of the entry without bounds checks.
+        if (entry.has_final_mark && entry.marks_count == 0)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Query condition cache entry for part {} has a final mark but no marks", entry.part_name);
+        for (const auto & range : entry.unmatched_marks)
+        {
+            if (range.begin > range.end || range.end > entry.marks_count)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Query condition cache entry for part {} has mark range [{}, {}) outside of {} marks",
+                    entry.part_name, range.begin, range.end, entry.marks_count);
+        }
     }
     return entries;
 }

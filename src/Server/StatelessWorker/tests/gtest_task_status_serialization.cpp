@@ -13,6 +13,12 @@
 #include <Core/Block.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnsNumber.h>
+#include <Common/Exception.h>
+
+namespace DB::ErrorCodes
+{
+    extern const int INCORRECT_DATA;
+}
 
 using namespace DB;
 
@@ -235,6 +241,47 @@ TEST(TaskStatusSerialization, QueryConditionCachePayloadRoundTrip)
 
     /// Not asked for: the entries are not sent.
     EXPECT_TRUE(deserialize(serialize(in, TaskCollectors{})).query_condition_cache_entries.empty());
+}
+
+/// The coordinator writes the entries into its cache, which indexes their marks without bounds checks.
+TEST(TaskStatusSerialization, QueryConditionCachePayloadRejectsInconsistentMarks)
+{
+    auto make_entry = [](MarkRanges ranges, size_t marks_count, bool has_final_mark)
+    {
+        return QueryConditionCacheDelta::Entry{
+            .table_id = UUIDHelpers::generateV4(),
+            .part_name = "all_1_1_0",
+            .condition_hash = 1,
+            .condition = "equals(v, 42)",
+            .unmatched_marks = std::move(ranges),
+            .marks_count = marks_count,
+            .has_final_mark = has_final_mark};
+    };
+    TaskCollectors collectors;
+    collectors.query_condition_cache = true;
+
+    for (const auto & bad : {
+             make_entry({}, 0, true),         /// final mark without marks
+             make_entry({{0, 11}}, 10, false), /// range past the last mark
+             make_entry({{5, 3}}, 10, false)}) /// reversed range
+    {
+        auto in = makeStatus();
+        in.query_condition_cache_entries.push_back(bad);
+        try
+        {
+            deserialize(serialize(in, collectors));
+            ADD_FAILURE() << "expected INCORRECT_DATA";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA) << e.message();
+        }
+    }
+
+    /// The edges are valid: an empty range, and a range ending at the last mark.
+    auto in = makeStatus();
+    in.query_condition_cache_entries.push_back(make_entry({{4, 4}, {7, 10}}, 10, true));
+    EXPECT_EQ(deserialize(serialize(in, collectors)).query_condition_cache_entries.size(), 1u);
 }
 
 /// While logs are collected the payload is on every reply, also when the worker has nothing to send.
