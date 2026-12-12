@@ -279,7 +279,8 @@ protected:
         bool need_only_count,
         bool count_in_one_chunk = false,
         ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key = nullptr,
-        bool prefetch_input_format = false);
+        bool prefetch_input_format = false,
+        std::atomic_bool * iterator_consumed = nullptr);
 
     ReaderHolder createReader(bool prefetch_input_format = false);
 
