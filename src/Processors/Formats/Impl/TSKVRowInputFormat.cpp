@@ -4,6 +4,9 @@
 #include <Formats/FormatFactory.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
+#include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/transformTypesRecursively.h>
 
 
 namespace DB
@@ -246,6 +249,125 @@ TSKVSchemaReader::TSKVSchemaReader(ReadBuffer & in_, const FormatSettings & form
 {
 }
 
+/// Replaces IP types with String, including the ones nested in arrays, tuples, maps and variants.
+static DataTypePtr replaceIPTypesWithString(const DataTypePtr & type)
+{
+    DataTypes types{type};
+    auto to_string = [](DataTypes & leaves, TypeIndexesSet &)
+    {
+        for (auto & leaf : leaves)
+        {
+            if (isIPv4(leaf) || isIPv6(leaf))
+            {
+                leaf = make_intrusive<DataTypeString>();
+            }
+            else if (const auto * variant = typeid_cast<const DataTypeVariant *>(leaf.get()))
+            {
+                DataTypes alternatives;
+                for (const auto & alternative : variant->getVariants())
+                    alternatives.push_back(replaceIPTypesWithString(alternative));
+                leaf = make_intrusive<DataTypeVariant>(alternatives);
+            }
+        }
+    };
+    transformTypesRecursively(types, to_string, nullptr);
+    return types[0];
+}
+
+static bool hasIPType(const DataTypePtr & type)
+{
+    if (!type)
+        return false;
+
+    bool found = false;
+    DataTypes types{type};
+    auto check_leaves = [&](DataTypes & leaves, TypeIndexesSet & type_indexes)
+    {
+        if (type_indexes.contains(TypeIndex::IPv4) || type_indexes.contains(TypeIndex::IPv6))
+        {
+            found = true;
+            return;
+        }
+
+        for (const auto & leaf : leaves)
+        {
+            if (isIPv4(leaf) || isIPv6(leaf))
+            {
+                found = true;
+                return;
+            }
+            if (const auto * variant = typeid_cast<const DataTypeVariant *>(leaf.get()))
+            {
+                for (const auto & alternative : variant->getVariants())
+                {
+                    if (hasIPType(alternative))
+                    {
+                        found = true;
+                        return;
+                    }
+                }
+            }
+        }
+    };
+
+    transformTypesRecursively(types, check_leaves, nullptr);
+    return found;
+}
+
+static void transformIPTypes(DataTypes & data_types, TypeIndexesSet & type_indexes)
+{
+    bool have_ipv4 = type_indexes.contains(TypeIndex::IPv4);
+    bool have_ipv6 = type_indexes.contains(TypeIndex::IPv6);
+
+    for (const auto & type : data_types)
+    {
+        if (hasIPType(type))
+        {
+            have_ipv4 |= isIPv4(type);
+            have_ipv6 |= isIPv6(type);
+        }
+    }
+
+    if (!have_ipv4 && !have_ipv6)
+        return;
+
+    /// A missing value (`\N`, `[]`) is `Nothing`, which the common inference turns into the other type.
+    const size_t num_types = type_indexes.size() - type_indexes.contains(TypeIndex::Nothing);
+    bool all_ip = (num_types == (static_cast<size_t>(have_ipv4) + static_cast<size_t>(have_ipv6)));
+    if (!all_ip || (have_ipv4 && have_ipv6))
+    {
+        for (auto & type : data_types)
+        {
+            if (isIPv4(type) || isIPv6(type))
+                type = make_intrusive<DataTypeString>();
+            else if (typeid_cast<const DataTypeVariant *>(type.get()) && hasIPType(type))
+            {
+                type = replaceIPTypesWithString(type);
+            }
+        }
+        type_indexes.erase(TypeIndex::IPv4);
+        type_indexes.erase(TypeIndex::IPv6);
+        type_indexes.insert(TypeIndex::String);
+    }
+}
+
+void TSKVSchemaReader::transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type)
+{
+    if ((format_settings.try_infer_ipv4 || format_settings.try_infer_ipv6) && (hasIPType(type) || hasIPType(new_type)))
+    {
+        DataTypes types = {type, new_type};
+        auto transform_simple_types = [](DataTypes & data_types, TypeIndexesSet & type_indexes)
+        {
+            transformIPTypes(data_types, type_indexes);
+        };
+        transformTypesRecursively(types, transform_simple_types, nullptr, &format_settings);
+        type = std::move(types[0]);
+        new_type = std::move(types[1]);
+    }
+
+    transformInferredTypesByEscapingRuleIfNeeded(type, new_type, format_settings, FormatSettings::EscapingRule::Escaped);
+}
+
 NamesAndTypesList TSKVSchemaReader::readRowAndGetNamesAndDataTypes(bool & eof)
 {
     if (first_row)
@@ -298,11 +420,6 @@ NamesAndTypesList TSKVSchemaReader::readRowAndGetNamesAndDataTypes(bool & eof)
     assertChar('\n', in);
 
     return names_and_types;
-}
-
-void TSKVSchemaReader::transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type)
-{
-    transformInferredTypesByEscapingRuleIfNeeded(type, new_type, format_settings, FormatSettings::EscapingRule::Escaped);
 }
 
 void registerInputFormatTSKV(FormatFactory & factory);
