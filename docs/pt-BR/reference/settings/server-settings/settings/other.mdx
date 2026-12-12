@@ -18,6 +18,14 @@ Essas configurações se aplicam ao servidor ClickHouse e são geradas automatic
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="Sim" />Provoca falha no servidor em caso de exceções LOGICAL&#95;ERROR. Somente para especialistas.
 
+## ai_function_allow_sql_named_collections {#ai_function_allow_sql_named_collections}
+
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
+
+Permite que funções de IA (como `aiGenerate`, `aiEmbed`, `aiSimilarity`) usem coleções nomeadas criadas com `CREATE NAMED COLLECTION`.
+Quando desabilitada, as funções de IA aceitam apenas coleções nomeadas definidas no arquivo de configuração do servidor, e o uso de qualquer outra coleção lança uma exceção.
+Isso vale tanto para o parâmetro `credentials` quanto para as configurações `ai_function_text_default_credentials` e `ai_function_embedding_default_credentials`.
+
 ## allowed_disks_for_table_engines {#allowed_disks_for_table_engines}
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />Lista de discos permitidos para uso com Iceberg
@@ -95,6 +103,30 @@ Intervalo, em segundos, durante o qual o consumo máximo de memória permitido d
 
 Para desativar o observador de cgroups, defina este valor como `0`.
 
+## collect_connection_metrics {#collect_connection_metrics}
+
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="Yes" />Habilita a coleta de conexões para a tabela `system.connections`. Essa tabela mostra as conexões das interfaces de consulta TCP nativo e HTTP. Ela não mostra conexões de MySQL, PostgreSQL, gRPC ou outros protocolos.
+
+Quando esta configuração é definida como `true`, o servidor mantém uma lista de conexões em memória:
+
+* O servidor adiciona uma conexão TCP nativa à lista após a autenticação.
+* O servidor adiciona uma conexão HTTP à lista quando a conexão recebe sua primeira consulta.
+* O servidor remove uma conexão da lista quando ela é fechada. Entre as requisições, uma conexão HTTP keep-alive fica com o status `idle`.
+
+Cada conexão e cada consulta têm um pequeno custo de sincronização. Por isso, o valor default é `false`.
+
+Um usuário sem o privilégio `SHOW CONNECTIONS` vê apenas as próprias conexões.
+
+É possível alterar esta configuração sem reiniciar o servidor. Ao alterá-la para `false`, `system.connections` fica vazia e o servidor para de registrar novas conexões. Ao alterá-la para `true`, uma conexão já aberta passa a aparecer em `system.connections` na sua próxima consulta.
+
+Exemplo de configuração:
+
+```xml
+<collect_connection_metrics>true</collect_connection_metrics>
+```
+
+Veja também: `system.connections`, `system.processes`.
+
 ## compressão {#compression}
 
 Configurações de compressão de dados para tabelas com o motor [MergeTree](/pt-BR/reference/engines/table-engines/mergetree-family/mergetree).
@@ -134,7 +166,7 @@ Configurações de compressão de dados para tabelas com o motor [MergeTree](/pt
 * Se uma parte de dados corresponder a vários conjuntos de condições, o ClickHouse usará o último conjunto de condições correspondente (as seções `<case>` são verificadas em ordem, e cada uma que corresponder sobrescreve a escolha anterior).
 
 <Note>
-  Se nenhuma condição for atendida para uma parte de dados, o ClickHouse usará o padrão interno sensível ao tamanho: `LZ4` abaixo de 100 MB e `ZSTD(3)` a partir desse valor. Assim como nas condições `min_part_size` acima, o tamanho considerado é aquele conhecido no momento em que o codec precisa ser escolhido, antes de os dados serem gravados: `0` para uma parte recém-inserida e o tamanho das partes de origem para um merge ou uma mutation. Uma reescrita que reduz sua entrada, como um `TTL DELETE` ou um merge com collapsing, é, portanto, classificada pelo tamanho da entrada e pode produzir uma parte abaixo do limite que ainda assim usa `ZSTD(3)`.
+  Se nenhuma condição for atendida para uma parte de dados, o ClickHouse usará o padrão interno sensível ao tamanho: `LZ4` abaixo de 100 MB e `ZSTD(3)` a partir desse valor. Assim como nas condições `min_part_size` acima, o tamanho considerado é aquele conhecido no momento em que o codec precisa ser escolhido, antes de os dados serem gravados: o tamanho não comprimido do bloco inserido para uma parte recém-inserida e o tamanho das partes de origem para um merge ou uma mutation. Dessa forma, inserts pequenos são gravados com `LZ4`, e inserts grandes já são gravados diretamente com `ZSTD(3)`. Uma reescrita que reduz sua entrada, como um `TTL DELETE` ou um merge com collapsing, é, portanto, classificada pelo tamanho da entrada e pode produzir uma parte abaixo do limiar que ainda assim usa `ZSTD(3)`.
 </Note>
 
 **Exemplo**
@@ -454,6 +486,72 @@ Esta configuração define o caminho do cache.
 <filesystem_caches_path>/var/lib/clickhouse/filesystem_caches/</filesystem_caches_path>
 ```
 
+## filesystem_isolation {#filesystem_isolation}
+
+<SettingsInfoBlock type="FilesystemIsolationMode" default_value="disabled" changeable_without_restart="No" />
+
+Define se o servidor se isola do sistema de arquivos do host na inicialização, mantendo visíveis apenas os caminhos de que precisa, como faz um contêiner. Assim, um invasor que consiga executar código dentro do processo do servidor não encontra nenhum shell ou outro programa para executar e não consegue ler nem modificar os arquivos do host fora dos caminhos listados abaixo, nem diretamente nem por meio das entradas de `/proc` de outros processos.
+
+Na inicialização, antes de iniciar qualquer thread, o servidor passa para um novo [namespace de montagem](https://man7.org/linux/man-pages/man7/mount_namespaces.7.html) cuja raiz é um `tmpfs` vazio e read-only, faz bind mount nele, em seus locais habituais, apenas dos caminhos de que precisa e remove a raiz original com `pivot_root`. Com `CAP_SYS_ADMIN`, ele também é executado em um novo [namespace de PID](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html), com um novo `/proc` (veja abaixo). O que permanece visível:
+
+* Os caminhos da configuração nos quais o servidor grava: `path`, `tmp_path`, `user_files_path`, `format_schema_path`, `filesystem_caches_path`, os diretórios dos discos locais e dos metadados dos demais discos em `storage_configuration`, os diretórios dos arquivos de log, de `core_path` e, sem `CAP_SYS_ADMIN`, do arquivo pid, os diretórios de armazenamento do Keeper embutido, `access_control_path`, os caminhos de todas as entradas `local_directory` em `user_directories`, `user_defined_path`, `workload_path`, `named_collections_storage.path`, `backups.allowed_path`, o diretório de trabalho de cada seção `distributed_cache_server` e o diretório de cache de cada uma. Eles são montados em modo de leitura e gravação, mas com `noexec`, para que nada gravado neles possa ser executado.
+* Os caminhos da configuração que o servidor apenas lê, montados como read-only: o diretório do arquivo de configuração, os diretórios dos arquivos incluídos e dos destinos dos links simbólicos entre os arquivos de configuração, `users_config`, `user_scripts_path` (os programas nele podem ser executados), `top_level_domains_path`, `google_protos_path`, os diretórios dos certificados TLS e das chaves em `openSSL`, `grpc`, `ldap_servers`, do certificado e da chave de cada seção `distributed_cache_server` e da cadeia de certificados de `distributed_cache_client`, o keytab do Kerberos e o programa `clickhouse-odbc-bridge` ao lado do executável do servidor, com seu carregador dinâmico e as bibliotecas compartilhadas de que ele precisa, tal como o carregador dinâmico as localiza. Os locais dos logs do bridge (`logger.odbc_bridge_log`, `logger.odbc_bridge_errlog`, `logger.odbc_bridge_stdout`, `logger.odbc_bridge_stderr`) permitem gravação.
+* O executável do servidor e as bibliotecas compartilhadas às quais ele está vinculado, junto com os links simbólicos ao lado delas que as nomeiam (como `libc.so.6`), e o diretório dos perfis de heap do jemalloc, se a opção `prof_prefix` estiver definida.
+* O que um programa no Linux precisa: `/proc` (com `CAP_SYS_ADMIN`, um novo, do namespace de PID do servidor; caso contrário, o original; em ambos os casos, com `/proc/sys`, `/proc/sysrq-trigger`, `/proc/bus`, `/proc/fs` e `/proc/irq` e as montagens dentro deles como read-only, como nos contêineres do Docker), `/sys` (read-only), `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, uma instância privada de `devpts` em `/dev/pts` com `/dev/ptmx` para os pseudoterminais do terminal web e do servidor SSH, a configuração de rede em `/etc` (`hosts`, `resolv.conf`, `nsswitch.conf`, `host.conf`, `gai.conf`, `services`, `protocols`), `/etc/passwd`, `/etc/group`, `/etc/localtime`, o banco de dados de fusos horários e os certificados de CA (`/etc/ssl`, `/etc/pki`, `/etc/ca-certificates`, `/usr/share/ca-certificates`, `/usr/local/share/ca-certificates`) com os destinos dos links dentro deles, assim como em um diretório de CA informado em `caConfig`, `/usr/lib/debug` para os símbolos nos stack traces, o socket do gerenciador de serviços indicado pela variável de ambiente `NOTIFY_SOCKET` (sem `CAP_SYS_ADMIN`) e `/dev/log`, se `logger.use_syslog` estiver habilitado. Se `/dev/log` for um link simbólico, como `/dev/log -> /run/systemd/journal/dev-log` com systemd, o diretório de seu destino fica visível, para que um socket recriado ali por um serviço reiniciado seja detectado. Um socket localizado diretamente em `/dev` que o daemon de syslog recria ao reiniciar só volta a ser detectado quando o servidor é reiniciado, porque o `/dev` do host não fica visível.
+* As credenciais de nuvem, como read-only: os secrets que os runtimes de contêiner montam em `/run/secrets` e `/var/run/secrets`, como os tokens das service accounts que o Kubernetes projeta em um pod, os arquivos indicados pelas variáveis de ambiente `AWS_WEB_IDENTITY_TOKEN_FILE` (definida pelo EKS para as roles do IAM das service accounts), `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` (EKS Pod Identity), `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE` e `AZURE_FEDERATED_TOKEN_FILE` (a workload identity do Azure), e `~/.aws`, se for um diretório acessível. Os diretórios desses arquivos e dos destinos dos links para eles ficam visíveis, para que um token rotacionado pelo kubelet seja detectado, exceto no caso de um arquivo localizado diretamente em `/` ou em `/tmp`, que fica visível isoladamente.
+* Um `/tmp` privado e vazio.
+* Os caminhos listados na seção `filesystem_isolation_paths` da configuração, com os elementos `<read_only>`, `<read_write>` e `<read_write_executable>`. Um caminho `<read_write>` é montado com `noexec`, assim como os demais caminhos graváveis. Um caminho `<read_write_executable>` é gravável e executável, de modo que o servidor pode executar os programas que grava nele: use-o apenas para um diretório que realmente precise disso, como `dynamic_user_defined_executable_functions_path` para drivers (veja abaixo). Se um caminho já estiver visível de qualquer forma, prevalece o elemento mais permissivo.
+
+Links simbólicos ao longo de um caminho são recriados dentro do isolamento, e seus destinos também se tornam visíveis. Um diretório que contém um arquivo referenciado na configuração, como o de um certificado, é montado por inteiro, para que um arquivo renovado, substituído por um novo, continue visível. Se esse arquivo for um link simbólico, como acontece com os certificados do Let&#39;s Encrypt, os diretórios dos destinos dos links também são montados. Diretórios graváveis que não existem são criados antes do isolamento, como o servidor faria de qualquer forma.
+
+Nada mais fica visível, em particular nenhum shell: [funções definidas pelo usuário executáveis](/pt-BR/sql-reference/functions/udf), dicionários executáveis, a função de tabela `executable` e o mecanismo de tabela `Executable` só podem executar programas que não dependam de nada fora dos caminhos visíveis. Para executar um script, torne visíveis o interpretador e as bibliotecas às quais ele está vinculado, por exemplo:
+
+```xml
+<filesystem_isolation_paths>
+<read_only>/bin</read_only>
+<read_only>/usr/bin</read_only>
+<read_only>/lib</read_only>
+<read_only>/lib64</read_only>
+<read_only>/usr/lib</read_only>
+</filesystem_isolation_paths>
+```
+
+ou desative o isolamento. O mesmo se aplica a um arquivo ao qual um motor de tabela, uma função de tabela ou um dicionário faz referência por um caminho absoluto fora dos caminhos visíveis. Drivers de funções definidas pelo usuário executáveis (`allow_experimental_executable_udf_drivers`) geram seus programas em `dynamic_user_defined_executable_functions_path`, que é gravável e, portanto, não executável: `CREATE FUNCTION` com um driver é recusado, a menos que esse diretório seja declarado como `<read_write_executable>`. Os drivers e os programas que eles geram também precisam que seus interpretadores e as bibliotecas que utilizam estejam visíveis, assim como `/usr/bin/env`, que inicia os drivers. O `clickhouse-odbc-bridge` também é executado dentro do isolamento, portanto os drivers ODBC e sua configuração (`/etc/odbc.ini`, `/etc/odbcinst.ini`) precisam estar visíveis para que a função de tabela `odbc` e os dicionários possam ser usados.
+
+Se o processo tiver `CAP_SYS_ADMIN`, ele não cria nenhum user namespace, e o servidor mantém as capabilities que utiliza, como `CAP_NET_BIND_SERVICE`, `CAP_IPC_LOCK`, `CAP_SYS_NICE` e `CAP_NET_ADMIN`, descartando aquelas que permitiriam desfazer o isolamento (`CAP_SYS_ADMIN`, `CAP_SYS_CHROOT`, `CAP_SYS_PTRACE`, `CAP_DAC_READ_SEARCH`, `CAP_SETUID`, `CAP_SETGID`, `CAP_MKNOD`, `CAP_SYS_MODULE`, `CAP_SYS_RAWIO` e similares). Caso contrário, ele também cria um user namespace, mapeando apenas seu próprio usuário e grupo para eles mesmos, e perde todas as suas capabilities, porque elas não são válidas fora do novo user namespace: a partir daí, ele não consegue mais escutar em uma porta abaixo de 1024, bloquear seu executável na memória, aumentar a prioridade de threads nem coletar as métricas por thread do `taskstats`. Um aviso na inicialização lista as capabilities perdidas. Em ambos os casos, o servidor define `PR_SET_NO_NEW_PRIVS`, e todas as montagens são `nosuid`.
+
+Criar um user namespace sem privilégios nem sempre é permitido: em alguns sistemas, isso é desativado pelos sysctls `kernel.unprivileged_userns_clone` e `user.max_user_namespaces`, e o Ubuntu, a partir da versão 24.04, só permite isso a programas com um perfil AppArmor que o autorize (consulte o sysctl `kernel.apparmor_restrict_unprivileged_userns`). Runtimes de contêiner como o Docker também o recusam, a menos que o contêiner tenha `CAP_SYS_ADMIN`. Antes de fazê-lo, o servidor verifica em um processo filho se consegue criar os namespaces e montar os sistemas de arquivos de que precisa, de modo que uma falha não o deixe em um namespace sem suas capabilities.
+
+Em um user namespace, o kernel não permite que o servidor acesse os arquivos de nenhum processo externo por meio de `/proc/<pid>/root`, `/proc/<pid>/cwd` e `/proc/<pid>/fd`, porque o servidor não tem capabilities sobre eles. O `/proc` do host (ou do contêiner) continua visível dentro do isolamento, de modo que o servidor vê a lista de processos externos e suas linhas de comando, mas não seus arquivos. Com `CAP_SYS_ADMIN`, o servidor mantém capabilities que, nesse caso, o kernel não lhe nega em relação a um processo do mesmo usuário sem capabilities; por isso, o servidor é executado em um novo namespace de PID, no qual nenhum processo externo é visível, conforme descrito a seguir.
+
+O processo original cria um filho em novos namespaces de PID e de montagem, que é o init do namespace de PID (`clickhouse-init`, PID 1 nele); o servidor é executado no filho desse processo e monta um novo `/proc` do namespace de PID. Um caminho visível que esteja em uma montagem de outro `proc`, como um `/host/proc` de um agente de monitoramento, ou que contenha uma montagem desse tipo, voltaria a mostrar os processos externos: nesse caso, `enforce` não inicia, e `best_effort` é executado sem o isolamento. O processo original permanece fora dos namespaces como supervisor (`clickhouse-isol`). Ele mantém o PID original, que grava no arquivo pid e que o systemd reconhece como o PID principal. O servidor interno não vê o arquivo pid. Como o supervisor cria e remove esse arquivo fora do isolamento, o arquivo pid não deve ser gravável internamente, nem qualquer diretório no caminho até ele, sob nenhum nome; além disso, um link simbólico em seu caminho só é seguido se apontar para um diretório, e apenas se o link e seu diretório pertencerem ao root e o diretório não for gravável pelo grupo nem por outros, como `/var/run -> /run` em muitos sistemas: caso contrário, `enforce` não inicia, e `best_effort` é executado sem o isolamento. O servidor identifica um caminho gravável pelo nome, inclusive por meio de bind mounts e do diretório superior de um overlay, mas não por todas as formas pelas quais um armazenamento pode estar visível sob outros nomes, como o mesmo compartilhamento de rede montado duas vezes: mantenha o arquivo pid em um armazenamento que não seja visível de forma alguma para o servidor, como `/run`. O supervisor descarta todas as suas capabilities, define `PR_SET_NO_NEW_PRIVS` e é executado sob um filtro seccomp próprio e restrito, implementado para x86&#95;64 e AArch64: nas demais arquiteturas, o sistema de arquivos não é isolado. Ele encaminha os sinais `SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGTERM`, `SIGTSTP` e `SIGABRT` que recebe, como os enviados por `clickhouse stop` por meio do arquivo pid, diretamente ao processo que atende (o servidor ou o filho do watchdog), como se o arquivo pid contivesse o PID desse processo; um sinal que chegue antes de esse processo iniciar é entregue assim que ele iniciar. Os processos internos ficam em um grupo de processos próprio, de modo que um sinal enviado ao grupo de processos do supervisor, como `SIGINT` ao pressionar Ctrl+C em um terminal ou `kill -TERM -<pgid>`, chega ao servidor uma única vez, por meio do supervisor. Com `CLICKHOUSE_WATCHDOG_NO_FORWARD=1`, conforme definido na unidade do systemd, o supervisor não repassa sinais vindos de seu pai, o gerenciador de serviços, que já envia sinais a todos os processos do serviço. Ele referencia o processo que atende por meio de um pidfd, o que requer Linux 5.3 ou mais recente: em kernels mais antigos, o sistema de arquivos não é isolado. Ele repassa ao systemd apenas a notificação `READY=1` do servidor, a partir de seu próprio PID, e o servidor falha se ela não puder ser repassada, assim como ocorre sem o isolamento. Quando o servidor termina, o init e o supervisor terminam com o mesmo código, ou o supervisor é encerrado pelo mesmo sinal (sem core dump) caso o servidor tenha sido. Se o supervisor morrer, o init e todos os processos do namespace de PID são encerrados. O processo watchdog (`clickhouse-watchdog`) é criado via fork após o isolamento e também é executado dentro dele, assim como os processos que o servidor inicia.
+
+Dentro do namespace de PID (com `CAP_SYS_ADMIN`), os processos têm seus próprios PIDs: os PIDs e IDs de thread nos logs do servidor, em `system.processes`, `system.stack_trace`, `system.trace_log` e em outras tabelas de sistema são os do namespace de PID, e não os do host. O log de inicialização informa o PID do servidor dentro e fora do namespace, bem como o PID do supervisor. No host, a linha `NSpid` de `/proc/<pid>/status` (ou de `/proc/<pid>/task/<tid>/status`, no caso de uma thread) de um processo do namespace informa seu PID fora e dentro dele.
+
+`noexec` nos caminhos graváveis não é uma barreira para um invasor que já executa código dentro do servidor: `memfd_create`, `execveat` e `mprotect` continuam permitidos pela política seccomp. O isolamento limita o que esse código pode acessar no sistema de arquivos, não o que ele pode executar.
+
+As montagens são privadas: um sistema de arquivos montado no host sob um caminho visível depois que o servidor iniciou não fica visível internamente, onde se vê, em vez disso, o diretório subjacente, até que o servidor seja reiniciado.
+
+O isolamento é aplicado uma única vez, na inicialização, antes que o servidor inicie qualquer thread, e não pode ser alterado depois: um valor alterado ou `filesystem_isolation_paths` em uma configuração recarregada só entra em vigor após um restart, e um caminho proveniente do ZooKeeper por meio de `from_zk` não é considerado por ele. Ele é aplicado antes do filtro [`seccomp`](/pt-BR/reference/settings/server-settings/settings/other#seccomp), que recusa as chamadas de sistema que o desfariam.
+
+Valores possíveis:
+
+* `disabled` - o servidor não isola o sistema de arquivos.
+* `best_effort` - o servidor isola o sistema de arquivos, assim como com `enforce`, se tiver permissão para criar os namespaces e montar os sistemas de arquivos neles; caso contrário, registra no log um aviso com o motivo e é executado sem nenhum isolamento, sendo informado como `disabled`.
+* `enforce` - o servidor isola o sistema de arquivos ou não é iniciado.
+
+Uma falha que ocorra depois que o servidor entra no novo namespace, como um caminho que não pode ser montado, interrompe a inicialização tanto no modo `best_effort` quanto no modo `enforce`.
+
+`system.server_settings` informa o modo em vigor: `disabled` se o servidor estiver sendo executado sem o isolamento.
+
+O isolamento é um recurso do kernel do Linux. Em outros sistemas operacionais, `best_effort` registra um aviso no log, e `enforce` impede a inicialização do servidor.
+
+**Exemplo**
+
+```xml
+<filesystem_isolation>best_effort</filesystem_isolation>
+```
+
 ## google_protos_path {#google_protos_path}
 
 <SettingsInfoBlock type="String" default_value="/usr/share/clickhouse/protos/" changeable_without_restart="No" />
@@ -472,7 +570,7 @@ Define um diretório que contém arquivos proto para os tipos Protobuf.
 
 ## hdfs.libhdfs3_conf {#hdfs.libhdfs3_conf}
 
-<SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />Aponta o libhdfs3 para o local correto da sua configuração.
+<SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />O caminho para o arquivo de configuração do cliente HDFS no formato `hdfs-site.xml`, por exemplo, com o namenode em HA. O nome foi herdado do libhdfs3, a biblioteca cliente HDFS usada anteriormente.
 
 ## hsts_max_age {#hsts_max_age}
 
@@ -494,9 +592,7 @@ Tempo de expiração do HSTS, em segundos.
 
 ## iceberg_manifest_decode_thread_pool_queue_size {#iceberg_manifest_decode_thread_pool_queue_size}
 
-<SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="Yes" />
-
-O número máximo de jobs que podem ser agendados no pool de threads para decodificar Iceberg data manifest files.
+<SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="No" />O número máximo de jobs que podem ser agendados no pool de threads para decodificar arquivos de manifesto de dados do Iceberg. A configuração está obsoleta e não tem efeito: os arquivos de manifesto do Iceberg são lidos no pool de threads de E/S.
 
 ## ignore_empty_sql_security_in_create_view_query {#ignore_empty_sql_security_in_create_view_query}
 
@@ -511,6 +607,22 @@ Views materializadas atualizáveis sempre recebem os valores padrão, independen
 <Note>
   Alterar essa configuração afeta apenas as views criadas posteriormente; as definições armazenadas das views existentes permanecem inalteradas.
 </Note>
+
+## implicit_default_workload {#implicit_default_workload}
+
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="Yes" />
+
+Quando habilitada, uma carga de trabalho `default` é criada implicitamente caso nenhuma tenha sido definida explicitamente, para que as consultas que usam o valor padrão da configuração `workload` sejam agendadas. A carga de trabalho `default` implícita não pode ser pai de outras cargas de trabalho; para isso, crie `default` explicitamente. Habilite-a em conjunto com `workloads_respect_server_cpu_limit` e `workloads_respect_server_memory_limit`: assim, essas consultas passam a respeitar os orçamentos globais do servidor, e as mesclagens e mutações em segundo plano que usam a carga de trabalho padrão passam a respeitar o orçamento de CPU. Pode ser alterada em tempo de execução. Desabilitada por padrão.
+
+**Exemplo**
+
+```xml
+<implicit_default_workload>true</implicit_default_workload>
+```
+
+**Veja Também**
+
+* [escalonamento de cargas de trabalho](/pt-BR/concepts/features/configuration/server-config/workload-scheduling)
 
 ## include_from {#include_from}
 
@@ -628,26 +740,26 @@ A localização e o formato das mensagens de log.
 
 **Chaves**:
 
-| Key                          | Description                                                                                                                                                                                                                                                                                                                                                     |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `async`                      | Quando `true` (padrão), o logging acontecerá de forma assíncrona (uma thread em segundo plano por canal de saída). Caso contrário, o log será gravado na thread que chama LOG                                                                                                                                                                                   |
-| `async_queue_max_size`       | Ao usar logging assíncrono, a quantidade máxima de mensagens mantidas na fila aguardando flush. Mensagens extras serão descartadas                                                                                                                                                                                                                              |
-| `console`                    | Habilita o logging no console. Defina como `1` ou `true` para habilitar. O padrão é `1` se o ClickHouse não estiver em execução no modo daemon; caso contrário, `0`.                                                                                                                                                                                            |
-| `console_log_level`          | Nível de log para a saída no console. O padrão é `level`.                                                                                                                                                                                                                                                                                                       |
-| `console_shutdown_log_level` | O nível de desligamento é usado para definir o nível de log do console no desligamento do servidor.                                                                                                                                                                                                                                                             |
-| `console_startup_log_level`  | O nível de inicialização é usado para definir o nível de log do console na inicialização do servidor. Após a inicialização, o nível de log volta para a configuração `console_log_level`                                                                                                                                                                        |
-| `count`                      | Política de rotação: quantos arquivos de log históricos o ClickHouse mantém no máximo.                                                                                                                                                                                                                                                                          |
-| `errorlog`                   | O caminho para o arquivo de log de erros.                                                                                                                                                                                                                                                                                                                       |
-| `formatting.type`            | Formato de log para a saída no console. Atualmente, apenas `json` é compatível                                                                                                                                                                                                                                                                                  |
-| `level`                      | Nível de log. Valores aceitos: `none` (desativa o logging), `fatal`, `critical`, `error`, `warning`, `notice`, `information`,`debug`, `trace`, `test`                                                                                                                                                                                                           |
-| `log`                        | O caminho para o arquivo de log.                                                                                                                                                                                                                                                                                                                                |
+| Key                          | Description                                                                                                                                                                                                                                                                                                                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `async`                      | Quando `true` (padrão), o logging acontecerá de forma assíncrona (uma thread em segundo plano por canal de saída). Caso contrário, o log será gravado na thread que chama LOG                                                                                                                                                                                       |
+| `async_queue_max_size`       | Ao usar logging assíncrono, a quantidade máxima de mensagens mantidas na fila aguardando flush. Mensagens extras serão descartadas                                                                                                                                                                                                                                  |
+| `console`                    | Habilita o logging no console. Defina como `1` ou `true` para habilitar. O padrão é `1` se o ClickHouse não estiver em execução no modo daemon; caso contrário, `0`.                                                                                                                                                                                                |
+| `console_log_level`          | Nível de log para a saída no console. O padrão é `level`.                                                                                                                                                                                                                                                                                                           |
+| `console_shutdown_log_level` | O nível de desligamento é usado para definir o nível de log do console no desligamento do servidor.                                                                                                                                                                                                                                                                 |
+| `console_startup_log_level`  | O nível de inicialização é usado para definir o nível de log do console na inicialização do servidor. Após a inicialização, o nível de log volta para a configuração `console_log_level`                                                                                                                                                                            |
+| `count`                      | Política de rotação: quantos arquivos de log históricos o ClickHouse mantém no máximo.                                                                                                                                                                                                                                                                              |
+| `errorlog`                   | O caminho para o arquivo de log de erros.                                                                                                                                                                                                                                                                                                                           |
+| `formatting.type`            | Formato de log para a saída no console. Atualmente, apenas `json` é compatível                                                                                                                                                                                                                                                                                      |
+| `level`                      | Nível de log. Valores aceitos: `none` (desativa o logging), `fatal`, `critical`, `error`, `warning`, `notice`, `information`,`debug`, `trace`, `test`                                                                                                                                                                                                               |
+| `log`                        | O caminho para o arquivo de log.                                                                                                                                                                                                                                                                                                                                    |
 | `rotation`                   | Política de rotação: controla quando os arquivos de log são rotacionados. A rotação pode ser baseada em tamanho, tempo ou uma combinação de ambos. Exemplos: 100M, daily, 100M,daily. Quando o arquivo de log excede o tamanho especificado ou quando o intervalo de tempo especificado é atingido, ele é renomeado e arquivado, e um novo arquivo de log é criado. |
-| `shutdown_level`             | O nível de desligamento é usado para definir o nível do logger raiz no desligamento do servidor.                                                                                                                                                                                                                                                                |
-| `size`                       | Política de rotação: tamanho máximo dos arquivos de log em bytes. Quando o tamanho do arquivo de log excede esse limite, ele é renomeado e arquivado, e um novo arquivo de log é criado.                                                                                                                                                                       |
-| `startup_level`              | O nível de inicialização é usado para definir o nível do logger raiz na inicialização do servidor. Após a inicialização, o nível de log volta para a configuração `level`                                                                                                                                                                                       |
-| `stream_compress`            | Comprime mensagens de log usando LZ4. Defina como `1` ou `true` para habilitar.                                                                                                                                                                                                                                                                                 |
-| `syslog_level`               | Nível de log para logging em syslog.                                                                                                                                                                                                                                                                                                                            |
-| `use_syslog`                 | Também encaminha a saída de log para o syslog.                                                                                                                                                                                                                                                                                                                  |
+| `shutdown_level`             | O nível de desligamento é usado para definir o nível do logger raiz no desligamento do servidor.                                                                                                                                                                                                                                                                    |
+| `size`                       | Política de rotação: tamanho máximo dos arquivos de log em bytes. Quando o tamanho do arquivo de log excede esse limite, ele é renomeado e arquivado, e um novo arquivo de log é criado.                                                                                                                                                                            |
+| `startup_level`              | O nível de inicialização é usado para definir o nível do logger raiz na inicialização do servidor. Após a inicialização, o nível de log volta para a configuração `level`                                                                                                                                                                                           |
+| `stream_compress`            | Comprime mensagens de log usando LZ4. Defina como `1` ou `true` para habilitar.                                                                                                                                                                                                                                                                                     |
+| `syslog_level`               | Nível de log para logging em syslog.                                                                                                                                                                                                                                                                                                                                |
+| `use_syslog`                 | Também encaminha a saída de log para o syslog.                                                                                                                                                                                                                                                                                                                      |
 
 **Especificadores de formato de log**
 
@@ -881,7 +993,7 @@ Para mais informações, consulte a seção [Criando tabelas replicadas](/pt-BR/
 
 ## message_queue_disable_insertion {#message_queue_disable_insertion}
 
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Desabilita a inserção dos motores de fila de mensagens (Kafka, RabbitMQ, NATS) nas visões materializadas anexadas
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Desabilita a inserção dos motores de fila de mensagens (Kafka, RabbitMQ, NATS, Pulsar) nas visões materializadas anexadas
 
 ## metric_log {#metric_log}
 
@@ -1165,8 +1277,8 @@ Exemplo:
 <opentelemetry_span_log>
     <engine>
         engine MergeTree
-        partition by toYYYYMM(finish_date)
-        order by (finish_date, finish_time_us, trace_id)
+        partition by toYYYYMM(event_date)
+        order by (event_date, finish_time_us, trace_id)
     </engine>
     <database>system</database>
     <table>opentelemetry_span_log</table>
@@ -1283,8 +1395,10 @@ Se true, o ClickHouse cria todas as tabelas `system.*_log` configuradas antes da
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
 
-Esta configuração permite a leitura do pacote QueryPlan. Esse pacote é enviado em consultas distribuídas quando serialize&#95;query&#95;plan está habilitado.
+Esta configuração permite a leitura do pacote QueryPlan enviado por um cliente. Esse pacote é enviado em consultas distribuídas quando serialize&#95;query&#95;plan está habilitado.
 Esse recurso fica desabilitado por padrão para evitar possíveis problemas de segurança causados por bugs na desserialização binária do plano de consulta.
+
+Um pacote QueryPlan proveniente de outro servidor de um cluster com um `secret` é aceito independentemente desta configuração.
 
 **Exemplo**
 
@@ -1497,6 +1611,27 @@ O ClickHouse verificará o tipo de resolvedor de maior prioridade para o protoco
 verificará o próximo tipo de resolvedor de maior prioridade, até chegar ao resolvedor de ambiente.
 Isso também permite usar uma combinação de tipos de resolvedor.
 
+## quick_startup {#quick_startup}
+
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
+
+Inicializa o mais rápido possível, ignorando o trabalho opcional que o servidor realiza durante a inicialização:
+
+* o `<mlock>` do executável, como com `mlock_executable` = `false`;
+* o remapeamento do executável para páginas grandes, como com `remap_executable` = `false`;
+* a verificação de integridade do executável, como com `skip_binary_checksum_checks` = `true`;
+* as verificações do ambiente (como a fonte de relógio, páginas enormes transparentes, overcommit de memória, limites do kernel, delay accounting e readahead de disco), que apenas geram avisos em `system.warnings`.
+
+A validação da configuração não é ignorada.
+
+O código executável tem cerca de 500 MiB, e tanto o `<mlock>` quanto a verificação de integridade o leem por completo. Com o cache de páginas frio e um disco de rede, isso leva vários segundos, a maior parte do tempo de inicialização. É útil quando o servidor é reiniciado com frequência, como em testes, benchmarks e instâncias de curta duração. Em contrapartida, o código pode ser removido da memória (paged out) sob pressão de memória, e um executável corrompido não é detectado na inicialização.
+
+**Exemplo**
+
+```xml
+<quick_startup>true</quick_startup>
+```
+
 ## remap_executable {#remap_executable}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
@@ -1556,6 +1691,8 @@ Na inicialização, o servidor instala em si mesmo um filtro [`seccomp`](https:/
 
 A criação de espaços de nomes é recusada em todas as suas formas: `unshare` e `setns` não são permitidos de forma alguma, um `clone` que solicite um espaço de nomes entre suas flags é recusado, e `clone3` - cujos argumentos ficam em uma estrutura que um filtro não consegue ler, o que impede distinguir um espaço de nomes de uma thread - é recusado por completo, com `ENOSYS`. É assim que uma libc descobre que precisa usar `clone` no lugar dele, e por isso a criação de threads e processos continua funcionando; `docker` e `systemd` recusam `clone3` da mesma forma em suas próprias políticas.
 
+As chamadas de sistema de atributos estendidos também são recusadas com `ENOSYS`. O ClickHouse não as utiliza, mas os módulos NSS do host são executados dentro do processo do servidor, e o `nss-resolve` do `systemd` verifica se pode marcar seu socket com um atributo antes de fazê-lo; ele interpreta `ENOSYS` como &quot;não&quot; e segue sem a marcação, enquanto `SIGSYS` no modo `trap` encerraria o servidor já na primeira resolução de nome do host.
+
 Valores possíveis:
 
 * `trap` - o kernel envia `SIGSYS` para a thread infratora. O ClickHouse o trata como qualquer outro sinal fatal: o número da chamada de sistema e um stack trace são gravados no log, e o servidor é encerrado.
@@ -1564,7 +1701,7 @@ Valores possíveis:
 * `log` - a chamada de sistema é permitida e apenas registrada. Nenhuma chamada de sistema é recusada, portanto este modo não impõe política alguma; use-o para validar a política com a sua carga de trabalho antes de ativá-la. `PR_SET_NO_NEW_PRIVS` continua sendo definido neste modo, pois o kernel o exige antes de aceitar qualquer filtro; assim, nem mesmo aqui um programa setuid executado pelo servidor consegue elevar privilégios.
 * `disabled` - nenhum filtro é instalado.
 
-O padrão é `log`, para que a política não imponha nada até ser validada com uma carga de trabalho real: execute o servidor com ela, monitore o log de auditoria do kernel em busca de chamadas de sistema não cobertas pela política e só então altere a configuração para `trap`, `kill` ou `errno`.
+O padrão é `log`, para que a política não imponha nada até ser validada com uma carga de trabalho real: execute o servidor com ela, monitore o log de auditoria do kernel em busca de chamadas de sistema não cobertas pela política e só então altere a configuração para `trap`, `kill` ou `errno`. O arquivo de configuração distribuído com os pacotes do servidor e com a imagem Docker a define como `trap`.
 
 Quando o kernel não consegue instalar um filtro com a ação `log` - por ser anterior ao Linux 4.14, por ter sido compilado sem `CONFIG_SECCOMP_FILTER` ou porque um sandbox externo, como um runtime de contêiner, recusa a chamada de sistema `seccomp` - o modo `log` registra um aviso com o motivo e o servidor é executado sem filtro, já que o filtro não teria nada a impor. `PR_SET_NO_NEW_PRIVS` é definido mesmo assim. Os modos de imposição não se comportam assim: se o filtro não puder ser instalado, o servidor não inicia.
 
@@ -1572,7 +1709,9 @@ Em todos os modos, exceto `disabled`, o kernel também registra a chamada de sis
 
 Um filtro não pode ser removido nem flexibilizado depois de instalado e é herdado tanto por `fork` quanto por `execve`; portanto, ele também se aplica a dicionários executáveis e a funções definidas pelo usuário executáveis, às pontes de biblioteca e ODBC e ao canário de OOM. Um script executado por qualquer um deles está sujeito à mesma política, o que vale ter em mente caso ele faça algo incomum.
 
-A política só está implementada para x86-64 e AArch64, pois consiste em uma lista de números de chamadas de sistema específicos de cada arquitetura. Em qualquer outra arquitetura, o servidor registra um aviso na inicialização e é executado sem filtro; ainda assim, `PR_SET_NO_NEW_PRIVS`, que não depende da arquitetura, continua sendo definido em todos os modos, exceto `disabled`.
+A política só está implementada para x86-64 e AArch64, pois consiste em uma lista de números de chamadas de sistema específicos de cada arquitetura. Em qualquer outra arquitetura, o servidor registra um aviso na inicialização e é executado sem filtro, mas `PR_SET_NO_NEW_PRIVS`, que não depende da arquitetura, continua sendo definido em todos os modos, exceto `disabled`. O seccomp é um recurso do kernel do Linux: em outros sistemas operacionais, o servidor registra um aviso na inicialização em qualquer modo, exceto `disabled`, e é executado sem filtro.
+
+`system.server_settings` informa o modo do filtro efetivamente em vigor, e não o configurado: `disabled` sempre que o servidor é executado sem filtro - em um sistema operacional diferente do Linux, em uma arquitetura sem política ou no modo `log` quando o kernel não consegue instalar seu filtro - e, nos demais casos, o modo definido na inicialização, mesmo depois que a configuração é recarregada com outro valor.
 
 **Exemplo**
 
@@ -1626,6 +1765,10 @@ Exemplo:
 </ssh_server>
 ```
 
+## stream_kafka_locks_refresh_polls {#stream_kafka_locks_refresh_polls}
+
+<SettingsInfoBlock type="UInt64" default_value="15" changeable_without_restart="Yes" />Número de consultas após as quais um consumidor Kafka com offsets armazenados no Keeper verifica novamente quais partições lhe pertencem
+
 ## table_engines_require_grant {#table_engines_require_grant}
 
 <CloudNotSupportedBadge />
@@ -1648,6 +1791,12 @@ Exemplo:
 <tcp_ssh_port>9022</tcp_ssh_port>
 ```
 
+## tcp_with_proxy_allow_interserver_mode {#tcp_with_proxy_allow_interserver_mode}
+
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
+
+Permite que clientes conectados via `tcp_with_proxy_port` usem o modo entre servidores do protocolo nativo. Desative esta configuração quando `tcp_with_proxy_port` estiver exposta a clientes não confiáveis por meio de um proxy. Conexões com `tcp_port` e `tcp_port_secure` não são afetadas.
+
 ## text_log {#text_log}
 
 Configurações da [tabela de sistema text&#95;log](/pt-BR/reference/system-tables/text_log) para registrar mensagens de texto.
@@ -1656,9 +1805,9 @@ Configurações da [tabela de sistema text&#95;log](/pt-BR/reference/system-tabl
 
 Além disso:
 
-| Configuração | Descrição                                                                    | Valor padrão |
-| ------------ | ---------------------------------------------------------------------------- | ------------ |
-| `level`      | Nível máximo de mensagem (o padrão é `Trace`) que será armazenado na tabela. | `Trace`      |
+| Configuração | Descrição                                                                                                                                                                                                                                                                                                                                                                                                                                  | valor default                                                      |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| `level`      | Nível máximo de mensagem armazenado na tabela. Quando definido explicitamente, o nível do logger raiz é elevado para, no mínimo, esse valor, de modo que o `text_log` pode ser mais detalhado que o arquivo de log do servidor (`logger.level`). Quando não definido, são armazenadas as mensagens até o nível mais detalhado entre as saídas de log configuradas (`logger.level`, `console_log_level`, `errorlog_level`, `syslog_level`). | `Trace` (limitado pelas demais saídas de log quando não definido) |
 
 **Exemplo**
 
@@ -1776,13 +1925,7 @@ Exemplo:
 
 ## validate_tcp_client_information {#validate_tcp_client_information}
 
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Determina se a validação das informações do cliente está habilitada quando um pacote de consulta é recebido.
-
-Por padrão, é `false`:
-
-```xml
-<validate_tcp_client_information>false</validate_tcp_client_information>
-```
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Habilitava a validação das informações do cliente em um pacote de consulta, comparando-as com as do handshake da conexão. A configuração está obsoleta e não tem efeito: a validação foi removida porque não se aplicava a consultas secundárias, e o tipo da consulta é informado pelo cliente.
 
 ## wait_dictionaries_load_at_startup {#wait_dictionaries_load_at_startup}
 
@@ -1813,5 +1956,23 @@ até que todos os dicionários concluam o carregamento (com sucesso ou não) ant
 ## webterminal_allowed_origins {#webterminal_allowed_origins}
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />Lista separada por vírgulas de origens completas (esquema + host + porta opcional) permitidas para abrir sessões WebSocket de `/webterminal`. Quando vazia, a política de mesma origem é aplicada de forma estrita (Origin deve corresponder ao esquema, host e porta da solicitação). Defina isso para implantações atrás de um reverse proxy com terminação TLS em que `request.isSecure()` é `false`, mesmo que o navegador use `https`. Exemplo: `https://example.com,https://app.example.com:8443`.
+
+## workloads_server_memory_to_spill_ratio {#workloads_server_memory_to_spill_ratio}
+
+<SettingsInfoBlock type="Double" default_value="0.8" changeable_without_restart="Yes" />
+
+A fração do orçamento de reserva de memória de todo o servidor (consulte `workloads_respect_server_memory_limit`) acima da qual as consultas passam a ser instruídas a fazer spill da memória recuperável para o disco. É aplicada como o `max_memory_to_spill_ratio` da carga de trabalho raiz (a carga de trabalho com nome vazio) e, portanto, abrange a memória reservada por todas as cargas de trabalho em conjunto. As cargas de trabalho ainda podem definir seus próprios `max_memory_before_spill` ou `max_memory_to_spill_ratio`. Deve estar no intervalo [0, 1]; `0` a desabilita. Só tem efeito se `workloads_respect_server_memory_limit` estiver habilitado e o limite de memória do servidor for finito.
+
+Pode ser alterada em tempo de execução. Padrão: 0.8.
+
+**Exemplo**
+
+```xml
+<workloads_server_memory_to_spill_ratio>0.7</workloads_server_memory_to_spill_ratio>
+```
+
+**Veja Também**
+
+* [escalonamento de cargas de trabalho](/pt-BR/concepts/features/configuration/server-config/workload-scheduling)
 
 {/*AUTOGENERATED_END*/}

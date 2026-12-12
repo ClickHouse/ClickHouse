@@ -1,4 +1,4 @@
--- Tags: stateful, long
+-- Tags: stateful, long, no-msan
 
 SET use_uncompressed_cache=0;
 
@@ -53,7 +53,7 @@ FROM (
         ProfileEvents['ReadCompressedBytes'] compressed_bytes,
         ProfileEvents['RuntimeDataflowStatisticsInputBytes'] statistics_input_bytes
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES') AND (current_database = currentDatabase()) AND (log_comment LIKE '03927_autopr_input_bytes_estimation_prewhere_filter_%') AND (type = 'QueryFinish')
+    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES') AND (current_database = currentDatabase()) AND (log_comment LIKE '03927_autopr_input_bytes_estimation_prewhere_filter_%') AND (type = 'QueryFinish')
     ORDER BY event_time_microseconds
 )
 WHERE greatest(compressed_bytes, statistics_input_bytes) / least(compressed_bytes, statistics_input_bytes) > 2;

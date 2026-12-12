@@ -1,5 +1,6 @@
 #pragma once
 
+#include <DataTypes/IDataType_fwd.h>
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
 
 namespace DB
@@ -8,18 +9,33 @@ namespace DB
 class SerializationArray final : public SimpleTextSerialization
 {
 private:
-    SerializationPtr nested;
+    static void restoreArrayAfterFailedRead(IColumn & column, size_t initial_size);
 
-    explicit SerializationArray(const SerializationPtr & nested_) : nested(nested_) {}
+    SerializationPtr nested;
+    /// Used only for the defaults of null elements. Not part of the pool key: the key of the nested serialization already
+    /// determines the default of its type.
+    DataTypePtr nested_type;
+    /// Cached `nested->supportsPooling`, so that the check is O(1) instead of a walk over the whole nested
+    /// chain: `create` asks it of every level, which is quadratic in the depth for a deeply nested `Array`.
+    bool nested_supports_pooling;
+
+    SerializationArray(const SerializationPtr & nested_, const DataTypePtr & nested_type_)
+        : nested(nested_), nested_type(nested_type_), nested_supports_pooling(nested->supportsPooling())
+    {
+    }
 
 public:
     static UInt128 getHash(const SerializationPtr & nested_);
-    static SerializationPtr create(const SerializationPtr & nested_);
-    bool supportsPooling() const override { return nested->supportsPooling(); }
+    static SerializationPtr create(const SerializationPtr & nested_, const DataTypePtr & nested_type_);
+    bool supportsPooling() const override { return nested_supports_pooling; }
 
     /// Whether a resolved subcolumn is really the array sizes, which its name alone cannot tell.
     /// `Map` sizes are the same substream, so this covers them too.
     static bool isArraySizesSubcolumn(const SubstreamPath & path);
+
+    /// Same question for a column read request: is `<column>.size0` the outer array sizes, or a
+    /// same-named subcolumn resolved from the data, as in Array(JSON)?
+    static bool isTopLevelArraySizesSubcolumn(const NameAndTypePair & column);
 
     void serializeBinary(const Field & field, WriteBuffer & ostr, const FormatSettings & settings) const override;
     void deserializeBinary(Field & field, ReadBuffer & istr, const FormatSettings & settings) const override;
@@ -88,7 +104,21 @@ public:
     static bool deserializeOffsetsBinaryBulk(IColumn & offsets_column, size_t limit, DeserializeBinaryBulkSettings & settings, SubstreamsCache * cache);
     static size_t deserializeOffsetsBinaryBulkAndGetNestedLimit(IColumn & offsets_column, size_t limit, DeserializeBinaryBulkSettings & settings, SubstreamsCache * cache);
 
-    static void readArraySafe(IColumn & column, std::function<void()> && read_func);
+    /// Calls `read_func`, which appends one array to `column`, and removes what it appended if it throws.
+    template <typename ReadFunc>
+    static void readArraySafe(IColumn & column, ReadFunc && read_func)
+    {
+        const size_t initial_size = column.size();
+        try
+        {
+            read_func();
+        }
+        catch (...)
+        {
+            restoreArrayAfterFailedRead(column, initial_size);
+            throw;
+        }
+    }
 
     struct SubcolumnCreator : public ISubcolumnCreator
     {
@@ -96,9 +126,9 @@ public:
 
         explicit SubcolumnCreator(const ColumnPtr & offsets_) : offsets(offsets_) {}
 
-        DataTypePtr create(const DataTypePtr & prev) const override;
-        SerializationPtr create(const SerializationPtr & prev, const DataTypePtr &) const override;
-        ColumnPtr create(const ColumnPtr & prev) const override;
+        [[nodiscard]] DataTypePtr create(const DataTypePtr & prev) const override;
+        [[nodiscard]] SerializationPtr create(const SerializationPtr & prev, const DataTypePtr &) const override;
+        [[nodiscard]] ColumnPtr create(const ColumnPtr & prev, const DataTypePtr &) const override;
     };
 
     const SerializationPtr & getNestedSerialization() const { return nested; }

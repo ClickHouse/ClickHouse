@@ -1,5 +1,11 @@
 #pragma once
 
+#include "config.h"
+
+#include <array>
+#include <string_view>
+
+#include <Common/CacheBase.h>
 #include <Common/UniqueLock.h>
 
 #include <atomic>
@@ -15,6 +21,7 @@
 #include <Storages/IStorage_fwd.h>
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/ColumnsSubstreams.h>
+#include <Storages/MergeTree/SecondaryIndexColumnTypes.h>
 #include <Storages/MergeTree/SharedPartColumns.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/MergeTree/KeyCondition.h>
@@ -26,6 +33,7 @@
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularityInfo.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
+#include <Storages/MergeTree/MergeTreePartMinMaxIndex.h>
 #include <Storages/MergeTree/MergeTreePartition.h>
 #include <Storages/MergeTree/PatchParts/PatchPartIndex.h>
 #include <Storages/MergeTree/PartDirIntent.h>
@@ -34,7 +42,6 @@
 #include <Storages/Statistics/Statistics.h>
 #include <base/defines.h>
 #include <base/types.h>
-#include <Poco/LRUCache.h>
 
 
 namespace zkutil
@@ -73,7 +80,7 @@ public:
 
     const SharedPartColumns & operator*() const { return *bundle; }
     const SharedPartColumns * operator->() const { return bundle.get(); }
-    const SharedPartColumns * get() const { return bundle.get(); }
+    [[nodiscard]] const SharedPartColumns * get() const { return bundle.get(); }
 
 private:
     friend class MergeTreeData;
@@ -110,6 +117,11 @@ struct StatisticsCacheCell;
 
 class DeleteBitmapCache;
 using DeleteBitmapCachePtr = std::shared_ptr<DeleteBitmapCache>;
+
+#if USE_ROCKSDB
+class SSTFileReader;
+using SSTFileReaderPtr = std::shared_ptr<const SSTFileReader>;
+#endif
 
 class VersionMetadata;
 class WriteBuffer;
@@ -170,6 +182,12 @@ public:
     ColumnSizeByNameConstPtr getColumnSizes() const;
     /// Return the size of all files required to read the specified subcolumn.
     ColumnSize getSubcolumnSize(const String & /*subcolumn_name*/) const;
+    /// The same for several subcolumns at once, listed by one reader; the results go to the cache as well.
+    std::vector<ColumnSize> getSubcolumnSizes(const NamesAndTypesList & subcolumns) const;
+    /// The sizes of the subcolumns, and, if `with_columns`, of the columns among `column_names` that the part has. The uncached
+    /// subcolumn sizes are calculated with one reader per column, or nullopt is returned if `only_from_memory` and that reads files.
+    std::optional<std::vector<std::pair<String, ColumnSize>>> getColumnAndSubcolumnSizes(
+        const Names & column_names, bool with_columns, bool only_from_memory) const;
 
     virtual std::optional<time_t> getColumnModificationTime(const String & column_name) const = 0;
 
@@ -189,6 +207,11 @@ public:
 
     /// Return information about column size on disk for all columns in part
     ColumnSize getTotalColumnsSize() const;
+
+    /// The size of the streams a read of all columns touches, so a second representation of the same data, such as
+    /// the copy of the shared data of Object, is not counted; the constant granularity of merges and mutations is
+    /// sized by it.
+    ColumnSize getTotalColumnsReadSize() const { return calculateTotalColumnsReadSize(); }
 
     /// Return information about secondary indexes size on disk for all indexes in part
     IndexSize getTotalSecondaryIndicesSize() const;
@@ -240,6 +263,9 @@ public:
 
     const SerializationInfoByName & getSerializationInfos() const { return serialization_infos; }
 
+    const SecondaryIndexColumnTypes & getSecondaryIndexColumnTypes() const { return secondary_index_column_types; }
+    void setSecondaryIndexColumnTypes(SecondaryIndexColumnTypes value) { secondary_index_column_types = std::move(value); }
+
     const PartSerializations & getSerializations() const { return *serializations; }
 
     SerializationPtr getSerialization(const String & column_name) const;
@@ -266,6 +292,14 @@ public:
     /// before are read. The result may contain the estimates of other columns as well.
     Estimates getEstimates(const NameSet & required_columns = {}) const;
     void setEstimates(const Estimates & new_estimates);
+    /// Whether `loadStatistics(required_columns, cache)` would not read anything from disk,
+    /// because the statistics of these columns are cached or the part has none for them.
+    bool areStatisticsCached(const NameSet & required_columns, const StatisticsCache * cache) const;
+    /// The result of `loadStatistics(required_columns, cache)` if every statistics file it would read is in the cache,
+    /// otherwise `std::nullopt`. It never reads from disk.
+    std::optional<ColumnsStatistics> tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const;
+    /// The result of `getEstimates(required_columns)` if it needs nothing read from disk, otherwise `std::nullopt`.
+    std::optional<Estimates> tryGetEstimatesFromMemory(const NameSet & required_columns) const;
 
     /// Initialize columns (from columns.txt if exists, or create from column files if not).
     /// Load various metadata into memory: checksums from checksums.txt, index if required, etc.
@@ -435,49 +469,8 @@ public:
     /// As index always loaded into memory
     MergeTreeIndexGranularityPtr index_granularity;
 
-    /// Index that for each part stores min and max values of a set of columns. This allows quickly excluding
-    /// parts based on conditions on these columns imposed by a query.
-    /// Currently this index is built using only columns required by partition expression, but in principle it
-    /// can be built using any set of columns.
-    struct MinMaxIndex
-    {
-        /// A direct product of ranges for each key column. See Storages/MergeTree/KeyCondition.cpp for details.
-        Ranges hyperrectangle;
-        bool initialized = false;
-
-    public:
-        MinMaxIndex() = default;
-
-        /// For month-based partitioning.
-        MinMaxIndex(DayNum min_date, DayNum max_date)
-            : hyperrectangle(1, Range(min_date, true, max_date, true))
-            , initialized(true)
-        {
-        }
-
-        void load(const IMergeTreeDataPart & part);
-
-        using WrittenFiles = std::vector<std::unique_ptr<WriteBufferFromFileBase>>;
-
-        [[nodiscard]] WrittenFiles store(StorageMetadataPtr metadata_snapshot, IDataPartStorage & part_storage, Checksums & checksums, const MergeTreeSettingsPtr & storage_settings) const;
-        [[nodiscard]] WrittenFiles store(const NamesAndTypesList & columns, IDataPartStorage & part_storage, Checksums & checksums, const MergeTreeSettingsPtr & storage_settings) const;
-
-        void update(const Block & block, const NamesAndTypesList & columns);
-        void merge(const MinMaxIndex & other);
-
-        /// Repair the block column ranges of an index inherited from `source_part` when that part does not
-        /// know them: grow the index to the current set of minmax columns and re-derive the ranges of
-        /// `_block_number` / `_block_offset` that came back as the whole universe. See the implementation
-        /// for when each range is recoverable. No-op for an uninitialized index, projection and patch parts.
-        void repairInheritedBlockColumns(const IMergeTreeDataPart & source_part, const StorageMetadataPtr & metadata_snapshot);
-        Names getProbablyWrittenFiles(const IMergeTreeDataPart & part) const;
-        /// For Store
-        static String getFileColumnName(const String & column_name, const MergeTreeSettingsPtr & storage_settings_, const IDataPartStorage & data_part_storage);
-        /// For Load
-        static String getFileColumnName(const String & column_name, const Checksums & checksums_);
-    };
-
-    using MinMaxIndexPtr = std::shared_ptr<MinMaxIndex>;
+    using MinMaxIndex = MergeTreePartMinMaxIndex;
+    using MinMaxIndexPtr = MergeTreePartMinMaxIndexPtr;
 
 private:
     mutable std::mutex minmax_idx_mutex;
@@ -492,7 +485,8 @@ public:
 
     Checksums checksums;
 
-    /// Columns with values, that all have been zeroed by expired ttl
+    /// Columns with no values to store: every value zeroed by a column TTL, or no source part stores the column
+    /// (e.g. added by `ADD COLUMN` without a default and never written).
     NameSet expired_columns;
 
     NameSet invalidated_system_columns;
@@ -527,6 +521,11 @@ public:
     /// that is producing the part: nothing on disk records it, so it stays `false` for a loaded part.
     bool default_codec_is_explicit_recompression = false;
 
+    /// Shared data serialization version of the `JSON` columns written into this part, chosen by
+    /// `MergeTreeData::chooseObjectSharedDataSerializationVersion` by the code that creates the part.
+    /// In-memory state of the write: each written column stores its version in its serialization prefix.
+    std::optional<MergeTreeObjectSharedDataSerializationVersion> object_shared_data_serialization_version;
+
     /// Set by `loadChecksums` when `checksums.txt` was missing on disk and had to be regenerated
     /// during the current load. The regenerated file is compressed with the *current* built-in
     /// default codec (`CompressionCodecFactory::getDefaultCodec`), not the codec the part was written
@@ -560,9 +559,15 @@ public:
 
     void removeFromVectorIndexCache(VectorSimilarityIndexCache * vector_similarity_index_cache) const;
 
-    void setIndex(Columns index_columns);
+    /// The path that identifies the part in the caches shared between tables.
+    String getPathForCacheKey() const;
+
+    /// Not `server_owned` for a synthetic part whose index columns are the query's (`EXPLAIN WHATIF`).
+    void setIndex(Columns index_columns, bool server_owned);
     void unloadIndex();
     bool isIndexLoaded() const;
+    /// Whether `getIndex` returns the index without reading it from disk: it is loaded, or in the primary index cache.
+    bool isIndexInMemory() const;
 
     /// For data in RAM ('index')
     UInt64 getIndexSizeInBytes() const;
@@ -591,14 +596,19 @@ public:
 
     auto getFilesChecksums() const { return checksums.files; }
 
-    /// Moves a part to detached/ directory and adds prefix to its name
+    /// Moves a part to detached/ directory and adds prefix to its name.
+    /// With `ignore_error`, a failure to move the part is logged instead of being thrown (a replicated table can fetch
+    /// the part again), and if the directory of the part does not exist (the disk was lost, or the directory
+    /// was removed manually), there is nothing to move, so moving is not attempted.
     void renameToDetached(const String & prefix, bool ignore_error = false);
 
     /// Makes checks and move part to new directory
     /// Changes only relative_dir_name, you need to update other metadata (name, is_temp) explicitly
     virtual void renameTo(const String & new_relative_path, bool remove_new_dir_if_exists);
 
-    /// Makes clone of a part in detached/ directory via hard links
+    /// Makes clone of a part in detached/ directory via hard links.
+    /// Returns nullptr if nothing was cloned: the directory of the part does not exist,
+    /// or the same broken part was already cloned to detached/.
     virtual DataPartStoragePtr makeCloneInDetached(const String & prefix, const StorageMetadataPtr & metadata_snapshot,
                                                    const DiskTransactionPtr & disk_transaction) const;
 
@@ -627,7 +637,7 @@ public:
     /// Returns the list of part files in the order they should be written to disk. This list is used to optimize
     /// the layout of files in packed storage.
     /// The list can be incomplete, in that case the remaining files should be written in any order.
-    virtual Strings getPreferredFileOrder() const { return COMMON_METADATA_FILES; }
+    virtual Strings getPreferredFileOrder() const { return getCommonMetadataFiles(); }
 
     std::optional<String> getRelativePathForPrefix(const String & prefix, bool detached = false, bool broken = false) const;
 
@@ -660,6 +670,9 @@ public:
     bool hasProjection() const { return !projection_parts.empty(); }
 
     bool hasBrokenProjection(const String & projection_name) const;
+
+    /// Returns why the projection part `projection_part` of this part may hold lightweight-deleted rows, or an empty string.
+    String getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const;
 
     /// Listed in checksums but not loaded by loadProjections, e.g. because the part was loaded with table metadata that did not have it yet.
     bool hasUnloadedProjection(const String & projection_name) const;
@@ -697,6 +710,12 @@ public:
     /// for this part?" probe; the backend code owns the format.
     std::optional<String> getDenseIndexBackingPath() const;
 
+#if USE_ROCKSDB
+    /// `UNIQUE KEY` SST reader: shared through the reader cache, or a reader of its own when the cache is
+    /// disabled or the part is not cacheable.
+    SSTFileReaderPtr getOrOpenSSTReader() const;
+#endif
+
     /// UNIQUE KEY — cache-key identity for this part. Prefers the part's
     /// UUID when set (stable across ATTACH / rename); falls back to
     /// disk:path otherwise (unique within the process, sufficient for an
@@ -722,6 +741,10 @@ public:
     /// and information that helps to choose kind of serialization later during merging
     /// (number of rows, number of rows with default values, etc).
     static constexpr auto SERIALIZATION_FILE_NAME = "serialization.json";
+
+    /// See SecondaryIndexColumnTypes. Present only when a skip index was materialized over a column
+    /// type the part has not materialized itself (a JSON type hint applied lazily).
+    static constexpr auto SECONDARY_INDEX_COLUMN_TYPES_FILE_NAME = "secondary_index_column_types.json";
 
     static constexpr auto METADATA_VERSION_FILE_NAME = "metadata_version.txt";
 
@@ -848,7 +871,8 @@ public:
     void removeIfNeeded();
 
 protected:
-    inline static const Strings COMMON_METADATA_FILES =
+    /// `constexpr` so that including this header costs no static initializer; `getCommonMetadataFiles` materializes it.
+    static constexpr std::array<std::string_view, 10> COMMON_METADATA_FILES =
     {
         "uuid.txt",
         "checksums.txt",
@@ -861,6 +885,8 @@ protected:
         "partition.dat",
         "ttl.txt",
     };
+
+    static Strings getCommonMetadataFiles() { return Strings(COMMON_METADATA_FILES.begin(), COMMON_METADATA_FILES.end()); }
 
     /// Primary key (correspond to primary.idx file).
     /// Lazily loaded in RAM. Contains each index_granularity-th value of primary key tuple.
@@ -886,7 +912,8 @@ private:
     /// Sometimes we need to calculate the size of all files required to read a specific subcolumn.
     /// We do it on the first request and save it in the subcolumns_sizes_cache.
     /// The number of subcolumns can be infinite due to dynamic subcolumns in JSON, so we use LRU cache here.
-    mutable Poco::LRUCache<String, ColumnSize> subcolumns_sizes_cache = Poco::LRUCache<String, ColumnSize>(1024);
+    mutable CacheBase<String, ColumnSize> subcolumns_sizes_cache{std::make_unique<LRUCachePolicy<String, ColumnSize>>(
+        CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes*/ 1024, /*max_count*/ 0, /*on_remove_entry_function*/ nullptr)};
 
     /// PackedFilesReader for statistics archive.
     /// Lazily loaded on first access to loadStatistics when packed format is used.
@@ -914,8 +941,13 @@ protected:
     /// disk using columns and checksums.
     virtual void calculateEachColumnSizes(ColumnSizeByName & each_columns_size, ColumnSize & total_size) const = 0;
 
-    /// Calculate the size of all files required to read a specified subcolumn.
-    virtual ColumnSize calculateSubcolumnSize(const String & /*subcolumn_name*/) const { return {}; }
+    /// Calculate the sizes of all files required to read the specified subcolumns, one size per subcolumn.
+    virtual std::vector<ColumnSize> calculateSubcolumnSizes(const NamesAndTypesList & subcolumns) const { return std::vector<ColumnSize>(subcolumns.size()); }
+    virtual bool canCalculateSubcolumnSizeFromMemory(const NameAndTypePair & /*subcolumn*/) const { return true; }
+
+    /// Calculate the size of the streams a read of all columns touches; the size on disk where columns are not stored
+    /// in streams of their own.
+    virtual ColumnSize calculateTotalColumnsReadSize() const { return getTotalColumnsSize(); }
 
     std::optional<String> getRelativePathForDetachedPart(const String & prefix, bool broken) const;
 
@@ -962,6 +994,9 @@ private:
     /// Map from name of column to its serialization info.
     /// Kept per-part: it holds the row/default counters of this part's data.
     SerializationInfoByName serialization_infos{{}};
+
+    /// See SecondaryIndexColumnTypes. Empty for almost every part.
+    SecondaryIndexColumnTypes secondary_index_column_types;
 
     /// Serializations for every columns and subcolumns by their names.
     /// Shared across parts of the table with the same serialization kinds; the per-column pieces
@@ -1021,13 +1056,18 @@ private:
     void loadDefaultCompressionCodec();
     void loadPatchPartIndex();
 
+    /// The statistics files that `loadStatistics(required_columns)` reads, with the columns they belong to.
+    std::vector<std::pair<String, const ColumnDescription *>> getStatisticsFilesToLoad(
+        const NameSet & required_columns, const PackedFilesReader * packed_reader) const;
+
+    /// `getEstimates`, or `tryGetEstimatesFromMemory` if `only_from_memory`.
+    std::optional<Estimates> getEstimatesImpl(const NameSet & required_columns, bool only_from_memory) const;
+
     /// Reads one statistics file of the part. `packed_reader` is nullptr if the part stores every
-    /// statistics file separately instead of in the packed archive.
+    /// statistics file separately instead of in the packed archive. A cell for the cache is `server_owned`.
     std::shared_ptr<StatisticsCacheCell> loadStatisticsFile(
-        const PackedFilesReader * packed_reader, const String & filename, const ColumnDescription & column_desc) const;
+        const PackedFilesReader * packed_reader, const String & filename, const ColumnDescription & column_desc, bool server_owned) const;
     PackedFilesReader * getStatisticsPackedReader() const;
-    /// The path that identifies the part in the caches shared between tables.
-    String getPathForCacheKey() const;
 
     void writeColumns(const NamesAndTypesList & columns_, const WriteSettings & settings);
 
@@ -1074,6 +1114,11 @@ bool isWidePart(const MergeTreeDataPartPtr & data_part);
 
 inline String getIndexExtension(bool is_compressed_primary_key) { return is_compressed_primary_key ? ".cidx" : ".idx"; }
 bool isCompressedFromIndexExtension(const String & index_extension);
+
+/// Reads a small file of a part, as `IMergeTreeDataPart::readFile` does, so it works without an `IMergeTreeDataPart`.
+std::unique_ptr<ReadBuffer> readPartFile(const IDataPartStorage & data_part_storage, const ReadSettings & read_settings, const String & file_name);
+/// Same as `readPartFile`, or nullptr if the file does not exist.
+std::unique_ptr<ReadBuffer> readPartFileIfExists(const IDataPartStorage & data_part_storage, const ReadSettings & read_settings, const String & file_name);
 
 using MergeTreeDataPartsVector = std::vector<MergeTreeDataPartPtr>;
 

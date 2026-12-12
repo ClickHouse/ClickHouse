@@ -4,6 +4,7 @@
 #include <DataTypes/Serializations/SerializationVariantElement.h>
 #include <DataTypes/Serializations/SerializationVariantElementNullMap.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -167,13 +168,29 @@ public:
     /// In some cases the text representation of a value can be deserialized
     /// into several types (for example, almost all text values can be deserialized
     /// into String type), so we uses some heuristics to determine the more optimal order.
-    static std::vector<size_t> getVariantsDeserializeTextOrder(const DataTypes & variant_types);
+    static VectorWithMemoryTracking<size_t> getVariantsDeserializeTextOrder(const DataTypes & variant_types);
 
 private:
     friend SerializationVariantElement;
     friend SerializationVariantElementNullMap;
 
     void addVariantElementToPath(SubstreamPath & path, size_t i) const;
+
+    /// For each variant: true if the discriminators of the Variant at `path` are in storage but no stream of the variant is,
+    /// e.g. the part was written before the variant was added to the type. Such a variant is read as empty.
+    std::vector<bool> getVariantsAbsentInStorage(
+        const std::function<bool(const SubstreamPath &)> & check_stream_exists,
+        const SubstreamPath & path,
+        const SerializationInfoPtr & serialization_info,
+        bool use_specialized_prefixes_and_suffixes_substreams) const;
+
+    /// The same for one variant.
+    static bool isVariantAbsentInStorage(
+        const std::function<bool(const SubstreamPath &)> & check_stream_exists,
+        const SubstreamPath & path,
+        const String & variant_element_name,
+        const SubstreamData & variant_data,
+        bool use_specialized_prefixes_and_suffixes_substreams);
 
     enum CompactDiscriminatorsGranuleFormat
     {
@@ -254,7 +271,7 @@ private:
     VariantTypes variant_types;
     VariantSerializations variant_serializations;
     std::vector<String> variant_names;
-    std::vector<size_t> deserialize_text_order;
+    VectorWithMemoryTracking<size_t> deserialize_text_order;
     /// Name of Variant data type for better exception messages.
     String variant_name;
 };

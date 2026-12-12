@@ -28,12 +28,17 @@ namespace Setting
 {
 extern const SettingsUInt64 adaptive_aggregator_freeze_threshold;
 extern const SettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
+extern const SettingsBool adaptive_aggregator_disable_thaw;
+extern const SettingsBool adaptive_aggregator_combine_arg_min_max;
+extern const SettingsUInt64 aggregation_in_order_max_block_bytes;
 extern const SettingsBool use_aggregation_memory_tracker;
 extern const SettingsUInt64 aggregation_memory_efficient_merge_threads;
 extern const SettingsBool collect_hash_table_stats_during_aggregation;
 extern const SettingsBool enable_adaptive_aggregator;
 extern const SettingsBool enable_packed_string_keys_in_aggregation;
+extern const SettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
 extern const SettingsBool enable_parallel_single_level_merge;
+extern const SettingsBool enable_parallel_single_level_merge_by_index;
 extern const SettingsBool enable_software_prefetch_in_aggregation;
 extern const SettingsUInt64 group_by_two_level_threshold;
 extern const SettingsUInt64 group_by_two_level_threshold_bytes;
@@ -53,7 +58,7 @@ LazyReadReplacingFinalSource::LazyReadReplacingFinalSource(
     const MergeTreeData & data_,
     ContextPtr query_context_,
     LazyFinalSharedStatePtr shared_state_)
-    : IProcessor({}, {Block({ColumnWithTypeAndName{std::make_shared<DataTypeUInt64>(), "__global_row_index"}})})
+    : IProcessor({}, {Block({ColumnWithTypeAndName{make_intrusive<DataTypeUInt64>(), "__global_row_index"}})})
     , metadata_snapshot(std::move(metadata_snapshot_))
     , data(data_)
     , query_context(std::move(query_context_))
@@ -104,7 +109,7 @@ static void calculateGlobalOffset(ActionsDAG & dag, ReadFromMergeTree & reading_
     const auto part_offset_columns = reading_step.addStartingPartOffsetAndPartOffset();
     const bool added_part_starting_offset = part_offset_columns.added_part_starting_offset;
     const bool added_part_offset = part_offset_columns.added_part_offset;
-    DataTypePtr uint64_type = std::make_shared<DataTypeUInt64>();
+    DataTypePtr uint64_type = make_intrusive<DataTypeUInt64>();
     const auto * part_starting_offset_in = &dag.addInput("_part_starting_offset", uint64_type);
     const auto * part_offset_in = &dag.addInput("_part_offset", uint64_type);
 
@@ -173,7 +178,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
                 auto to_int64 = FunctionFactory::instance().get("toInt64", nullptr);
                 auto reinterpret_func = FunctionFactory::instance().get("reinterpretAsUInt64", nullptr);
                 auto bitxor_func = FunctionFactory::instance().get("bitXor", nullptr);
-                auto sign_bit_type = std::make_shared<DataTypeUInt64>();
+                auto sign_bit_type = make_intrusive<DataTypeUInt64>();
                 auto sign_bit_column = sign_bit_type->createColumnConst(0, Field(UInt64(1) << 63));
                 const auto * sign_bit_node = &dag.addColumn(std::move(sign_bit_column), std::move(sign_bit_type), "__sign_bit");
                 const auto * version_int64 = &dag.addFunction(to_int64, {version_node}, {});
@@ -183,7 +188,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
 
             const auto * version_128 = &dag.addFunction(to_uint128, {version_node}, {});
             const auto * row_index_128 = &dag.addFunction(to_uint128, {row_index_node}, {});
-            auto shift_type = std::make_shared<DataTypeUInt8>();
+            auto shift_type = make_intrusive<DataTypeUInt8>();
             auto shift_column = shift_type->createColumnConst(0, Field(UInt8(64)));
             const auto * shift_amount = &dag.addColumn(std::move(shift_column), std::move(shift_type), "__shift_64");
             const auto * shifted = &dag.addFunction(bit_shift_left, {version_128, shift_amount}, {});
@@ -206,7 +211,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
         const auto & header = plan.getCurrentHeader();
         AggregateFunctionProperties properties;
         AggregateDescriptions aggregates;
-        auto uint64_type = std::make_shared<DataTypeUInt64>();
+        auto uint64_type = make_intrusive<DataTypeUInt64>();
 
         String argmax_row_index_name;
         String argmax_is_deleted_name;
@@ -271,6 +276,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
             /*group_by_two_level_threshold_=*/settings[Setting::group_by_two_level_threshold],
             /*group_by_two_level_threshold_bytes_=*/settings[Setting::group_by_two_level_threshold_bytes],
             /*max_bytes_before_external_group_by_=*/0,
+            /*min_bytes_before_external_group_by_=*/0,
             /*empty_result_for_aggregation_by_empty_set_=*/true,
             /*tmp_data_scope_=*/nullptr,
             /*max_threads_=*/settings[Setting::max_threads],
@@ -286,10 +292,14 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
             /*enable_producing_buckets_out_of_order_in_aggregation_=*/false,
             /*serialize_string_with_zero_byte_=*/false,
             /*enable_parallel_single_level_merge_=*/settings[Setting::enable_parallel_single_level_merge],
+            /*enable_parallel_single_level_merge_by_index_=*/settings[Setting::enable_parallel_single_level_merge_by_index],
             /*enable_packed_string_keys_=*/settings[Setting::enable_packed_string_keys_in_aggregation],
+            /*enable_fixed_and_packed_string_keys_=*/settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation],
             /*enable_adaptive_aggregator_=*/settings[Setting::enable_adaptive_aggregator],
             /*adaptive_aggregator_freeze_threshold_=*/settings[Setting::adaptive_aggregator_freeze_threshold],
             /*adaptive_aggregator_freeze_threshold_bytes_=*/settings[Setting::adaptive_aggregator_freeze_threshold_bytes],
+            /*adaptive_aggregator_disable_thaw_=*/settings[Setting::adaptive_aggregator_disable_thaw],
+            /*adaptive_aggregator_combine_arg_min_max_=*/settings[Setting::adaptive_aggregator_combine_arg_min_max],
             /*use_aggregation_memory_tracker_=*/settings[Setting::use_aggregation_memory_tracker]);
 
         auto merge_threads = settings[Setting::max_threads];
@@ -303,7 +313,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
             /*grouping_sets_params_=*/GroupingSetsParamsList{},
             /*final_=*/true,
             /*max_block_size_=*/settings[Setting::max_block_size],
-            /*aggregation_in_order_max_block_bytes_=*/size_t(0),
+            /*aggregation_in_order_max_block_bytes_=*/settings[Setting::aggregation_in_order_max_block_bytes],
             /*merge_threads_=*/merge_threads,
             /*temporary_data_merge_threads_=*/temporary_data_merge_threads,
             /*storage_has_evenly_distributed_read_=*/false,
@@ -369,16 +379,17 @@ void LazyReadReplacingFinalSource::work()
     processors = Pipe::detachProcessors(std::move(pipe));
 }
 
-IProcessor::PipelineUpdate LazyReadReplacingFinalSource::updatePipeline()
+void LazyReadReplacingFinalSource::updatePipeline(PipelineUpdate & update)
 {
+    update.to_add = std::move(processors);
+
     inputs.emplace_back(pipeline_output->getHeader(), this);
     connect(*pipeline_output, inputs.back());
     inputs.back().setNeeded();
 
     /// We need to retag the processors in order to track their execution time correctly in EXPLAIN ANALYZE
-    for (auto & processor : processors)
+    for (auto & processor : update.to_add)
         processor->inheritQueryPlanStepFromParent(*this, getQueryPlanStepGroup());
-    return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
 }
 
 }

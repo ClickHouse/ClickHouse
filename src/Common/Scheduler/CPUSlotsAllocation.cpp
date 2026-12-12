@@ -7,6 +7,7 @@
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentThread.h>
+#include <Common/ThreadStatus.h>
 
 namespace ProfileEvents
 {
@@ -74,6 +75,10 @@ CPUSlotsAllocation::CPUSlotsAllocation(SlotCount master_slots_, SlotCount worker
     for (CPUSlotRequest & request : requests)
         request.allocation = this;
 
+    wait_thread_group = CurrentThread::getGroup();
+    if (wait_thread_group)
+        wait_counters = &wait_thread_group->performance_counters;
+
     std::unique_lock lock{schedule_mutex};
     while (allocated < total_slots)
     {
@@ -81,7 +86,7 @@ CPUSlotsAllocation::CPUSlotsAllocation(SlotCount master_slots_, SlotCount worker
         if (link.enqueue(current_request)) // competing slot - use scheduler (stamps scheduling pointers)
         {
             scheduled_slot_increment.emplace(CurrentMetrics::ConcurrencyControlScheduled);
-            wait_timer.emplace(CurrentThread::getProfileEvents().timer(ProfileEvents::ConcurrencyControlWaitMicroseconds));
+            wait_timer.emplace(wait_counters->timer(ProfileEvents::ConcurrencyControlWaitMicroseconds));
             break;
         }
         else // noncompeting slot - provide for free
@@ -175,7 +180,12 @@ CPUSlotsAllocation::~CPUSlotsAllocation()
 
 void CPUSlotsAllocation::failed(const std::exception_ptr & ptr)
 {
-    std::scoped_lock lock{schedule_mutex};
+    std::unique_lock lock{schedule_mutex};
+    failImpl(lock, ptr);
+}
+
+void CPUSlotsAllocation::failImpl(std::unique_lock<std::mutex> &, const std::exception_ptr & ptr)
+{
     exception = ptr;
     noncompeting.store(exception_value);
     allocated = total_slots + 1;
@@ -200,8 +210,17 @@ void CPUSlotsAllocation::grant()
     {
         // TODO(serxa): we should not request more slots if we already have at least 2 granted and not acquired slots to avoid holding unnecessary slots
         const ResourceLink & link = getCurrentLink(lock);
-        if (link.enqueue(current_request)) // competing slot - use scheduler (stamps scheduling pointers)
+        try
+        {
+            if (link.enqueue(current_request)) // competing slot - use scheduler (stamps scheduling pointers)
+                return;
+        }
+        catch (...)
+        {
+            // The queue may be purged by another resource's scheduler thread; fail the allocation instead of throwing
+            failImpl(lock, std::current_exception());
             return;
+        }
         // NOTE: if the next slot is noncompeting - postpone granting it to avoid it being acquired too early
     }
 

@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <Formats/FormatSettings.h>
 
 #include <Poco/ConsoleChannel.h>
 #include <absl/log/globals.h>
@@ -30,6 +31,7 @@
 #include <Common/tests/gtest_global_register.h>
 #include <Common/thread_local_rng.h>
 #include <Common/ThreadStatus.h>
+#include <Common/iota.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -42,6 +44,10 @@
 #include <Interpreters/ProcessList.h>
 #include <IO/WriteHelpers.h>
 #include <Storages/StorageGenerateRandom.h>
+
+#if defined(ADDRESS_SANITIZER)
+#include <sanitizer/asan_interface.h>
+#endif
 
 using namespace DB;
 namespace po = boost::program_options;
@@ -283,7 +289,6 @@ const std::unordered_set<int> late_typecheck_errors = {
 
 const std::unordered_set<std::string_view> excluded_functions = {
     /// Avoid depending on environment (e.g. current query, configuration, settings).
-    "synonyms",
     "aiGenerate",
     "aiClassify",
     "aiFilter",
@@ -334,6 +339,7 @@ const std::unordered_set<std::string_view> excluded_functions = {
     "timeSeriesThrowDuplicateSeriesIf",
     "timeSeriesFromGrid",
     "timeSeriesRange",
+    "timeSeriesSliceSortedArray",
     "getMacro",
     "currentProfiles",
     "defaultProfiles",
@@ -355,6 +361,7 @@ const std::unordered_set<std::string_view> excluded_functions = {
     /// Avoid aggregate functions (for no strong reason).
     "initializeAggregation",
     "finalizeAggregation",
+    "intersectAggregations",
     "arrayReduce",
     "arrayReduceInRanges",
 
@@ -523,10 +530,10 @@ struct ArgConstraints
     /// it must be no greater than this value.
     std::optional<Int64> integer_at_most;
 
-    auto toTuple() const { return std::make_tuple(integer_at_most); }
+    [[nodiscard]] auto toTuple() const { return std::make_tuple(integer_at_most); }
     bool operator<(const ArgConstraints & rhs) const { return toTuple() < rhs.toTuple(); }
 
-    bool isUnconstrained() const
+    [[nodiscard]] bool isUnconstrained() const
     {
         return toTuple() == ArgConstraints().toTuple();
     }
@@ -660,7 +667,7 @@ class FunctionStats
 public:
     size_t function_idx = size_t(-1);
 
-    Int64 get(Stat idx) const
+    [[nodiscard]] Int64 get(Stat idx) const
     {
         return counters[idx];
     }
@@ -695,12 +702,12 @@ public:
         }
     }
 
-    bool hasProblem(Problem p) const
+    [[nodiscard]] bool hasProblem(Problem p) const
     {
         return !problems.at(p).empty();
     }
 
-    const String & getProblemError(Problem p) const
+    [[nodiscard]] const String & getProblemError(Problem p) const
     {
         return problems.at(p);
     }
@@ -807,7 +814,7 @@ struct Operation
                 else
                     arg.type->insertDefaultInto(*mutable_column);
                 ColumnPtr column = std::move(mutable_column);
-                column = column->convertToFullColumnIfConst()->convertToFullColumnIfReplicated()->convertToFullColumnIfSparse();
+                column = column->convertToFullIfWrapped();
 
                 auto serialization = arg.type->getDefaultSerialization();
                 serialization->serializeTextQuoted(*column, /*row_num=*/ 0, buf, FormatSettings());
@@ -834,7 +841,7 @@ struct Operation
     /// Returns a string that fits in the sentence "... while {}", e.g. "executing function: SELECT f(42)".
     /// If `multirow_query_only`, returns just the query (without "executing function: ") and includes
     /// an ARRAY JOIN with all rows even if `step` is ExecutingFunctionOnOneRow.
-    String describe(bool multirow_query_only = false) const
+    [[nodiscard]] String describe(bool multirow_query_only = false) const
     {
         WriteBufferFromOwnString buf;
 
@@ -912,9 +919,9 @@ struct Operation
                 try
                 {
                     /// Wrap the column value in array.
-                    DataTypePtr array_type = std::make_shared<DataTypeArray>(arg.type);
+                    DataTypePtr array_type = make_intrusive<DataTypeArray>(arg.type);
                     array_type_name = array_type->getName();
-                    ColumnPtr column = arg.column->convertToFullColumnIfConst()->convertToFullColumnIfReplicated()->convertToFullColumnIfSparse();
+                    ColumnPtr column = arg.column->convertToFullIfWrapped();
                     MutableColumnPtr mutable_column = IColumn::mutate(std::move(column));
                     MutableColumnPtr offsets_column = ColumnArray::ColumnOffsets::create();
                     offsets_column->insert(UInt64(mutable_column->size()));
@@ -996,9 +1003,6 @@ String reportResults(const std::vector<FunctionStats> & function_stats, size_t s
             function_lists["no valid overload found"].push_back(name);
         else if (stats.get(S_EXEC_ROW_OK) == 0)
             function_lists["no successful execution"].push_back(name);
-
-        //if (stats.get(S_NONDEFAULT_NULL) != 0)
-        //    function_lists["nondefault values behind NULLs"].push_back(name);
 
         by_time_max.emplace_back(stats.get(S_TIME_MAX_NS), name);
         by_time_total.emplace_back(stats.get(S_TIME_TOTAL_NS), name);
@@ -1168,6 +1172,24 @@ bool isDefaultOrDummyAt(const IColumn & column, size_t n)
     return column.isDefaultAt(n);
 }
 
+#if defined(ADDRESS_SANITIZER)
+/// ASan frees fake frames leaked by exceptions only at the next fake-frame allocation after `__asan_handle_no_return`,
+/// and only those below it. Called from the worker loop, this frees the frames of all previous iterations.
+NO_INLINE void allocateAsanFakeFrame()
+{
+    char anchor = 0;
+    __asan_address_is_poisoned(&anchor);
+}
+
+ALWAYS_INLINE void collectAsanFakeStackGarbage()
+{
+    __asan_handle_no_return();
+    allocateAsanFakeFrame();
+}
+#else
+void collectAsanFakeStackGarbage() {}
+#endif
+
 }
 
 struct FunctionsStressTestThread;
@@ -1309,6 +1331,8 @@ struct FunctionsStressTestThread
 
         while (!thread_should_stop.load(std::memory_order_relaxed))
         {
+            collectAsanFakeStackGarbage();
+
             /// Pick random function, biased toward less-tested functions.
             /// Pick two random candidates and choose the one with fewer iterations.
             size_t a = thread_local_rng() % testable_functions.size();
@@ -1607,7 +1631,7 @@ struct FunctionsStressTestThread
 
                 /// mask = greater(abs(res), limit)
                 ColumnsWithTypeAndName args {comparand};
-                args.emplace_back(ColumnConst::create(ColumnUInt64::create(1, *constraints.integer_at_most), options.rows_per_batch), std::make_shared<DataTypeUInt64>(), "limit");
+                args.emplace_back(ColumnConst::create(ColumnUInt64::create(1, *constraints.integer_at_most), options.rows_per_batch), make_intrusive<DataTypeUInt64>(), "limit");
                 auto func = FunctionFactory::instance().get("greater", context)->build(args);
                 mask.type = func->getResultType();
                 mask.column = func->execute(args, mask.type, options.rows_per_batch, false);
@@ -1641,7 +1665,7 @@ struct FunctionsStressTestThread
                     {
                         if (lc->getDictionaryType()->equals(*new_type))
                         {
-                            new_type = std::make_shared<DataTypeLowCardinality>(new_type);
+                            new_type = make_intrusive<DataTypeLowCardinality>(new_type);
                             auto lc_col = new_type->createColumn();
                             assert_cast<ColumnLowCardinality &>(*lc_col).insertRangeFromFullColumn(*new_column, 0, new_column->size());
                             new_column = std::move(lc_col);
@@ -1995,7 +2019,7 @@ struct FunctionsStressTestThread
 
             /// Avoid insertRangeFrom between columns of different constness (if the function is
             /// being weird and returning different constness for different rows).
-            row_result = row_result->convertToFullColumnIfConst()->convertToFullColumnIfReplicated()->convertToFullColumnIfSparse();
+            row_result = row_result->convertToFullIfWrapped();
             if (!mutable_result)
             {
                 chassert(mutable_valid_args.empty());
@@ -2053,7 +2077,7 @@ struct FunctionsStressTestThread
     static void getPermutationToSortColumn(const DataTypePtr & type, const ColumnPtr & col, IColumnPermutation & perm, EqualRanges & equal_ranges, FunctionStats & stats, const Operation & operation)
     {
         perm.resize(col->size());
-        std::iota(perm.begin(), perm.end(), 0);
+        iota(perm.data(), perm.size(), size_t{0});
         EqualRanges nontrivial_equal_ranges {{0, col->size()}};
         col->updatePermutation(
             IColumn::PermutationSortDirection::Ascending, IColumn::PermutationSortStability::Unstable,
@@ -2146,7 +2170,13 @@ struct FunctionsStressTestThread
             /// Skip isInjective mismatch for Dynamic/Variant/Object types: the adaptors intentionally
             /// return false (conservative) because injectivity of the underlying function does not hold
             /// on the mixed-type domain, and the resolver lacks full type information before build().
-            if (!isAnyArgumentDynamicallyTyped(valid_args))
+            /// A result type admitting at most one value is skipped for the same reason: it is known
+            /// only after build(), so the resolver can still claim what the built function declines.
+            /// So is a built function declining over an argument that can be NULL: the default implementation
+            /// for NULLs maps such rows to NULL or to `f(default)`, which only the built function sees.
+            bool built_declines_over_null = resolver_injective && !injective
+                && std::ranges::any_of(valid_args, [](const auto & arg) { return isNullableOrLowCardinalityNullable(arg.type); });
+            if (!isAnyArgumentDynamicallyTyped(valid_args) && !isNothing(removeNullable(result_type)) && !built_declines_over_null)
             {
                 stats.reportProblem(P_UNEXPECTED_ERROR, fmt::format("isInjective mismatch between IFunctionOverloadResolver ({}) and IFunctionBase ({}); {}", resolver_injective, injective, operation.describe()));
             }
@@ -2362,11 +2392,11 @@ String formatStackTrace(const StackTrace & stack_trace)
     {
         const void * frame = stack_trace.getFramePointers()[i];
         const auto resolved = StackTrace::tryResolveAddress(frame);
-        const SymbolIndex::Symbol * symbol = symbol_index ? symbol_index->findSymbol(frame) : nullptr;
+        const SymbolIndex::Symbol * symbol = symbol_index ? symbol_index->findSymbolByAddress(frame) : nullptr;
         String address = resolved.address ? fmt::format("{}", resolved.address) : "<unknown>";
         if (resolved.kind == StackTrace::AddressKind::OtherObject)
             address += fmt::format(" in {}", resolved.object);
-        res += fmt::format("\n{}. {} {}", i, address, symbol ? demangle(symbol->name) : "?");
+        res += fmt::format("\n{}. {} {}", i, address, symbol ? demangle(symbol_index->getSymbolNameCString(*symbol)) : "?");
     }
     return res;
 }

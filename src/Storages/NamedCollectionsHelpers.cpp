@@ -11,6 +11,8 @@
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/assert_cast.h>
+#include <Common/logger_useful.h>
+#include <Core/Settings.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
 
@@ -18,6 +20,11 @@
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsBool throw_on_unknown_storage_setting;
+}
+
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
@@ -26,18 +33,6 @@ namespace ErrorCodes
 
 namespace
 {
-    std::optional<std::string> getCollectionName(ASTs asts)
-    {
-        if (asts.empty())
-            return std::nullopt;
-
-        const auto * identifier = asts[0]->as<ASTIdentifier>();
-        if (!identifier)
-            return std::nullopt;
-
-        return identifier->name();
-    }
-
     std::optional<std::pair<std::string, std::variant<Field, ASTPtr>>>
     getKeyValueFromASTImpl(ASTPtr ast, bool fallback_to_ast_value, ContextPtr context)
     {
@@ -105,7 +100,7 @@ namespace
         return normalized;
     }
 
-    /// The librdkafka property that a `Kafka` key sets, and whether the key is a flat `kafka_*` table setting.
+    /// The property of the Kafka client that a `Kafka` key sets, and whether the key is a flat `kafka_*` table setting.
     /// `KafkaConfigLoader` sets the properties from nested collection keys (`kafka.<property>`, `kafka.consumer.<property>`
     /// and `kafka.producer.<property>`, with `_` converted to `.`), and the non-empty flat settings overwrite them afterwards.
     struct KafkaProperty
@@ -138,7 +133,7 @@ namespace
                 continue;
 
             KafkaProperty property{String(key.substr(prefix.size())), false};
-            /// `log_level` is the only librdkafka property with an underscore.
+            /// `log_level` is the only property of the Kafka client with an underscore.
             if (property.name != "log_level")
                 std::ranges::replace(property.name, '_', '.');
             return property;
@@ -163,6 +158,8 @@ namespace
             {"nats_url", "nats_server_list"},
             {"rabbitmq_host_port", "rabbitmq_address"},
             {"http_method", "method"},
+            /// The `HTTP` dictionary source requests `url` + `endpoint`, so each of them changes where the stored credentials are sent.
+            {"url", "endpoint"},
             {"compression_method", "compression"},
             {"storage_account_url", "connection_string"},
             {"user", "credentials.user"},
@@ -175,7 +172,7 @@ namespace
                 return true;
         }
 
-        /// A flat `Kafka` setting and a nested collection key that set the same librdkafka property replace each other.
+        /// A flat `Kafka` setting and a nested collection key that set the same property of the Kafka client replace each other.
         const auto kafka_property = getKafkaProperty(key);
         const auto other_kafka_property = getKafkaProperty(other);
         if (kafka_property && other_kafka_property && kafka_property->name == other_kafka_property->name
@@ -219,6 +216,18 @@ namespace
     }
 }
 
+std::optional<std::string> getNamedCollectionName(const ASTs & asts)
+{
+    if (asts.empty())
+        return std::nullopt;
+
+    const auto * identifier = asts[0]->as<ASTIdentifier>();
+    if (!identifier)
+        return std::nullopt;
+
+    return identifier->name();
+}
+
 void checkNamedCollectionOverrideLock(const NamedCollection & collection, const std::string & key)
 {
     checkOverrideLockAndFindStoredKey(collection, key, /* is_replayed_definition= */ false);
@@ -239,10 +248,8 @@ void checkNamedCollectionOverridesInDictionarySource(
     if (collection_name.empty())
         return;
 
-    NamedCollectionFactory::instance().loadIfNot();
-
     /// A missing collection is reported when the dictionary source is created.
-    auto collection = NamedCollectionFactory::instance().tryGet(collection_name);
+    auto collection = NamedCollectionFactory::instance().tryGet(collection_name, context);
     if (!collection)
         return;
 
@@ -255,6 +262,29 @@ void checkNamedCollectionOverridesInDictionarySource(
             continue;
 
         checkNamedCollectionOverride(*collection, key, context);
+    }
+}
+
+void validateNamedCollectionOverrides(
+    const NamedCollection & collection, std::span<const std::string_view> allowed_keys, const ContextPtr & context)
+{
+    const bool throw_on_unknown = context->getSettingsRef()[Setting::throw_on_unknown_storage_setting];
+    for (const auto & key : collection.getKeys())
+    {
+        if (!collection.isQueryOverridden(key) || std::ranges::find(allowed_keys, key) != allowed_keys.end())
+            continue;
+
+        if (throw_on_unknown)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Unexpected key `{}` in named collection: only {} can be passed as key-value arguments. "
+                "Set `throw_on_unknown_storage_setting = 0` to ignore it",
+                key, fmt::join(allowed_keys, ", "));
+
+        LOG_WARNING(
+            getLogger("NamedCollectionsHelpers"),
+            "Ignoring unknown key `{}` passed over named collection {}, because `throw_on_unknown_storage_setting` is disabled",
+            key, collection.getName());
     }
 }
 
@@ -294,19 +324,15 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     if (asts.empty())
         return nullptr;
 
-    NamedCollectionFactory::instance().loadIfNot();
-
-    auto collection_name = getCollectionName(asts);
+    auto collection_name = getNamedCollectionName(asts);
     if (!collection_name.has_value())
         return nullptr;
 
-    context->checkAccess(AccessType::NAMED_COLLECTION, *collection_name);
-
     NamedCollectionPtr collection;
     if (throw_unknown_collection)
-        collection = NamedCollectionFactory::instance().get(*collection_name);
+        collection = NamedCollectionFactory::instance().get(*collection_name, context);
     else
-        collection = NamedCollectionFactory::instance().tryGet(*collection_name);
+        collection = NamedCollectionFactory::instance().tryGet(*collection_name, context);
 
     if (!collection)
         return nullptr;
@@ -370,15 +396,13 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
 }
 
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
-    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context)
+    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context, bool register_dependency)
 {
     auto collection_name = config.getString(config_prefix + ".name", "");
     if (collection_name.empty())
         return nullptr;
 
-    context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
-
-    const auto & collection = NamedCollectionFactory::instance().get(collection_name);
+    const auto & collection = NamedCollectionFactory::instance().get(collection_name, context);
     auto collection_copy = collection->duplicate();
 
     Poco::Util::AbstractConfiguration::Keys keys;
@@ -398,6 +422,9 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
         collection_copy->markQueryOverridden(key);
         collection_copy->setOrUpdate<String>(key, config.getString(config_prefix + '.' + key), {});
     }
+
+    if (!register_dependency)
+        return collection_copy;
 
     /// Register the dictionary that uses this named collection as a dependency,
     /// so that DROP NAMED COLLECTION is blocked while the dictionary exists.
@@ -421,11 +448,22 @@ HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collecti
     return headers;
 }
 
+bool isNamedCollectionHeaderKey(const String & key)
+{
+    static const re2::RE2 header_key(R"(headers\.header(\[[0-9]*\])?\.(name|value))");
+    return re2::RE2::FullMatch(key, header_key);
+}
+
+bool isNamedCollectionHeaderValueKey(const String & key)
+{
+    return key.ends_with(".value") && isNamedCollectionHeaderKey(key);
+}
+
 SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot)
 {
     return {
         .positional_secret_slots = {password_slot},
-        .secret_keys = {"password", "ssl_ca_pem", "ssl_cert_pem", "ssl_key_pem", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"},
+        .secret_keys = {"password", "ssl_ca_pem", "ssl_cert_pem", "ssl_key_pem", "ssl_key_passphrase", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"},
         /// A first identifier is a named collection or an identifier host (`mysql(localhost, ...)`). Too few
         /// arguments to reach the password slot make it no valid explicit form, so the extra positionals are
         /// invalid overrides of a collection (`MySQL(creds, 'password')`), logged before validation: hide them.

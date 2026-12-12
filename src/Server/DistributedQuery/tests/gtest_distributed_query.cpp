@@ -32,6 +32,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
+#include <IO/ReadHelpers.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/Session.h>
 #include <Processors/Chunk.h>
@@ -72,6 +73,8 @@
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/ConfigHelper.h>
 #include <Core/ServerUUID.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace DB
@@ -87,7 +90,7 @@ public:
     {
     }
 
-    String getName() const override { return "ReadFromFile"; }
+    [[nodiscard]] String getName() const override { return "ReadFromFile"; }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & /*settings*/) override
     {
@@ -155,9 +158,9 @@ public:
         updateInputHeaders({input_header_});
     }
 
-    String getName() const override { return "PrintTSV"; }
+    [[nodiscard]] String getName() const override { return "PrintTSV"; }
 
-    bool hasOutputStream() const { return false; }
+    [[nodiscard]] bool hasOutputStream() const { return false; }
 
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings & /*settings*/) override
     {
@@ -241,8 +244,6 @@ static QueryPlan createHashJoinQueryPlan(const String & data_a, const String & d
 {
     const String file_name_a = "/tmp/file_a";
     const String file_name_b = "/tmp/file_b";
-//    const size_t num_shards_a = 3;
-//    const size_t num_shards_b = 2;
     const size_t replicate_input_count = 2; // Replicate the same data many times just for testing
 
     SharedHeader header_a = prepareSourceFileInNativeFormat(file_name_a, data_a, replicate_input_count);
@@ -304,14 +305,14 @@ static QueryPlan createHashJoinQueryPlan(const String & data_a, const String & d
             std::move(join_info),
             std::move(join_expression_actions),
             std::move(required_output_columns),
-            std::unordered_map<String, const ActionsDAG::Node *>{},
+            UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
             false,
             join_settings,
             SortingStep::Settings(query_context->getSettingsRef()));
 
         join_step->setStepDescription("Join");
 
-        std::vector<QueryPlanPtr> plans;
+        QueryPlanPtrs plans;
         plans.emplace_back(std::make_unique<QueryPlan>(std::move(left_plan)));
         plans.emplace_back(std::make_unique<QueryPlan>(std::move(right_plan)));
 
@@ -819,7 +820,7 @@ RuntimeFilterReceiveDescriptor makeDescriptor(const String & key, const DataType
     return descriptor;
 }
 
-String serializeTaskWithDescriptors(std::vector<RuntimeFilterReceiveDescriptor> descriptors)
+String serializeTaskWithDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> descriptors)
 {
     DistributedQueryTaskDescription description;
     description.serialization_version = DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_RUNTIME_FILTERS;
@@ -836,8 +837,8 @@ String serializeTaskWithDescriptors(std::vector<RuntimeFilterReceiveDescriptor> 
 /// The restored task serializes to the same bytes, so no field of a descriptor is lost on the way.
 TEST(DistributedTaskSerialization, RuntimeFilterDescriptorsRoundTrip)
 {
-    auto first = makeDescriptor("key_a", std::make_shared<DataTypeUInt64>(), ExchangeStreamId("ex1", "1", "0"));
-    auto second = makeDescriptor("key_b", std::make_shared<DataTypeString>(), ExchangeStreamId("ex2", "0", "1"));
+    auto first = makeDescriptor("key_a", make_intrusive<DataTypeUInt64>(), ExchangeStreamId("ex1", "1", "0"));
+    auto second = makeDescriptor("key_b", make_intrusive<DataTypeString>(), ExchangeStreamId("ex2", "0", "1"));
     second.geometry.pass_ratio_threshold_for_disabling = 0.25;
     second.geometry.max_ratio_of_set_bits_in_bloom_filter = 0.15;
     const String bytes = serializeTaskWithDescriptors({first, second});
@@ -854,11 +855,11 @@ TEST(DistributedTaskSerialization, RuntimeFilterDescriptorsRoundTrip)
 /// `deserializeTask` rejects descriptors that a correct initiator never sends.
 TEST(DistributedTaskSerialization, InvalidRuntimeFilterDescriptorsAreRejected)
 {
-    auto valid = makeDescriptor("key_a", std::make_shared<DataTypeUInt64>(), ExchangeStreamId("ex", "0", "0"));
+    auto valid = makeDescriptor("key_a", make_intrusive<DataTypeUInt64>(), ExchangeStreamId("ex", "0", "0"));
     auto without_key = valid;
     without_key.filter_key.clear();
 
-    const std::vector<std::pair<const char *, std::vector<RuntimeFilterReceiveDescriptor>>> cases = {
+    const std::vector<std::pair<const char *, VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor>>> cases = {
         {"an empty filter key", {without_key}},
         {"a duplicate filter key", {valid, valid}},
     };

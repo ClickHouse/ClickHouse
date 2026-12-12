@@ -13,6 +13,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Common/assert_cast.h>
 #include <memory>
+#include <optional>
 
 namespace DB
 {
@@ -37,11 +38,11 @@ public:
         return std::make_shared<FunctionTupleToNameValuePairs>();
     }
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 1; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// The Tuple element ellipsis requires every subsequent element to match the
     /// captured `T`, enforcing the runtime invariant that all values share a type.
@@ -49,14 +50,14 @@ public:
     /// strips Nullable before extracting the element type), so a second alternative
     /// covers that input shape. The result is never wrapped in Nullable in either
     /// case — the runtime always returns Array(Tuple(String, T)).
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         return
             "(Tuple(T, T, ...)) -> Array(Tuple(String, T))"
             " OR (Nullable(Tuple(T, T, ...))) -> Array(Tuple(String, T))";
     }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         const DataTypePtr col = arguments[0].type;
         const DataTypeTuple * tuple = checkAndGetDataType<DataTypeTuple>(removeNullable(col).get());
@@ -89,11 +90,11 @@ public:
                             getName());
         }
 
-        DataTypes item_data_types = {std::make_shared<DataTypeString>(), col->isNullable() ? makeNullableSafe(first_element_type) : first_element_type};
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(item_data_types));
+        DataTypes item_data_types = {make_intrusive<DataTypeString>(), col->isNullable() ? makeNullableSafe(first_element_type) : first_element_type};
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(item_data_types));
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const DataTypeTuple * tuple_type = checkAndGetDataType<DataTypeTuple>(removeNullable(arguments[0].type).get());
 
@@ -101,7 +102,9 @@ public:
         const IColumn * source_tuple_column
             = source_nullable_column ? &source_nullable_column->getNestedColumn() : arguments[0].column.get();
         const auto * source_tuple_column_concrete = assert_cast<const ColumnTuple *>(source_tuple_column);
-        const NullMap * source_null_map = source_nullable_column ? &source_nullable_column->getNullMapData() : nullptr;
+        std::optional<NullMapView> source_null_map;
+        if (source_nullable_column)
+            source_null_map = source_nullable_column->getNullMapData();
 
         const auto & result_tuple_type
             = assert_cast<const DataTypeTuple &>(*assert_cast<const DataTypeArray &>(*result_type).getNestedType());

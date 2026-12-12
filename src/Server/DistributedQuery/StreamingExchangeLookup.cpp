@@ -19,6 +19,8 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsString distributed_plan_exchange_compression_method;
+    extern const SettingsInt64 distributed_plan_exchange_zstd_compression_level;
     extern const SettingsString network_compression_method;
     extern const SettingsInt64 network_zstd_compression_level;
 }
@@ -31,15 +33,21 @@ namespace ErrorCodes
 
 CompressionCodecPtr streamingExchangeCompressionCodec(const Settings & settings)
 {
-    const String method = Poco::toUpper(settings[Setting::network_compression_method].toString());
+    const bool use_network_method = settings[Setting::distributed_plan_exchange_compression_method].value.empty();
+    const std::string_view setting_name = use_network_method ? "network_compression_method" : "distributed_plan_exchange_compression_method";
+    const String method = Poco::toUpper(use_network_method
+        ? settings[Setting::network_compression_method].value
+        : settings[Setting::distributed_plan_exchange_compression_method].value);
     /// The factory also knows codecs such as `Delta` that work only on some column types. Only the
     /// general codecs can compress any data.
     if (method != "NONE" && method != "ZSTD" && method != "LZ4" && method != "LZ4HC")
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting 'network_compression_method' must be NONE, ZSTD, LZ4 or LZ4HC");
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting '{}' must be NONE, ZSTD, LZ4 or LZ4HC for the streaming exchange", setting_name);
 
     std::optional<int> level;
     if (method == "ZSTD")
-        level = static_cast<int>(settings[Setting::network_zstd_compression_level]);
+        level = static_cast<int>(use_network_method
+            ? settings[Setting::network_zstd_compression_level]
+            : settings[Setting::distributed_plan_exchange_zstd_compression_level]);
 
     CompressionCodecFactory::instance().validateCodec(method, level, CodecValidationSettings(settings));
     return CompressionCodecFactory::instance().get(method, level);
@@ -54,13 +62,15 @@ public:
         const ExchangeStreamSources & exchange_stream_sources_,
         DistributedQueryCancellationPtr cancellation_,
         const String & auth_token_,
-        CompressionCodecPtr codec_)
+        CompressionCodecPtr codec_,
+        size_t max_held_state_packet_bytes_)
         : query_id(query_id_)
         , connections(connections_)
         , exchange_stream_sources(exchange_stream_sources_)
         , cancellation(std::move(cancellation_))
         , auth_token(auth_token_)
         , codec(std::move(codec_))
+        , max_held_state_packet_bytes(max_held_state_packet_bytes_)
     {
     }
 
@@ -73,7 +83,7 @@ public:
 
     std::shared_ptr<IProcessor> createSerializer(SharedHeader input_header, const String &) override
     {
-        return std::make_shared<StreamingExchangeSerializingTransform>(std::move(input_header), codec);
+        return std::make_shared<StreamingExchangeSerializingTransform>(std::move(input_header), codec, max_held_state_packet_bytes);
     }
 
     std::shared_ptr<IProcessor> createDeserializer(SharedHeader output_header, const String & exchange_id) override
@@ -110,6 +120,7 @@ private:
     const DistributedQueryCancellationPtr cancellation;
     const String auth_token;
     const CompressionCodecPtr codec;
+    const size_t max_held_state_packet_bytes;
 };
 
 ExchangeLookupPtr createStreamingExchangeLookup(
@@ -118,9 +129,11 @@ ExchangeLookupPtr createStreamingExchangeLookup(
     const ExchangeStreamSources & exchange_stream_sources,
     DistributedQueryCancellationPtr cancellation,
     const String & auth_token,
-    CompressionCodecPtr codec)
+    CompressionCodecPtr codec,
+    size_t max_held_state_packet_bytes)
 {
-    return std::make_shared<StreamingExchangeLookup>(query_id, connections, exchange_stream_sources, std::move(cancellation), auth_token, std::move(codec));
+    return std::make_shared<StreamingExchangeLookup>(
+        query_id, connections, exchange_stream_sources, std::move(cancellation), auth_token, std::move(codec), max_held_state_packet_bytes);
 }
 
 }
