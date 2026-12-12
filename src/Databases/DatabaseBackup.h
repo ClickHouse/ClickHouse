@@ -33,8 +33,6 @@ public:
     /// I/O, so it also serves as a preflight before an `ON CLUSTER` query is distributed or a
     /// definition found in a backup is created.
     static void parseAndAuthorizeLocator(const ASTs & engine_args, ContextPtr query_context);
-    /// Opens the backup and its base backups with the context of the query, which checks the rights on their locators.
-    static void authorizeBackup(const SecretString & backup_info, ContextPtr query_context);
 
     String getEngineName() const override { return "Backup"; }
 

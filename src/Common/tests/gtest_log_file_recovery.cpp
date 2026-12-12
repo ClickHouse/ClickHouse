@@ -7,7 +7,6 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
-#include <thread>
 
 #include <sys/resource.h>
 
@@ -122,18 +121,6 @@ void runRecoveryScenario(WriteKind kind, const std::string & path_suffix)
     /// write above already cleared the stream, so this returns normally (this is exactly why the next
     /// log message's mustRotate -> size() no longer throws the spammed FileException).
     EXPECT_NO_THROW(log_file.size());
-
-    if (kind == WriteKind::Text)
-    {
-        /// After a failed write, `LogFile::write` drops messages for a second instead of retrying each of them.
-        const std::string dropped = "dropped right after the failure";
-        EXPECT_NO_THROW(writePayload(log_file, kind, dropped + "\n", true));
-        std::ifstream in(path);
-        std::string contents((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        EXPECT_EQ(std::string::npos, contents.find(dropped));
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
-    }
 
     /// A later write of the same kind must reach the file again.
     const std::string marker = "recovered after disk full";

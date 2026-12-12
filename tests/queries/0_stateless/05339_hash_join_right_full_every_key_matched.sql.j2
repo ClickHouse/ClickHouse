@@ -100,5 +100,5 @@ SELECT substring(log_comment, 8),
     ProfileEvents['JoinNonJoinedHashTableScans']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND startsWith(log_comment, 'oracle_')
-    AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
+    AND event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE
 ORDER BY log_comment;

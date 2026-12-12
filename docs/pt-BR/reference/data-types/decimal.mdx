@@ -14,7 +14,7 @@ Números de ponto fixo com sinal que mantêm a precisão durante operações de 
 
 ## Parâmetros {#parameters}
 
-* P - precisão. Intervalo válido: [ 1 : 153 ]. Determina quantos dígitos decimais o número pode ter (incluindo a parte fracionária). Por padrão, a precisão é 10.
+* P - precisão. Intervalo válido: [ 1 : 76 ]. Determina quantos dígitos decimais o número pode ter (incluindo a parte fracionária). Por padrão, a precisão é 10.
 * S - escala. Intervalo válido: [ 0 : P ]. Determina quantos dígitos decimais a parte fracionária pode ter.
 
 Decimal(P) é equivalente a Decimal(P, 0). Da mesma forma, a sintaxe Decimal é equivalente a Decimal(10, 0).
@@ -25,7 +25,6 @@ Dependendo do valor do parâmetro P, Decimal(P, S) é sinônimo de:
 * P de [ 10 : 18 ] - para Decimal64(S)
 * P de [ 19 : 38 ] - para Decimal128(S)
 * P de [ 39 : 76 ] - para Decimal256(S)
-* P de [ 77 : 153 ] - para Decimal512(S)
 
 ## Intervalos de valores do Decimal {#decimal-value-ranges}
 
@@ -34,7 +33,6 @@ Dependendo do valor do parâmetro P, Decimal(P, S) é sinônimo de:
 * Decimal64(S) - (-1 * 10^(18 - S), 1 * 10^(18 - S))
 * Decimal128(S) - (-1 * 10^(38 - S), 1 * 10^(38 - S))
 * Decimal256(S) - (-1 * 10^(76 - S), 1 * 10^(76 - S))
-* Decimal512(S) - (-1 * 10^(153 - S), 1 * 10^(153 - S))
 
 Por exemplo, Decimal32(4) pode conter números de -99999.9999 a 99999.9999, com passo de 0.0001.
 
@@ -42,7 +40,7 @@ Por exemplo, Decimal32(4) pode conter números de -99999.9999 a 99999.9999, com 
 
 Internamente, os dados são representados como inteiros com sinal comuns, com a respectiva largura de bits. Os intervalos reais de valores que podem ser armazenados na memória são um pouco maiores do que os especificados acima e só são verificados na conversão a partir de uma string.
 
-As CPUs modernas não oferecem aritmética para inteiros de 256 e 512 bits; por isso, as operações com `Decimal256` e `Decimal512` são emuladas, e esses tipos são significativamente mais lentos do que `Decimal32` e `Decimal64`. A aritmética de 128 bits costuma ter suporte parcial (adição com carry, multiplicação de números de 64 bits com resultado de 128 bits), de modo que `Decimal128` é mais lento do que `Decimal64`, mas não tanto.
+Como as CPUs modernas não oferecem suporte nativo a inteiros de 128 e 256 bits, as operações com Decimal128 e Decimal256 são emuladas. Assim, Decimal128 e Decimal256 são significativamente mais lentos do que Decimal32/Decimal64.
 
 ## Operações e tipo de resultado {#operations-and-result-type}
 
@@ -52,7 +50,6 @@ Operações binárias com Decimal resultam em um tipo de resultado mais amplo (e
 * `Decimal128(S1) <op> Decimal32(S2) -> Decimal128(S)`
 * `Decimal128(S1) <op> Decimal64(S2) -> Decimal128(S)`
 * `Decimal256(S1) <op> Decimal<32|64|128>(S2) -> Decimal256(S)`
-* `Decimal512(S1) <op> Decimal<32|64|128|256>(S2) -> Decimal512(S)`
 
 Regras para a escala:
 
@@ -62,7 +59,7 @@ Regras para a escala:
 
 Para operações semelhantes entre Decimal e inteiros, o resultado é um Decimal do mesmo tamanho do argumento.
 
-Operações entre Decimal e Float32/Float64 não são definidas. Se você precisar delas, poderá converter explicitamente um dos argumentos usando as funções internas toDecimal32, toDecimal64, toDecimal128, toDecimal256, toDecimal512 ou toFloat32, toFloat64. Tenha em mente que o resultado perderá precisão e que a conversão de tipo é uma operação computacionalmente cara.
+Operações entre Decimal e Float32/Float64 não são definidas. Se você precisar delas, poderá converter explicitamente um dos argumentos usando as funções internas toDecimal32, toDecimal64, toDecimal128 ou toFloat32, toFloat64. Tenha em mente que o resultado perderá precisão e que a conversão de tipo é uma operação computacionalmente cara.
 
 Algumas funções sobre Decimal retornam o resultado em Float64 (por exemplo, var ou stddev). Os cálculos intermediários ainda podem ser feitos em Decimal, o que pode levar a resultados diferentes entre entradas Float64 e Decimal com os mesmos valores.
 
@@ -71,7 +68,7 @@ Algumas funções sobre Decimal retornam o resultado em Float64 (por exemplo, va
 Durante cálculos com Decimal, podem ocorrer overflows de inteiros. Dígitos excedentes na parte fracionária são descartados (não arredondados). Dígitos excedentes na parte inteira resultarão em uma exceção.
 
 <Warning>
-  Para Decimal128, Decimal256 e Decimal512, o overflow não é verificado na multiplicação e na divisão, nem na multiplicação que leva os operandos de uma adição ou subtração a uma escala comum: um resultado incorreto é retornado e nenhuma exceção é lançada. A adição e a subtração de operandos com a mesma escala são verificadas.
+  A verificação de overflow não está implementada para Decimal128 e Decimal256. Em caso de overflow, um resultado incorreto é retornado; nenhuma exceção é lançada.
 </Warning>
 
 ```sql

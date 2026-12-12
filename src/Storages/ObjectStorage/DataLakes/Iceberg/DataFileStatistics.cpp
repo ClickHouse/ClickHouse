@@ -10,8 +10,6 @@
 #include <Common/NaNUtils.h>
 #include <Core/Block.h>
 
-#include <optional>
-
 namespace DB
 {
 
@@ -66,9 +64,7 @@ static void fixFloatSignedZeroExtremes(Field & min_val, Field & max_val, const I
         return;
 
     const auto * nullable_col = checkAndGetColumn<ColumnNullable>(&column);
-    std::optional<NullMapView> null_map;
-    if (nullable_col)
-        null_map = nullable_col->getNullMapData();
+    ConstNullMapPtr null_map = nullable_col ? &nullable_col->getNullMapData() : nullptr;
     const IColumn & nested_col = nullable_col ? nullable_col->getNestedColumn() : column;
 
     auto scan = [&](const auto & data)
@@ -109,7 +105,7 @@ static Range getExtremeRangeFromColumn(const ColumnPtr & column)
 
 /// Skips rows set in `null_map`: their nested value is a placeholder.
 /// `std::nullopt` if `column` is not `Float32`/`Float64`.
-static std::optional<Int64> countNaNs(const IColumn & column, std::optional<NullMapView> null_map)
+static std::optional<Int64> countNaNs(const IColumn & column, ConstNullMapPtr null_map)
 {
     auto count = [&](const auto & data) -> Int64
     {
@@ -149,9 +145,7 @@ void DataFileStatistics::update(const Chunk & chunk)
     {
         const auto & col = chunk.getColumns()[i];
         const auto * nullable_col = checkAndGetColumn<ColumnNullable>(col.get());
-        std::optional<NullMapView> null_map;
-        if (nullable_col)
-            null_map = nullable_col->getNullMapData();
+        ConstNullMapPtr null_map = nullable_col ? &nullable_col->getNullMapData() : nullptr;
         if (null_map)
             null_counts[i] += countBytesInFilter(*null_map);
         else if (const auto * variant_col = getVariantColumn(*col); variant_col && !required_field_ids.contains(field_ids[i]))

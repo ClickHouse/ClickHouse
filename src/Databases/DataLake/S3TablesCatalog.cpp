@@ -19,7 +19,6 @@
 #include <IO/S3/URI.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <IO/parseURI.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
@@ -145,13 +144,11 @@ CatalogTables S3TablesCatalog::getTables() const
 {
     auto namespaces = listChildNamespaces("");
 
-    /// Must outlive `runner`: its jobs capture them by reference.
-    DB::Names tables;
-    std::mutex mutex;
-
     auto & pool = getContext()->getIcebergCatalogThreadpool();
     DB::ThreadPoolCallbackRunnerLocal<void> runner(pool, DB::ThreadName::DATALAKE_REST_CATALOG);
-    runner.reserve(namespaces.size());
+
+    DB::Names tables;
+    std::mutex mutex;
     for (const auto & ns : namespaces)
     {
         runner.enqueueAndKeepTrack(
@@ -247,7 +244,7 @@ void S3TablesCatalog::dropTable(const String & namespace_name, const String & ta
 
     const auto state_snapshot = state.get();
     const std::string endpoint
-        = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / "namespaces" / namespace_name / "tables" / table_name).string()
+        = (base_url / state_snapshot->config.prefix / "namespaces" / namespace_name / "tables" / table_name).string()
         + "?purgeRequested=true";
 
     Poco::JSON::Object::Ptr request_body = nullptr;
@@ -297,7 +294,7 @@ DB::HTTPHeaderEntries extractSigV4AuthHeaders(DB::HTTPHeaderEntries && all_signe
 }
 
 DB::ReadWriteBufferFromHTTPPtr S3TablesCatalog::createReadBuffer(
-    const CatalogState & catalog_state,
+    const CatalogState & /* catalog_state */,
     const std::string & endpoint,
     const Poco::URI::QueryParameters & params,
     const DB::HTTPHeaderEntries & headers,
@@ -306,7 +303,7 @@ DB::ReadWriteBufferFromHTTPPtr S3TablesCatalog::createReadBuffer(
     const auto & context = getContext();
 
     /// enable_url_encoding=false to allow using tables with encoded sequences in names like 'foo%2Fbar'
-    Poco::URI url = DB::parseURI(getBaseURL(catalog_state) / endpoint, /* enable_url_encoding */ false);
+    Poco::URI url(base_url / endpoint, /* enable_url_encoding */ false);
     if (!params.empty())
         url.setQueryParameters(params);
 

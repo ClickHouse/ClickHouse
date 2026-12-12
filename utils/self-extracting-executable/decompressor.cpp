@@ -13,9 +13,9 @@
 #include <sstream>
 #include <vector>
 
-#if defined(OS_DARWIN)
+#if defined(OS_DARWIN) && defined(__GNUC__)
 #   include <machine/endian.h>
-#elif defined(OS_FREEBSD)
+#elif defined(OS_FREEBSD) && defined(__GNUC__)
 #   include <machine/endian.h>
 #   include <sys/endian.h>
 #else

@@ -87,12 +87,11 @@ void applyPatchesToBlock(
     UInt64 source_data_version);
 
 /// Helpers defined in applyPatches.cpp, shared with the legacy formats (applyPatchesLegacy.cpp).
-PaddedSpan<const UInt64> getColumnUInt64Data(const Block & block, const String & column_name);
+const PaddedPODArray<UInt64> & getColumnUInt64Data(const Block & block, const String & column_name);
 PaddedPODArray<UInt64> & getColumnUInt64Data(Block & block, const String & column_name);
 bool canApplyPatchInplace(const IColumn & column);
 IColumn::Versions & addDataVersionForColumn(Block & block, const String & column_name, UInt64 num_rows, UInt64 data_version);
-/// If `updated_columns` is set, the header has only these columns.
-Block getUpdatedHeader(const PatchesIndices & patches, const NameSet * updated_columns = nullptr);
+Block getUpdatedHeader(const PatchesIndices & patches);
 
 /// Applies each patch as-is, without combining row indices across patches.
 /// Patches may have multiple source blocks (e.g. built by applyPatchesMergeOnKey).

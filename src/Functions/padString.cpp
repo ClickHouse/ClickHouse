@@ -172,7 +172,7 @@ namespace
 
         [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
         {
-            return make_intrusive<DataTypeString>();
+            return std::make_shared<DataTypeString>();
         }
 
         [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

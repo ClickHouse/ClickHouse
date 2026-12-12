@@ -3,13 +3,12 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
-#include <Common/iota.h>
-#include <base/sanitizer_defs.h>
 #include <Functions/castTypeToEither.h>
 #include <Interpreters/joinDispatch.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 
 #include <limits>
+#include <numeric>
 
 namespace DB
 {
@@ -55,14 +54,13 @@ HashJoinTable::HashJoinTable(
     JoinStrictness strictness,
     JoinMapsKind maps_kind,
     const HashJoinBuildLayout & layout,
-    RobinHoodMode robin_hood_mode,
-    HashTableGrowthBudget * growth_budget)
+    bool robin_hood_allowed)
     : key_type(layout.two_level ? toTwoLevelType(key_class) : key_class)
     , key_sizes(std::move(key_sizes_))
     , slots(layout.num_slots)
 {
     joinDispatchInit(kind, strictness, maps, maps_kind);
-    std::visit([&](auto & maps_) { maps_.create(key_type, robin_hood_mode, growth_budget); }, maps);
+    std::visit([&](auto & maps_) { maps_.create(key_type, robin_hood_allowed); }, maps);
 
     arenas.reserve(layout.num_build_streams);
     for (size_t stream = 0; stream < layout.num_build_streams; ++stream)
@@ -105,7 +103,7 @@ std::vector<size_t> packedKeyOrder(const Sizes & clause_sizes, const std::option
     std::vector<size_t> order(clause_sizes.size());
     if (!packed_sizes)
     {
-        iota(order.data(), order.size(), size_t{0});
+        std::iota(order.begin(), order.end(), 0);
         return order;
     }
 
@@ -182,9 +180,7 @@ size_t HashJoinTable::cellSize() const
         maps);
 }
 
-/// The keys are reinterpreted signed values, so the range is computed in wrapping unsigned arithmetic.
 template <bool is_signed, typename Key, typename Maps>
-NO_SANITIZE_UNSIGNED_OVERFLOW
 bool HashJoinTable::tryConvertToFixedHashMapImpl(Maps & maps_)
 {
     using SignedKey = std::make_signed_t<Key>;
@@ -236,7 +232,7 @@ bool HashJoinTable::tryConvertToFixedHashMapImpl(Maps & maps_)
     size_t range = static_cast<size_t>(max_key - min_key) + 1;
 
     using Mapped = typename Maps::MappedType;
-    auto convert_to_fixed_hash_map = [&]<size_t size_bits, Type range_type>() NO_SANITIZE_UNSIGNED_OVERFLOW
+    auto convert_to_fixed_hash_map = [&]<size_t size_bits, Type range_type>()
     {
         using RangeMap = HashJoin::JoinFixedHashMapWithSizeBits<Key, Mapped, size_bits>;
         auto range_map = std::make_shared<RangeMap>();
@@ -346,7 +342,7 @@ ColumnPtr probeFixedHashMap(
                 constexpr T t_hi = static_cast<T>(std::numeric_limits<BuildKey>::max());
                 const T * src = typed_col.getData().data();
 
-                auto probe_one = [&](size_t i) NO_SANITIZE_UNSIGNED_OVERFLOW -> UInt8
+                auto probe_one = [&](size_t i) -> UInt8
                 {
                     const T v = src[i];
                     if (v < t_lo || v > t_hi)
@@ -469,24 +465,6 @@ void visitAsofMapWithBucketBuffers(const HashJoin::MapsVariant & maps, HashJoin:
         });
 }
 
-/// Calls `f(map)` on the map of type `type` if its buckets can be halved in the Robin Hood mode.
-template <typename F>
-void visitMapWithRobinHoodBuckets(const HashJoin::MapsVariant & maps, HashJoin::Type type, F && f)
-{
-    std::visit(
-        [&](const auto & maps_)
-        {
-            maps_.visit(
-                type,
-                [&]<typename Table>(const std::shared_ptr<Table> & map)
-                {
-                    if constexpr (requires { map->impls[0].halveInRobinHoodMode(); })
-                        if (map)
-                            f(*map);
-                });
-        },
-        maps);
-}
 }
 
 HashJoinTable::ParallelClearWork HashJoinTable::parallelClearWork() const
@@ -511,28 +489,6 @@ void HashJoinTable::clearInParallel(size_t num_jobs, absl::FunctionRef<void(std:
                     table.impls[bucket].clearAndShrink();
             });
     });
-}
-
-size_t HashJoinTable::bytesFreedByHalvingBucket(size_t bucket) const
-{
-    size_t freed = 0;
-    visitMapWithRobinHoodBuckets(
-        maps, key_type, [&]<typename Table>(const Table & table) { freed = table.impls[bucket].bytesFreedByHalving(); });
-    return freed;
-}
-
-size_t HashJoinTable::halveBucket(size_t bucket)
-{
-    size_t freed = 0;
-    visitMapWithRobinHoodBuckets(
-        maps,
-        key_type,
-        [&]<typename Table>(Table & table)
-        {
-            static_assert(Table::NUM_BUCKETS == NUM_HASH_TABLE_BUCKETS);
-            freed = table.impls[bucket].halveInRobinHoodMode();
-        });
-    return freed;
 }
 
 void HashJoinTable::releaseMaps()

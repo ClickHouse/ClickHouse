@@ -32,8 +32,8 @@ public:
 
     static DataTypePtr createResultType(UInt32 num_scale_)
     {
-        auto second_elem = make_intrusive<DataTypeUInt64>();
-        return make_intrusive<DataTypeTuple>(DataTypes{getReturnTypeFirstElement(num_scale_), std::move(second_elem)});
+        auto second_elem = std::make_shared<DataTypeUInt64>();
+        return std::make_shared<DataTypeTuple>(DataTypes{getReturnTypeFirstElement(num_scale_), std::move(second_elem)});
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const final
@@ -81,11 +81,11 @@ private:
         using FieldType = AvgFieldType<T>;
 
         if constexpr (!is_decimal<T>)
-            return make_intrusive<DataTypeNumber<FieldType>>();
+            return std::make_shared<DataTypeNumber<FieldType>>();
         else
         {
             using DataType = DataTypeDecimal<FieldType>;
-            return make_intrusive<DataType>(static_cast<UInt32>(DataType::maxPrecision()), num_scale_);
+            return std::make_shared<DataType>(DataType::maxPrecision(), num_scale_);
         }
     }
 };

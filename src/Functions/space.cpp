@@ -49,7 +49,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
     template <typename DataType>
@@ -95,7 +95,7 @@ public:
         res_offsets.resize(input_rows_count);
         res_chars.resize(input_rows_count * 10); /// heuristic
 
-        PaddedSpan<const typename DataType::FieldType> times_data = col_times->getData();
+        const PaddedPODArray<typename DataType::FieldType> & times_data = col_times->getData();
 
         size_t pos = 0;
 

@@ -35,7 +35,7 @@ bool needleSetPaysOff(const ColumnString & needle_column, const GenericArraySlic
     return true;
 }
 
-void hasAnyStringByComparison(const ColumnString & haystack, ColumnArray::OffsetsView offsets,
+void hasAnyStringByComparison(const ColumnString & haystack, const ColumnArray::Offsets & offsets,
     const ColumnString & needle_column, const GenericArraySlice & needles, UInt8 * result, size_t size)
 {
     size_t prev_offset = 0;

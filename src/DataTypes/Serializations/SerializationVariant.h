@@ -4,7 +4,6 @@
 #include <DataTypes/Serializations/SerializationVariantElement.h>
 #include <DataTypes/Serializations/SerializationVariantElementNullMap.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -168,7 +167,7 @@ public:
     /// In some cases the text representation of a value can be deserialized
     /// into several types (for example, almost all text values can be deserialized
     /// into String type), so we uses some heuristics to determine the more optimal order.
-    static VectorWithMemoryTracking<size_t> getVariantsDeserializeTextOrder(const DataTypes & variant_types);
+    static std::vector<size_t> getVariantsDeserializeTextOrder(const DataTypes & variant_types);
 
 private:
     friend SerializationVariantElement;
@@ -271,7 +270,7 @@ private:
     VariantTypes variant_types;
     VariantSerializations variant_serializations;
     std::vector<String> variant_names;
-    VectorWithMemoryTracking<size_t> deserialize_text_order;
+    std::vector<size_t> deserialize_text_order;
     /// Name of Variant data type for better exception messages.
     String variant_name;
 };

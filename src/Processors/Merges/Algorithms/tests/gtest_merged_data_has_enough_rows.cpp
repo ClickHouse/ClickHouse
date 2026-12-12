@@ -26,9 +26,9 @@ constexpr UInt64 LARGE_MAX_BLOCK_SIZE_BYTES = 1024 * 1024;
 /// before a single row has been merged.
 Block makeHeader()
 {
-    auto lc_type = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
+    auto lc_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     Block header;
-    header.insert(ColumnWithTypeAndName(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "a"));
+    header.insert(ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "a"));
     header.insert(ColumnWithTypeAndName(lc_type->createColumn(), lc_type, "b"));
     return header;
 }
@@ -141,7 +141,7 @@ TEST(MergedDataHasEnoughRows, ZeroByteLimitDisablesTheBranch)
 
 TEST(MergedDataHasEnoughRows, DynamicColumnsUseDestinationSizeForBatching)
 {
-    auto dynamic_type = DB::make_intrusive<DataTypeDynamic>();
+    auto dynamic_type = std::make_shared<DataTypeDynamic>();
     Block header;
     header.insert(ColumnWithTypeAndName(dynamic_type->createColumn(), dynamic_type, "value"));
 
@@ -177,8 +177,8 @@ TEST(MergedDataHasEnoughRows, RepeatedLowCardinalityValuesKeepTheFullBatch)
 /// whose `byteSizeAt` is only an estimate, such as a `Map` with `LowCardinality` keys.
 TEST(MergedDataHasEnoughRows, WideValueInLowCardinalityMapCutsTheBatch)
 {
-    auto map_type = DB::make_intrusive<DataTypeMap>(
-        DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>()), DB::make_intrusive<DataTypeString>());
+    auto map_type = std::make_shared<DataTypeMap>(
+        std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), std::make_shared<DataTypeString>());
     Block header{ColumnWithTypeAndName(map_type->createColumn(), map_type, "attributes")};
 
     MutableColumns source = header.cloneEmptyColumns();

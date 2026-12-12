@@ -49,7 +49,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -67,7 +67,7 @@ public:
 
         dst_offsets.resize(input_rows_count);
 
-        ColumnString::OffsetsView src_offsets = input->getOffsets();
+        const ColumnString::Offsets & src_offsets = input->getOffsets();
 
         const auto * src_begin = reinterpret_cast<const char *>(input->getChars().data());
         const auto * src_pos = src_begin;

@@ -41,7 +41,7 @@ public:
     /// Constructor for complex keys update request
     explicit CacheDictionaryUpdateUnit(
         const Columns & key_columns_,
-        PaddedSpan<const KeyState> key_index_to_state_from_storage_,
+        const PaddedPODArray<KeyState> & key_index_to_state_from_storage_,
         const DictionaryStorageFetchRequest & request_,
         size_t keys_to_update_size_)
         : key_columns(key_columns_)
@@ -71,22 +71,12 @@ private:
     template <DictionaryKeyType>
     friend class CacheDictionaryUpdateQueue;
 
-    enum class Status : uint8_t
-    {
-        Pending,
-        Done,
-        /// The update threw, see `current_exception`.
-        Failed,
-        /// The queue finished before a thread took the request.
-        Discarded,
-        /// No thread was free to start the update.
-        Refused,
-    };
-
     mutable std::mutex update_mutex;
     mutable std::condition_variable is_update_finished;
 
-    Status status{Status::Pending};
+    bool is_done{false};
+    /// No thread was free to start the update.
+    bool is_refused{false};
     std::exception_ptr current_exception{nullptr}; /// NOLINT
 
     /// While UpdateUnit is alive, it is accounted in update_queue size.
@@ -140,7 +130,7 @@ public:
     /// Is queue finished
     [[nodiscard]] bool isFinished() const { return update_queue.isFinished(); }
 
-    /// Synchronous wait for update queue to stop. Can be called more than once.
+    /// Synchronous wait for update queue to stop
     void stopAndWait();
 
     /** Try to add update unit into queue.
@@ -149,9 +139,6 @@ public:
         an exception will be thrown.
 
         If queue already finished an exception will be thrown.
-
-        If no worker runs for this queue and the thread pool gives no thread in update_queue_push_timeout_milliseconds,
-        all pending update units are refused and an exception will be thrown.
     */
     void tryPushToUpdateQueueOrThrow(CacheDictionaryUpdateUnitPtr<dictionary_key_type> & update_unit_ptr);
 
@@ -163,8 +150,6 @@ public:
         an exception will be thrown.
 
         If queue already finished an exception will be thrown.
-
-        If the update unit was refused because the thread pool gave no thread, an exception will be thrown.
     */
     void waitForCurrentUpdateFinish(CacheDictionaryUpdateUnitPtr<dictionary_key_type> & update_unit_ptr) const;
 
@@ -172,7 +157,6 @@ private:
     void updateThreadFunction();
 
     using UpdateQueue = ConcurrentBoundedQueue<CacheDictionaryUpdateUnitPtr<dictionary_key_type>>;
-    using UpdateUnitStatus = typename CacheDictionaryUpdateUnit<dictionary_key_type>::Status;
 
     String dictionary_name_for_logs;
 

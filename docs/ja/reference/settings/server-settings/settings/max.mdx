@@ -42,16 +42,6 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
   値 `0` は、すべてのコアを意味します。
 </Note>
 
-## max_cache_dictionary_update_thread_pool_size {#max_cache_dictionary_update_thread_pool_size}
-
-<SettingsInfoBlock type="NonZeroUInt64" default_value="1000" changeable_without_restart="No" />
-
-`cache` 系レイアウト (`cache`、`complex_key_cache`、`ssd_cache`、`complex_key_ssd_cache`) の Dictionary を更新するスレッドの合計数の上限です。これらの Dictionary はすべて、これらのスレッドを共有します。Dictionary がスレッドを使用するのは、ソースにキーを要求している間だけです。個々の Dictionary が使用できるスレッド数の上限は、レイアウトの `max_threads_for_updates` パラメータで指定します。
-
-すべてのスレッドがビジー状態の場合、更新を実行中の Dictionary は、新しいリクエストをその実行中の更新に委ねます。実行中の更新がない Dictionary は、レイアウトの `update_queue_push_timeout_milliseconds` で指定された時間を上限としてスレッドの空きを待ちます。この時間を過ぎると、その Dictionary のルックアップと、キューで待機している他のリクエストは `CANNOT_SCHEDULE_TASK` エラーで失敗します。`allow_read_expired_keys` によって期限切れのキーを読み取るルックアップも対象となります。
-
-この設定を変更するには、サーバーの再起動が必要です。
-
 ## max_connections {#max_connections}
 
 <SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />サーバーの最大接続数。
@@ -79,11 +69,17 @@ HTTP 経由でディレクトリ一覧を表示する際に使用される、HTT
 
 ## max_iceberg_manifest_decode_thread_pool_free_size {#max_iceberg_manifest_decode_thread_pool_free_size}
 
-<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="No" />Iceberg のデータマニフェストファイルをデコードするスレッドプールに保持しておく、アイドル状態の待機スレッドの最大数。この設定は非推奨であり、効果はありません。Iceberg のマニフェストファイルは I/O スレッドプール上で読み取られます。
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+Iceberg のデータマニフェストファイルをデコードするスレッドプールに保持しておく、アイドル状態の待機スレッドの最大数。
 
 ## max_iceberg_manifest_decode_thread_pool_size {#max_iceberg_manifest_decode_thread_pool_size}
 
-<SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="No" />Iceberg のデータマニフェストファイル のデコードに使用するスレッドの合計最大数。この設定は非推奨であり、効果はありません。Iceberg のマニフェストファイルは I/O スレッドプール上で読み取られます。
+<SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="Yes" />
+
+Iceberg のデータマニフェストファイル のデコードに使用するスレッドの合計最大数。
+
+このスレッドプールは意図的に I/O スレッドプールとは分離されています。デコードタスクは、生成したエントリがクエリによって消費されるまでブロックされることがある一方で、削除マニフェストのデコードはエントリが消費される前に I/O スレッドプール上のタスクの完了を待機します。1 つのスレッドプールを共有すると、デッドロックが発生する可能性があります。
 
 ## max_keep_alive_requests {#max_keep_alive_requests}
 
@@ -188,10 +184,6 @@ ClickHouseサーバー によって接続が閉じられるまでに、単一の
 ```xml
 <max_session_timeout>3600</max_session_timeout>
 ```
-
-## max_shared_merge_tree_cache_hints_thread_pool_size {#max_shared_merge_tree_cache_hints_thread_pool_size}
-
-<SettingsInfoBlock type="UInt64" default_value="128" changeable_without_restart="Yes" />テーブルの起動時に `SharedMergeTree` パーツのディスクメタデータキャッシュを読み込むスレッドの数です。これらのスレッドはすべてのテーブルで共有されます。
 
 ## max_temporary_data_on_disk_size {#max_temporary_data_on_disk_size}
 

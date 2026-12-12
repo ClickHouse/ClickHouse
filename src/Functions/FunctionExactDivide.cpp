@@ -10,7 +10,6 @@
 #include <Functions/castTypeToEither.h>
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
-#include <base/arithmeticOverflow.h>
 
 #include <algorithm>
 #include <limits>
@@ -28,8 +27,8 @@ namespace
 {
 
 using IntegerTypes = TypeList<
-    DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256, DataTypeUInt512,
-    DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256, DataTypeInt512>;
+    DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256,
+    DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256>;
 
 template <typename A, typename B>
 std::optional<typename NumberTraits::ResultOfIntegerDivision<A, B>::Type> tryDivideIntegers(A a, B b)
@@ -46,7 +45,7 @@ std::optional<typename NumberTraits::ResultOfIntegerDivision<A, B>::Type> tryDiv
     {
         /// Unsigned subtraction also represents the magnitude of the minimum signed value.
         const auto unsigned_value = static_cast<Unsigned>(value);
-        return negative ? common::negateIgnoreOverflow(unsigned_value) : unsigned_value;
+        return negative ? Unsigned(0) - unsigned_value : unsigned_value;
     };
 
     const Unsigned quotient = magnitude(a, negative_a) / magnitude(b, negative_b);
@@ -154,7 +153,7 @@ public:
         const bool matched = dispatchIntegerTypes(arguments, [&]<typename A, typename B>()
         {
             using Result = typename NumberTraits::ResultOfIntegerDivision<A, B>::Type;
-            result = make_intrusive<DataTypeNumber<Result>>();
+            result = std::make_shared<DataTypeNumber<Result>>();
         });
         if (!matched)
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Exact integer division requires two integer arguments");

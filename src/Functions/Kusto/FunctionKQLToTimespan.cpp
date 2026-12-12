@@ -62,16 +62,16 @@ public:
         const DataTypePtr & type = arguments[0];
         const DataTypePtr nested = removeNullable(type);
         if (isNothing(nested))
-            return makeNullable(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Nanosecond));
+            return makeNullable(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Nanosecond));
         if (isInterval(nested))
             return type;
         if (isNumber(nested))
         {
-            const DataTypePtr result = make_intrusive<DataTypeInterval>(IntervalKind::Kind::Nanosecond);
+            const DataTypePtr result = std::make_shared<DataTypeInterval>(IntervalKind::Kind::Nanosecond);
             return type->isNullable() ? makeNullable(result) : result;
         }
         if (isStringOrFixedString(nested))
-            return makeNullable(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Nanosecond));
+            return makeNullable(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Nanosecond));
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
             "Function {} converts a timespan, a number of days or a string, but the argument has type {}",
@@ -93,10 +93,10 @@ public:
         {
             ColumnPtr full = argument.column->convertToFullColumnIfConst();
             const IColumn * source = full.get();
-            std::optional<NullMapView> source_nulls;
+            const NullMap * source_nulls = nullptr;
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(source))
             {
-                source_nulls = nullable->getNullMapData();
+                source_nulls = &nullable->getNullMapData();
                 source = &nullable->getNestedColumn();
             }
 
@@ -139,10 +139,10 @@ public:
 
         ColumnPtr full = argument.column->convertToFullColumnIfConst();
         const IColumn * source = full.get();
-        std::optional<NullMapView> source_nulls;
+        const NullMap * source_nulls = nullptr;
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(source))
         {
-            source_nulls = nullable->getNullMapData();
+            source_nulls = &nullable->getNullMapData();
             source = &nullable->getNestedColumn();
         }
 

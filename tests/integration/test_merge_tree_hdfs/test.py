@@ -87,7 +87,10 @@ def cluster():
         cluster = ClickHouseCluster(__file__)
         cluster.add_instance(
             "node",
-            main_configs=["configs/config.d/storage_conf.xml"],
+            main_configs=[
+                "configs/config.d/storage_conf.xml",
+                "configs/config.d/hdfs_locations.xml",
+            ],
             macros={"hdfs_host": "hdfs1"},
             with_hdfs=True,
             stay_alive=True,
@@ -316,7 +319,6 @@ def test_move_partition_to_another_disk(cluster):
     node.query("ALTER TABLE hdfs_test MOVE PARTITION '2020-01-04' TO DISK 'hdd'")
     assert node.query("SELECT count(*) FROM hdfs_test FORMAT Values") == "(8192)"
 
-    node.query("SYSTEM WAIT BLOBS CLEANUP 'hdfs'")
     assert_hdfs_objects_count(fs, FILES_OVERHEAD + FILES_OVERHEAD_PER_PART_WIDE)
 
     node.query("ALTER TABLE hdfs_test MOVE PARTITION '2020-01-04' TO DISK 'hdfs'")
@@ -462,12 +464,17 @@ def test_move_replace_partition_to_another_table(cluster):
 def test_sql_hdfs_disk_remote_host_filter(cluster):
     node = cluster.instances["node"]
     fs = HdfsClient(hosts=cluster.hdfs_ip, user_name="root")
+    include_settings = {
+        "dynamic_disk_allow_include": 1,
+        "s3_allow_server_credentials_in_user_queries": 1,
+    }
 
     def hdfs_disk(path, host="hdfs1"):
         return f"disk(type = 'hdfs', endpoint = 'hdfs://{host}:9000/sql_disk_filter/{path}/')"
 
     existing_disk = hdfs_disk("filter_existing")
     macro_disk = hdfs_disk("filter_macro", host="{hdfs_host}")
+    locations_disk = "disk(type = 'object_storage', include = 'hdfs_locations')"
     named_disk = (
         "disk(name = 'old_hdfs', type = 'hdfs', "
         "endpoint = 'hdfs://hdfs1:9000/sql_disk_filter/filter_named/')"
@@ -475,25 +482,30 @@ def test_sql_hdfs_disk_remote_host_filter(cluster):
     read_only_disk = (
         "disk(type = 'hdfs', endpoint = 'hdfs://hdfs1:9000/sql_disk_filter/filter_ro/', read_only = 1)"
     )
+    include_wrapper_disk = "disk(type = 'encrypted', include = 'encrypted_old_hdfs')"
+    include_config = "/etc/clickhouse-server/config.d/hdfs_locations.xml"
     wrapper_disks = [
         "disk(type = 'encrypted', disk = 'old_hdfs', key = '0123456789abcdef', path = 'bypass/')",
         "disk(type = 'cache', disk = 'old_hdfs', path = 'hdfs_bypass_cache/', max_size = '1Mi')",
     ]
 
-    def create(table, disk):
+    def create(table, disk, settings=None):
         node.query(
-            f"CREATE TABLE {table} (x UInt32) ENGINE = MergeTree ORDER BY x SETTINGS disk = {disk}"
+            f"CREATE TABLE {table} (x UInt32) ENGINE = MergeTree ORDER BY x SETTINGS disk = {disk}",
+            settings=settings,
         )
         node.query(f"INSERT INTO {table} VALUES (1)")
 
-    def assert_rejected(disk):
+    def assert_rejected(disk, settings=None):
         error = node.query_and_get_error(
-            f"CREATE TABLE t_rejected_hdfs_disk (x UInt32) ENGINE = MergeTree ORDER BY x SETTINGS disk = {disk}"
+            f"CREATE TABLE t_rejected_hdfs_disk (x UInt32) ENGINE = MergeTree ORDER BY x SETTINGS disk = {disk}",
+            settings=settings,
         )
         assert "UNACCEPTABLE_URL" in error, error
 
     def assert_reuse_rejected():
         assert_rejected(existing_disk)
+        assert_rejected(locations_disk, settings=include_settings)
         # A new wrapper takes the old custom disk by name, without building an HDFS object storage.
         for wrapper in wrapper_disks:
             assert_rejected(wrapper)
@@ -515,6 +527,7 @@ def test_sql_hdfs_disk_remote_host_filter(cluster):
 
     # Created before the list excludes hdfs1: loaded from metadata on restart, so they are only reported.
     create("t_existing_hdfs_disk", existing_disk)
+    create("t_locations_hdfs_disk", locations_disk, settings=include_settings)
     create("t_named_hdfs_disk", named_disk)
     # The policy of a custom disk may be used while the host of that disk is allowed.
     node.query(
@@ -524,6 +537,7 @@ def test_sql_hdfs_disk_remote_host_filter(cluster):
     node.query("INSERT INTO t_policy_hdfs_disk VALUES (1)")
     node.query("CREATE TABLE t_default_policy (x UInt32) ENGINE = MergeTree ORDER BY x")
     create("t_macro_hdfs_disk", macro_disk)
+    create("t_include_wrapper_disk", include_wrapper_disk, settings=include_settings)
     # The disk is cached when it is created, even if a MergeTree table on an empty read-only disk then fails.
     node.query_and_get_answer_with_error(
         f"CREATE TABLE t_ro_hdfs_disk (x UInt32) ENGINE = MergeTree ORDER BY x SETTINGS disk = {read_only_disk}"
@@ -546,6 +560,15 @@ def test_sql_hdfs_disk_remote_host_filter(cluster):
         # On restart its policy exists only once the table that declares `old_hdfs` is loaded.
         node.query("DROP TABLE t_policy_hdfs_disk SYNC")
 
+        # The cached wrapper still delegates to old_hdfs even though its include now names a server disk.
+        node.replace_in_config(include_config, "<disk>old_hdfs</disk>", "<disk>default</disk>")
+        try:
+            assert_rejected(include_wrapper_disk, settings=include_settings)
+        finally:
+            node.replace_in_config(include_config, "<disk>default</disk>", "<disk>old_hdfs</disk>")
+        # Its disk wraps the disk of another table, which may not be loaded yet on restart.
+        node.query("DROP TABLE t_include_wrapper_disk SYNC")
+
         # The macro now expands to an allowed host, but the reused disk still points at hdfs1.
         cm.add_main_config(node, "configs/macros_override.xml")
         assert node.query("SELECT getMacro('hdfs_host')") == "allowed.example.com\n"
@@ -555,6 +578,7 @@ def test_sql_hdfs_disk_remote_host_filter(cluster):
 
         node.restart_clickhouse()
         assert node.query("SELECT x FROM t_existing_hdfs_disk") == "1\n"
+        assert node.query("SELECT x FROM t_locations_hdfs_disk") == "1\n"
         assert node.query("SELECT x FROM t_named_hdfs_disk") == "1\n"
         assert node.contains_in_log("is not allowed by `remote_url_allow_hosts`")
         # Identical definitions reuse the disks loaded from metadata with only a warning.
@@ -567,6 +591,7 @@ def test_sql_hdfs_disk_remote_host_filter(cluster):
 
     for table in [
         "t_existing_hdfs_disk",
+        "t_locations_hdfs_disk",
         "t_named_hdfs_disk",
         "t_default_policy",
     ]:

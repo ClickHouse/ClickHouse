@@ -117,7 +117,7 @@ SELECT * FROM arrowFlight(named_collection_name);
 - [Apache Arrow Flight SQL specification](https://arrow.apache.org/docs/format/FlightSql.html)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         /// arrowFlight('host:port', 'dataset', 'username', 'password')
-        SecretArgumentsSpec{.positional_secret_slots = {3}, .secret_keys = {"password"}}, {.named_collection_argument = 0});
+        SecretArgumentsSpec{.positional_secret_slots = {3}, .secret_keys = {"password"}}, {});
 
     /// "arrowflight" is an obsolete name.
     factory.registerAlias("arrowflight", "arrowFlight");

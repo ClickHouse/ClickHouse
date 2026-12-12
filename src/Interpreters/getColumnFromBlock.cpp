@@ -47,19 +47,13 @@ ColumnPtr tryDecompressSubcolumn(const IDataType & type, const IColumn & column,
         case TypeIndex::Array:
         {
             const auto * parts = getCompressedParts(column, 2);
-            if (!parts || subcolumn_name != "size0")
-                return nullptr;
-            /// `size0` names this array's sizes only when nothing nested claims it, e.g. not for
-            /// Array(JSON) or Array(Tuple(size0 ...)) where it resolves to the element instead.
-            auto info = type.tryGetSubcolumnInfo(subcolumn_name);
-            if (info && SerializationArray::isArraySizesSubcolumn(info->substreams_path))
+            if (parts && subcolumn_name == "size0")
                 return arrayOffsetsToSizes(*(*parts)[1]->decompress());
             return nullptr;
         }
         case TypeIndex::Nullable:
         {
-            /// The null map is hidden when the nested type resolves `null` itself, as a JSON does with a path,
-            /// see `isHiddenByDynamicSubcolumn` in `subcolumnResolution.cpp`.
+            /// A `null` subcolumn of the nested type hides the null map, see `SerializationNullable::enumerateStreams`.
             const auto * parts = getCompressedParts(column, 2);
             if (parts && subcolumn_name == "null" && !assert_cast<const DataTypeNullable &>(type).getNestedType()->hasSubcolumn("null"))
                 return (*parts)[1]->decompress();

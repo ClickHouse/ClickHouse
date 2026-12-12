@@ -1,4 +1,4 @@
-This page covers provisioning a ClickHouse Cloud service, connecting to it, and loading data, all from the command line with the [ClickHouse CLI](/concepts/features/interfaces/cli) (`clickhousectl`). Apart from the optional `--interactive` login, browser approval for scoped access, and the browser sign-in for `clickhouse client`, commands are non-interactive. `clickhousectl` emits JSON with `--json`, and automatically when a coding agent runs it.
+This page covers provisioning a ClickHouse Cloud service, connecting to it, and loading data, all from the command line with the [ClickHouse CLI](/concepts/features/interfaces/cli) (`clickhousectl`). Apart from the optional `--interactive` login and the browser sign-in for `clickhouse client`, commands are non-interactive. `clickhousectl` emits JSON with `--json`, and automatically when a coding agent runs it.
 
 ## Prerequisites {#prerequisites}
 
@@ -14,43 +14,23 @@ You also need `jq`.
 
 You need a ClickHouse Cloud account. If you don't have one yet, `clickhousectl cloud auth signup` opens the sign-up page in your browser.
 
-Browser login (`clickhousectl cloud auth login`) is read-only. Creating and deleting a service, and running write SQL with the Query API, need an [API key](/products/cloud/features/admin-features/api/openapi) whose role can create services and manage Query API endpoints; each command's `--help` lists the permissions it needs. You can obtain credentials in either of two ways:
-
-- **Short-lived scoped API key (via OAuth):** Log in with `clickhousectl cloud auth login`, pin your organization below, and request browser-approved write access with:
-
-  ```bash
-  clickhousectl cloud access request --purpose "Run Cloud quickstart"
-  ```
-
-- **Existing API key:** Log in with `clickhousectl cloud auth login --interactive`, which prompts for the key and secret and keeps the secret out of your shell history:
-
-  ```bash
-  clickhousectl cloud auth login --interactive
-  ```
-
-  Alternatively, pass `--api-key` and `--api-secret`, or set the `CLICKHOUSE_CLOUD_API_KEY` and `CLICKHOUSE_CLOUD_API_SECRET` environment variables (recommended for coding agents and scripts).
-
-Login verifies the credentials and prints the identity; check the active credentials any time with `clickhousectl cloud auth whoami`.
-
-Every Cloud command requires an organization — `clickhousectl` never auto-detects one, even when your credentials can see only one organization. List your organizations and pin one for this project:
+Browser login (`clickhousectl cloud auth login`) is read-only. Creating and deleting a service, and running SQL with the Query API, need an [API key](/products/cloud/features/admin-features/api/openapi) whose role can create services and manage Query API endpoints; each command's `--help` lists the permissions it needs. Log in with the key; `--interactive` prompts for the key and secret, which keeps the secret out of your shell history:
 
 ```bash
-clickhousectl cloud org list
-clickhousectl cloud use --org <org-id-or-name>
+clickhousectl cloud auth login --interactive
 ```
 
-Later commands in this directory use the pinned organization (printing a brief note to stderr without changing stdout or JSON). You can also pass `--org <org-id-or-name>` on each command instead of pinning.
+Alternatively, pass `--api-key` and `--api-secret`, or set the `CLICKHOUSE_CLOUD_API_KEY` and `CLICKHOUSE_CLOUD_API_SECRET` environment variables. A coding agent or script should use the environment variables. Login verifies the key and prints its identity; check the active credentials any time with `clickhousectl cloud auth whoami`. If you belong to more than one organization, add `--org-id <org-id>` (or `--org-name <name>`) to each `cloud` command in this guide.
 
 ## Create a ClickHouse service {#create-service}
 
-Create the service and save the response. The password for the `default` user is returned only once, so `--dotenv` writes it, with the connection settings, to `.env` in the current directory instead of printing it (before waiting begins). `--wait` blocks until provisioning finishes (`state` is `running`), emitting progress to stderr and the final service JSON to stdout:
+Create the service and save the response. The password for the `default` user is returned only once, so `--dotenv` writes it, with the connection settings, to `.env` in the current directory instead of printing it:
 
 ```bash
 clickhousectl cloud clickhouse create \
   --name quickstart-ch \
   --region us-east-1 \
   --dotenv \
-  --wait \
   --json > ch.json
 ```
 
@@ -67,7 +47,7 @@ The response includes the service ID, the endpoints, and what was written to `.e
     "name": "quickstart-ch",
     "provider": "aws",
     "region": "us-east-1",
-    "state": "running",
+    "state": "provisioning",
     "endpoints": [
       {
         "host": "quickstart-abc123.us-east-1.aws.clickhouse.cloud",
@@ -87,26 +67,24 @@ The response includes the service ID, the endpoints, and what was written to `.e
 }
 ```
 
-Extract the service ID, which every later command takes via `--clickhouse`:
+Extract the service ID, which every later command takes:
 
 ```bash
 CH_ID=$(jq -r .service.id ch.json)
 ```
 
-`--clickhouse` accepts either a service ID or exact name. Passing `--clickhouse "$CH_ID"` consistently works across every command below, including destructive commands (`stop`, `reset-password`, `delete`) that ignore `cloud use` service pins.
-
-The rest of this guide doesn't need the password; your application reads it from `.env` as `CLICKHOUSE_PASSWORD`. The file holds a credential, so keep it out of version control. If the password is lost, generate a new one with `clickhousectl cloud clickhouse reset-password --clickhouse "$CH_ID"`.
+The rest of this guide doesn't need the password; your application reads it from `.env` as `CLICKHOUSE_PASSWORD`. The file holds a credential, so keep it out of version control. If the password is lost, generate a new one with `clickhousectl cloud clickhouse reset-password "$CH_ID"`.
 
 Services created with `clickhousectl` default to an IP access list that allows all (`0.0.0.0/0`). To restrict access, pass `--ip-allow` when creating the service; see ["Setting IP filters"](/products/cloud/guides/security/connectivity/setting-ip-filters).
 
 ## Wait for the service to provision {#wait-for-provisioning}
 
-Provisioning takes about a minute. Passing `--wait` on `cloud clickhouse create` above already waits for `state` to become `running` (bounded by `--wait-timeout <seconds>`, default `600`).
-
-If you omit `--wait` so `create` returns immediately, the JSON response includes a `next` object with the exact poll command, and you can poll the service state until it reports `running`:
+Provisioning takes about a minute. Poll until the state is `running`:
 
 ```bash
-clickhousectl cloud clickhouse get --clickhouse "$CH_ID" --json | jq -r .state
+while [ "$(clickhousectl cloud clickhouse get "$CH_ID" --json | jq -r .state)" != "running" ]; do
+  sleep 15
+done
 ```
 
 ## Run SQL with the Query API {#run-sql}
@@ -114,7 +92,7 @@ clickhousectl cloud clickhouse get --clickhouse "$CH_ID" --json | jq -r .state
 `clickhousectl cloud clickhouse query` runs SQL over HTTP — no local `clickhouse` binary or service password required. On the first call, clickhousectl adds your API key to the service's Query API endpoint, creating the endpoint if needed; no new key is created. Pass `--no-auto-enable` to fail instead:
 
 ```bash
-clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json --query "SHOW databases"
+clickhousectl cloud clickhouse query "$CH_ID" --json --query "SHOW databases"
 ```
 
 The first line of the output below goes to stderr, and appears only when the CLI changes the endpoint:
@@ -132,10 +110,10 @@ Output defaults to `PrettyCompact` on a terminal, `TabSeparated` when piped, and
 ## Create a database and table {#create-database-and-table}
 
 ```bash
-clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
+clickhousectl cloud clickhouse query "$CH_ID" \
   --query "CREATE DATABASE IF NOT EXISTS helloworld"
 
-clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
+clickhousectl cloud clickhouse query "$CH_ID" \
   --query "CREATE TABLE helloworld.my_first_table (
     user_id UInt32,
     message String,
@@ -148,7 +126,7 @@ clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
 Each command prints `OK` on stderr. Insert a few rows:
 
 ```bash
-clickhousectl cloud clickhouse query --clickhouse "$CH_ID" <<'SQL'
+clickhousectl cloud clickhouse query "$CH_ID" <<'SQL'
 INSERT INTO helloworld.my_first_table (user_id, message, timestamp, metric) VALUES
   (101, 'Hello, ClickHouse!', now(), -1.0),
   (102, 'Insert a lot of rows per batch', yesterday(), 1.41421),
@@ -160,7 +138,7 @@ SQL
 Verify it worked:
 
 ```bash
-clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
+clickhousectl cloud clickhouse query "$CH_ID" --json \
   --query "SELECT * FROM helloworld.my_first_table ORDER BY timestamp"
 ```
 
@@ -187,7 +165,7 @@ Suppose the following text is in a CSV file named `data.csv`:
 
 ```bash
 printf 'INSERT INTO helloworld.my_first_table FORMAT CSV\n' | cat - data.csv \
-  | clickhousectl cloud clickhouse query --clickhouse "$CH_ID"
+  | clickhousectl cloud clickhouse query "$CH_ID"
 ```
 
 The Query API stops waiting after about 30 seconds, and a timed-out `INSERT` may still have run, so check the row count before you retry. For large files, use [`clickhouse client`](#native-client) instead.
@@ -195,7 +173,7 @@ The Query API stops waiting after about 30 seconds, and a timed-out `INSERT` may
 Verify the new rows landed:
 
 ```bash
-clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
+clickhousectl cloud clickhouse query "$CH_ID" --json \
   --query "SELECT count() FROM helloworld.my_first_table"
 ```
 
@@ -214,7 +192,7 @@ clickhousectl local use latest
 `cloud clickhouse client` looks up the service's host and port and opens `clickhouse client` over native TLS. The client signs you in through a browser as your Cloud user, so no password is needed, but a person must finish the sign-in; scripts and coding agents should use `cloud clickhouse query` instead. With `--query`, the result is printed and the client exits; without it you get the interactive prompt (`:)`), which you leave with `exit`:
 
 ```bash
-clickhousectl cloud clickhouse client --clickhouse "$CH_ID" \
+clickhousectl cloud clickhouse client "$CH_ID" \
   --query "SELECT * FROM helloworld.my_first_table ORDER BY timestamp FORMAT TabSeparated"
 ```
 
@@ -231,7 +209,7 @@ clickhousectl cloud clickhouse client --clickhouse "$CH_ID" \
 The same command uploads files, which the client reads from your machine with `FROM INFILE`. It has no Query API timeout, so use it for large files:
 
 ```bash
-clickhousectl cloud clickhouse client --clickhouse "$CH_ID" \
+clickhousectl cloud clickhouse client "$CH_ID" \
   --query "INSERT INTO helloworld.my_first_table FROM INFILE 'data.csv' FORMAT CSV"
 ```
 
@@ -239,10 +217,10 @@ ClickHouse Cloud deduplicates identical inserted blocks, so loading the same `da
 
 ## Cleanup {#cleanup}
 
-Deleting a service removes all of its data permanently. `--force` stops a running service first and waits for the stop to finish before deleting; adding `--wait` also waits until the deletion completes (both phases share `--wait-timeout`, default `600` seconds):
+Deleting a service removes all of its data permanently. `--force` stops a running service first and waits for the stop to finish, which can take minutes:
 
 ```bash
-clickhousectl cloud clickhouse delete --clickhouse "$CH_ID" --force --wait
+clickhousectl cloud clickhouse delete "$CH_ID" --force
 ```
 
-To keep the data but stop paying for compute, stop the service with `clickhousectl cloud clickhouse stop --clickhouse "$CH_ID"` instead (add `--wait` to wait until it stops).
+To keep the data but stop paying for compute, stop the service with `clickhousectl cloud clickhouse stop "$CH_ID"` instead.

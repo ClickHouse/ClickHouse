@@ -304,10 +304,10 @@ inf
 
 ## divideDecimal {#divideDecimal}
 
-Introduit dans : v22.12.0
+Introduit dans : v22.12.0
 
-Effectue la division de deux valeurs décimales. La valeur résultante sera de type [Decimal256](/fr/reference/data-types/decimal), ou de type [Decimal512](/fr/reference/data-types/decimal) si l’un des arguments est un `Decimal512`.
-La scale du résultat peut être explicitement spécifiée à l’aide de l’argument `result_scale` (const Integer dans l’intervalle `[0, 76]`, ou `[0, 153]` pour un résultat `Decimal512`). Si elle n’est pas spécifiée, la scale du résultat correspond à la scale maximale des arguments fournis.
+Effectue la division de deux valeurs décimales. La valeur résultante sera de type [Decimal256](/fr/reference/data-types/decimal).
+L’échelle du résultat peut être explicitement spécifiée à l’aide de l’argument `result_scale` (const Integer dans l’intervalle `[0, 76]`). Si elle n’est pas spécifiée, l’échelle du résultat correspond à l’échelle maximale des arguments fournis.
 
 <Note>
   Cette fonction est nettement plus lente que `divide`.
@@ -322,11 +322,11 @@ divideDecimal(x, y[, result_scale])
 
 **Arguments**
 
-* `x` — Première valeur : [Decimal](/fr/reference/data-types/decimal). - `y` — Deuxième valeur : [Decimal](/fr/reference/data-types/decimal). - `result_scale` — Scale du résultat. Type [Int/UInt](/fr/reference/data-types/int-uint).
+* `x` — Première valeur : [Decimal](/fr/reference/data-types/decimal). - `y` — Deuxième valeur : [Decimal](/fr/reference/data-types/decimal). - `result_scale` — Échelle du résultat. Type [Int/UInt](/fr/reference/data-types/int-uint).
 
 **Valeur renvoyée**
 
-Le résultat de la division avec la scale indiquée. [`Decimal256`](/fr/reference/data-types/decimal) ou [`Decimal512`](/fr/reference/data-types/decimal)
+Le résultat de la division avec l’échelle indiquée. [`Decimal256`](/fr/reference/data-types/decimal)
 
 **Exemples**
 
@@ -1488,10 +1488,10 @@ SELECT multiply(5,5)
 
 ## multiplyDecimal {#multiplyDecimal}
 
-Introduit dans : v22.12.0
+Introduit dans : v22.12.0
 
-Effectue la multiplication de deux nombres décimaux. La valeur de résultat est de type [Decimal256](/fr/reference/data-types/decimal), ou de type [Decimal512](/fr/reference/data-types/decimal) si l’un des arguments est un `Decimal512`.
-La scale du résultat peut être spécifiée explicitement à l’aide de l’argument `result_scale` (constante integer dans l’intervalle `[0, 76]`, ou `[0, 153]` pour un résultat `Decimal512`). Si elle n’est pas spécifiée, la scale du résultat correspond à la scale maximale des arguments fournis.
+Effectue la multiplication de deux nombres décimaux. La valeur de résultat est de type [Decimal256](/fr/reference/data-types/decimal).
+La scale du résultat peut être spécifiée explicitement à l’aide de l’argument `result_scale` (constante entière dans l’intervalle `[0, 76]`). Si elle n’est pas spécifiée, la scale du résultat correspond à la scale maximale des arguments fournis.
 
 <Note>
   Ces fonctions sont nettement plus lentes que `multiply`.
@@ -1508,11 +1508,11 @@ multiplyDecimal(a, b[, result_scale])
 
 * `a` — Première valeur. [`Decimal`](/fr/reference/data-types/decimal)
 * `b` — Deuxième valeur. [`Decimal`](/fr/reference/data-types/decimal)
-* `result_scale` — Scale du résultat. [`(U)Int*`](/fr/reference/data-types/int-uint)
+* `result_scale` — Échelle du résultat. [`(U)Int*`](/fr/reference/data-types/int-uint)
 
 **Valeur renvoyée**
 
-Résultat de la multiplication avec la scale indiquée. Type : [`Decimal256`](/fr/reference/data-types/decimal) ou [`Decimal512`](/fr/reference/data-types/decimal)
+Résultat de la multiplication avec l’échelle indiquée. Type : [`Decimal256`](/fr/reference/data-types/decimal)
 
 **Exemples**
 

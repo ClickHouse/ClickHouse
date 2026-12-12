@@ -14,7 +14,6 @@
 
 #include <cmath>
 #include <limits>
-#include <optional>
 
 namespace DB
 {
@@ -55,7 +54,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         (void)classify(removeNullable(arguments[0]), removeNullable(arguments[1]), removeNullable(arguments[2]));
-        return make_intrusive<DataTypeUInt64>();
+        return std::make_shared<DataTypeUInt64>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -65,7 +64,7 @@ public:
             ColumnPtr full_column; /// Owns the column `values` and `nulls` point into.
             const IColumn * values = nullptr;
             DataTypePtr type;
-            std::optional<NullMapView> nulls;
+            const NullMap * nulls = nullptr;
         };
 
         std::array<Operand, 3> operands;
@@ -76,7 +75,7 @@ public:
             operands[i].type = removeNullable(arguments[i].type);
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(operands[i].values))
             {
-                operands[i].nulls = nullable->getNullMapData();
+                operands[i].nulls = &nullable->getNullMapData();
                 operands[i].values = &nullable->getNestedColumn();
             }
         }

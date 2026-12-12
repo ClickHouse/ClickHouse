@@ -16,7 +16,6 @@
 #include <Common/assert_cast.h>
 
 #include <algorithm>
-#include <optional>
 
 namespace DB
 {
@@ -28,13 +27,13 @@ namespace ErrorCodes
 }
 
 template <typename T>
-void expandDataByMask(PaddedPODArray<T> & data, PaddedSpan<const UInt8> mask, bool inverted, T default_value)
+void expandDataByMask(PaddedPODArray<T> & data, const PaddedPODArray<UInt8> & mask, bool inverted, T default_value)
 {
     if (mask.size() < data.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mask size should be no less than data size.");
 
-    ssize_t from = static_cast<ssize_t>(data.size()) - 1;
-    ssize_t index = static_cast<ssize_t>(mask.size()) - 1;
+    ssize_t from = data.size() - 1;
+    ssize_t index = mask.size() - 1;
     data.resize_exact(mask.size());
     while (index >= 0)
     {
@@ -60,7 +59,7 @@ void expandDataByMask(PaddedPODArray<T> & data, PaddedSpan<const UInt8> mask, bo
 
 /// Explicit instantiations - not to place the implementation of the function above in the header file.
 #define INSTANTIATE(TYPE) \
-template void expandDataByMask<TYPE>(PaddedPODArray<TYPE> &, PaddedSpan<const UInt8>, bool, TYPE);
+template void expandDataByMask<TYPE>(PaddedPODArray<TYPE> &, const PaddedPODArray<UInt8> &, bool, TYPE);
 
 INSTANTIATE(UInt8)
 INSTANTIATE(UInt16)
@@ -68,14 +67,12 @@ INSTANTIATE(UInt32)
 INSTANTIATE(UInt64)
 INSTANTIATE(UInt128)
 INSTANTIATE(UInt256)
-INSTANTIATE(UInt512)
 INSTANTIATE(Int8)
 INSTANTIATE(Int16)
 INSTANTIATE(Int32)
 INSTANTIATE(Int64)
 INSTANTIATE(Int128)
 INSTANTIATE(Int256)
-INSTANTIATE(Int512)
 INSTANTIATE(BFloat16)
 INSTANTIATE(Float32)
 INSTANTIATE(Float64)
@@ -83,7 +80,6 @@ INSTANTIATE(Decimal32)
 INSTANTIATE(Decimal64)
 INSTANTIATE(Decimal128)
 INSTANTIATE(Decimal256)
-INSTANTIATE(Decimal512)
 INSTANTIATE(DateTime64)
 INSTANTIATE(Time64)
 INSTANTIATE(char *)
@@ -98,7 +94,7 @@ static size_t extractMaskNumericImpl(
     PaddedPODArray<UInt8> & mask,
     const Container & data,
     UInt8 null_value,
-    std::optional<NullMapView> null_bytemap,
+    const PaddedPODArray<UInt8> * null_bytemap,
     PaddedPODArray<UInt8> * nulls)
 {
     if constexpr (!compact)
@@ -111,27 +107,11 @@ static size_t extractMaskNumericImpl(
     size_t ones_count = 0;
     size_t mask_size = mask.size();
 
-    /// The mask changes only where it is 1.
-    ///
-    /// The compact case keeps `i` on such rows: it skips the rows with 0 before the loop and after every processed
-    /// row, in a loop of its own that branches back to the processing of a row. With the test of the mask at the top
-    /// of the loop, as in the other case, the compiler is free to end the processing of a row with an unconditional
-    /// branch to the increment, and with that order of the code this loop takes 20% more time on AArch64 when most
-    /// rows of the mask are 1.
-    size_t i = 0;
-    if constexpr (compact)
+    for (size_t i = 0; i != mask_size; ++i)
     {
-        while (i != mask_size && !mask[i])
-            ++i;
-    }
-
-    for (; i != mask_size; ++i)
-    {
-        if constexpr (!compact)
-        {
-            if (!mask[i])
-                continue;
-        }
+        // Change mask only where value is 1.
+        if (!mask[i])
+            continue;
 
         /// A compact result contains only the rows selected by the incoming mask.
         /// Keep `NULL` state in the original row positions while consuming selected values in order.
@@ -160,15 +140,6 @@ static size_t extractMaskNumericImpl(
             ++ones_count;
 
         mask[i] = value;
-
-        if constexpr (compact)
-        {
-            /// Stop right before the next row with 1, or at the last row. The attribute says nothing about the data:
-            /// it makes the next row with 1 the fall-through path, so that the branch back to the processing of a row
-            /// is a conditional one.
-            while (i + 1 != mask_size && !mask[i + 1]) [[unlikely]]
-                ++i;
-        }
     }
 
     if constexpr (compact)
@@ -185,7 +156,7 @@ static bool extractMaskNumeric(
     PaddedPODArray<UInt8> & mask,
     const ColumnPtr & column,
     UInt8 null_value,
-    std::optional<NullMapView> null_bytemap,
+    const PaddedPODArray<UInt8> * null_bytemap,
     PaddedPODArray<UInt8> * nulls,
     MaskInfo & mask_info)
 {
@@ -236,7 +207,7 @@ static MaskInfo extractMaskImpl(
     PaddedPODArray<UInt8> & mask,
     const ColumnPtr & col,
     UInt8 null_value,
-    std::optional<NullMapView> null_bytemap,
+    const PaddedPODArray<UInt8> * null_bytemap,
     PaddedPODArray<UInt8> * nulls = nullptr)
 {
     auto column = col->convertToFullColumnIfLowCardinality();
@@ -247,7 +218,8 @@ static MaskInfo extractMaskImpl(
 
     if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&*column))
     {
-        return extractMaskImpl<inverted, compact>(mask, nullable_column->getNestedColumnPtr(), null_value, nullable_column->getNullMapData(), nulls);
+        const PaddedPODArray<UInt8> & null_map = nullable_column->getNullMapData();
+        return extractMaskImpl<inverted, compact>(mask, nullable_column->getNestedColumnPtr(), null_value, &null_map, nulls);
     }
 
     MaskInfo mask_info{};
@@ -273,7 +245,7 @@ MaskInfo extractMask(
     const ColumnPtr & column,
     UInt8 null_value)
 {
-    return extractMaskImpl<false>(mask, column, null_value, std::nullopt);
+    return extractMaskImpl<false>(mask, column, null_value, nullptr);
 }
 
 MaskInfo extractInvertedMask(
@@ -281,7 +253,7 @@ MaskInfo extractInvertedMask(
     const ColumnPtr & column,
     UInt8 null_value)
 {
-    return extractMaskImpl<true>(mask, column, null_value, std::nullopt);
+    return extractMaskImpl<true>(mask, column, null_value, nullptr);
 }
 
 MaskInfo extractMask(
@@ -290,7 +262,7 @@ MaskInfo extractMask(
     PaddedPODArray<UInt8> * nulls,
     UInt8 null_value)
 {
-    return extractMaskImpl<false>(mask, column, null_value, std::nullopt, nulls);
+    return extractMaskImpl<false>(mask, column, null_value, nullptr, nulls);
 }
 
 MaskInfo extractInvertedMask(
@@ -299,7 +271,7 @@ MaskInfo extractInvertedMask(
     PaddedPODArray<UInt8> * nulls,
     UInt8 null_value)
 {
-    return extractMaskImpl<true>(mask, column, null_value, std::nullopt, nulls);
+    return extractMaskImpl<true>(mask, column, null_value, nullptr, nulls);
 }
 
 
@@ -330,7 +302,7 @@ static bool hasInvalidColumnDefault(const IDataType & type)
 }
 
 template <typename EnumType>
-static void fillUnusedEnumRows(IColumn & column, const EnumType & type, PaddedSpan<const UInt8> mask)
+static void fillUnusedEnumRows(IColumn & column, const EnumType & type, const PaddedPODArray<UInt8> & mask)
 {
     auto & data = assert_cast<typename EnumType::ColumnType &>(column).getData();
     if (data.size() != mask.size())
@@ -346,7 +318,7 @@ static void fillUnusedEnumRows(IColumn & column, const EnumType & type, PaddedSp
 /// The unused rows are still converted together with the used rows, e.g. when `if` converts its branches
 /// to the common type, so they must be valid values of the type. In `Nullable`, the rows can stay `NULL`,
 /// but the nested column is fixed too, because the conversion of `Nullable` converts the nested column entirely.
-static void fillUnusedRowsWithValidValues(IColumn & column, const IDataType & type, PaddedSpan<const UInt8> mask)
+static void fillUnusedRowsWithValidValues(IColumn & column, const IDataType & type, const PaddedPODArray<UInt8> & mask)
 {
     if (!hasInvalidColumnDefault(type))
         return;
@@ -387,7 +359,7 @@ static void fillUnusedRowsWithValidValues(IColumn & column, const IDataType & ty
     }
 }
 
-void maskedExecute(ColumnWithTypeAndName & column, PaddedSpan<const UInt8> mask, const MaskInfo & mask_info)
+void maskedExecute(ColumnWithTypeAndName & column, const PaddedPODArray<UInt8> & mask, const MaskInfo & mask_info)
 {
     const auto * column_function = checkAndGetShortCircuitArgument(column.column);
     if (!column_function)
@@ -443,12 +415,12 @@ static MaskInfo maskedExecuteAndUpdateMaskImpl(
 
     const auto * column_function = checkAndGetShortCircuitArgument(column.column);
     if (!column_function)
-        return extractMaskImpl<inverted>(mask, column.column, null_value, std::nullopt, nulls);
+        return extractMaskImpl<inverted>(mask, column.column, null_value, nullptr, nulls);
 
     if (!mask_info.has_zeros)
     {
         auto result = column_function->reduce();
-        return extractMaskImpl<inverted>(mask, result.column, null_value, std::nullopt, nulls);
+        return extractMaskImpl<inverted>(mask, result.column, null_value, nullptr, nulls);
     }
 
     /// Unlike `if`/`multiIf`, `and`/`or` only need to update the mask. Consume the selected
@@ -457,7 +429,7 @@ static MaskInfo maskedExecuteAndUpdateMaskImpl(
     /// requiring full-sized columns.
     auto filtered = column_function->filter(mask, -1);
     auto result = assert_cast<const ColumnFunction &>(*filtered).reduce();
-    return extractMaskImpl<inverted, true>(mask, result.column, null_value, std::nullopt, nulls);
+    return extractMaskImpl<inverted, true>(mask, result.column, null_value, nullptr, nulls);
 }
 
 MaskInfo maskedExecuteAndUpdateMask(
@@ -500,7 +472,7 @@ int checkShortCircuitArguments(const ColumnsWithTypeAndName & arguments)
     return last_short_circuit_argument_index;
 }
 
-void copyMask(PaddedSpan<const UInt8> from, PaddedPODArray<UInt8> & to)
+void copyMask(const PaddedPODArray<UInt8> & from, PaddedPODArray<UInt8> & to)
 {
     if (from.size() != to.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot copy mask, because source and destination have different size");

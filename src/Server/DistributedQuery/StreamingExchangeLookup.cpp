@@ -62,15 +62,13 @@ public:
         const ExchangeStreamSources & exchange_stream_sources_,
         DistributedQueryCancellationPtr cancellation_,
         const String & auth_token_,
-        CompressionCodecPtr codec_,
-        size_t max_held_state_packet_bytes_)
+        CompressionCodecPtr codec_)
         : query_id(query_id_)
         , connections(connections_)
         , exchange_stream_sources(exchange_stream_sources_)
         , cancellation(std::move(cancellation_))
         , auth_token(auth_token_)
         , codec(std::move(codec_))
-        , max_held_state_packet_bytes(max_held_state_packet_bytes_)
     {
     }
 
@@ -83,7 +81,7 @@ public:
 
     std::shared_ptr<IProcessor> createSerializer(SharedHeader input_header, const String &) override
     {
-        return std::make_shared<StreamingExchangeSerializingTransform>(std::move(input_header), codec, max_held_state_packet_bytes);
+        return std::make_shared<StreamingExchangeSerializingTransform>(std::move(input_header), codec);
     }
 
     std::shared_ptr<IProcessor> createDeserializer(SharedHeader output_header, const String & exchange_id) override
@@ -120,7 +118,6 @@ private:
     const DistributedQueryCancellationPtr cancellation;
     const String auth_token;
     const CompressionCodecPtr codec;
-    const size_t max_held_state_packet_bytes;
 };
 
 ExchangeLookupPtr createStreamingExchangeLookup(
@@ -129,11 +126,9 @@ ExchangeLookupPtr createStreamingExchangeLookup(
     const ExchangeStreamSources & exchange_stream_sources,
     DistributedQueryCancellationPtr cancellation,
     const String & auth_token,
-    CompressionCodecPtr codec,
-    size_t max_held_state_packet_bytes)
+    CompressionCodecPtr codec)
 {
-    return std::make_shared<StreamingExchangeLookup>(
-        query_id, connections, exchange_stream_sources, std::move(cancellation), auth_token, std::move(codec), max_held_state_packet_bytes);
+    return std::make_shared<StreamingExchangeLookup>(query_id, connections, exchange_stream_sources, std::move(cancellation), auth_token, std::move(codec));
 }
 
 }

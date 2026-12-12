@@ -17,8 +17,6 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
-#include <WindowFunctions/WindowFunctionFactory.h>
-
 #include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeString.h>
@@ -144,7 +142,7 @@ std::pair<ColumnPtr, DataTypePtr> buildCollectionColumnAndTypeFromASTFunction(
         }
 
         auto tuple_column = ColumnTuple::create(std::move(element_columns));
-        return {std::move(tuple_column), make_intrusive<DataTypeTuple>(std::move(element_types))};
+        return {std::move(tuple_column), std::make_shared<DataTypeTuple>(std::move(element_types))};
     }
 
     if (func->name == "array")
@@ -164,7 +162,7 @@ std::pair<ColumnPtr, DataTypePtr> buildCollectionColumnAndTypeFromASTFunction(
 
         DataTypePtr nested_type;
         if (element_types.empty())
-            nested_type = make_intrusive<DataTypeNothing>();
+            nested_type = std::make_shared<DataTypeNothing>();
         else
             nested_type = getLeastSupertype(element_types);
 
@@ -180,7 +178,7 @@ std::pair<ColumnPtr, DataTypePtr> buildCollectionColumnAndTypeFromASTFunction(
         auto offsets = ColumnArray::ColumnOffsets::create();
         offsets->insertValue(element_columns.size());
         auto array_column = ColumnArray::create(std::move(data), std::move(offsets));
-        return {std::move(array_column), make_intrusive<DataTypeArray>(std::move(nested_type))};
+        return {std::move(array_column), std::make_shared<DataTypeArray>(std::move(nested_type))};
     }
 
     /// For non tuple/array functions, we fall back to the generic path
@@ -632,6 +630,7 @@ ActionsMatcher::Data::Data(
     bool no_makeset_,
     bool only_consts_,
     AggregationKeysInfo aggregation_keys_info_,
+    bool build_expression_with_window_functions_,
     bool is_create_parameterized_view_)
     : WithContext(context_)
     , set_size_limit(set_size_limit_)
@@ -644,6 +643,7 @@ ActionsMatcher::Data::Data(
     , visit_depth(0)
     , actions_stack(std::move(actions_dag), context_)
     , aggregation_keys_info(aggregation_keys_info_)
+    , build_expression_with_window_functions(build_expression_with_window_functions_)
     , is_create_parameterized_view(is_create_parameterized_view_)
     , next_unique_suffix(actions_stack.getLastActions().getOutputs().size() + 1)
 {
@@ -1399,11 +1399,53 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
         return;
     }
 
+    // Now we need to correctly process window functions and any expression which depend on them.
+    if (node.isWindowFunction())
+    {
+        // Also add columns from PARTITION BY and ORDER BY of window functions.
+        if (node.window_definition)
+        {
+            visit(node.window_definition, data);
+        }
+        // Also manually add columns for arguments of the window function itself.
+        // ActionVisitor is written in such a way that this method must itself
+        // descend into all needed function children. Window functions can't have
+        // any special functions as argument, so the code below that handles
+        // special arguments is not needed. This is analogous to the
+        // appendWindowFunctionsArguments() in SelectQueryExpressionAnalyzer and
+        // partially duplicates its code. Probably we can remove most of the
+        // logic from that function, but I don't yet have it all figured out...
+        for (const auto & arg : node.arguments->children)
+        {
+            visit(arg, data);
+        }
+
+        // Don't need to do anything more for window functions here -- the
+        // resulting column is added in ExpressionAnalyzer, similar to the
+        // aggregate functions.
+        return;
+    }
+    if (node.computeAfterWindowFunctions())
+    {
+        if (!data.build_expression_with_window_functions)
+        {
+            for (const auto & arg : node.arguments->children)
+            {
+                if (auto const * function = arg->as<ASTFunction>(); function && function->name == "lambda")
+                {
+                    // Lambda function is a special case. It shouldn't be visited here.
+                    continue;
+                }
+                visit(arg, data);
+            }
+            return;
+        }
+    }
+
+    // An aggregate function can also be calculated as a window function, but we
+    // checked for it above, so no need to do anything more.
     if (AggregateUtils::isAggregateFunction(node))
         return;
-
-    if (WindowFunctionFactory::instance().isWindowFunctionName(node.name))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function {} is a window function and requires an OVER clause", node.name);
 
     FunctionOverloadResolverPtr function_builder;
 
@@ -1491,7 +1533,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                     throw Exception(ErrorCodes::TYPE_MISMATCH, "First argument of lambda must be a tuple");
 
                 has_lambda_arguments = true;
-                argument_types.emplace_back(make_intrusive<DataTypeFunction>(DataTypes(lambda_args_tuple->arguments->children.size())));
+                argument_types.emplace_back(std::make_shared<DataTypeFunction>(DataTypes(lambda_args_tuple->arguments->children.size())));
                 /// Select the name in the next cycle.
                 argument_names.emplace_back();
             }
@@ -1520,7 +1562,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
             }
             else if (checkFunctionIsInOrGlobalInOperator(node) && arg == 1 && prepared_set)
             {
-                auto type = make_intrusive<DataTypeSet>();
+                auto type = std::make_shared<DataTypeSet>();
                 std::string name;
 
                 /// If the argument is a set given by an enumeration of values (so, the set was already built), give it a unique name,
@@ -1547,7 +1589,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                 auto column_string = ColumnString::create();
                 column_string->insert(table_id.getDatabaseName() + "." + table_id.getTableName());
                 ColumnConstPtr column = ColumnConst::create(std::move(column_string), 1);
-                auto type = make_intrusive<DataTypeString>();
+                auto type = std::make_shared<DataTypeString>();
                 auto name = data.getUniqueName("__" + node.name);
                 data.addColumn(std::move(column), type, name);
                 argument_types.push_back(std::move(type));
@@ -1664,7 +1706,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                             std::move(lambda_dag), actions_settings, captured, lambda_arguments, result_type, result_name, false);
                     data.addFunction(function_capture, captured, lambda_name);
 
-                    argument_types[i] = make_intrusive<DataTypeFunction>(lambda_type->getArgumentTypes(), result_type);
+                    argument_types[i] = std::make_shared<DataTypeFunction>(lambda_type->getArgumentTypes(), result_type);
                     argument_names[i] = lambda_name;
                 }
             }

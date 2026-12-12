@@ -32,8 +32,8 @@ struct TupArg
 {
     const ColumnPtr & key_column;
     const ColumnPtr & val_column;
-    IColumn::OffsetsView key_offsets;
-    IColumn::OffsetsView val_offsets;
+    const IColumn::Offsets & key_offsets;
+    const IColumn::Offsets & val_offsets;
     bool is_const;
 };
 using TupleMaps = VectorWithMemoryTracking<TupArg>;
@@ -135,8 +135,8 @@ private:
             {
                 key_type = k->getNestedType();
                 val_type = promoted_val_type;
-                res = make_intrusive<DataTypeTuple>(
-                    DataTypes{make_intrusive<DataTypeArray>(k->getNestedType()), make_intrusive<DataTypeArray>(promoted_val_type)});
+                res = std::make_shared<DataTypeTuple>(
+                    DataTypes{std::make_shared<DataTypeArray>(k->getNestedType()), std::make_shared<DataTypeArray>(promoted_val_type)});
             }
             else
                 checkTypes(key_type, val_type, k->getNestedType(), promoted_val_type);
@@ -167,7 +167,7 @@ private:
             {
                 key_type = map->getKeyType();
                 val_type = promoted_val_type;
-                res = make_intrusive<DataTypeMap>(DataTypes({key_type, promoted_val_type}));
+                res = std::make_shared<DataTypeMap>(DataTypes({key_type, promoted_val_type}));
             }
             else
                 checkTypes(key_type, val_type, map->getKeyType(), promoted_val_type);
@@ -234,7 +234,7 @@ private:
 
                 if (!arg.is_const)
                 {
-                    offset = arg.key_offsets[static_cast<ssize_t>(i) - 1];
+                    offset = arg.key_offsets[i - 1];
                     len = arg.key_offsets[i] - offset;
 
                     if (arg.val_offsets[i] != arg.key_offsets[i])
@@ -315,24 +315,18 @@ private:
                 return execute2<KeyType, Int128>(row_count, args, res_type);
             case TypeIndex::Int256:
                 return execute2<KeyType, Int256>(row_count, args, res_type);
-            case TypeIndex::Int512:
-                return execute2<KeyType, Int512>(row_count, args, res_type);
             case TypeIndex::UInt64:
                 return execute2<KeyType, UInt64>(row_count, args, res_type);
             case TypeIndex::UInt128:
                 return execute2<KeyType, UInt128>(row_count, args, res_type);
             case TypeIndex::UInt256:
                 return execute2<KeyType, UInt256>(row_count, args, res_type);
-            case TypeIndex::UInt512:
-                return execute2<KeyType, UInt512>(row_count, args, res_type);
             case TypeIndex::Float64:
                 return execute2<KeyType, Float64>(row_count, args, res_type);
             case TypeIndex::Decimal128:
                 return execute2<KeyType, Decimal128>(row_count, args, res_type);
             case TypeIndex::Decimal256:
                 return execute2<KeyType, Decimal256>(row_count, args, res_type);
-            case TypeIndex::Decimal512:
-                return execute2<KeyType, Decimal512>(row_count, args, res_type);
             default:
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal column type {} for values in arguments of function {}",
                     res_value_type->getName(), getName());
@@ -357,8 +351,8 @@ private:
 
             /* determine output type */
             res_value_type = val_array_type->getNestedType()->promoteNumericType();
-            res_type = make_intrusive<DataTypeTuple>(DataTypes{
-                make_intrusive<DataTypeArray>(key_array_type->getNestedType()), make_intrusive<DataTypeArray>(res_value_type)});
+            res_type = std::make_shared<DataTypeTuple>(DataTypes{
+                std::make_shared<DataTypeArray>(key_array_type->getNestedType()), std::make_shared<DataTypeArray>(res_value_type)});
 
             for (const auto & col : arguments)
             {
@@ -393,7 +387,7 @@ private:
             {
                 key_type = map_type->getKeyType();
                 res_value_type = map_type->getValueType()->promoteNumericType();
-                res_type = make_intrusive<DataTypeMap>(DataTypes{map_type->getKeyType(), res_value_type});
+                res_type = std::make_shared<DataTypeMap>(DataTypes{map_type->getKeyType(), res_value_type});
 
                 for (const auto & col : arguments)
                 {
@@ -450,8 +444,6 @@ private:
                 return execute1<Int128>(row_count, res_type, res_value_type, args);
             case TypeIndex::Int256:
                 return execute1<Int256>(row_count, res_type, res_value_type, args);
-            case TypeIndex::Int512:
-                return execute1<Int512>(row_count, res_type, res_value_type, args);
             case TypeIndex::UInt8:
                 return execute1<UInt8>(row_count, res_type, res_value_type, args);
             case TypeIndex::Date:
@@ -466,8 +458,6 @@ private:
                 return execute1<UInt128>(row_count, res_type, res_value_type, args);
             case TypeIndex::UInt256:
                 return execute1<UInt256>(row_count, res_type, res_value_type, args);
-            case TypeIndex::UInt512:
-                return execute1<UInt512>(row_count, res_type, res_value_type, args);
             case TypeIndex::UUID:
                 return execute1<UUID>(row_count, res_type, res_value_type, args);
             case TypeIndex::FixedString:

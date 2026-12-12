@@ -31,7 +31,7 @@ O tamanho mínimo da expressão `expr <> x1 AND ... expr <> xN` para otimizaçã
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "Nova configuração para calcular `min` \/ `max` a partir das estatísticas dos fragmentos de coluna do Parquet."}]}]} />
 
-Habilita ou desabilita o cálculo de `min` e `max` de colunas a partir das estatísticas armazenadas nos arquivos de dados, sem a leitura dos dados, em consultas cujas únicas funções de agregação sejam `min` e `max` de colunas da tabela, sem `GROUP BY` e sem filtros. Aplica-se à função de tabela/motor `file` com os formatos `Parquet` e `Vortex` (exceto arquivos dentro de arquivos compactados), para colunas do tipo inteiro (até 64 bits), data, data-hora e decimal: no `Parquet`, se as estatísticas de fragmento de coluna estiverem presentes em todos os grupos de linhas; no `Vortex`, se as estatísticas do arquivo registrarem o mínimo e o máximo exatos.
+Habilita ou desabilita o cálculo de `min` e `max` de colunas a partir das estatísticas armazenadas nos arquivos de dados, sem a leitura dos dados, em consultas cujas únicas funções de agregação sejam `min` e `max` de colunas da tabela, sem `GROUP BY` e sem filtros. Aplica-se à função de tabela/motor `file` com o formato `Parquet` (exceto arquivos dentro de arquivos compactados), para colunas do tipo inteiro (até 64 bits), data, data-hora e decimal cujas estatísticas de fragmento de coluna estejam presentes em todos os grupos de linhas.
 
 Valores possíveis:
 
