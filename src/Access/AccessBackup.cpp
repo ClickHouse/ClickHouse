@@ -552,7 +552,7 @@ AccessRights AccessRestorerFromBackup::getRequiredAccessToUpdateAnyDependent(
         /// Any entity of the backup may exist on a host, but an existing entity of `ids_to_restore` is updated only in the mode `create-if-not-exists`.
         if (!entity_info.entity || (entity_info.restore && creation_mode != RestoreAccessCreationMode::kCreateIfNotExists))
             continue;
-        /// An entity not found here is no allowed grantee unless `GRANTEES ANY`: its ID in the backup may be anyone's.
+        /// An entity not found here is not an allowed grantee unless `GRANTEES ANY`: its ID in the backup may be anyone's.
         auto existing_id = access_control.find(entity_info.type, entity_info.name).value_or(UUIDHelpers::Nil);
         addRequiredAccessToUpdateDependent(entity_info.entity, existing_id, ids_to_restore, res, role_grantees);
     }
