@@ -751,14 +751,22 @@ public:
                     if (outputBlockIsFull())
                         break;
 
-                    auto block_right = reader.value()->read();
-                    if (block_right.empty())
+                    if (!pending_spilled_block)
                     {
-                        reader.reset();
-                        break;
+                        auto block_right = reader.value()->read();
+                        if (block_right.empty())
+                        {
+                            reader.reset();
+                            break;
+                        }
+                        pending_spilled_block = std::move(block_right);
                     }
 
-                    appendRightRowsForCurrentLeftRow(StoredBlock(block_right.getColumns()), block_right.rows());
+                    if (rowsDoNotFit(pending_spilled_block->rows()))
+                        break;
+
+                    appendRightRowsForCurrentLeftRow(StoredBlock(pending_spilled_block->getColumns()), pending_spilled_block->rows());
+                    pending_spilled_block.reset();
                 }
             }
 
@@ -775,6 +783,8 @@ public:
 private:
     std::optional<ConstantJoin::StoredBlocks::const_iterator> right_block_it;
     std::optional<TemporaryBlockStreamReaderHolder> reader;
+    /// A block read from `reader` that did not fit into the previous output block.
+    std::optional<Block> pending_spilled_block;
 };
 
 /// The counterpart of `ConstantJoinUnmatchedLeftRowsResult` for the right side (`emit_unmatched_right_rows`):
