@@ -1041,7 +1041,8 @@ class JobConfigs:
             requires=[ArtifactNames.CH_AMD_MSAN],
         ),
         # The `amd_debug` flaky check runs in the configuration of the `amd_debug, ParallelReplicas, s3 storage`
-        # jobs. Those jobs run a changed test once, so a test that fails there one time in ten passes in the
+        # jobs, always with the plain profile and never with the automatic one (see `functional_tests.py`).
+        # Those jobs run a changed test once, so a test that fails there one time in ten passes in the
         # pull request and fails on `master`. The plain configuration is repeated by the `amd_release` flaky
         # check and by the three sanitizer ones, whose builds check the same assertions as the debug build.
         # Tests that the configuration skips (`zookeeper`, `shard`, `no-parallel-replicas`, `no-s3-storage`)
