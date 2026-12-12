@@ -175,6 +175,8 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 22 also adds the `max_external_merge_fan_in` plan setting to the steps that merge temporary files: `Sorting`,
 /// `Window`, `Distinct`, `LimitBy` and `Join`. A peer below it receives no such setting and merges all its temporary
 /// files at once, as before.
+/// Version 22 also registers the `join_runtime_bloom_filter_split_block` plan setting, written only for a runtime filter
+/// that is sent between servers. It is declared `IMPORTANT`, so a peer that does not know the name rejects the plan.
 ///
 /// Rules for this version:
 /// - Bump it at most once per release: the first change in a release that needs it bumps it, later changes

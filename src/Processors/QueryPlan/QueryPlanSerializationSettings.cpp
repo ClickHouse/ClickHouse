@@ -128,6 +128,7 @@ namespace DB
     DECLARE(Double, join_runtime_filter_pass_ratio_threshold_for_disabling, 0.7, "If ratio of passed rows to checked rows is greater than this threshold the runtime filter is considered as poorly performing and is disabled for the next `join_runtime_filter_blocks_to_skip_before_reenabling` blocks to reduce the overhead.", 0) \
     DECLARE(UInt64, join_runtime_filter_blocks_to_skip_before_reenabling, 30, "Number of blocks that are skipped before trying to dynamically re-enable a runtime filter that previously was disabled due to poor filtering ratio.", 0) \
     DECLARE(Double, join_runtime_bloom_filter_max_ratio_of_set_bits, 0.7, "If the number of set bits in a runtime bloom filter exceeds this ratio the filter is completely disabled to reduce the overhead.", 0) \
+    DECLARE(Bool, join_runtime_bloom_filter_split_block, false, "Whether a JOIN runtime filter sent between servers uses the split block bloom filter when it switches to a bloom filter. A plan from an older initiator does not carry it, so its filters keep the classic bloom filter.", IMPORTANT) \
     \
     DECLARE(UInt64, window_sliding_aggregation_min_frame_rows, 0, "The smallest window frame, in rows, for which an aggregate function over a frame with a moving start is calculated from merged partial aggregation states. 0 turns it off, which is also what a plan from a peer that does not know the setting means.", 0) \
     \

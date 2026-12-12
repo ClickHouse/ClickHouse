@@ -779,7 +779,7 @@ void ApproximateSetRuntimeFilter::mergeFrom(const ApproximateSetRuntimeFilter & 
         Overloaded{
             [](SplitBlockBloomFilter & destination, const SplitBlockBloomFilter & source_filter) { destination.mergeFrom(source_filter); },
             [](BloomFilter & destination, const BloomFilter & source_filter) { mergeBloomFilters(destination, source_filter); },
-            /// Unreachable: the partials of one filter are either all transported or all local.
+            /// Unreachable: the partials of one exchange come from one `BuildRuntimeFilter` step and share its layout.
             [](auto &, const auto &)
             { throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot merge runtime Bloom filters of different layouts"); },
         },
@@ -839,20 +839,53 @@ RuntimeFilterDescription ApproximateSetRuntimeFilter::describe() const
 
 void ApproximateSetRuntimeFilter::serialize(WriteBuffer & out) const
 {
-    /// Unreachable: a transported partial keeps the classic layout, see `AdaptiveSetRuntimeFilter::boundExactSetByKeyBytes`.
-    const auto * classic_filter = std::get_if<BloomFilter>(&bloom_filter);
-    if (!classic_filter)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to serialize a runtime filter with a split block Bloom filter");
-
-    writeVarUInt(classic_filter->getFilterSizeBytes(), out);
-    writeVarUInt(classic_filter->getHashes(), out);
-    writeVarUInt(classic_filter->getSeed(), out);
-    const auto & words = classic_filter->getFilter();
-    out.write(reinterpret_cast<const char *>(words.data()), words.size() * sizeof(words[0]));
+    std::visit(
+        Overloaded{
+            [&](const SplitBlockBloomFilter & filter)
+            {
+                writeVarUInt(filter.getFilterSizeBytes(), out);
+                writeVarUInt(BLOOM_FILTER_SEED, out);
+                const auto & blocks = filter.getBlocks();
+                out.write(reinterpret_cast<const char *>(blocks.data()), blocks.size() * sizeof(blocks[0]));
+            },
+            [&](const BloomFilter & filter)
+            {
+                writeVarUInt(filter.getFilterSizeBytes(), out);
+                writeVarUInt(filter.getHashes(), out);
+                writeVarUInt(filter.getSeed(), out);
+                const auto & words = filter.getFilter();
+                out.write(reinterpret_cast<const char *>(words.data()), words.size() * sizeof(words[0]));
+            },
+        },
+        bloom_filter);
 }
 
-ApproximateSetRuntimeFilter ApproximateSetRuntimeFilter::deserialize(ReadBuffer & in, const RuntimeFilterGeometry & geometry)
+ApproximateSetRuntimeFilter
+ApproximateSetRuntimeFilter::deserialize(ReadBuffer & in, const RuntimeFilterGeometry & geometry, Layout layout)
 {
+    if (layout == Layout::SplitBlock)
+    {
+        UInt64 size_bytes{};
+        UInt64 seed{};
+        readVarUInt(size_bytes, in);
+        readVarUInt(seed, in);
+        const UInt64 expected_size_bytes
+            = SplitBlockBloomFilter::blocksForBytes(geometry.bloom_filter_bytes) * sizeof(SplitBlockBloomFilter::Block);
+        if (size_bytes != expected_size_bytes || seed != BLOOM_FILTER_SEED)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Runtime filter split block bloom parameters ({}, {}) do not match the expected ({}, {})",
+                size_bytes,
+                seed,
+                expected_size_bytes,
+                BLOOM_FILTER_SEED);
+
+        ApproximateSetRuntimeFilter filter(geometry.bloom_filter_bytes, geometry.bloom_filter_hash_functions, Layout::SplitBlock);
+        auto & blocks = std::get<SplitBlockBloomFilter>(filter.bloom_filter).getBlocks();
+        in.readStrict(reinterpret_cast<char *>(blocks.data()), blocks.size() * sizeof(blocks[0]));
+        return filter;
+    }
+
     UInt64 size_bytes{};
     UInt64 hash_functions{};
     UInt64 seed{};
@@ -981,10 +1014,10 @@ AdaptiveSetRuntimeFilter::AdaptiveSetRuntimeFilter(
 {
 }
 
-void AdaptiveSetRuntimeFilter::boundExactSetByKeyBytes()
+void AdaptiveSetRuntimeFilter::boundExactSetByKeyBytes(ApproximateSetRuntimeFilter::Layout layout)
 {
     dense_bitset_allowed = false;
-    split_block_bloom_allowed = false;
+    split_block_bloom_allowed = layout == ApproximateSetRuntimeFilter::Layout::SplitBlock;
     if (auto * exact_filter = std::get_if<ExactFilter>(&filter))
         exact_filter->boundKeyBytes();
 }
@@ -1226,12 +1259,14 @@ Float64 AdaptiveSetRuntimeFilter::maxRatioOfSetBits() const
 }
 
 static constexpr UInt64 RUNTIME_FILTER_STATE_VERSION = 1;
+/// Version 2: the bloom filter of the state, and the one a merge switches to, is a `SplitBlockBloomFilter`.
+static constexpr UInt64 RUNTIME_FILTER_STATE_VERSION_WITH_SPLIT_BLOCK = 2;
 
 void AdaptiveSetRuntimeFilter::serialize(WriteBuffer & out)
 {
     state_serialized = true;
 
-    writeVarUInt(RUNTIME_FILTER_STATE_VERSION, out);
+    writeVarUInt(split_block_bloom_allowed ? RUNTIME_FILTER_STATE_VERSION_WITH_SPLIT_BLOCK : RUNTIME_FILTER_STATE_VERSION, out);
 
     /// 0: the range is not tracked, 1: tracked, but no keys yet, 2: tracked, followed by min and max.
     const auto range = key_range.getRange();
@@ -1276,8 +1311,10 @@ AdaptiveSetRuntimeFilter AdaptiveSetRuntimeFilter::deserialize(
 {
     UInt64 version{};
     readVarUInt(version, in);
-    if (version != RUNTIME_FILTER_STATE_VERSION)
+    if (version != RUNTIME_FILTER_STATE_VERSION && version != RUNTIME_FILTER_STATE_VERSION_WITH_SPLIT_BLOCK)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown runtime filter state version {}", version);
+    const auto layout = version == RUNTIME_FILTER_STATE_VERSION_WITH_SPLIT_BLOCK ? ApproximateSetRuntimeFilter::Layout::SplitBlock
+                                                                                : ApproximateSetRuntimeFilter::Layout::Classic;
 
     UInt8 key_range_state{};
     readBinary(key_range_state, in);
@@ -1303,7 +1340,7 @@ AdaptiveSetRuntimeFilter AdaptiveSetRuntimeFilter::deserialize(
         geometry_,
         /*distinct_keys_hint_=*/std::nullopt,
         /*distinct_keys_hint_matches_filter_key_=*/false);
-    filter.boundExactSetByKeyBytes();
+    filter.boundExactSetByKeyBytes(layout);
     if (key_range_state != 0)
         filter.key_range.enable();
     if (range)
@@ -1311,7 +1348,7 @@ AdaptiveSetRuntimeFilter AdaptiveSetRuntimeFilter::deserialize(
 
     if (has_bloom_filter)
     {
-        filter.filter.emplace<ApproximateSetRuntimeFilter>(ApproximateSetRuntimeFilter::deserialize(in, geometry_));
+        filter.filter.emplace<ApproximateSetRuntimeFilter>(ApproximateSetRuntimeFilter::deserialize(in, geometry_, layout));
     }
     else
     {

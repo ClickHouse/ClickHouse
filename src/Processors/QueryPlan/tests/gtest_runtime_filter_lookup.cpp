@@ -1140,7 +1140,7 @@ TEST(RuntimeFilterLookup, SplitBlockBloomFilterMerge)
 #endif
 }
 
-TEST(RuntimeFilterLookup, OnlyAFilterThatIsNotTransportedUsesTheSplitBlockLayout)
+TEST(RuntimeFilterLookup, ATransportedFilterUsesTheLayoutItIsGiven)
 {
     /// The split block layout rounds the size down to whole 32-byte blocks, the classic one keeps it.
     const auto type = makeUInt64Type();
@@ -1163,6 +1163,15 @@ TEST(RuntimeFilterLookup, OnlyAFilterThatIsNotTransportedUsesTheSplitBlockLayout
     EXPECT_EQ(transported_description.bytes, 1000);
     WriteBufferFromOwnString out;
     EXPECT_NO_THROW(transported.serialize(out));
+
+    AdaptiveSetRuntimeFilter split_block(type, makeGeometry(1000, /*exact_values_limit=*/1, 3, 1.0), std::nullopt, false);
+    split_block.boundExactSetByKeyBytes(ApproximateSetRuntimeFilter::Layout::SplitBlock);
+    split_block.insert(makeUInt64Column({1, 2, 3}));
+    const auto split_block_description = split_block.describe();
+    EXPECT_EQ(split_block_description.kind, RuntimeFilterKind::BloomFilter);
+    EXPECT_EQ(split_block_description.bytes, 992);
+    WriteBufferFromOwnString split_block_out;
+    EXPECT_NO_THROW(split_block.serialize(split_block_out));
 }
 
 }
