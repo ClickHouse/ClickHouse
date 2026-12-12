@@ -1,0 +1,9 @@
+An aggregation without a join, in the Cascades optimizer.
+1
+A join on the sorting key, which gets no estimate.
+1
+A join on `k`.
+1
+05985_1_no_join	1
+05985_2_join_on_sorting_key	1
+05985_3_join_on_k	1

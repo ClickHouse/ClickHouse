@@ -102,9 +102,23 @@ SelectivityEstimate computeSelectivity(
     SelectivityCache & expression_selectivity,
     const VectorWithMemoryTracking<JoinActionRef *> & edges,
     const BitSet & left,
-    const BitSet & right)
+    const BitSet & right,
+    std::optional<UInt64> left_rows,
+    std::optional<UInt64> right_rows)
 {
-    auto estimate = DB::computeSelectivity(query_graph, dp_table, expression_selectivity, edges);
+    /// Where a key column with `relations` comes from in the join of `left` and `right`.
+    const auto get_key_input = [&](const BitSet & relations) -> KeyInput
+    {
+        if (!relations.any())
+            return {};
+        if ((relations & left) == relations)
+            return {.is_whole_input = relations == left, .rows = left_rows.value_or(0)};
+        if ((relations & right) == relations)
+            return {.is_whole_input = relations == right, .rows = right_rows.value_or(0)};
+        return {};
+    };
+
+    auto estimate = DB::computeSelectivity(query_graph, dp_table, expression_selectivity, edges, get_key_input);
 
     /// Also account for transitively-equivalent columns spanning both sides.
     using ConstClassPtr = EquivalenceClasses<JoinActionRef>::ConstClassPtr;
@@ -124,8 +138,7 @@ SelectivityEstimate computeSelectivity(
         /// to either side of the join. This is equivalent to evaluating all
         /// (left_member, right_member) pairs and taking the minimum selectivity,
         /// since min(1/max(l,r)) = 1/max(all l's and r's).
-        UInt64 max_ndv = 0;
-        UInt64 max_ndv_upper_bound = 0;
+        KeyDistinctValues key_distinct_values;
         bool has_left = false;
         bool has_right = false;
         for (const auto & equiv_member : *equiv_class)
@@ -139,12 +152,13 @@ SelectivityEstimate computeSelectivity(
                 has_right = true;
             else
                 continue;
-            auto ndv = getColumnStats(query_graph, dp_table, equiv_member.getSourceRelations(), equiv_member.getColumnName());
-            max_ndv = std::max(max_ndv, ndv.ndv.value_or(0));
-            max_ndv_upper_bound = std::max(max_ndv_upper_bound, ndv.upper_bound);
+            addKeyDistinctValues(
+                key_distinct_values,
+                getColumnStats(query_graph, dp_table, equiv_member.getSourceRelations(), equiv_member.getColumnName()),
+                get_key_input(equiv_member.getSourceRelations()));
         }
         if (has_left && has_right)
-            applyEquiKeyDistinctValues(estimate, max_ndv, max_ndv_upper_bound);
+            applyEquiKeyDistinctValues(estimate, key_distinct_values);
     }
 
     return estimate;
