@@ -253,20 +253,20 @@ def test_add_files_day_transform(started_cluster_iceberg_with_spark, storage_typ
         partition_by="toRelativeDayNum(d)",
     )
 
-    env.write_parquet(
-        "data/import", "same_day.parquet",
-        "SELECT toDateTime64('2024-01-01 10:00:00', 6) AS d "
-        "UNION ALL SELECT toDateTime64('2024-01-01 23:00:00', 6) AS d",
-    )
+    # An Iceberg `timestamp` is stored with `isAdjustedToUTC=false`, which is what pyarrow writes for a timestamp without a
+    # time zone; the `file` function of ClickHouse writes `DateTime64` adjusted to UTC, which is a `timestamptz`.
+    def write_timestamps(filename, micros):
+        schema = pa.schema([pa.field("d", pa.timestamp("us"), nullable=False)])
+        env.write_parquet_arrow("data/import", filename, pa.table({"d": pa.array(micros, type=pa.timestamp("us"))}, schema=schema))
+
+    # 2024-01-01 10:00:00 and 2024-01-01 23:00:00
+    write_timestamps("same_day.parquet", [1704103200000000, 1704150000000000])
     counts = env.add_files(env.table_path("data/import", "same_day.parquet"))
     assert counts["files_registered"] == 1, f"got {counts}"
     assert env.count() == 2
 
-    env.write_parquet(
-        "data/import", "two_days.parquet",
-        "SELECT toDateTime64('2024-01-01 10:00:00', 6) AS d "
-        "UNION ALL SELECT toDateTime64('2024-01-02 10:00:00', 6) AS d",
-    )
+    # 2024-01-01 10:00:00 and 2024-01-02 10:00:00
+    write_timestamps("two_days.parquet", [1704103200000000, 1704189600000000])
     error = env.add_files_error(env.table_path("data/import", "two_days.parquet"))
     assert "spans more than one partition" in error, f"got {error}"
     assert env.count() == 2
@@ -572,6 +572,8 @@ def patch_metadata(env, patch):
         json.dump(metadata, f)
     env.instance.copy_file_to_container(host_path, f"{metadata_dir}/{metadata_name}")
     os.remove(host_path)
+    # The file keeps its name, so the parsed metadata that ClickHouse cached for it would hide the patch.
+    env.instance.query("SYSTEM DROP ICEBERG METADATA CACHE")
 
 
 def name_mapping_of(metadata):
