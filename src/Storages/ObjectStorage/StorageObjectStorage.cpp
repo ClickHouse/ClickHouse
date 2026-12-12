@@ -16,6 +16,7 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/RenameColumnVisitor.h>
 #include <Storages/AlterCommands.h>
@@ -244,7 +245,7 @@ StorageObjectStorage::StorageObjectStorage(
         && !configuration->isDataLakeConfiguration();
     const bool catalog_manages_created_location
         = catalog_ && catalog_->managesTableLocation() && mode == LoadingStrictnessLevel::CREATE;
-    const bool is_attach = mode >= LoadingStrictnessLevel::ATTACH;
+    const bool is_attach = expectsExistingState(mode);
     const bool do_lazy_init = (lazy_init || catalog_manages_created_location || is_attach)
         && !need_resolve_columns_or_format && !need_resolve_sample_path;
     LOG_DEBUG(
@@ -284,7 +285,7 @@ StorageObjectStorage::StorageObjectStorage(
     {
         // If we don't have format or schema yet, we can't ignore failed configuration update,
         // because relevant configuration is crucial for format and schema inference
-        if (mode <= LoadingStrictnessLevel::CREATE || need_resolve_columns_or_format)
+        if (mode == LoadingStrictnessLevel::CREATE || need_resolve_columns_or_format)
         {
             throw;
         }
@@ -446,9 +447,9 @@ VirtualColumnsDescription StorageObjectStorage::createVirtualColumns(
     {
         virtual_columns_desc.addEphemeral(
             "_headers",
-            std::make_shared<DataTypeMap>(
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())),
+            make_intrusive<DataTypeMap>(
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())),
             "",
             VirtualsMaterializationPlace::Reader);
     }
@@ -470,8 +471,8 @@ bool StorageObjectStorage::parallelizeOutputAfterReading(ContextPtr context) con
 {
     /// The files of a data lake snapshot can have other formats than the one new files are written in.
     if (configuration->isDataLakeConfiguration())
-        return FormatFactory::instance().checkParallelizeOutputAfterReadingForAnyFormat(context);
-    return FormatFactory::instance().checkParallelizeOutputAfterReading(configuration->format, context);
+        return FormatFactory::instance().checkParallelizeOutputAfterReadingForAnyFormat(context, format_settings);
+    return FormatFactory::instance().checkParallelizeOutputAfterReading(configuration->format, context, format_settings);
 }
 
 size_t StorageObjectStorage::getMaxReadStreams(size_t num_streams, ContextPtr)
@@ -524,6 +525,14 @@ bool StorageObjectStorage::supportsDelete() const
     if (configuration->isDataLakeConfiguration())
         configuration->lazyInitializeIfNeeded(object_storage, CurrentThread::tryGetQueryContext());
     return configuration->supportsDelete();
+}
+
+bool StorageObjectStorage::supportsTruncate() const
+{
+    if (!configuration->isDataLakeConfiguration())
+        return true;
+
+    return configuration->supportsTruncate();
 }
 
 bool StorageObjectStorage::supportsParallelInsert() const
@@ -732,6 +741,25 @@ std::optional<UInt64> StorageObjectStorage::totalRowsInSnapshot(const StorageSna
         configuration->update(object_storage, query_context);
 
     return configuration->totalRows(query_context, state);
+}
+
+std::optional<MinMaxCountStatistics>
+StorageObjectStorage::getMinMaxCountStatistics(
+    const MinMaxCountColumns & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const
+{
+    if (!configuration->isDataLakeConfiguration() || distributed_processing)
+        return std::nullopt;
+
+    std::optional<DataLakeTableStateSnapshot> state;
+    if (storage_snapshot && storage_snapshot->metadata)
+        state = storage_snapshot->metadata->datalake_table_state;
+
+    if (is_table_function || state)
+        configuration->lazyInitializeIfNeeded(object_storage, query_context);
+    else
+        configuration->update(object_storage, query_context);
+
+    return configuration->getMinMaxCountStatistics(columns, query_context, state);
 }
 
 std::optional<UInt64> StorageObjectStorage::totalBytes(ContextPtr query_context) const
@@ -969,6 +997,7 @@ void StorageObjectStorage::read(
         local_context,
         max_block_size,
         num_streams);
+    read_step->setParallelizeOutputAfterReading(parallelizeOutputAfterReading(local_context));
 
     query_plan.addStep(std::move(read_step));
 
@@ -1034,6 +1063,50 @@ SinkToStoragePtr StorageObjectStorage::write(
         getPartitionedWriteAccessCheck());
 }
 
+StorageWriteSessionPtr StorageObjectStorage::beginWrite(
+    const ASTPtr & query,
+    const StorageMetadataPtr & metadata_snapshot,
+    ContextPtr local_context,
+    bool async_insert)
+{
+    if (auto session = createWriteSession(configuration, object_storage, storage_id, format_settings, catalog, metadata_snapshot, local_context))
+        return session;
+    return IStorage::beginWrite(query, metadata_snapshot, local_context, async_insert);
+}
+
+static void checkWriteIsPossible(const StorageObjectStorageConfiguration & configuration)
+{
+    if (configuration.isArchive())
+    {
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Table reads from an archive. Write into archive is not supported");
+    }
+
+    if (configuration.getRawPath().hasGlobsIgnorePlaceholders())
+    {
+        throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Table is in readonly mode because of globs in path");
+    }
+
+    if (!configuration.supportsWrites())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Writes are not supported for engine");
+}
+
+StorageWriteSessionPtr StorageObjectStorage::createWriteSession(
+    const StorageObjectStorageConfigurationPtr & configuration,
+    const ObjectStoragePtr & object_storage,
+    const StorageID & storage_id,
+    const std::optional<FormatSettings> & format_settings,
+    const std::shared_ptr<DataLake::ICatalog> & catalog,
+    const StorageMetadataPtr & metadata_snapshot,
+    const ContextPtr & local_context)
+{
+    if (!configuration->isDataLakeConfiguration())
+        return nullptr;
+
+    checkWriteIsPossible(*configuration);
+    const auto sample_block = std::make_shared<const Block>(metadata_snapshot->getSampleBlock());
+    return configuration->beginWrite(sample_block, metadata_snapshot, storage_id, object_storage, format_settings, local_context, catalog);
+}
+
 SinkToStoragePtr StorageObjectStorage::createSink(
     const StorageObjectStorageConfigurationPtr & configuration,
     const ObjectStoragePtr & object_storage,
@@ -1049,18 +1122,7 @@ SinkToStoragePtr StorageObjectStorage::createSink(
 
     const auto raw_path = configuration->getRawPath();
 
-    if (configuration->isArchive())
-    {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Table reads from an archive. Write into archive is not supported");
-    }
-
-    if (raw_path.hasGlobsIgnorePlaceholders())
-    {
-        throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Table is in readonly mode because of globs in path");
-    }
-
-    if (!configuration->supportsWrites())
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Writes are not supported for engine");
+    checkWriteIsPossible(*configuration);
 
     if (configuration->isDataLakeConfiguration() && configuration->supportsWrites())
         return configuration->write(sample_block, metadata_snapshot, storage_id, object_storage, format_settings, local_context, catalog);
@@ -1107,16 +1169,29 @@ SinkToStoragePtr StorageObjectStorage::createSink(
         /* fail_if_exists */ settings.create_new_file_on_insert && !settings.truncate_on_insert);
 }
 
+void StorageObjectStorage::checkOptimizeModifiers(const ASTPtr & partition, bool deduplicate, bool cleanup, const String & engine_name)
+{
+    if (partition)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Partition cannot be specified when optimizing table of type {}", engine_name);
+
+    if (deduplicate)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DEDUPLICATE cannot be specified when optimizing table of type {}", engine_name);
+
+    if (cleanup)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "CLEANUP cannot be specified when optimizing table of type {}", engine_name);
+}
+
 bool StorageObjectStorage::optimize(
     const ASTPtr & /*query*/,
     [[maybe_unused]] const StorageMetadataPtr & metadata_snapshot,
-    const ASTPtr & /*partition*/,
+    const ASTPtr & partition,
     bool /*final*/,
-    bool /*deduplicate*/,
+    bool deduplicate,
     const Names & /* deduplicate_by_columns */,
-    bool /*cleanup*/,
+    bool cleanup,
     [[maybe_unused]] ContextPtr context)
 {
+    checkOptimizeModifiers(partition, deduplicate, cleanup, getName());
     checkSessionMayUseServerIdentity(*object_storage, context);
     return configuration->optimize(object_storage, metadata_snapshot, context, format_settings, catalog);
 }
@@ -1138,8 +1213,11 @@ void StorageObjectStorage::truncate(
 
     if (configuration->isDataLakeConfiguration())
     {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                        "Truncate is not supported for data lake engine");
+        if (!configuration->supportsTruncate())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Truncate is not supported for this data lake engine");
+
+        getExternalMetadata(local_context)->truncate(local_context, catalog, getStorageID());
+        return;
     }
 
     if (path.hasGlobsIgnorePlaceholders())
@@ -1198,6 +1276,8 @@ void StorageObjectStorage::dropTable(
     {
         const auto [namespace_name, table_name] = DataLake::parseTableName(storage_id.getTableName());
         catalog->dropTable(namespace_name, table_name, drop_context->getSettingsRef()[Setting::iceberg_delete_data_on_drop]);
+        /// The data of a catalog table is left to the catalog: other tables of the catalog may share its location.
+        return;
     }
     configuration->drop(drop_context);
 }
@@ -1339,6 +1419,14 @@ SchemaCache & StorageObjectStorage::getSchemaCache(const ContextPtr & context, c
                 DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
     }
+    if (storage_engine_name == "gcs")
+    {
+        static SchemaCache schema_cache(
+            context->getConfigRef().getUInt(
+                "schema_inference_cache_max_elements_for_gcs",
+                DEFAULT_SCHEMA_CACHE_ELEMENTS));
+        return schema_cache;
+    }
     if (storage_engine_name == "hdfs")
     {
         static SchemaCache schema_cache(
@@ -1409,6 +1497,9 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
     params.apply(new_metadata, context);
 
     /// The stored definition of a data lake table gets its `PARTITION BY` and `ORDER BY` with the renamed columns.
+    /// As `AlterCommand::apply` does, a rename that changes what a name inside a lambda refers to is refused, but not by
+    /// a query that runs again a DDL that its initiator has committed.
+    const bool is_secondary_replay = isSecondaryDDLReplay(context);
     auto rename_columns = [&](const ASTPtr & ast) -> ASTPtr
     {
         if (!ast)
@@ -1419,7 +1510,10 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
             if (command.type != AlterCommand::RENAME_COLUMN)
                 continue;
             RenameColumnData rename_data{command.column_name, command.rename_to, /*rename_subcolumns=*/true, &new_metadata.columns};
-            RenameColumnVisitor(rename_data).visit(renamed);
+            if (is_secondary_replay)
+                RenameColumnVisitor(rename_data).visit(renamed);
+            else
+                renameColumnInStoredExpression(renamed, rename_data);
         }
         return renamed;
     };
