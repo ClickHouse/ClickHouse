@@ -280,7 +280,7 @@ private:
         ColumnUInt64::Container * out_new_rows,
         size_t max_keys);
 
-    template <typename Method, bool has_null_map, bool build_filter, bool collect_new_rows>
+    template <typename Method, typename State, bool has_null_map, bool build_filter, bool collect_new_rows>
     size_t insertFromBlockImplCase(
         Method & method,
         const ColumnRawPtrs & key_columns,
@@ -289,7 +289,8 @@ private:
         std::optional<NullMapView> null_map,
         ColumnUInt8::Container * out_filter,
         ColumnUInt64::Container * out_new_rows,
-        size_t max_keys);
+        size_t max_keys,
+        bool asks_few_rows);
 
     template <typename Method>
     void executeImpl(
@@ -300,14 +301,15 @@ private:
         size_t rows,
         std::optional<NullMapView> null_map) const;
 
-    template <typename Method, bool has_null_map>
+    template <typename Method, typename State, bool has_null_map>
     void executeImplCase(
         Method & method,
         const ColumnRawPtrs & key_columns,
         ColumnUInt8::Container & vec_res,
         bool negative,
         size_t rows,
-        std::optional<NullMapView> null_map) const;
+        std::optional<NullMapView> null_map,
+        bool asks_few_rows) const;
 
     /// Returns whether the keys of the set, its table and arena, take at least the smallest run of its
     /// builder (see `DiskSetBuilder::getMinBytesInRun`). Spilling fewer keys would release less

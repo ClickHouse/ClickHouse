@@ -54,6 +54,17 @@ struct InsertKeysArgs
     ASOFJoinInequality asof_inequality{};
 };
 
+/// Whether the inserts of a block into `map` prefetch. A two-level map skips the size check of `shouldUseJoinPrefetch`:
+/// summing its buckets would race with the resizes that other threads do under their own slot locks.
+template <typename KeyGetter, typename Map>
+bool insertPrefetches(bool enable_prefetch, const Map & map)
+{
+    if constexpr (join_prefetch_supported<KeyGetter, Map>)
+        return Map::NUM_BUCKETS > 1 ? enable_prefetch : shouldUseJoinPrefetch(enable_prefetch, &map);
+    else
+        return false;
+}
+
 /// Emplaces the selected rows in order, skipping NULL keys and rows excluded by the ON mask. Each call to `store` must
 /// finish before the next emplace, which may move cells. Returns whether a NULL key was skipped.
 /// Inline the loop so the values that `store` captures from `insertKeys` can stay in registers.
@@ -79,12 +90,7 @@ ALWAYS_INLINE bool emplaceWithPrefetch(Map & map, KeyGetter & key_getter_, const
     };
 
     constexpr bool can_prefetch = join_prefetch_supported<KeyGetter, Map>;
-
-    /// A two-level map skips the size check of `shouldUseJoinPrefetch`: summing its buckets would race with the resizes that
-    /// other threads do under their own slot locks.
-    bool use_prefetch = false;
-    if constexpr (can_prefetch)
-        use_prefetch = Map::NUM_BUCKETS > 1 ? args.enable_prefetch : shouldUseJoinPrefetch(args.enable_prefetch, &map);
+    const bool use_prefetch = insertPrefetches<KeyGetter>(args.enable_prefetch, map);
 
     bool skipped_null_key = false;
 
@@ -288,7 +294,35 @@ BuildResult HashJoinTable::insertTyped(
             prebuilt_keys.size(),
             rows.key_columns.at(0)->size());
 
-    KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(rows.key_columns, key_sizes);
+    const bool prefetches = JoinBuild::insertPrefetches<KeyGetter>(settings.enable_software_prefetch, map);
+    /// Each slot insert of a parallel build reads about one row in `slots.size()` of the block, and a prefetch over scattered
+    /// rows reads keys far ahead of the row it inserts, so both pack the keys one by one.
+    if constexpr (!std::is_same_v<ColumnsHashing::SparseState<KeyGetter>, KeyGetter>)
+    {
+        if (per_slot.size() > 1 || (prefetches && !rows.selector.isContinuousRange()))
+        {
+            auto key_getter = createJoinKeyGetter<ColumnsHashing::SparseState<KeyGetter>, is_asof_join>(
+                rows.key_columns, key_sizes, {}, {.skips_rows = true});
+            return insertWithGetter<Maps>(settings, rows, arena, add_bytes, map, per_slot, prebuilt_keys, key_getter);
+        }
+    }
+    KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(
+        rows.key_columns, key_sizes, {}, joinKeyRows<KeyGetter>(rows.null_map, rows.join_mask, rows.selector, prefetches));
+    return insertWithGetter<Maps>(settings, rows, arena, add_bytes, map, per_slot, prebuilt_keys, key_getter);
+}
+
+template <typename Maps, typename Map, typename KeyGetter>
+BuildResult HashJoinTable::insertWithGetter(
+    const InsertSettings & settings,
+    const InsertRows & rows,
+    Arena & arena,
+    absl::FunctionRef<void(size_t)> add_bytes,
+    Map & map,
+    std::span<const ScatteredBlock::Selector> per_slot,
+    const PaddedPODArray<UInt128> & prebuilt_keys,
+    KeyGetter & key_getter)
+{
+    constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
 
     JoinBuild::InsertKeysArgs args{
         .rows = {},

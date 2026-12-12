@@ -6,6 +6,7 @@
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
 #include <Interpreters/HashJoin/KeyGetter.h>
 #include <Interpreters/JoinUtils.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/IColumn.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/Prefetching.h>
@@ -95,9 +96,87 @@ struct JoinKeyRange
     UInt64 size = 0;
 };
 
-template <typename KeyGetter, bool is_asof_join>
-KeyGetter createJoinKeyGetter(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, JoinKeyRange key_range = {})
+/// The rows of the block that a key getter is asked about: the rows of the selector.
+inline ColumnsHashing::RowRange joinKeyRows(const ScatteredBlock::Selector::Range & range)
 {
+    return {.begin = range.first, .end = range.second};
+}
+
+inline ColumnsHashing::RowRange joinKeyRows(const ScatteredBlock::Selector & selector)
+{
+    if (selector.size() == 0)
+        return {.begin = 0, .end = 0};
+    return {.begin = selector[0], .end = selector[selector.size() - 1] + 1, .skips_rows = !selector.isContinuousRange()};
+}
+
+/// The rows of the selector that have no NULL key and pass the ON section.
+template <typename Selector>
+size_t countJoinedRows(std::optional<NullMapView> null_map, const JoinCommon::JoinMask & join_mask, const Selector & selector)
+{
+    if constexpr (std::is_same_v<Selector, ScatteredBlock::Selector::Range>)
+    {
+        if (join_mask.getKind() == JoinCommon::JoinMask::Kind::AllTrue)
+        {
+            const size_t null_rows = null_map ? countBytesInFilter(null_map->data(), selector.first, selector.second) : 0;
+            return selector.second - selector.first - null_rows;
+        }
+    }
+
+    size_t joined_rows = 0;
+    for (size_t i = 0; i < ScatteredBlock::Selector::size(selector); ++i)
+    {
+        size_t row = 0;
+        if constexpr (std::is_same_v<Selector, ScatteredBlock::Selector::Range>)
+            row = selector.first + i;
+        else
+            row = selector.getData()[i];
+        joined_rows += !(null_map && (*null_map)[row]) && !join_mask.isRowFiltered(row);
+    }
+    return joined_rows;
+}
+
+/// The rows of the selector, without those with a NULL key or filtered out by the ON section. A getter that packs its keys
+/// in chunks is also told whether few of them are asked about, unless a prefetch reads the key of every row of the selector.
+template <typename KeyGetter, typename Selector>
+ColumnsHashing::RowRange
+joinKeyRows(std::optional<NullMapView> null_map, const JoinCommon::JoinMask & join_mask, const Selector & selector, bool prefetches)
+{
+    ColumnsHashing::RowRange rows = joinKeyRows(selector);
+    rows.skips_rows = rows.skips_rows || join_mask.getKind() != JoinCommon::JoinMask::Kind::AllTrue;
+    if constexpr (std::is_same_v<Selector, ScatteredBlock::Selector::Range>)
+        chassert(selector.first == 0);
+    rows.skips_rows = rows.skips_rows || (null_map && !memoryIsZero(null_map->data(), rows.begin, rows.end));
+    if constexpr (requires { KeyGetter::packs_in_chunks; })
+    {
+        if constexpr (KeyGetter::packs_in_chunks)
+        {
+            if (rows.skips_rows && !prefetches)
+            {
+                size_t joined_rows = 0;
+                if constexpr (std::is_same_v<Selector, ScatteredBlock::Selector>)
+                    joined_rows = selector.isContinuousRange() ? countJoinedRows(null_map, join_mask, selector.getRange())
+                                                               : countJoinedRows(null_map, join_mask, selector.getIndexes());
+                else
+                    joined_rows = countJoinedRows(null_map, join_mask, selector);
+                rows.asks_few_rows = ColumnsHashing::asksAboutFewRows(joined_rows, rows.end - rows.begin);
+            }
+        }
+    }
+    return rows;
+}
+
+/// `rows` are the rows the getter is asked about, for a getter that takes them.
+template <typename KeyGetter, bool is_asof_join>
+KeyGetter createJoinKeyGetter(
+    const ColumnRawPtrs & key_columns, const Sizes & key_sizes, JoinKeyRange key_range = {}, ColumnsHashing::RowRange rows = {})
+{
+    auto make = [&](const ColumnRawPtrs & columns, const Sizes & sizes)
+    {
+        if constexpr (std::is_constructible_v<KeyGetter, const ColumnRawPtrs &, const Sizes &, std::nullptr_t, ColumnsHashing::RowRange>)
+            return KeyGetter(columns, sizes, nullptr, rows);
+        else
+            return KeyGetter(columns, sizes, nullptr);
+    };
     KeyGetter getter = [&]()
     {
         if constexpr (is_asof_join)
@@ -106,10 +185,10 @@ KeyGetter createJoinKeyGetter(const ColumnRawPtrs & key_columns, const Sizes & k
             auto key_size_copy = key_sizes;
             key_column_copy.pop_back();
             key_size_copy.pop_back();
-            return KeyGetter(key_column_copy, key_size_copy, nullptr);
+            return make(key_column_copy, key_size_copy);
         }
         else
-            return KeyGetter(key_columns, key_sizes, nullptr);
+            return make(key_columns, key_sizes);
     }();
 
     if constexpr (ColumnsHashing::IsHashMethodInRange<KeyGetter>::value)
@@ -366,6 +445,18 @@ private:
     BuildResult
     insertTyped(const InsertSettings & settings, const InsertRows & rows, Arena & arena, absl::FunctionRef<void(size_t)> add_bytes);
 
+    /// The rest of `insertTyped`, with the key getter it picked for the block.
+    template <typename Maps, typename Map, typename KeyGetter>
+    BuildResult insertWithGetter(
+        const InsertSettings & settings,
+        const InsertRows & rows,
+        Arena & arena,
+        absl::FunctionRef<void(size_t)> add_bytes,
+        Map & map,
+        std::span<const ScatteredBlock::Selector> per_slot,
+        const PaddedPODArray<UInt128> & prebuilt_keys,
+        KeyGetter & key_getter);
+
     /// Routes each row the way `map` places its key: by `map.hash` and `getBucketOfKey`.
     template <Type TYPE, bool is_asof_join, typename Map>
     std::vector<ScatteredBlock::Selector> scatterBySlot(
@@ -379,7 +470,9 @@ private:
         const auto & key_columns = rows.key_columns;
         const auto & selector = rows.selector;
 
-        KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(key_columns, key_sizes);
+        /// The scatter reads the key of every row of the selector, also of a row that the slot inserts skip.
+        KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(
+            key_columns, key_sizes, {}, joinKeyRows<KeyGetter>(std::nullopt, JoinCommon::JoinMask(true, selector.size()), selector, false));
 
         /// The rows are routed by these keys below, and the slot inserts read them too.
         if constexpr (PreparedKeyGetter<KeyGetter>)

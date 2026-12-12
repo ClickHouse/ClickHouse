@@ -75,10 +75,24 @@ concept LookupMethod = requires(const FindKeysArgs & args)
 
 /// Not inlined: it runs once per block and disjunct, so one copy serves every key search of the key getter type.
 template <typename KeyGetter, bool is_asof_join>
-NO_INLINE std::shared_ptr<void> makeKeyGetter(const FindKeysArgs & args)
+NO_INLINE std::shared_ptr<void> makeKeyGetter(const FindKeysArgs & args, bool prefetches)
 {
+    const JoinOnKeyColumns & keys = args.keys();
+    /// The first call of a block builds the getter (see `LeftBlockState`), and the later calls of the block share it.
+    const size_t block_rows = keys.key_columns.at(0)->size();
+    ColumnsHashing::RowRange rows;
+    if (args.rows.rows)
+    {
+        /// A disjunct searched by row lists is searched by row lists only: the rows that the earlier disjuncts did not match,
+        /// however few, and prefetched far ahead. So the keys are packed one by one.
+        rows = {.begin = 0, .end = block_rows, .skips_rows = true};
+        if constexpr (requires { KeyGetter::packs_in_chunks; })
+            rows.asks_few_rows = KeyGetter::packs_in_chunks;
+    }
+    else
+        rows = joinKeyRows<KeyGetter>(keys.null_map, keys.join_mask_column, ScatteredBlock::Selector::Range{0, block_rows}, prefetches);
     return std::make_shared<KeyGetter>(
-        createJoinKeyGetter<KeyGetter, is_asof_join>(args.keys().key_columns, args.table.keySizes(), args.table.keyRange()));
+        createJoinKeyGetter<KeyGetter, is_asof_join>(keys.key_columns, args.table.keySizes(), args.table.keyRange(), rows));
 }
 
 template <typename T>
@@ -96,11 +110,11 @@ constexpr bool key_getter_holds_block_state
 /// All batches of one disjunct share this getter. Every consumer must use the same
 /// `KeyGetterForType<TYPE, const JoinMapOf<TYPE, Maps>>::Type`.
 template <typename KeyGetter, bool is_asof_join>
-ALWAYS_INLINE KeyGetter & keptKeyGetter(const FindKeysArgs & args)
+ALWAYS_INLINE KeyGetter & keptKeyGetter(const FindKeysArgs & args, bool prefetches)
 {
     std::shared_ptr<void> & kept = args.disjunct.key_getter;
     if (!kept)
-        kept = makeKeyGetter<KeyGetter, is_asof_join>(args);
+        kept = makeKeyGetter<KeyGetter, is_asof_join>(args, prefetches);
     return *static_cast<KeyGetter *>(kept.get());
 }
 
@@ -118,12 +132,12 @@ inline const UInt8 * skipBytesOf(const FindKeysArgs & args)
 /// The key getter of a key search. A getter that holds state for the rows of a block (`key_getter_holds_block_state`) is
 /// the kept one (`keptKeyGetter`), returned by reference. Any other getter is built for this search and returned by value.
 template <typename KeyGetter, bool is_asof_join>
-ALWAYS_INLINE decltype(auto) keyGetterOf(const FindKeysArgs & args)
+ALWAYS_INLINE decltype(auto) keyGetterOf(const FindKeysArgs & args, bool prefetches)
 {
     /// The block is searched in batches. A new getter would pack the keys of the block, or fill its buffers or its cache,
     /// again for every batch.
     if constexpr (key_getter_holds_block_state<KeyGetter>)
-        return keptKeyGetter<KeyGetter, is_asof_join>(args);
+        return keptKeyGetter<KeyGetter, is_asof_join>(args, prefetches);
     /// By value: the stores in the search loop could make the loop reload a getter that it reads through a reference.
     else
         return createJoinKeyGetter<KeyGetter, is_asof_join>(args.keys().key_columns, args.table.keySizes(), args.table.keyRange());
