@@ -1379,7 +1379,7 @@ void MergeTreeReadersChain::evaluateDefaultsInRowsFilledByDefaults(
             }
             else
             {
-                result.default_intermediates_rows.insert({evaluated_rows, std::make_shared<DataTypeUInt8>(), column.name});
+                result.default_intermediates_rows.insert({evaluated_rows, make_intrusive<DataTypeUInt8>(), column.name});
             }
         }
 
@@ -2251,7 +2251,7 @@ NameSet MergeTreeReadersChain::applyPatches(
         }
 
         if (mask)
-            patched_rows.insert({std::move(mask), std::make_shared<DataTypeUInt8>(), name});
+            patched_rows.insert({std::move(mask), make_intrusive<DataTypeUInt8>(), name});
         ++it;
     }
 
