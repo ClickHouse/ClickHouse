@@ -478,18 +478,77 @@ void ColumnFiles::undo()
 }
 
 
+std::optional<PartitionKind> getPartitionKindForInsert(
+    const TableLocation & location, const String & table_name, std::optional<PartitionKind> requested_partition_kind)
+{
+    std::optional<PartitionKind> partition_kind;
+    if (location.exists)
+    {
+        if (location.form == TableForm::Flat)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The kdb+ table {} is a flat table: a file with a serialized table. Such tables can only be read", location.path);
+
+        if (location.form == TableForm::Partitioned)
+            partition_kind = location.partition_kind;
+
+        if (requested_partition_kind && partition_kind != requested_partition_kind)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The kdb+ table is told to be partitioned by `{}`, and it is {}",
+                partitionColumnName(*requested_partition_kind),
+                partition_kind ? fmt::format("partitioned by `{}`", partitionColumnName(*partition_kind)) : "not partitioned");
+    }
+    else if (requested_partition_kind)
+    {
+        if (table_name.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "To create a partitioned kdb+ table, specify the directory of the database and the name of the table");
+        if (location.database_partition_kind && location.database_partition_kind != requested_partition_kind)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The kdb+ table is told to be partitioned by `{}`, and the database {} is partitioned by `{}`",
+                partitionColumnName(*requested_partition_kind), location.root, partitionColumnName(*location.database_partition_kind));
+        partition_kind = requested_partition_kind;
+    }
+    return partition_kind;
+}
+
+
 TableWriter::TableWriter(
-    TableLocation location_,
+    const String & path_,
+    const String & table_name_,
+    std::optional<PartitionKind> requested_partition_kind_,
     std::optional<PartitionKind> partition_kind_,
     const Block & header_,
     const CompressionParams & compression_,
     const PathPolicy & policy_)
-    : location(std::move(location_))
+    : target_path(path_)
+    , target_table_name(table_name_)
+    , requested_partition_kind(requested_partition_kind_)
     , partition_kind(partition_kind_)
     , header(header_)
     , compression(compression_)
     , policy(policy_)
 {
+}
+
+void TableWriter::refreshLocation()
+{
+    location = locateTable(target_path, target_table_name, policy, requested_partition_kind);
+
+    /// The column of the partitions of the block is what was told when the `INSERT` started.
+    auto current_partition_kind = getPartitionKindForInsert(location, target_table_name, requested_partition_kind);
+    if (current_partition_kind != partition_kind)
+    {
+        auto describe = [](const std::optional<PartitionKind> & kind)
+        {
+            return kind ? fmt::format("partitioned by `{}`", partitionColumnName(*kind)) : String("not partitioned");
+        };
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The kdb+ table {} is not what it was when this query started to insert into it: it is {} now, and the rows to insert "
+            "are for a table that is {}. Another query has created the table or partitions of the database meanwhile",
+            location.path, describe(current_partition_kind), describe(partition_kind));
+    }
+
+    partition_paths.clear();
     if (partition_kind)
     {
         location.partition_kind = *partition_kind;
@@ -497,6 +556,12 @@ TableWriter::TableWriter(
         for (const auto & part : location.parts)
             partition_paths.emplace(part.partition_value, part.path);
     }
+
+    /// The latest partition can be another one now.
+    existing_columns_loaded = false;
+    existing_names.clear();
+    existing_kinds.clear();
+    existing_formats.clear();
 }
 
 SymbolsFileWriter & TableWriter::getSymbolsFileWriter(const String & path)
@@ -597,6 +662,7 @@ void TableWriter::finish()
         return;
 
     std::lock_guard lock(write_mutex);
+    refreshLocation();
     if (!fs::exists(pathFromString(location.path) / columns_file_name))
         appendToSplayedTable(location.path, materializeBlock(header.cloneEmpty()));
 }
@@ -608,6 +674,7 @@ void TableWriter::write(const Block & block_)
 
     Block block = materializeBlock(block_);
     std::lock_guard lock(write_mutex);
+    refreshLocation();
     has_written_rows = true;
 
     if (!partition_kind)

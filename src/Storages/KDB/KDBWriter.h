@@ -57,13 +57,23 @@ struct ColumnFiles
 };
 
 
+/// How the table that an `INSERT` writes to is partitioned: as it is, if it exists, or as it is requested to be, if it is going to be created.
+/// Nothing, if it is not partitioned. Throws if the table cannot be written to or is not what is requested.
+std::optional<PartitionKind> getPartitionKindForInsert(
+    const TableLocation & location, const String & table_name, std::optional<PartitionKind> requested_partition_kind);
+
+
 /// Appends blocks to a splayed or a partitioned table. Creates the table and the partitions that do not exist.
 class TableWriter
 {
 public:
-    /// `partition_kind` is set if the table is partitioned: the block has the column of the partition then.
+    /// `path`, `table_name` and `requested_partition_kind` are what `locateTable` takes.
+    /// `partition_kind` is what `getPartitionKindForInsert` told when the `INSERT` started. It is set if the table is partitioned:
+    /// the block has the column of the partition then.
     TableWriter(
-        TableLocation location_,
+        const String & path_,
+        const String & table_name_,
+        std::optional<PartitionKind> requested_partition_kind_,
         std::optional<PartitionKind> partition_kind_,
         const Block & header_,
         const CompressionParams & compression_,
@@ -76,6 +86,11 @@ public:
     void finish();
 
 private:
+    /// Finds the table again: another `INSERT` could create it, or its partitions, or the partitions of another table
+    /// of the database, since this one started or wrote its previous block. Called when the inserts of the server are locked,
+    /// so what is found is what the block is checked against and written to.
+    void refreshLocation();
+
     void appendToSplayedTable(const String & table_path, const Block & block);
 
     std::unique_ptr<ColumnFiles> appendColumn(
@@ -111,6 +126,11 @@ private:
     /// After a failed attempt to create a table in `directory`: removes the files of the symbols of lists that were created
     /// for it, so that the directory is left as it was.
     void removeCreatedSymbolsFiles(const std::filesystem::path & directory);
+
+    /// What `locateTable` takes.
+    String target_path;
+    String target_table_name;
+    std::optional<PartitionKind> requested_partition_kind;
 
     TableLocation location;
     std::optional<PartitionKind> partition_kind;

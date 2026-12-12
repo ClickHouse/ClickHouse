@@ -51,7 +51,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_EXTRACT_TABLE_STRUCTURE;
     extern const int FILE_DOESNT_EXIST;
-    extern const int NOT_IMPLEMENTED;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int SUPPORT_IS_DISABLED;
@@ -576,36 +575,11 @@ void StorageKDB::read(
 
 SinkToStoragePtr StorageKDB::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr, bool)
 {
-    TableLocation location = locateTable(configuration);
-
+    /// What is found here tells the columns that the query has to insert, and what cannot be inserted is refused before
+    /// the query does its work. The table is found again before every block is written: see `TableWriter::refreshLocation`.
     const auto & requested_partition_kind = configuration.requested_partition_kind;
-    std::optional<PartitionKind> partition_kind;
-    if (location.exists)
-    {
-        if (location.form == TableForm::Flat)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "The kdb+ table {} is a flat table: a file with a serialized table. Such tables can only be read", location.path);
-
-        if (location.form == TableForm::Partitioned)
-            partition_kind = location.partition_kind;
-
-        if (requested_partition_kind && partition_kind != requested_partition_kind)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "The kdb+ table is told to be partitioned by `{}`, and it is {}",
-                partitionColumnName(*requested_partition_kind),
-                partition_kind ? fmt::format("partitioned by `{}`", partitionColumnName(*partition_kind)) : "not partitioned");
-    }
-    else if (requested_partition_kind)
-    {
-        if (configuration.table_name.empty())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "To create a partitioned kdb+ table, specify the directory of the database and the name of the table");
-        if (location.database_partition_kind && location.database_partition_kind != requested_partition_kind)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "The kdb+ table is told to be partitioned by `{}`, and the database {} is partitioned by `{}`",
-                partitionColumnName(*requested_partition_kind), location.root, partitionColumnName(*location.database_partition_kind));
-        partition_kind = requested_partition_kind;
-    }
+    std::optional<PartitionKind> partition_kind
+        = getPartitionKindForInsert(locateTable(configuration), configuration.table_name, requested_partition_kind);
 
     Block header = metadata_snapshot->getSampleBlockNonMaterialized();
     if (partition_kind)
@@ -622,7 +596,9 @@ SinkToStoragePtr StorageKDB::write(const ASTPtr &, const StorageMetadataPtr & me
 
     return std::make_shared<KDBSink>(
         std::make_shared<const Block>(header),
-        std::make_unique<TableWriter>(std::move(location), partition_kind, header, configuration.compression, configuration.policy));
+        std::make_unique<TableWriter>(
+            configuration.path, configuration.table_name, requested_partition_kind, partition_kind,
+            header, configuration.compression, configuration.policy));
 }
 
 std::optional<UInt64> StorageKDB::totalRows(ContextPtr) const
@@ -856,7 +832,7 @@ An `INSERT` appends rows to the files of the columns, and creates the table, the
 - Rows cannot be appended to a compressed column that has an attribute (`s#`, `u#`, `p#`, `g#`), to a compressed column in the format of kdb+ before 3.6, to a column that is stored as a serialized list, and to a table in one file. Rows are not appended to a file of a column that does not end where its last row ends either, such as a file that was cut in the middle of a row.
 - The columns of a block of rows are converted and checked before the files are changed, so the usual reasons of a failure, such as a value that cannot be converted or the limit of memory, leave the table as it was: the files, the attributes and the directories that the `INSERT` created are removed. Only the new symbols stay in the list of symbols, where no row refers to them. But an `INSERT` is not atomic. The blocks and the partitions that were written before a failure stay. If writing itself fails in the middle, ClickHouse cuts the files back, and this can fail as well; the attributes of the columns that were already written are not brought back.
 - If the server is stopped in the middle of an `INSERT` that creates a table or a partition, the directory of the table can stay with files of columns and without the file `.d`. It is not a table: the queries that read the other partitions do not see it, and an `INSERT` there fails until the directory is removed. The files are not synced to the disk, so after a failure of the machine the last tables that were written can be incomplete.
-- The inserts of one server into kdb+ tables are done one after another. Nothing coordinates them with the other programs: do not insert into a table while kdb+ or another server writes to it. A kdb+ process that has a table mapped sees the new rows after it loads the database again.
+- The inserts of one server into kdb+ tables are done one after another, and every block of rows is checked against the table and the database as they are when the block is written. So if two inserts create a table or its partitions at the same time, and their columns or the kinds of their partitions differ, the one that writes second fails, as it does when they are run one after another. Nothing coordinates the inserts with the other programs: do not insert into a table while kdb+ or another server writes to it. A kdb+ process that has a table mapped sees the new rows after it loads the database again.
 - A query that reads a table is not isolated from an `INSERT` into it. While rows are appended, a query can see the columns with different numbers of rows, or a compressed file whose end is being written again: it fails then, and it succeeds when it is run again after the `INSERT`.
 
 ## Reading {#reading}
