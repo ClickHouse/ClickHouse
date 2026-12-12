@@ -726,7 +726,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
                 return {col, from_type};
             if (new_nested->canBeInsideNullable())
                 return {ColumnNullable::create(new_nested, col_nullable->getNullMapColumnPtr()),
-                        std::make_shared<DataTypeNullable>(new_nested_type)};
+                        make_intrusive<DataTypeNullable>(new_nested_type)};
             return {std::move(new_nested), std::move(new_nested_type)};
         }
     }
@@ -745,7 +745,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
         /// The immutable factory shares both children; `IColumn::mutate` here would deep-clone the
         /// (possibly unchanged and shared) element column just to rewrap it.
         auto new_arr = ColumnArray::create(new_data, col_arr.getOffsetsPtr());
-        return {std::move(new_arr), std::make_shared<DataTypeArray>(new_data_type)};
+        return {std::move(new_arr), make_intrusive<DataTypeArray>(new_data_type)};
     }
 
     if (from_tup)
@@ -783,8 +783,8 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
         if (!changed)
             return {col, from_type};
         DataTypePtr new_tuple_type = from_tup->hasExplicitNames()
-            ? std::make_shared<DataTypeTuple>(new_types, from_names)
-            : std::make_shared<DataTypeTuple>(new_types);
+            ? make_intrusive<DataTypeTuple>(new_types, from_names)
+            : make_intrusive<DataTypeTuple>(new_types);
         return {ColumnTuple::create(new_cols), std::move(new_tuple_type)};
     }
 
@@ -796,7 +796,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
         const auto & col_entries = assert_cast<const ColumnMap &>(*col).getNestedColumn();
         /// A Map is physically an Array(Tuple(key, value)); recurse into the entries so raw-byte keys/values
         /// convert, then rewrap. The entries are never NULL, so no struct covers the keys and values.
-        auto from_entries = std::make_shared<DataTypeTuple>(DataTypes{from_map->getKeyType(), from_map->getValueType()});
+        auto from_entries = make_intrusive<DataTypeTuple>(DataTypes{from_map->getKeyType(), from_map->getValueType()});
         auto [new_entries, new_entries_type] = reinterpretRawBytes(
             col_entries.getDataPtr(), from_entries, entries_target, /*ancestor_nulls=*/std::nullopt, case_insensitive,
             childField(field, 0), format_settings, repair_variants,
@@ -804,7 +804,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
         if (new_entries.get() == col_entries.getDataPtr().get() && new_entries_type.get() == from_entries.get())
             return {col, from_type};
         const auto & new_tuple = assert_cast<const DataTypeTuple &>(*new_entries_type);
-        auto new_map_type = std::make_shared<DataTypeMap>(new_tuple.getElement(0), new_tuple.getElement(1));
+        auto new_map_type = make_intrusive<DataTypeMap>(new_tuple.getElement(0), new_tuple.getElement(1));
         return {ColumnMap::create(ColumnArray::create(new_entries, col_entries.getOffsetsPtr())), std::move(new_map_type)};
     }
 
@@ -830,14 +830,14 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
     /// restored by the later cast.
     const auto with_source_nullability = [&](DataTypePtr type) -> DataTypePtr
     {
-        return nullable ? std::make_shared<DataTypeNullable>(std::move(type)) : type;
+        return nullable ? make_intrusive<DataTypeNullable>(std::move(type)) : type;
     };
 
     /// A `date32` under a Decimal hint was read as the raw day number (`date32_as_number` in the
     /// decoder), and no `Date32` -> Decimal cast exists; re-declare the (physically `Int32`) column as
     /// `Int32` so the ordinary Int -> Decimal cast finishes the conversion.
     if (WhichDataType(from_no_null).isDate32() && isDecimal(to_leaf))
-        return {col, with_source_nullability(std::make_shared<DataTypeInt32>())};
+        return {col, with_source_nullability(make_intrusive<DataTypeInt32>())};
 
     /// The leaf's undefined rows are those null at its own level or at any enclosing level; both must be
     /// exempt from the width sniff and decode as defaults.
@@ -860,7 +860,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
             {
                 if (nullable && to_leaf->canBeInsideNullable())
                     return {ColumnNullable::create(std::move(typed), nullable->getNullMapColumnPtr()),
-                            std::make_shared<DataTypeNullable>(to_leaf)};
+                            make_intrusive<DataTypeNullable>(to_leaf)};
                 return {ColumnPtr(std::move(typed)), to_leaf};
             }
         }
@@ -967,7 +967,7 @@ std::pair<ColumnPtr, DataTypePtr> repairVariantElements(
         new_types[local] = std::move(element_type);
     }
 
-    auto new_variant_type = std::make_shared<DataTypeVariant>(new_types);
+    auto new_variant_type = make_intrusive<DataTypeVariant>(new_types);
     const DataTypes & new_alternatives = new_variant_type->getVariants();
     chassert(new_alternatives.size() == new_types.size());
     VectorWithMemoryTracking<ColumnVariant::Discriminator> new_local_to_global(num_elements);

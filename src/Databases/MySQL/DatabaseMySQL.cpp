@@ -437,8 +437,8 @@ std::map<String, UInt64> DatabaseMySQL::fetchTablesWithModificationTime(ContextP
 {
     Block tables_status_sample_block
     {
-        { std::make_shared<DataTypeString>(),   "table_name" },
-        { std::make_shared<DataTypeDateTime>(), "modification_time" },
+        { make_intrusive<DataTypeString>(),   "table_name" },
+        { make_intrusive<DataTypeDateTime>(), "modification_time" },
     };
 
     WriteBufferFromOwnString query;

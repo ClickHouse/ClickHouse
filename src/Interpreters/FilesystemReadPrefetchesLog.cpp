@@ -17,23 +17,23 @@ ColumnsDescription FilesystemReadPrefetchesLogElement::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"hostname", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())},
-        {"clickhouse_version", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
-        {"system_processor", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
-        {"event_date", std::make_shared<DataTypeDate>()},
-        {"event_time", std::make_shared<DataTypeDateTime>()},
-        {"query_id", std::make_shared<DataTypeString>()},
-        {"path", std::make_shared<DataTypeString>()},
-        {"offset", std::make_shared<DataTypeUInt64>()},
-        {"size", std::make_shared<DataTypeInt64>()},
-        {"prefetch_submit_time", std::make_shared<DataTypeDateTime64>(6)},
-        {"priority", std::make_shared<DataTypeInt64>()},
-        {"prefetch_execution_start_time", std::make_shared<DataTypeDateTime64>(6)},
-        {"prefetch_execution_end_time", std::make_shared<DataTypeDateTime64>(6)},
-        {"prefetch_execution_time_us", std::make_shared<DataTypeUInt64>()},
-        {"state", std::make_shared<DataTypeString>()}, /// Was this prefetch used or we downloaded it in vain?
-        {"thread_id", std::make_shared<DataTypeUInt64>()},
-        {"reader_id", std::make_shared<DataTypeString>()},
+        {"hostname", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())},
+        {"clickhouse_version", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
+        {"system_processor", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
+        {"event_date", make_intrusive<DataTypeDate>()},
+        {"event_time", make_intrusive<DataTypeDateTime>()},
+        {"query_id", make_intrusive<DataTypeString>()},
+        {"path", make_intrusive<DataTypeString>()},
+        {"offset", make_intrusive<DataTypeUInt64>()},
+        {"size", make_intrusive<DataTypeInt64>()},
+        {"prefetch_submit_time", make_intrusive<DataTypeDateTime64>(6)},
+        {"priority", make_intrusive<DataTypeInt64>()},
+        {"prefetch_execution_start_time", make_intrusive<DataTypeDateTime64>(6)},
+        {"prefetch_execution_end_time", make_intrusive<DataTypeDateTime64>(6)},
+        {"prefetch_execution_time_us", make_intrusive<DataTypeUInt64>()},
+        {"state", make_intrusive<DataTypeString>()}, /// Was this prefetch used or we downloaded it in vain?
+        {"thread_id", make_intrusive<DataTypeUInt64>()},
+        {"reader_id", make_intrusive<DataTypeString>()},
     };
 }
 

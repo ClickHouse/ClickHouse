@@ -128,7 +128,7 @@ public:
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
         /// Always Nullable. The score is NULL when an operand is NULL/empty, or its embedding could not be computed.
-        return makeNullable(std::make_shared<DataTypeFloat32>());
+        return makeNullable(make_intrusive<DataTypeFloat32>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override

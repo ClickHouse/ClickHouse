@@ -789,7 +789,7 @@ VortexExpressionPtr VortexExpressionConverter::convertEmpty(const RPNBuilderFunc
     if (!column || !isString(column->cmp_type))
         return nullptr;
 
-    auto literal = makeLiteral(column->field->type, column->cmp_type, Field(String()), std::make_shared<DataTypeString>());
+    auto literal = makeLiteral(column->field->type, column->cmp_type, Field(String()), make_intrusive<DataTypeString>());
     if (!literal)
         return nullptr;
 
@@ -911,7 +911,7 @@ VortexExpressionPtr VortexExpressionConverter::convertIn(const RPNBuilderFunctio
 VortexExpressionPtr
 VortexExpressionConverter::makePrefixRange(const ResolvedColumn & column, const String & prefix, bool allow_widening) const
 {
-    auto left_literal = makeLiteral(column.field->type, column.cmp_type, Field(prefix), std::make_shared<DataTypeString>());
+    auto left_literal = makeLiteral(column.field->type, column.cmp_type, Field(prefix), make_intrusive<DataTypeString>());
     if (!left_literal)
         return nullptr;
     VortexExpressionPtr left_bound
@@ -924,7 +924,7 @@ VortexExpressionConverter::makePrefixRange(const ResolvedColumn & column, const 
     if (right.empty())
         return left_bound;
 
-    auto right_literal = makeLiteral(column.field->type, column.cmp_type, Field(right), std::make_shared<DataTypeString>());
+    auto right_literal = makeLiteral(column.field->type, column.cmp_type, Field(right), make_intrusive<DataTypeString>());
     if (right_literal)
     {
         VortexExpressionPtr right_bound
@@ -960,7 +960,7 @@ VortexExpressionPtr VortexExpressionConverter::convertLike(const RPNBuilderFunct
     /// A pattern without wildcards is an equality.
     if (prefix.is_exact)
     {
-        auto literal = makeLiteral(column->field->type, column->cmp_type, Field(prefix.prefix), std::make_shared<DataTypeString>());
+        auto literal = makeLiteral(column->field->type, column->cmp_type, Field(prefix.prefix), make_intrusive<DataTypeString>());
         if (!literal)
             return nullptr;
         return buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Eq, column->expr.get(), literal.get());
@@ -997,7 +997,7 @@ VortexExpressionPtr VortexExpressionConverter::convertNotLike(const RPNBuilderFu
 
     if (prefix.is_exact)
     {
-        auto literal = makeLiteral(column->field->type, column->cmp_type, Field(prefix.prefix), std::make_shared<DataTypeString>());
+        auto literal = makeLiteral(column->field->type, column->cmp_type, Field(prefix.prefix), make_intrusive<DataTypeString>());
         if (!literal)
             return nullptr;
         return buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::NotEq, column->expr.get(), literal.get());

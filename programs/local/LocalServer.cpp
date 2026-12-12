@@ -31,6 +31,7 @@
 #include <Databases/DatabaseAtomic.h>
 #include <Databases/DatabaseOnDisk.h>
 #include <Databases/DatabaseOverlay.h>
+#include <Storages/MaterializedView/RefreshSet.h>
 #include <Storages/System/attachSystemTables.h>
 #include <Storages/System/attachInformationSchemaTables.h>
 #include <Interpreters/CancellationChecker.h>
@@ -151,6 +152,7 @@ namespace Setting
 namespace ServerSetting
 {
     extern const ServerSettingsUInt32 allow_feature_tier;
+    extern const ServerSettingsUInt64 backups_io_thread_pool_queue_size;
     extern const ServerSettingsDouble cache_size_to_ram_max_ratio;
     extern const ServerSettingsString columns_cache_policy;
     extern const ServerSettingsDouble columns_cache_free_memory_ratio;
@@ -218,6 +220,8 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 parquet_metadata_cache_max_entries;
     extern const ServerSettingsDouble parquet_metadata_cache_size_ratio;
     extern const ServerSettingsUInt64 max_active_parts_loading_thread_pool_size;
+    extern const ServerSettingsUInt64 max_backups_io_thread_pool_free_size;
+    extern const ServerSettingsUInt64 max_backups_io_thread_pool_size;
     extern const ServerSettingsUInt64 max_io_thread_pool_free_size;
     extern const ServerSettingsUInt64 max_io_thread_pool_size;
     extern const ServerSettingsUInt64 max_outdated_parts_loading_thread_pool_size;
@@ -234,6 +238,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 min_allocation_size_to_throw_on_memory_limit;
     extern const ServerSettingsUInt64 mmap_cache_size;
     extern const ServerSettingsBool show_addresses_in_stack_traces;
+    extern const ServerSettingsUInt64 shutdown_wait_unfinished;
     extern const ServerSettingsUInt64 thread_pool_queue_size;
     extern const ServerSettingsString uncompressed_cache_policy;
     extern const ServerSettingsUInt64 uncompressed_cache_size;
@@ -482,6 +487,11 @@ void LocalServer::initialize(Poco::Util::Application & self)
         server_settings[ServerSetting::max_io_thread_pool_size],
         server_settings[ServerSetting::max_io_thread_pool_free_size],
         server_settings[ServerSetting::io_thread_pool_queue_size]);
+
+    getBackupsIOThreadPool().initialize(
+        server_settings[ServerSetting::max_backups_io_thread_pool_size],
+        server_settings[ServerSetting::max_backups_io_thread_pool_free_size],
+        server_settings[ServerSetting::backups_io_thread_pool_queue_size]);
 
     const size_t active_parts_loading_threads = server_settings[ServerSetting::max_active_parts_loading_thread_pool_size];
     getActivePartsLoadingThreadPool().initialize(
@@ -1188,9 +1198,14 @@ void LocalServer::cleanup()
 
         if (global_context)
         {
+            /// A refresh creates and exchanges tables, so none may run once the databases shut down.
+            global_context->getRefreshSet().setRefreshesStopped(true);
             /// Wait for the running jobs of the asynchronous table load and cancel the pending ones,
             /// so that they do not race with the shutdown of the databases, as in the server.
             global_context->getAsyncLoader().shutdown();
+            if (!global_context->getRefreshSet().joinBackgroundTasks(
+                    std::chrono::steady_clock::now() + std::chrono::seconds(server_settings[ServerSetting::shutdown_wait_unfinished])))
+                safeExit(std::uncaught_exceptions() ? 1 : 0, LeakCheck::SkipQuietly);
             global_context->shutdown();
             global_context.reset();
         }

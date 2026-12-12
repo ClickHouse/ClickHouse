@@ -116,7 +116,7 @@ ColumnsDescription FileCacheSettings::getColumnsDescription()
 
     result.add(
         ColumnDescription(
-            "cache_name", std::make_shared<DataTypeString>(), "Cache name"));
+            "cache_name", make_intrusive<DataTypeString>(), "Cache name"));
 
     for (const auto & setting : impl.all())
     {
@@ -126,15 +126,15 @@ ColumnsDescription FileCacheSettings::getColumnsDescription()
         {
             const auto type_name = setting.getTypeName();
             if (type_name == "UInt64" || type_name == "NonZeroUInt64")
-                return std::make_shared<DataTypeUInt64>();
+                return make_intrusive<DataTypeUInt64>();
             else if (type_name == "String")
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
             else if (type_name == "Bool")
-                return std::make_shared<DataTypeUInt8>();
+                return make_intrusive<DataTypeUInt8>();
             else if (type_name == "Double")
-                return std::make_shared<DataTypeFloat64>();
+                return make_intrusive<DataTypeFloat64>();
             else if (type_name == "FileCachePolicy")
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
             else
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected type: {}", type_name);
         }();
@@ -144,12 +144,12 @@ ColumnsDescription FileCacheSettings::getColumnsDescription()
 
     result.add(
         ColumnDescription(
-            "is_initialized", std::make_shared<DataTypeUInt8>(), "Indicates whether cache was successfully initialized"));
+            "is_initialized", make_intrusive<DataTypeUInt8>(), "Indicates whether cache was successfully initialized"));
 
     result.add(
         ColumnDescription(
             "current_size",
-            std::make_shared<DataTypeUInt64>(),
+            make_intrusive<DataTypeUInt64>(),
             "Current cache size: the space currently charged to or held by the cache priority queue. "
             "It consists of the reserved sizes of the cache file segments plus the space temporarily held "
             "while a reservation or an eviction is in progress, so it can momentarily exceed the sum over "
@@ -158,26 +158,26 @@ ColumnsDescription FileCacheSettings::getColumnsDescription()
             "block-aligned units instead, so the value approximates the space the cache occupies on disk"));
     result.add(
         ColumnDescription(
-            "current_elements_num", std::make_shared<DataTypeUInt64>(), "Current cache elements (file segments) number"));
+            "current_elements_num", make_intrusive<DataTypeUInt64>(), "Current cache elements (file segments) number"));
     result.add(
         ColumnDescription(
-            "active_bytes", std::make_shared<DataTypeUInt64>(), "Unique bytes served from the cache in the last full efficiency window, rounded up to 64 KiB granules. Only bytes served from the cache count; a read that fills the cache does not. A hit counts the bytes that the cache fills into the read buffer (one buffer, `prefetch_buffer_size` by default, cut at the end of the read), not the bytes that the query decompresses."));
+            "active_bytes", make_intrusive<DataTypeUInt64>(), "Unique bytes served from the cache in the last full efficiency window, rounded up to 64 KiB granules. Only bytes served from the cache count; a read that fills the cache does not. A hit counts the bytes that the cache fills into the read buffer (one buffer, `prefetch_buffer_size` by default, cut at the end of the read), not the bytes that the query decompresses."));
     result.add(
         ColumnDescription(
-            "passive_bytes", std::make_shared<DataTypeUInt64>(), "Bytes not served from the cache in the last full efficiency window, in file segments with at least one cache hit in it"));
+            "passive_bytes", make_intrusive<DataTypeUInt64>(), "Bytes not served from the cache in the last full efficiency window, in file segments with at least one cache hit in it"));
     result.add(
         ColumnDescription(
-            "idle_bytes", std::make_shared<DataTypeUInt64>(), "Bytes of file segments with no cache hit in the last full efficiency window; temporary data is not counted"));
+            "idle_bytes", make_intrusive<DataTypeUInt64>(), "Bytes of file segments with no cache hit in the last full efficiency window; temporary data is not counted"));
     result.add(
         ColumnDescription(
-            "large_segments_active_bytes", std::make_shared<DataTypeUInt64>(), "The part of `active_bytes` in file segments with a range larger than `boundary_alignment`"));
+            "large_segments_active_bytes", make_intrusive<DataTypeUInt64>(), "The part of `active_bytes` in file segments with a range larger than `boundary_alignment`"));
     result.add(
         ColumnDescription(
-            "large_segments_passive_bytes", std::make_shared<DataTypeUInt64>(), "The part of `passive_bytes` in file segments with a range larger than `boundary_alignment`"));
+            "large_segments_passive_bytes", make_intrusive<DataTypeUInt64>(), "The part of `passive_bytes` in file segments with a range larger than `boundary_alignment`"));
     result.add(
         ColumnDescription(
-            "large_segments_idle_bytes", std::make_shared<DataTypeUInt64>(), "The part of `idle_bytes` in file segments with a range larger than `boundary_alignment`"));
-    const auto map_type = std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeUInt64>());
+            "large_segments_idle_bytes", make_intrusive<DataTypeUInt64>(), "The part of `idle_bytes` in file segments with a range larger than `boundary_alignment`"));
+    const auto map_type = make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeUInt64>());
     result.add(
         ColumnDescription(
             "file_segments_by_size", map_type, "The number of file segments by the size of their range. The key is the inclusive upper bound of the size bucket in bytes, or `inf`. Temporary data is not counted"));

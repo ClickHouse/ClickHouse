@@ -13,6 +13,7 @@
 #include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Core/SettingsEnums.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -259,6 +260,8 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
         {
             /// Use the same mode as InterpreterCreateQuery uses during RESTORE.
             normalizeTimeSeriesDefinition(query, global_context, LoadingStrictnessLevel::RESTORE, /*is_restore_from_backup=*/true);
+            /// Compare as stored: a definition of version 0 is stored without `version`, which the normalization appends.
+            removeTimeSeriesVersionIfZero(query);
         };
         normalize_time_series(*query1);
         normalize_time_series(*query2);

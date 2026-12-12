@@ -187,7 +187,7 @@ public:
     }
 
     AggregateFunctionMap(AggregateFunctionPtr nested, const DataTypes & types)
-        : Base(types, nested->getParameters(), std::make_shared<DataTypeMap>(DataTypes{getKeyType(types, nested), nested->getResultType()}))
+        : Base(types, nested->getParameters(), make_intrusive<DataTypeMap>(DataTypes{getKeyType(types, nested), nested->getResultType()}))
         , nested_func(nested), arguments_num(types.size())
     {
         key_type = getKeyType(types, nested_func);
@@ -647,7 +647,7 @@ public:
         const auto * map_type = arguments.size() == 1 ? checkAndGetDataType<DataTypeMap>(arguments[0].get()) : nullptr;
         if (map_type)
         {
-            arguments[0] = std::make_shared<DataTypeMap>(map_type->getKeyType(), converted_nested_arguments[0]);
+            arguments[0] = make_intrusive<DataTypeMap>(map_type->getKeyType(), converted_nested_arguments[0]);
             return;
         }
 
@@ -657,12 +657,12 @@ public:
             DataTypes arrays = *value_arrays;
             chassert(arrays.size() == converted_nested_arguments.size() + 1);
             for (size_t i = 0; i < converted_nested_arguments.size(); ++i)
-                arrays[i + 1] = std::make_shared<DataTypeArray>(converted_nested_arguments[i]);
+                arrays[i + 1] = make_intrusive<DataTypeArray>(converted_nested_arguments[i]);
 
             if (const auto * tuple_type = checkAndGetDataType<DataTypeTuple>(arguments[0].get()))
                 arguments[0] = tuple_type->hasExplicitNames()
-                    ? std::make_shared<DataTypeTuple>(arrays, tuple_type->getElementNames())
-                    : std::make_shared<DataTypeTuple>(arrays);
+                    ? make_intrusive<DataTypeTuple>(arrays, tuple_type->getElementNames())
+                    : make_intrusive<DataTypeTuple>(arrays);
             else
                 arguments = std::move(arrays);
             return;

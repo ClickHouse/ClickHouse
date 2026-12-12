@@ -95,7 +95,7 @@ GroupLimitSpillLayout::GroupLimitSpillLayout(
 
     if (attach_arrival_numbers)
     {
-        auto type = std::make_shared<DataTypeUInt64>();
+        auto type = make_intrusive<DataTypeUInt64>();
         const auto name = uniqueColumnName(input, ARRIVAL_NUMBER_COLUMN_NAME);
         input.insert({type->createColumn(), type, name});
         arrival_number_sort_description.emplace_back(name, 1, 1);
@@ -105,7 +105,7 @@ GroupLimitSpillLayout::GroupLimitSpillLayout(
     Block seen;
     if (key_representation == SpillKeyRepresentation::Hash128)
     {
-        auto type = std::make_shared<DataTypeUInt128>();
+        auto type = make_intrusive<DataTypeUInt128>();
         input.insert({type->createColumn(), type, uniqueColumnName(input, FINGERPRINT_COLUMN_NAME)});
         seen.insert(input.getByPosition(input.columns() - 1));
     }

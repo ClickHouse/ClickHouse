@@ -76,7 +76,7 @@ public:
         }
 
         /// Always return Array(Float64)
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
     }
 
     static constexpr size_t MAX_AUTOCORRELATION_OPERATIONS = 100'000'000;

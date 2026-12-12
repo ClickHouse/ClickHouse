@@ -68,7 +68,7 @@ IColumn::Versions & addDataVersionForColumn(Block & block, const String & column
         return getColumnUInt64Data(block, data_version_name);
 
     ColumnWithTypeAndName column;
-    column.type = std::make_shared<DataTypeUInt64>();
+    column.type = make_intrusive<DataTypeUInt64>();
     column.column = ColumnUInt64::create(num_rows, data_version);
     column.name = data_version_name;
 

@@ -34,7 +34,7 @@ scope_guard EnabledRoles::subscribeForChanges(const OnChangeHandler & handler) c
 }
 
 
-void EnabledRoles::setRolesInfo(const std::shared_ptr<const EnabledRolesInfo> & info_, scope_guard * notifications)
+void EnabledRoles::setRolesInfo(const std::shared_ptr<const EnabledRolesInfo> & info_, Notifications & notifications)
 {
     {
         std::lock_guard lock{info_mutex};
@@ -44,21 +44,21 @@ void EnabledRoles::setRolesInfo(const std::shared_ptr<const EnabledRolesInfo> & 
         info = info_;
     }
 
-    if (notifications)
+    std::vector<OnChangeHandler> handlers_to_notify;
     {
-        std::vector<OnChangeHandler> handlers_to_notify;
-        {
-            std::lock_guard lock{handlers->mutex};
-            boost::range::copy(handlers->list, std::back_inserter(handlers_to_notify));
-        }
-
-        notifications->join(scope_guard(
-            [my_info = info, my_handlers_to_notify = std::move(handlers_to_notify)]
-            {
-                for (const auto & handler : my_handlers_to_notify)
-                    handler(my_info);
-            }));
+        std::lock_guard lock{handlers->mutex};
+        boost::range::copy(handlers->list, std::back_inserter(handlers_to_notify));
     }
+
+    if (handlers_to_notify.empty())
+        return;
+
+    notifications.emplace_back(
+        [my_info = info, my_handlers_to_notify = std::move(handlers_to_notify)]
+        {
+            for (const auto & handler : my_handlers_to_notify)
+                handler(my_info);
+        });
 }
 
 }
