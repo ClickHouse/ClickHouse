@@ -1,0 +1,143 @@
+-- With `group_by_use_nulls`, if an argument of a lambda as it is written is `untuple(tuple(e_1, ..., e_n))`, only the element
+-- that the body uses before the aggregation is resolved again, as it is before the aggregation. An alias of a single
+-- expression is such an element too. A named `APPLY` lambda keeps the aliases of the other elements when the element uses them.
+
+SET enable_analyzer = 1;
+SET group_by_use_nulls = 1;
+
+SELECT 'an alias of a single expression as an element';
+WITH number AS n, ((x, y) -> sum(x) + y) AS f
+SELECT f(untuple((n, toUInt64(if(isNullable(number), '1', 'invalid'))))) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH n AS m, number AS n, ((x, y) -> sum(x) + y) AS f
+SELECT f(untuple((m, toUInt64(if(isNullable(number), '1', 'invalid'))))) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH number AS n, ((x, y) -> sum(x) + y) AS f
+SELECT f(* REPLACE (untuple((n, toUInt64(if(isNullable(number), '1', 'invalid')))) AS number)) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y) -> sum(x) + y) AS f
+SELECT f(untuple((number + 1 AS a, toUInt64(if(isNullable(a), '1', 'invalid'))))) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+
+SELECT 'an alias of another element in a named APPLY lambda';
+WITH 1000 AS a, ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + 10)), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + 10)), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+
+SELECT 'an alias of another element that the element does not use in a named APPLY lambda';
+WITH ((x, y) -> sum(x) + y) AS f
+SELECT f(* APPLY (n -> untuple((n, toUInt64(if(isNullable(n), '1', 'invalid')) AS a)), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y) -> sum(x) + y) AS f
+SELECT f(* APPLY (n -> untuple((n, toUInt64(if(isNullable(n) AS b, '1', 'invalid')))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL;
+WITH ((x, y, z) -> sum(x) + y) AS f
+SELECT f(* APPLY (n -> untuple((n, toUInt64(if(isNullable(n), '1', 'invalid')), n + 1 AS c)), 'p_')) AS r
+FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL;
+WITH ((x, y) -> sum(x) + y) AS f
+SELECT f(* APPLY (n -> untuple((n, toUInt64(if(isNullable(n), '1', 'invalid')) AS a)), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+
+SELECT 'only the aliases of other elements that the element uses are kept in a named APPLY lambda';
+WITH ((x, y, z) -> sum(y) + z) AS f
+SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + 10, toUInt64(if(isNullable(n), '1', 'invalid')))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y, z) -> sum(y) + z) AS f
+SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + 10, toUInt64(if(isNullable(n), '1', 'invalid')))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+WITH ((x, y, z, w) -> sum(z) + w) AS f
+SELECT f(* APPLY (n -> untuple((n AS b, b + 1 AS a, a + 10, toUInt64(if(isNullable(n), '1', 'invalid')))), 'p_')) AS r
+FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL;
+
+SELECT 'an alias of another element used in a nested scope or through a matcher in a named APPLY lambda';
+WITH 1000 AS a, ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + (SELECT 10 AS a))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + (SELECT 10 AS a))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH 1000 AS a, ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + arraySum(arrayMap(z -> (z AS a), [10])))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH tuple(1000) AS a, ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((tuple(n + 1) AS a, plus(a.*, 10))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH tuple(1000) AS a, ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((tuple(n + 1) AS a, plus(a.*, 10))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+
+SELECT 'a name of a function or a name hidden in a nested scope is not a reference to an alias of another element';
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((toUInt64(if(isNullable(n), '1', 'invalid')) AS plus, n + 1)), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((toUInt64(if(isNullable(n), '1', 'invalid')) AS plus, n + 1)), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((toUInt64(if(isNullable(n), '1', 'invalid')) AS a, arrayMap(a -> a + 1, [n])[1])), 'p_')) AS r
+FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL;
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((toUInt64(if(isNullable(n), '1', 'invalid')) AS a, n + (SELECT 1 AS a, a + 1).2)), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+
+SELECT 'an alias of a lambda in another element of a named APPLY lambda';
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((arrayMap((z -> z + n) AS g, [n]), g(10))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((arrayMap((z -> z + n) AS g, [n]), arrayMap(g, [10])[1])), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((arrayMap((z -> z + n) AS g, [toUInt64(if(isNullable(n), '1', 'invalid'))]), g(10))), 'p_')) AS r
+FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL;
+
+SELECT 'a call of a lambda as an element of untuple';
+WITH (x -> x) AS identity2, ((x, y) -> sum(x) + y) AS f
+SELECT f(untuple((identity2(number), toUInt64(if(isNullable(number), '1', 'invalid'))))) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH (x -> x) AS identity2, ((x, y) -> sum(x) + y) AS f
+SELECT f(untuple((identity2(number), toUInt64(if(isNullable(number), '1', 'invalid'))))) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+WITH (x -> untuple((x, x))) AS twice, ((x, y, z) -> sum(x) + y) AS f
+SELECT f(untuple((twice(number), toUInt64(if(isNullable(number), '1', '2'))))) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+
+SELECT 'an alias defined inside of a nested lambda in a named APPLY lambda';
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((toUInt64(if(isNullable(n), '1', 'invalid')) AS a, arrayMap(z -> ((z AS a) + a), [n])[1])), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((toUInt64(if(isNullable(n), '1', 'invalid')) AS a, arrayMap(z -> ((z AS a) + a), [n])[1])), 'p_')) AS r
+FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+
+SELECT 'an alias of an alias of a lambda in a named APPLY lambda';
+WITH (z -> z + 1000) AS h, ((x, y, z) -> sum(z)) AS f
+SELECT f(* APPLY (n -> untuple((arrayMap((z -> z + n) AS g, [n]), arrayMap(g AS h, [n]), h(10))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y, z) -> sum(z)) AS f
+SELECT f(* APPLY (n -> untuple((arrayMap((z -> z + n) AS g, [n]), arrayMap(g AS h, [n]), h(10))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL;
+
+SELECT 'a lambda with an array argument in another element of a named APPLY lambda';
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((arrayMap((z -> arrayMap(w -> w + n, z)[1]) AS g, [[n]]), g([10]))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+
+SELECT 'a call of an alias of a lambda as an element of untuple';
+WITH (x -> x) AS identity2, identity2 AS identity3, ((x, y) -> sum(x) + y) AS f
+SELECT f(untuple((identity3(number), toUInt64(if(isNullable(number), '1', 'invalid'))))) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH (x -> x) AS identity2, identity2 AS identity3, ((x, y) -> sum(x) + y) AS f
+SELECT f(untuple((identity3(number), toUInt64(if(isNullable(number), '1', 'invalid'))))) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+
+SELECT 'a list-form COLUMNS of lambda arguments';
+WITH ((a, b) -> sum(a) + b) AS f, ((x, y) -> f(COLUMNS(x, y))) AS g
+SELECT g(number, if(isNullable(number), number, toUInt64('invalid'))) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((a, b) -> sum(a) + b) AS f, ((x, y) -> f(COLUMNS(x, y))) AS g
+SELECT g(number, if(isNullable(number), number, toUInt64('invalid'))) AS r
+FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;

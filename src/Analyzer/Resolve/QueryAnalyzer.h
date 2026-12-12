@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -10,6 +11,7 @@
 #include <Analyzer/Resolve/IdentifierLookup.h>
 #include <Analyzer/Resolve/IdentifierResolver.h>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Joins.h>
 #include <Core/NamesAndTypes.h>
 
@@ -28,9 +30,13 @@ class QueryExpressionsAliasVisitor ;
 class QueryNode;
 class JoinNode;
 class ColumnNode;
+class FunctionNode;
 
 using ProjectionName = String;
 using ProjectionNames = std::vector<ProjectionName>;
+
+/// Resolves the argument of a lambda with the index and returns it.
+using ExpressionArgumentResolver = std::function<QueryTreeNodePtr(size_t argument_index)>;
 
 struct Settings;
 
@@ -268,7 +274,9 @@ private:
 
     QueryTreeNodesWithNames resolveQualifiedMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope);
 
-    QueryTreeNodesWithNames resolveUnqualifiedMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope);
+    /// If `only_column_identifier` is set, a list-form `COLUMNS` matcher resolves only the identifier with this index.
+    QueryTreeNodesWithNames resolveUnqualifiedMatcher(
+        QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope, std::optional<size_t> only_column_identifier = {});
 
     /// A matched column before the column transformers replaced it.
     struct MatchedColumnBeforeTransformers
@@ -286,16 +294,55 @@ private:
         const ProjectionNames & matched_projection_names,
         const IdentifierResolveScope & scope);
 
+    ProjectionNames resolveColumnTransformer(
+        const QueryTreeNodePtr & transformer,
+        const String & column_name,
+        QueryTreeNodePtr & node,
+        IdentifierResolveScope & scope,
+        ExpressionArgumentResolver resolve_node_before_aggregation = {},
+        const QueryTreeNodePtr & lambda_expression_with_aliases = {});
+
     ProjectionNames resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope);
 
     ProjectionName resolveWindow(QueryTreeNodePtr & window_node, IdentifierResolveScope & scope);
 
+    /// If `expression_with_aliases` is set, the aliases of the lambda are collected from it instead of the body.
     ProjectionNames resolveLambda(const QueryTreeNodePtr & lambda_node,
         const QueryTreeNodePtr & lambda_node_to_resolve,
         const QueryTreeNodes & lambda_arguments,
-        IdentifierResolveScope & scope);
+        IdentifierResolveScope & scope,
+        const QueryTreeNodePtr & expression_with_aliases = {});
 
-    ProjectionNames resolveFunction(QueryTreeNodePtr & function_node, IdentifierResolveScope & scope, bool allow_niladic_functions = true);
+    struct ArgumentsAsWritten;
+
+    static std::shared_ptr<ArgumentsAsWritten> keepArgumentsAsWritten(const FunctionNode & function_node);
+
+    void setExpressionArgumentResolver(
+        IdentifierResolveScope & lambda_scope,
+        const ExpressionArgumentResolver * resolve_argument_before_aggregation,
+        const std::shared_ptr<ArgumentsAsWritten> & arguments_as_written,
+        IdentifierResolveScope & scope,
+        bool allow_niladic_functions);
+
+    static void replaceArgumentsWithResolvedBeforeAggregation(
+        FunctionNode & function_node, const ExpressionArgumentResolver & resolve_argument_before_aggregation);
+
+    std::optional<ProjectionNames> tryResolveLogicalFunctionWithEarlyShortCircuit(
+        QueryTreeNodePtr & node, const String & function_name, IdentifierResolveScope & scope, bool allow_niladic_functions);
+
+    QueryTreeNodePtr tryResolveExpressionArgumentBeforeAggregation(
+        const IdentifierLookup & identifier_lookup, IdentifierResolveScope & lambda_scope, const IdentifierResolveScope & scope_of_use);
+
+    static void convertGroupByKeyToNullableAfterAggregation(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
+
+    void resolveColumnExpression(ColumnNode & column_node, IdentifierResolveScope & scope);
+
+    /// `resolve_argument_before_aggregation` is for the arguments that are already resolved, as they are after the aggregation.
+    ProjectionNames resolveFunction(
+        QueryTreeNodePtr & function_node,
+        IdentifierResolveScope & scope,
+        bool allow_niladic_functions = true,
+        const ExpressionArgumentResolver * resolve_argument_before_aggregation = nullptr);
 
     ProjectionNames resolveExpressionNode(
         QueryTreeNodePtr & node,
@@ -306,19 +353,27 @@ private:
         bool allow_niladic_functions = true,
         bool is_top_level_projection = false);
 
-    ProjectionNames resolveExpressionNodeList(QueryTreeNodePtr & node_list, IdentifierResolveScope & scope, bool allow_lambda_expression, bool allow_table_expression, bool allow_niladic_functions = true, bool is_top_level_projection = false);
+    /// `expanded_sizes` gets, for every node of the list, the number of nodes it is resolved into.
+    /// `matched_columns` gets, for every node of the list, what `resolveMatcher` records if the node is a matcher, see `matched_column_of_matcher_nodes`.
+    ProjectionNames resolveExpressionNodeList(
+        QueryTreeNodePtr & node_list,
+        IdentifierResolveScope & scope,
+        bool allow_lambda_expression,
+        bool allow_table_expression,
+        bool allow_niladic_functions = true,
+        bool is_top_level_projection = false,
+        VectorWithMemoryTracking<size_t> * expanded_sizes = nullptr,
+        VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> * matched_columns = nullptr);
 
     ProjectionNames resolveSortNodeList(QueryTreeNodePtr & sort_node_list, IdentifierResolveScope & scope);
 
     void validateSortingKeyType(const DataTypePtr & sorting_key_type, const IdentifierResolveScope & scope) const;
 
+    void registerNullableGroupByKeys(const QueryTreeNodes & group_by_keys, IdentifierResolveScope & scope);
+
     void resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types);
 
     void validateGroupByKeyType(const DataTypePtr & group_by_key_type, const IdentifierResolveScope & scope) const;
-
-    /// With `group_by_use_nulls`, replaces the GROUP BY keys converted to Nullable inside an expression that is
-    /// an argument of an aggregate or `grouping` function, or a part of the argument, with the original keys.
-    static void restoreNullableGroupByKeysInAggregateFunctionArgument(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
 
     void resolveInterpolateColumnsNodeList(QueryTreeNodePtr & interpolate_node_list, IdentifierResolveScope & scope);
 
@@ -404,6 +459,55 @@ private:
 
     /// Subquery counter
     size_t subquery_counter = 1;
+
+    /** A matcher that is an argument of a lambda is resolved into several arguments of the lambda. With `group_by_use_nulls`,
+      * an argument can be resolved again, as it is before the aggregation, see `tryResolveExpressionArgumentBeforeAggregation`.
+      * Then only the matched column that the argument is made of is resolved: the other columns can be valid only after
+      * the aggregation.
+      *
+      * If set, the next `resolveMatcher` records here, for every node the matcher is resolved into, the index of the matched
+      * column that the node is made of.
+      */
+    VectorWithMemoryTracking<size_t> * matched_column_of_matcher_nodes = nullptr;
+    /// What the next `resolveMatcher` resolves instead of all the matched columns.
+    struct MatchedNodeToResolve
+    {
+        /// Only the nodes made of the matched column with this index are resolved.
+        size_t column = 0;
+        /// The column is resolved into `nodes_count` nodes, and only the one with this index among them is needed.
+        size_t node = 0;
+        size_t nodes_count = 0;
+        /// Set by `resolveMatcher` if only the needed node is resolved, not all the nodes made of the column.
+        bool only_needed_node_is_resolved = false;
+    };
+
+    /// If set, the next `resolveMatcher` resolves only what is described here.
+    MatchedNodeToResolve * matched_node_to_resolve = nullptr;
+
+    /// The transformer that makes only the needed node of a matched column, see `MatchedNodeToResolve`, or the transformer itself.
+    /// If it is a lambda whose body is narrowed to the needed node, `lambda_expression_with_aliases` is set to its whole body,
+    /// from which the aliases of the lambda are collected, see `resolveLambda`.
+    QueryTreeNodePtr tryGetTransformerOfNeededNode(
+        const QueryTreeNodePtr & transformer,
+        const String & column_name,
+        bool is_last_transformer,
+        MatchedNodeToResolve * node_to_resolve,
+        QueryTreeNodePtr & lambda_expression_with_aliases,
+        IdentifierResolveScope & scope);
+
+    /// Whether the function is replaced with the body of a lambda: of a lambda with this name in the scope,
+    /// or of a SQL user defined function, as `resolveFunction` does.
+    bool isLambdaCall(const FunctionNode & function_node, IdentifierResolveScope & scope);
+
+    /** `untuple(tuple(e_1, ..., e_n))` is resolved into the nodes of `e_1`, ..., `e_n`. Returns the element `e_k` as it is written,
+      * or nullptr if the expression is not such a call, or its nodes may not correspond to the elements one to one.
+      */
+    QueryTreeNodePtr tryGetUntupledElementAsWritten(
+        const QueryTreeNodePtr & expression, size_t element_index, size_t expanded_size, IdentifierResolveScope & scope);
+
+    /// Whether the expression as it is written is certainly resolved into exactly one node: it is not a matcher,
+    /// `untuple`, a call of a lambda, or an alias of any of them.
+    bool isResolvedIntoOneNode(const QueryTreeNodePtr & expression, IdentifierResolveScope & scope);
 
     /// Global expression node to projection name map
     std::unordered_map<QueryTreeNodePtr, ProjectionName> node_to_projection_name;
