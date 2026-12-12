@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Functions/FunctionsLogical.h>
 #include <Functions/IFunction.h>
 #include <IO/Operators.h>
 #include <Interpreters/ActionsDAG.h>
@@ -395,7 +396,7 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
     while (filter->type == ActionsDAG::ActionType::ALIAS)
         filter = filter->children.at(0);
 
-    if (filter->type != ActionsDAG::ActionType::FUNCTION || filter->function_base->getName() != "and")
+    if (filter->type != ActionsDAG::ActionType::FUNCTION || filter->function_base->getName() != FunctionAnd::name)
         return {};
 
     /// Non-trivial atoms from left to right.
@@ -425,12 +426,54 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
     return splitSingleAndFilter(dag, atoms.front());
 }
 
+/// Combine `AND` conditions only if each can safely run on rows an earlier filter would discard.
+/// For example, `number % 17` is safe on zero, but `intDiv(10, number)` needs a filter that excludes zero.
+static bool canCombineRemainingAndFilters(const ActionsDAG & dag)
+{
+    for (const auto & node : dag.getNodes())
+    {
+        if (node.type == ActionsDAG::ActionType::ARRAY_JOIN || node.type == ActionsDAG::ActionType::PLACEHOLDER)
+            return false;
+        if (node.result_type && WhichDataType(node.result_type).isFunction())
+            return false;
+        if (node.type != ActionsDAG::ActionType::FUNCTION || node.column)
+            continue;
+
+        const auto & function = *node.function_base;
+        if (function.isStateful() || function.hasObservableSideEffects() || !function.isDeterministicInScopeOfQuery())
+            return false;
+
+        if (function.getName() == FunctionAnd::name)
+        {
+            for (const auto * child : node.children)
+                if (!isNativeNumber(removeNullable(child->result_type)))
+                    return false;
+            continue;
+        }
+
+        DataTypesWithConstInfo arguments;
+        arguments.reserve(node.children.size());
+        for (const auto * child : node.children)
+            arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
+        if (function.canThrow(arguments))
+            return false;
+    }
+    return true;
+}
+
 static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters(ActionsDAG & dag, const std::string & filter_name, bool reorder)
 {
+    /// Each split copies the remaining DAG, so splitting every condition takes quadratic time.
+    /// Keep a few filters to discard rows early, then check once whether the rest can run together.
+    constexpr size_t max_split_atoms = 8;
     VectorWithMemoryTracking<ActionsAndName> res;
 
     while (auto condition = trySplitSingleAndFilter(dag, filter_name, reorder))
+    {
         res.push_back(std::move(*condition));
+        if (res.size() == max_split_atoms && canCombineRemainingAndFilters(dag))
+            break;
+    }
 
     return res;
 }
