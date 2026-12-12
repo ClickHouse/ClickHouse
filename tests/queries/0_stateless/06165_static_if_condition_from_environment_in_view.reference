@@ -1,0 +1,12 @@
+-- A view
+a	UInt64
+b	String
+c	UInt16
+1000	text	1000
+-- A table created from a query
+a	UInt64
+b	String
+c	UInt16
+1000	text	1000
+-- The table function
+1000	UInt64	text	String

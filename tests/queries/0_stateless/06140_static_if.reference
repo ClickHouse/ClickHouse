@@ -1,0 +1,84 @@
+-- The types of the expressions are not unified
+1	UInt8	text	String
+1	UInt8	1	UInt64
+-- NULL is false, Bool and Nullable conditions
+text	1	text	1	1
+-- The other expression is not analyzed
+1	2	3	4
+-- The chosen expression is analyzed
+-- The condition must be a constant
+-- Nested, with aliases, in a lambda
+b	b
+1	2
+2	4
+3	6
+text	String
+text	String
+[2,3]	['1!','2!']
+-- A comparison by the type of a column
+1
+1
+1	4999	10000
+-- The chosen comparison is used by the primary key
+1
+199
+-- Only the chosen aggregate function is calculated
+49995000	UInt64
+49995000	Nullable(Float64)
+Aggregates: sum(k)
+0	3334
+1	3333
+2	3333
+-- In a distributed query
+99990000	2
+-- In a view
+38890	UInt64
+-- In the expressions of a table, both expressions have to be valid
+1	x	2	UInt16
+2	x	3	UInt16
+-- A scalar subquery is executed while the query is analyzed, and the condition can use its result
+42	UInt8
+text	String
+42	UInt8
+text	String
+42	UInt8	42	UInt8
+42	UInt8
+1	42	UInt8
+42	UInt8	text	String
+42	UInt8
+-- Also the type of an expression or of a column that is calculated from its result
+42	UInt8
+42	UInt8
+42	UInt8
+42	UInt8
+42	UInt8
+[2,3]
+a!	Nullable(String)
+42	UInt8
+1	1
+2	1
+3	1
+-- A logical expression with an early short circuit has the type of the chosen expression
+Nullable(UInt8)	UInt8	Nullable(UInt8)
+Nullable(UInt8)	UInt8
+-- If the query is analyzed without execution, a scalar subquery is not executed, and `staticIf` cannot be used along with it
+-- All the indirect ways as well: there is a subquery that is not executed
+-- It is not tracked what the condition is calculated from: a subquery elsewhere in the query is the same, in any order
+-- A subquery in the expression that is not chosen is not analyzed; a subquery of IN and an argument of a table function do not have placeholders
+x	UInt8
+42	UInt8
+x	UInt8
+42	UInt8
+-- A query that is executed has both
+1	42	UInt8
+42	text	String
+-- A subquery in the chosen expression, and a condition on the type of a column of a subquery
+42	Nullable(UInt8)
+2	UInt16
+-- The structure of a view and of a table created from a query is of the chosen expression
+x	UInt8
+y	String
+42	UInt8	text	String
+x	UInt8
+y	UInt8
+42	42

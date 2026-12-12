@@ -1,0 +1,17 @@
+-- The query that is executed
+1000	UInt64
+42	UInt64
+1000	UInt64
+1000	UInt64
+42	42	Nullable(UInt16)
+1000	UInt64
+-- The structure of a table created from a query
+-- The structure of a view, of the table function, of a materialized view
+-- A materialized view with a target table: nothing can be inserted through it with a wrong type
+0
+-- In the other order: the subquery is in the argument that looks unreachable
+-- An argument that is invalid for another reason is still allowed, and `staticIf` without a subquery is not restricted
+x	UInt64
+y	UInt16
+z	UInt8
+1000	1000	42
