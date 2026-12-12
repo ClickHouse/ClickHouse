@@ -131,7 +131,7 @@ public:
 
     String getName() const override { return "estimateCompressionRatio"; }
 
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeFloat64>(); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeFloat64>(); }
 
     bool allocatesMemoryInArena() const override { return false; }
 

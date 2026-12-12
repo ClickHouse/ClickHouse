@@ -70,13 +70,13 @@ $CLICKHOUSE_CLIENT --user "${user}" --multiquery --query "
     SELECT dictGet(dict_collection_name, 'v', 1);" 2>&1 | grep -o -F 'There is no named collection `${dictionary.comment}`' | head -1
 
 echo '--- An argument that overrides a key of a named collection'
-# The user may use the collection but may not see its secrets, and a reference to them is not a way to read them.
+# An argument that overrides a key requires the grant to see the secrets, and even then a reference to them is not a way to read them.
 $CLICKHOUSE_CLIENT --multiquery --query "
     CREATE USER ${source_user} IDENTIFIED WITH plaintext_password BY 'The text of the password';
     CREATE NAMED COLLECTION ${nc_secret} AS
         host = 'localhost', port = ${CLICKHOUSE_PORT_TCP}, user = '${source_user}',
         password = 'The text of the password', db = 'system';
-    GRANT NAMED COLLECTION ON ${nc_secret} TO ${user};"
+    GRANT NAMED COLLECTION, SHOW NAMED COLLECTIONS SECRETS ON ${nc_secret} TO ${user};"
 $CLICKHOUSE_CLIENT --user "${user}" --multiquery --query "
     CREATE DICTIONARY dict_override (k UInt64, v String) PRIMARY KEY k
         SOURCE(CLICKHOUSE(NAME ${nc_secret} QUERY 'SELECT 1 AS k, ''\${password}'' AS v'))

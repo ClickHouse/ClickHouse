@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 
 #include <Common/Scheduler/CPULeaseAllocation.h>
-#include <Common/Scheduler/CPUSlotsAllocation.h>
 #include <Common/Scheduler/Nodes/TimeShared/RequestQueue.h>
 #include <Common/Scheduler/Nodes/TimeShared/SemaphoreConstraint.h>
 #include <Common/Scheduler/Nodes/TimeShared/TimeSharedScheduler.h>
@@ -9,7 +8,6 @@
 #include <Common/setThreadName.h>
 
 #include <chrono>
-#include <cstdlib>
 #include <future>
 #include <thread>
 
@@ -221,52 +219,6 @@ TEST(SchedulerCPULeaseAllocation, GrantResumesPreemptedThreadWhileOtherIsParked)
     master_slot.reset();
     worker_slot.reset();
     allocation->free();
-    scheduler.stop();
-}
-
-/// Same as above for `CPUSlotsAllocation`
-TEST(SchedulerCPUSlotsAllocation, GrantFailsAllocationIfNextQueueIsPurged)
-{
-    TimeSharedScheduler scheduler;
-    auto master_queue = std::make_shared<RequestQueue>(scheduler.event_queue, SchedulerNodeInfo{});
-    master_queue->basename = "master";
-    scheduler.attachChild(master_queue);
-    RequestQueue worker_queue(scheduler.event_queue, SchedulerNodeInfo{});
-    worker_queue.purgeQueue();
-    scheduler.start(ThreadName::TEST_SCHEDULER);
-
-    ResourceLink master_link;
-    master_link.queue = master_queue.get();
-    ResourceLink worker_link;
-    worker_link.queue = &worker_queue;
-    auto allocation = std::make_shared<CPUSlotsAllocation>(/*master_slots=*/ 1, /*worker_slots=*/ 1, master_link, worker_link);
-
-    // The granted master slot may be acquired before the allocation fails
-    std::vector<AcquiredSlotPtr> slots;
-    auto acquire = std::async(std::launch::async, [&]
-    {
-        try
-        {
-            while (true)
-                slots.push_back(allocation->acquire());
-        }
-        catch (const Exception & e)
-        {
-            return e.code();
-        }
-    });
-    if (acquire.wait_for(std::chrono::seconds(30)) != std::future_status::ready)
-    {
-        // The allocation is stranded: the waiting thread and the destructor of the allocation would wait forever
-        ADD_FAILURE() << "The allocation neither failed nor granted all slots";
-        std::abort();
-    }
-    EXPECT_EQ(acquire.get(), ErrorCodes::RESOURCE_ACCESS_DENIED);
-    EXPECT_LE(slots.size(), 1u);
-    EXPECT_TRUE(schedulerIsAlive(scheduler));
-
-    slots.clear();
-    allocation.reset();
     scheduler.stop();
 }
 

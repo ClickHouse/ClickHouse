@@ -3252,6 +3252,9 @@ This two-stage search reads fewer bytes than a normal full-precision scan at the
 For `Array(Int8)` and `Array(UInt8)` columns, the `int8` method and the `prefix` method with format `int8` are not supported.
 
 The codec can only be set in `CREATE TABLE`, it cannot be added, removed, or changed through `ALTER TABLE`, including with `ADD COLUMN ... CODEC(Quantized(...))`.
+Only tables of the `MergeTree` family store the codes.
+Since version 26.12, other table engines that store data, such as `Memory`, `StripeLog` or `File`, refuse the codec.
+`Log`, `TinyLog` and `Buffer` refuse it since version 26.11.
 It cannot be chained with any other codec (not even an encryption codec such as `AES_128_GCM_SIV`).
 For more details, see [Vector search with quantized codecs](/reference/engines/table-engines/mergetree-family/annindexes#vector-search-with-quantized-codecs).
 
@@ -3620,6 +3623,12 @@ ALTER TABLE MODIFY SQL SECURITY { DEFINER | INVOKER | NONE } [DEFINER = { user |
 
 A `DEFINER` that is not the current user requires the `SET DEFINER` grant on that user, both when the view is created and with `MODIFY SQL SECURITY`.
 To change the query of a `SQL SECURITY DEFINER` or `SQL SECURITY NONE` view with [`ALTER TABLE ... MODIFY QUERY`](/reference/statements/alter/view#required-privileges), the same grants are necessary as to declare its SQL security.
+
+Since version 26.10, a normal view with `SQL SECURITY DEFINER` or `SQL SECURITY NONE` is read in full if it does more than select stored columns from one `MergeTree` table.
+For example, a view with `FINAL`, `GROUP BY`, or a computed column is read in full.
+Your query's conditions then apply to the result of the view, so the query can read much more data.
+Since version 26.10.5, the definer can query a `SQL SECURITY DEFINER` view without reading it in full, under some conditions.
+See [`sql_security_view_isolation`](/reference/settings/session-settings/other#sql_security_view_isolation) for the exact conditions and the workarounds.
 
 ### Examples {#examples}
 ```sql

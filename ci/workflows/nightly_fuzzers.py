@@ -1,4 +1,4 @@
-from praktika import Secret, Workflow
+from praktika import Job, Secret, Workflow
 
 from ci.defs.defs import (
     BASE_BRANCH,
@@ -6,9 +6,21 @@ from ci.defs.defs import (
     SECRETS,
     ArtifactConfigs,
     ArtifactNames,
+    BuildTypes,
     with_long_retention_tags,
 )
 from ci.defs.job_configs import JobConfigs
+
+# SQLancer, SQLancer++ and the data lake fuzzer (`tests/datalake_fuzzer`) run against two builds,
+# and the SQLLogic and SQLStorm suites against the release one:
+#   * arm_release      - the wrong-result hunt. A sanitizer binary executes SQL
+#                        2-3x slower, so a release build explores several times
+#                        more generated SQL per hour. It is the same build the
+#                        libFuzzer job takes for its dictionary.
+#   * arm_asan_ubsan   - memory errors and UB reached through generated SQL.
+asan_ubsan_build_job = Job.Config.get_job(
+    JobConfigs.build_jobs, f"Build ({BuildTypes.ARM_ASAN_UBSAN})"
+).set_provides(ArtifactNames.CH_ARM_ASAN_UBSAN, reset=True)
 
 workflow = Workflow.Config(
     name="NightlyFuzzers",
@@ -32,11 +44,23 @@ workflow = Workflow.Config(
             if "arm_release" in j.name
         ],
         *JobConfigs.libfuzzer_jobs,
+        asan_ubsan_build_job,
+        *JobConfigs.sqlancer_master_jobs,
+        *JobConfigs.sqlancer_pp_jobs,
+        *JobConfigs.datalake_fuzzer_jobs,
+        # Fixed third-party SQL suites on the release build. They ran in every PR until
+        # 2026-11: over 30 days 1 of 5169 PR commits failed `SQLLogic test` and none failed
+        # `SQLStorm test`, while `SQLLogic test` took 92 minutes and ended the PR run in a
+        # quarter of the runs.
+        JobConfigs.sqllogic_test_master_job,
+        JobConfigs.sqlstorm_test_job,
     ],
     dockers=DOCKERS,
-    # `SLACK_WEBHOOK_CORE_QA` (the same webhook as NightlySQLancer) is used by
-    # ci/jobs/scripts/libfuzzer_notify.py to alert about failures that no shard has
-    # reported before, and about a shard that fuzzed nothing.
+    # `SLACK_WEBHOOK_CORE_QA` (#core-team-qa-alerts, the same webhook as NightlySchemaReplay
+    # in clickhouse-private) is used by ci/jobs/scripts/libfuzzer_notify.py and
+    # ci/jobs/scripts/sqlancer_notify.py to alert about failures that were not reported
+    # before, and about a libFuzzer shard that fuzzed nothing. The jobs run fine without
+    # it - the notifiers just print what they would have sent.
     secrets=[
         *SECRETS,
         Secret.Config(
@@ -63,6 +87,7 @@ workflow = Workflow.Config(
     enable_report=True,
     enable_cidb=True,
     cron_schedules=["13 3 * * *"],
+    pre_hooks=["python3 ./ci/jobs/scripts/workflow_hooks/store_data.py"],
 )
 
 WORKFLOWS = [
