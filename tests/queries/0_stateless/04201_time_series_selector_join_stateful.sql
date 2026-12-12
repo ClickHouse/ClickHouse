@@ -27,7 +27,7 @@ INSERT INTO prometheus (metric_name, tags, samples) VALUES
 -- (
 --     SELECT timeSeriesIdToGroup(id) AS group, timeSeriesSliceSortedArray(samples, toDateTime64(60, 3), toDateTime64(150, 3)) AS samples
 --     FROM samples_table
---     WHERE bucket >= toDateTime64(0, 3) AND bucket <= toDateTime64(150, 3)
+--     WHERE bucket >= toDateTime64(3600, 3) AND bucket <= toDateTime64(3600, 3)
 --       AND max_time >= toDateTime64(60, 3) AND min_time <= toDateTime64(150, 3)
 --       AND id IN (
 --         SELECT timeSeriesStoreTags(id, tags, '__name__', metric_name) FROM tags_table
@@ -39,7 +39,7 @@ INSERT INTO prometheus (metric_name, tags, samples) VALUES
 -- (
 --     SELECT timeSeriesIdToGroup(id) AS group, timeSeriesSliceSortedArray(samples, toDateTime64(60, 3), toDateTime64(150, 3)) AS samples
 --     FROM samples_table
---     WHERE bucket >= toDateTime64(0, 3) AND bucket <= toDateTime64(150, 3)
+--     WHERE bucket >= toDateTime64(3600, 3) AND bucket <= toDateTime64(3600, 3)
 --       AND max_time >= toDateTime64(60, 3) AND min_time <= toDateTime64(150, 3)
 --       AND id IN (
 --         SELECT timeSeriesStoreTags(id, tags, '__name__', metric_name) FROM tags_table
