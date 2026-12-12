@@ -467,9 +467,11 @@ MemoryWorker::MemoryWorker(
 #endif
     }
 
-    if (config.use_cgroup)
-    {
 #if defined(OS_LINUX)
+    /// Cgroup capacity also constrains a process whose resident memory is measured separately.
+    /// Keep the limit readers even when correction from cgroup usage is disabled, including
+    /// when dynamic adjustment is enabled later through a configuration reload.
+    {
         try
         {
             static constexpr uint64_t cgroups_memory_usage_tick_ms{50};
@@ -482,9 +484,12 @@ MemoryWorker::MemoryWorker(
                 (version == ICgroupsReader::CgroupsVersion::V1) ? "v1" : "v2");
 
             cgroups_reader = ICgroupsReader::createCgroupsReader(version, cgroup_path);
-            source = MemoryUsageSource::Cgroups;
-            if (rss_update_period_ms == 0)
-                rss_update_period_ms = cgroups_memory_usage_tick_ms;
+            if (config.use_cgroup)
+            {
+                source = MemoryUsageSource::Cgroups;
+                if (rss_update_period_ms == 0)
+                    rss_update_period_ms = cgroups_memory_usage_tick_ms;
+            }
 
             /// Open files for the cgroup memory limit so the dynamic hard-limit
             /// adjustment can read them cheaply on each tick. v1 and v2 use different
@@ -519,7 +524,8 @@ MemoryWorker::MemoryWorker(
                 }
             }
 
-            return;
+            if (config.use_cgroup)
+                return;
         }
         catch (...)
         {
@@ -536,16 +542,23 @@ MemoryWorker::MemoryWorker(
             cgroups_v2_lookup.reset();
             source = MemoryUsageSource::None;
         }
-#endif
     }
+#endif
 
 #if USE_JEMALLOC
-    static constexpr uint64_t jemalloc_memory_usage_tick_ms{100};
+    /// `stats.resident` also counts untouched pages of large allocations (for example zero-filled
+    /// columns), so it can be far above the process RSS.
+    if (!config.use_os_rss || !HAS_MEMORY_STATISTICS_OS)
+    {
+        static constexpr uint64_t jemalloc_memory_usage_tick_ms{100};
 
-    source = MemoryUsageSource::Jemalloc;
-    if (rss_update_period_ms == 0)
-        rss_update_period_ms = jemalloc_memory_usage_tick_ms;
-#elif HAS_MEMORY_STATISTICS_OS
+        source = MemoryUsageSource::Jemalloc;
+        if (rss_update_period_ms == 0)
+            rss_update_period_ms = jemalloc_memory_usage_tick_ms;
+        return;
+    }
+#endif
+#if HAS_MEMORY_STATISTICS_OS
     static constexpr uint64_t os_memory_usage_tick_ms{100};
 
     os_memory_statistics = std::make_unique<MemoryStatisticsOS>();
@@ -649,7 +662,8 @@ bool MemoryWorker::lookUpCgroupsV2MemoryFiles()
                 *dir, cgroups_v2_lookup->dir.value_or(""));
         else
             LOG_INFO(log, "No cgroup has memory.current anymore (was '{}'), reading the resident memory from {} instead",
-                cgroups_v2_lookup->dir.value_or(""), USE_JEMALLOC ? "jemalloc" : "the OS");
+                cgroups_v2_lookup->dir.value_or(""),
+                source == MemoryUsageSource::OS || (source == MemoryUsageSource::Cgroups && !USE_JEMALLOC) ? "the OS" : "jemalloc");
     }
     cgroups_v2_lookup->dir = std::move(dir);
     cgroups_v2_lookup->reopen = false;
@@ -749,7 +763,14 @@ MemoryWorker::MemoryUsage MemoryWorker::getMemoryUsage(bool log_error)
 #if HAS_MEMORY_STATISTICS_OS
             if (os_memory_statistics != nullptr)
             {
-                usage.resident = os_memory_statistics->get().resident;
+                const auto statistics = os_memory_statistics->get();
+#if defined(OS_LINUX)
+                /// `resident` also counts the pages of mapped files, for example of the files that `clickhouse-local`
+                /// reads with `mmap`. The kernel can reclaim them and the cgroup source does not count them, so skip them.
+                usage.resident = statistics.resident - statistics.shared;
+#else
+                usage.resident = statistics.resident;
+#endif
                 break;
             }
 #endif

@@ -455,6 +455,11 @@ void LocalServer::initialize(Poco::Util::Application & self)
     /// throw from a lazy read at the use site).
     validateClientConfiguration();
 
+    /// A local process normally shares its cgroup with the rest of the login session.
+    /// Keep explicit configuration, but do not charge that session's memory to this process by default.
+    if (!config().has("memory_worker_use_cgroup"))
+        config().setBool("memory_worker_use_cgroup", false);
+
     server_settings.loadSettingsFromConfig(config());
 
 #if USE_JEMALLOC
@@ -1766,6 +1771,7 @@ void LocalServer::processConfig()
             .correct_tracker = server_settings[ServerSetting::memory_worker_correct_memory_tracker],
             .decay_adjustment_period_ms = server_settings[ServerSetting::memory_worker_decay_adjustment_period_ms],
             .use_cgroup = server_settings[ServerSetting::memory_worker_use_cgroup],
+            .use_os_rss = true,
             .rss_speculative_reserve_ratio = server_settings[ServerSetting::memory_worker_rss_speculative_reserve_ratio],
             .dynamic_hard_limit_ratio = server_settings[ServerSetting::memory_worker_dynamic_hard_limit]
                 ? static_cast<double>(server_settings[ServerSetting::max_server_memory_usage_to_ram_ratio])
