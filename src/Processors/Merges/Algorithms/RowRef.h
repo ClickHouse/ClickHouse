@@ -9,7 +9,8 @@
 namespace DB
 {
 struct SortCursorImpl;
-struct SortCursor;
+template <bool nullable_sort_columns> struct GenericSortCursor;
+using SortCursor = GenericSortCursor<false>;
 }
 
 namespace DB::detail

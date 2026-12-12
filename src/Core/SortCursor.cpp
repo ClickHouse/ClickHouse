@@ -139,6 +139,10 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
         if (!result)
             initializeQueues<SimpleSortCursor>();
     }
+    else if (std::ranges::any_of(sort_description_types, [](const DataTypePtr & type) { return type->isNullable(); }))
+    {
+        initializeQueues<SortCursorWithNullable>();
+    }
     else
     {
         initializeQueues<SortCursor>();
