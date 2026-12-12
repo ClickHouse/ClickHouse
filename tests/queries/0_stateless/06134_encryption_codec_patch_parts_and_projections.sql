@@ -90,6 +90,7 @@ CREATE TABLE t_patch_type
     id UInt64,
     v String CODEC(LZ4, AES_128_GCM_SIV),
     w String CODEC(AES_128_GCM_SIV),
+    d UInt64 CODEC(FirstApplicable(Multiple(T64, LZ4, AES_128_GCM_SIV), ZSTD(3))),
     p Tuple(x String, y String),
     q Tuple(a String, z String),
     CODEC p.x (AES_128_GCM_SIV),
@@ -100,24 +101,25 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compre
          enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2',
          max_bytes_to_merge_at_max_space_in_pool = 1;
 
-INSERT INTO t_patch_type SELECT number, toString(number), toString(number), ('SECRET-' || toString(number % 10), 'Y'), ('A', 'SECRET-' || toString(number % 10)) FROM numbers(10000);
-UPDATE t_patch_type SET v = toString(id + 1000000), w = toString(id + 1000000), p = ('UPD-' || toString(id % 10), 'Y'), q = ('A', 'UPD-' || toString(id % 10)) WHERE id % 2 = 0;
-UPDATE t_patch_type SET v = toString(id + 2000000), w = toString(id + 2000000), p = ('UPD2-' || toString(id % 10), 'Y'), q = ('A', 'UPD2-' || toString(id % 10)) WHERE id % 3 = 0;
+INSERT INTO t_patch_type SELECT number, toString(number), toString(number), number, ('SECRET-' || toString(number % 10), 'Y'), ('A', 'SECRET-' || toString(number % 10)) FROM numbers(10000);
+UPDATE t_patch_type SET v = toString(id + 1000000), w = toString(id + 1000000), d = id + 1000000, p = ('UPD-' || toString(id % 10), 'Y'), q = ('A', 'UPD-' || toString(id % 10)) WHERE id % 2 = 0;
+UPDATE t_patch_type SET v = toString(id + 2000000), w = toString(id + 2000000), d = id + 2000000, p = ('UPD2-' || toString(id % 10), 'Y'), q = ('A', 'UPD2-' || toString(id % 10)) WHERE id % 3 = 0;
 
 -- The patches keep the `String` values: `FirstApplicable` is selected for `UInt64`, and `T64` does not apply to them.
--- They have no `p.z` and no `q.aa`.
+-- They have no `p.z` and no `q.aa`. `Dynamic` keeps the `UInt64` values in a stream of their type.
 ALTER TABLE t_patch_type MODIFY COLUMN v UInt64 CODEC(FirstApplicable(Multiple(T64, LZ4, AES_128_GCM_SIV), ZSTD(3)));
 ALTER TABLE t_patch_type MODIFY COLUMN w UInt64 CODEC(FirstApplicable(Multiple(T64, LZ4, AES_128_GCM_SIV)));
+ALTER TABLE t_patch_type MODIFY COLUMN d Dynamic CODEC(FirstApplicable(Multiple(T64, LZ4, AES_128_GCM_SIV), ZSTD(3)));
 ALTER TABLE t_patch_type MODIFY COLUMN p.x REMOVE CODEC;
 ALTER TABLE t_patch_type MODIFY COLUMN p Tuple(z String, y String);
 ALTER TABLE t_patch_type MODIFY COLUMN q Tuple(aa String, z String);
 ALTER TABLE t_patch_type MODIFY COLUMN p.z CODEC(AES_128_GCM_SIV), MODIFY COLUMN q.aa CODEC(ZSTD(1));
 
-OPTIMIZE TABLE t_patch_type PARTITION ID 'patch-e8cb9d1214edd29bde265c330070b7db-all' FINAL SETTINGS optimize_throw_if_noop = 1;
+OPTIMIZE TABLE t_patch_type PARTITION ID 'patch-98d0816e9cd49009f98d19018b24aabc-all' FINAL SETTINGS optimize_throw_if_noop = 1;
 
 SELECT column, min(notEmpty(codec_block_counts) AND arrayAll(k -> position(k, 'AES') > 0, mapKeys(codec_block_counts))) AS encrypted
 FROM mergeTreeCodecBlockCounts(currentDatabase(), t_patch_type)
-WHERE startsWith(part_name, 'patch-') AND column IN ('v', 'w', 'p')
+WHERE startsWith(part_name, 'patch-') AND column IN ('v', 'w', 'd', 'p')
 GROUP BY column ORDER BY column;
 
 -- `q.z` keeps its codec, the old `q.a` gets the one of `q.aa`.
@@ -125,7 +127,7 @@ SELECT arraySort(groupUniqArrayArray(mapKeys(codec_block_counts)))
 FROM mergeTreeCodecBlockCounts(currentDatabase(), t_patch_type)
 WHERE startsWith(part_name, 'patch-') AND column = 'q';
 
-SELECT count(), countIf(v >= 2000000), countIf(v >= 1000000 AND v < 2000000), sum(v), sum(w), countIf(p.y = 'Y'), countIf(q.z LIKE 'UPD2-%')
+SELECT count(), countIf(v >= 2000000), countIf(v >= 1000000 AND v < 2000000), sum(v), sum(w), sum(d.UInt64), countIf(p.y = 'Y'), countIf(q.z LIKE 'UPD2-%')
 FROM t_patch_type SETTINGS apply_patch_parts = 1;
 
 SELECT 'projections';

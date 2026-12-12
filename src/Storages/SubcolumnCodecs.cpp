@@ -130,6 +130,7 @@ bool isEncrypting(const ASTPtr & codec)
 
 /// `FirstApplicable` selects an alternative for the type of each stream, so for a part that keeps the values in another
 /// type, the alternatives are selected for the declared type: an encrypting one if any stream of that type gets one.
+/// The streams of `Dynamic` and `JSON` values have the types of the values, so otherwise the writer selects for them.
 ASTPtr selectForDeclaredType(const ASTPtr & codec, const DataTypePtr & declared_type)
 {
     if (!declared_type || !CompressionCodecFirstApplicable::isInChain(codec))
@@ -145,7 +146,9 @@ ASTPtr selectForDeclaredType(const ASTPtr & codec, const DataTypePtr & declared_
             selected = resolved;
     };
     declared_type->getDefaultSerialization()->enumerateStreams(callback, declared_type);
-    return selected ? selected : codec->clone();
+    if (!selected || (!isEncrypting(selected) && declared_type->hasDynamicStructure()))
+        return codec->clone();
+    return selected;
 }
 
 }

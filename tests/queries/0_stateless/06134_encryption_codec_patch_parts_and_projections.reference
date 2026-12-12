@@ -21,11 +21,12 @@ patch parts merged after a rename
 1	secret	1
 10000	6667
 patch parts merged after a type change
+d	1
 p	1
 v	1
 w	1
 ['AES_128_GCM_SIV','ZSTD(1)']
-10000	3334	3333	10050995000	10050995000	10000	3334
+10000	3334	3333	10050995000	10050995000	10050995000	10000	3334
 projections
 main	plain	0
 main	secret	1
