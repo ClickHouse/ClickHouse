@@ -299,11 +299,18 @@ inline __attribute__((always_inline)) bool dictionaryIndexForConstant(
     auto cast_type = target_type;
     value = castColumn({value, value_type_without_low_cardinality, ""}, target_type);
 
+    /// A String needle the cast accepted reached the dictionary zero-padded, which is how the
+    /// comparison pads it too, so nothing was lost. The round trip cannot tell that padding from a
+    /// zero byte of the needle's own, because a String and a FixedString meet as String.
+    const bool cast_only_padded = isString(removeNullable(value_type_without_low_cardinality))
+        && isFixedString(removeNullable(cast_type));
+
     if (value->isNullable())
     {
         /// A cast whose target is nullable declines a value it cannot represent by returning NULL,
         /// and the value under that NULL is the target type's default, which is some element's value.
-        if (value->isNullAt(0))
+        /// Only a padded String skips the round trip below, which checks other needles against that default.
+        if (cast_only_padded && value->isNullAt(0))
             return false;
 
         value = assert_cast<const ColumnNullable &>(*value).getNestedColumnPtr();
@@ -318,12 +325,6 @@ inline __attribute__((always_inline)) bool dictionaryIndexForConstant(
     /// not survive the cast equals no element, whichever slot its image happens to hit -- the default
     /// one, which holds its value whether or not any row references it, as much as any other -- so
     /// decline before looking it up.
-    /// A String needle the cast accepted reached the dictionary zero-padded, which is how the
-    /// comparison pads it too, so nothing was lost. The round trip cannot tell that padding from a
-    /// zero byte of the needle's own, because a String and a FixedString meet as String.
-    const bool cast_only_padded = isString(removeNullable(value_type_without_low_cardinality))
-        && isFixedString(removeNullable(cast_type));
-
     if (!cast_only_padded
         && !target_type->equals(*value_type_without_low_cardinality)
         && !targetTypeRepresentsValue(original_value, value_type_without_low_cardinality, value, cast_type))
