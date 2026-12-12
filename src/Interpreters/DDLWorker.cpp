@@ -1591,12 +1591,21 @@ void DDLWorker::markReplicasActive(bool reinitialized)
         ops.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(replicas_dir, host_id), "", -1));
         auto code = zookeeper->tryMulti(ops, res);
 
+        /// Another server's `cleanupStaleReplicas` can remove the empty replica dir after `createReplicaDirs`.
+        while (code == Coordination::Error::ZNONODE)
+        {
+            LOG_INFO(log, "Replica dir for host id {} was removed while marking it active, creating it again", host_id);
+            createReplicaDirs(zookeeper, {host_id});
+            code = zookeeper->tryMulti(ops, res);
+        }
+
         /// We have this tryMulti for a very weird edge case when it's related to localhost.
         /// Each replica may have a localhost as hostid and if we configured multiple replicas to add their
         /// localhosts to some clusters multiple of them may think that they must mark it as active.
         if (code != Coordination::Error::ZOK)
         {
             LOG_WARNING(log, "Cannot mark a replica active: active_path={}, active_id={}, code={}", active_path, active_id, Coordination::errorMessage(code));
+            continue;
         }
         else
         {
