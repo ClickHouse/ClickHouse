@@ -1162,6 +1162,7 @@ static void registerStorageSFTP(StorageFactory & factory)
         .supports_sort_order = true, // for partition by
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::SFTP,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
     },
     Documentation{

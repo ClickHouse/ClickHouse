@@ -1697,7 +1697,7 @@ The servers that queries can connect to are restricted with [remote_url_allow_ho
 - [sftpCluster table function](/reference/functions/table-functions/sftpCluster)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         sftpSecretArguments(0),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 #endif
 }

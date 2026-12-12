@@ -415,7 +415,7 @@ Every node of the cluster connects to the SFTP server, so the server must be rea
 - [sftp table function](/reference/functions/table-functions/sftp)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         sftpSecretArguments(1),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
 #endif
 
