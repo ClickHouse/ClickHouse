@@ -644,7 +644,10 @@ bool hintIsSameType(const IDataType & hint, const IDataType & type)
     if (type.isNullable() || type.lowCardinality() || WhichDataType(type).isArray() || WhichDataType(type).isTuple()
         || WhichDataType(type).isMap())
         return hint.getName() == type.getName();
-    return hint.hasCustomName() == type.hasCustomName();
+    /// Two custom-named types (`SimpleAggregateFunction(max, UInt8)` and `Bool`) can share an underlying type, so compare the names.
+    if (hint.hasCustomName() || type.hasCustomName())
+        return hint.getName() == type.getName();
+    return true;
 }
 
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)

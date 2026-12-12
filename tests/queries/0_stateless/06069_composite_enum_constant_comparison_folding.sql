@@ -47,3 +47,6 @@ INSERT INTO t_wrapped_ts SETTINGS input_format_values_deduce_templates_of_expres
 VALUES ([toDate32('2106-02-08')]); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT count() FROM t_wrapped_ts;
 DROP TABLE t_wrapped_ts;
+
+-- A custom-named element type is not treated as `Bool` just because both have custom names.
+SELECT toUInt8(t.1), t.1 = true FROM values('t Tuple(Bool, UInt16)', (CAST(2 AS SimpleAggregateFunction(max, UInt8)), toUInt8(1)));
