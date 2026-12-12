@@ -243,7 +243,7 @@ static std::optional<String> metadataPointerTargetName(const String & pointer_co
 }
 
 /// The version a metadata file name carries: `N` of `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
-static std::optional<Int32> tryGetMetadataFileVersion(const String & file_name)
+std::optional<Int32> tryGetMetadataFileVersion(const String & file_name)
 {
     String version_str;
     /// `vN.metadata.json` or `vN-<uuid>.metadata.json` (the latter is what
@@ -1537,6 +1537,17 @@ Poco::JSON::Object::Ptr deepCopy(const Poco::JSON::Object::Ptr & object)
     return result;
 }
 
+String getManifestListPathForWrite(const Poco::JSON::Object::Ptr & snapshot)
+{
+    if (!snapshot->has(f_manifest_list))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Writing to an Iceberg table is not supported when its snapshot {} lists its manifests in '{}' instead of a manifest list",
+            snapshot->getValue<Int64>(f_metadata_snapshot_id),
+            f_manifests);
+    return snapshot->getValue<String>(f_manifest_list);
+}
+
 static IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObjectImpl(
     const String & metadata_file_path,
     ObjectStoragePtr object_storage,
@@ -1668,7 +1679,7 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             return {fmt::format("decimal({}, {})", getDecimalPrecision(*type), getDecimalScale(*type)), true};
         case TypeIndex::Tuple:
         {
-            auto type_tuple = std::static_pointer_cast<const DataTypeTuple>(type);
+            auto type_tuple = boost::static_pointer_cast<const DataTypeTuple>(type);
             Poco::JSON::Object::Ptr result = new Poco::JSON::Object;
             result->set(Iceberg::f_type, "struct");
             Poco::JSON::Array::Ptr fields = new Poco::JSON::Array;
@@ -1693,7 +1704,7 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
         }
         case TypeIndex::Array:
         {
-            auto type_array = std::static_pointer_cast<const DataTypeArray>(type);
+            auto type_array = boost::static_pointer_cast<const DataTypeArray>(type);
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
             field->set(Iceberg::f_type, "list");
@@ -1705,7 +1716,7 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
         }
         case TypeIndex::Map:
         {
-            auto type_map = std::static_pointer_cast<const DataTypeMap>(type);
+            auto type_map = boost::static_pointer_cast<const DataTypeMap>(type);
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
             field->set(Iceberg::f_type, "map");
@@ -1720,7 +1731,7 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
         }
         case TypeIndex::Nullable:
         {
-            auto type_nullable = std::static_pointer_cast<const DataTypeNullable>(type);
+            auto type_nullable = boost::static_pointer_cast<const DataTypeNullable>(type);
             return {getIcebergType(type_nullable->getNestedType(), iter).first, false};
         }
         case TypeIndex::Variant:
@@ -1735,6 +1746,41 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             return {Iceberg::f_variant, false};
         default:
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported type for iceberg {}", type->getName());
+    }
+}
+
+bool canGetAvroType(const DataTypePtr & type)
+{
+    /// Must agree with `getAvroType`.
+    switch (type->getTypeId())
+    {
+        case TypeIndex::UInt8:
+        case TypeIndex::Int8:
+        case TypeIndex::UInt16:
+        case TypeIndex::Int16:
+        case TypeIndex::Int32:
+        case TypeIndex::Date:
+        case TypeIndex::Date32:
+        case TypeIndex::Time:
+        case TypeIndex::UInt32:
+        case TypeIndex::UInt64:
+        case TypeIndex::Int64:
+        case TypeIndex::DateTime:
+        case TypeIndex::Float32:
+        case TypeIndex::Float64:
+        case TypeIndex::String:
+        case TypeIndex::UUID:
+        case TypeIndex::Decimal32:
+        case TypeIndex::Decimal64:
+        case TypeIndex::Decimal128:
+        case TypeIndex::Decimal256:
+            return true;
+        case TypeIndex::DateTime64:
+            return getDecimalScale(*type) == 6;
+        case TypeIndex::Nullable:
+            return canGetAvroType(assert_cast<const DataTypeNullable &>(*type).getNestedType());
+        default:
+            return false;
     }
 }
 
@@ -1838,7 +1884,7 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id)
             /// Iceberg manifest partition fields backed by ClickHouse `Nullable(T)`
             /// must be encoded as an Avro `["null", T]` union so the manifest can
             /// distinguish NULL from the inner type's default value (issue #105852).
-            auto type_nullable = std::static_pointer_cast<const DataTypeNullable>(type);
+            auto type_nullable = boost::static_pointer_cast<const DataTypeNullable>(type);
             Poco::JSON::Array::Ptr union_array = new Poco::JSON::Array;
             union_array->add("null");
             union_array->add(getAvroType(type_nullable->getNestedType(), field_id));
@@ -2328,6 +2374,47 @@ CompressionMethod setMetadataCompressionCodecProperty(Poco::JSON::Object::Ptr me
     return compression_method;
 }
 
+Poco::JSON::Object::Ptr getDefaultPartitionSpec(const Poco::JSON::Object::Ptr & metadata)
+{
+    const auto specs = tryGetPartitionSpecs(metadata);
+    if (!specs)
+    {
+        if (tryGetInt32Value(metadata, f_format_version) == 1)
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Cannot resolve the partition spec of Iceberg table metadata: neither '{}' nor '{}' field is present",
+                f_partition_specs,
+                f_partition_spec);
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Cannot resolve the partition spec of Iceberg table metadata: '{}' field is missing",
+            f_partition_specs);
+    }
+
+    Int32 default_spec_id = 0;
+    if (metadata->has(f_partition_specs))
+    {
+        if (!metadata->has(f_default_spec_id))
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Cannot resolve the partition spec of Iceberg table metadata: '{}' field is missing",
+                f_default_spec_id);
+        default_spec_id = metadata->getValue<Int32>(f_default_spec_id);
+    }
+
+    for (UInt32 i = 0; i < specs->size(); ++i)
+    {
+        const auto spec = specs->getObject(i);
+        if (spec && spec->has(f_spec_id) && spec->getValue<Int32>(f_spec_id) == default_spec_id && spec->getArray(f_fields))
+            return spec;
+    }
+    throw Exception(
+        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+        "Cannot resolve the partition spec of Iceberg table metadata: there is no partition spec with '{}' {}",
+        f_spec_id,
+        default_spec_id);
+}
+
 void setFormatVersion1SchemaAndPartitionSpec(Poco::JSON::Object::Ptr metadata)
 {
     if (metadata->getValue<Int32>(f_format_version) != 1)
@@ -2335,27 +2422,15 @@ void setFormatVersion1SchemaAndPartitionSpec(Poco::JSON::Object::Ptr metadata)
 
     metadata->set(f_schema, deepCopy(parseTableSchemaV2Method(metadata).first));
 
-    for (const auto * field : {f_default_spec_id, f_partition_specs})
-        if (!metadata->has(field))
-            throw Exception(
-                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Cannot write Iceberg table metadata: '{}' field is missing", field);
-
-    const auto default_spec_id = metadata->getValue<Int32>(f_default_spec_id);
-    const auto partition_specs = metadata->get(f_partition_specs).extract<Poco::JSON::Array::Ptr>();
-    for (UInt32 i = 0; i < partition_specs->size(); ++i)
+    const auto default_spec = getDefaultPartitionSpec(metadata);
+    if (!metadata->has(f_partition_specs))
     {
-        const auto spec = partition_specs->getObject(i);
-        if (spec->getValue<Int32>(f_spec_id) == default_spec_id)
-        {
-            metadata->set(f_partition_spec, deepCopy(spec->get(f_fields).extract<Poco::JSON::Array::Ptr>()));
-            return;
-        }
+        Poco::JSON::Array::Ptr specs = new Poco::JSON::Array;
+        specs->add(deepCopy(default_spec));
+        metadata->set(f_partition_specs, specs);
+        metadata->set(f_default_spec_id, default_spec->getValue<Int32>(f_spec_id));
     }
-    throw Exception(
-        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-        "Cannot write Iceberg table metadata: there is no partition spec with '{}' {}",
-        f_spec_id,
-        default_spec_id);
+    metadata->set(f_partition_spec, deepCopy(default_spec->getArray(f_fields)));
 }
 
 template <typename LoadFunc>
@@ -3125,7 +3200,7 @@ DataTypePtr getFunctionResultType(const String & iceberg_transform_name, DataTyp
 {
     if (iceberg_transform_name.starts_with("identity") || iceberg_transform_name.starts_with("truncate"))
         return source_type;
-    return std::make_shared<DataTypeInt32>();
+    return make_intrusive<DataTypeInt32>();
 }
 
 void sortBlockByKeyDescription(Block & block, const KeyDescription & sort_description, SortDescription & result_sort_description, ContextPtr context)

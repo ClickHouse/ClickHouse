@@ -182,8 +182,7 @@ ReadRoundContext makeReadRoundContext(
     auto columns_to_read = makeColumnsToRead(std::move(user_requested_columns), row_level_filter, prewhere_filter);
 
     const auto storage_metadata = storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/false);
-    const auto streaming_metadata = extendMetadataWithStream(storage_metadata, stream_settings);
-    const auto * projection = chooseCommitOrderProjection(*streaming_metadata, columns_to_read);
+    const auto * projection = chooseCommitOrderProjection(*storage_metadata, columns_to_read);
 
     return ReadRoundContext{
         .storage = storage,

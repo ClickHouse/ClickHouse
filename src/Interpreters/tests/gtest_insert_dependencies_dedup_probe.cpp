@@ -85,7 +85,7 @@ private:
 
     static ColumnsDescription columns()
     {
-        return ColumnsDescription{NamesAndTypesList{{"x", std::make_shared<DataTypeUInt64>()}}};
+        return ColumnsDescription{NamesAndTypesList{{"x", make_intrusive<DataTypeUInt64>()}}};
     }
 };
 
