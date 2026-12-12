@@ -28,25 +28,6 @@ constexpr T sentinel(int direction)
         return direction == 1 ? std::numeric_limits<T>::max() : std::numeric_limits<T>::min();
 }
 
-/// The first row that sorts first, for the column types `findExtreme*Index` supports; nullopt for others.
-template <typename... ColumnTypes>
-std::optional<size_t> findBestRowOfNumbers(const IColumn & column, int direction)
-{
-    std::optional<size_t> best_row;
-    auto try_column = [&]<typename ColumnType>(std::type_identity<ColumnType>)
-    {
-        const auto * typed_column = typeid_cast<const ColumnType *>(&column);
-        if (!typed_column)
-            return false;
-        const auto * data = typed_column->getData().data();
-        best_row = direction > 0 ? findExtremeMinIndex(data, 0, typed_column->size())
-                                 : findExtremeMaxIndex(data, 0, typed_column->size());
-        return true;
-    };
-    (try_column(std::type_identity<ColumnTypes>{}) || ...);
-    return best_row;
-}
-
 }
 
 int ITopKThresholdTracker::compareRows(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row) const
@@ -62,9 +43,7 @@ size_t ITopKThresholdTracker::findBestRow(const IColumn & column) const
     chassert(!column.empty());
     if (!sort_desc.collator)
     {
-        if (auto best_row = findBestRowOfNumbers<
-                ColumnUInt8, ColumnUInt16, ColumnUInt32, ColumnUInt64, ColumnInt8, ColumnInt16, ColumnInt32, ColumnInt64,
-                ColumnDecimal<Decimal32>, ColumnDecimal<Decimal64>, ColumnDecimal<DateTime64>>(column, sort_desc.direction))
+        if (auto best_row = findTopKBestRowOfNumbers(column, 0, column.size(), sort_desc.direction))
             return *best_row;
     }
 
@@ -244,6 +223,48 @@ TopKThresholdTrackerPtr createTopKThresholdTracker(const SortColumnDescription &
     }
 
     return std::make_shared<TopKThresholdTrackerGeneric>(sort_desc, data_type.getPtr());
+}
+
+namespace
+{
+
+template <typename... ColumnTypes, typename F>
+bool castToOneOf(const IColumn & column, F && f)
+{
+    auto try_column = [&]<typename ColumnType>(std::type_identity<ColumnType>)
+    {
+        const auto * typed_column = typeid_cast<const ColumnType *>(&column);
+        if (typed_column)
+            f(*typed_column);
+        return typed_column != nullptr;
+    };
+    return (try_column(std::type_identity<ColumnTypes>{}) || ...);
+}
+
+template <typename F>
+bool castToTopKBestRowColumn(const IColumn & column, F && f)
+{
+    return castToOneOf<
+        ColumnUInt8, ColumnUInt16, ColumnUInt32, ColumnUInt64, ColumnInt8, ColumnInt16, ColumnInt32, ColumnInt64,
+        ColumnDecimal<Decimal32>, ColumnDecimal<Decimal64>, ColumnDecimal<DateTime64>>(column, std::forward<F>(f));
+}
+
+}
+
+std::optional<size_t> findTopKBestRowOfNumbers(const IColumn & column, size_t begin, size_t end, int direction)
+{
+    std::optional<size_t> best_row;
+    castToTopKBestRowColumn(column, [&](const auto & typed_column)
+    {
+        const auto * data = typed_column.getData().data();
+        best_row = direction > 0 ? findExtremeMinIndex(data, begin, end) : findExtremeMaxIndex(data, begin, end);
+    });
+    return best_row;
+}
+
+bool canFindTopKBestRowOfNumbers(const IColumn & column)
+{
+    return castToTopKBestRowColumn(column, [](const auto &) {});
 }
 
 }

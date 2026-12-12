@@ -207,6 +207,9 @@ public:
         /// Superset of what addPrewhereUnmatchedMarks recorded with the old coarse approach,
         /// because it captures individual filtered-out granules even in partially-passing batches.
         MarkRanges unmatched_mark_ranges;
+        /// See `MergeTreeRangeReader::ReadResult::computeResultRowsPerMark`. Populated only for a TopK read that records
+        /// the granules beyond the final threshold in the query condition cache.
+        std::vector<std::pair<size_t, size_t>> result_rows_per_mark;
         /// Granules the query PREWHERE emptied on its own, see `MergeTreeReadersChain::takePrewhereDroppedMarks`.
         MarkRanges prewhere_dropped_mark_ranges;
         size_t row_count = 0;
