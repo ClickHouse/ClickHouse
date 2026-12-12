@@ -29,6 +29,8 @@ public:
             const ColumnsDescription & columns_,
             const String & comment,
             std::unique_ptr<RabbitMQSettings> rabbitmq_settings_,
+            const ASTPtr & settings_ast,
+            bool uses_named_collection_,
             LoadingStrictnessLevel mode);
 
     ~StorageRabbitMQ() override;
@@ -43,6 +45,9 @@ public:
     void shutdown(bool is_drop) override;
 
     void renameInMemory(const StorageID & new_table_id) override;
+
+    void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
+    void alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder & alter_lock_holder, DDLGuardPtr & ddl_guard) override;
 
     /// This is a bad way to let storage know in shutdown() that table is going to be dropped. There are some actions which need
     /// to be done only when table is dropped (not when detached). Also connection must be closed only in shutdown, but those
@@ -83,8 +88,9 @@ public:
     bool supportsSubcolumns() const override { return true; }
 
 private:
-    ContextMutablePtr rabbitmq_context;
-    std::unique_ptr<RabbitMQSettings> rabbitmq_settings;
+    mutable std::mutex settings_mutex;
+    ContextMutablePtr rabbitmq_context TSA_GUARDED_BY(settings_mutex);
+    std::shared_ptr<const RabbitMQSettings> rabbitmq_settings TSA_GUARDED_BY(settings_mutex);
 
     const String exchange_name;
     const String format_name;
@@ -95,13 +101,13 @@ private:
     size_t num_queues;
     String queue_base;
     Names queue_settings_list;
-    size_t max_rows_per_message;
-    bool reject_unhandled_messages = false;
 
     LoggerPtr log;
 
     /// For insert query. Mark messages as durable.
     const bool persistent;
+
+    const bool uses_named_collection;
 
     /// A table setting. It is possible not to perform any RabbitMQ setup, which is supposed to be consumer-side setup:
     /// declaring exchanges, queues, bindings. Instead everything needed from RabbitMQ table is to connect to a specific queue.
@@ -156,8 +162,10 @@ private:
     static AMQP::ExchangeType defineExchangeType(String exchange_type_);
     static String getTableBasedName(String name, const StorageID & table_id);
 
-    ContextMutablePtr addSettings(ContextPtr context) const;
-    size_t getMaxBlockSize() const;
+    std::shared_ptr<const RabbitMQSettings> getSettings() const;
+    ContextMutablePtr addSettings(ContextPtr context, const RabbitMQSettings & settings) const;
+    size_t getMaxBlockSize(const RabbitMQSettings & settings) const;
+    bool rejectUnhandledMessages(const RabbitMQSettings & settings) const;
     void deactivateTask(BackgroundSchedulePoolTaskHolder & task, bool wait);
 
     /// Declares the exchanges and the queues using a new connection, then creates the consumers.

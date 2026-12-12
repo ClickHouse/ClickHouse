@@ -5,6 +5,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Storages/RabbitMQ/RabbitMQSettings.h>
+#include <Storages/RabbitMQ/RabbitMQ_fwd.h>
 #include <Common/Exception.h>
 #include <Common/NamedCollections/NamedCollections.h>
 
@@ -76,22 +77,27 @@ void RabbitMQSettings::loadFromQuery(ASTStorage & storage_def)
 {
     if (storage_def.settings)
     {
-        try
-        {
-            impl->applyChanges(storage_def.settings->changes);
-        }
-        catch (Exception & e)
-        {
-            if (e.code() == ErrorCodes::UNKNOWN_SETTING)
-                e.addMessage("for storage " + storage_def.engine->name);
-            throw;
-        }
+        applyChanges(storage_def.settings->changes);
     }
     else
     {
         auto settings_ast = make_intrusive<ASTSetQuery>();
         settings_ast->is_standalone = false;
         storage_def.set(storage_def.settings, settings_ast);
+    }
+}
+
+void RabbitMQSettings::applyChanges(const SettingsChanges & changes)
+{
+    try
+    {
+        impl->applyChanges(changes);
+    }
+    catch (Exception & e)
+    {
+        if (e.code() == ErrorCodes::UNKNOWN_SETTING)
+            e.addMessage("for storage {}", RabbitMQ::TABLE_ENGINE_NAME);
+        throw;
     }
 }
 
