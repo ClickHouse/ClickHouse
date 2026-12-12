@@ -13,13 +13,7 @@
 #include <Common/tests/gtest_global_register.h>
 
 #include <thread>
-
-/// A `StorageMergeTree::startup` that runs after the table was already shut down (e.g. an async startup
-/// losing a race with a concurrent `DETACH`) must not leave any background task armed: the first `shutdown`
-/// has already run `flushAndPrepareForShutdown`, which never runs again, and the destructor's repeated
-/// `shutdown` used to return early, so the re-armed tasks could fire while `~MergeTreeData` destroys the
-/// state they touch. The first test runs the whole first `shutdown` before `startup`, which is the losing
-/// interleaving; the second one runs them concurrently.
+#include <utility>
 
 namespace
 {
@@ -86,6 +80,12 @@ size_t countLiveTasks(DB::ContextPtr context, const DB::StorageID & storage_id)
 
 }
 
+/// A `StorageMergeTree::startup` that runs after the table was already shut down (e.g. an async startup
+/// losing a race with a concurrent `DETACH`) must not leave any background task armed: the first `shutdown`
+/// has already run `flushAndPrepareForShutdown`, which never runs again, and the destructor's repeated
+/// `shutdown` used to return early, so the re-armed tasks could fire while `~MergeTreeData` destroys the
+/// state they touch. The first test runs the whole first `shutdown` before `startup`, which is the losing
+/// interleaving; the second one runs them concurrently.
 TEST(StorageMergeTree, StartupAfterShutdownArmsNoBackgroundTasks)
 {
     using namespace DB;
@@ -139,4 +139,33 @@ TEST(StorageMergeTree, ConcurrentStartupAndShutdownArmNoBackgroundTasks)
 
         EXPECT_EQ(countLiveTasks(context, storage_id), 0u);
     }
+}
+
+TEST(StorageMergeTree, MovedFromPartsLockPreservesNewSnapshot)
+{
+    using namespace DB;
+
+    initializeEnvironment();
+    auto context = Context::createCopy(getContext().context);
+    auto storage = createStorage(context, StorageID("test_db", "test_moved_from_parts_lock"));
+
+    const auto [old_ranges, old_parts] = storage->getPossiblySharedVisibleDataPartsRanges(context);
+    const auto [ranges, parts] = [&]
+    {
+        auto lock = storage->lockParts();
+        {
+            auto owner = std::move(lock);
+        }
+        /// Rebuild the snapshot after unlocking, while the moved-from guard is still alive.
+        return storage->getPossiblySharedVisibleDataPartsRanges(context);
+    }();
+
+    EXPECT_NE(ranges, old_ranges);
+    EXPECT_NE(parts, old_parts);
+
+    const auto [cached_ranges, cached_parts] = storage->getPossiblySharedVisibleDataPartsRanges(context);
+    EXPECT_EQ(cached_ranges, ranges);
+    EXPECT_EQ(cached_parts, parts);
+
+    storage->flushAndShutdown();
 }
