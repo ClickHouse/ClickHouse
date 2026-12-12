@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-object-storage, no-random-settings, no-flaky-check
-# Tag no-flaky-check -- the queries to system.filesystem_cache and SYSTEM CLEAR FILESYSTEM CACHE are too slow there:
-# they process the caches filled by the other tests of the check, and the test does not fit into the time limit
-# min_bytes_for_full_part_storage = 0: the test counts the cache entries of the separate files of a part,
-# and on object storage a small part is in packed storage by default.
+# Tags: no-fasttest, no-parallel, no-object-storage, no-random-settings
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -16,7 +12,7 @@ $CLICKHOUSE_CLIENT --query "select max_size, max_elements from system.filesystem
 
 $CLICKHOUSE_CLIENT -m --query "
 DROP TABLE IF EXISTS test;
-CREATE TABLE test (a String) engine=MergeTree() ORDER BY tuple() SETTINGS disk = '$disk_name', serialization_info_version = 'basic', min_bytes_for_full_part_storage = 0;
+CREATE TABLE test (a String) engine=MergeTree() ORDER BY tuple() SETTINGS disk = '$disk_name', serialization_info_version = 'basic';
 INSERT INTO test SELECT randomString(100);
 SYSTEM CLEAR FILESYSTEM CACHE;
 "

@@ -7,7 +7,6 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/ParserWithElement.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -87,9 +86,9 @@ bool ParserWithElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserWithElement::getDocumentation() const
+std::map<String, Documentation> ParserWithElement::getDocumentation() const
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
+    std::map<String, Documentation> documentation;
 
     documentation["WITH"] =
     {
@@ -501,12 +500,12 @@ SELECT * FROM search_tree ORDER BY depth;
 ```
 
 ```text
-┌─id─┬─parent_id─┬─data──────┬─path────┬─depth─┐
-│  0 │      ᴺᵁᴸᴸ │ ROOT      │ [0]     │     0 │
-│  1 │         0 │ Child_1   │ [0,1]   │     1 │
-│  2 │         0 │ Child_2   │ [0,2]   │     1 │
-│  3 │         1 │ Child_1_1 │ [0,1,3] │     2 │
-└────┴───────────┴───────────┴─────────┴───────┘
+┌─id─┬─link─┬─data──────┬─path────┬─depth─┐
+│  0 │ ᴺᵁᴸᴸ │ ROOT      │ [0]     │     0 │
+│  1 │    0 │ Child_1   │ [0,1]   │     1 │
+│  2 │    0 │ Child_2   │ [0,2]   │     1 │
+│  3 │    1 │ Child_1_1 │ [0,1,3] │     2 │
+└────┴──────┴───────────┴─────────┴───────┘
 ```
 
 ### Cycle detection {#cycle-detection}

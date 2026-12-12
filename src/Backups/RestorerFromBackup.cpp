@@ -16,31 +16,23 @@
 #include <Backups/IBackupEntry.h>
 #include <Backups/IRestoreCoordination.h>
 #include <Backups/RestorerFromBackup.h>
-#include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/DatabaseBackup.h>
 #include <Databases/DatabaseFactory.h>
-#include <Databases/DatabasesCommon.h>
 #include <Databases/IDatabase.h>
-#include <Disks/DiskFromAST.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/ProcessList.h>
 #include <Parsers/ASTCreateQuery.h>
-#include <Parsers/ASTDictionary.h>
 #include <Parsers/ASTFunction.h>
-#include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageFactory.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
-#include <Common/NamedCollections/NamedCollectionsBackup.h>
-#include <Common/SQLDefinedHandlers/SQLDefinedHandlersBackup.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
@@ -49,8 +41,8 @@
 
 #include <boost/algorithm/string/join.hpp>
 #include <boost/range/adaptor/map.hpp>
-#include <Poco/String.h>
 
+#include <filesystem>
 #include <future>
 #include <ranges>
 
@@ -69,17 +61,10 @@ namespace Setting
     extern const SettingsUInt64 backup_restore_keeper_retry_initial_backoff_ms;
     extern const SettingsUInt64 backup_restore_keeper_retry_max_backoff_ms;
     extern const SettingsUInt64 backup_restore_keeper_max_retries;
-    extern const SettingsUInt64 distributed_ddl_entry_format_version;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool restore_replicated_merge_tree_to_shared_merge_tree;
     extern const SettingsBool restore_replace_external_engines_to_null;
     extern const SettingsBool restore_replace_external_table_functions_to_null;
-    extern const SettingsBool restore_replace_external_dictionary_source_to_null;
-}
-
-namespace ServerSetting
-{
-    extern const ServerSettingsBool distributed_ddl_use_initial_user_and_roles;
 }
 
 namespace FailPoints
@@ -91,7 +76,6 @@ namespace ErrorCodes
 {
     extern const int CANNOT_RESTORE_TABLE;
     extern const int CANNOT_RESTORE_DATABASE;
-    extern const int INCORRECT_QUERY;
     extern const int LOGICAL_ERROR;
 }
 
@@ -122,12 +106,6 @@ namespace
         return (table_name.database == DatabaseCatalog::SYSTEM_DATABASE) && (table_name.table == "functions");
     }
 
-    /// Whether a specified name corresponds to the table backuping named collections.
-    bool isSystemNamedCollectionsTableName(const QualifiedTableName & table_name)
-    {
-        return (table_name.database == DatabaseCatalog::SYSTEM_DATABASE) && (table_name.table == "named_collections");
-    }
-
     /// Whether a specified name corresponds to the system table backing WORKLOAD entities.
     bool isSystemWorkloadsTableName(const QualifiedTableName & table_name)
     {
@@ -140,30 +118,6 @@ namespace
         return (table_name.database == DatabaseCatalog::SYSTEM_DATABASE) && (table_name.table == "resources");
     }
 
-    /// Whether a specified name corresponds to the system table backing SQL-defined handlers (`CREATE HANDLER`).
-    bool isSystemHandlersTableName(const QualifiedTableName & table_name)
-    {
-        return (table_name.database == DatabaseCatalog::SYSTEM_DATABASE) && (table_name.table == "handlers");
-    }
-
-    constexpr auto REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING = "restore_replace_external_engines_to_null";
-    constexpr auto REPLACE_EXTERNAL_TABLE_FUNCTIONS_TO_NULL_SETTING = "restore_replace_external_table_functions_to_null";
-    constexpr auto REPLACE_EXTERNAL_DICTIONARY_SOURCE_TO_NULL_SETTING = "restore_replace_external_dictionary_source_to_null";
-
-    /// Engine name if the database is skipped by the restore, so neither it nor any table under it
-    /// is created; empty otherwise.
-    String getSkippedDatabaseEngine(const ASTPtr & create_database_query, const ContextPtr & context)
-    {
-        if (!context->getSettingsRef()[Setting::restore_replace_external_engines_to_null] || !create_database_query)
-            return {};
-
-        const auto & create = create_database_query->as<const ASTCreateQuery &>();
-        if (create.storage && create.storage->engine
-            && DatabaseFactory::instance().isDatabaseExternal(create.storage->engine->name))
-            return create.storage->engine->name;
-
-        return {};
-    }
  }
 
 
@@ -222,26 +176,6 @@ void RestorerFromBackup::run(Mode mode_)
     findDatabasesAndTablesInBackup();
     logNumberOfDatabasesAndTablesToRestore();
 
-    /// Only the initiator of `ON CLUSTER` runs this mode, and its hosts restore without a session to hold a temporary table.
-    if (mode == Mode::CHECK_ACCESS_ONLY)
-    {
-        std::lock_guard lock{mutex};
-        for (const auto & table_name : table_infos | boost::adaptors::map_keys)
-            if (table_name.database == DatabaseCatalog::TEMPORARY_DATABASE)
-                throw Exception(
-                    ErrorCodes::INCORRECT_QUERY, "Temporary table {} cannot be restored ON CLUSTER", backQuoteIfNeed(table_name.table));
-    }
-
-    /// While still in the FINDING_TABLES_IN_BACKUP stage, tell the other hosts which directory of
-    /// the backup this host would restore the named collections from: with a shared (replicated)
-    /// named-collections storage the one host restoring it processes the directories of all the
-    /// hosts sharing it (see restoreNamedCollections below), and the stage barrier below makes
-    /// every registration visible to it before it reads them.
-    registerNamedCollectionsForRestore();
-
-    /// The same for the SQL-defined handlers, which are restored with the data of tables (see `restoreSQLDefinedHandlers`).
-    registerSQLDefinedHandlersForRestore();
-
     /// Check access rights.
     setStage(Stage::CHECKING_ACCESS_RIGHTS);
     loadSystemAccessTables();
@@ -251,27 +185,8 @@ void RestorerFromBackup::run(Mode mode_)
     if (mode == Mode::CHECK_ACCESS_ONLY)
         return;
 
-    context->onQueryExecutionStarted();
-
-    /// Restore named collections before any database or table is created: database engines (e.g.
-    /// `Remote(collection)`, or `Replicated` with the `collection_name` setting) and table engines
-    /// resolve named collections inside CREATE. This runs at the end of the CHECKING_ACCESS_RIGHTS
-    /// stage rather than in a stage of its own, because stage names are synchronised across hosts
-    /// through the coordination, and a new stage would require every host to be on a version that
-    /// knows it.
-    restoreNamedCollections();
-
     /// Create databases using the create queries read from the backup.
     setStage(Stage::CREATING_DATABASES);
-
-    /// With a replicated named-collections storage only one host has written the restored
-    /// collections (see restoreNamedCollections above); the other hosts observe the write through
-    /// an asynchronous Keeper watch. The stage barrier above guarantees the writer has finished,
-    /// so make the collections visible on this host synchronously before a database or table
-    /// CREATE resolves one of them.
-    if (named_collections_restored)
-        reloadNamedCollectionsAfterRestore();
-
     createAndCheckDatabases();
 
     /// Create tables using the create queries read from the backup.
@@ -397,7 +312,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 {
     AccessRightsElements required_access;
     AccessRights required_access_rights;
-    std::optional<String> sql_defined_handlers_data_path;
 
     {
         std::lock_guard lock{mutex};
@@ -419,32 +333,14 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 const bool database_exists_so_nothing_is_created
                     = (mode != Mode::CHECK_ACCESS_ONLY) && DatabaseCatalog::instance().isDatabaseExist(database_name);
 
-                const bool engines_replaced_to_null = context->getSettingsRef()[Setting::restore_replace_external_engines_to_null]
-                    && (mode != Mode::CHECK_ACCESS_ONLY
-                        || restore_settings.core_settings.tryGet(REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING) != nullptr);
-
-                if (!engines_replaced_to_null && !database_exists_so_nothing_is_created && database_info.create_database_query)
+                if (!context->getSettingsRef()[Setting::restore_replace_external_engines_to_null]
+                    && !database_exists_so_nothing_is_created && database_info.create_database_query)
                 {
                     const auto & create = database_info.create_database_query->as<const ASTCreateQuery &>();
                     if (create.storage && create.storage->engine && create.storage->engine->name == "Backup"
                         && create.storage->engine->arguments)
                         DatabaseBackup::parseAndAuthorizeLocator(create.storage->engine->arguments->children, context);
                 }
-
-                /// The database is created by an internal query that checks nothing, so its engine is authorized here,
-                /// as for `CREATE`. Only a value in the query reaches the hosts of `ON CLUSTER`: a host may drop a session value.
-                if (database_info.create_database_query)
-                {
-                    const auto & create = database_info.create_database_query->as<const ASTCreateQuery &>();
-                    const bool skipped = !getSkippedDatabaseEngine(database_info.create_database_query, context).empty()
-                        && (mode != Mode::CHECK_ACCESS_ONLY
-                            || restore_settings.core_settings.tryGet(REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING) != nullptr);
-                    if (!skipped && create.storage && create.storage->engine)
-                        required_access.emplace_back(AccessType::TABLE_ENGINE, create.storage->engine->name);
-                }
-                /// The hosts of `RESTORE ... ON CLUSTER` build the disks without the user, as for `CREATE ... ON CLUSTER`.
-                if (mode == Mode::CHECK_ACCESS_ONLY && DiskFromAST::usesCustomDisk(database_info.create_database_query, context))
-                    required_access.emplace_back(AccessType::READ | AccessType::WRITE);
             }
 
             if (!flags)
@@ -461,21 +357,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 {
                     /// CREATE_FUNCTION privilege is required to restore the "system.functions" table.
                     if (table_info.has_data && restore_settings.shouldRestoreFunctions())
-                    {
                         required_access.emplace_back(AccessType::CREATE_FUNCTION);
-                        if (restore_settings.create_function == RestoreUDFCreationMode::kReplace)
-                            required_access.emplace_back(AccessType::DROP_FUNCTION);
-                    }
-                }
-                else if (isSystemNamedCollectionsTableName(table_name))
-                {
-                    /// CREATE_NAMED_COLLECTION privilege is required to restore the "system.named_collections" table.
-                    if (table_info.has_data && restore_settings.shouldRestoreNamedCollections())
-                    {
-                        required_access.emplace_back(AccessType::CREATE_NAMED_COLLECTION);
-                        if (restore_settings.create_named_collection == RestoreNamedCollectionCreationMode::kReplace)
-                            required_access.emplace_back(AccessType::DROP_NAMED_COLLECTION);
-                    }
                 }
                 else if (isSystemWorkloadsTableName(table_name))
                 {
@@ -505,21 +387,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                             required_access.emplace_back(AccessType::DROP_RESOURCE);
                     }
                 }
-                else if (isSystemHandlersTableName(table_name))
-                {
-                    /// The `CREATE HANDLER` privilege is required to restore SQL-defined handlers from the `system.handlers`
-                    /// table. Every restored handler is also checked against the user as `CREATE HANDLER` checks it
-                    /// (see `restoreSQLDefinedHandlers`).
-                    if (table_info.has_data && restore_settings.shouldRestoreTableData())
-                    {
-                        required_access.emplace_back(AccessType::CREATE_HANDLER);
-                        /// In the `'replace'` mode an existing handler gets the definition from the backup, as
-                        /// `ALTER HANDLER` setting every clause would give it, so it also requires `ALTER HANDLER`.
-                        if (restore_settings.create_handler == RestoreHandlerCreationMode::kReplace)
-                            required_access.emplace_back(AccessType::ALTER_HANDLER);
-                        sql_defined_handlers_data_path = table_info.data_path_in_backup;
-                    }
-                }
                 /// Privileges required to restore ACL system tables are checked separately
                 /// (see access_restore_task->getRequiredAccess() below).
                 continue;
@@ -535,45 +402,10 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 && (is_temporary || !context->getSettingsRef()[Setting::restore_replace_external_engines_to_null]))
                 required_access.append_range(StorageFactory::instance().getExportAccess(create));
 
-            /// Engines with creation grants are never replaced by `Null`.
-            if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
-            {
-                required_access.append_range(StorageFactory::instance().getCreateAccess(create));
-                /// The hosts of `ON CLUSTER` run without the user unless the entry carries it, as `executeDDLQueryOnCluster` decides.
-                const bool hosts_run_without_user = mode == Mode::CHECK_ACCESS_ONLY
-                    && !(context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles]
-                         && context->getSettingsRef()[Setting::distributed_ddl_entry_format_version] >= DDLLogEntry::INITIATOR_USER_VERSION);
-                required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context, hosts_run_without_user));
-            }
-
-            /// A skipped database creates none of its tables, so their targets are never written to.
-            const auto database_it = database_infos.find(table_name.database);
-            const bool database_skipped = (database_it != database_infos.end())
-                && !getSkippedDatabaseEngine(database_it->second.create_database_query, context).empty();
-
-            /// The restored `CREATE` runs as internal, so `getRequiredAccess` imposes nothing; targets are authorized here.
-            if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && create.targets && !database_skipped)
-            {
-                for (const auto & target : create.targets->targets)
-                {
-                    const auto & target_id = target.table_id;
-                    if (target_id)
-                        required_access.emplace_back(
-                            AccessType::SELECT | AccessType::INSERT, target_id.database_name, target_id.table_name);
-                }
-            }
-
             if (is_temporary)
             {
                 if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
-                {
-                    if (create.isView())
-                        required_access.emplace_back(AccessType::CREATE_TEMPORARY_VIEW);
-                    else if (create.storage && create.storage->engine && create.storage->engine->name != "Memory")
-                        required_access.emplace_back(AccessType::CREATE_ARBITRARY_TEMPORARY_TABLE);
-                    else
-                        required_access.emplace_back(AccessType::CREATE_TEMPORARY_TABLE);
-                }
+                    required_access.emplace_back(AccessType::CREATE_TEMPORARY_TABLE);
                 continue;
             }
 
@@ -582,66 +414,29 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
             {
                 if (create.is_dictionary)
-                {
                     flags |= AccessType::CREATE_DICTIONARY;
-                    /// The dictionary is created internally and loaded with the global context, as for `CREATE`. A source
-                    /// that `setEngine` replaces by `NULL` uses no collection; a `clickhouse` one is kept if it is local.
-                    const bool source_replaced_to_null = context->getSettingsRef()[Setting::restore_replace_external_dictionary_source_to_null]
-                        && (mode != Mode::CHECK_ACCESS_ONLY
-                            || restore_settings.core_settings.tryGet(REPLACE_EXTERNAL_DICTIONARY_SOURCE_TO_NULL_SETTING) != nullptr)
-                        && create.dictionary && create.dictionary->source
-                        && Poco::toLower(create.dictionary->source->name) != "clickhouse";
-                    if (!source_replaced_to_null)
-                        if (auto collection_name = InterpreterCreateQuery::getNamedCollectionOfDictionarySource(create))
-                            required_access.emplace_back(AccessType::NAMED_COLLECTION, *collection_name);
-                }
                 else if (create.is_ordinary_view || create.is_materialized_view)
                     flags |= AccessType::CREATE_VIEW;
                 else
                     flags |= AccessType::CREATE_TABLE;
 
-                /// The hosts of `RESTORE ... ON CLUSTER` create the tables without the user, so the engines they will
-                /// create are checked here. Only a value in the query reaches every host: a host may drop a session value.
-                if (mode == Mode::CHECK_ACCESS_ONLY)
+                /// The hosts of `RESTORE ... ON CLUSTER` create the table without the user, so the grant of a table
+                /// function it is created `AS` is checked here. Only a value in the query reaches every host: a host
+                /// may drop a session value.
+                if (mode == Mode::CHECK_ACCESS_ONLY && create.as_table_function)
                 {
-                    const bool hosts_replace_external_engines_to_null
-                        = context->getSettingsRef()[Setting::restore_replace_external_engines_to_null]
-                        && restore_settings.core_settings.tryGet(REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING) != nullptr;
-                    auto add_engine = [&](const ASTStorage & storage)
-                    {
-                        if (!storage.engine)
-                            return;
-                        if (hosts_replace_external_engines_to_null
-                            && StorageFactory::instance().getStorageFeatures(storage.engine->name).source_access_type)
-                            required_access.emplace_back(AccessType::TABLE_ENGINE, "Null");
-                        else
-                            required_access.emplace_back(AccessType::TABLE_ENGINE, storage.engine->name);
-                    };
-                    if (create.storage)
-                        add_engine(*create.storage);
-                    if (create.targets)
-                    {
-                        for (const ASTStorage * inner_engine : create.targets->getInnerEngines())
-                            add_engine(*inner_engine);
-                    }
-                    if (create.as_table_function)
-                    {
-                        const auto properties = TableFunctionFactory::instance().tryGetProperties(
-                            create.as_table_function->as<const ASTFunction &>().name);
-                        /// The hosts replace the function as `setEngine` does.
-                        const bool hosts_replace_table_function_to_null
-                            = context->getSettingsRef()[Setting::restore_replace_external_table_functions_to_null]
-                            && restore_settings.core_settings.tryGet(REPLACE_EXTERNAL_TABLE_FUNCTIONS_TO_NULL_SETTING) != nullptr
-                            && !(properties && properties->allow_readonly);
-                        if (hosts_replace_table_function_to_null)
-                            required_access.emplace_back(AccessType::TABLE_ENGINE, "Null");
-                        else if (auto access = InterpreterCreateQuery::getRequiredAccessOfTableFunction(
-                                     create.as_table_function->ptr(), context, /*is_replayed_definition=*/ false))
-                            required_access.push_back(std::move(*access));
-                    }
-
-                    if (DiskFromAST::usesCustomDisk(table_info.create_table_query, context))
-                        required_access.emplace_back(AccessType::READ | AccessType::WRITE);
+                    const auto properties = TableFunctionFactory::instance().tryGetProperties(
+                        create.as_table_function->as<const ASTFunction &>().name);
+                    /// The hosts replace the function as `setEngine` does.
+                    const bool hosts_replace_table_function_to_null
+                        = context->getSettingsRef()[Setting::restore_replace_external_table_functions_to_null]
+                        && restore_settings.core_settings.tryGet("restore_replace_external_table_functions_to_null") != nullptr
+                        && !(properties && properties->allow_readonly);
+                    if (hosts_replace_table_function_to_null)
+                        required_access.emplace_back(AccessType::TABLE_ENGINE, "Null");
+                    else if (auto access = InterpreterCreateQuery::getRequiredAccessOfTableFunction(
+                                 create.as_table_function->ptr(), context))
+                        required_access.push_back(std::move(*access));
                 }
             }
 
@@ -666,12 +461,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
         if (access_restorer)
             required_access_rights.makeUnion(access_restorer->getRequiredAccess());
     }
-
-    /// The hosts of `RESTORE ... ON CLUSTER` may run the query with full access, and they cannot check the queries of the
-    /// restored handlers against the initiating user as `restoreSQLDefinedHandlers` does without `ON CLUSTER`. So the
-    /// handlers this host would restore are checked here, on the initiator.
-    if (mode == Mode::CHECK_ACCESS_ONLY && sql_defined_handlers_data_path)
-        checkAccessToRestoreSQLDefinedHandlersOnCluster(*this, *sql_defined_handlers_data_path);
 
     const auto & current_user_access_rights = context->getAccess()->getAccessRightsWithImplicit();
     if (current_user_access_rights->contains(required_access_rights))
@@ -800,25 +589,9 @@ void RestorerFromBackup::createAndCheckDatabases()
         std::ranges::copy(database_infos | boost::adaptors::map_keys, std::back_inserter(database_names));
     }
 
-    /// An `Overlay` database checks on creation that its sources exist, and they cannot be other `Overlay` databases,
-    /// so the sources restored with it are created first.
-    auto is_overlay = [&](const String & database_name)
-    {
-        std::lock_guard lock{mutex};
-        const auto & create_query = database_infos.at(database_name).create_database_query;
-        if (!create_query)
-            return false;
-        const auto & create = create_query->as<const ASTCreateQuery &>();
-        return create.storage && create.storage->engine && create.storage->engine->name == "Overlay";
-    };
-    const auto overlays = std::ranges::partition(database_names, std::not_fn(is_overlay));
-
-    for (const auto & database_name : std::ranges::subrange(database_names.begin(), overlays.begin()))
+    for (const auto & database_name : database_names)
         createAndCheckDatabase(database_name);
-    waitFutures();
 
-    for (const auto & database_name : overlays)
-        createAndCheckDatabase(database_name);
     waitFutures();
 }
 
@@ -834,15 +607,21 @@ void RestorerFromBackup::createAndCheckDatabaseImpl(const String & database_name
     /// Skip external database engines (e.g. MySQL, PostgreSQL, S3, DataLakeCatalog) when
     /// restore_replace_external_engines_to_null is set - there is no meaningful way to
     /// replace a database engine with Null, so we skip both creation and verification.
+    if (context->getSettingsRef()[Setting::restore_replace_external_engines_to_null])
     {
         std::lock_guard lock{mutex};
-        const String skipped_engine = getSkippedDatabaseEngine(database_infos.at(database_name).create_database_query, context);
-        if (!skipped_engine.empty())
+        const auto & database_info = database_infos.at(database_name);
+        if (database_info.create_database_query)
         {
-            LOG_TRACE(log, "Skipping external database {} with engine {} because restore_replace_external_engines_to_null is set",
-                backQuoteIfNeed(database_name), skipped_engine);
-            skipped_databases.emplace(database_name);
-            return;
+            const auto & create = database_info.create_database_query->as<const ASTCreateQuery &>();
+            if (create.storage && create.storage->engine
+                && DatabaseFactory::instance().isDatabaseExternal(create.storage->engine->name))
+            {
+                LOG_TRACE(log, "Skipping external database {} with engine {} because restore_replace_external_engines_to_null is set",
+                    backQuoteIfNeed(database_name), create.storage->engine->name);
+                skipped_databases.emplace(database_name);
+                return;
+            }
         }
     }
 
@@ -944,6 +723,11 @@ void RestorerFromBackup::createDatabase(const String & database_name) const
         auto create_query_context = Context::createCopy(context);
         create_query_context->setSetting("allow_deprecated_database_ordinary", 1);
 
+        /// We shouldn't use the progress callback copied from the restore context because it was originally set in a
+        /// protocol handler (e.g. HTTPHandler) for the "RESTORE ASYNC" query which could have already finished
+        /// (the restore process is working in the background).
+        create_query_context->setProgressCallback(nullptr);
+
 #if CLICKHOUSE_CLOUD
         if (shared_catalog && SharedDatabaseCatalog::instance().shouldRestoreDatabase(create_database_query))
         {
@@ -980,7 +764,6 @@ void RestorerFromBackup::checkDatabase(const String & database_name)
         DatabasePtr database = DatabaseCatalog::instance().getDatabase(database_name);
 
         ASTPtr database_def_from_backup;
-        ASTPtr database_def_from_backup_with_disk;
         bool is_predefined_database = false;
 
         {
@@ -988,7 +771,6 @@ void RestorerFromBackup::checkDatabase(const String & database_name)
             auto & database_info = database_infos.at(database_name);
             database_info.database = database;
             database_def_from_backup = database_info.create_database_query;
-            database_def_from_backup_with_disk = database_info.create_database_query_with_disk;
             is_predefined_database = database_info.is_predefined_database;
         }
 
@@ -1003,8 +785,7 @@ void RestorerFromBackup::checkDatabase(const String & database_name)
         if (!restore_settings.allow_different_database_def && !is_predefined_database && !shared_migration)
         {
             ASTPtr existing_database_def = database->getCreateDatabaseQuery();
-            if (!BackupUtils::compareRestoredDatabaseDef(
-                    *existing_database_def, *database_def_from_backup, database_def_from_backup_with_disk.get(), context->getGlobalContext()))
+            if (!BackupUtils::compareRestoredDatabaseDef(*existing_database_def, *database_def_from_backup, context->getGlobalContext()))
             {
                 throw Exception(
                     ErrorCodes::CANNOT_RESTORE_DATABASE,
@@ -1022,90 +803,12 @@ void RestorerFromBackup::checkDatabase(const String & database_name)
     }
 }
 
-String RestorerFromBackup::findNamedCollectionsDataPathInBackup() const
-{
-    std::lock_guard lock{mutex};
-    for (const auto & [table_name, table_info] : table_infos)
-    {
-        if (isSystemNamedCollectionsTableName(table_name) && table_info.has_data)
-        {
-            if (table_info.partitions)
-                throw Exception(
-                    ErrorCodes::CANNOT_RESTORE_TABLE,
-                    "Cannot restore the `system.named_collections` table with a PARTITIONS clause: "
-                    "it doesn't support partitions");
-
-            return table_info.data_path_in_backup;
-        }
-    }
-    return {};
-}
-
-void RestorerFromBackup::registerNamedCollectionsForRestore()
-{
-    /// The initiating host of a RESTORE ON CLUSTER query checks access rights through a restorer
-    /// without a coordination (see BackupsWorker) and restores nothing, so it registers nothing.
-    if (!restore_coordination || !restore_settings.shouldRestoreNamedCollections())
-        return;
-
-    String data_path_in_backup = findNamedCollectionsDataPathInBackup();
-    if (data_path_in_backup.empty())
-        return;
-
-    DB::registerNamedCollectionsDirForRestore(*this, data_path_in_backup);
-}
-
-void RestorerFromBackup::registerSQLDefinedHandlersForRestore()
-{
-    /// The initiating host of a RESTORE ON CLUSTER query checks access rights through a restorer
-    /// without a coordination (see BackupsWorker) and restores nothing, so it registers nothing.
-    if (!restore_coordination || !restore_settings.shouldRestoreTableData())
-        return;
-
-    String data_path_in_backup;
-    {
-        std::lock_guard lock{mutex};
-        for (const auto & [table_name, table_info] : table_infos)
-        {
-            if (isSystemHandlersTableName(table_name) && table_info.has_data)
-            {
-                data_path_in_backup = table_info.data_path_in_backup;
-                break;
-            }
-        }
-    }
-
-    if (data_path_in_backup.empty())
-        return;
-
-    DB::registerSQLDefinedHandlersDirForRestore(*this, data_path_in_backup);
-}
-
-void RestorerFromBackup::restoreNamedCollections()
-{
-    if (!restore_settings.shouldRestoreNamedCollections())
-        return;
-
-    /// The data path is empty when this host's part of the backup holds no named collections, but
-    /// a host sharing a replicated storage with this one may still restore the collections of its
-    /// own part, and then this host has to reload them after the stage barrier; the return value
-    /// covers both.
-    named_collections_restored = DB::restoreNamedCollections(*this, findNamedCollectionsDataPathInBackup());
-}
-
 void RestorerFromBackup::applyCustomStoragePolicy(ASTPtr query_ptr)
 {
     constexpr auto setting_name = "storage_policy";
     if (query_ptr && restore_settings.storage_policy.has_value())
     {
-        auto & create_query = query_ptr->as<ASTCreateQuery &>();
-
-        /// A materialized view with an inner table keeps its engine (and thus its `storage_policy` setting)
-        /// in the target definition rather than in `storage`, so we have to look there too.
-        ASTStorage * storage = create_query.storage;
-        if (!storage && create_query.is_materialized_view_with_inner_table())
-            storage = create_query.getTargetInnerEngine(ViewTarget::To);
-
+        ASTStorage * storage = query_ptr->as<ASTCreateQuery &>().storage;
         if (storage && storage->settings)
         {
             if (restore_settings.storage_policy.value().empty())
@@ -1127,11 +830,8 @@ void RestorerFromBackup::removeUnresolvedDependencies()
         if (table_infos.contains(table_id.getQualifiedName()))
             return false;
 
-        /// Only a database with its own tables answers from memory. Any other one resolves a name on access, and checking
-        /// it reaches the data (a path, a remote server), which can be unavailable or not allowed.
-        auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
-        const auto * database_with_own_tables = dynamic_cast<const DatabaseWithOwnTablesBase *>(database.get());
-        if (!database || (database_with_own_tables && !database_with_own_tables->isTableExist(table_id.table_name, context)))
+        /// Table exists and it already exists
+        if (!DatabaseCatalog::instance().isTableExist(table_id, context))
         {
             LOG_WARNING(
                 log,
@@ -1348,6 +1048,11 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
         create_query_context->setSnapshotMountProvenanceToPersist(snapshot_mount_provenance);
 #endif
 
+        /// We shouldn't use the progress callback copied from the restore context because it was originally set in a
+        /// protocol handler (e.g. HTTPHandler) for the "RESTORE ASYNC" query which could have already finished
+        /// (the restore process is working in the background).
+        create_query_context->setProgressCallback(nullptr);
+
         /// Execute CREATE TABLE query (we call IDatabase::createTableRestoredFromBackup() to allow the database to do some
         /// database-specific things).
         database->createTableRestoredFromBackup(
@@ -1406,7 +1111,7 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
             !context->getSettingsRef()[Setting::restore_replicated_merge_tree_to_shared_merge_tree])
         {
             ASTPtr existing_table_def = database->getCreateTableQuery(resolved_id.table_name, context);
-            if (!BackupUtils::compareRestoredTableDef(*existing_table_def, *table_def_from_backup, context->getGlobalContext(), context->getUserName()))
+            if (!BackupUtils::compareRestoredTableDef(*existing_table_def, *table_def_from_backup, context->getGlobalContext()))
             {
                 throw Exception(
                     ErrorCodes::CANNOT_RESTORE_TABLE,
@@ -1450,12 +1155,6 @@ void RestorerFromBackup::insertDataToTable(const QualifiedTableName & table_name
     {
         if (!restore_settings.shouldRestoreFunctions())
             return;
-    }
-    else if (isSystemNamedCollectionsTableName(table_name))
-    {
-        /// Named collections were already restored before the databases and tables were created
-        /// (see restoreNamedCollections), don't restore them twice.
-        return;
     }
     else if (!restore_settings.shouldRestoreTableData())
     {

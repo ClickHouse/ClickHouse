@@ -2,7 +2,6 @@
 
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromString.h>
-#include <IO/WriteBufferSanitizingTerminalOutput.h>
 #include <Processors/Formats/Impl/VerticalRowOutputFormat.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/PrettyFormatHelpers.h>
@@ -27,7 +26,7 @@ VerticalRowOutputFormat::VerticalRowOutputFormat(
     const auto & sample = getPort(PortKind::Main).getHeader();
     size_t columns = sample.columns();
 
-    using Widths = VectorWithMemoryTracking<size_t>;
+    using Widths = std::vector<size_t>;
     Widths name_widths(columns);
     size_t max_name_width = 0;
 
@@ -41,15 +40,10 @@ VerticalRowOutputFormat::VerticalRowOutputFormat(
         /// A column name can also contain control characters (e.g. `SELECT 1 AS `a<CR>b``), so it gets
         /// the same treatment as the values: the replacement happens before truncation, because a
         /// Control Picture takes one visible position while the raw control character takes none.
-        /// The data that is not trusted to be written to the terminal as it is has them replaced whatever
-        /// the setting is, see `FormatSettings::sanitize_data_for_terminal`.
         String name = sample.getByPosition(i).name;
-        if (format_settings.pretty.display_control_characters || format_settings.sanitize_data_for_terminal)
+        if (format_settings.pretty.display_control_characters)
             name = replaceControlCharactersWithPictures(
-                std::move(name),
-                /*highlight_trailing_whitespace=*/ false,
-                /*replace_line_feeds=*/ true,
-                format_settings.sanitize_data_for_terminal);
+                std::move(name), /*highlight_trailing_whitespace=*/ false, /*replace_line_feeds=*/ true);
 
         auto [name_cut, width] = truncateName(name,
           format_settings.pretty.max_column_name_width_cut_to,
@@ -90,47 +84,10 @@ void VerticalRowOutputFormat::writeField(const IColumn & column, const ISerializ
 
 void VerticalRowOutputFormat::writeValue(const IColumn & column, const ISerialization & serialization, const size_t row_num) const
 {
-    if (format_settings.sanitize_data_for_terminal)
-    {
-        /// The data is not trusted to be written to the terminal as it is: the value is materialized,
-        /// to have every byte that a terminal could take for a control replaced, a value of JSON as
-        /// well (its strings have the C0 controls escaped, but not the C1 controls, and not the
-        /// bytes that are not UTF-8). It gets the highlighting that it gets below: none for JSON.
-        const bool is_json_value = is_json[field_number];
-
-        String serialized_value;
-        {
-            WriteBufferFromString buf(serialized_value);
-            if (is_json_value)
-                serialization.serializeTextJSONPretty(column, row_num, buf, format_settings, /*indent=*/ 0);
-            else
-                serialization.serializeText(column, row_num, buf, format_settings);
-        }
-
-        const bool highlight = color && !is_json_value;
-        serialized_value = replaceControlCharactersWithPictures(
-            std::move(serialized_value),
-            /*highlight_trailing_whitespace=*/ highlight && format_settings.pretty.highlight_trailing_spaces,
-            /*replace_line_feeds=*/ false,
-            /*sanitize_for_terminal=*/ true);
-
-        if (highlight && format_settings.pretty.highlight_digit_groups && is_number[field_number])
-            serialized_value = highlightDigitGroups(serialized_value);
-
-        out.write(serialized_value.data(), serialized_value.size());
-    }
-    else if (is_json[field_number])
+    if (is_json[field_number])
     {
         constexpr size_t indent = 0;
-        if (format_settings.pretty.display_control_characters)
-        {
-            /// JSON escapes the C0 controls, but not the C1 controls and the bytes that are not UTF-8.
-            WriteBufferSanitizingTerminalOutput buf(out, /*keep_sgr=*/ true, /*flush_out=*/ false);
-            serialization.serializeTextJSONPretty(column, row_num, buf, format_settings, indent);
-            buf.finalize();
-        }
-        else
-            serialization.serializeTextJSONPretty(column, row_num, out, format_settings, indent);
+        serialization.serializeTextJSONPretty(column, row_num, out, format_settings, indent);
     }
     /// Highlighting inspects the whole serialized value, so it has to be materialized first.
     /// This only happens in interactive (color) mode, where values are display-sized.
@@ -149,11 +106,7 @@ void VerticalRowOutputFormat::writeValue(const IColumn & column, const ISerializ
         /// pre-replacement bytes, because the replacement turns a trailing carriage return, form
         /// feed or vertical tab into a Control Picture that `highlightTrailingSpaces` would not recognize.
         if (format_settings.pretty.display_control_characters)
-            serialized_value = replaceControlCharactersWithPictures(
-                std::move(serialized_value),
-                /*highlight_trailing_whitespace=*/ format_settings.pretty.highlight_trailing_spaces,
-                /*replace_line_feeds=*/ false,
-                /*sanitize_for_terminal=*/ false);
+            serialized_value = replaceControlCharactersWithPictures(std::move(serialized_value), format_settings.pretty.highlight_trailing_spaces);
 
         /// Highlight groups of thousands.
         if (format_settings.pretty.highlight_digit_groups && is_number[field_number])
@@ -169,7 +122,7 @@ void VerticalRowOutputFormat::writeValue(const IColumn & column, const ISerializ
     {
         /// Make non-printable control characters visible instead of being silently swallowed.
         /// Stream through a decorator so large values are not fully buffered in memory.
-        WriteBufferSanitizingTerminalOutput buf(out, /*keep_sgr=*/ true, /*flush_out=*/ false);
+        WriteBufferReplacingControlCharacters buf(out);
         serialization.serializeText(column, row_num, buf, format_settings);
         buf.finalize();
     }
@@ -285,9 +238,6 @@ void registerOutputFormatVertical(FormatFactory & factory)
 
     factory.markOutputFormatSupportsParallelFormatting("Vertical");
 
-    /// The values and the names of the columns go through `replaceControlCharactersWithPictures`.
-    factory.markOutputFormatSanitizesDataForTerminal("Vertical");
-
     /// Each field is labelled with its column name, written verbatim, so a name that is not valid UTF-8
     /// makes the output not valid UTF-8 either. The values are written through the plain
     /// `serializeText` kind, which writes the `Bool` representations verbatim (see
@@ -329,12 +279,7 @@ x: 1
 y: ᴺᵁᴸᴸ
 ```
 
-By default, the control characters in values and in column names are shown as visible symbols, so that the terminal neither swallows them nor interprets them:
-
-- The C0 controls `0x00`-`0x1F` and `DEL` `0x7F` are shown as the corresponding Unicode "Control Pictures" (`U+2400`-`U+2421`).
-- The C1 controls (`U+0080`-`U+009F`) and the bytes that are not valid UTF-8 are shown as `U+FFFD` (`�`).
-
-For example, a NUL is shown as `␀`:
+By default, non-printable control characters (C0 controls `0x00`–`0x1F` and `DEL` `0x7F`) in values and in column names are displayed as the corresponding Unicode "Control Pictures" (`U+2400`–`U+2421`), so they stay visible instead of being silently swallowed by the terminal. For example, a NUL is shown as `␀`:
 
 ```sql
 SELECT 'string with a NUL \0 character' AS test FORMAT Vertical
@@ -346,15 +291,9 @@ Row 1:
 test: string with a NUL ␀ character
 ```
 
-There are three exceptions:
+`TAB`, the line feed and `ESC` are exceptions: they are always printed as is, because a terminal interprets them rather than swallowing them - a tab advances to the next tab stop, a line feed breaks the line, and an ANSI escape sequence is what lets the data carry a visualization. A column name is the exception to that exception: it is rendered on a single line, so a line feed in a name is replaced like any other control character.
 
-- `TAB` is printed as is. It advances to the next tab stop.
-- A line feed in a value is printed as is and breaks the line. A line feed in a column name is replaced, because a name is rendered on a single line.
-- A complete SGR sequence (`ESC [`, then digits, `;` or `:`, then `m`) is printed as is. It only sets the colors and the style of the text, which is what lets the data carry a visualization. Any other `ESC` is shown as `␛`, and the bytes after it are printed as text.
-
-Since version 26.12, `ESC` (except in an SGR sequence), the C1 controls and the bytes that are not valid UTF-8 are replaced as well. Before, they were printed as is.
-
-To print control characters verbatim instead, disable [`output_format_pretty_display_control_characters`](/reference/settings/formats#output_format_pretty_display_control_characters):
+To print control characters verbatim instead, disable [`output_format_pretty_display_control_characters`](/operations/settings/formats#output_format_pretty_display_control_characters):
 
 ```sql
 SELECT 'string with a NUL \0 character' AS test

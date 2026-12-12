@@ -23,11 +23,7 @@
 #include "Poco/Mutex.h"
 
 
-#if   defined(POCO_OS_FAMILY_WINDOWS)
-#    include "Poco/Thread_WIN32.h"
-#else
 #    include "Poco/Thread_POSIX.h"
-#endif
 
 
 namespace Poco
@@ -247,6 +243,7 @@ private:
     mutable FastMutex _mutex;
 
     friend class ThreadLocalStorage;
+    friend class PooledThread;
 };
 
 

@@ -89,12 +89,12 @@ ColumnPtr buildStates(const ColumnPtr & column, const DataTypeAggregateFunction 
     size_t num_rows = column->size();
 
     ColumnPtr values = column;
-    std::optional<ColumnArray::OffsetsView> offsets;
+    const ColumnArray::Offsets * offsets = nullptr;
     if (mode == Mode::Array)
     {
         const auto & column_array = assert_cast<const ColumnArray &>(*column);
         values = column_array.getDataPtr();
-        offsets = column_array.getOffsets();
+        offsets = &column_array.getOffsets();
     }
 
     Columns argument_columns;
@@ -110,7 +110,7 @@ ColumnPtr buildStates(const ColumnPtr & column, const DataTypeAggregateFunction 
     }
 
     /// The function is created for the argument types without LowCardinality, as usual for aggregation.
-    VectorWithMemoryTracking<const IColumn *> argument_column_ptrs;
+    std::vector<const IColumn *> argument_column_ptrs;
     argument_column_ptrs.reserve(argument_columns.size());
     for (auto & argument_column : argument_columns)
     {

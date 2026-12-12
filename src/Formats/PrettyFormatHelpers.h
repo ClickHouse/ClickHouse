@@ -2,6 +2,7 @@
 
 #include <base/types.h>
 
+#include <IO/BufferWithOwnMemory.h>
 #include <IO/WriteBuffer.h>
 
 
@@ -21,10 +22,12 @@ String highlightDigitGroups(String source);
 /// Highlights and underscores trailing spaces using ANSI escape sequences.
 String highlightTrailingSpaces(String source);
 
-/// Makes the controls in `source` visible (see `sanitizeTerminalOutput` with `keep_sgr`): the C0
-/// controls and DEL become their Unicode "Control Pictures", the C1 controls and the bytes that are
-/// not UTF-8 become U+FFFD. `TAB`, the line feed (a multi-line value is read and copy-pasted across
-/// lines) and a complete SGR sequence (it only sets the colors and the style of the text) are kept.
+/// Replace non-printable control characters (C0 controls and DEL) with the corresponding
+/// Unicode "Control Pictures" (U+2400..U+2421), so they become visible instead of being swallowed.
+/// `TAB`, the line feed and `ESC` are deliberately kept intact, because a terminal interprets them
+/// rather than swallowing them: a tab advances to the next tab stop, a multi-line value is meant to
+/// be read and copy-pasted across lines, and ANSI escape sequences carried by the data have to keep
+/// working (this is what makes visualizations possible).
 /// With `highlight_trailing_whitespace`, trailing whitespace is also highlighted the same way as
 /// `highlightTrailingSpaces` does. It has to happen in one pass here, because the trailing
 /// whitespace must be detected on the pre-replacement bytes: after the replacement, a trailing
@@ -34,10 +37,28 @@ String highlightTrailingSpaces(String source);
 /// rendered on a single line by construction - padded to a fixed width by `Vertical`, and put into
 /// the one-line header and footer by the `Pretty*` formats - so there a line feed only deforms the
 /// output instead of breaking the line in a meaningful way.
-/// With `sanitize_for_terminal`, no SGR sequence is kept either, so the only ones in the result are
-/// those of the highlighting (see `FormatSettings::sanitize_data_for_terminal`).
-String replaceControlCharactersWithPictures(
-    String source, bool highlight_trailing_whitespace, bool replace_line_feeds, bool sanitize_for_terminal);
+String replaceControlCharactersWithPictures(String source, bool highlight_trailing_whitespace = false, bool replace_line_feeds = false);
+
+/// Streaming counterpart of `replaceControlCharactersWithPictures`: a `WriteBuffer` that forwards
+/// everything written to it to the underlying buffer, replacing non-printable control characters
+/// with the corresponding Unicode "Control Pictures" on the fly. Using this instead of the `String`
+/// helper avoids materializing the whole value in memory, so large values keep streaming.
+class WriteBufferReplacingControlCharacters final : public BufferWithOwnMemory<WriteBuffer>
+{
+public:
+    explicit WriteBufferReplacingControlCharacters(WriteBuffer & out_);
+    ~WriteBufferReplacingControlCharacters() override;
+
+private:
+    /// An instance is constructed per value, so the buffer has to be small: the default 1 MiB
+    /// buffer would mean a large allocation for every value written, which is prohibitively
+    /// slow (especially under sanitizers) and defeats the purpose of the streaming path.
+    static constexpr size_t buffer_size = 4096;
+
+    void nextImpl() override;
+
+    WriteBuffer & out;
+};
 
 /// If the visible width of the name is longer than `cut_to` + `hysteresis`,
 /// and it isn't a proper identifier, truncate it to `cut_to`

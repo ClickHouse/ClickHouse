@@ -245,18 +245,18 @@ Lista de etiquetas disponibles:
 | `replica`                      | Igual que `zookeeper`. Se prefiere `zookeeper`                                              |                                                                                                                     |
 | `no-fasttest`                  | La prueba no se ejecuta en [Fast test](#test-types)                                         | La prueba usa el table engine `MySQL`, que está deshabilitado en Fast test                                          |
 | `fasttest-only`                | La prueba solo se ejecuta en [Fast test](#test-types)                                       |                                                                                                                     |
-| `no-[asan, tsan, msan, ubsan]` | Deshabilita las pruebas en compilaciones con [sanitizadores](#sanitizers)                      | La prueba se ejecuta en QEMU, que no funciona con sanitizadores                                                        |
+| `no-[asan, tsan, msan, ubsan]` | Deshabilita las pruebas en compilaciones con [sanitizers](#sanitizers)                      | La prueba se ejecuta en QEMU, que no funciona con sanitizers                                                        |
 | `no-replicated-database`       | Deshabilita la prueba cuando la base de datos predeterminada usa `ReplicatedDatabaseEngine` |                                                                                                                     |
 | `no-ordinary-database`         | Deshabilita la prueba cuando el database engine predeterminado es `Ordinary`                |                                                                                                                     |
 | `no-parallel`                  | Deshabilita la ejecución en paralelo de otras pruebas con esta                              | La prueba lee de tablas `system` y los invariantes pueden romperse                                                  |
 | `no-parallel-replicas`         | Deshabilita la prueba cuando las réplicas paralelas están habilitadas                       |                                                                                                                     |
 | `no-debug`                     | Deshabilita las pruebas en compilaciones Debug                                              |                                                                                                                     |
 | `no-release`                   | Deshabilita las pruebas en compilaciones Release                                            |                                                                                                                     |
-| `no-darwin`                    | Deshabilita la prueba en macOS (Darwin)                                                     | La prueba depende de funcionalidades específicas de Linux, como consultas distribuidas, `procfs` o el servidor HTTP |
+| `no-darwin`                    | Deshabilita la prueba en macOS (Darwin)                                                     | La prueba depende de características específicas de Linux, como consultas distribuidas, `procfs` o el servidor HTTP |
 
-También se admiten las siguientes opciones: `no-polymorphic-parts`, `no-random-settings`, `no-random-merge-tree-settings`, `no-cpu-x86_64`, `no-cpu-aarch64`, `no-cpu-ppc64le`, `no-s3-storage`.
+También se admiten las siguientes opciones: `no-polymorphic-parts`, `no-random-settings`, `no-random-merge-tree-settings`, `no-backward-compatibility-check`, `no-cpu-x86_64`, `no-cpu-aarch64`, `no-cpu-ppc64le`, `no-s3-storage`.
 
-Además de los ajustes anteriores, puede usar flags `USE_*` de `system.build_options` para definir el uso de funcionalidades concretas de ClickHouse.
+Además de los ajustes anteriores, puede usar flags `USE_*` de `system.build_options` para definir el uso de características concretas de ClickHouse.
 Por ejemplo, si su prueba usa una tabla MySQL, debe añadir la etiqueta `use-mysql`.
 
 ### Especificación de límites para valores aleatorios de configuración {#specifying-limits-for-random-settings}
@@ -488,14 +488,6 @@ Ejecutamos pruebas funcionales, de integración, de estrés y unitarias con MSan
 Ejecutamos pruebas funcionales, de integración, de estrés y unitarias con UBSan para cada commit.
 El código de algunas bibliotecas de terceros no está sanitizado para detectar UB.
 
-Además, activamos la comprobación `unsigned-integer-overflow`, que no forma parte de
-`-fsanitize=undefined`, ya que el desbordamiento de un entero sin signo es un comportamiento bien definido: el valor se reinicia
-cíclicamente módulo 2<sup>N</sup>. Aun así, un reinicio cíclico *no intencionado* es un error, por lo que los lugares que
-se reinician cíclicamente a propósito (funciones hash, sumas de comprobación, generadores de números pseudoaleatorios o la semántica de
-la aritmética de ClickHouse sobre tipos sin signo) se anotan con el atributo `NO_SANITIZE_UNSIGNED_OVERFLOW`
-(consulte `base/base/sanitizer_defs.h`). En el caso de archivos completos y de código de terceros compuesto solo por encabezados,
-la comprobación se desactiva, en cambio, en `tests/ubsan_ignorelist.txt`.
-
 ### Valgrind (memcheck) {#valgrind-memcheck}
 
 Antes solíamos ejecutar pruebas funcionales con Valgrind durante la noche, pero ya no lo hacemos.
@@ -571,12 +563,12 @@ En la compilación de depuración usamos un allocator personalizado que aplica A
 
 También protegemos manualmente las regiones de memoria que, tras la asignación, deberían ser de solo lectura.
 
-En todas las compilaciones también incorporamos una personalización de libc que garantiza que no se llamen funciones &quot;perjudiciales&quot; (obsoletas, inseguras o no seguras para subprocesos): cualquier llamada a una de estas funciones finaliza el programa. La libc que enlazamos estáticamente en Linux (musl) directamente no incluye estas funciones.
+En la compilación de depuración también incorporamos una personalización de libc que garantiza que no se llamen funciones &quot;perjudiciales&quot; (obsoletas, inseguras o no seguras para subprocesos).
 
 Las aserciones de depuración se usan ampliamente.
 
-En la compilación de depuración, si se lanza una excepción con el código &quot;error lógico&quot; (lo que implica un error), el programa finaliza de inmediato.
-Esto permite usar excepciones en la compilación de producción, pero hacer que actúen como aserciones en la compilación de depuración.
+En la compilación de depuración, si se lanza una excepción con el código &quot;error lógico&quot; (lo que implica un bug), el programa finaliza de inmediato.
+Esto permite usar excepciones en la compilación de release, pero hacer que actúen como aserciones en la compilación de depuración.
 
 Se usa la versión de depuración de jemalloc para las compilaciones de depuración.
 Se usa la versión de depuración de libc++ para las compilaciones de depuración.

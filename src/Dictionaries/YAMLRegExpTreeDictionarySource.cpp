@@ -49,7 +49,7 @@
 namespace DB
 {
 
-[[clang::no_destroy]] inline const String kYAMLRegExpTreeDictionarySource = "YAMLRegExpTreeDictionarySource";
+inline const String kYAMLRegExpTreeDictionarySource = "YAMLRegExpTreeDictionarySource";
 inline const String kYAMLRegExpTree = "yamlregexptree";
 
 namespace ErrorCodes
@@ -59,6 +59,7 @@ namespace ErrorCodes
     extern const int CANNOT_OPEN_FILE;
     extern const int CANNOT_PARSE_YAML;
     extern const int INVALID_CONFIG_PARAMETER;
+    extern const int PATH_ACCESS_DENIED;
 }
 
 void registerDictionarySourceYAMLRegExpTree(DictionarySourceFactory & factory);
@@ -102,6 +103,8 @@ void registerDictionarySourceYAMLRegExpTree(DictionarySourceFactory & factory)
 
     factory.registerSource(kYAMLRegExpTree, create_table_source, SecretArgumentsSpec{}, Documentation{
         .description = R"DOCS_MD(
+import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
+
 # YAMLRegExpTree dictionary source
 
 <CloudNotSupportedBadge/>
@@ -363,8 +366,12 @@ YAMLRegExpTreeDictionarySource::YAMLRegExpTreeDictionarySource(
 {
     key_name = (*structure.key)[0].name;
 
-    if (created_from_ddl && context->getApplicationType() != Context::ApplicationType::LOCAL)
-        checkDictionarySourcePathIsInsideUserFiles(filepath_, context->getUserFilesPath());
+    const auto user_files_path = context->getUserFilesPath();
+
+    if (created_from_ddl && !fileOrSymlinkPathStartsWith(filepath_, user_files_path))
+    {
+        throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "File {} is not inside {}", filepath_, user_files_path);
+    }
 }
 
 YAMLRegExpTreeDictionarySource::YAMLRegExpTreeDictionarySource(const YAMLRegExpTreeDictionarySource & other)

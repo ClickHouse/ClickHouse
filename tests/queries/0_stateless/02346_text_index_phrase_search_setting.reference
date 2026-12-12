@@ -1,6 +1,0 @@
-allowed by default
-1
-rejected with enable_text_index_phrase_search = 0
-rejected with the alias allow_experimental_text_index_phrase_search = 0
-tier
-enable_text_index_phrase_search	Beta

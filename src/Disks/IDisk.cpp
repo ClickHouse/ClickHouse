@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Disks/IDisk.h>
 #include <Core/UUID.h>
 #include <Disks/FakeDiskTransaction.h>
@@ -54,14 +53,6 @@ IDisk::IDisk(const String & name_)
 
 IDisk::~IDisk() = default;
 
-ReservationPtr IDisk::reserveAndGetUnreservedSpace(
-    UInt64 bytes, const std::optional<ReservationConstraints> & constraints, std::optional<UInt64> & unreserved_space)
-{
-    ReservationPtr reservation = constraints ? reserve(bytes, *constraints) : reserve(bytes);
-    unreserved_space = reservation ? reservation->getUnreservedSpace() : getUnreservedSpace();
-    return reservation;
-}
-
 bool IDisk::isDirectoryEmpty(const String & path) const
 {
     return !iterateDirectory(path)->isValid();
@@ -115,12 +106,7 @@ void IDisk::removeSharedFiles(const RemoveBatchRequest & files, bool keep_all_ba
 {
     for (const auto & file : files)
     {
-        /// `file.path` is a logical `IDisk` path, `/`-separated on every platform, so take its last component
-        /// as a string rather than through `std::filesystem`: on Windows that would decode the name
-        /// through the active code page and split it at `\` as well.
-        const size_t last_slash = file.path.rfind('/');
-        const std::string file_name = last_slash == std::string::npos ? file.path : file.path.substr(last_slash + 1);
-        bool keep_file = keep_all_batch_data || file_names_remove_metadata_only.contains(file_name);
+        bool keep_file = keep_all_batch_data || file_names_remove_metadata_only.contains(fs::path(file.path).filename());
         if (file.if_exists)
             removeSharedFileIfExists(file.path, keep_file);
         else
@@ -173,13 +159,13 @@ static void asyncCopy(
     }
     else /// Directory
     {
-        fs::path dest = pathFromString(to_path);
-        to_disk.createDirectories(pathToGenericString(dest));
+        fs::path dest(to_path);
+        to_disk.createDirectories(dest);
 
         /// Calling asyncCopy recursively is fine here. Each call will capture by reference what were already references
         /// dest is an exception, but it's passed as value, not reference
         for (auto it = from_disk.iterateDirectory(from_path); it->isValid(); it->next())
-            asyncCopy(from_disk, it->path(), to_disk, pathToGenericString(dest / pathFromString(it->name())), runner, read_settings, write_settings, cancellation_hook);
+            asyncCopy(from_disk, it->path(), to_disk, dest / it->name(), runner, read_settings, write_settings, cancellation_hook);
     }
 }
 
@@ -244,13 +230,6 @@ void IDisk::startup(bool skip_access_check)
         {
             LOG_DEBUG(getLogger("IDisk"),
                 "Skip access check for disk {} (read-only disk).",
-                getName());
-        }
-        else if (isBroken())
-        {
-            /// `startupImpl` already logged why. The disk checker, if enabled, clears the flag once the disk recovers.
-            LOG_WARNING(getLogger("IDisk"),
-                "Skip access check for disk {} (disk is broken).",
                 getName());
         }
         else
@@ -330,12 +309,12 @@ catch (Exception & e)
 
 bool IDisk::isCaseInsensitive()
 {
-    if (is_case_sensitivity_checked)
-        return is_case_insensitive;
-
     /// For readonly disk we cannot perform the case sensitivity check.
     if (isReadOnly())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot check if filesystem is case insensitive: disk {} is readonly", name);
+
+    if (is_case_sensitivity_checked)
+        return is_case_insensitive;
 
     std::unique_lock lock(case_sensitivity_check_mutex);
     const String path = fmt::format("clickhouse_case_sensitivity_check_{}", toString(DB::UUIDHelpers::generateV4()));

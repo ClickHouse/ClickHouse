@@ -29,7 +29,7 @@ CursorTreeNodePtr mergeTreeCursorToCursorTree(const std::map<String, PartitionCu
 FilterDAGInfo buildPartitionFilter(
     const String & partition_id,
     const PartitionCursor & last_emitted_position,
-    const Int64 & end_block_number,
+    const Int64 & safe_block_number,
     const Block & input_header,
     const ContextPtr & context);
 

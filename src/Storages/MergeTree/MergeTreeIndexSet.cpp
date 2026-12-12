@@ -18,7 +18,6 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
 #include <Planner/PlannerActionsVisitor.h>
-#include <Storages/VirtualColumnUtils.h>
 
 namespace DB
 {
@@ -30,10 +29,10 @@ namespace ErrorCodes
 }
 
 /// 0b11 -- can be true and false at the same time
-[[clang::no_destroy]] static const Field UNKNOWN_FIELD(3u);
+static const Field UNKNOWN_FIELD(3u);
 
 /// 0b10 -- can be false only
-[[clang::no_destroy]] static const Field FALSE_FIELD(2u);
+static const Field FALSE_FIELD(2u);
 
 /// ColumnVariant::getExtremes, which ColumnDynamic delegates to, sets both bounds to Null without
 /// reading the rows, and a Null bound in Range means "unbounded", never "the value NULL".
@@ -117,9 +116,7 @@ void MergeTreeIndexGranuleSet::deserializeBinary(ReadBuffer & istr, MergeTreeInd
     readBinary(rows_to_read, istr);
     if (rows_to_read == 0)
     {
-        /// Keep the columns: the reader reuses this object for the next granule of the part.
-        block = block.cloneEmpty();
-        set_hyperrectangle.clear();
+        block.clear();
         return;
     }
 
@@ -426,23 +423,6 @@ bool MergeTreeIndexConditionSet::alwaysUnknownOrTrue() const
     return isUseless();
 }
 
-/// The condition runs on every stored value, also on those the filter's own guard excludes (`a != 0 AND intDiv(1, a) = 1`),
-/// so an error other than an outer guard of the query only means that the index cannot rule the granules out.
-static bool tryExecuteCondition(const ExpressionActions & actions, Block & block)
-{
-    try
-    {
-        actions.execute(block);
-        return true;
-    }
-    catch (const Exception & e)
-    {
-        if (isQueryOuterGuardError(e.code()))
-            throw;
-        return false;
-    }
-}
-
 bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     if (isUseless())
@@ -458,8 +438,7 @@ bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx
         return false;
 
     Block result = granule.block;
-    if (!tryExecuteCondition(*actions, result))
-        return true;
+    actions->execute(result);
 
     const auto & column = result.getByName(actions_output_column_name).column;
     const bool nullable = column->isNullable();
@@ -509,8 +488,7 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
         return whole_range();
 
     /// Calculate the condition expression on top of every element of every set.
-    if (!tryExecuteCondition(*actions, block))
-        return whole_range();
+    actions->execute(block);
 
     /// This is the UInt8 mask of elements that passed the condition.
     const auto & column = block.getByName(actions_output_column_name).column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
@@ -518,13 +496,13 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
         return whole_range();
 
     const auto * col_uint8 = typeid_cast<const ColumnUInt8 *>(column.get());
-    std::optional<NullMapView> null_map;
+    const NullMap * null_map = nullptr;
     bool nullable = false;
 
     if (const auto * col_nullable = checkAndGetColumn<ColumnNullable>(&*column))
     {
         col_uint8 = typeid_cast<const ColumnUInt8 *>(&col_nullable->getNestedColumn());
-        null_map = col_nullable->getNullMapData();
+        null_map = &col_nullable->getNullMapData();
         nullable = true;
     }
 
@@ -688,18 +666,10 @@ const ActionsDAG::Node * MergeTreeIndexConditionSet::atomFromDAG(const ActionsDA
         return &node;
     }
 
-    /// The condition is computed on the values the index stores rather than on the rows, so it cannot use a
-    /// function that can return another value on each evaluation, such as `rand`.
-    if (node_to_check->type == ActionsDAG::ActionType::FUNCTION && !node_to_check->function_base->isDeterministicInScopeOfQuery())
-        return nullptr;
-
     RPNBuilderTreeNode tree_node(node_to_check, context);
 
-    /// A deterministic function like `plus(blockSize(), 1)` passes the check above, but its name still does not
-    /// make it the key column with the same name.
     auto column_name = tree_node.getColumnName();
-    if (auto key_column_it = key_columns.find(column_name);
-        key_column_it != key_columns.end() && VirtualColumnUtils::isDeterministicInScopeOfQuery(node_to_check))
+    if (auto key_column_it = key_columns.find(column_name); key_column_it != key_columns.end())
     {
         /// A name match does not imply a type match: the query-side node can carry a `Nullable` the
         /// granule does not.
@@ -863,12 +833,10 @@ bool MergeTreeIndexConditionSet::checkDAGUseless(const ActionsDAG::Node & node, 
     {
         return !atomic && tryGetConstantCondition(node).value_or(true);
     }
-    if (node_to_check->type == ActionsDAG::ActionType::FUNCTION && !node_to_check->function_base->isDeterministicInScopeOfQuery())
-        return true;
     if (node.type == ActionsDAG::ActionType::FUNCTION)
     {
         auto column_name = tree_node.getColumnName();
-        if (key_columns.contains(column_name) && VirtualColumnUtils::isDeterministicInScopeOfQuery(node_to_check))
+        if (key_columns.contains(column_name))
             return false;
 
         auto function_name = node.function_base->getName();
@@ -933,7 +901,7 @@ MergeTreeIndexPtr setIndexCreator(StorageMetadataPtr metadata_snapshot, const In
     return std::make_shared<MergeTreeIndexSet>(std::move(metadata_snapshot), index, max_rows);
 }
 
-void setIndexValidator(const IndexDescription & index, bool /*is_stored_definition*/, const MergeTreeSettings & /*settings*/)
+void setIndexValidator(const IndexDescription & index, bool /*attach*/, const MergeTreeSettings & /*settings*/)
 {
     if (!index.arguments || index.arguments->children.size() != 1)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "Set index must have exactly one argument");

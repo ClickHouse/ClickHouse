@@ -25,8 +25,7 @@ void FractionalLimitTransform::finalizeLimits()
     limit_rows = static_cast<UInt64>(std::ceil(static_cast<double>(total_input_rows) * limit_fraction));
     offset_rows += static_cast<UInt64>(std::ceil(static_cast<double>(total_input_rows) * offset_fraction));
 
-    const bool limit_is_unreachable = limit_rows > std::numeric_limits<UInt64>::max() - offset_rows;
-    if (with_ties && (limit_is_unreachable || rows_processed < limit_rows + offset_rows))
+    if (with_ties && rows_processed < limit_rows + offset_rows)
         ties_last_row = {};
 
     limits_are_final = true;
@@ -103,10 +102,6 @@ FractionalLimitTransform::Status FractionalLimitTransform::prepare()
     /// Check can we still pull data from input?
     if (num_finished_input_ports != ports_data.size())
     {
-        if (!was_output_needed && !isAnyOutputNeeded())
-            return Status::PortFull;
-        was_output_needed = true;
-
         auto process_port = [&](size_t port_idx)
         {
             auto status = pullData(ports_data[port_idx]);

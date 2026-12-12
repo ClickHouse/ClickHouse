@@ -19,8 +19,6 @@
 #include <Common/quoteString.h>
 
 #include <fmt/format.h>
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -57,7 +55,7 @@ ASTPtr expressionList(ASTs children)
 }
 
 /// A `*` with `EXCEPT (...)` attached.
-ASTPtr asteriskExcept(const VectorWithMemoryTracking<String> & names)
+ASTPtr asteriskExcept(const std::vector<String> & names)
 {
     auto asterisk = make_intrusive<ASTAsterisk>();
     if (names.empty())
@@ -84,7 +82,7 @@ String defaultAggregateName(const ASTPtr & expression)
 
     String base = function->name;
     /// The AST already carries ClickHouse names, so recover Kusto's spelling for the common ones.
-    static const MapWithMemoryTracking<String, String> kusto_names{
+    static const std::map<String, String> kusto_names{
         {"count", "count"},     {"countIf", "countif"}, {"sum", "sum"},         {"sumIf", "sumif"},
         {"avg", "avg"},         {"avgIf", "avgif"},     {"min", "min"},         {"minIf", "minif"},
         {"max", "max"},         {"maxIf", "maxif"},     {"uniq", "dcount"},     {"uniqIf", "dcountif"},
@@ -284,7 +282,7 @@ public:
             /// it: everything to the left of the pipe becomes its first operand.
             if (op->kind == KQLOperatorKind::Union)
             {
-                VectorWithMemoryTracking<ASTPtr> operands{builder.build()};
+                std::vector<ASTPtr> operands{builder.build()};
                 for (const auto & input : op->inputs)
                     operands.push_back(translate(*input));
 
@@ -434,9 +432,9 @@ private:
         return table_expression;
     }
 
-    ASTPtr buildUnion(const VectorWithMemoryTracking<KQLTabularExpressionPtr> & inputs)
+    ASTPtr buildUnion(const std::vector<KQLTabularExpressionPtr> & inputs)
     {
-        VectorWithMemoryTracking<ASTPtr> operands;
+        std::vector<ASTPtr> operands;
         operands.reserve(inputs.size());
         for (const auto & input : inputs)
             operands.push_back(translate(*input));
@@ -445,7 +443,7 @@ private:
 
     /// Combines already-translated operands into one `UNION ALL` used as a table expression.
     /// Kusto's `union` concatenates without deduplicating, which is `UNION ALL`.
-    static ASTPtr unionTableExpression(const VectorWithMemoryTracking<ASTPtr> & operands)
+    static ASTPtr unionTableExpression(const std::vector<ASTPtr> & operands)
     {
         auto union_query = make_intrusive<ASTSelectWithUnionQuery>();
         union_query->union_mode = SelectUnionMode::UNION_ALL;
@@ -498,7 +496,7 @@ private:
             {
                 /// `extend` keeps every existing column and adds new ones. A name that already
                 /// exists must not appear twice, so it is excluded from the `*`.
-                VectorWithMemoryTracking<String> shadowed;
+                std::vector<String> shadowed;
                 for (const auto & named : op.expressions)
                     if (!named.alias.empty())
                         shadowed.push_back(named.alias);
@@ -547,7 +545,7 @@ private:
             {
                 /// The renamed columns move to the end of the row: the original position
                 /// cannot be reproduced without knowing the schema at parse time.
-                VectorWithMemoryTracking<String> old_names;
+                std::vector<String> old_names;
                 ASTs columns;
                 for (const auto & [new_name, old_name] : op.renames)
                     old_names.push_back(old_name);
@@ -674,7 +672,7 @@ private:
 
             case KQLOperatorKind::MvExpand:
             {
-                VectorWithMemoryTracking<String> expanded;
+                std::vector<String> expanded;
                 ASTs columns;
                 ASTs arrays;
                 for (const auto & named : op.expressions)
@@ -794,8 +792,8 @@ private:
             ASTPtr condition;
             for (const auto & [left, right] : op.join_keys)
             {
-                ASTPtr left_key = make_intrusive<ASTIdentifier>(Strings{fmt::format("kql_left_{}", join_ordinal), left});
-                ASTPtr right_key = make_intrusive<ASTIdentifier>(Strings{fmt::format("kql_right_{}", join_ordinal), right});
+                ASTPtr left_key = make_intrusive<ASTIdentifier>(std::vector<String>{fmt::format("kql_left_{}", join_ordinal), left});
+                ASTPtr right_key = make_intrusive<ASTIdentifier>(std::vector<String>{fmt::format("kql_right_{}", join_ordinal), right});
                 ASTPtr equality = makeASTFunction("equals", std::move(left_key), std::move(right_key));
                 condition = condition ? ASTPtr(makeASTFunction("and", condition, equality)) : equality;
             }

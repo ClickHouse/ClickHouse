@@ -1,5 +1,4 @@
 #include <gtest/gtest.h>
-#include <Formats/FormatSettings.h>
 #include <Columns/ColumnObject.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -81,7 +80,6 @@ GTEST_TEST(DataTypesBinaryEncoding, EncodeAndDecode)
     check(std::make_shared<DataTypeDecimal64>(3, 6));
     check(std::make_shared<DataTypeDecimal128>(3, 6));
     check(std::make_shared<DataTypeDecimal256>(3, 6));
-    check(std::make_shared<DataTypeDecimal512>(3, 6));
     check(std::make_shared<DataTypeUUID>());
     check(DataTypeFactory::instance().get("Array(UInt32)"));
     check(DataTypeFactory::instance().get("Array(Array(Array(UInt32)))"));

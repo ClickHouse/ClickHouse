@@ -3,7 +3,7 @@ title: 'shared_merge_* MergeTree 테이블 설정'
 sidebarTitle: 'shared_merge_*'
 toc_max_heading_level: 2
 description: 'shared_merge_* 생성 그룹에 포함된 ClickHouse MergeTree 테이블 설정입니다.'
-doc_type: 'reference'
+doc_type: '참고'
 ---
 
 {/*자동 생성 시작*/}
@@ -156,17 +156,6 @@ shared&#95;merge&#95;tree&#95;leader&#95;update&#95;period에 0초에서 x초 �
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.1"},{"label": "30"},{"label": "Cloud sync"}]}]} />
 
 파트 업데이트 시 리더를 다시 확인하는 최대 주기입니다. ClickHouse Cloud에서만 사용할 수 있습니다
-
-## shared_merge_tree_max_noop_updates_from_leader {#shared_merge_tree_max_noop_updates_from_leader}
-
-<SettingsInfoBlock type="UInt64" default_value="16" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "16"},{"label": "새로운 설정: no-op 메타데이터 갱신이 이 횟수만큼 연속으로 발생하면 팔로워는 파트 업데이트 리더 대신 Keeper에서 메타데이터를 읽습니다"}]}]} />
-
-가상 파트와 뮤테이션 중 어느 것도 변경하지 않은 메타데이터 갱신의 연속 횟수입니다.
-이 횟수에 도달하면 팔로워는 다시 변경이 발생할 때까지 파트 업데이트 리더 대신
-Keeper에서 메타데이터를 읽습니다. 0으로 설정하면 이 전환을 비활성화합니다.
-ClickHouse Cloud에서만 사용할 수 있습니다
 
 ## shared_merge_tree_max_outdated_parts_to_process_at_once {#shared_merge_tree_max_outdated_parts_to_process_at_once}
 
@@ -328,15 +317,6 @@ coordinator가 준비하여 worker들에 분배할 머지 항목 수입니다.
 
 머지 작업자 스레드의 실행 간격
 
-## shared_merge_tree_metadata_cache_hint_receive_timeout_ms {#shared_merge_tree_metadata_cache_hint_receive_timeout_ms}
-
-<SettingsInfoBlock type="UInt64" default_value="1000" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000"},{"label": "새 설정입니다. 이전 값은 `shared_merge_tree_interserver_http_timeout_ms`가 이러한 요청에 적용하던 타임아웃입니다."}]}]} />
-
-다른 레플리카로부터 데이터 파트(part)의 메타데이터 캐시(metadata cache) 힌트를 수신할 때 적용되는 타임아웃입니다. 이 시간이 지나면 다음 레플리카에 요청하며,
-그래도 받지 못하면 Keeper에서 메타데이터를 읽습니다. ClickHouse Cloud에서만 사용할 수 있습니다
-
 ## shared_merge_tree_outdated_parts_group_size {#shared_merge_tree_outdated_parts_group_size}
 
 <SettingsInfoBlock type="UInt64" default_value="2" />
@@ -360,14 +340,6 @@ partitions for mutations>` 비율이 이 설정보다 높으면, 머지/뮤테�
 <SettingsInfoBlock type="UInt64" default_value="32" />
 
 한 번에 스케줄링할 fetch 파트 메타데이터 작업 수입니다. ClickHouse Cloud에서만 사용할 수 있습니다.
-
-## shared_merge_tree_parts_update_leader_tables_budget_factor {#shared_merge_tree_parts_update_leader_tables_budget_factor}
-
-<SettingsInfoBlock type="Float" default_value="2" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "2"},{"label": "새로운 설정"}]}]} />
-
-레플리카(replica)가 보유한 파트 업데이트 리더 잠금 수가 `factor * attached SharedMergeTree tables * shared_merge_tree_max_parts_update_leaders_per_az / active replicas in its AZ`에 도달하면 더 이상 새 잠금을 획득하지 않습니다. 0으로 설정하면 제한이 비활성화됩니다. ClickHouse Cloud에서만 사용할 수 있습니다.
 
 ## shared_merge_tree_postpone_next_merge_for_locally_merged_parts_ms {#shared_merge_tree_postpone_next_merge_for_locally_merged_parts_ms}
 
@@ -488,9 +460,9 @@ SharedMergeTree 테이블의 파트(Wide 및 Compact 모두)를 파일마다 하
 
 ## shared_merge_tree_virtual_parts_discovery_batch {#shared_merge_tree_virtual_parts_discovery_batch}
 
-<SettingsInfoBlock type="UInt64" default_value="16" />
+<SettingsInfoBlock type="UInt64" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "16"},{"label": "기본값 상향"}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "1"},{"label": "새로운 설정"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "1"},{"label": "새로운 설정"}]}]} />
 
 하나의 배치에 패킹할 파티션 디스커버리 수
 

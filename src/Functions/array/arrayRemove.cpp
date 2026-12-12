@@ -181,7 +181,7 @@ ColumnPtr FunctionArrayRemove::executeImpl(
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Filter column for arrayRemove was not evaluated as ColumnUInt8 but as {}", filter_col->getDataType());
 
-    IColumn::FilterView filter = filter_col_uint8->getData();
+    const IColumn::Filter & filter = filter_col_uint8->getData();
     ColumnPtr filtered = arr_col->getData().filter(filter, -1);
 
     auto column_offsets = ColumnArray::ColumnOffsets::create(arr_offsets.size());

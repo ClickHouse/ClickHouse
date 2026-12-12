@@ -1,7 +1,0 @@
-<test>
-    <query>SELECT count() FROM numbers(2000000) WHERE NOT ignore(tokens(concat(toString(number), ' ok done accepted'))) SETTINGS max_threads = 1</query>
-    <query>SELECT count() FROM numbers(2000000) WHERE NOT ignore(tokens(concat(toString(number), ' GET /api/v1/items status=200 latency_ms=12'))) SETTINGS max_threads = 1</query>
-    <query>SELECT count() FROM numbers(2000000) WHERE NOT ignore(tokens(toFixedString(concat(toString(number), ' a bb ccc'), 48))) SETTINGS max_threads = 1</query>
-    <query>SELECT count() FROM numbers(1000000) WHERE NOT ignore(tokens(concat(toString(number), '|a|bb|ccc|dddd'), 'splitByString', ['|'])) SETTINGS max_threads = 1</query>
-    <query>SELECT count() FROM numbers(300000) WHERE NOT ignore(tokensForLikePattern(concat(toString(number), ' abc def'))) SETTINGS max_threads=1</query>
-</test>
