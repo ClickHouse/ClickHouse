@@ -5,6 +5,7 @@
 #include <memory>
 #include <unordered_map>
 #include <utility>
+#include <Storages/MergeTree/PartitionIds.h>
 
 #include <Common/Logger.h>
 #include <Common/MapWithMemoryTracking.h>
