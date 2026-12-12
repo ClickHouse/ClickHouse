@@ -1356,6 +1356,9 @@ void Client::processOptions(
     global_context->makeGlobalContext();
     global_context->setApplicationType(Context::ApplicationType::CLIENT);
     global_context->setSettings(*cmd_settings);
+    /// The client evaluates expressions in the data it parses (inserted data, external tables) but does not spill.
+    global_context->setTemporaryStorageDisabled(
+        "the client does not spill to disk. Disable spilling for the expressions it evaluates in the inserted or external data");
 
     /// Copy settings-related program options to config.
     /// TODO: Is this code necessary?
