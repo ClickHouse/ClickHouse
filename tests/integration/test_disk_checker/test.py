@@ -138,6 +138,89 @@ def test_disk_readonly_status(started_cluster):
             pass
 
 
+def test_detached_rows_survive_readonly_disk_and_merge(started_cluster):
+    node = cluster.instances["test_disk_checker"]
+    table = "readonly_detached_gap"
+    disk_path = "/var/lib/clickhouse/path1"
+    mounted = False
+    try:
+        node.query(
+            f"CREATE TABLE {table} (k UInt32) ENGINE = MergeTree ORDER BY k "
+            "SETTINGS storage_policy = 'mixed', old_parts_lifetime = 0, remove_empty_parts = 0"
+        )
+        node.query(f"INSERT INTO {table} VALUES (1)")
+        node.query(
+            f"OPTIMIZE TABLE {table} FINAL SETTINGS optimize_skip_merged_partitions = 0"
+        )
+        node.query(f"SYSTEM STOP MERGES {table}")
+        node.query(f"INSERT INTO {table} VALUES (2)")
+        node.query(f"INSERT INTO {table} VALUES (3)")
+        parts = [
+            row.split("\t")
+            for row in node.query(
+                f"SELECT name, disk_name FROM system.parts WHERE database = 'default' "
+                f"AND table = '{table}' AND active ORDER BY min_block_number"
+            ).splitlines()
+        ]
+        assert len(parts) == 3
+        for index, disk in ((0, "test2"), (1, "test1"), (2, "test2")):
+            part, current_disk = parts[index]
+            if current_disk != disk:
+                node.query(f"ALTER TABLE {table} MOVE PART '{part}' TO DISK '{disk}'")
+        node.query(f"ALTER TABLE {table} DETACH PART '{parts[1][0]}'")
+
+        node.exec_in_container(["mount", "--bind", disk_path, disk_path])
+        mounted = True
+        wait_condition(
+            lambda: node.exec_in_container(
+                [
+                    "bash",
+                    "-c",
+                    f"mount -o remount,ro,bind {disk_path} && echo readonly || echo retry",
+                ]
+            ),
+            lambda result: result.strip() == "readonly",
+            max_attempts=30,
+            delay=0.1,
+        )
+        wait_condition(
+            lambda: node.query(
+                "SELECT is_read_only FROM system.disks WHERE name = 'test1'"
+            ),
+            lambda result: result == "1\n",
+            max_attempts=30,
+            delay=1,
+        )
+        node.query(f"SYSTEM START MERGES {table}")
+        node.query(f"OPTIMIZE TABLE {table} FINAL SETTINGS optimize_throw_if_noop = 0")
+
+        node.exec_in_container(["mount", "-o", "remount,rw,bind", disk_path])
+        wait_condition(
+            lambda: node.query(
+                "SELECT is_read_only FROM system.disks WHERE name = 'test1'"
+            ),
+            lambda result: result == "0\n",
+            max_attempts=30,
+            delay=1,
+        )
+        node.query(f"ALTER TABLE {table} DETACH PARTITION tuple()")
+        node.query(f"ALTER TABLE {table} ATTACH PARTITION tuple()")
+        assert node.query(f"SELECT k FROM {table} ORDER BY k") == "1\n2\n3\n"
+    finally:
+        if mounted:
+            node.exec_in_container(["mount", "-o", "remount,rw,bind", disk_path])
+            node.exec_in_container(["umount", disk_path])
+            wait_condition(
+                lambda: node.query(
+                    "SELECT is_read_only FROM system.disks WHERE name = 'test1'"
+                ),
+                lambda result: result == "0\n",
+                max_attempts=30,
+                delay=1,
+            )
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
 def test_disk_broken_status(started_cluster):
     try:
         node = cluster.instances["test_disk_checker"]

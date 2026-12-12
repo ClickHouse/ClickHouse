@@ -21,6 +21,10 @@ namespace DB
     ONCE(reverse_index_build_index_throw) \
     ONCE(reattach_tables_throw_after_detach) \
     REGULAR(replicated_queue_unfail_entries) \
+    REGULAR(mt_throw_before_outdating_empty_parts) \
+    ONCE(mt_throw_after_detaching_part) \
+    PAUSEABLE_ONCE(mt_pause_after_detaching_parts) \
+    PAUSEABLE_ONCE(mt_pause_after_detach_operations_lock) \
     REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
     REGULAR(executing_graph_add_node_fail) \
     ONCE(transaction_metadata_store_fail) \
