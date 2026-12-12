@@ -320,6 +320,9 @@ public:
         QueryTreeNodePtr query_tree,
         const Settings & settings);
 
+    /// Register a set created elsewhere under its own key, replacing a set already registered under it.
+    void addOrReplaceSubquery(FutureSetFromSubqueryPtr subquery);
+
     [[nodiscard]] FutureSetFromTuplePtr findTuple(const Hash & key, const DataTypes & types) const;
     [[nodiscard]] FutureSetFromStoragePtr findStorage(const Hash & key) const;
     [[nodiscard]] FutureSetFromSubqueryPtr findSubquery(const Hash & key) const;
@@ -329,6 +332,7 @@ public:
     [[nodiscard]] bool hasSubqueries() const { return !sets_from_subqueries.empty(); }
 
     [[nodiscard]] const SetsFromTuple & getSetsFromTuple() const { return sets_from_tuple; }
+    [[nodiscard]] const SetsFromStorage & getSetsFromStorage() const { return sets_from_storage; }
 
     static String toString(const Hash & key, const DataTypes & types);
 

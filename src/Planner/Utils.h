@@ -119,6 +119,12 @@ NameSet checkAccessRights(
     const Names & column_names,
     const ContextPtr & query_context);
 
+/// A filter of `additional_table_filters` names tables relative to `Context::getDatabaseOfAdditionalTableFilters`, which
+/// differs from the current database of `context` when a default of a table reads other tables (`DEFAULT x IN table`)
+/// on behalf of a reader in another database. Qualify the tables that the filter reads with that database, so that the
+/// filter means the same as for the reader, while the default itself is resolved in the database of its table.
+void qualifyTablesOfAdditionalTableFilter(ASTPtr & filter, const ContextPtr & context);
+
 /// Build and resolve a filter against the table expression; `check_access_rights` checks column-level SELECT for the columns it reads.
 /// `view_source_in_subqueries`: see `SelectQueryOptions`.
 /// `allow_compound_table_identifier_qualification = false` is for stored filters such as row policies.
@@ -155,6 +161,38 @@ bool makeFilterKeepHeader(ActionsDAG & dag, const Block & header, const ActionsD
 
 using UsefulSets = std::unordered_set<FutureSetPtr>;
 void appendSetsFromActionsDAG(const ActionsDAG & dag, UsefulSets & useful_sets);
+
+/// Build a query plan for every set subquery in `subqueries` that is not ready and has none yet,
+/// the same way `addBuildSubqueriesForSetsStepIfNeeded` does, so that a `CreatingSet` step or
+/// `FutureSetFromSubquery::buildSetInplace` can fill it. The same ordering requirement as for
+/// `buildPreparedSetsInplace` below applies.
+void planPreparedSetSubqueries(const PreparedSets::Subqueries & subqueries, const ContextPtr & context);
+
+/// Return the set subqueries registered in `planner_context` that `actions` refer to. `collectSets`
+/// registers every set of the expression tree, including the ones the built actions do not use, for
+/// example in a branch removed by constant folding. Like `addBuildSubqueriesForSetsStepIfNeeded`, only
+/// the sets the actions use should be built, so that an unused set does not read its table.
+PreparedSets::Subqueries getSubqueriesUsedByActions(const PlannerContextPtr & planner_context, const ActionsDAG & actions);
+
+/// Whether `actions` refer to a set registered in `planner_context` that lives in a table (`ENGINE = Set`).
+/// Such a set is ready, but evaluating the actions reads the table. A set in a branch removed by constant
+/// folding is registered too, but is not used, so it does not count.
+bool actionsUseSetsFromStorage(const PlannerContextPtr & planner_context, const ActionsDAG & actions);
+
+/// Build and fill the deferred sets `subqueries`, normally the result of `getSubqueriesUsedByActions`.
+///
+/// Deferred sets - the right-hand side of an `IN` that is a subquery, a table or a table function -
+/// are normally built by a `CreatingSet` step that the planner puts in front of the query plan. An
+/// expression evaluated outside a query plan (a column `DEFAULT` applied to an insert block, for
+/// example) has no such step, so its sets would stay unfilled and `IN` would report "Not-ready Set
+/// is passed as the second argument". Run their subqueries right away instead.
+///
+/// Call this only once the actions over the expression are built. Planning a set subquery assigns
+/// unique aliases to the table expressions it reads, and that table expression node is the very
+/// `IN` right-hand side whose tree hash the set is keyed by, so a later `PlannerActionsVisitor`
+/// lookup would compute a different key and fail with "No set is registered for key". The regular
+/// planner path (`addBuildSubqueriesForSetsStepIfNeeded`) observes the same order.
+void buildPreparedSetsInplace(const PreparedSets::Subqueries & subqueries, const ContextPtr & context);
 
 ActionsDAG::NodeRawConstPtrs getConjunctsList(ActionsDAG::Node * predicate);
 

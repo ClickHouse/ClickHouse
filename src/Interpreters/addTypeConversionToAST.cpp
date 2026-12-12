@@ -32,7 +32,11 @@ ASTPtr addTypeConversionToAST(ASTPtr && ast, const String & type_name)
 
 ASTPtr addTypeConversionToAST(ASTPtr && ast, const String & type_name, const NamesAndTypesList & all_columns, ContextPtr context)
 {
-    const auto actions = analyzeExpressionToActions(ast, all_columns, context, /* add_aliases */ true);
+    /// Only the type of the expression is needed, so do not build the sets of `x IN table` or `x IN (subquery)`:
+    /// it would read the tables, with whatever context the caller has. For example, an `ALIAS` column with
+    /// `x IN table` is analyzed while `CREATE TABLE` builds the min-max count projection with the global context.
+    const auto actions = analyzeExpressionToActions(
+        ast, all_columns, context, /* add_aliases */ true, CompileExpressions::no, /* build_subquery_sets */ false);
 
     for (const auto & action : actions->getActions())
         if (action.node->type == ActionsDAG::ActionType::ARRAY_JOIN)

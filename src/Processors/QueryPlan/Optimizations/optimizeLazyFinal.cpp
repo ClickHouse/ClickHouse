@@ -236,6 +236,9 @@ static std::optional<QueryPlan> createNonIntersectingPlan(
         false);
 
     non_final_reading->disableQueryConditionCache();
+    /// Share the sets of `DEFAULT ... IN <table>` expressions with the original read, so that the table on the
+    /// right side is read once per query, from one snapshot, in all the branches of the lazy FINAL plan.
+    non_final_reading->setDefaultExpressionsSets(reading_step->getReaderSettings().default_expressions_sets);
     /// The parts keep their numbering, so the lazy read of the columns the read leaves out reads these rows as well.
     non_final_reading->shareLazyReadOf(*reading_step);
     /// The JOIN runtime filters were attached to the read before this optimization, see `collectAppliedJoinRuntimeFilters`.
@@ -703,6 +706,8 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
 
         /// This is an internal read — don't pollute or use the query condition cache.
         set_reading->disableQueryConditionCache();
+        /// Same as for `non_final_reading` above: share the sets of `DEFAULT ... IN <table>` expressions.
+        set_reading->setDefaultExpressionsSets(reading_step->getReaderSettings().default_expressions_sets);
         /// A granule that a JOIN runtime filter skips holds no row the join needs, so the set loses no key of such a row.
         set_reading->copyJoinRuntimeFilterIndexAnalysisDescriptors(*reading_step);
 
@@ -838,6 +843,7 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
             context,
             data.getLogName());
         lazy_reading->setLazyMaterializingRows(lazy_materializing_rows);
+        lazy_reading->setDefaultExpressionsSets(reading_step->getReaderSettings().default_expressions_sets);
 
         QueryPlan lazy_plan;
         lazy_plan.addStep(std::move(lazy_reading));

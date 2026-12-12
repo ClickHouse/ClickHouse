@@ -4553,6 +4553,18 @@ String Context::getCurrentDatabase() const
     return current_database;
 }
 
+String Context::getDatabaseOfAdditionalTableFilters() const
+{
+    SharedLockGuard lock(mutex);
+    return additional_table_filters_database.empty() ? current_database : additional_table_filters_database;
+}
+
+void Context::setDatabaseOfAdditionalTableFilters(const String & name)
+{
+    std::lock_guard lock(mutex);
+    additional_table_filters_database = name;
+}
+
 
 String Context::getInitialQueryId() const
 {

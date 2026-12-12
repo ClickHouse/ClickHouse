@@ -489,7 +489,7 @@ void checkAccessRightsForFilter(const ContextPtr & context, const StorageID & ta
 ASTPtr parseAdditionalFilterConditionForTable(
     const Map & additional_table_filters,
     const DatabaseAndTableWithAlias & target,
-    const Context & context)
+    const ContextPtr & context)
 {
     for (const auto & additional_filter : additional_table_filters)
     {
@@ -498,13 +498,13 @@ ASTPtr parseAdditionalFilterConditionForTable(
         const auto & filter = tuple.at(1).safeGet<String>();
 
         if (table == target.alias ||
-            (table == target.table && context.getCurrentDatabase() == target.database) ||
+            (table == target.table && context->getDatabaseOfAdditionalTableFilters() == target.database) ||
             (table == target.database + '.' + target.table))
         {
             /// Try to parse expression
             ParserExpression parser;
-            const auto & settings = context.getSettingsRef();
-            return parseQuery(
+            const auto & settings = context->getSettingsRef();
+            ASTPtr filter_ast = parseQuery(
                 parser,
                 filter.data(),
                 filter.data() + filter.size(),
@@ -512,6 +512,8 @@ ASTPtr parseAdditionalFilterConditionForTable(
                 settings[Setting::max_query_size],
                 settings[Setting::max_parser_depth],
                 settings[Setting::max_parser_backtracks]);
+            qualifyTablesOfAdditionalTableFilter(filter_ast, context);
+            return filter_ast;
         }
     }
 
@@ -822,7 +824,7 @@ InterpreterSelectQuery::InterpreterSelectQuery(
     if (!settings[Setting::additional_table_filters].value.empty() && storage && !storage->isSyntheticDataSource()
         && !joined_tables.tablesWithColumns().empty())
         query_info.additional_filter_ast = parseAdditionalFilterConditionForTable(
-            settings[Setting::additional_table_filters], joined_tables.tablesWithColumns().front().table, *context);
+            settings[Setting::additional_table_filters], joined_tables.tablesWithColumns().front().table, context);
 
     ASTPtr parallel_replicas_custom_filter_ast = nullptr;
     /// Set when this server only ships the custom key to the replicas instead of applying it itself.

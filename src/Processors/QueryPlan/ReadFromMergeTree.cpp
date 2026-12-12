@@ -805,6 +805,10 @@ std::unique_ptr<ReadFromMergeTree> ReadFromMergeTree::createLocalParallelReplica
     parallel_replicas_step->virtual_row_conversion = virtual_row_conversion;
     parallel_replicas_step->output_each_partition_through_separate_port = output_each_partition_through_separate_port;
     parallel_replicas_step->index_read_tasks = index_read_tasks;
+    /// The constructor creates a fresh registry of the sets of `DEFAULT ... IN <table>` expressions, but a
+    /// read under `ReadFromMerge` was given one shared by all its children (`setDefaultExpressionsSets`),
+    /// so that the table on the right side is read once per logical read. Keep sharing it after the rebuild.
+    parallel_replicas_step->reader_settings.default_expressions_sets = reader_settings.default_expressions_sets;
 
     /// This replaces the read step in place, so it must carry over the same state as `clone`: a step
     /// that was already stamped by `tryOptimizeTopK` would otherwise look like a plain read here and
@@ -5699,6 +5703,11 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
     cloned_step->virtual_row_conversion = virtual_row_conversion;
     cloned_step->output_each_partition_through_separate_port = output_each_partition_through_separate_port;
     cloned_step->distributed_read_bucket_count = distributed_read_bucket_count;
+    /// The constructor creates a fresh registry of the sets of `DEFAULT ... IN <table>` expressions, but a read
+    /// under `ReadFromMerge` was given one shared by all its children (`setDefaultExpressionsSets`), so that the
+    /// table on the right side is read once per logical read. Keep sharing it in the copies of the plan, such as
+    /// the local fragment of plan-based parallel replicas (`QueryPlan::cloneSubtree`).
+    cloned_step->reader_settings.default_expressions_sets = reader_settings.default_expressions_sets;
     /// The coordinator-computed mark buckets and their per-task grouping; without them the
     /// fan-out has nothing to ship in the per-read bucket task parameters, and a FINAL read
     /// with several lanes per task would serialize misaligned lanes and lose rows.

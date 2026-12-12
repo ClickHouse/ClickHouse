@@ -53,6 +53,7 @@
 #endif
 #include <Formats/ReadSchemaUtils.h>
 #include <Formats/FormatParserSharedResources.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Formats/IOutputFormat.h>
@@ -3080,7 +3081,8 @@ Chunk StorageFileSource::generate()
                 builder.addSimpleTransform([&](const SharedHeader & header)
                 {
                     return std::make_shared<AddingDefaultsTransform>(
-                        header, columns_description, *input_format, getContext(), hive_partition_columns_read_by_defaults, hive_columns);
+                        header, columns_description, *input_format, getContext(), hive_partition_columns_read_by_defaults, hive_columns,
+                        parser_shared_resources->default_expressions_sets);
                 });
             }
 
@@ -3589,6 +3591,10 @@ std::unique_ptr<LazilyReadFromFile> ReadFromFile::keepOnlyRequiredColumnsAndCrea
     std::erase_if(required_source_columns, [&](const String & name) { return lazy_names.contains(name); });
 
     lazy_row_index_registry = std::make_shared<LazyFileRegistry>();
+    /// The lazy branch evaluates the defaults of its columns with the sets of the main branch.
+    if (!shared_default_expressions_sets)
+        shared_default_expressions_sets = createDefaultExpressionsSets();
+    lazy_row_index_registry->default_expressions_sets = shared_default_expressions_sets;
 
     auto lazy_source_header = std::make_shared<const Block>(lazy_info->source_header);
     auto lazy_step = std::make_unique<LazilyReadFromFile>(
@@ -3980,6 +3986,8 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
     /// is noticeable for short queries), and passing every task of the readers between the threads.
     if (split_file && num_streams >= parser_shared_resources->max_parsing_threads)
         parser_shared_resources = FormatParserSharedResources::singleThreaded(ctx->getSettingsRef(), num_streams);
+    if (shared_default_expressions_sets)
+        parser_shared_resources->default_expressions_sets = shared_default_expressions_sets;
 
     for (size_t i = 0; i < num_streams; ++i)
     {
@@ -4051,7 +4059,8 @@ public:
         ReadFromFormatInfo info_,
         const ContextPtr & context_,
         size_t max_block_size_,
-        VectorWithMemoryTracking<FileLazyMaterializingRows::FileRows> files_)
+        VectorWithMemoryTracking<FileLazyMaterializingRows::FileRows> files_,
+        DefaultExpressionsSetsPtr default_expressions_sets)
         : ISource(std::move(header), false)
         , WithContext(context_)
         , storage(std::move(storage_))
@@ -4061,6 +4070,8 @@ public:
     {
         read_lock = storage->lockRwlock(RWLockImpl::Read, getContext());
         parser_shared_resources = std::make_shared<FormatParserSharedResources>(getContext()->getSettingsRef(), /*num_streams_=*/ 1);
+        if (default_expressions_sets)
+            parser_shared_resources->default_expressions_sets = std::move(default_expressions_sets);
     }
 
     String getName() const override { return "StorageFileLazyRows"; }
@@ -4181,7 +4192,10 @@ public:
                 {
                     builder.addSimpleTransform([&](const SharedHeader & block_header)
                     {
-                        return std::make_shared<AddingDefaultsTransform>(block_header, info.columns_description, *input_format, getContext());
+                        return std::make_shared<AddingDefaultsTransform>(
+                            block_header, info.columns_description, *input_format, getContext(),
+                            /*extra_inputs_=*/ NamesAndTypesList{}, /*get_extra_inputs_=*/ AddingDefaultsTransform::GetExtraInputs{},
+                            parser_shared_resources->default_expressions_sets);
                     });
                 }
 
@@ -4243,10 +4257,12 @@ std::shared_ptr<ISource> StorageFile::createLazyRowsSource(
     const ReadFromFormatInfo & info,
     const ContextPtr & context,
     size_t max_block_size,
-    VectorWithMemoryTracking<FileLazyMaterializingRows::FileRows> files)
+    VectorWithMemoryTracking<FileLazyMaterializingRows::FileRows> files,
+    DefaultExpressionsSetsPtr default_expressions_sets)
 {
     return std::make_shared<StorageFileLazyRowsSource>(
-        std::make_shared<const Block>(info.source_header), storage, info, context, max_block_size, std::move(files));
+        std::make_shared<const Block>(info.source_header), storage, info, context, max_block_size, std::move(files),
+        std::move(default_expressions_sets));
 }
 
 

@@ -2961,7 +2961,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 {
                     return std::make_shared<AddingDefaultsTransform>(
                         header, read_from_format_info.columns_description, *input_format, context_,
-                        read_from_format_info.hive_partition_columns_read_by_defaults, hive_columns);
+                        read_from_format_info.hive_partition_columns_read_by_defaults, hive_columns,
+                        parser_shared_resources->default_expressions_sets);
                 });
         }
 
