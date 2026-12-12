@@ -3710,6 +3710,18 @@ static bool isRuntimeFilterGlobalRowIndexUsable(const StorageInMemoryMetadata & 
     return !columns.has("_part_offset") && !columns.has("_part_starting_offset");
 }
 
+/// the types of skip indexes that the read-time analysis of a JOIN runtime filter uses
+static bool isRuntimeFilterSkipIndexType(const String & type)
+{
+    return type == "minmax" || type == "set" || type == "bloom_filter" || type == "text";
+}
+
+/// the primary key condition cannot use an element of an array column
+static bool isRuntimeFilterPrimaryKeyUsable(const RuntimeFilterIndexAnalysisDescriptor & descriptor, const Names & primary_key_columns)
+{
+    return descriptor.tryGetKeyColumn() && descriptor.readsAnyOf(primary_key_columns);
+}
+
 void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const RuntimeFilterIndexAnalysisDescriptor & descriptor)
 {
     const auto & key_name = descriptor.getKeyNode().result_name;
@@ -3724,21 +3736,13 @@ void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const Runtim
         return;
     }
 
-    /// Prunable only if in the primary key or has a minmax/set/bloom_filter skip index.
+    /// Prunable only if in the primary key or has a minmax/set/bloom_filter/text skip index.
     const auto & primary_key_columns = metadata.getPrimaryKey().column_names;
-    const bool is_primary_key_column = descriptor.readsAnyOf(primary_key_columns);
+    const bool is_primary_key_column = isRuntimeFilterPrimaryKeyUsable(descriptor, primary_key_columns);
 
-    bool has_applicable_skip_index = false;
-    for (const auto & index : metadata.getSecondaryIndices())
-    {
-        if (index.type != "minmax" && index.type != "set" && index.type != "bloom_filter")
-            continue;
-        if (descriptor.readsAnyOf(index.column_names))
-        {
-            has_applicable_skip_index = true;
-            break;
-        }
-    }
+    const bool has_applicable_skip_index = std::ranges::any_of(
+        metadata.getSecondaryIndices(),
+        [&](const auto & index) { return isRuntimeFilterSkipIndexType(index.type) && descriptor.readsAnyOf(index.column_names); });
 
     if (!is_primary_key_column && !has_applicable_skip_index)
         return;
@@ -6860,7 +6864,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                 runtime_prune_global_row_index = isRuntimeFilterGlobalRowIndexUsable(metadata);
                 continue;
             }
-            if (descr.readsAnyOf(pk_columns))
+            if (isRuntimeFilterPrimaryKeyUsable(descr, pk_columns))
             {
                 runtime_prune_primary_key = true;
                 continue;
@@ -6871,7 +6875,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             {
                 if (ignored_index_names.contains(index.name))
                     continue;
-                if (index.type != "minmax" && index.type != "set" && index.type != "bloom_filter")
+                if (!isRuntimeFilterSkipIndexType(index.type))
                     continue;
                 if (!descr.readsAnyOf(index.column_names))
                     continue;
@@ -6924,7 +6928,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     /// Use a callback to isolate MergeTreeReader from JoinRuntimeFilter. The global row index descriptors get a predicate
     /// of their own (see `MergeTreeSkipIndexReader::read`).
-    MergeTreeSkipIndexReader::DynamicPredicateBuilder dynamic_predicate_builder;
+    MergeTreeSkipIndexReader::DynamicKeyPredicateBuilder dynamic_predicate_builder;
     MergeTreeSkipIndexReader::DynamicPredicateBuilder global_row_index_predicate_builder;
     MergeTreeSkipIndexReader::DynamicSkipIndexFilter dynamic_skip_index_filter;
     if (runtime_filter_lookup && !runtime_filters_for_data_read.empty())
@@ -6940,9 +6944,12 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         if (!key_descriptors.empty())
             dynamic_predicate_builder =
                 [lookup = runtime_filter_lookup, descriptors = key_descriptors, ctx = context]
-                (ActionsDAG & dag) -> const ActionsDAG::Node *
+                (ActionsDAG & dag, const Names & key_columns) -> const ActionsDAG::Node *
                 {
-                    return buildRuntimeRangePredicate(*lookup, descriptors, dag, ctx);
+                    auto filters = descriptors
+                        | std::views::filter([&](const auto & descriptor) { return descriptor.readsAnyOf(key_columns); })
+                        | std::ranges::to<VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor>>();
+                    return buildRuntimeRangePredicate(*lookup, filters, dag, ctx);
                 };
 
         if (!global_row_index_descriptors.empty())
@@ -6958,7 +6965,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             [lookup = runtime_filter_lookup, descriptors = std::move(key_descriptors), bloom_filter_in_cap]
             (const IMergeTreeIndex & index) -> bool
             {
-                if (index.index.type != "bloom_filter")
+                if (index.index.type != "bloom_filter" && index.index.type != "text")
                     return true;
                 for (const auto & descr : descriptors)
                 {
@@ -7039,7 +7046,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             context->getIndexUncompressedCache(),
             context->getVectorSimilarityIndexCache(),
             reader_settings,
-            MergeTreeSkipIndexReader::DynamicPredicateBuilder{},
+            MergeTreeSkipIndexReader::DynamicKeyPredicateBuilder{},
             /*prune_primary_key=*/false,
             MergeTreeIndices{},
             MergeTreeSkipIndexReader::DynamicSkipIndexFilter{},
