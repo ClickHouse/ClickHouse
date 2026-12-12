@@ -4037,6 +4037,34 @@ void Reader::dropColumnsCacheWritesWithoutRoom(RowGroup & row_group, size_t rows
             any_write = true;
     }
 
+    /// A column decoded from the file without a write - the cache did not admit it this time (see `ColumnsCache::shouldAdmit`),
+    /// or it is not written at all - is decoded in the chunks of the written columns all the same. When the cache has no room
+    /// for it either, it is as heavy as a dropped write, see below.
+    if (any_write && !any_dropped && rows_per_subgroup < COLUMNS_CACHE_CHUNK_ROWS)
+    {
+        for (size_t idx = 0; idx < row_group.columns_cache_writes.size() && !any_dropped; ++idx)
+        {
+            const auto & output_idx = sample_block_to_output_columns_idx.at(idx);
+            if (row_group.columns_cache_writes[idx].active || !output_idx.has_value())
+                continue;
+
+            const OutputColumnInfo & info = output_columns.at(*output_idx);
+            double bytes_per_row = 0;
+            bool size_unknown = false;
+            for (size_t i = info.primitive_start; i < info.primitive_end; ++i)
+            {
+                const ColumnChunk & column = row_group.columns.at(i);
+                if (column.served_from_cache || isSkippedWithFilter(row_group, i))
+                    continue;
+                bytes_per_row += estimateColumnMemoryBytesPerRow(column, row_group, primitive_columns.at(i));
+                size_unknown = size_unknown || decodedSizeIsUnknown(column, primitive_columns.at(i));
+            }
+
+            if (!size_unknown && !cache.hasRoomForEntry(static_cast<size_t>(bytes_per_row * static_cast<double>(chunk_rows))))
+                any_dropped = true;
+        }
+    }
+
     /// The column without room is still decoded, together with the columns that are written. Unless the block size
     /// settings ask for whole chunks anyway, it is the heavy one that decides how the row group is read: the other
     /// columns are not written either, as when a whole chunk is too large for the memory of the query.
