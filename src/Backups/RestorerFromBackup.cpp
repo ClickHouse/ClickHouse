@@ -652,6 +652,10 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 && replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING)
                 && !getSkippedDatabaseEngine(database_it->second.create_database_query, context).empty();
 
+            /// The defaults of the columns come from the backup and are computed later without the user.
+            if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && !database_skipped)
+                InterpreterCreateQuery::checkAccessForColumnDefaults(create, context);
+
             /// The restored `CREATE` runs as internal, so `getRequiredAccess` imposes nothing; targets are authorized here.
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && create.targets && !database_skipped)
             {
