@@ -91,6 +91,7 @@ def drop_after_test():
         node1.query("DROP DATABASE IF EXISTS initdb ON CLUSTER 'cluster3' SYNC")
         node1.query("DROP DATABASE IF EXISTS addrdb ON CLUSTER 'cluster3' SYNC")
         node1.query("DROP USER IF EXISTS u1, u2 ON CLUSTER 'cluster3'")
+        node1.query("DROP ROLE IF EXISTS r1 ON CLUSTER 'cluster3'")
         node1.query("DROP NAMED COLLECTION IF EXISTS backup_nc")
         node1.query("DROP NAMED COLLECTION IF EXISTS backup_nc_mismatch")
         node1.query("DROP NAMED COLLECTION IF EXISTS backup_nc_host1")
@@ -1059,6 +1060,37 @@ def test_system_users_settings_constraints():
     )
     for node in [node1, node2]:
         assert node.query("SELECT count() FROM system.users WHERE name = 'u1'") == "0\n"
+
+
+def test_system_roles_dependents():
+    node1.query("CREATE USER u1")
+    node1.query("CREATE ROLE r1")
+    node1.query("GRANT r1 TO u1")
+    backup_name = new_backup_name()
+    node1.query(f"BACKUP TABLE system.roles ON CLUSTER 'cluster' TO {backup_name}")
+    node1.query("DROP ROLE r1")
+
+    # The hosts restore without the user, so the initiator checks the update of `u1` for them.
+    node1.query("CREATE USER u2")
+    node1.query("GRANT CLUSTER, CREATE ROLE ON *.* TO u2")
+    node1.query("GRANT READ ON DISK TO u2")
+    restore = f"RESTORE TABLE system.roles ON CLUSTER 'cluster' FROM {backup_name}"
+    assert "ROLE ADMIN" in node1.query_and_get_error(restore, user="u2")
+    for node in [node1, node2]:
+        assert node.query("SELECT count() FROM system.roles WHERE name = 'r1'") == "0\n"
+
+    # The initiator does not rely on its own storage: `r1` existing here may not exist on another host.
+    node1.query("CREATE ROLE r1")
+    assert "ROLE ADMIN" in node1.query_and_get_error(restore, user="u2")
+
+    # Nor does it for `u1`: missing here, it may exist on another host.
+    node1.query("DROP ROLE r1")
+    node1.query("DROP USER u1")
+    node1.query("GRANT ROLE ADMIN ON *.* TO u2")
+    node1.query("ALTER USER u2 GRANTEES NONE")
+    assert "is not allowed as grantee" in node1.query_and_get_error(
+        f"{restore} SETTINGS skip_unresolved_access_dependencies = 1", user="u2"
+    )
 
 
 def test_system_functions():

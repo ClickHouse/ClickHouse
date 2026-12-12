@@ -247,6 +247,7 @@ void RestorerFromBackup::run(Mode mode_)
     setStage(Stage::CHECKING_ACCESS_RIGHTS);
     loadSystemAccessTables();
     checkAccessForObjectsFoundInBackup();
+    checkAccessToUpdateAccessEntitiesDependents();
     checkSettingsOfAccessEntitiesToRestore();
 
     if (mode == Mode::CHECK_ACCESS_ONLY)
@@ -774,6 +775,9 @@ AccessEntitiesToRestore RestorerFromBackup::getAccessEntitiesToRestore(const Str
         return {};
     access_restorer->generateRandomIDsAndResolveDependencies(context->getAccessControl());
     auto entities = access_restorer->getEntitiesToRestore(data_path_in_backup);
+    std::vector<std::pair<UUID, AccessEntityPtr>> role_grantees;
+    checkAccessToUpdateAccessEntities(
+        getRequiredAccessToUpdateDependents(entities, context->getAccessControl(), role_grantees), role_grantees);
 
     if (restore_settings.restore_access_entities_with_current_grants)
     {
@@ -811,6 +815,40 @@ AccessEntitiesToRestore RestorerFromBackup::getAccessEntitiesToRestore(const Str
     }
 
     return entities;
+}
+
+void RestorerFromBackup::checkAccessToUpdateAccessEntitiesDependents() const
+{
+    /// The hosts of `ON CLUSTER` restore without the user, so their updates are checked here. Without `ON CLUSTER`
+    /// the updates are checked when they are known, see getAccessEntitiesToRestore().
+    if (mode != Mode::CHECK_ACCESS_ONLY)
+        return;
+
+    std::lock_guard lock{mutex};
+    if (!access_restorer)
+        return;
+
+    std::vector<std::pair<UUID, AccessEntityPtr>> role_grantees;
+    auto required_access = access_restorer->getRequiredAccessToUpdateAnyDependent(context->getAccessControl(), role_grantees);
+    checkAccessToUpdateAccessEntities(required_access, role_grantees);
+}
+
+void RestorerFromBackup::checkAccessToUpdateAccessEntities(
+    const AccessRights & required_access, const std::vector<std::pair<UUID, AccessEntityPtr>> & role_grantees) const
+{
+    try
+    {
+        context->checkAccess(required_access.getElements());
+        auto access = context->getAccess();
+        for (const auto & [id, grantee] : role_grantees)
+            access->checkGranteeIsAllowed(id, *grantee);
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("While checking the access to update the existing access entities which depend on the restored ones "
+                     "(see setting `update_access_entities_dependents`)");
+        throw;
+    }
 }
 
 void RestorerFromBackup::checkSettingsOfAccessEntitiesToRestore() const

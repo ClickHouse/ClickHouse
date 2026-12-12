@@ -2013,6 +2013,139 @@ def test_restore_access_checks_settings_of_existing_entities():
     assert "SETTINGS PROFILE `prof1`" in instance.query(show_u1)
 
 
+def test_restore_access_dependents_require_grant_access():
+    instance.query("CREATE DATABASE test")
+    instance.query("CREATE TABLE test.table (x UInt8) ENGINE = MergeTree ORDER BY x")
+    instance.query("INSERT INTO test.table VALUES (1)")
+    instance.query("CREATE USER u1")
+    instance.query("CREATE ROLE r1")
+    instance.query("GRANT SELECT ON test.table TO r1")
+    instance.query("GRANT r1 TO u1")
+    backup_name = new_backup_name()
+    instance.query(f"BACKUP TABLE system.roles TO {backup_name}")
+    instance.query("DROP ROLE r1")
+    access_files = glob.glob(
+        os.path.join(get_path_to_backup(backup_name), "**/access*.txt"), recursive=True
+    )
+    assert any("DEPENDENTS" in open(f).read() for f in access_files)
+
+    instance.query("CREATE USER u2 GRANTEES NONE")
+    instance.query("GRANT READ ON DISK TO u2")
+    instance.query("GRANT CREATE ROLE ON *.* TO u2")
+    instance.query("GRANT SELECT ON test.table TO u2 WITH GRANT OPTION")
+    assert "is not allowed as grantee" in instance.query_and_get_error(
+        "GRANT SELECT ON test.table TO u1", user="u2"
+    )
+
+    restore = f"RESTORE TABLE system.roles FROM {backup_name}"
+    count_r1 = "SELECT count() FROM system.roles WHERE name = 'r1'"
+    error = instance.query_and_get_error(restore, user="u2")
+    assert "ACCESS_DENIED" in error and "ROLE ADMIN" in error
+    assert instance.query(count_r1) == "0\n"
+    assert "ACCESS_DENIED" in instance.query_and_get_error(
+        "SELECT * FROM test.table", user="u1"
+    )
+
+    instance.query(
+        f"{restore} SETTINGS update_access_entities_dependents = 0", user="u2"
+    )
+    assert instance.query("SHOW GRANTS FOR u1") == ""
+    instance.query("DROP ROLE r1")
+
+    instance.query("GRANT ROLE ADMIN ON *.* TO u2")
+    error = instance.query_and_get_error(restore, user="u2")
+    assert "ACCESS_DENIED" in error and "is not allowed as grantee" in error
+    assert instance.query(count_r1) == "0\n"
+
+    instance.query("ALTER USER u2 GRANTEES ANY")
+    instance.query(restore, user="u2")
+    assert instance.query("SHOW GRANTS FOR u1") == "GRANT r1 TO u1\n"
+    assert instance.query("SELECT * FROM test.table", user="u1") == "1\n"
+
+
+@pytest.mark.parametrize(
+    "setup,system_table,dropped,actor_grant,required,show,reference",
+    [
+        pytest.param(
+            ["CREATE SETTINGS PROFILE prof1", "CREATE USER u1 SETTINGS PROFILE prof1"],
+            "settings_profiles",
+            "SETTINGS PROFILE prof1",
+            "CREATE SETTINGS PROFILE ON *.*",
+            "ALTER USER ON u1",
+            "SHOW CREATE USER u1",
+            "`prof1`",
+            id="user",
+        ),
+        pytest.param(
+            ["CREATE SETTINGS PROFILE prof1", "CREATE ROLE r1 SETTINGS PROFILE prof1"],
+            "settings_profiles",
+            "SETTINGS PROFILE prof1",
+            "CREATE SETTINGS PROFILE ON *.*",
+            "ALTER ROLE ON r1",
+            "SHOW CREATE ROLE r1",
+            "`prof1`",
+            id="role",
+        ),
+        pytest.param(
+            ["CREATE ROLE r1", "CREATE SETTINGS PROFILE prof1 TO r1"],
+            "roles",
+            "ROLE r1",
+            "CREATE ROLE ON *.*",
+            "ALTER SETTINGS PROFILE ON *.*",
+            "SHOW CREATE SETTINGS PROFILE prof1",
+            "TO r1",
+            id="settings_profile",
+        ),
+        pytest.param(
+            [
+                "CREATE DATABASE test",
+                "CREATE TABLE test.table (x UInt8) ENGINE = MergeTree ORDER BY x",
+                "CREATE ROLE r1",
+                "CREATE ROW POLICY rowpol1 ON test.table USING 1 TO r1",
+            ],
+            "roles",
+            "ROLE r1",
+            "CREATE ROLE ON *.*",
+            "ALTER ROW POLICY ON test.table",
+            "SHOW CREATE ROW POLICY rowpol1 ON test.table",
+            "TO r1",
+            id="row_policy",
+        ),
+        pytest.param(
+            ["CREATE ROLE r1", "CREATE QUOTA q1 TO r1"],
+            "roles",
+            "ROLE r1",
+            "CREATE ROLE ON *.*",
+            "ALTER QUOTA ON *.*",
+            "SHOW CREATE QUOTA q1",
+            "TO r1",
+            id="quota",
+        ),
+    ],
+)
+def test_restore_access_dependents_require_alter_access(
+    setup, system_table, dropped, actor_grant, required, show, reference
+):
+    for query in setup:
+        instance.query(query)
+    backup_name = new_backup_name()
+    instance.query(f"BACKUP TABLE system.{system_table} TO {backup_name}")
+    instance.query(f"DROP {dropped}")
+    assert reference not in instance.query(show)
+
+    instance.query("CREATE USER u2")
+    instance.query("GRANT READ ON DISK TO u2")
+    instance.query(f"GRANT {actor_grant} TO u2")
+    restore = f"RESTORE TABLE system.{system_table} FROM {backup_name}"
+    error = instance.query_and_get_error(restore, user="u2")
+    assert "ACCESS_DENIED" in error and required.split(" ON ")[0] in error
+    assert reference not in instance.query(show)
+
+    instance.query(f"GRANT {required} TO u2")
+    instance.query(restore, user="u2")
+    assert reference in instance.query(show)
+
+
 def test_system_users_async():
     instance.query("CREATE USER u1 IDENTIFIED BY 'qwe123' SETTINGS custom_c = 3")
 

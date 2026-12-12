@@ -196,6 +196,67 @@ namespace
         }
         return required_access;
     }
+
+    /// Adds the access required to copy the dependencies on `restored_ids` into the existing `dependent`
+    /// (see copyDependenciesFrom()): as `GRANT` for the granted roles, as `ALTER` for the rest.
+    void addRequiredAccessToUpdateDependent(
+        const AccessEntityPtr & dependent,
+        const UUID & dependent_id,
+        const std::unordered_set<UUID> & restored_ids,
+        AccessRights & required_access,
+        std::vector<std::pair<UUID, AccessEntityPtr>> & role_grantees)
+    {
+        if (!dependent->hasDependencies(restored_ids))
+            return;
+
+        switch (dependent->getType())
+        {
+            case User::TYPE:
+            {
+                const auto & user = typeid_cast<const User &>(*dependent);
+                if (user.granted_roles.hasDependencies(restored_ids))
+                {
+                    required_access.grant(AccessType::ROLE_ADMIN);
+                    role_grantees.emplace_back(dependent_id, dependent);
+                }
+                if (user.default_roles.hasDependencies(restored_ids) || user.grantees.hasDependencies(restored_ids)
+                    || user.settings.hasDependencies(restored_ids))
+                    required_access.grant(AccessType::ALTER_USER, user.getName());
+                break;
+            }
+            case Role::TYPE:
+            {
+                const auto & role = typeid_cast<const Role &>(*dependent);
+                if (role.granted_roles.hasDependencies(restored_ids))
+                {
+                    required_access.grant(AccessType::ROLE_ADMIN);
+                    role_grantees.emplace_back(dependent_id, dependent);
+                }
+                if (role.settings.hasDependencies(restored_ids))
+                    required_access.grant(AccessType::ALTER_ROLE, role.getName());
+                break;
+            }
+            case SettingsProfile::TYPE:
+                required_access.grant(AccessType::ALTER_SETTINGS_PROFILE);
+                break;
+            case RowPolicy::TYPE:
+            {
+                const auto & policy = typeid_cast<const RowPolicy &>(*dependent);
+                required_access.grant(AccessType::ALTER_ROW_POLICY, policy.getDatabase(), policy.getTableName());
+                break;
+            }
+            case Quota::TYPE:
+                required_access.grant(AccessType::ALTER_QUOTA);
+                break;
+#if CLICKHOUSE_CLOUD
+            case MaskingPolicy::TYPE:
+                required_access.grant(AccessType::ALTER_MASKING_POLICY);
+                break;
+#endif
+            default:
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown type: {}", toString(dependent->getType()));
+        }
+    }
 }
 
 
@@ -466,6 +527,36 @@ AccessRights AccessRestorerFromBackup::getRequiredAccess() const
 }
 
 
+AccessRights AccessRestorerFromBackup::getRequiredAccessToUpdateAnyDependent(
+    const AccessControl & access_control, std::vector<std::pair<UUID, AccessEntityPtr>> & role_grantees) const
+{
+    if (!loaded)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Access entities not loaded");
+
+    AccessRights res;
+    if (!update_dependents)
+        return res;
+
+    std::unordered_set<UUID> ids_to_restore;
+    for (const auto & [id, entity_info] : entity_infos)
+    {
+        if (entity_info.restore)
+            ids_to_restore.emplace(id);
+    }
+
+    for (const auto & [id, entity_info] : entity_infos)
+    {
+        /// Any entity of the backup may exist on a host, but an existing entity of `ids_to_restore` is updated only in the mode `create-if-not-exists`.
+        if (!entity_info.entity || (entity_info.restore && creation_mode != RestoreAccessCreationMode::kCreateIfNotExists))
+            continue;
+        /// An entity not found here is no allowed grantee unless `GRANTEES ANY`: its ID in the backup may be anyone's.
+        auto existing_id = access_control.find(entity_info.type, entity_info.name).value_or(UUIDHelpers::Nil);
+        addRequiredAccessToUpdateDependent(entity_info.entity, existing_id, ids_to_restore, res, role_grantees);
+    }
+    return res;
+}
+
+
 void AccessRestorerFromBackup::generateRandomIDsAndResolveDependencies(const AccessControl & access_control)
 {
     if (ids_assigned)
@@ -629,12 +720,9 @@ void restoreAccessEntitiesFromBackup(
 
     bool replace_if_exists = (restore_settings.create_access == RestoreAccessCreationMode::kReplace);
     bool throw_if_exists = (restore_settings.create_access == RestoreAccessCreationMode::kCreate);
-    bool update_dependents = restore_settings.update_access_entities_dependents;
 
     std::unordered_set<UUID> restored_ids;
     std::unordered_map<UUID, UUID> new_to_existing_ids;
-    AccessEntitiesToRestore::Dependents additional_dependents;
-    additional_dependents.reserve(entities_to_restore.new_entities.size());
 
     for (const auto & [id, entity] : entities_to_restore.new_entities)
     {
@@ -653,8 +741,7 @@ void restoreAccessEntitiesFromBackup(
             /// Couldn't insert `entity` because there is an existing entity with the same name.
             LOG_TRACE(log, "{}: Not added because already exists with UUID {}", AccessEntityTypeInfo::get(type).formatEntityNameWithType(name), existing_id);
             new_to_existing_ids[id] = existing_id;
-            if (update_dependents)
-                additional_dependents.emplace_back(AccessEntitiesToRestore::Dependent{existing_id, entity});
+            /// The existing entity is not updated: the access to update it was checked only for the dependents.
         }
     }
 
@@ -722,7 +809,26 @@ void restoreAccessEntitiesFromBackup(
     };
 
     do_update_dependents(entities_to_restore.dependents);
-    do_update_dependents(additional_dependents);
+}
+
+
+AccessRights getRequiredAccessToUpdateDependents(
+    const AccessEntitiesToRestore & entities_to_restore,
+    const AccessControl & access_control,
+    std::vector<std::pair<UUID, AccessEntityPtr>> & role_grantees)
+{
+    std::unordered_set<UUID> restored_ids;
+    for (const auto & [id, entity] : entities_to_restore.new_entities)
+        restored_ids.emplace(id);
+
+    AccessRights res;
+    for (const auto & dependent : entities_to_restore.dependents)
+    {
+        /// Read-only entities are not updated, see restoreAccessEntitiesFromBackup().
+        if (!access_control.isReadOnly(dependent.existing_id))
+            addRequiredAccessToUpdateDependent(dependent.source, dependent.existing_id, restored_ids, res, role_grantees);
+    }
+    return res;
 }
 
 }
