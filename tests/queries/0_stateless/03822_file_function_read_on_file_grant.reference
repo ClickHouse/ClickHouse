@@ -2,3 +2,17 @@ ACCESS_DENIED
 ACCESS_DENIED
 FILE_DOESNT_EXIST
 CANNOT_STAT
+no grant, matching glob: Code: 497 READ ON FILE not-listed
+no grant, nonmatching glob: Code: 497 READ ON FILE not-listed
+no grant, array: Code: 497 READ ON FILE not-listed
+no grant, directory: Code: 497 READ ON FILE not-listed
+no grant, url: Code: 497 READ ON FILE not-listed
+no grant, fileCluster: Code: 497 READ ON FILE not-listed
+no grant, describe: Code: 497 READ ON FILE not-listed
+no grant, insert: Code: 497 WRITE ON FILE not-listed
+filtered grant, matching glob: Code: 497 READ ON FILE not-listed
+filtered grant, nonmatching glob: Code: 497 READ ON FILE not-listed
+read grant, user_files glob: 5
+read grant, insert: Code: 497 WRITE ON FILE not-listed
+write grant, insert: 7
+filtered grant, user_files: Code: 497 READ ON FILE not-listed
