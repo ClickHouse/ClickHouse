@@ -198,12 +198,21 @@ public:
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
     /// A `Map` lookup returns the default value for a missing key, but a string key is converted to the keys of an `Enum` keyed map.
+    /// An `Array` index out of range gives the default value too, except a constant index 0, see `perform`.
     [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
     {
-        if (arguments.size() == 2)
-            if (const auto * map_type = typeid_cast<const DataTypeMap *>(arguments[0].type.get()))
-                return isEnum(map_type->getKeyType());
-        return {};
+        if (arguments.size() != 2)
+            return {};
+        if (const auto * map_type = typeid_cast<const DataTypeMap *>(arguments[0].type.get()))
+            return isEnum(map_type->getKeyType());
+        if (!typeid_cast<const DataTypeArray *>(arguments[0].type.get())
+            || !isNativeInteger(removeNullable(removeLowCardinality(arguments[1].type))))
+            return {};
+        if (!arguments[1].is_const)
+            return false;
+        if (!arguments[1].column || !isNativeInteger(arguments[1].type))
+            return {};
+        return arguments[1].column->getUInt(0) == 0;
     }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }

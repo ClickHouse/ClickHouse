@@ -2,6 +2,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnConst.h>
@@ -98,6 +99,23 @@ public:
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return null_is_skipped; }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
+    /// `Set::castToKeyType` cannot throw when the left operand has the type of the single key of a built set, up to `Nullable`.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if (ignore_set)
+            return false;
+        if (arguments.size() != 2 || !arguments[1].column)
+            return {};
+        const auto * column_set = typeid_cast<const ColumnSet *>(&arguments[1].column->getDataColumn());
+        const auto future_set = column_set ? column_set->getData() : nullptr;
+        const auto set = future_set ? future_set->get() : nullptr;
+        if (!set || set->getDataTypes().size() != 1)
+            return {};
+        if (!removeNullable(removeLowCardinality(arguments[0].type))->equals(*removeNullable(set->getDataTypes()[0])))
+            return {};
+        return false;
+    }
 
     [[nodiscard]] bool isBooleanValued() const override { return true; }
 
