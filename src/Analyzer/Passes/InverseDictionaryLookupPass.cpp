@@ -959,9 +959,9 @@ private:
         if (!isCreateTemporaryTableGranted())
             return false;
 
-        /// `dictGet` applies no row policy, but the `dictionary()` read is refused when one applies to the dictionary,
-        /// also on the remote servers that analyze the rewritten query again.
-        return !isDictionaryReadRefusedByRowPolicy(dict);
+        /// `dictGet` applies no row policy, while the `dictionary()` read is refused for a user a row policy restricts, also for the
+        /// connection user of a remote server that runs the rewritten query, so a dictionary with a row policy keeps `dictGet`.
+        return !dictionaryHasRowPolicy(dict);
     }
 
     /// Builds `key [NOT] IN (SELECT key_cols FROM dictionary(dict_name) WHERE <build_where(attr_col)>)`.
@@ -1069,13 +1069,12 @@ private:
         return *create_temporary_table_granted;
     }
 
-    bool isDictionaryReadRefusedByRowPolicy(const IDictionary & dict)
+    bool dictionaryHasRowPolicy(const IDictionary & dict)
     {
         try
         {
-            auto filter = getContext()->getRowPolicyFilter(
-                dict.getDatabaseOrNoDatabaseTag(), dict.getDictionaryID().getTableName(), RowPolicyFilterType::SELECT_FILTER);
-            return filter && !filter->isAlwaysTrue();
+            return getContext()->getRowPolicyFilter(
+                dict.getDatabaseOrNoDatabaseTag(), dict.getDictionaryID().getTableName(), RowPolicyFilterType::SELECT_FILTER) != nullptr;
         }
         catch (const Exception & e)
         {
