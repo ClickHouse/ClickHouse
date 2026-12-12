@@ -1,16 +1,38 @@
 #include <Analyzer/inlineMaterializedCTEIfNeeded.h>
 
+#include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
 
+#include <Analyzer/ColumnNode.h>
+#include <Analyzer/FunctionNode.h>
+#include <Analyzer/QueryNode.h>
+#include <Analyzer/SortNode.h>
+#include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
+#include <Analyzer/UnionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/traverseQueryTree.h>
 #include <Analyzer/Utils.h>
 
 #include <Common/SipHash.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/typeid_cast.h>
+#include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/MaterializedCTE.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
+#include <Storages/IStorage.h>
+#include <Storages/StorageDistributed.h>
+#include <Storages/StorageMerge.h>
+#include <Storages/StorageView.h>
+#include <TableFunctions/ITableFunction.h>
+#include <TableFunctions/TableFunctionFactory.h>
 
 namespace DB
 {
@@ -41,6 +63,178 @@ struct MergeKeyHash
 };
 
 using MaterializedCTEUseCount = std::unordered_map<MaterializedCTEPtr, size_t>;
+
+bool isMatchingStorageReadThroughImpl(
+    const IStorage & storage,
+    const ContextPtr & context,
+    const std::function<bool(const IStorage &)> & storage_predicate,
+    const std::function<bool(const IAST &)> & ast_predicate,
+    size_t depth)
+{
+    if (storage_predicate(storage))
+        return true;
+
+    /// A view cannot read itself, so the depth is bounded by the nesting of views and `Merge` tables
+    /// (unless `Merge` tables read each other); the limit only protects the stack.
+    constexpr size_t max_depth = 64;
+    if (depth >= max_depth)
+        return true;
+
+    if (const auto * merge = typeid_cast<const StorageMerge *>(&storage))
+    {
+        return merge->hasChildTable([&](const StoragePtr & table)
+        {
+            return isMatchingStorageReadThroughImpl(*table, context, storage_predicate, ast_predicate, depth + 1);
+        });
+    }
+
+    if (const auto * distributed = typeid_cast<const StorageDistributed *>(&storage))
+    {
+        /// What the shards read cannot be inspected here. Assume that they have the same tables as this server, as usual
+        /// in a cluster: follow the local table with the name of the remote table. A table function read on the shards
+        /// or a remote table that does not exist locally counts as a match.
+        if (distributed->getRemoteTableFunction())
+            return true;
+
+        auto storage_id = context->tryResolveStorageID(StorageID(distributed->getRemoteDatabaseName(), distributed->getRemoteTableName()));
+        if (!storage_id)
+            return true;
+
+        auto local_table = DatabaseCatalog::instance().tryGetTable(storage_id, context);
+        if (!local_table)
+            return true;
+
+        return isMatchingStorageReadThroughImpl(*local_table, context, storage_predicate, ast_predicate, depth + 1);
+    }
+
+    const auto * view = typeid_cast<const StorageView *>(&storage);
+    if (!view)
+    {
+        /// Other storages reading other tables, e.g. `Alias`: follow the tables they read. If they are not known
+        /// (e.g. `Buffer`), what is read cannot be inspected, so it counts as a match.
+        if (!storage.readsFromOtherTables())
+            return false;
+
+        auto underlying_storages = storage.getUnderlyingStorages();
+        if (underlying_storages.empty())
+            return true;
+
+        return std::ranges::any_of(underlying_storages, [&](const StoragePtr & table)
+        {
+            return isMatchingStorageReadThroughImpl(*table, context, storage_predicate, ast_predicate, depth + 1);
+        });
+    }
+
+    const auto metadata_snapshot = view->getInMemoryMetadataPtr(context, false);
+    const auto inner_query = metadata_snapshot->getSelectQuery().inner_query;
+    if (!inner_query)
+        return false;
+
+    const auto & table_function_factory = TableFunctionFactory::instance();
+    std::vector<const IAST *> asts_to_visit{inner_query.get()};
+    UnorderedSetWithMemoryTracking<String> visited_udfs;
+    /// Keeps the bodies alive while they are visited, if the functions are dropped concurrently.
+    VectorWithMemoryTracking<ASTPtr> udf_bodies;
+    while (!asts_to_visit.empty())
+    {
+        const auto * ast = asts_to_visit.back();
+        asts_to_visit.pop_back();
+
+        if (ast_predicate(*ast))
+            return true;
+
+        /// The body of a SQL user-defined function is substituted into the query of the view when it is analyzed.
+        /// Each body is visited at most once, so that a cycle among them cannot make this loop forever.
+        if (const auto * function = ast->as<ASTFunction>())
+            if (auto udf_body = UserDefinedSQLFunctionFactory::instance().tryGet(function->name);
+                udf_body && visited_udfs.insert(function->name).second)
+            {
+                asts_to_visit.push_back(udf_body.get());
+                udf_bodies.push_back(std::move(udf_body));
+            }
+
+        if (const auto * table_identifier = ast->as<ASTTableIdentifier>())
+        {
+            auto storage_id = context->tryResolveStorageID(table_identifier->getTableId());
+            if (storage_id)
+                if (auto nested_storage = DatabaseCatalog::instance().tryGetTable(storage_id, context))
+                    if (isMatchingStorageReadThroughImpl(*nested_storage, context, storage_predicate, ast_predicate, depth + 1))
+                        return true;
+        }
+        else if (const auto * table_expression = ast->as<ASTTableExpression>(); table_expression && table_expression->table_function)
+        {
+            /// The query of the table function `view` is visited as a child of its AST.
+            const auto & name = table_expression->table_function->as<ASTFunction &>().name;
+            if (name != "view" && name != "viewIfPermitted")
+            {
+                auto table_function = table_function_factory.tryGet(name, context);
+                if (!table_function || table_function->isClusterFunction()
+                    || name == "merge" || name == "remote" || name == "remoteSecure" || name == "cluster"
+                    || name == "clusterAllReplicas" || name == "loop")
+                    return true;
+            }
+        }
+
+        for (const auto & child : ast->children)
+            asts_to_visit.push_back(child.get());
+    }
+
+    return false;
+}
+
+/// Whether the result of the subquery can be different each time it is calculated in one query, e.g. it uses `rand`,
+/// also in the query of a view that it reads.
+bool hasNonDeterministicFunctions(const QueryTreeNodePtr & subquery, const ContextPtr & context)
+{
+    const auto & function_factory = FunctionFactory::instance();
+    const auto & table_function_factory = TableFunctionFactory::instance();
+    auto is_non_deterministic_ast = [&](const IAST & ast)
+    {
+        const auto * function = ast.as<ASTFunction>();
+        if (!function)
+            return false;
+
+        if (auto resolver = function_factory.tryGet(function->name, context))
+            return !resolver->isDeterministicInScopeOfQuery();
+
+        if (auto table_function = table_function_factory.tryGet(function->name, context))
+            return !table_function->isDeterministicInScopeOfQuery();
+
+        return false;
+    };
+
+    bool result = false;
+    traverseQueryTree(subquery, Everything{}, [&](const QueryTreeNodePtr & node)
+    {
+        if (result)
+            return;
+
+        StoragePtr storage;
+        if (const auto * function_node = node->as<FunctionNode>())
+        {
+            auto function = function_node->getFunction();
+            result = function && !function->isDeterministicInScopeOfQuery();
+        }
+        else if (const auto * table_function_node = node->as<TableFunctionNode>())
+        {
+            /// E.g. `generateRandom`.
+            const auto & table_function = table_function_node->getTableFunction();
+            result = table_function && !table_function->isDeterministicInScopeOfQuery();
+            storage = table_function_node->getStorage();
+        }
+        else if (const auto * table_node = node->as<TableNode>())
+        {
+            storage = table_node->getStorage();
+        }
+
+        /// What a remote table computes on the shards cannot be inspected here: a local table with the same name
+        /// does not establish it, so the result of a remote table is assumed to be non-deterministic.
+        if (!result && storage)
+            result = isMatchingStorageReadThrough(
+                *storage, context, [](const IStorage & nested_storage) { return nested_storage.isRemote(); }, is_non_deterministic_ast);
+    });
+    return result;
+}
 
 /// A `MATERIALIZED` CTE referenced from multiple `UNION` branches is duplicated: `ApplyWithGlobalVisitor`
 /// clones `WITH` definitions into each branch's AST, so the analyzer creates one `TableNode` +
@@ -84,6 +278,13 @@ MaterializedCTEUseCount mergeDuplicateMaterializedCTEs(const QueryTreeNodePtr & 
             return;
 
         const auto & subquery = table_node->getMaterializedCTESubquery();
+
+        /// Equal automatically materialized CTEs can come from different definitions, e.g. a CTE shadowed by a CTE
+        /// with the same name and body in a subquery. Each of them is calculated separately when inlined, so a CTE
+        /// with a non-deterministic result is merged only with the references to the same definition.
+        const auto & declaration = table_node->getMaterializedCTE()->declaration;
+        const bool is_non_deterministic = hasNonDeterministicFunctions(subquery, context);
+
         MergeKey key{table_node->getMaterializedCTE()->cte_name, subquery->getTreeHash(compare_options)};
 
         auto & candidates = canonical_ctes[key];
@@ -94,7 +295,16 @@ MaterializedCTEUseCount mergeDuplicateMaterializedCTEs(const QueryTreeNodePtr & 
             /// canonical's storage schema matches this node's projection. A schema mismatch
             /// (should be impossible past the isEqual gate) must not throw here - the node
             /// simply stays a separate materialization.
+            /// The tree of a subquery does not include the settings inherited from the context, while its result
+            /// can depend on them (e.g. `additional_table_filters` is applied while planning), so only the CTEs
+            /// created in contexts with the same settings are merged.
+            if (is_non_deterministic
+                && (table_node->getMaterializedCTE()->is_automatic || candidate->getMaterializedCTE()->is_automatic)
+                && candidate->getMaterializedCTE()->declaration != declaration)
+                continue;
+
             if (subquery->isEqual(*candidate->getMaterializedCTESubquery(), compare_options)
+                && table_node->getMaterializedCTE()->settings_changes == candidate->getMaterializedCTE()->settings_changes
                 && verifyMaterializedCTESubqueryMatchesStorage(
                     subquery,
                     candidate->getMaterializedCTE()->storage,
@@ -111,7 +321,12 @@ MaterializedCTEUseCount mergeDuplicateMaterializedCTEs(const QueryTreeNodePtr & 
         if (!canonical)
             candidates.push_back(table_node);                      /// first encountered = canonical (deterministic)
         else if (canonical->getMaterializedCTE() != table_node->getMaterializedCTE())
+        {
+            /// An automatically materialized CTE that cannot be materialized at one reference is inlined at all of them.
+            if (table_node->getMaterializedCTE()->must_inline)
+                canonical->getMaterializedCTE()->must_inline = true;
             table_node->adoptMaterializedCTE(canonical->getMaterializedCTE(), context);
+        }
         /// same pointer already (in-branch repeat) -> merge is a no-op
 
         /// Count AFTER adoption so in-branch shared-pointer repeats and cross-branch
@@ -120,6 +335,321 @@ MaterializedCTEUseCount mergeDuplicateMaterializedCTEs(const QueryTreeNodePtr & 
     });
 
     return use_count;
+}
+
+/// Do not descend into nested queries.
+struct ExceptSubqueries
+{
+    bool operator()(const QueryTreeNodePtr &, const QueryTreeNodePtr & child) const
+    {
+        auto child_type = child->getNodeType();
+        return child_type != QueryTreeNodeType::QUERY && child_type != QueryTreeNodeType::UNION;
+    }
+};
+
+NamesAndTypes getSubqueryProjectionColumns(const QueryTreeNodePtr & subquery)
+{
+    if (const auto * query_node = subquery->as<QueryNode>())
+        return query_node->getProjectionColumns();
+    return subquery->as<UnionNode &>().computeProjectionColumns();
+}
+
+/// Whether a filter by the projection column `column_index` of the resolved subquery of a CTE can be pushed down
+/// below its aggregation or `DISTINCT`: the column is a key of `GROUP BY` or a column of `SELECT DISTINCT`,
+/// and nothing between the aggregation and the result of the subquery depends on the other rows.
+bool canPushFilterIntoSubquery(const QueryTreeNodePtr & subquery, size_t column_index)
+{
+    if (const auto * union_node = subquery->as<UnionNode>())
+    {
+        for (const auto & query : union_node->getQueries().getNodes())
+            if (canPushFilterIntoSubquery(query, column_index))
+                return true;
+        return false;
+    }
+
+    const auto * query_node = subquery->as<QueryNode>();
+    if (!query_node)
+        return false;
+
+    if (query_node->hasLimit() || query_node->hasOffset() || query_node->hasLimitBy()
+        || query_node->hasLimitAfter() || query_node->hasLimitUntil()
+        || query_node->isGroupByWithRollup() || query_node->isGroupByWithCube() || query_node->isGroupByWithGroupingSets()
+        || query_node->hasWindow())
+        return false;
+
+    const auto & projection_nodes = query_node->getProjection().getNodes();
+    if (column_index >= projection_nodes.size())
+        return false;
+
+    bool has_aggregate_function = false;
+    bool has_window_function = false;
+    auto find_functions = [&](const QueryTreeNodePtr & node)
+    {
+        if (const auto * function_node = node->as<FunctionNode>())
+        {
+            has_aggregate_function |= function_node->isAggregationCall();
+            has_window_function |= function_node->isWindowCall();
+        }
+    };
+
+    traverseQueryTree(query_node->getProjectionNode(), ExceptSubqueries{}, find_functions);
+    if (query_node->hasHaving())
+        traverseQueryTree(query_node->getHaving(), ExceptSubqueries{}, find_functions);
+
+    if (has_window_function)
+        return false;
+
+    if (query_node->hasOrderBy())
+    {
+        for (const auto & sort_node : query_node->getOrderBy().getNodes())
+            if (sort_node->as<SortNode &>().withFill())
+                return false;
+    }
+
+    if (query_node->hasGroupBy())
+    {
+        for (const auto & key : query_node->getGroupBy().getNodes())
+            if (key->isEqualLocal(*projection_nodes[column_index], {.compare_aliases = false}))
+                return true;
+        return false;
+    }
+
+    return query_node->isDistinct() && !has_aggregate_function;
+}
+
+/// Whether the projection column `column_index` of the resolved subquery of a CTE is not calculated when the subquery
+/// is inlined and no reference uses the column. A key of the aggregation or a column of `SELECT DISTINCT` determines
+/// the rows of the subquery, so it is calculated anyway, e.g. for `SELECT count() FROM cte`.
+bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_index, const VectorWithMemoryTracking<bool> & is_column_used)
+{
+    if (const auto * union_node = subquery->as<UnionNode>())
+    {
+        if (union_node->getUnionMode() != SelectUnionMode::UNION_ALL)
+            return false;
+
+        for (const auto & query : union_node->getQueries().getNodes())
+            if (canPruneColumnOfSubquery(query, column_index, is_column_used))
+                return true;
+        return false;
+    }
+
+    const auto * query_node = subquery->as<QueryNode>();
+    if (!query_node)
+        return false;
+
+    /// `DISTINCT` uses all columns. Conservatively, `WITH FILL`, `INTERPOLATE` and grouping sets can use any column.
+    if (query_node->isDistinct() || query_node->hasInterpolate()
+        || query_node->isGroupByWithRollup() || query_node->isGroupByWithCube() || query_node->isGroupByWithGroupingSets())
+        return false;
+
+    if (query_node->hasOrderBy())
+    {
+        for (const auto & sort_node : query_node->getOrderBy().getNodes())
+            if (sort_node->as<SortNode &>().withFill())
+                return false;
+    }
+
+    const auto & projection_nodes = query_node->getProjection().getNodes();
+    if (column_index >= projection_nodes.size())
+        return false;
+
+    const auto & column = projection_nodes[column_index];
+
+    if (query_node->hasGroupBy())
+    {
+        for (const auto & key : query_node->getGroupBy().getNodes())
+            if (key->isEqualLocal(*column, {.compare_aliases = false}))
+                return false;
+    }
+
+    /// The column is calculated anyway if other clauses of the subquery or other used columns use its expression
+    /// (a reference to an alias is resolved to that expression), e.g. `ORDER BY` of this column.
+    /// The other clauses, e.g. `ORDER BY` of another column, do not need it. Other columns that no reference uses
+    /// are pruned as well, so they do not count, e.g. two unused columns with the same expression.
+    bool is_used_elsewhere = false;
+    auto find_column = [&](const QueryTreeNodePtr & clause)
+    {
+        traverseQueryTree(clause, ExceptSubqueries{}, [&](const QueryTreeNodePtr & node)
+        {
+            if (!is_used_elsewhere && node.get() != column.get() && node->isEqualLocal(*column, {.compare_aliases = false}))
+                is_used_elsewhere = true;
+        });
+    };
+
+    for (size_t other_index = 0; other_index < projection_nodes.size(); ++other_index)
+        if (other_index != column_index && other_index < is_column_used.size() && is_column_used[other_index])
+            find_column(projection_nodes[other_index]);
+    if (query_node->hasOrderBy())
+        find_column(query_node->getOrderByNode());
+    if (query_node->hasLimitBy())
+        find_column(query_node->getLimitByNode());
+    if (query_node->hasHaving())
+        find_column(query_node->getHaving());
+    if (query_node->hasQualify())
+        find_column(query_node->getQualify());
+
+    return !is_used_elsewhere;
+}
+
+/// An automatically materialized CTE (see the setting `enable_automatic_cte_materialization`) must not make the query
+/// do more work than inlining it at each reference. It is inlined at all references when:
+/// - a reference is filtered by a column that is a key of the aggregation of the CTE: the filter is pushed down
+///   into an inlined subquery, below the aggregation, and can use the indexes of the tables, while a materialized CTE
+///   is calculated for all keys;
+/// - a column of the CTE is not used by any reference and it is not needed to calculate the rows of the CTE
+///   (see `canPruneColumnOfSubquery`): it is not calculated in an inlined subquery, while a materialized CTE
+///   calculates all of its columns;
+/// - a reference is inside a query that reads a remote table (e.g. `Distributed`), directly, from a subquery in `FROM`
+///   or through a view or a `Merge` table, including its subqueries:
+///   that query is sent to the shards, where an inlined subquery (e.g. of `IN` or of a local `JOIN`) is calculated
+///   from the tables of each shard, while a materialized CTE is calculated once on the initiator and sent to the shards.
+void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, const MaterializedCTEUseCount & use_count, const ContextPtr & context)
+{
+    auto is_candidate = [](const MaterializedCTEPtr & materialized_cte)
+    {
+        return materialized_cte->is_automatic && !materialized_cte->must_inline && materialized_cte->isStorageInitialized();
+    };
+
+    if (std::ranges::none_of(use_count, [&](const auto & entry) { return is_candidate(entry.first); }))
+        return;
+
+    /// With parallel replicas, the query reading a local table may be sent to the replicas when the plan is built,
+    /// after the CTE was replaced by a temporary table here. The replicas analyze it again, and the identifiers
+    /// of the sets and columns do not match the header of the initiator: `NOT_FOUND_COLUMN_IN_BLOCK`,
+    /// see https://github.com/ClickHouse/ClickHouse/issues/120179. So automatic materialization is not used then.
+    /// A nested query can enable parallel replicas with its own `SETTINGS` clause; this is checked for every query below.
+    auto may_use_parallel_replicas = [](const ContextPtr & query_context)
+    {
+        return query_context && (query_context->mayUseTaskBasedParallelReplicas() || query_context->canUseParallelReplicasCustomKey());
+    };
+
+    if (may_use_parallel_replicas(context))
+    {
+        for (const auto & [materialized_cte, _] : use_count)
+            if (materialized_cte->is_automatic)
+                materialized_cte->must_inline = true;
+        return;
+    }
+
+    /// The reference to an automatically materialized CTE that is the source of the column, if any.
+    auto get_referenced_cte = [](const ColumnNode & column_node) -> const TableNode *
+    {
+        auto column_source = column_node.getColumnSourceOrNull();
+        const auto * table_node = column_source ? column_source->as<TableNode>() : nullptr;
+        if (table_node && table_node->isMaterializedCTE() && table_node->getMaterializedCTE()->is_automatic)
+            return table_node;
+        return nullptr;
+    };
+
+    auto check_filter = [&](const QueryTreeNodePtr & filter)
+    {
+        traverseQueryTree(filter, ExceptSubqueries{}, [&](const QueryTreeNodePtr & filter_node)
+        {
+            const auto * column_node = filter_node->as<ColumnNode>();
+            const auto * table_node = column_node ? get_referenced_cte(*column_node) : nullptr;
+            if (!table_node || table_node->getMaterializedCTE()->must_inline)
+                return;
+
+            const auto & subquery = table_node->getMaterializedCTESubquery();
+            const auto projection_columns = getSubqueryProjectionColumns(subquery);
+
+            for (size_t column_index = 0; column_index < projection_columns.size(); ++column_index)
+            {
+                if (projection_columns[column_index].name == column_node->getColumnName())
+                {
+                    if (canPushFilterIntoSubquery(subquery, column_index))
+                        table_node->getMaterializedCTE()->must_inline = true;
+                    break;
+                }
+            }
+        });
+    };
+
+    /// Also a remote table read through a view, e.g. `SELECT ... FROM view(SELECT * FROM remote(...)) WHERE x IN (...)`.
+    auto is_remote_table_expression = [&](const QueryTreeNodePtr & table_expression)
+    {
+        StoragePtr storage;
+        if (const auto * table_node = table_expression->as<TableNode>())
+            storage = table_node->getStorage();
+        else if (const auto * table_function_node = table_expression->as<TableFunctionNode>())
+            storage = table_function_node->getStorage();
+        return storage
+            && isMatchingStorageReadThrough(
+                *storage, context, [](const IStorage & nested_storage) { return nested_storage.isRemote(); }, [](const IAST &) { return false; });
+    };
+
+    auto inline_references_inside = [](const QueryTreeNodePtr & query)
+    {
+        traverseQueryTree(query, Everything{}, [](const QueryTreeNodePtr & nested_node)
+        {
+            const auto * table_node = nested_node->as<TableNode>();
+            if (table_node && table_node->isMaterializedCTE() && table_node->getMaterializedCTE()->is_automatic)
+                table_node->getMaterializedCTE()->must_inline = true;
+        });
+    };
+
+    std::unordered_map<const MaterializedCTE *, std::unordered_set<String>> used_columns;
+    std::unordered_map<const MaterializedCTE *, QueryTreeNodePtr> subqueries;
+
+    traverseQueryTree(node, Everything{}, [&](const QueryTreeNodePtr & current_node)
+    {
+        if (const auto * column_node = current_node->as<ColumnNode>())
+        {
+            if (const auto * table_node = get_referenced_cte(*column_node))
+                used_columns[table_node->getMaterializedCTE().get()].insert(column_node->getColumnName());
+        }
+        else if (const auto * table_node = current_node->as<TableNode>())
+        {
+            if (table_node->isMaterializedCTE() && table_node->getMaterializedCTE()->is_automatic)
+                subqueries[table_node->getMaterializedCTE().get()] = table_node->getMaterializedCTESubquery();
+        }
+        else if (const auto * union_node = current_node->as<UnionNode>())
+        {
+            if (may_use_parallel_replicas(union_node->getContext()))
+                inline_references_inside(current_node);
+        }
+        else if (const auto * query_node = current_node->as<QueryNode>())
+        {
+            /// The context of a query node includes the settings of its own `SETTINGS` clause and of the enclosing queries.
+            if (may_use_parallel_replicas(query_node->getContext()))
+                inline_references_inside(current_node);
+            if (query_node->hasPrewhere())
+                check_filter(query_node->getPrewhere());
+            if (query_node->hasWhere())
+                check_filter(query_node->getWhere());
+            /// Also through the subqueries in `FROM`, e.g. `SELECT ... FROM (SELECT * FROM remote(...)) WHERE x IN (...)`:
+            /// the filter of the outer query is pushed down into the query sent to the shards.
+            if (std::ranges::any_of(
+                    extractTableExpressions(query_node->getJoinTreeNodeTyped(), /*add_array_join=*/ false, /*recursive=*/ true),
+                    is_remote_table_expression))
+                inline_references_inside(current_node);
+        }
+    });
+
+    for (const auto & [materialized_cte, _] : use_count)
+    {
+        if (!is_candidate(materialized_cte))
+            continue;
+
+        const auto & subquery = subqueries[materialized_cte.get()];
+        if (!subquery)
+            continue;
+
+        const auto & cte_used_columns = used_columns[materialized_cte.get()];
+        const auto projection_columns = getSubqueryProjectionColumns(subquery);
+        VectorWithMemoryTracking<bool> is_column_used(projection_columns.size());
+        for (size_t column_index = 0; column_index < projection_columns.size(); ++column_index)
+            is_column_used[column_index] = cte_used_columns.contains(projection_columns[column_index].name);
+
+        for (size_t column_index = 0; column_index < projection_columns.size(); ++column_index)
+        {
+            if (!is_column_used[column_index] && canPruneColumnOfSubquery(subquery, column_index, is_column_used))
+            {
+                materialized_cte->must_inline = true;
+                break;
+            }
+        }
+    }
 }
 
 class InlineMaterializedCTEsVisitor : public InDepthQueryTreeVisitorWithContext<InlineMaterializedCTEsVisitor>
@@ -133,7 +663,9 @@ public:
     {
     }
 
-    void enterImpl(QueryTreeNodePtr & node)
+    /// Post-order: the references nested in the subquery of a reference are visited before it,
+    /// so they can be replaced in that subquery (`cloneAndReplace` does not apply the map within a replacement).
+    void leaveImpl(QueryTreeNodePtr & node)
     {
         if (auto * table_node = node->as<TableNode>())
         {
@@ -147,7 +679,12 @@ public:
                     /// because the temporary table would already exist in the Context
                     /// and there would be an attempt to read it to send the temporary table to remote servers.
                     getContext()->getQueryContext()->removeExternalTable(table_node->getTemporaryTableName());
-                    replacement_map.emplace(table_node, static_pointer_cast<ITableExpressionNode>(table_node->getMaterializedCTESubquery()));
+                    /// E.g. `WITH a AS (...), b AS (SELECT ... FROM a) SELECT ... FROM b`: `a` is referenced only once,
+                    /// from the subquery of `b`, so it must be inlined into the subquery that replaces `b`.
+                    auto subquery = table_node->getMaterializedCTESubquery();
+                    if (!replacement_map.empty())
+                        subquery = subquery->cloneAndReplace(replacement_map);
+                    replacement_map.emplace(table_node, static_pointer_cast<ITableExpressionNode>(subquery));
                 }
             }
         }
@@ -165,6 +702,15 @@ private:
 
 }
 
+bool isMatchingStorageReadThrough(
+    const IStorage & storage,
+    const ContextPtr & context,
+    const std::function<bool(const IStorage &)> & storage_predicate,
+    const std::function<bool(const IAST &)> & ast_predicate)
+{
+    return isMatchingStorageReadThroughImpl(storage, context, storage_predicate, ast_predicate, 0);
+}
+
 void inlineMaterializedCTEIfNeeded(QueryTreeNodePtr & node, ContextPtr context)
 {
     auto use_count = mergeDuplicateMaterializedCTEs(node, context);
@@ -174,12 +720,15 @@ void inlineMaterializedCTEIfNeeded(QueryTreeNodePtr & node, ContextPtr context)
     if (use_count.empty())
         return;
 
+    inlineUnsuitableAutomaticMaterializedCTEs(node, use_count, context);
+
     /// A CTE with a single static reference site is inlined, unless that site is inside a recursive member
     /// of a recursive CTE: `RecursiveCTESource` re-executes the recursive members once per recursion step,
     /// so the snapshot must be kept to be evaluated once (see `QueryAnalyzer::resolveUnion`).
+    /// An automatically materialized CTE that turned out to be unsuitable for materialization is inlined at every reference.
     ReusedMaterializedCTEs reused_materialized_cte;
     for (const auto & [materialized_cte, count] : use_count)
-        if (count >= 2 || materialized_cte->is_referenced_from_recursive_cte_member)
+        if ((count >= 2 || materialized_cte->is_referenced_from_recursive_cte_member) && !materialized_cte->must_inline)
             reused_materialized_cte.insert(materialized_cte);
 
     if (context->hasQueryContext())
