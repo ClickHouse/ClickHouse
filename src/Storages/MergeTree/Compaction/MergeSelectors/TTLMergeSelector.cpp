@@ -249,6 +249,11 @@ bool TTLPartDropMergeSelector::canConsiderPart(const PartProperties & part) cons
     if (!part.general_ttl_info.has_value())
         return false;
 
+    /// A row whose rows TTL computed to exactly 0 (the epoch) never expires: `updateZeroAsNever` records it
+    /// as the `NEVER` maximum, so a part holding such a row is never selected here by `getTTLForPart`.
+    /// An ordinary `DELETE` mutation copies the TTL infos without recalculating them, so that maximum can
+    /// outlive the row that set it; with `ttl_only_drop_parts` the part is then kept (a delayed drop, no
+    /// data loss) until `MATERIALIZE TTL` recalculates its bounds.
     return part.general_ttl_info->has_any_non_finished_ttls;
 }
 
