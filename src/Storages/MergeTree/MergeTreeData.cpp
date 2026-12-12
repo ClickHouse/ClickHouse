@@ -84,8 +84,6 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/Transforms/ExpressionTransform.h>
-#include <Interpreters/ExpressionAnalyzer.h>
-#include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadataOnDisk.h>
@@ -7710,9 +7708,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         "a metadata-only ALTER cannot recompute the TTL. Drop the TTL to run this change",
                         backQuoteIfNeed(command.column_name), offending_expr->formatForErrorMessage());
 
-                /// GROUP BY ... SET assignments are checked through their prebuilt ExpressionActions, which require every column they read.
+                /// GROUP BY ... SET assignments are checked through the columns that they read.
                 for (const auto & set_part : ttl.set_parts)
-                    if (expression_uses_changed_subcolumn(set_part.expression))
+                    if (names_use_changed_subcolumn(set_part.expression_source_columns.getNames()))
                         throw Exception(
                             ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                             "ALTER of column {} changes the on-disk type of a subcolumn used by the TTL GROUP BY SET "
@@ -14542,22 +14540,6 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
 
     ProfileEvents::increment(ProfileEvents::GranulesDroppedByPartitionKey, granules_dropped_by_partition_key);
     return res;
-}
-
-ActionDAGNodes MergeTreeData::getFiltersForPrimaryKeyAnalysis(const InterpreterSelectQuery & select)
-{
-    const auto & analysis_result = select.getAnalysisResult();
-    const auto & before_where = analysis_result.before_where;
-    const auto & where_column_name = analysis_result.where_column_name;
-
-    ActionDAGNodes filter_nodes;
-    if (auto additional_filter_info = select.getAdditionalQueryInfo())
-        filter_nodes.nodes.push_back(&additional_filter_info->actions.findInOutputs(additional_filter_info->column_name));
-
-    if (before_where)
-        filter_nodes.nodes.push_back(&before_where->dag.findInOutputs(where_column_name));
-
-    return filter_nodes;
 }
 
 UInt64 MergeTreeData::estimateNumberOfRowsToRead(

@@ -730,8 +730,7 @@ void TreeOptimizer::apply(ASTPtr & query, TreeRewriterResult & result,
         optimizeInjectiveFunctionsInsideUniq(query, result.source_columns, context);
 
     /// Eliminate min/max/any aggregators of functions of GROUP BY keys.
-    /// GROUPING SETS with a single set is classified as an ordinary GROUP BY by ExpressionAnalyzer
-    /// (see analyzeAggregation), so it emits no rows with a key absent from the aggregated set and
+    /// `GROUPING SETS` with a single set emits no rows with a key absent from the aggregated set, so
     /// the elimination stays valid; only the multi-set form has to be skipped.
     const bool is_multi_set_grouping_sets = select_query->group_by_with_grouping_sets
         && select_query->groupBy() && select_query->groupBy()->children.size() > 1;

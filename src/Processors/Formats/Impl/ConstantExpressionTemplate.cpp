@@ -15,14 +15,15 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/FieldToDataType.h>
 #include <Functions/FunctionFactory.h>
-#include <Interpreters/ExpressionAnalyzer.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
-#include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/misc.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <Parsers/ASTExpressionList.h>
@@ -31,6 +32,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryParameter.h>
 #include <Parsers/CommonParsers.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Processors/Formats/Impl/ConstantExpressionTemplate.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <boost/functional/hash.hpp>
@@ -41,6 +43,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_named_columns_in_function_tuple;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
 }
@@ -231,6 +234,8 @@ public:
     ContextPtr context;
     const VectorWithMemoryTracking<std::optional<LiteralTokenInfo>> & token_info_vec;
     size_t token_info_index = 0;
+    /// Inside the set of `IN` the literals are not replaced.
+    bool inside_set_of_in = false;
 
     ReplaceLiteralsVisitor(ContextPtr context_, const VectorWithMemoryTracking<std::optional<LiteralTokenInfo>> & token_info_vec_)
         : context(context_), token_info_vec(token_info_vec_) { }
@@ -250,11 +255,20 @@ public:
     }
 
 private:
-    void visitChildren(ASTPtr & ast, const ColumnNumbers & dont_visit_children, const VectorWithMemoryTracking<char> & force_nullable)
+    void visitChildren(
+        ASTPtr & ast, const ColumnNumbers & dont_visit_children, const VectorWithMemoryTracking<char> & force_nullable, bool is_in)
     {
         for (size_t i = 0; i < ast->children.size(); ++i)
-            if (std::find(dont_visit_children.begin(), dont_visit_children.end(), i) == dont_visit_children.end())
-                visit(ast->children[i], force_nullable[i]);
+        {
+            if (std::find(dont_visit_children.begin(), dont_visit_children.end(), i) != dont_visit_children.end())
+                continue;
+
+            /// The set of `IN` is a constant: `x IN (1, 2)` has another meaning than `x IN (column)`.
+            /// So the literals of the set stay in the template as they are, and the rows are compared with them as with other tokens.
+            bool was_inside_set_of_in = std::exchange(inside_set_of_in, inside_set_of_in || (is_in && i == 1));
+            visit(ast->children[i], force_nullable[i]);
+            inside_set_of_in = was_inside_set_of_in;
+        }
     }
 
     void visit(ASTFunction & function, bool force_nullable)
@@ -281,7 +295,7 @@ private:
             if (idx < force_nullable_arguments.size())
                 force_nullable_arguments[idx] = true;
 
-        visitChildren(function.arguments, dont_visit_children, force_nullable_arguments);
+        visitChildren(function.arguments, dont_visit_children, force_nullable_arguments, functionIsInOrGlobalInOperator(function.name));
     }
 
     bool visitIfLiteral(ASTPtr & ast, bool force_nullable)
@@ -299,6 +313,9 @@ private:
         /// Also skip if token_info is nullopt (literal wasn't recorded).
         Field::Types::Which field_type = literal->value.getType();
         if (field_type == Field::Types::Null || field_type == Field::Types::Bool)
+            return true;
+
+        if (inside_set_of_in)
             return true;
 
         if (token_info.has_value())
@@ -402,6 +419,42 @@ private:
 };
 
 
+/// With `enable_named_columns_in_function_tuple`, an alias of an argument of `tuple` names the element of the tuple, and `CAST`
+/// to the type of the column matches the elements of a named tuple by name. But the elements are inserted by position, whatever
+/// the aliases are, as when a row is calculated without a template. An argument inside `identity` gives no name to the element,
+/// while its alias stays visible to the rest of the expression.
+static void wrapAliasedArgumentsOfTupleIntoIdentity(ASTPtr & ast, const ContextPtr & context)
+{
+    auto * function = ast->as<ASTFunction>();
+    if (!function || !function->arguments)
+        return;
+
+    auto & arguments = function->arguments->children;
+
+    /// An argument that must be a constant stays as it is, because `identity` is not calculated at the analysis.
+    ColumnNumbers always_constant_arguments;
+    if (auto resolver = FunctionFactory::instance().tryGet(function->name, context))
+        always_constant_arguments = resolver->getArgumentsThatAreAlwaysConstant();
+
+    bool is_lambda = isASTLambdaFunction(*function);
+    bool is_in = functionIsInOrGlobalInOperator(function->name);
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        /// The parameters of a lambda are not expressions, and the set of `IN` is a constant, in which the names mean nothing.
+        if ((is_lambda && i == 0) || (is_in && i == 1))
+            continue;
+        if (std::find(always_constant_arguments.begin(), always_constant_arguments.end(), i) != always_constant_arguments.end())
+            continue;
+        wrapAliasedArgumentsOfTupleIntoIdentity(arguments[i], context);
+    }
+
+    if (function->name == "tuple")
+        for (auto & argument : arguments)
+            if (!argument->tryGetAlias().empty())
+                argument = makeASTFunction("identity", std::move(argument));
+}
+
+
 /// Expression template is a sequence of tokens and data types of literals.
 /// E.g. template of "position('some string', 'other string') != 0" is
 /// ["position", "(", DataTypeString, ",", DataTypeString, ")", "!=", DataTypeUInt64]
@@ -448,18 +501,33 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
         ++prev_end;
     }
 
+    if (context->getSettingsRef()[Setting::enable_named_columns_in_function_tuple])
+    {
+        /// A SQL UDF may construct a tuple with aliased arguments in its body, so inline the UDFs first.
+        /// The analysis below would inline them anyway.
+        if (!UserDefinedSQLFunctionFactory::instance().empty())
+            UserDefinedSQLFunctionVisitor::visit(expression, context);
+        wrapAliasedArgumentsOfTupleIntoIdentity(expression, context);
+    }
+
     addNodesToCastResult(result_type, expression, null_as_default);
 
-    auto syntax_result = TreeRewriter(context).analyze(expression, literals.getNamesAndTypesList());
+    /// The result column has the name of the expression as it is passed to the analysis.
     result_column_name = expression->getColumnName();
-    ExpressionAnalyzer analyzer(expression, syntax_result, context);
-    actions_on_literals = analyzer.getActions(false);
+    /// The sets of `IN` subqueries are left unbuilt to be rejected below, as without a template the row is
+    /// evaluated as a single expression, which does not allow them.
+    std::vector<FutureSetFromSubqueryPtr> unbuilt_subquery_sets; // STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of the out-parameter of `analyzeExpressionToActionsDAG`
+    auto actions_dag = analyzeExpressionToActionsDAG(
+        expression, literals.getNamesAndTypesList(), context,
+        /* add_aliases */ false, /* project_result */ true, /* build_subquery_sets */ false, &unbuilt_subquery_sets);
+    actions_on_literals = std::make_shared<ExpressionActions>(
+        std::move(actions_dag), ExpressionActionsSettings(context, CompileExpressions::no), /* project_inputs */ false);
     if (actions_on_literals->hasArrayJoin())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Array joins are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
 
     /// `evaluateAll` executes the actions directly, so the sets of `IN` subqueries are never built.
-    if (analyzer.getPreparedSets()->hasSubqueries())
+    if (!unbuilt_subquery_sets.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Subqueries are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
 

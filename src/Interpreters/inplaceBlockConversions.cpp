@@ -8,7 +8,6 @@
 #include <Interpreters/Context.h>
 #include <Databases/enableAllExperimentalSettings.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTExpressionList.h>
@@ -96,7 +95,7 @@ void addDefaultRequiredExpressionsRecursively(
 
     if (column_default)
     {
-        /// expressions must be cloned to prevent modification by the ExpressionAnalyzer
+        /// expressions must be cloned to prevent modification by the expression analysis
         auto column_default_expr = column_default->expression->clone();
 
         /// Our default may depend on columns with default expr which not present in block

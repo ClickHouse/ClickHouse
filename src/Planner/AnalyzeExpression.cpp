@@ -10,15 +10,20 @@
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/LambdaNode.h>
+#include <Analyzer/ListNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
+#include <Analyzer/Utils.h>
 #include <base/find_symbols.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnConst.h>
 #include <Common/checkStackSize.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/quoteString.h>
 #include <Functions/FunctionFactory.h>
@@ -30,14 +35,18 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/PreparedSets.h>
+#include <Interpreters/misc.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTQualifiedAsterisk.h>
+#include <Parsers/ASTSubquery.h>
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
+#include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerSteps.h>
 #include <Planner/PlannerContext.h>
 #include <Planner/PlannerCorrelatedSubqueries.h>
@@ -50,6 +59,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 #include <Storages/StorageDummy.h>
+#include <TableFunctions/TableFunctionFactory.h>
 
 #include <algorithm>
 #include <unordered_map>
@@ -169,7 +179,7 @@ static std::optional<NamesAndTypesList> getReferencedColumns(const IAST & ast, c
 /// function that keeps a weak reference to its context (`WithContext`) would then fail with `Context has
 /// expired` when the returned actions are executed later, e.g. by `CheckConstraintsTransform`. Rebuild
 /// the ordinary functions with the caller's context, which the caller keeps alive while it executes the
-/// actions, as `ExpressionAnalyzer` constructed them. Subqueries are skipped: they own their contexts.
+/// actions. Subqueries are skipped: they own their contexts.
 class RebuildFunctionsWithContextVisitor : public InDepthQueryTreeVisitor<RebuildFunctionsWithContextVisitor>
 {
 public:
@@ -191,7 +201,7 @@ public:
 
         /// The argument names the analyzer passed are not kept in the query tree, but a function may
         /// depend on them: `formatRow` writes them to the header of the output format. Restore them
-        /// from the expression as written, like `ExpressionAnalyzer` named the arguments.
+        /// from the expression as written.
         auto argument_columns = function_node->getArgumentColumns();
         const auto & arguments = function_node->getArguments().getNodes();
         for (size_t i = 0; i < arguments.size(); ++i)
@@ -262,6 +272,215 @@ public:
     }
 };
 
+/// Whether the expression has something that `rewrite_in_to_join` can rewrite: a subquery,
+/// or `IN` whose right side can name a table - an identifier or a table function. Any other right
+/// side (a literal, `tuple`, `array`, or a constant expression such as `range(3)` or
+/// `CAST([1, 2], 'Array(UInt8)')`) is a set of values, which the setting does not affect. Disabling
+/// the setting for such an expression would only change what `getSetting('rewrite_in_to_join')`
+/// returns inside it.
+static bool hasSubqueryOrInOverTable(const IAST & ast)
+{
+    checkStackSize();
+
+    if (ast.as<ASTSubquery>())
+        return true;
+
+    if (const auto * function = ast.as<ASTFunction>();
+        function && functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2)
+    {
+        const auto & set = function->arguments->children[1];
+        if (set->as<ASTIdentifier>())
+            return true;
+        if (const auto * set_function = set->as<ASTFunction>();
+            set_function && TableFunctionFactory::instance().isTableFunctionName(set_function->name))
+            return true;
+    }
+
+    for (const auto & child : ast.children)
+        if (child && hasSubqueryOrInOverTable(*child))
+            return true;
+
+    return false;
+}
+
+/// The standalone actions name a column by its name and a function or a constant by its action name
+/// (`modulo(a, 2_UInt8)` for `a % 2`), and `PlannerActionsVisitor` reuses an action by its name. A
+/// column may have the name of an action of the expression, e.g. a column named `modulo(a, 2_UInt8)`
+/// next to `a % 2`. Then the function would be taken for the column, and the expression would silently
+/// compute another value. Such columns are renamed to unique names in the query tree before the actions
+/// are built, and their inputs get the original names back afterwards (`restoreRenamedInputs`).
+///
+/// The traversal follows what `PlannerActionsVisitor` names: it does not enter subqueries, tables, the
+/// set of `IN`, or the arguments of `exists`, which have their own scopes.
+class RenameColumnsCollidingWithActionNames
+{
+public:
+    RenameColumnsCollidingWithActionNames(const PlannerContext & planner_context_, const NamesAndTypesList & available_columns_)
+        : planner_context(planner_context_)
+        , available_columns(available_columns_)
+    {}
+
+    void rename(QueryTreeNodePtr & expression_list)
+    {
+        /// A unique name must not be the name of another column or of an action either, otherwise the
+        /// renamed column would be merged with that one.
+        NameSet taken_names;
+        for (const auto & column : available_columns)
+            taken_names.insert(column.name);
+
+        size_t next_unique_name_index = 0;
+
+        /// Renaming a column changes the action names of the functions over it, so a new action name may
+        /// be the name of another column, which did not collide before: e.g. `modulo(a, 2_UInt8)` renamed to
+        /// `__analyze_expression_column_0` makes `plus(modulo(a, 2_UInt8), 1_UInt8)` the action
+        /// `plus(__analyze_expression_column_0, 1_UInt8)`, which may be a column as well. So the names are
+        /// collected again after every replacement, until no column has the name of an action. Every round
+        /// renames at least one more column of the expression, and a unique name is never an action name
+        /// (the name of a function has parentheses, the name of a constant has the suffix of its type), so
+        /// the loop ends.
+        while (true)
+        {
+            action_names.clear();
+            column_names.clear();
+            node_to_name.clear();
+            visited.clear();
+            collect(expression_list);
+
+            taken_names.insert(action_names.begin(), action_names.end());
+            taken_names.insert(column_names.begin(), column_names.end());
+
+            UnorderedMapWithMemoryTracking<String, String> new_renamed_columns;
+            for (const auto & column_name : column_names)
+            {
+                if (!action_names.contains(column_name))
+                    continue;
+
+                String unique_name;
+                do
+                    unique_name = fmt::format("__analyze_expression_column_{}", next_unique_name_index++);
+                while (taken_names.contains(unique_name));
+
+                taken_names.insert(unique_name);
+                new_renamed_columns.emplace(column_name, std::move(unique_name));
+            }
+
+            if (new_renamed_columns.empty())
+                break;
+
+            replaced.clear();
+            replace(expression_list, new_renamed_columns);
+
+            for (auto & [current_name, unique_name] : new_renamed_columns)
+            {
+                /// A column that was renamed already keeps its original name.
+                String original_name = current_name;
+                if (auto it = unique_to_original_names.find(current_name); it != unique_to_original_names.end())
+                {
+                    original_name = it->second;
+                    unique_to_original_names.erase(it);
+                }
+                unique_to_original_names.emplace(unique_name, std::move(original_name));
+            }
+        }
+    }
+
+    /// Give the inputs of the renamed columns their original names back.
+    void restoreRenamedInputs(ActionsDAG & actions) const
+    {
+        if (unique_to_original_names.empty())
+            return;
+
+        for (const auto * input : actions.getInputs())
+        {
+            if (auto it = unique_to_original_names.find(input->result_name); it != unique_to_original_names.end())
+                const_cast<ActionsDAG::Node *>(input)->result_name = it->second;
+        }
+    }
+
+private:
+    /// Whether `node` is a column of the table, as opposed to an argument of a lambda or an `ALIAS` column.
+    static bool isTableColumn(const ColumnNode & column_node)
+    {
+        if (column_node.hasExpression())
+            return false;
+        auto column_source = column_node.getColumnSourceOrNull();
+        return column_source && column_source->getNodeType() == QueryTreeNodeType::TABLE;
+    }
+
+    template <typename Visitor>
+    static void forEachExpressionChild(QueryTreeNodePtr & node, Visitor && visitor)
+    {
+        if (auto * list_node = node->as<ListNode>())
+        {
+            for (auto & child : list_node->getNodes())
+                visitor(child);
+        }
+        else if (auto * function_node = node->as<FunctionNode>())
+        {
+            if (function_node->getFunctionName() == "exists")
+                return;
+
+            bool is_in_function = isNameOfInFunction(function_node->getFunctionName());
+            auto & arguments = function_node->getArguments().getNodes();
+            for (size_t i = 0; i < arguments.size(); ++i)
+            {
+                auto argument_type = arguments[i]->getNodeType();
+                if ((is_in_function && i == 1) || argument_type == QueryTreeNodeType::QUERY || argument_type == QueryTreeNodeType::UNION
+                    || argument_type == QueryTreeNodeType::TABLE || argument_type == QueryTreeNodeType::TABLE_FUNCTION)
+                    continue;
+                visitor(arguments[i]);
+            }
+        }
+        else if (auto * lambda_node = node->as<LambdaNode>())
+        {
+            visitor(lambda_node->getExpression());
+        }
+    }
+
+    void collect(QueryTreeNodePtr & node)
+    {
+        checkStackSize();
+
+        if (!visited.insert(node.get()).second)
+            return;
+
+        auto node_type = node->getNodeType();
+        if (node_type == QueryTreeNodeType::FUNCTION || node_type == QueryTreeNodeType::CONSTANT)
+            action_names.insert(calculateActionNodeName(node, planner_context, node_to_name, /*use_column_identifier_as_action_node_name=*/ false));
+        else if (const auto * column_node = node->as<ColumnNode>(); column_node && isTableColumn(*column_node))
+            column_names.insert(column_node->getColumnName());
+
+        forEachExpressionChild(node, [this](QueryTreeNodePtr & child) { collect(child); });
+    }
+
+    void replace(QueryTreeNodePtr & node, const UnorderedMapWithMemoryTracking<String, String> & renamed_columns)
+    {
+        checkStackSize();
+
+        if (const auto * column_node = node->as<ColumnNode>(); column_node && isTableColumn(*column_node))
+        {
+            if (auto it = renamed_columns.find(column_node->getColumnName()); it != renamed_columns.end())
+                node = std::make_shared<ColumnNode>(NameAndTypePair{it->second, column_node->getColumnType()}, column_node->getColumnSourceWeak());
+            return;
+        }
+
+        if (!replaced.insert(node.get()).second)
+            return;
+
+        forEachExpressionChild(node, [&](QueryTreeNodePtr & child) { replace(child, renamed_columns); });
+    }
+
+    const PlannerContext & planner_context;
+    const NamesAndTypesList & available_columns;
+    QueryTreeNodeToName node_to_name;
+    NameSet action_names;
+    NameSet column_names;
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited;
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> replaced;
+    /// The unique name of a renamed column -> its original name.
+    UnorderedMapWithMemoryTracking<String, String> unique_to_original_names;
+};
+
 static CoreAnalysisResult buildExpressionCoreDAG(
     const ASTPtr & expression_ast,
     const NamesAndTypesList & available_columns,
@@ -305,12 +524,6 @@ static CoreAnalysisResult buildExpressionCoreDAG(
 
     auto execution_context = Context::createCopy(context);
 
-    /// `rewrite_in_to_join` turns `x IN (SELECT ...)` into a correlated `EXISTS`, whose subquery
-    /// only the planner of a whole query can execute. Standalone actions are executed on a block
-    /// alone (e.g. by `CheckConstraintsTransform`), so keep the plain `IN` with its set, as
-    /// `ExpressionAnalyzer` did.
-    execution_context->setSetting("rewrite_in_to_join", false);
-
     /// The Analyzer keeps scalar subqueries in the query tree, while the legacy
     /// `TreeRewriter` executes them before compiling a standalone expression.
     /// Do the same on a private AST copy: standalone actions have no surrounding
@@ -349,6 +562,16 @@ static CoreAnalysisResult buildExpressionCoreDAG(
         for (const auto & scalar : scalars)
             execution_context->getQueryContext()->addScalar(scalar.first, scalar.second);
     }
+
+    /// `rewrite_in_to_join` turns `x IN (SELECT ...)` into a correlated `EXISTS`, whose subquery
+    /// only the planner of a whole query can execute. Standalone actions are executed on a block
+    /// alone (e.g. by `CheckConstraintsTransform`), so keep the plain `IN` with its set.
+    /// The setting is changed only for an expression that it can rewrite: the functions of the
+    /// expression read the settings of this context as well (`getSetting`). It is changed after the
+    /// scalar subqueries are executed above, because they are whole queries, evaluated with the
+    /// settings of the caller.
+    if (hasSubqueryOrInOverTable(*expression_ast_for_analysis))
+        execution_context->setSetting("rewrite_in_to_join", false);
 
     /// Analyze over the referenced columns only.  The suggestions for a typo still come from every
     /// available column, as they would if the expression were analyzed over all of them.
@@ -394,7 +617,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     /// the expression: the block it is later executed on contains only `available_columns`, so an
     /// expression such as `INDEX idx length(_table) TYPE minmax` would be accepted here and then fail
     /// on every `INSERT` with `NOT_FOUND_COLUMN_IN_BLOCK`.  Drop them, so that such an identifier is
-    /// rejected with `UNKNOWN_IDENTIFIER`, as with `ExpressionAnalyzer`.  A caller that does provide
+    /// rejected with `UNKNOWN_IDENTIFIER`.  A caller that does provide
     /// a virtual column passes it in `available_columns`, which makes it a regular column here.
     {
         StorageInMemoryMetadata metadata_without_virtuals;
@@ -408,7 +631,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     auto planner_context = std::make_shared<PlannerContext>(execution_context, global_planner_context, SelectQueryOptions{});
 
     /// Under a materialized view the subqueries of the expression read the source table from the inserted block,
-    /// as the rest of the view's query does (@sa `interpretSubqueryWithAnalyzer`).
+    /// as the rest of the view's query does.
     const StoragePtr view_source = getViewSourceIfRead(execution_context, /* reads_view_source */ true);
 
     QueryAnalyzer analyzer(
@@ -441,6 +664,9 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     AssertNoAggregatesOrWindowsVisitor().visit(expression_list);
 
     RebuildFunctionsWithContextVisitor(context).visit(expression_list);
+
+    RenameColumnsCollidingWithActionNames rename_colliding_columns(*planner_context, available_columns);
+    rename_colliding_columns.rename(expression_list);
 
     collectSourceColumns(expression_list, planner_context, false);
     collectSets(expression_list, *planner_context);
@@ -578,6 +804,8 @@ static CoreAnalysisResult buildExpressionCoreDAG(
             actions.addInput(name, type);
     }
 
+    rename_colliding_columns.restoreRenamedInputs(actions);
+
     /// The synthetic `_dummy` column (added above when `available_columns` was empty, so
     /// that `StorageDummy` stays constructible) must remain internal: it exists only to let
     /// a genuinely constant expression be analyzed, not to expand the set of identifiers a
@@ -597,7 +825,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
 
 /// Sort DAG nodes by their position in `available_columns` (table/header order).
 /// `PlannerActionsVisitor` registers inputs in expression first-use order, while the
-/// legacy `ExpressionAnalyzer` kept source columns in header order; the relative order
+/// callers expect the source columns in header order; the relative order
 /// is observable through `ActionsDAG::updateHeader` (and thus `FilterStep` headers).
 static void sortNodesByAvailableColumnsOrder(
     std::vector<const ActionsDAG::Node *> & nodes, const NamesAndTypesList & available_columns)
@@ -647,16 +875,15 @@ static String getConstantASTName(const ColumnConst & constant, const DataTypePtr
 /// Apply the `add_aliases=false` post-processing branch in place: rebuild constant
 /// and function `result_name`s in AST style (so KeyCondition can match subexpression
 /// names against WHERE clause names), override top-level output names from
-/// `ast_column_names`, and append source columns to outputs (matching the old
-/// `ExpressionAnalyzer::getActions(false, false)` behavior).
+/// `ast_column_names`, and append source columns to outputs.
 static void applyASTNamingAndAppendSourceColumns(
     ActionsDAG & actions, const std::vector<String> & ast_column_names, const NamesAndTypesList & available_columns, const ContextPtr & context)
 {
     auto & outputs = actions.getOutputs();
 
     /// Rename constant and function nodes to match AST naming conventions.
-    /// PlannerActionsVisitor names constants with type suffixes (e.g. "1_UInt8")
-    /// while the old ExpressionAnalyzer used AST-based names (e.g. "1").
+    /// PlannerActionsVisitor names constants with type suffixes (e.g. "1_UInt8"),
+    /// while the AST-based name has none (e.g. "1").
     /// KeyCondition matches key subexpression names against WHERE clause names
     /// derived from ASTs, so intermediate nodes must use AST-compatible naming.
     /// Process in topological order (getNodes() returns leaves first) so that
@@ -716,26 +943,24 @@ static void applyASTNamingAndAppendSourceColumns(
             const_cast<ActionsDAG::Node *>(outputs[i])->result_name = ast_column_names[i];
     }
 
-    /// Keep one output per name, as the legacy `ExpressionAnalyzer` did: its outputs were
-    /// filled by name, so an expression listed twice (e.g. a column used by two skip indices
-    /// in the combined recalculation list of `MutateTask`) produced a single column. A
+    /// Keep one output per name: an expression listed twice (e.g. a column used by two skip indices
+    /// in the combined recalculation list of `MutateTask`) produces a single column. A
     /// duplicate column in the result block would be written twice by the part writer.
     {
         NameSet seen_names;
         std::erase_if(outputs, [&](const ActionsDAG::Node * output) { return !seen_names.insert(output->result_name).second; });
     }
 
-    /// Add source columns to outputs to match ExpressionAnalyzer::getActions(false) behavior.
-    /// The old code included all source columns in the output; buildActionsDAGFromExpressionNode
-    /// only outputs the expression results.
+    /// Add source columns to outputs: `buildActionsDAGFromExpressionNode` only outputs the
+    /// expression results, while the callers of this mode expect all source columns in the output.
     ///
-    /// The legacy DAG listed the source columns in `available_columns` (table/header)
+    /// The callers expect the source columns in `available_columns` (table/header)
     /// order, while `PlannerActionsVisitor` registers inputs in first-use order.  The
     /// relative order of these appended columns is observable: `ActionsDAG::updateHeader`
     /// (and thus `FilterStep`/`ExpressionStep` headers) materializes outputs in output
     /// order, so e.g. a row-policy filter `b > a` over header `[a, b, c]` would otherwise
     /// produce header `[b, a, c]` after the filter column is removed.  Sort the appended
-    /// inputs by their position in `available_columns` to preserve the legacy order.
+    /// inputs by their position in `available_columns`.
     std::vector<const ActionsDAG::Node *> inputs_to_add;
     for (const auto * input : actions.getInputs())
     {
@@ -804,12 +1029,11 @@ ActionsDAG analyzeExpressionToActionsDAG(
     }
     else if (add_aliases && !project_result)
     {
-        /// Mirror `ExpressionAnalyzer::getActionsDAG(true, false)`: add aliases
-        /// for the projection outputs, append all source columns to outputs,
-        /// then prune outputs to (alias names ∪ source-column names).  Without
-        /// the pruning step the DAG keeps the original non-aliased expression
-        /// output alongside the alias, which diverges from the legacy header
-        /// shape (e.g. `expr AS x` would expose both `expr` and `x`).
+        /// Add aliases for the projection outputs, append all source columns to
+        /// outputs, then prune outputs to (alias names ∪ source-column names).
+        /// Without the pruning step the DAG keeps the original non-aliased
+        /// expression output alongside the alias (e.g. `expr AS x` would expose
+        /// both `expr` and `x`).
         /// Source columns must be appended to outputs before `removeUnusedActions`
         /// because the `NameSet` overload looks only at outputs — inputs are not
         /// reachable by name there.
@@ -826,11 +1050,8 @@ ActionsDAG analyzeExpressionToActionsDAG(
 
         actions.addAliases(rename_pairs);
 
-        /// Rebuild outputs as source columns (inputs) first, then the expression
-        /// aliases — matching the legacy `ExpressionAnalyzer::getActionsDAG(true, false)`
-        /// output order.  The legacy DAG seeded its outputs with all source columns
-        /// (in source order) and only afterwards appended the expression results, so
-        /// the header was `[source columns..., expression aliases...]`.
+        /// Rebuild outputs as source columns (inputs, in source order) first, then the
+        /// expression aliases, so the header is `[source columns..., expression aliases...]`.
         /// `FilterStep`/`ActionsDAG::updateHeader` materialize the result block in
         /// output order, and the sole caller of this mode
         /// (`ReadFinalForExternalReplicaStorage`, which keeps the filter column) relies
@@ -874,9 +1095,8 @@ ExpressionActionsPtr analyzeExpressionToActions(
 {
     auto dag = analyzeExpressionToActionsDAG(
         expression_ast, available_columns, context, add_aliases, /* project_result */ true, build_subquery_sets);
-    /// Match ExpressionAnalyzer::getActions(add_aliases, remove_unused_result=true) which constructs
-    /// ExpressionActions with project_inputs = add_aliases && remove_unused_result. With the default
-    /// project_result=true in the DAG, remove_unused_result is effectively true here.
+    /// `ExpressionActions` gets `project_inputs = add_aliases`: with `project_result = true` the DAG
+    /// projects to the expression columns exactly when the aliases are added.
     return std::make_shared<ExpressionActions>(std::move(dag), ExpressionActionsSettings(context, compile_expressions), add_aliases);
 }
 
@@ -934,9 +1154,7 @@ AnalyzedExpressionWithSampleBlock analyzeExpressionToActionsAndSampleBlock(
         sample_block = ExpressionActions(std::move(sample_dag), ExpressionActionsSettings(context)).getSampleBlock();
     }
 
-    /// Apply AST-style intermediate renaming and append source columns to outputs
-    /// so the resulting `ExpressionActions` matches the legacy
-    /// `ExpressionAnalyzer::getActions(false, false)` shape.
+    /// Apply AST-style intermediate renaming and append source columns to outputs.
     applyASTNamingAndAppendSourceColumns(actions, names_no_aliases, available_columns, context);
 
     AnalyzedExpressionWithSampleBlock result;

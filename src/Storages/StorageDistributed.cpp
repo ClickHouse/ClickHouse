@@ -82,16 +82,15 @@
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Cluster.h>
-#include <Interpreters/ExpressionAnalyzer.h>
+#include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
+#include <Interpreters/TreeOptimizer.h>
 #include <Planner/AnalyzeExpression.h>
-#include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/JoinedTables.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
-#include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
@@ -109,6 +108,7 @@
 #include <Storages/Distributed/parseRemoteFunctionArguments.h>
 
 #include <Storages/buildQueryTreeForShard.h>
+#include <Storages/extractKeyExpressionList.h>
 #include <Storages/extractTableFunctionFromSelectQuery.h>
 #include <Storages/IStorageCluster.h>
 
@@ -286,9 +286,8 @@ UInt64 getMaximumFileNumber(const std::string & dir_path)
 struct KeyColumns
 {
     /// The source columns of the keys could not be established, and every column of the table has
-    /// to be treated as a key column. Set when the query comes without a query tree (the old analyzer
-    /// cannot be enabled since 26.9, so this is a safeguard) and for a column whose origin cannot be
-    /// traced (see `getKeyColumns`).
+    /// to be treated as a key column. Set when the query comes without a query tree and for a column
+    /// whose origin cannot be traced (see `getKeyColumns`).
     bool unknown = false;
     NameSet names;
 
@@ -304,9 +303,9 @@ KeyColumns getKeyColumns(const SelectQueryInfo & query_info, bool shards_finaliz
 
     if (!query_info.query_tree)
     {
-        /// Internal reads (e.g. of external tables) come with an empty `SelectQueryInfo`, and the old
-        /// interpreter still fills only the AST. Without the keys nothing relies on the shards; with
-        /// them, their source columns cannot be traced from the AST, so check all of them.
+        /// Internal reads (e.g. of external tables) come with an empty `SelectQueryInfo`. Without the
+        /// keys nothing relies on the shards; with them, their source columns cannot be traced from
+        /// the AST, so check all of them.
         const auto * select = query_info.query ? query_info.query->as<ASTSelectQuery>() : nullptr;
         result.unknown = select
             && (select->orderBy() || (shards_finalize_reductions && (select->groupBy() || select->limitBy() || select->distinct)));
@@ -415,15 +414,37 @@ std::string makeFormattedListOfShards(const ClusterPtr & cluster)
 
 ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, ContextPtr context, const NamesAndTypesList & columns, bool project)
 {
-    /// Sharding key expressions go through the legacy `TreeRewriter` + `ExpressionAnalyzer`
-    /// path because `buildShardingKeyExpression` is invoked from `StorageDistributed`'s
-    /// constructor (table initialization).  The Analyzer helper `analyzeExpressionToActions`
-    /// eagerly executes subquery sets via `buildSetInplace`, which would run subqueries
-    /// during table init / DDL analysis instead of staying lazy — breaking startup if the
-    /// subquery source is unavailable.
+    /// A wildcard or a column matcher would be expanded into the columns that the table has now, so the
+    /// stored key would mean another expression after `ALTER TABLE ... ADD COLUMN`.
+    checkExpressionDoesntContainMatchersOutsideSubqueries(*sharding_key, "a sharding key");
+
+    /// A scalar subquery is replaced with its value in the AST of the sharding key itself. This AST is an
+    /// engine argument of the `CREATE` query that is being stored, so the value is calculated once, when
+    /// the table is created: rows are not placed differently after the table is loaded again, and loading
+    /// the table does not depend on the source of the subquery.
     ASTPtr query = sharding_key;
-    auto syntax_result = TreeRewriter(context).analyze(query, columns);
-    return ExpressionAnalyzer(query, syntax_result, context).getActions(project);
+    Scalars scalars;
+    Scalars local_scalars;
+    ExecuteScalarSubqueriesVisitor::Data scalar_subqueries_data{
+        WithContext{context}, /*subquery_depth=*/ 0, scalars, local_scalars, /*only_analyze=*/ false,
+        /*is_create_parameterized_view=*/ false, /*replace_only_to_literals=*/ true, /*max_literal_size=*/ std::nullopt};
+    ExecuteScalarSubqueriesVisitor(scalar_subqueries_data).visit(query);
+
+    /// `buildShardingKeyExpression` is invoked from the constructor of `StorageDistributed`, also when the
+    /// table is loaded at server startup, so the sets of `IN (subquery)` are not built here: executing
+    /// a subquery there would break the startup if its source is unavailable. Such a set stays unbuilt,
+    /// and the constructor detects it (`sharding_key_has_unbuilt_set`).
+    ///
+    /// An `if` with a constant condition is replaced with its branch before the analysis, as `TreeRewriter`
+    /// always did. A table that is already stored must keep loading: e.g. `if(toInt8(1), a, b)` is `a` here,
+    /// while the analyzer rejects the condition of type `Int8`. The name of the result may change, and the
+    /// constructor resolves it by structure (`tryFindShardingKeyOutput`).
+    ASTPtr folded_query = query->clone();
+    {
+        Aliases aliases;
+        TreeOptimizer::optimizeIf(folded_query, aliases, /*if_chain_to_multiif=*/ false, /*multiif_to_if=*/ false);
+    }
+    return analyzeExpressionToActions(folded_query, columns, context, project, CompileExpressions::no, /*build_subquery_sets=*/ false);
 }
 
 void checkShardingKeyExistsAndIsNumeric(const ASTPtr & sharding_key_ast, ContextPtr context, const NamesAndTypesList & columns)

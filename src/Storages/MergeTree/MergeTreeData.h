@@ -66,7 +66,6 @@ const size_t DEFAULT_DELAYED_STREAMS_FOR_PARALLEL_WRITE = 100;
 struct AlterCommand;
 class AlterCommands;
 class ASTFunction;
-class InterpreterSelectQuery;
 class MergeTreePartsMover;
 class MergeTreeDataMergerMutator;
 class MutationCommands;
@@ -1874,9 +1873,6 @@ public:
 
     /// TODO: make enabled by default in the next release if no problems found.
     bool allowRemoveStaleMovingParts() const;
-
-    /// Generate DAG filters based on query info (for PK analysis)
-    static struct ActionDAGNodes getFiltersForPrimaryKeyAnalysis(const InterpreterSelectQuery & select);
 
     /// Estimate the number of rows to read based on primary key analysis (which could be very rough)
     /// It is used to make a decision whether to enable parallel replicas (distributed processing) or not and how

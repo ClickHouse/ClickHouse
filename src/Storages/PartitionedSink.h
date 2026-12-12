@@ -5,7 +5,6 @@
 #include <Common/Arena.h>
 #include <absl/container/flat_hash_map.h>
 #include <Processors/Sinks/SinkToStorage.h>
-#include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/IPartitionStrategy.h>
 

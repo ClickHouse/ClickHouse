@@ -227,7 +227,7 @@ void StoragePrometheusQuery::readImpl(
     ASTPtr select_query = converter.getSQL();
 
     LOG_DEBUG(log, "Will execute query:\n{}", select_query->formatForLogging());
-    auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
+    auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false);
 
     /// Isolate the settings required by generated PromQL from the outer query.
     auto query_context = Context::createCopy(context);

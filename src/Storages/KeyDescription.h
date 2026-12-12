@@ -27,7 +27,7 @@ struct KeyDescription
     /// ASTExpressionList with key fields, example: (x DESC, toStartOfMonth(date))).
     ASTPtr expression_list_ast;
 
-    /// Expression from expression_list_ast created by ExpressionAnalyzer. Useful,
+    /// Expression built from `expression_list_ast`. Useful,
     /// when you need to get required columns for key, example: a, date, b.
     ExpressionActionsPtr expression;
 

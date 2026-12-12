@@ -10,6 +10,7 @@ namespace DB
 
 class IStorage;
 using StoragePtr = std::shared_ptr<IStorage>;
+class QueryPlan;
 
 /// Create source from prepared pipe.
 class ReadFromPreparedSource : public ISourceStep
@@ -47,5 +48,9 @@ private:
     ContextPtr context;
     SelectQueryInfo query_info;
 };
+
+/// Adds a step that reads no rows from a source with `source_header`,
+/// with the row level filter and the `PREWHERE` of `query_info` applied to it.
+void addEmptySourceToQueryPlan(QueryPlan & query_plan, const Block & source_header, const SelectQueryInfo & query_info);
 
 }

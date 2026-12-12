@@ -4,6 +4,7 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDynamic.h>
+#include <Columns/ColumnFunction.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
@@ -14,11 +15,16 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/TypeMismatchStrictness.h>
-#include <Interpreters/ExpressionAnalyzer.h>
+#include <AggregateFunctions/parseAggregateFunctionParameters.h>
+#include <Interpreters/AggregateDescription.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/PreparedSets.h>
+#include <Interpreters/TreeOptimizer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Planner/AnalyzeExpression.h>
 #include <Interpreters/InDepthNodeVisitor.h>
@@ -65,6 +71,7 @@ namespace ErrorCodes
 extern const int BAD_ARGUMENTS;
 extern const int BAD_TTL_EXPRESSION;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+extern const int UNKNOWN_IDENTIFIER;
 }
 
 
@@ -530,8 +537,8 @@ std::vector<size_t> getSelectorValueArguments(const String & function_name, size
 /// Walking nodes individually also makes the check independent of short-circuit evaluation, so an
 /// unsupported consumer hidden in a not-taken `if`/`multiIf` branch is still validated.
 ///
-/// Higher-order functions (e.g. `arrayMap`) keep their lambda body in a separate inner DAG owned by a
-/// `FunctionCapture`. Executing the outer node on a synthetic empty array would reduce the lambda over
+/// Higher-order functions (e.g. `arrayMap`) keep their lambda body in a separate inner DAG, see `getLambdaBody`.
+/// Executing the outer node on a synthetic empty array would reduce the lambda over
 /// zero rows and never reach the body, so we recurse into the lambda DAG instead. Only the type error
 /// is translated into a clear message; all other exceptions are rethrown.
 ///
@@ -611,6 +618,37 @@ std::vector<size_t> getSelectorValueArguments(const String & function_name, size
 /// alternative out of the row contents, so it is value-dependent after all and stays fail-closed; see the
 /// `source_payload_may_be_inferred` check below.
 ///
+struct LambdaBody
+{
+    const ActionsDAG * actions_dag = nullptr;
+    const LambdaCapture * capture = nullptr;
+
+    explicit operator bool() const { return actions_dag != nullptr; }
+};
+
+/// The body of the lambda that the node gives, if it gives one. A lambda that captures columns is a function node
+/// with `FunctionCapture`. A lambda that captures nothing is a constant: a column that holds `FunctionExpression`.
+LambdaBody getLambdaBody(const ActionsDAG::Node & node)
+{
+    if (node.type == ActionsDAG::ActionType::FUNCTION)
+    {
+        if (const auto * function_capture = dynamic_cast<const FunctionCapture *>(node.function_base.get()))
+            return {&function_capture->getAcionsDAG(), &function_capture->getCapture()};
+    }
+    else if (node.type == ActionsDAG::ActionType::COLUMN && node.column)
+    {
+        const IColumn * column = node.column.get();
+        if (const auto * column_const = typeid_cast<const ColumnConst *>(column))
+            column = &column_const->getDataColumn();
+
+        if (const auto * column_function = typeid_cast<const ColumnFunction *>(column))
+            if (const auto * function_expression = typeid_cast<const FunctionExpression *>(column_function->getFunction().get()))
+                return {&function_expression->getAcionsDAG(), &function_expression->getCapture()};
+    }
+
+    return {};
+}
+
 /// `result_name`, when set, names an output of `actions_dag` whose candidate materializations are returned to
 /// the caller. It is used for the inner DAG of a lambda: the domain of the lambda body is what a higher-order
 /// function like `arrayMap` produces, so returning it lets the outer node propagate it too.
@@ -633,6 +671,15 @@ std::vector<ColumnPtr> checkActionsDAGForAggregateFunctions(
 
         std::vector<ColumnPtr> candidates;
 
+        /// Descend into lambda bodies of higher-order functions to validate consumers hidden inside
+        /// them. The lambda node itself produces a function value, nothing to materialize.
+        if (auto lambda_body = getLambdaBody(*node))
+        {
+            lambda_body_candidates[node] = checkActionsDAGForAggregateFunctions(
+                *lambda_body.actions_dag, expression_kind, &lambda_body.capture->return_name);
+            return candidates_map.emplace(node, std::move(candidates)).first->second;
+        }
+
         if (node->column)
         {
             /// The node's value is a known constant, so it is exact: probe consumers with the actual
@@ -647,16 +694,6 @@ std::vector<ColumnPtr> checkActionsDAGForAggregateFunctions(
         }
         else if (node->type == ActionsDAG::ActionType::FUNCTION)
         {
-            /// Descend into lambda bodies of higher-order functions to validate consumers hidden inside
-            /// them. The capture node itself produces a function value, nothing to materialize.
-            if (const auto * function_capture = dynamic_cast<const FunctionCapture *>(node->function_base.get()))
-            {
-                const auto & lambda_result_name = function_capture->getCapture().return_name;
-                lambda_body_candidates[node] = checkActionsDAGForAggregateFunctions(
-                    function_capture->getAcionsDAG(), expression_kind, &lambda_result_name);
-                return candidates_map.emplace(node, std::move(candidates)).first->second;
-            }
-
             const ActionsDAG::Node * lambda_argument = nullptr;
             bool has_lambda_argument = false;
             ColumnsWithTypeAndName arguments;
@@ -670,7 +707,7 @@ std::vector<ColumnPtr> checkActionsDAGForAggregateFunctions(
                 const auto * child = node->children[i];
 
                 /// A lambda argument cannot be materialized into a column; the higher-order function
-                /// that receives it is validated through the captured lambda DAG above, so skip
+                /// that receives it is validated through the DAG of the lambda body above, so skip
                 /// executing it here.
                 if (WhichDataType(child->result_type).isFunction())
                 {
@@ -715,16 +752,14 @@ std::vector<ColumnPtr> checkActionsDAGForAggregateFunctions(
                 if (result_in_scope)
                 {
                     const auto * result_array_type = typeid_cast<const DataTypeArray *>(node->result_type.get());
-                    const auto * lambda_capture = lambda_argument && lambda_argument->type == ActionsDAG::ActionType::FUNCTION
-                        ? dynamic_cast<const FunctionCapture *>(lambda_argument->function_base.get())
-                        : nullptr;
-                    const auto * lambda_candidates = lambda_capture && lambda_body_candidates.contains(lambda_argument)
+                    auto lambda_body = lambda_argument ? getLambdaBody(*lambda_argument) : LambdaBody{};
+                    const auto * lambda_candidates = lambda_body && lambda_body_candidates.contains(lambda_argument)
                         ? &lambda_body_candidates.at(lambda_argument)
                         : nullptr;
 
                     if (node->function_base->getName() == "arrayMap" && result_array_type && lambda_candidates
                         && !lambda_candidates->empty()
-                        && result_array_type->getNestedType()->equals(*lambda_capture->getCapture().return_type))
+                        && result_array_type->getNestedType()->equals(*lambda_body.capture->return_type))
                     {
                         for (const auto & element : *lambda_candidates)
                         {
@@ -1034,12 +1069,10 @@ void checkTTLExpressionForAggregateFunctions(const ExpressionActionsPtr & expres
 /// stored metadata is the one place that has to accept it, because a rejection there fails the whole load
 /// rather than the one table; `buildExpression` below then stops such a TTL before it ever executes.
 ///
-/// The built DAG only carries an `ARRAY_JOIN` node when `ActionsVisitor` recognised the literal name
-/// `arrayJoin`, which it does not do for the `unnest` alias when `normalize_function_names = 0` left
-/// the name uncanonicalized (the expression is then built as an ordinary call of a special function
-/// that throws `FUNCTION_IS_SPECIAL` on every later TTL evaluation). The AST is therefore checked as
-/// well, by canonical function name, so the verdict does not depend on that setting or on the
-/// spelling of the alias.
+/// An `arrayJoin` call that is not built as an `ARRAY_JOIN` node of the DAG is an ordinary call of a
+/// special function that throws `FUNCTION_IS_SPECIAL` on every later TTL evaluation. The AST is
+/// therefore checked as well, by canonical function name, so the verdict does not depend on
+/// `normalize_function_names` or on the spelling of the `unnest` alias.
 ///
 /// Either argument may be null: the check on a stored expression runs before that expression is built,
 /// and a stored `GROUP BY ... SET` assignment is checked through the expressions built from it.
@@ -1334,22 +1367,62 @@ static ExpressionAndSets analyzeExpressionAndSets(
     const ContextPtr & context,
     NamesAndTypesList * required_source_columns = nullptr)
 {
-    /// TTL uses the legacy `TreeRewriter` + `ExpressionAnalyzer` path because the TTL
-    /// WHERE clause supports subqueries (e.g. `TTL t WHERE a IN (SELECT ...)`), and
-    /// those subqueries must be built lazily via `FutureSetFromSubquery`.  The Analyzer
-    /// helper `analyzeExpressionToActionsDAG` eagerly builds subquery sets at analysis
-    /// time — that would execute the subquery during DDL (CREATE TABLE) and also
-    /// during every merge, which is undesirable.
     ExpressionAndSets result;
-    /// `TreeRewriter::analyze` mutates the AST in place; clone so a failed attempt does
-    /// not leave a half-rewritten AST behind for the fallback analysis to choke on.
+
+    auto ttl_string = ast_template->formatWithSecretsOneLine();
+
+    /// The scalar subqueries are executed first, and an `if` with a constant condition is replaced with
+    /// its branch after that, as `TreeRewriter` always did for a TTL. A TTL that is already stored must
+    /// keep loading: e.g. `if(toInt8(1), d, d2)` or `if(toInt8((SELECT 1)), d, d2)` is `d` here, while the
+    /// analyzer rejects the condition of type `Int8`. The SQL UDFs are inlined before, as
+    /// `TreeRewriter::normalize` does, so that a scalar subquery in a UDF is executed as well.
     auto ast = ast_template->clone();
-    auto ttl_string = ast->formatWithSecretsOneLine();
-    auto syntax_analyzer_result = TreeRewriter(context).analyze(ast, columns);
+    if (!UserDefinedSQLFunctionFactory::instance().empty())
+        UserDefinedSQLFunctionVisitor::visit(ast, context);
+    {
+        Scalars scalars;
+        Scalars local_scalars;
+        ExecuteScalarSubqueriesMatcher::Data scalar_subquery_data{
+            WithContext{context},
+            /*subquery_depth=*/ 0,
+            scalars,
+            local_scalars,
+            /*only_analyze=*/ false,
+            /*is_create_parameterized_view=*/ false,
+            /*replace_only_to_literals=*/ false,
+            /*max_literal_size=*/ std::nullopt};
+        ExecuteScalarSubqueriesVisitor(scalar_subquery_data).visit(ast);
+
+        if (context->hasQueryContext())
+        {
+            for (const auto & scalar : scalars)
+                context->getQueryContext()->addScalar(scalar.first, scalar.second);
+        }
+    }
+    {
+        Aliases aliases;
+        TreeOptimizer::optimizeIf(ast, aliases, /*if_chain_to_multiif=*/ false, /*multiif_to_if=*/ false);
+    }
+
     if (required_source_columns)
-        *required_source_columns = syntax_analyzer_result->required_source_columns;
-    ExpressionAnalyzer analyzer(ast, syntax_analyzer_result, context);
-    auto dag = analyzer.getActionsDAG(false);
+    {
+        /// The columns are taken from the AST with the scalar subqueries executed above, so that an `if`
+        /// with a scalar subquery in the condition keeps the branch that is actually taken. Placeholder
+        /// values of the scalar subqueries could select another branch, which the TTL does not read.
+        /// `TreeRewriter::analyze` rewrites the AST in place, so it gets a copy.
+        auto ast_for_syntax_analysis = ast->clone();
+        *required_source_columns = TreeRewriter(context)
+            .analyze(
+                ast_for_syntax_analysis, columns, {}, {}, /*allow_aggregations=*/ false, /*allow_self_aliases=*/ true,
+                /*execute_scalar_subqueries=*/ false)
+            ->required_source_columns;
+    }
+
+    /// The `WHERE` of a TTL supports subqueries (`TTL t WHERE a IN (SELECT ...)`). Their sets are not built
+    /// here: this runs when the table is created or loaded and for every merge, and whoever executes the
+    /// expression builds the sets it returns.
+    auto dag = analyzeExpressionToActionsDAG(
+        ast, columns, context, /*add_aliases=*/ false, /*project_result=*/ true, /*build_subquery_sets=*/ false, &result.sets);
 
     const auto * col = &dag.findInOutputs(ast->getColumnName());
     if (col->result_name != ttl_string)
@@ -1359,7 +1432,6 @@ static ExpressionAndSets analyzeExpressionAndSets(
     dag.removeUnusedActions();
 
     result.expression = std::make_shared<ExpressionActions>(std::move(dag), ExpressionActionsSettings(context));
-    result.sets = analyzer.getPreparedSets();
 
     return result;
 }
@@ -1430,9 +1502,18 @@ static ExpressionAndSets buildExpressionAndSets(
     return analyzeExpressionAndSets(ast, columns, context, required_source_columns);
 }
 
-/// Collect the argument expressions of every aggregate function found in the AST.
+static bool isNestedQuery(const ASTPtr & ast)
+{
+    return ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>();
+}
+
+/// Collect the argument expressions of every aggregate function found in the AST, outside of nested queries.
 static void collectAggregateFunctionArguments(const ASTPtr & ast, ASTs & arguments)
 {
+    /// The aggregate functions of a nested query belong to that query.
+    if (isNestedQuery(ast))
+        return;
+
     if (const auto * function = ast->as<ASTFunction>(); function && AggregateUtils::isAggregateFunction(*function))
     {
         if (function->arguments)
@@ -1442,6 +1523,91 @@ static void collectAggregateFunctionArguments(const ASTPtr & ast, ASTs & argumen
 
     for (const auto & child : ast->children)
         collectAggregateFunctionArguments(child, arguments);
+}
+
+/// Describes the aggregate functions of a `GROUP BY ... SET` assignment. `aggregates` are the nodes that
+/// `TreeRewriter` found in the rewritten assignment, and the result columns and the arguments are named
+/// as that AST names them.
+static AggregateDescriptions buildAggregateDescriptions(const ASTs & aggregates, const NamesAndTypesList & source_columns, const ContextPtr & context)
+{
+    AggregateDescriptions descriptions;
+    for (const auto & ast : aggregates)
+    {
+        const auto & node = ast->as<const ASTFunction &>();
+
+        AggregateDescription aggregate;
+        aggregate.column_name = node.getColumnName();
+
+        const ASTs & arguments = node.arguments ? node.arguments->children : ASTs();
+        aggregate.argument_names.resize(arguments.size());
+        DataTypes types(arguments.size());
+
+        if (!arguments.empty())
+        {
+            /// Only the types of the arguments are needed, so a set of `IN (subquery)` is not built.
+            auto arguments_dag = analyzeExpressionToActionsDAG(
+                node.arguments, source_columns, context, /*add_aliases=*/ false, /*project_result=*/ true, /*build_subquery_sets=*/ false);
+
+            for (size_t i = 0; i < arguments.size(); ++i)
+            {
+                const String name = arguments[i]->getColumnName();
+                const auto * dag_node = arguments_dag.tryFindInOutputs(name);
+                if (!dag_node)
+                    throw Exception(
+                        ErrorCodes::UNKNOWN_IDENTIFIER, "Unknown identifier '{}' in aggregate function '{}'", name, node.formatForErrorMessage());
+
+                types[i] = dag_node->result_type;
+                aggregate.argument_names[i] = name;
+            }
+        }
+
+        AggregateFunctionProperties properties;
+        aggregate.parameters = node.parameters ? getAggregateFunctionParametersArray(node.parameters, "", context) : Array();
+        aggregate.function
+            = AggregateFunctionFactory::instance().get(node.name, node.getNullsAction(), types, aggregate.parameters, properties);
+        /// Not for stored definitions, see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
+        if (context->shouldCheckAggregateFunctionsAgainstSettings())
+            aggregate.function->checkAllowedBySettings(context->getSettingsRef());
+
+        descriptions.push_back(std::move(aggregate));
+    }
+
+    return descriptions;
+}
+
+/// Replaces every aggregate function with an identifier of its result column. The name of an expression
+/// around it stays the same, because the identifier is named as the function is.
+static void replaceAggregateFunctionsWithResultColumns(ASTPtr & ast)
+{
+    /// The aggregate functions of a nested query are calculated by that query, not by the TTL aggregation.
+    if (isNestedQuery(ast))
+        return;
+
+    if (const auto * function = ast->as<ASTFunction>();
+        function && !function->isWindowFunction() && AggregateUtils::isAggregateFunction(*function))
+    {
+        ast = make_intrusive<ASTIdentifier>(function->getColumnName());
+        return;
+    }
+
+    for (auto & child : ast->children)
+        replaceAggregateFunctionsWithResultColumns(child);
+}
+
+/// The expression of a `GROUP BY ... SET` assignment that is calculated after the aggregation:
+/// from the results of the aggregate functions and from the columns that the assignment reads outside of them.
+static ExpressionActionsPtr buildPostAggregationExpression(
+    const ASTPtr & assignment, const AggregateDescriptions & aggregates, const NamesAndTypesList & source_columns, const ContextPtr & context)
+{
+    auto ast = assignment->clone();
+    replaceAggregateFunctionsWithResultColumns(ast);
+
+    NamesAndTypesList columns;
+    for (const auto & aggregate : aggregates)
+        columns.emplace_back(aggregate.column_name, aggregate.function->getResultType());
+    columns.insert(columns.end(), source_columns.begin(), source_columns.end());
+
+    return analyzeExpressionToActions(ast, columns, context);
 }
 
 ExpressionActionsPtr TTLAggregateDescription::buildArgumentsExpression(const ContextPtr & context) const
@@ -1456,7 +1622,6 @@ ExpressionActionsPtr TTLAggregateDescription::buildArgumentsExpression(const Con
         checkExpressionDoesntContainSubqueries(*argument);
 
     auto syntax_result = TreeRewriter(expression_context).analyze(ast, expression_source_columns, {}, {}, true);
-    ExpressionAnalyzer analyzer(ast, syntax_result, expression_context);
 
     arguments.clear();
     for (const auto & aggregate : syntax_result->aggregates)
@@ -1468,12 +1633,17 @@ ExpressionActionsPtr TTLAggregateDescription::buildArgumentsExpression(const Con
     for (const auto & argument : arguments)
         checkExpressionDoesntContainSubqueries(*argument);
 
-    ExpressionActionsChain chain(expression_context);
+    /// The arguments are named as the rewritten AST names them, which is how `argument_names` of the
+    /// aggregate descriptions refer to them. The expression returns the arguments only.
+    auto arguments_list = make_intrusive<ASTExpressionList>();
+    arguments_list->children = arguments;
+    NameSet argument_names;
     for (const auto & argument : arguments)
-        analyzer.appendExpression(chain, argument, /*only_types=*/ false);
-    chain.finalize();
-    auto arguments_expression = std::make_shared<ExpressionActions>(
-        std::move(chain.getLastActions()->dag), ExpressionActionsSettings(expression_context));
+        argument_names.insert(argument->getColumnName());
+
+    auto arguments_dag = analyzeExpressionToActionsDAG(arguments_list, expression_source_columns, expression_context);
+    arguments_dag.removeUnusedActions(argument_names);
+    auto arguments_expression = std::make_shared<ExpressionActions>(std::move(arguments_dag), ExpressionActionsSettings(expression_context));
     checkTTLExpressionPreservesRowCount(arguments_expression, /*ast=*/ nullptr, /*expression_kind=*/ "GROUP BY SET ");
     return arguments_expression;
 }
@@ -1496,9 +1666,9 @@ ExpressionAndSets TTLDescription::buildExpression(const ContextPtr & context) co
 
     /// The part of a `GROUP BY ... SET` assignment after the aggregation is stored as prebuilt `ExpressionActions`, so it
     /// is screened through the built expression, and it is screened here, because setting up the
-    /// `TTLAggregationAlgorithm` that executes it goes through this function too. A spelling that
-    /// `ActionsVisitor` does not recognise as `arrayJoin` is not built as an `ARRAY_JOIN` node at all and
-    /// throws `FUNCTION_IS_SPECIAL` when executed, which already fails closed.
+    /// `TTLAggregationAlgorithm` that executes it goes through this function too. An `arrayJoin` call
+    /// that is not built as an `ARRAY_JOIN` node throws `FUNCTION_IS_SPECIAL` when executed, which
+    /// already fails closed.
     for (const auto & set_part : set_parts)
         checkTTLExpressionPreservesRowCount(set_part.expression, /*ast=*/ nullptr, /*expression_kind=*/ "GROUP BY SET ");
 
@@ -1536,6 +1706,11 @@ TTLDescription TTLDescription::getTTLFromAST(
     /// (`IAggregateFunction::checkAllowedBySettings`).
     const bool check_settings_of_query = !skip_validation && !trust_recompression_codec;
     const auto expression_context = check_settings_of_query ? getTTLFreshAggregationContext(context) : getTTLAggregationContext(context);
+
+    /// A wildcard or a column matcher would be expanded into the columns that the table has now, so the
+    /// stored `TTL` would mean another expression after `ALTER TABLE ... ADD COLUMN`. This covers every
+    /// part of the definition: the expression itself, `WHERE`, the keys of `GROUP BY` and the `SET` list.
+    checkExpressionDoesntContainMatchersOutsideSubqueries(*definition_ast, "a TTL expression");
 
     TTLDescription result;
     const auto * ttl_element = definition_ast->as<ASTTTLElement>();
@@ -1689,13 +1864,17 @@ TTLDescription TTLDescription::getTTLFromAST(
             for (auto [name, value] : aggregations)
             {
                 auto assignment_ast = value->clone();
+                /// `TreeRewriter` rewrites the assignment in place and finds its aggregate functions. The columns of
+                /// the aggregation are named after the rewritten AST, here and in `buildArgumentsExpression`.
                 auto syntax_result = TreeRewriter(expression_context).analyze(value, columns.getAllPhysical(), {}, {}, true);
-                auto expr_analyzer = ExpressionAnalyzer(value, syntax_result, expression_context);
+                auto aggregate_descriptions
+                    = buildAggregateDescriptions(syntax_result->aggregates, syntax_result->required_source_columns, expression_context);
 
                 TTLAggregateDescription set_part;
                 set_part.column_name = name;
                 set_part.expression_result_column_name = value->getColumnName();
-                set_part.expression = expr_analyzer.getActions(false);
+                set_part.expression
+                    = buildPostAggregationExpression(value, aggregate_descriptions, syntax_result->required_source_columns, expression_context);
                 set_part.expression_ast = std::move(assignment_ast);
                 set_part.expression_source_columns = syntax_result->required_source_columns;
 
@@ -1724,12 +1903,12 @@ TTLDescription TTLDescription::getTTLFromAST(
 
                 result.set_parts.emplace_back(set_part);
 
-                for (const auto & descr : expr_analyzer.getAnalyzedData().aggregate_descriptions)
+                for (auto & descr : aggregate_descriptions)
                 {
                     if (check_settings_of_query)
                         descr.function->checkAllowedBySettings(context->getSettingsRef());
                     record_if_stored(descr.column_name);
-                    result.aggregate_descriptions.push_back(descr);
+                    result.aggregate_descriptions.push_back(std::move(descr));
                 }
             }
         }

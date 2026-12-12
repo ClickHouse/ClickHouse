@@ -52,7 +52,7 @@ ASTPtr convertASTForIndexColumn(const IndexDescription & index, const ASTPtr & e
         return nullptr;
 
     /// Transform a preprocessor AST like `lower(val)` into `arrayMap(x -> lower(x), val)`.
-    /// This is done at the AST level so that ActionsVisitor can build the DAG naturally.
+    /// This is done at the AST level so that `analyzeExpressionToActionsDAG` can build the DAG naturally.
     if (isArray(index.data_types.front()))
     {
         /// Firstly replace the index expression with lambda argument.

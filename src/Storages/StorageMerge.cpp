@@ -43,12 +43,10 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/IdentifierSemantic.h>
-#include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
-#include <Interpreters/TreeRewriter.h>
 #include <Planner/AnalyzeExpression.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -177,6 +175,15 @@ bool queryHasOrderBy(const SelectQueryInfo & query_info)
     }
 
     return false;
+}
+
+bool queryHasFinal(const SelectQueryInfo & info)
+{
+    bool result = info.query->as<ASTSelectQuery &>().final();
+    if (info.table_expression_modifiers)
+        result |= info.table_expression_modifiers->hasFinal();
+
+    return result;
 }
 
 /// The storage a database enumerates is not always the storage a read must go through: a
@@ -882,7 +889,7 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
     /// should be done on the initiator always.
     ///
     /// Since in case of JOIN query on shards will receive query without JOIN (and their columns).
-    /// (see removeJoin())
+    /// (see `replaceTableExpressionAndRemoveJoin`)
     ///
     /// ARRAY JOIN also requires FetchColumns because `buildQueryPlanForArrayJoinNode` expects
     /// the child plan to be at FetchColumns stage. If we return a later stage here,
@@ -1086,11 +1093,7 @@ ReadFromMerge::ReadFromMerge(
 /// `Cannot ship an IN-subquery set to distributed-plan worker tasks`.
 static bool queryHasSubquerySets(const SelectQueryInfo & query_info)
 {
-    if (query_info.planner_context && query_info.planner_context->getPreparedSets().hasSubqueries())
-        return true;
-    if (query_info.prepared_sets && query_info.prepared_sets->hasSubqueries())
-        return true;
-    return false;
+    return query_info.planner_context && query_info.planner_context->getPreparedSets().hasSubqueries();
 }
 
 /// Optimization settings for a child plan of a `Merge` table.
@@ -1475,7 +1478,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
     /// A `FINAL` read is never distributed, so leave its children exactly as before.
     const auto & settings = context->getSettingsRef();
     const bool keep_parallel_replicas_for_children = settings[Setting::parallel_replicas_plan_based]
-        && settings[Setting::parallel_replicas_allow_merge_tables] && !InterpreterSelectQuery::isQueryWithFinal(query_info);
+        && settings[Setting::parallel_replicas_allow_merge_tables] && !queryHasFinal(query_info);
 
     /** Cache getModifiedQueryInfo results per column structure.
       * For tables with identical columns, getModifiedQueryInfo produces functionally identical results
@@ -1665,19 +1668,16 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
             /// Try to reuse cached modified_query_info for tables with the same column structure.
             /// Skip caching for:
-            ///  - the non-analyzer path: getModifiedQueryInfo rewrites _table and _database
-            ///    directly into the cloned AST, so sharing it across tables is incorrect;
+            ///  - a query without a table expression (getModifiedQueryInfo rejects it);
             ///  - tables with row policies (they extend real_column_names differently);
             ///  - storages whose read uses the query tree (`readRequiresAnalyzedQuery`: Merge,
             ///    remote storages and wrappers over either) and views (they interpret
             ///    table_expression for query routing and nested plan building, so sharing a
             ///    representative's table_expression would route reads to the wrong table);
             ///  - when processed_stage > FetchColumns, because createPlanForTable will
-            ///    either convert query_tree->toAST() (analyzer path, referencing the wrong
-            ///    table) or call replaceDatabaseAndTable on the shared AST (non-analyzer
-            ///    path, corrupting the cache).
+            ///    convert query_tree->toAST(), referencing the wrong table.
             /// The cache key includes the database name because getModifiedQueryInfo injects
-            /// a _database constant into the query tree (analyzer path), so tables in
+            /// a _database constant into the query tree, so tables in
             /// different databases must not share cached entries.
             bool can_cache = query_info.table_expression
                 && !row_policy_data_opt
@@ -2278,20 +2278,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
     }
     else
     {
-        modified_query_info.query = query_info.query->clone();
-
-        /// Original query could contain JOIN but we need only the first joined table and its columns.
-        auto & modified_select = modified_query_info.query->as<ASTSelectQuery &>();
-        TreeRewriterResult new_analyzer_res = *modified_query_info.syntax_analyzer_result;
-        if (removeJoin(modified_select, new_analyzer_res, modified_context))
-        {
-            /// removeJoin cleared the ORDER BY, so the LIMIT it selected rows for is stale.
-            /// Only when a JOIN was actually removed: a child without one may own its LIMIT.
-            modified_select.limit_with_ties = false;
-            modified_select.setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, {});
-            modified_select.setExpression(ASTSelectQuery::Expression::LIMIT_OFFSET, {});
-        }
-        modified_query_info.syntax_analyzer_result = std::make_shared<TreeRewriterResult>(std::move(new_analyzer_res));
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Query is not analyzed: no table expression");
     }
 
     return modified_query_info;
@@ -2390,7 +2377,7 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
     const auto & [database_name, storage, _, table_name, metadata_snapshot] = storage_with_lock;
     auto & modified_select = modified_query_info.query->as<ASTSelectQuery &>();
 
-    if (!InterpreterSelectQuery::isQueryWithFinal(modified_query_info) && storage->needRewriteQueryWithFinal(real_column_names_read_from_the_source_table))
+    if (!queryHasFinal(modified_query_info) && storage->needRewriteQueryWithFinal(real_column_names_read_from_the_source_table))
     {
         /// NOTE: It may not work correctly in some cases, because query was analyzed without final.
         /// However, it's needed for Materialized...SQL and it's unlikely that someone will use it with Merge tables.
@@ -2610,13 +2597,9 @@ ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter
 
     /// `RowPolicyFilter::expression` is the parsed policy condition owned by `RowPolicyCache`. That AST is
     /// shared: every query of every user reading this table gets the same nodes, and a policy defined on a
-    /// whole database is shared by all its tables. `TreeRewriter` and `ExpressionAnalyzer` rewrite the AST
-    /// they are given in place - they normalize identifiers, substitute the results of scalar subqueries for
-    /// the subqueries themselves, and record `ASTLiteral::unique_column_name` - so they must be handed a
-    /// private copy. Analyzing the shared AST is both a data race against concurrent readers of the same
-    /// policy and a correctness bug: a scalar subquery such as `USING x <= (SELECT max(v) FROM limits)` gets
-    /// replaced by its value in the cache and is then frozen for the rest of the server's lifetime.
-    /// `generateFilterActions` in `InterpreterSelectQuery` clones for the same reason.
+    /// whole database is shared by all its tables. Work on a private copy, so that no rewrite of the
+    /// expression here can reach the shared AST: that would be a data race against concurrent readers of
+    /// the same policy.
     ASTPtr expr = row_policy_filter_ptr->expression->clone();
 
     /// A read cannot produce `ALIAS` columns or their subcolumns: expand them, unless the expansion reads a virtual column
@@ -3646,7 +3629,7 @@ bool ReadFromMerge::mayBeExpandedForParallelReplicas(const std::function<bool(co
     const auto & settings = context->getSettingsRef();
     return settings[Setting::parallel_replicas_plan_based]
         && settings[Setting::parallel_replicas_allow_merge_tables]
-        && !InterpreterSelectQuery::isQueryWithFinal(query_info)
+        && !queryHasFinal(query_info)
         && !computeExpandableReads(can_ship_read).empty();
 }
 
