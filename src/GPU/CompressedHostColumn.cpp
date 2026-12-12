@@ -1,0 +1,128 @@
+#include <GPU/CompressedHostColumn.h>
+
+#if USE_GPU
+
+#include <GPU/GPUTypeMapping.h>
+
+#include <Common/Exception.h>
+#include <Common/ProfileEvents.h>
+#include <Common/memory.h>
+#include <Compression/CompressionCodecGDeflate.h>
+#include <Compression/CompressionFactory.h>
+#include <Compression/ICompressionCodec.h>
+#include <base/unaligned.h>
+
+#include <cuda/cmath>
+
+#include <algorithm>
+#include <optional>
+
+namespace ProfileEvents
+{
+    extern const Event GPUDecompressionHostBytes;
+}
+
+namespace DB::ErrorCodes
+{
+    extern const int CANNOT_DECOMPRESS;
+    extern const int LOGICAL_ERROR;
+}
+
+namespace DB::GPU
+{
+
+namespace
+{
+
+/// Where each compressed chunk starts on the device, see `nvcompZstdRequiredDecompressionAlignment`.
+constexpr size_t compressed_alignment = 8;
+
+}
+
+void CompressedHostColumn::append(std::string_view block, size_t decompressed_bytes, size_t skipped, size_t kept)
+{
+    const UInt8 method = static_cast<UInt8>(block.front());
+    std::string_view payload = block.substr(ICompressionCodec::getHeaderSize());
+
+    /// The plan knows the codecs of the table, not those of the blocks of a part: a part written before an `ALTER` of a
+    /// codec, which makes no mutation, holds blocks of the codec before it. The host expands them by the codec of the block,
+    /// as the read on the CPU does, and the device copies them.
+    std::optional<GPUCodec> codec = codecOf(method);
+    String expanded;
+    if (!codec)
+    {
+        /// With the room after the data that the codec writes into, as the read on the CPU gives it, see `CompressedReadBuffer`.
+        const CompressionCodecPtr host_codec = CompressionCodecFactory::instance().get(method);
+        expanded.resize(decompressed_bytes + host_codec->getAdditionalSizeAtTheEndOfBuffer());
+        host_codec->decompress(block.data(), static_cast<UInt32>(block.size()), expanded.data());
+        expanded.resize(decompressed_bytes);
+        ProfileEvents::increment(ProfileEvents::GPUDecompressionHostBytes, decompressed_bytes);
+        payload = expanded;
+        codec = GPUCodec::NONE;
+    }
+
+    if (skipped + kept > decompressed_bytes)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "{} bytes kept after {} skipped of a block of {} for the GPU", kept, skipped, decompressed_bytes);
+    if (isCut() || (!empty() && skipped != 0))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A block for the GPU that skips {} bytes after the first of a run, or after one cut short", skipped);
+
+    if (empty())
+        skipped_bytes = skipped;
+    kept_bytes += kept;
+    expanded_bytes += decompressed_bytes;
+
+    bytes.resize_fill(Memory::alignUp(bytes.size(), compressed_alignment), 0);
+    const size_t offset = bytes.size();
+    appendHostBytes(bytes, payload);
+
+    if (*codec != GPUCodec::GDEFLATE)
+    {
+        chunks.push_back({.codec = *codec, .offset = offset, .compressed_bytes = payload.size(), .decompressed_bytes = decompressed_bytes});
+        return;
+    }
+
+    /// The number of chunks, the compressed size of each, then the chunks, each from a multiple of 4 bytes.
+    constexpr size_t chunk_bytes = CompressionCodecGDeflate::chunk_bytes;
+    constexpr size_t chunk_alignment = 4;
+    if (payload.size() < sizeof(UInt32))
+        throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "A GDeflate block of {} bytes", payload.size());
+    const size_t num_chunks = unalignedLoadLittleEndian<UInt32>(payload.data());
+    const size_t header_bytes = sizeof(UInt32) * (1 + num_chunks);
+    if (num_chunks != cuda::ceil_div(decompressed_bytes, chunk_bytes) || header_bytes > payload.size())
+        throw Exception(
+            ErrorCodes::CANNOT_DECOMPRESS,
+            "A GDeflate block of {} bytes holds {} chunks, where {} expanded bytes make {}",
+            payload.size(),
+            num_chunks,
+            decompressed_bytes,
+            cuda::ceil_div(decompressed_bytes, chunk_bytes));
+
+    size_t at = header_bytes;
+    for (size_t i = 0; i < num_chunks; ++i)
+    {
+        const size_t compressed_bytes = unalignedLoadLittleEndian<UInt32>(payload.data() + sizeof(UInt32) * (1 + i));
+        if (at + compressed_bytes > payload.size())
+            throw Exception(
+                ErrorCodes::CANNOT_DECOMPRESS, "Chunk {} of a GDeflate block of {} bytes ends at {}", i, payload.size(), at + compressed_bytes);
+        chunks.push_back({
+            .codec = *codec,
+            .offset = offset + at,
+            .compressed_bytes = compressed_bytes,
+            .decompressed_bytes = std::min(chunk_bytes, decompressed_bytes - i * chunk_bytes),
+        });
+        at = Memory::alignUp(at + compressed_bytes, chunk_alignment);
+    }
+}
+
+void CompressedHostColumn::clear()
+{
+    bytes.clear();
+    chunks.clear();
+    expanded_bytes = 0;
+    skipped_bytes = 0;
+    kept_bytes = 0;
+}
+
+}
+
+#endif

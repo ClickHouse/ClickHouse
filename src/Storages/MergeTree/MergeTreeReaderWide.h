@@ -3,11 +3,13 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 
 #include <Core/NamesAndTypes.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/StreamWithSizeHint.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace DB
@@ -95,20 +97,38 @@ private:
         void unmarkPrefetched(const String & stream_name);
         void clearPrefetched();
 
+        /// Read by stream since the last `registerReadRanges`, see `CompressedReadBufferBase::setRangesReadSink`. Like the
+        /// streams, only the map is guarded: the ranges of a stream are appended to by its buffer, on the task that owns
+        /// the stream, and registered once the tasks are joined. A released stream leaves its ranges to be registered.
+        using RangesRead = ReadRangesRegistry::FileRanges;
+        /// Gives the streams, and those created later, a sink for the ranges they read from the files of the part whose
+        /// path has the hash `part_hash`.
+        void attachRangesSinks(UInt64 part_hash);
+        /// The ranges of all the streams, those with nothing read too. Valid only while no task runs, like `getAll`.
+        std::span<RangesRead * const> getRangesRead() const;
+
     private:
         mutable std::mutex mutex;
         std::map<String, std::unique_ptr<MergeTreeReaderStream>> streams;
         std::unordered_set<String> prefetched;
+        UnorderedMapWithMemoryTracking<String, RangesRead> ranges_read TSA_GUARDED_BY(mutex);
+        /// The elements of `ranges_read`, whose addresses don't change, in a vector to be registered as is.
+        VectorWithMemoryTracking<RangesRead *> ranges_read_list TSA_GUARDED_BY(mutex);
+        /// The hash of the path of the part, once the sinks are attached.
+        std::optional<UInt64> ranges_part_hash TSA_GUARDED_BY(mutex);
+
+        /// The sink of the stream `stream_name`, made with the key of its file if there is none yet.
+        CompressedBlockRanges * getRangesSink(const String & stream_name) TSA_REQUIRES(mutex);
     };
 
     FileStreams streams;
 
-    /// A substream of a column resolved once, in `addStreams`: the name of its file in the part (none when the part
-    /// has no file for it), its key in the substreams cache and its slot in `avg_value_size_hints` (none without
-    /// a file, or until `avgValueSizeHintSlot` for a substream resolved later). The callbacks `readData` hands to
-    /// the serialization run for every substream of every granule, and building these names there again
-    /// (`getFileNameForStream`, `getSubstreamsCacheKeyForStream`) dominated the cost of reading a column of many
-    /// substreams.
+    /// A substream of a column resolved once, in `addStreams` or on first use in `readData`: the name of its file in
+    /// the part (none when the part has no file for it), its key in the substreams cache and its slot in
+    /// `avg_value_size_hints` (none without a file, or until `avgValueSizeHintSlot` for a substream resolved later).
+    /// The callbacks `readData` hands to the serialization run for every substream of every granule, and building
+    /// these names there again (`getFileNameForStream`, `getSubstreamsCacheKeyForStream`) dominated the cost of
+    /// reading a column of many substreams.
     struct ResolvedSubstream
     {
         std::optional<String> stream_name;
@@ -117,15 +137,16 @@ private:
     };
 
     /// The resolved substreams of one column by their substreams cache key, the only rendering of a path that is
-    /// injective (several paths may share a file). Filled in `addStreams` and read-only afterwards, so the reading
-    /// threads look paths up without synchronization; a path missing from it (a dynamic subcolumn discovered by
-    /// the prefix) is resolved the slow way by the caller.
+    /// injective (several paths may share a file). Filled in `addStreams`; a path only the prefix lists (a dynamic
+    /// subcolumn) is added on first use by the callbacks of `readData`, which run on the reading thread while no
+    /// prefix task runs. The prefix callbacks (prefixes thread pool) only look paths up.
     using ResolvedSubstreams = std::unordered_map<String, ResolvedSubstream>;
 
     std::unordered_map<String, ResolvedSubstreams> resolved_substreams_by_column;
 
     /// The resolved substreams of a column, or nullptr for a column `addStreams` wasn't called for.
     const ResolvedSubstreams * findResolvedSubstreams(const String & column_name) const;
+    ResolvedSubstreams * findResolvedSubstreams(const String & column_name);
 
     /// The substream of `substream_path`: its entry in `substreams` (nullptr for a column without entries), or,
     /// for a path unknown there, `computed` filled on the spot, which must outlive the returned reference.
@@ -135,21 +156,16 @@ private:
         const ISerialization::SubstreamPath & substream_path,
         ResolvedSubstream & computed) const;
 
+    /// The entry of `substream_path` in `substreams`, resolved and added if there is none. Only for the callbacks
+    /// of `readData`, see `ResolvedSubstreams`. Inserting into an `unordered_map` invalidates no reference.
+    const ResolvedSubstream & resolveAndAddSubstream(
+        ResolvedSubstreams & substreams,
+        const NameAndTypePair & name_and_type,
+        const ISerialization::SubstreamPath & substream_path);
+
     /// The slot of the average value size hint of `resolved`, or nullptr when the part has no file for it.
     /// Called on the reading thread only, see the body.
     double * avgValueSizeHintSlot(const ResolvedSubstream & resolved);
-
-    /// Read by stream since the last `registerReadRanges`, see `CompressedReadBufferBase::setRangesReadSink`. The buffer
-    /// of each stream appends to the ranges of its own stream; the map is guarded.
-    struct StreamRangesRead
-    {
-        CompressedBlockRanges ranges;
-        /// Of `read_ranges_registry`, looked up at the first flush.
-        ReadRangesRegistry::ReadRanges * read_ranges = nullptr;
-    };
-    std::mutex ranges_read_mutex;
-    std::unordered_map<String, StreamRangesRead> ranges_read;
-    CompressedBlockRanges & getRangesRead(const String & stream_name);
 
     /// Which columns a read of the part touches, and whether their streams continue from where the
     /// previous read left them or seek to the mark. Returns nothing for a column that is not read.

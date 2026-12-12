@@ -8,6 +8,7 @@
 #include <Columns/ColumnCompressed.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/CompressTable.h>
 #include <Columns/MaskOperations.h>
 #include <Columns/RadixSortHelper.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
@@ -193,7 +194,7 @@ template <typename T>
 void moveNanToRequestedSide(
     typename ColumnVector<T>::Permutation::iterator begin,
     typename ColumnVector<T>::Permutation::iterator end,
-    const typename ColumnVector<T>::Container & data,
+    typename ColumnVector<T>::ContainerView data,
     size_t data_size,
     bool reverse,
     int nan_direction_hint
@@ -245,7 +246,7 @@ MULTITARGET_FUNCTION_X86_V4(
 MULTITARGET_FUNCTION_HEADER(
 template <typename T>
 void), compareColumnImpl, MULTITARGET_FUNCTION_BODY((
-    const typename ColumnVector<T>::Container & data,
+    typename ColumnVector<T>::ContainerView data,
     T value,
     PaddedPODArray<Int8> & compare_results,
     int direction,
@@ -638,7 +639,7 @@ void ColumnVector<T>::updatePermutation(IColumn::PermutationSortDirection direct
 }
 
 template<typename T>
-size_t ColumnVector<T>::estimateCardinalityInPermutedRange(const IColumn::Permutation & permutation, const EqualRange & equal_range) const
+size_t ColumnVector<T>::estimateCardinalityInPermutedRange(IColumn::PermutationView permutation, const EqualRange & equal_range) const
 {
     const size_t range_size = equal_range.size();
     if (range_size <= 1)
@@ -681,7 +682,19 @@ void ColumnVector<T>::getValueNameImpl(WriteBufferFromOwnString & name_buf, size
 {
     chassert(n < data.size()); /// This assert is more strict than the corresponding assert inside PODArray.
     if (options.notFull(name_buf))
+    {
         name_buf << FieldVisitorToString()(castToNearestFieldType(data[n]));
+        if constexpr (is_floating_point<T>)
+        {
+            if (isNaN(data[n]))
+            {
+                /// Keep the canonical NaN name unchanged for mixed-version distributed queries.
+                const UInt64 bits = bit_cast<UInt64>(data[n]);
+                if (bits != bit_cast<UInt64>(NaNOrZero<T>()))
+                    name_buf << "_" << bits;
+            }
+        }
+    }
 }
 
 template <typename T>
@@ -891,60 +904,9 @@ ALWAYS_INLINE UInt8x16 shuffleBytes(UInt8x16 source, UInt8x16 control)
 #endif
 }
 
-#if defined(__AVX2__)
-using UInt32x8 = UInt32 __attribute__((vector_size(32)));
-using UInt8x8 = UInt8 __attribute__((vector_size(8)));
-
-/// Returns `source[control[i]]` in lane `i`. Clang lowers this loop to a single `vpermd`.
-ALWAYS_INLINE UInt32x8 permuteDwords(UInt32x8 source, UInt32x8 control)
-{
-    UInt32x8 res{};
-    for (size_t i = 0; i < 8; ++i)
-        res[i] = source[control[i]];
-    return res;
-}
-
-/// 4 and 8-byte elements are permuted as dwords in a 32-byte vector (`vpermd`), which moves twice as many rows per lookup.
-/// It needs AVX2: without it the 32-byte permute is split or scalarized and is slower than two 16-byte shuffles.
-/// NEON has no such permute, so ARM keeps the 16-byte shuffle.
-template <size_t ELEMENT_WIDTH>
-constexpr bool COMPRESS_DWORDS = ELEMENT_WIDTH >= 4;
-#else
-template <size_t ELEMENT_WIDTH>
-constexpr bool COMPRESS_DWORDS = false;
-#endif
-
-/// One shuffle handles 8 rows of 1-byte elements (a 256-entry table of 16 bytes would be too large for 16 rows),
-/// otherwise the rows of a 16-byte vector (32-byte for `COMPRESS_DWORDS`).
-template <size_t ELEMENT_WIDTH>
-constexpr size_t COMPRESS_ROWS = ELEMENT_WIDTH == 1 ? 8 : (COMPRESS_DWORDS<ELEMENT_WIDTH> ? 32 : 16) / ELEMENT_WIDTH;
-
 /// One shuffle stores a whole vector of `COMPRESS_ROWS` elements from the current count, which can be past all selected rows.
 template <size_t ELEMENT_WIDTH>
 constexpr size_t COMPRESS_MAX_OVERWRITE = COMPRESS_ROWS<ELEMENT_WIDTH> * ELEMENT_WIDTH;
-
-/// For each mask of `COMPRESS_ROWS` rows, the control that moves the selected elements to the front: byte indices,
-/// or dword indices for `COMPRESS_DWORDS`.
-template <size_t ELEMENT_WIDTH>
-alignas(16) constexpr auto compress_table = []
-{
-    constexpr size_t rows = COMPRESS_ROWS<ELEMENT_WIDTH>;
-    constexpr size_t units = COMPRESS_DWORDS<ELEMENT_WIDTH> ? ELEMENT_WIDTH / 4 : ELEMENT_WIDTH;
-    std::array<std::array<UInt8, 16>, 1 << rows> table{};
-    for (size_t mask = 0; mask < table.size(); ++mask)
-    {
-        size_t out = 0;
-        for (size_t row = 0; row < rows; ++row)
-        {
-            if ((mask >> row) & 1)
-            {
-                for (size_t unit = 0; unit < units; ++unit)
-                    table[mask][out++] = static_cast<UInt8>(row * units + unit);
-            }
-        }
-    }
-    return table;
-}();
 
 /// Writes the rows of the block at `data_pos` selected by `mask` to `res` and returns their number. Mixed blocks are compressed
 /// with a table-driven byte shuffle. Up to `COMPRESS_MAX_OVERWRITE` bytes past the returned count may be written.
@@ -985,7 +947,7 @@ ALWAYS_INLINE size_t compressBlock(UInt64 mask, const T * data_pos, T * res)
             memcpy(&source, data_pos + i, sizeof(source));
             UInt8x8 control_bytes;
             memcpy(&control_bytes, compress_table<ELEMENT_WIDTH>[rows_mask].data(), sizeof(control_bytes));
-            const UInt32x8 compressed = permuteDwords(source, __builtin_convertvector(control_bytes, UInt32x8));
+            const UInt32x8 compressed = permute(source, __builtin_convertvector(control_bytes, UInt32x8));
             memcpy(res + count, &compressed, sizeof(compressed));
             count += std::popcount(rows_mask);
             continue;
@@ -1042,7 +1004,21 @@ void doFilterAlignedShuffle(const UInt8 *& filt_pos, const UInt8 *& filt_end_ali
 #endif
 
 template <typename T>
-ColumnPtr ColumnVector<T>::filter(const IColumn::Filter & filt, ssize_t result_size_hint) const
+void ColumnVector<T>::insertFromEither(
+    const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, IColumn::FilterView condition)
+{
+    /// The arrays of the sources rather than spans of them: a source can be this column, and it is read after the resize.
+    insertFromEitherFixedSize(
+        data,
+        assert_cast<const Self &>(src_true).data,
+        src_true_is_const,
+        assert_cast<const Self &>(src_false).data,
+        src_false_is_const,
+        condition);
+}
+
+template <typename T>
+ColumnPtr ColumnVector<T>::filter(IColumn::FilterView filt, ssize_t result_size_hint) const
 {
     size_t size = data.size();
     if (size != filt.size())
@@ -1089,7 +1065,7 @@ ColumnPtr ColumnVector<T>::filter(const IColumn::Filter & filt, ssize_t result_s
 }
 
 template <typename T>
-void ColumnVector<T>::filter(const IColumn::Filter & filt)
+void ColumnVector<T>::filter(IColumn::FilterView filt)
 {
     const auto size = data.size();
     const auto filter_size = filt.size();
@@ -1137,13 +1113,13 @@ void ColumnVector<T>::filter(const IColumn::Filter & filt)
 }
 
 template <typename T>
-void ColumnVector<T>::expand(const IColumn::Filter & mask, bool inverted)
+void ColumnVector<T>::expand(IColumn::FilterView mask, bool inverted)
 {
     expandDataByMask<T>(data, mask, inverted);
 }
 
 template <typename T>
-void ColumnVector<T>::applyZeroMap(const IColumn::Filter & filt, bool inverted)
+void ColumnVector<T>::applyZeroMap(IColumn::FilterView filt, bool inverted)
 {
     size_t size = data.size();
     if (size != filt.size())
@@ -1168,7 +1144,7 @@ void ColumnVector<T>::applyZeroMap(const IColumn::Filter & filt, bool inverted)
 }
 
 template <typename T>
-ColumnPtr ColumnVector<T>::permute(const IColumn::Permutation & perm, size_t limit) const
+ColumnPtr ColumnVector<T>::permute(IColumn::PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -1185,7 +1161,7 @@ namespace
 MULTITARGET_FUNCTION_X86_V4(
 MULTITARGET_FUNCTION_HEADER(template <typename ValueType, bool use_window, int padding_elements = std::min(size_t(4), ColumnVector<ValueType>::Container::pad_right / sizeof(ValueType))> void),
 replicateImpl,
-MULTITARGET_FUNCTION_BODY((const ValueType * __restrict data, size_t size, [[maybe_unused]] size_t window_size, const IColumn::Offsets & offsets, ValueType * __restrict result) /// NOLINT
+MULTITARGET_FUNCTION_BODY((const ValueType * __restrict data, size_t size, [[maybe_unused]] size_t window_size, IColumn::OffsetsView offsets, ValueType * __restrict result) /// NOLINT
 {
     auto *it = result;
 
@@ -1228,7 +1204,7 @@ MULTITARGET_FUNCTION_BODY((const ValueType * __restrict data, size_t size, [[may
 }
 
 template <typename T>
-ColumnPtr ColumnVector<T>::replicate(const IColumn::Offsets & offsets) const
+ColumnPtr ColumnVector<T>::replicate(IColumn::OffsetsView offsets) const
 {
     const size_t size = data.size();
     if (size != offsets.size())
@@ -1359,7 +1335,7 @@ ColumnPtr ColumnVector<T>::compress(bool force_compression) const
 }
 
 template <typename T>
-ColumnPtr ColumnVector<T>::createWithOffsets(const IColumn::Offsets & offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
+ColumnPtr ColumnVector<T>::createWithOffsets(IColumn::OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
 {
     if (offsets.size() + shift != size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -1385,7 +1361,7 @@ void ColumnVector<T>::updateAt(const IColumn & src, size_t dst_pos, size_t src_p
 
 DECLARE_DEFAULT_CODE(
     template <typename Container, typename Type> void vectorIndexImpl(
-    const Container & data, const PaddedPODArray<Type> & indexes, size_t limit, Container & res_data)
+    const Container & data, PaddedSpan<const Type> indexes, size_t limit, Container & res_data)
     {
         for (size_t i = 0; i < limit; ++i)
             res_data[i] = data[indexes[i]];
@@ -1395,7 +1371,7 @@ DECLARE_DEFAULT_CODE(
 DECLARE_X86_ICELAKE_SPECIFIC_CODE(
     template <typename Container, typename Type>
     __attribute__((no_sanitize("memory"))) /// False positive on _mm512_permutex2var_epi8
-    void vectorIndexImpl(const Container & data, const PaddedPODArray<Type> & indexes, size_t limit, Container & res_data)
+    void vectorIndexImpl(const Container & data, PaddedSpan<const Type> indexes, size_t limit, Container & res_data)
     {
         static constexpr UInt64 MASK64 = 0xffffffffffffffff;
         const size_t limit64 = limit & ~63;
@@ -1508,7 +1484,7 @@ DECLARE_X86_ICELAKE_SPECIFIC_CODE(
 
 template <typename T>
 template <typename Type>
-ColumnPtr ColumnVector<T>::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnVector<T>::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
 
@@ -1635,12 +1611,14 @@ template class ColumnVector<UInt32>;
 template class ColumnVector<UInt64>;
 template class ColumnVector<UInt128>;
 template class ColumnVector<UInt256>;
+template class ColumnVector<UInt512>;
 template class ColumnVector<Int8>;
 template class ColumnVector<Int16>;
 template class ColumnVector<Int32>;
 template class ColumnVector<Int64>;
 template class ColumnVector<Int128>;
 template class ColumnVector<Int256>;
+template class ColumnVector<Int512>;
 template class ColumnVector<BFloat16>;
 template class ColumnVector<Float32>;
 template class ColumnVector<Float64>;
@@ -1650,16 +1628,16 @@ template class ColumnVector<IPv6>;
 
 INSTANTIATE_INDEX_TEMPLATE_IMPL(ColumnVector)
 /// Used by ColumnVariant.cpp
-template ColumnPtr ColumnVector<UInt8>::indexImpl<UInt16>(const PaddedPODArray<UInt16> & indexes, size_t limit) const;
-template ColumnPtr ColumnVector<UInt8>::indexImpl<UInt32>(const PaddedPODArray<UInt32> & indexes, size_t limit) const;
-template ColumnPtr ColumnVector<UInt8>::indexImpl<UInt64>(const PaddedPODArray<UInt64> & indexes, size_t limit) const;
-template ColumnPtr ColumnVector<UInt64>::indexImpl<UInt8>(const PaddedPODArray<UInt8> & indexes, size_t limit) const;
-template ColumnPtr ColumnVector<UInt64>::indexImpl<UInt16>(const PaddedPODArray<UInt16> & indexes, size_t limit) const;
-template ColumnPtr ColumnVector<UInt64>::indexImpl<UInt32>(const PaddedPODArray<UInt32> & indexes, size_t limit) const;
+template ColumnPtr ColumnVector<UInt8>::indexImpl<UInt16>(PaddedSpan<const UInt16> indexes, size_t limit) const;
+template ColumnPtr ColumnVector<UInt8>::indexImpl<UInt32>(PaddedSpan<const UInt32> indexes, size_t limit) const;
+template ColumnPtr ColumnVector<UInt8>::indexImpl<UInt64>(PaddedSpan<const UInt64> indexes, size_t limit) const;
+template ColumnPtr ColumnVector<UInt64>::indexImpl<UInt8>(PaddedSpan<const UInt8> indexes, size_t limit) const;
+template ColumnPtr ColumnVector<UInt64>::indexImpl<UInt16>(PaddedSpan<const UInt16> indexes, size_t limit) const;
+template ColumnPtr ColumnVector<UInt64>::indexImpl<UInt32>(PaddedSpan<const UInt32> indexes, size_t limit) const;
 
 /// `size_t` is not covered by the instantiations above where it is a type of its own.
 #if defined(SIZE_T_IS_A_DISTINCT_TYPE)
-template ColumnPtr ColumnVector<UInt8>::indexImpl<size_t>(const PaddedPODArray<size_t> & indexes, size_t limit) const;
-template ColumnPtr ColumnVector<UInt64>::indexImpl<size_t>(const PaddedPODArray<size_t> & indexes, size_t limit) const;
+template ColumnPtr ColumnVector<UInt8>::indexImpl<size_t>(PaddedSpan<const size_t> indexes, size_t limit) const;
+template ColumnPtr ColumnVector<UInt64>::indexImpl<size_t>(PaddedSpan<const size_t> indexes, size_t limit) const;
 #endif
 }
