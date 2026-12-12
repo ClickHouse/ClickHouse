@@ -255,7 +255,9 @@ StorageKafka::StorageKafka(
         DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
 
     /// Must be the last statement: a joinable `ThreadFromGlobalPool` aborts if the constructor throws after it.
-    cleanup_thread = std::make_unique<ThreadFromGlobalPool>([this]()
+    cleanup_thread = std::make_unique<ThreadFromGlobalPool>(
+        ThreadFromGlobalPoolScheduleMode::FailIfNoWorker,
+        [this]()
     {
         DB::setThreadName(ThreadName::KAFKA_CLEANUP);
         cleanConsumersByTTL();

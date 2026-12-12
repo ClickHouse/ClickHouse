@@ -111,7 +111,10 @@ TransactionManager::TransactionManager()
 
     loadLogFromZooKeeper();
 
-    updating_thread = std::make_unique<ThreadFromGlobalPool>(&TransactionManager::runUpdatingThread, this);
+    /// The updating thread runs until shutdown, so it must take one of the slots for the long-lived threads
+    /// of the global pool: otherwise a finite thread could be queued behind it with no worker to run it.
+    updating_thread = std::make_unique<ThreadFromGlobalPool>(
+        ThreadFromGlobalPoolScheduleMode::ReserveSlot, &TransactionManager::runUpdatingThread, this);
 }
 
 TransactionManager::~TransactionManager()

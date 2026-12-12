@@ -462,7 +462,7 @@ void SystemLogBase::handleCrash()
 void SystemLogBase::startup()
 {
     std::lock_guard lock(thread_mutex);
-    saving_thread = std::make_unique<ThreadFromGlobalPool>([this] { savingThreadFunction(); });
+    saving_thread = std::make_unique<ThreadFromGlobalPool>(ThreadFromGlobalPoolScheduleMode::FailIfNoWorker, [this] { savingThreadFunction(); });
 }
 
 void SystemLogBase::stopFlushThread()

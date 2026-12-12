@@ -1002,11 +1002,15 @@ namespace
             {
                 throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Cannot schedule a task: failpoint `grpc_call_start_thread_fail`");
             });
-            call_thread = ThreadFromGlobalPool(runner_function);
+            /// The thread returns when the call is finished, so it does not take one of the slots reserved
+            /// for the long-lived threads of the global pool.
+            call_thread = ThreadFromGlobalPool{ThreadFromGlobalPoolScheduleMode::ReturningFailIfNoWorker, runner_function};
         }
         catch (...)
         {
-            /// Nothing else would finish the call for the client.
+            /// The RPC is already accepted, and destroying the responder neither finishes nor cancels it:
+            /// gRPC keeps the call alive, so the client would wait for a status forever, and so would
+            /// `grpc::Server::Shutdown`. Cancel it, so that the client gets a terminal status right away.
             call_responder->cancel();
             throw;
         }
@@ -2071,9 +2075,10 @@ public:
 
     void start()
     {
-        startReceivingNewCalls();
-
         /// We run queue in a separate thread.
+        /// The thread is started before any request is registered in the completion queue: if the
+        /// global pool cannot provide a worker, the queue is still empty, so it can be shut down and
+        /// destroyed without draining (gRPC requires a drained queue before its destruction).
         auto runner_function = [this]
         {
             try
@@ -2085,7 +2090,11 @@ public:
                 tryLogCurrentException(log, "run");
             }
         };
-        queue_thread = ThreadFromGlobalPool{runner_function};
+        queue_thread = ThreadFromGlobalPool{ThreadFromGlobalPoolScheduleMode::FailIfNoWorker, runner_function};
+
+        /// `CompletionQueue::Next` in the queue thread waits until the first request is registered here.
+        /// If this throws, `~Runner` shuts down the queue and joins the queue thread, which drains it.
+        startReceivingNewCalls();
     }
 
     void stop()
