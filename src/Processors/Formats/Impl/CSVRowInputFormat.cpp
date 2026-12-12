@@ -845,6 +845,7 @@ std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memor
     if (max_rows && (max_rows < min_rows))
         max_rows = min_rows;
 
+    RowSkipper row_skipper;
     while (loadAtPosition(in, memory, pos) && need_more_data)
     {
         if (quotes)
@@ -865,7 +866,7 @@ std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memor
         }
         else
         {
-            skipRowsThatCanNotEndSegment<'"', '\r'>(in, memory, pos, number_of_rows, min_bytes, min_rows, max_rows);
+            row_skipper.skip<'"', '\r'>(in, memory, pos, number_of_rows, min_bytes, min_rows, max_rows);
 
             pos = find_first_symbols<'"', '\r', '\n'>(pos, in.buffer().end());
             if (pos > in.buffer().end())

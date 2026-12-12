@@ -1126,17 +1126,19 @@ static std::pair<bool, size_t> fileSegmentationEngineTabSeparatedImpl(ReadBuffer
     if (max_rows && (max_rows < min_rows))
         max_rows = min_rows;
 
+    RowSkipper row_skipper;
     while (loadAtPosition(in, memory, pos) && need_more_data)
     {
         if (is_raw)
-            skipRowsThatCanNotEndSegment<'\r'>(in, memory, pos, number_of_rows, min_bytes, min_rows, max_rows);
-        else
-            skipRowsThatCanNotEndSegment<'\\', '\r'>(in, memory, pos, number_of_rows, min_bytes, min_rows, max_rows);
-
-        if (is_raw)
+        {
+            row_skipper.skip<'\r'>(in, memory, pos, number_of_rows, min_bytes, min_rows, max_rows);
             pos = find_first_symbols<'\r', '\n'>(pos, in.buffer().end());
+        }
         else
+        {
+            row_skipper.skip<'\\', '\r'>(in, memory, pos, number_of_rows, min_bytes, min_rows, max_rows);
             pos = find_first_symbols<'\\', '\r', '\n'>(pos, in.buffer().end());
+        }
 
         if (pos > in.buffer().end())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in buffer is out of bounds. There must be a bug.");

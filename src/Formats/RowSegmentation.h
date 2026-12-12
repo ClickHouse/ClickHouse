@@ -5,16 +5,49 @@
 #include <IO/ReadBuffer.h>
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 
 namespace DB
 {
 
+/// Advances `pos` over at most `max_rows` rows ending with '\n' in [pos, end) and returns their number.
+/// Stops at the first byte that is one of `special` (`pos` then points to it), after the `max_rows`-th '\n'
+/// (`pos` then points just past it), or at the last whole 64-byte block before `end`; the caller handles the rest.
+template <char... special>
+size_t skipRowsEndingWithNewline(char *& pos, const char * end, size_t max_rows)
+{
+    size_t rows = 0;
+    while (rows < max_rows && end - pos >= 64)
+    {
+        UInt64 newlines = byteMatchMask64(pos, '\n');
+        const UInt64 specials = (UInt64{0} | ... | byteMatchMask64(pos, special));
+        const size_t block_size = specials ? std::countr_zero(specials) : 64;
+        if (specials)
+            newlines &= (UInt64{1} << block_size) - 1; /// `block_size` < 64 here.
+
+        const size_t count = std::popcount(newlines);
+        if (rows + count >= max_rows)
+        {
+            for (size_t i = rows + 1; i < max_rows; ++i)
+                newlines &= newlines - 1; /// Clear the lowest set bit.
+            pos += std::countr_zero(newlines) + 1;
+            return max_rows;
+        }
+
+        rows += count;
+        pos += block_size;
+        if (specials)
+            break;
+    }
+    return rows;
+}
+
 /// For the file segmentation engines of text formats whose rows end with '\n' (see `FormatFactory::FileSegmentationEngine`).
 ///
 /// Such an engine searches for the end of every row separately, and with short rows that search becomes the bottleneck
-/// of parallel parsing, which runs the engine in a single thread. Call this at the start of each iteration of the engine
-/// loop: it counts the following rows in bulk, as long as they contain none of the bytes `special` (whatever the
+/// of parallel parsing, which runs the engine in a single thread. Called at the start of each iteration of the engine
+/// loop (through `RowSkipper`), it counts the following rows in bulk, as long as they contain none of the bytes `special` (whatever the
 /// engine handles other than a plain '\n', e.g. quotes, escapes, '\r') and none of them can end the segment.
 /// It leaves `pos` in the middle of the data the engine has not examined yet, so the engine continues as before,
 /// and decides where the segment ends exactly as before.
@@ -25,9 +58,6 @@ template <char... special>
 void skipRowsThatCanNotEndSegment(
     ReadBuffer & in, const Memory<> & memory, char *& pos, size_t & number_of_rows, size_t min_bytes, size_t min_rows, size_t max_rows)
 {
-    if constexpr (!has_byte_match_mask)
-        return;
-
     char * end = in.buffer().end();
     auto rows_before_max = [&]() -> size_t
     {
@@ -57,5 +87,36 @@ void skipRowsThatCanNotEndSegment(
         return;
     number_of_rows += skipRowsEndingWithNewline<special...>(pos, limit, rows_before_max());
 }
+
+/// Calls `skipRowsThatCanNotEndSegment` only while it pays: when the special bytes are dense (e.g. a quoted value in every
+/// row), a call skips at most one row and only adds to the search of the engine, so after such a call the next
+/// 1, 3, ..., 63 calls do nothing. Create one for each call of the engine.
+class RowSkipper
+{
+public:
+    template <char... special>
+    void skip(ReadBuffer & in, const Memory<> & memory, char *& pos, size_t & number_of_rows, size_t min_bytes, size_t min_rows, size_t max_rows)
+    {
+        if (calls_to_pass)
+        {
+            --calls_to_pass;
+            return;
+        }
+
+        const size_t rows_before = number_of_rows;
+        skipRowsThatCanNotEndSegment<special...>(in, memory, pos, number_of_rows, min_bytes, min_rows, max_rows);
+        if (number_of_rows - rows_before <= 1)
+        {
+            gap = std::min<size_t>(2 * gap + 1, 63);
+            calls_to_pass = gap;
+        }
+        else
+            gap = 0;
+    }
+
+private:
+    size_t gap = 0;
+    size_t calls_to_pass = 0;
+};
 
 }

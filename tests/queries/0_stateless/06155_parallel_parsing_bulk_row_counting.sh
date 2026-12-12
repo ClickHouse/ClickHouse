@@ -21,21 +21,19 @@ ${CLICKHOUSE_LOCAL} --query "
     INSERT INTO FUNCTION file('${PREFIX}.csv_crlf', CSV, 's String, n String') ${STRINGS} SETTINGS output_format_csv_crlf_end_of_line = 1;
 "
 
+# All variants run in one process; they must give the result of the first one, read without parallel parsing.
 function check()
 {
     local file=$1 format=$2 structure=$3 extra=$4
     local query="SELECT count(), sum(cityHash64(*, _row_number)) FROM file('${PREFIX}.${file}', ${format}, '${structure}')"
-    local reference
-    reference=$(${CLICKHOUSE_LOCAL} --query "${query} SETTINGS input_format_parallel_parsing = 0 ${extra}" 2>&1)
+    local queries="${query} SETTINGS input_format_parallel_parsing = 0 ${extra};"
     for chunk in 1 1000 65536; do
         for block in 1 7 65409; do
-            local result
-            result=$(${CLICKHOUSE_LOCAL} --query "${query} SETTINGS input_format_parallel_parsing = 1, max_threads = 4,
-                min_chunk_bytes_for_parallel_parsing = ${chunk}, max_block_size = ${block} ${extra}" 2>&1)
-            [ "${result}" == "${reference}" ] || echo "${format} ${file} chunk=${chunk} block=${block}: ${result} != ${reference}"
+            queries+="${query} SETTINGS input_format_parallel_parsing = 1, max_threads = 4,
+                min_chunk_bytes_for_parallel_parsing = ${chunk}, max_block_size = ${block} ${extra};"
         done
     done
-    echo "${format} ${file}: $(echo "${reference}" | cut -f1) rows"
+    echo "${format} ${file}: $(${CLICKHOUSE_LOCAL} --query "${queries}" 2>&1 | sort | uniq -c | sed 's/^ *//')"
 }
 
 check txt LineAsString 'line String' ''
@@ -46,9 +44,9 @@ check csv CSV 's String, n String' ''
 check csv_crlf CSV 's String, n String' ''
 
 # `WithNames` formats number the rows differently with and without parallel parsing, so only the data is compared for them.
-for parallel in 0 1; do
-    ${CLICKHOUSE_LOCAL} --query "SELECT count(), sum(cityHash64(*)) FROM file('${PREFIX}.tsv_names', TSVWithNames, 's String, n String')
-        SETTINGS input_format_parallel_parsing = ${parallel}, min_chunk_bytes_for_parallel_parsing = 1, max_threads = 4"
-done
+${CLICKHOUSE_LOCAL} --query "
+    SELECT count(), sum(cityHash64(*)) FROM file('${PREFIX}.tsv_names', TSVWithNames, 's String, n String') SETTINGS input_format_parallel_parsing = 0;
+    SELECT count(), sum(cityHash64(*)) FROM file('${PREFIX}.tsv_names', TSVWithNames, 's String, n String')
+        SETTINGS input_format_parallel_parsing = 1, min_chunk_bytes_for_parallel_parsing = 1, max_threads = 4"
 
 rm -f "${PREFIX}".*
