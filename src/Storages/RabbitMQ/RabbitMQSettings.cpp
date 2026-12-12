@@ -29,6 +29,9 @@ namespace ErrorCodes
     DECLARE(Bool, rabbitmq_persistent, false, "For insert query messages will be made 'persistent', durable.", 0) \
     DECLARE(Bool, rabbitmq_secure, false, "Use SSL connection", 0) \
     DECLARE(SecretString, rabbitmq_address, "", "Address for connection", 0) \
+    DECLARE(String, rabbitmq_ca_file, "", "Path to a file with the trusted CA certificates used to verify the RabbitMQ server certificate. Requires a TLS connection. Accepted only from a named collection defined in the server configuration file whose destination is not overridden by the query", 0) \
+    DECLARE(String, rabbitmq_client_cert_file, "", "Path to the client certificate presented to the RabbitMQ server. Requires a TLS connection and rabbitmq_client_key_file. Accepted only from a named collection defined in the server configuration file whose destination is not overridden by the query", 0) \
+    DECLARE(String, rabbitmq_client_key_file, "", "Path to the private key of rabbitmq_client_cert_file. Accepted only from a named collection defined in the server configuration file whose destination is not overridden by the query", 0) \
     DECLARE(UInt64, rabbitmq_skip_broken_messages, 0, "Skip at least this number of broken messages from RabbitMQ per block", 0) \
     DECLARE(UInt64, rabbitmq_max_block_size, 0, "Number of row collected before flushing data from RabbitMQ.", 0) \
     DECLARE(UInt64, rabbitmq_flush_interval_ms, 0, "Timeout for flushing data from RabbitMQ.", 0) \

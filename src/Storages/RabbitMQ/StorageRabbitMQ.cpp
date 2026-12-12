@@ -14,6 +14,7 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Storages/RabbitMQ/RabbitMQ_fwd.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
@@ -59,6 +60,9 @@ namespace Setting
 namespace RabbitMQSetting
 {
     extern const RabbitMQSettingsSecretString rabbitmq_address;
+    extern const RabbitMQSettingsString rabbitmq_ca_file;
+    extern const RabbitMQSettingsString rabbitmq_client_cert_file;
+    extern const RabbitMQSettingsString rabbitmq_client_key_file;
     extern const RabbitMQSettingsBool rabbitmq_commit_on_select;
     extern const RabbitMQSettingsUInt64 rabbitmq_empty_queue_backoff_end_ms;
     extern const RabbitMQSettingsUInt64 rabbitmq_empty_queue_backoff_start_ms;
@@ -232,6 +236,25 @@ StorageRabbitMQ::StorageRabbitMQ(
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "RabbitMQ requires either `rabbitmq_host_port` or `rabbitmq_address` setting");
 
+    const AMQP::TLSSettings tls{
+        .ca_file = getContext()->getMacros()->expand((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_ca_file]),
+        .client_cert_file = getContext()->getMacros()->expand((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_client_cert_file]),
+        .client_key_file = getContext()->getMacros()->expand((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_client_key_file]),
+    };
+
+    if (tls.client_cert_file.empty() != tls.client_key_file.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Settings `rabbitmq_client_cert_file` and `rabbitmq_client_key_file` must be specified together");
+
+    const bool has_certificates = !(tls.ca_file.empty() && tls.client_cert_file.empty());
+    if (!secure_connection && has_certificates)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "TLS certificates are specified for a RabbitMQ table without a TLS connection: "
+            "set `rabbitmq_secure = 1` or use an `amqps://` address");
+
+    if (isFreshDefinition(mode) && has_certificates)
+        AMQP::validateTLSSettings(tls);
+
     configuration =
     {
         .host = parsed_address.first,
@@ -240,6 +263,7 @@ StorageRabbitMQ::StorageRabbitMQ(
         .password = password,
         .vhost = config.getString("rabbitmq.vhost", getContext()->getMacros()->expand((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_vhost])),
         .secure = secure_connection,
+        .tls = tls,
         .connection_string = SecretString(address_string)
     };
 
@@ -1227,6 +1251,40 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
 }
 
 
+namespace
+{
+
+/// The server opens these files with its own privileges and presents the client certificate to the table's destination,
+/// so the paths come only from a named collection in the server configuration whose destination the query keeps.
+void checkCertificateSource(const RabbitMQSettings & settings, const NamedCollection * collection, const ASTSetQuery * query_settings)
+{
+    auto assigned_by_query = [&](const String & key)
+    { return (collection && collection->isQueryOverridden(key)) || (query_settings && query_settings->changes.tryGet(key)); };
+    const bool from_config = collection && collection->getSourceId() == NamedCollection::SourceId::CONFIG;
+
+    const std::pair<String, String> paths[] = {
+        {"rabbitmq_ca_file", settings[RabbitMQSetting::rabbitmq_ca_file].value},
+        {"rabbitmq_client_cert_file", settings[RabbitMQSetting::rabbitmq_client_cert_file].value},
+        {"rabbitmq_client_key_file", settings[RabbitMQSetting::rabbitmq_client_key_file].value},
+    };
+
+    bool has_certificates = false;
+    for (const auto & [name, value] : paths)
+    {
+        /// An assignment of the empty string is refused too: it drops the path of the operator.
+        if (assigned_by_query(name) || (!value.empty() && !from_config))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS, "`{}` can only be specified in a named collection defined in the server configuration file", name);
+        has_certificates |= !value.empty();
+    }
+
+    if (has_certificates && (assigned_by_query("rabbitmq_host_port") || assigned_by_query("rabbitmq_address")))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "The destination of a named collection which carries TLS certificates cannot be overridden by the query");
+}
+
+}
+
 void registerStorageRabbitMQ(StorageFactory & factory);
 void registerStorageRabbitMQ(StorageFactory & factory)
 {
@@ -1234,19 +1292,22 @@ void registerStorageRabbitMQ(StorageFactory & factory)
     {
         auto rabbitmq_settings = std::make_unique<RabbitMQSettings>();
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(
+        auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,
-            args.storage_def->settings))
+            args.storage_def->settings);
+        if (named_collection)
             rabbitmq_settings->loadFromNamedCollection(named_collection);
         else if (!args.storage_def->settings)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "RabbitMQ engine must have settings");
 
         if (args.storage_def->settings)
             rabbitmq_settings->loadFromQuery(*args.storage_def);
+
+        checkCertificateSource(*rabbitmq_settings, named_collection.get(), args.storage_def->settings);
 
         if (!(*rabbitmq_settings)[RabbitMQSetting::rabbitmq_host_port].changed
            && !(*rabbitmq_settings)[RabbitMQSetting::rabbitmq_address].changed)
@@ -1309,6 +1370,9 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
     [rabbitmq_exchange_type = 'exchange_type',]
     [rabbitmq_routing_key_list = 'key1,key2,...',]
     [rabbitmq_secure = 0,]
+    [rabbitmq_ca_file = '',]
+    [rabbitmq_client_cert_file = '',]
+    [rabbitmq_client_key_file = '',]
     [rabbitmq_schema = '',]
     [rabbitmq_num_consumers = N,]
     [rabbitmq_num_queues = N,]
@@ -1350,6 +1414,9 @@ Optional parameters:
 - `rabbitmq_queue_settings_list` - allows to set RabbitMQ settings when creating a queue. Available settings: `x-max-length`, `x-max-length-bytes`, `x-message-ttl`, `x-expires`, `x-priority`, `x-max-priority`, `x-overflow`, `x-dead-letter-exchange`, `x-queue-type`. The `durable` setting is enabled automatically for the queue.
 - `rabbitmq_address` - Address for connection: `amqp(s)://user:password@host:port/vhost`. Use either this setting or `rabbitmq_host_port`; if both are set, `rabbitmq_address` is the one used. Its host and port are checked against [remote_url_allow_hosts](/reference/settings/server-settings/settings/remote#remote_url_allow_hosts).
 - `rabbitmq_vhost` - RabbitMQ vhost. Default: `'/'`.
+- `rabbitmq_ca_file` - Path to a file with the trusted CA certificates. With it, the certificate of the server is verified. See [SSL connection](#ssl-connection). Available since version 26.12.
+- `rabbitmq_client_cert_file` - Path to the client certificate presented to the server. Requires `rabbitmq_client_key_file`. See [SSL connection](#ssl-connection). Available since version 26.12.
+- `rabbitmq_client_key_file` - Path to the private key of `rabbitmq_client_cert_file`. See [SSL connection](#ssl-connection). Available since version 26.12.
 - `rabbitmq_queue_consume` - Use user-defined queues and do not make any RabbitMQ setup: declaring exchanges, queues, bindings. Default: `false`.
 - `rabbitmq_username` - RabbitMQ username.
 - `rabbitmq_password` - RabbitMQ password.
@@ -1366,7 +1433,35 @@ Optional parameters:
 
 With the `rabbitmq_host_port` form, set `rabbitmq_secure = 1` to use TLS.
 With the `rabbitmq_address` form the transport comes from the URI scheme, so use `amqps`: `rabbitmq_address = 'amqps://guest:guest@localhost/vhost'`. `rabbitmq_secure` is ignored for the address form, and `rabbitmq_secure = 1` together with a plaintext `amqp://` address is rejected rather than silently connecting in cleartext.
-The certificate of the server is not verified. Whether the certificate is expired, self-signed, missing or invalid: the connection is simply permitted. More strict checking of certificates can possibly be implemented in the future.
+
+Since version 26.12, `rabbitmq_ca_file` makes the table verify the certificate of the server against that CA.
+Its host name is verified too.
+Without `rabbitmq_ca_file`, the certificate of the server is not verified.
+
+`rabbitmq_client_cert_file` and `rabbitmq_client_key_file` give a client certificate to a server that requires one (`ssl_options.fail_if_no_peer_cert = true`).
+The login still uses `rabbitmq_username` and `rabbitmq_password`.
+
+The three settings are accepted only from a [named collection](/concepts/features/configuration/server-config/named-collections) defined in the server configuration file.
+The query must not override `rabbitmq_host_port` or `rabbitmq_address` of that collection.
+
+```xml
+<named_collections>
+    <rabbitmq_tls>
+        <rabbitmq_host_port>rabbitmq.example.com:5671</rabbitmq_host_port>
+        <rabbitmq_secure>1</rabbitmq_secure>
+        <rabbitmq_username>root</rabbitmq_username>
+        <rabbitmq_password>clickhouse</rabbitmq_password>
+        <rabbitmq_ca_file>/etc/clickhouse-server/rabbitmq_ca.pem</rabbitmq_ca_file>
+        <rabbitmq_client_cert_file>/etc/clickhouse-server/rabbitmq_client.pem</rabbitmq_client_cert_file>
+        <rabbitmq_client_key_file>/etc/clickhouse-server/rabbitmq_client.key</rabbitmq_client_key_file>
+    </rabbitmq_tls>
+</named_collections>
+```
+
+```sql
+CREATE TABLE queue (key UInt64, value UInt64)
+ENGINE = RabbitMQ(rabbitmq_tls, rabbitmq_exchange_name = 'exchange1', rabbitmq_format = 'JSONEachRow');
+```
 
 Also format settings can be added along with rabbitmq-related settings.
 
