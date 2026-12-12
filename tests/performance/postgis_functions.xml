@@ -122,11 +122,14 @@
     <query>SELECT sum(nPoints(geometryFromWKB(wkb))) FROM postgis_texts</query>
     <query>SELECT sum(nPoints(geometryFromGeoJSON(json))) FROM postgis_texts</query>
 
-    <!-- Functions of arrays, which are aggregate or window functions in PostGIS. -->
-    <query>SELECT nPoints(unionCartesian(groupArray(p))) FROM (SELECT p FROM postgis_gon100 LIMIT 5000)</query>
-    <query>SELECT nPoints(geometryExtent(groupArray(p))) FROM (SELECT p FROM postgis_points LIMIT 1000000)</query>
-    <query>SELECT arrayMax(clusterDBSCAN(groupArray(p), 0.15, 3)) FROM (SELECT p FROM postgis_points LIMIT 200000)</query>
-    <query>SELECT arrayMax(clusterKMeans(groupArray(p), 10)) FROM (SELECT p FROM postgis_points LIMIT 200000)</query>
+    <!-- Functions of arrays, which are aggregate or window functions in PostGIS.
+         The tables are read in one thread, so `LIMIT` takes the same rows in the same order in every run:
+         otherwise the clustering, like `clusterKMeans`, gets a different input and does a different number of
+         iterations each time. -->
+    <query>SELECT nPoints(unionCartesian(groupArray(p))) FROM (SELECT p FROM postgis_gon100 LIMIT 5000) SETTINGS max_threads = 1</query>
+    <query>SELECT nPoints(geometryExtent(groupArray(p))) FROM (SELECT p FROM postgis_points LIMIT 1000000) SETTINGS max_threads = 1</query>
+    <query>SELECT arrayMax(clusterDBSCAN(groupArray(p), 0.15, 3)) FROM (SELECT p FROM postgis_points LIMIT 200000) SETTINGS max_threads = 1</query>
+    <query>SELECT arrayMax(clusterKMeans(groupArray(p), 10)) FROM (SELECT p FROM postgis_points LIMIT 200000) SETTINGS max_threads = 1</query>
 
     <drop_query>DROP TABLE IF EXISTS postgis_points</drop_query>
     <drop_query>DROP TABLE IF EXISTS postgis_gon100</drop_query>
