@@ -27,6 +27,7 @@
 #include <Common/EventNotifier.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/Throttler.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 
@@ -938,12 +939,16 @@ private:
     /// after the parts (see `removeBlocksOfRemovedParts`), and it can be interrupted in between. The data of such a block can be inserted again.
     /// Such a block exists only while the marker of the removed range exists: the cleanup removes the blocks before the marker.
     /// The identifiers of such blocks are put into `blocks_of_removed_parts`.
+    ///
+    /// `parts_of_blocks` gets the names of the parts that the blocks were inserted with, as they were read by the last check:
+    /// a query that waits for the quorum of the duplicates waits for these parts.
     bool ensureDuplicatesAreNotLost(
         const zkutil::ZooKeeperPtr & zookeeper,
         std::vector<NewPart> & parts,
         const std::vector<String> & headers,
         const std::vector<Strings> & conflicts,
         NameSet & blocks_of_removed_parts,
+        UnorderedMapWithMemoryTracking<String, String> & parts_of_blocks,
         ContextPtr query_context);
 
     /// Whether there is no part with the data of the part `info` in the common set of parts in Keeper:

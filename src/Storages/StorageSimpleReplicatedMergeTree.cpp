@@ -36,6 +36,7 @@
 #include <Common/EventNotifier.h>
 #include <Common/FailPoint.h>
 #include <Common/Hex.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEventsScope.h>
 #include <Common/ThreadStatus.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -3629,18 +3630,36 @@ bool StorageSimpleReplicatedMergeTree::commitMergedOrMutatedPart(MutableDataPart
     if (!renamePartToItsPlace(part, transaction))
         return false;
 
+    /// A replica that is registered for a part has the part. So if the part is not made visible, also if the task fails here,
+    /// the registration is removed, and it is removed before the caller rolls the transaction back and removes the part.
+    /// The registration is counted by the queries that wait for the replicas, and otherwise it would be removed
+    /// only when the replica looks for the part again, see `selectPartTask`.
+    /// The request that registers the replica can fail with an unknown result, so the flag is set before the request.
+    bool may_be_registered = true;
+    bool is_committed = false;
+    SCOPE_EXIT_MEMORY_SAFE({
+        if (may_be_registered && !is_committed)
+            unregisterReplicaForPart(zookeeper, part->info, part_name);
+    });
+
     /// The first replica that has produced the part writes its checksums, and the other replicas compare their results with it.
     /// The results are compared once again: another replica could produce the part in the meantime.
     /// If the part is not registered, the transaction is rolled back by the caller, and the part is removed.
     if (!registerReplicaForPart(zookeeper, part->info, part_name, header))
+    {
+        may_be_registered = false;
         return false;
+    }
 
     /// The part is in the common set of parts, as the replica has just registered itself for it. The state in memory
     /// is not checked, because it can be obsolete. If the part is removed from the common set right now,
     /// it will be removed from the replica when the replica finds it out.
-    if (!commitRenamedPart(part, transaction))
+    is_committed = commitRenamedPart(part, transaction);
+    if (!is_committed)
     {
+        /// An error of this request is an error of the task.
         unregisterReplicaForPart(zookeeper, part->info, part_name);
+        may_be_registered = false;
         return false;
     }
 
@@ -3698,6 +3717,10 @@ void StorageSimpleReplicatedMergeTree::returnPartToTemporaryState(
 bool StorageSimpleReplicatedMergeTree::commitRenamedPart(const DataPartPtr & part, Transaction & transaction)
 {
     {
+        /// The replica is registered for the part, so the part has to be made visible:
+        /// the task does not fail here because of a memory limit, as an `INSERT` does not, see `commitNewParts`.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
         /// The mutex is locked while the part is being made visible, so it cannot happen
         /// after the removal of its range was processed, see `processDropMarkers`.
         std::lock_guard state_lock(state_mutex);

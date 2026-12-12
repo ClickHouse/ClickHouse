@@ -50,6 +50,8 @@ namespace DB
     PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_removing_table_nodes) \
     REGULAR(simple_replicated_merge_tree_session_expired) \
     REGULAR(simple_replicated_merge_tree_postpone_applying_metadata) \
+    ONCE(simple_replicated_merge_tree_fail_after_registering_duplicate) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_quorum_of_duplicates) \
     REGULAR(replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault) \
     REGULAR(rmt_dedup_conflict_part_name_missing) \
     REGULAR(replicas_status_replica_turns_readonly) \

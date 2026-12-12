@@ -41,11 +41,13 @@ namespace Setting
 
 namespace FailPoints
 {
+    extern const char simple_replicated_merge_tree_fail_after_registering_duplicate[];
     extern const char simple_replicated_merge_tree_insert_fail_after_commit[];
     extern const char simple_replicated_merge_tree_insert_lose_parts_after_commit[];
     extern const char simple_replicated_merge_tree_insert_fail_between_parts[];
     extern const char simple_replicated_merge_tree_keeper_error_while_waiting_for_quorum[];
     extern const char simple_replicated_merge_tree_pause_before_processing_removed_ranges[];
+    extern const char simple_replicated_merge_tree_pause_before_quorum_of_duplicates[];
     extern const char simple_replicated_merge_tree_pause_before_removing_blocks[];
 }
 
@@ -375,7 +377,9 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
 
             /// The new parts are skipped as duplicates only if the data of the earlier inserts is not lost.
             NameSet new_blocks_of_removed_parts;
-            const bool are_duplicates = ensureDuplicatesAreNotLost(zookeeper, parts, headers, conflicts, new_blocks_of_removed_parts, query_context);
+            UnorderedMapWithMemoryTracking<String, String> parts_of_blocks;
+            const bool are_duplicates = ensureDuplicatesAreNotLost(
+                zookeeper, parts, headers, conflicts, new_blocks_of_removed_parts, parts_of_blocks, query_context);
 
             /// The blocks that refer to the removed parts are not duplicates: their data is inserted again.
             if (!new_blocks_of_removed_parts.empty())
@@ -414,21 +418,35 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
             {
                 /// A repeated INSERT does not succeed until the data of the earlier INSERT is on the requested number of replicas:
                 /// the earlier INSERT could have failed while it was waiting for the quorum.
-                std::vector<String> block_paths;
-                for (const auto & block_ids : conflicts)
-                    for (const auto & block_id : block_ids)
-                        block_paths.push_back(zkutil::joinZooKeeperPath(zookeeper_path, "blocks", block_id));
-
-                /// The value of the node of a block is the name of the part that was inserted with it.
+                /// The parts are the ones that the duplicates were checked against, see `ensureDuplicatesAreNotLost`.
+                /// The nodes of the blocks are not read again: the cleanup can remove an old block at any moment,
+                /// and then its part would not be waited for.
                 Strings existing_parts;
-                auto block_responses = zookeeper->tryGet(block_paths);
-                for (size_t i = 0; i < block_paths.size(); ++i)
+                auto add_existing_part = [&](const String & part_name)
                 {
-                    const auto & response = block_responses[i];
-                    if (response.error == Coordination::Error::ZOK && !response.data.empty()
-                        && std::ranges::find(existing_parts, response.data) == existing_parts.end())
-                        existing_parts.push_back(response.data);
+                    if (std::ranges::find(existing_parts, part_name) == existing_parts.end())
+                        existing_parts.push_back(part_name);
+                };
+
+                for (size_t i = 0; i < parts.size(); ++i)
+                {
+                    /// The part has the name of the part of its blocks.
+                    if (parts[i].is_stored_as_existing_part)
+                    {
+                        add_existing_part(parts[i].part->name);
+                        continue;
+                    }
+
+                    for (const auto & block_id : conflicts[i])
+                    {
+                        auto it = parts_of_blocks.find(block_id);
+                        if (it == parts_of_blocks.end())
+                            throw Exception(ErrorCodes::LOGICAL_ERROR, "The part of the block {} is not known", block_id);
+                        add_existing_part(it->second);
+                    }
                 }
+
+                FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_quorum_of_duplicates);
 
                 if (!existing_parts.empty())
                     waitForQuorum(zookeeper, existing_parts, quorum, query_settings[Setting::insert_quorum_timeout].totalMilliseconds(), query_context);
@@ -539,6 +557,7 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
     const std::vector<String> & headers,
     const std::vector<Strings> & conflicts,
     NameSet & blocks_of_removed_parts,
+    UnorderedMapWithMemoryTracking<String, String> & parts_of_blocks,
     ContextPtr query_context)
 {
     /// A replica registers itself for an inserted part by the transaction that creates the part in the common set.
@@ -561,6 +580,9 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
         String part_to_wait;
         String creator_of_part_to_wait;
         std::unordered_set<String> partitions_to_sync;
+
+        /// The blocks are read again on every attempt.
+        parts_of_blocks.clear();
 
         for (size_t i = 0; i < parts.size(); ++i)
         {
@@ -586,6 +608,7 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                     throw Coordination::Exception::fromPath(block_responses[j].error, block_paths[j]);
 
                 existing_parts[block_responses[j].data].push_back(conflicts[i][j]);
+                parts_of_blocks[conflicts[i][j]] = block_responses[j].data;
             }
 
             for (const auto & [existing_part_name, block_ids_of_existing_part] : existing_parts)
@@ -695,9 +718,32 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                                 returnPartToTemporaryState(part, transaction, temporary_state);
                         });
 
-                        if (renamePartToItsPlace(part, transaction) && registerReplicaForPart(zookeeper, existing_info, existing_part_name, headers[i]))
+                        /// A replica that is registered for a part has the part. So if the part is not made visible, also if the query
+                        /// fails here, the registration is removed, and it is removed before the part is returned to the temporary state.
+                        /// The registration is counted by the queries that wait for the quorum, and otherwise it would be removed
+                        /// only when the replica looks for the part again, see `selectPartTask`.
+                        /// The request that registers the replica can fail with an unknown result, so the flag is set before the request.
+                        bool may_be_registered = false;
+                        SCOPE_EXIT_MEMORY_SAFE({
+                            if (may_be_registered && !is_committed)
+                                unregisterReplicaForPart(zookeeper, existing_info, existing_part_name);
+                        });
+
+                        if (renamePartToItsPlace(part, transaction))
                         {
+                            may_be_registered = true;
+                            if (registerReplicaForPart(zookeeper, existing_info, existing_part_name, headers[i]))
                             {
+                                fiu_do_on(FailPoints::simple_replicated_merge_tree_fail_after_registering_duplicate,
+                                {
+                                    throw Exception(ErrorCodes::FAULT_INJECTED,
+                                        "Injected fault: the query has failed after the replica has registered itself for the part of a duplicate");
+                                });
+
+                                /// The replica is registered for the part, so the part has to be made visible:
+                                /// the query does not fail here because of a memory limit, as in `commitNewParts`.
+                                LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
                                 std::lock_guard state_lock(state_mutex);
                                 if (!isInRemovedRange(existing_info))
                                 {
@@ -707,13 +753,22 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                                     parts[i].is_stored_as_existing_part = true;
                                 }
                             }
-
-                            if (!is_committed)
-                                unregisterReplicaForPart(zookeeper, existing_info, existing_part_name);
+                            else
+                            {
+                                may_be_registered = false;
+                            }
                         }
 
                         if (!is_committed)
+                        {
+                            /// An error of this request is an error of the query.
+                            if (may_be_registered)
+                            {
+                                unregisterReplicaForPart(zookeeper, existing_info, existing_part_name);
+                                may_be_registered = false;
+                            }
                             return false;
+                        }
 
                         LOG_INFO(log, "The inserted data is a duplicate of the part {} that was inserted by replica {}. "
                             "The replica did not have that part, so the data is stored as that part", existing_part_name, entry.creator);
