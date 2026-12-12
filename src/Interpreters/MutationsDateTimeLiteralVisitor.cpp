@@ -634,10 +634,6 @@ bool convertLiterals(const ASTPtr & ast, const std::unordered_map<const IAST *, 
             converted |= convertLiterals(child, conversions, timezone);
         }
     }
-    /// The assignments of `TTL ... GROUP BY ... SET` are not children of the element.
-    if (const auto * ttl_element = ast->as<ASTTTLElement>())
-        for (const auto & assignment : ttl_element->group_by_assignments)
-            converted |= convertLiterals(assignment, conversions, timezone);
     return converted;
 }
 
