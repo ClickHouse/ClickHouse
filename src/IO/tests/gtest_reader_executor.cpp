@@ -20,6 +20,7 @@
 
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <filesystem>
 #include <optional>
@@ -27,6 +28,9 @@
 #include <vector>
 
 #include "config.h"
+#if USE_PARQUET
+#include <Processors/Formats/Impl/Parquet/Prefetcher.h>
+#endif
 #if USE_SSL
 #include <IO/ReaderExecutorDecryptor.h>
 #include <IO/FileEncryptionCommon.h>
@@ -1677,6 +1681,80 @@ TEST_F(ReaderExecutorTest, FetchReadsPastReadUntilAndServesTheRestLater)
     EXPECT_EQ(tg.get(ProfileEvents::ReaderExecutorSourceRequests), 1u) << "the bytes kept past read_until were read again";
     EXPECT_EQ(tg.get(ProfileEvents::ReaderExecutorDeliveredBytes), 4 * block);
 }
+
+#if USE_PARQUET
+TEST_F(ReaderExecutorTest, ParquetSeekAndReadFetchesOnlyRequestedRanges)
+{
+    constexpr size_t window = 1024;
+    constexpr size_t length = 128;
+    StoredObjects objects{makeFile("a.bin", 4 * window)};
+    TestThreadGroup tg;
+    auto executor = std::make_unique<ReaderExecutor>(std::make_shared<LocalSourceReader>(), objects,
+        ReaderExecutor::Options{.window_size = window, .block_size = 256});
+    PipelineReadBuffer buffer(std::move(executor));
+    Parquet::Prefetcher prefetcher;
+    prefetcher.init(&buffer, Parquet::ReadOptions{}, nullptr);
+
+    std::array<char, length> data{};
+    for (size_t offset : {size_t{64}, 2 * window + 96})
+    {
+        prefetcher.readSync(data.data(), data.size(), offset);
+        for (size_t i = 0; i < data.size(); ++i)
+            ASSERT_EQ(static_cast<unsigned char>(data[i]), patternByte(offset + i));
+    }
+
+    EXPECT_EQ(tg.get(ProfileEvents::ReaderExecutorBytesFromSource), 2 * length);
+    EXPECT_EQ(tg.get(ProfileEvents::ReaderExecutorDeliveredBytes), 2 * length);
+}
+TEST_F(ReaderExecutorTest, ParquetSeekAndReadReusesAdjacentProjectedRanges)
+{
+    constexpr size_t window = 1024;
+    constexpr size_t length = 128;
+    constexpr size_t first_offset = 64;
+    constexpr size_t second_offset = first_offset + length;
+    constexpr size_t speculative_offset = second_offset + length;
+    constexpr size_t distant_offset = 2 * window;
+    StoredObjects objects{makeFile("a.bin", 4 * window)};
+    TestThreadGroup tg;
+    auto executor = std::make_unique<ReaderExecutor>(std::make_shared<LocalSourceReader>(), objects,
+        ReaderExecutor::Options{.window_size = window, .min_bytes_for_seek = 1, .block_size = 256});
+    PipelineReadBuffer buffer(std::move(executor));
+    Parquet::ReadOptions options;
+    options.min_bytes_for_seek = 1;
+    options.bytes_per_read_task = length; // Force each range to have its own Parquet task.
+    Parquet::Prefetcher prefetcher;
+    prefetcher.init(&buffer, options, nullptr);
+
+    auto first = prefetcher.registerRange(first_offset, length, true, /*read_ahead=*/ true);
+    auto second = prefetcher.registerRange(second_offset, length, true, /*read_ahead=*/ true);
+    auto speculative = prefetcher.registerRange(speculative_offset, length, false);
+    auto distant = prefetcher.registerRange(distant_offset, length, true, /*read_ahead=*/ true);
+    prefetcher.finalizeRanges();
+
+    Parquet::MemoryUsageDiff diff(Parquet::ReadStage::ColumnData);
+    auto check_range = [&](Parquet::PrefetchHandle & handle, size_t offset)
+    {
+        prefetcher.startPrefetch({&handle}, &diff);
+        const auto data = prefetcher.getRangeData(handle);
+        ASSERT_EQ(data.size(), length);
+        for (size_t i = 0; i < data.size(); ++i)
+            ASSERT_EQ(static_cast<unsigned char>(data[i]), patternByte(offset + i));
+    };
+
+    check_range(first, first_offset);
+    EXPECT_EQ(tg.get(ProfileEvents::ReaderExecutorBytesFromSource), 2 * length);
+    check_range(second, second_offset);
+    EXPECT_EQ(tg.get(ProfileEvents::ReaderExecutorSourceRequests), 1u);
+    check_range(distant, distant_offset);
+    EXPECT_EQ(tg.get(ProfileEvents::ReaderExecutorSourceRequests), 2u);
+    EXPECT_EQ(tg.get(ProfileEvents::ReaderExecutorBytesFromSource), 3 * length);
+
+    first.reset(&diff);
+    second.reset(&diff);
+    distant.reset(&diff);
+    diff.finalized = true;
+}
+#endif
 
 TEST_F(ReaderExecutorTest, FetchStopsAtWideRequestMapHole)
 {
