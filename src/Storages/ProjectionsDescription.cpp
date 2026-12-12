@@ -618,7 +618,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         }
     }
 
-    copyEncryptionCodecs(metadata_columns, columns);
+    copyColumnCodecs(metadata_columns, columns);
     metadata.setColumns(std::move(metadata_columns));
     metadata.setVirtuals(createProjectionVirtuals(partition_key));
 

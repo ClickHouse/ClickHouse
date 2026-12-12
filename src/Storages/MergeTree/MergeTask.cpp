@@ -673,7 +673,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             {.metadata_version = global_ctx->metadata_snapshot->getMetadataVersion(), .min_part_metadata_version = metadata_version});
         AlterConversions renames(
             table_mutations_snapshot->getOnFlyMutationCommandsForPart(global_ctx->future_part->parts.front()), PatchPartsForReader{}, global_ctx->context);
-        copyEncryptionCodecs(patch_metadata->columns, global_ctx->metadata_snapshot->getColumns(), [&](const String & name)
+        copyColumnCodecs(patch_metadata->columns, global_ctx->metadata_snapshot->getColumns(), [&](const String & name)
         {
             return renames.columnHasNewName(name) ? renames.getColumnNewName(name) : name;
         });

@@ -131,7 +131,8 @@ CompressionCodecPtr CompressionCodecFactory::get(
                     continue;
             }
             else
-                codec = getImpl(codec_family_name, codec_arguments, column_type);
+                /// The codecs dropped for `only_generic` are not validated against the type, which may not be theirs.
+                codec = getImpl(codec_family_name, codec_arguments, only_generic ? nullptr : column_type);
 
             std::span<const CompressionCodecPtr> expanded_codecs(&codec, 1);
 

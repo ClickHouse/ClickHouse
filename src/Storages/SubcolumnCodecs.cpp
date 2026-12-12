@@ -1,16 +1,13 @@
 #include <Storages/SubcolumnCodecs.h>
 
-#include <Compression/CompressionCodecFirstApplicable.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/ICompressionCodec.h>
 #include <Core/Names.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/SerializationMap.h>
-#include <Parsers/ASTFunction.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/Exception.h>
-#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 
 
@@ -110,90 +107,6 @@ bool isLossyCodec(const ASTPtr & codec, const DataTypePtr & type)
     };
     type->getDefaultSerialization()->enumerateStreams(callback, type);
     return is_lossy;
-}
-
-/// The first encryption codec among the chain elements `elements`, also inside `Multiple` and `FirstApplicable`, or nullptr.
-CompressionCodecPtr findEncryptionCodec(const ASTs & elements)
-{
-    for (const auto & element : elements)
-    {
-        const auto [name, arguments] = CompressionCodecFactory::getCodecNameAndArguments(element);
-        CompressionCodecPtr codec;
-        if (CompressionCodecFirstApplicable::isFirstApplicable(element) || equalsCaseInsensitive(name, "Multiple"))
-            codec = findEncryptionCodec(arguments->children);
-        else
-            codec = CompressionCodecFactory::instance().get(makeASTFunction("CODEC", element), nullptr, nullptr, /*only_generic=*/ true);
-        if (codec && codec->isEncryption())
-            return codec;
-    }
-    return nullptr;
-}
-
-/// The generic and encryption stages that `codec` applies to the first encrypted stream of a column of `type`, or nullptr.
-ASTPtr getEncryptionStages(const ASTPtr & codec, const DataTypePtr & type)
-{
-    ASTPtr stages;
-    ISerialization::StreamCallback callback = [&](const auto & substream_path)
-    {
-        if (stages)
-            return;
-        const bool is_data_substream = ISerialization::isSpecialCompressionAllowed(substream_path);
-        auto codec_of_stream = CompressionCodecFactory::instance().get(
-            codec, is_data_substream ? substream_path.back().data.type.get() : nullptr, /*current_default=*/ nullptr, /*only_generic=*/ true);
-        if (codec_of_stream->isEncryption())
-            stages = codec_of_stream->getFullCodecDescription();
-    };
-    type->getDefaultSerialization()->enumerateStreams(callback, type);
-
-    /// The value streams of `Dynamic` and `JSON` depend on the data, and `FirstApplicable` selects by their types.
-    if (!stages && type->hasDynamicStructure())
-        if (auto encryption = findEncryptionCodec(codec->as<const ASTFunction &>().arguments->children))
-            stages = encryption->getFullCodecDescription();
-    return stages;
-}
-
-/// The codec to declare for a column of a projection or a patch part that stores a column declared with `codec` of `type`.
-ASTPtr getEncryptionCodecForPart(const ASTPtr & codec, const DataTypePtr & type, bool same_type)
-{
-    auto stages = getEncryptionStages(codec, type);
-    if (!stages)
-        return nullptr;
-    /// Another type may not fit the type-specific stages, and a lossy stage would round the values the part sorts by or applies.
-    return same_type && !isLossyCodec(codec, type) ? codec->clone() : stages;
-}
-
-/// True if the subcolumn at `path` is the subcolumn `name` or inside it.
-bool isInsideSubcolumn(const ISerialization::SubstreamPath & path, const String & name)
-{
-    for (size_t prefix_len = 1; prefix_len <= path.size(); ++prefix_len)
-        if (ISerialization::getSubcolumnNameForStream(path, prefix_len) == name)
-            return true;
-    return false;
-}
-
-/// The generic and encryption stages of the column codec or of a subcolumn codec around or inside `subcolumn_name`, or nullptr.
-/// A codec around the subcolumn is resolved for the type of the subcolumn, as for its streams in the column.
-ASTPtr getEncryptionStagesForSubcolumn(const ColumnDescription & column, const String & subcolumn_name)
-{
-    auto subcolumn = column.type->tryGetSubcolumnInfo(subcolumn_name);
-    const DataTypePtr subcolumn_type = subcolumn ? subcolumn->data.type : nullptr;
-    if (column.codec)
-        return getEncryptionStages(column.codec, subcolumn_type ? subcolumn_type : column.type);
-    if (!subcolumn)
-        return nullptr;
-
-    for (const auto & [declared_name, declared_codec] : column.subcolumn_codecs)
-    {
-        auto declared = column.type->tryGetSubcolumnInfo(declared_name);
-        if (!declared)
-            continue;
-        const bool is_around = isInsideSubcolumn(subcolumn->substreams_path, declared_name);
-        if (!is_around && !isInsideSubcolumn(declared->substreams_path, subcolumn_name))
-            continue;
-        if (auto stages = getEncryptionStages(declared_codec, is_around && subcolumn_type ? subcolumn_type : declared->data.type))
-            return stages;
-    }
-    return nullptr;
 }
 
 /// Returns the path without the `Map` buckets, which the subcolumn codec declarations don't use.
@@ -321,8 +234,8 @@ ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substr
     return nullptr;
 }
 
-void copyEncryptionCodecs(ColumnsDescription & part_columns, const ColumnsDescription & table_columns,
-                          const std::function<String(const String &)> & get_table_name)
+void copyColumnCodecs(ColumnsDescription & part_columns, const ColumnsDescription & table_columns,
+                      const std::function<String(const String &)> & get_table_name)
 {
     /// The names are collected first, because `modify` changes the container.
     Names names;
@@ -331,44 +244,25 @@ void copyEncryptionCodecs(ColumnsDescription & part_columns, const ColumnsDescri
 
     for (const auto & name : names)
     {
-        const String table_name = get_table_name ? get_table_name(name) : name;
-        const auto * table_column = table_columns.tryGet(table_name);
-        if (!table_column)
-        {
-            /// A V2 patch stores each subcolumn of its sorting key, e.g. `t.a`, as a column of its own.
-            auto subcolumn = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, table_name);
-            ASTPtr stages;
-            if (subcolumn && subcolumn->isSubcolumn())
-                stages = getEncryptionStagesForSubcolumn(table_columns.get(subcolumn->getNameInStorage()), subcolumn->getSubcolumnName());
-            if (stages)
-                part_columns.modify(name, [&](ColumnDescription & column) { column.codec = std::move(stages); });
-            continue;
-        }
-        if (!table_column->codec && table_column->subcolumn_codecs.empty())
+        const auto * table_column = table_columns.tryGet(get_table_name ? get_table_name(name) : name);
+        if (!table_column || (!table_column->codec && table_column->subcolumn_codecs.empty()))
             continue;
 
+        ASTPtr codec = table_column->codec ? table_column->codec->clone() : nullptr;
+        SubcolumnCodecsDescription subcolumn_codecs = table_column->subcolumn_codecs;
+
+        /// A type change can rename a tuple element that the part keeps under its old name: the codec of the
+        /// declared subcolumn then covers the whole column, so that the streams of the old element get it.
         const DataTypePtr part_type = part_columns.get(name).type;
-        const bool same_type = part_type->equals(*table_column->type);
-        ASTPtr codec = table_column->codec ? getEncryptionCodecForPart(table_column->codec, table_column->type, same_type) : nullptr;
-        SubcolumnCodecsDescription subcolumn_codecs;
         for (const auto & [subcolumn_name, subcolumn_codec] : table_column->subcolumn_codecs)
         {
-            auto part_codec = getEncryptionCodecForPart(subcolumn_codec, table_column->type->getSubcolumnType(subcolumn_name), same_type);
-            if (!part_codec)
-                continue;
-
-            /// The part's type may lack the subcolumn, e.g. a tuple element renamed by a type change: encrypt the whole column.
             if (!part_type->hasSubcolumn(subcolumn_name))
             {
-                codec = std::move(part_codec);
+                codec = subcolumn_codec->clone();
                 subcolumn_codecs.clear();
                 break;
             }
-            subcolumn_codecs.set(subcolumn_name, std::move(part_codec));
         }
-
-        if (!codec && subcolumn_codecs.empty())
-            continue;
 
         part_columns.modify(name, [&](ColumnDescription & column)
         {

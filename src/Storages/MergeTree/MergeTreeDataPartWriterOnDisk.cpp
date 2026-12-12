@@ -9,6 +9,7 @@
 #include <Storages/MergeTree/MergeTreeIndicesSerialization.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/ParallelSyncFiles.h>
+#include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/SubcolumnCodecs.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
@@ -790,6 +791,21 @@ CompressionCodecPtr MergeTreeDataPartWriterOnDisk::getSubstreamCodec(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected column name: {}", column_name);
 
     ASTPtr declared_codec_desc = getSubstreamCodecDescription(substream_path, *column_desc);
+    const auto & substream_type = substream_path.back().data.type;
+    const bool is_data_substream = ISerialization::isSpecialCompressionAllowed(substream_path);
+
+    /// A patch or a projection part sorts by the values or applies them to other parts, and its type may differ from
+    /// the declared one, so it keeps only the generic and encryption codecs, or its default if there are none.
+    /// The system columns of a patch part keep their own codecs.
+    if (settings.only_generic_codecs && !CompressionCodecFactory::isDefaultCodec(declared_codec_desc) && !isPatchPartSystemColumn(column_name))
+    {
+        auto codec = CompressionCodecFactory::instance().get(
+            declared_codec_desc, is_data_substream ? substream_type.get() : nullptr, default_codec, /*only_generic=*/ true);
+        if (!codec->isNone())
+            return codec;
+        declared_codec_desc = nullptr;
+    }
+
     /// No declaration, or an explicit lone `CODEC(Default)`.
     const bool use_default_codec = CompressionCodecFactory::isDefaultCodec(declared_codec_desc);
     /// `default_codec` comes from `MergeTreeData::getCompressionCodecForPart` and already accounts for
@@ -798,10 +814,8 @@ CompressionCodecPtr MergeTreeDataPartWriterOnDisk::getSubstreamCodec(
         default_codec_description = default_codec->getFullCodecDescription();
     const ASTPtr & effective_codec_desc = declared_codec_desc ? declared_codec_desc : default_codec_description;
 
-    const auto & substream_type = substream_path.back().data.type;
     /// The declared codec is meant for the values. Structural substreams keep only its generic codecs (`only_generic`).
     /// The type is omitted so the codecs about to be dropped are not validated against it.
-    const bool is_data_substream = ISerialization::isSpecialCompressionAllowed(substream_path);
     auto codec = CompressionCodecFactory::instance().get(
         effective_codec_desc, is_data_substream ? substream_type.get() : nullptr, default_codec, /*only_generic=*/!is_data_substream);
 

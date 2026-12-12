@@ -144,6 +144,7 @@ MergeTreeWriterSettings::MergeTreeWriterSettings(
     , compress_per_substream_in_compact_parts((*storage_settings)[MergeTreeSetting::compress_per_substream_in_compact_parts])
     , apply_adaptive_codec(try_adaptive_codec_ && (*storage_settings)[MergeTreeSetting::enable_adaptive_codec_selection])
     , adaptive_codec_selection_period(isCompactPart(data_part) ? 1 : (*storage_settings)[MergeTreeSetting::adaptive_codec_selection_period])
+    , only_generic_codecs(data_part->info.isPatch() || data_part->isProjectionPart())
 {
 }
 
