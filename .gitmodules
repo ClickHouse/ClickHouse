@@ -400,3 +400,6 @@
 [submodule "contrib/misa77"]
 	path = contrib/misa77
 	url = https://github.com/welcome-to-the-sunny-side/misa77
+[submodule "contrib/str"]
+	path = contrib/str
+	url = https://github.com/ClickHouse/pg83str.git
