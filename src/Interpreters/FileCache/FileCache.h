@@ -18,6 +18,8 @@
 #include <Interpreters/FileCache/FileCache_fwd_internal.h>
 #include <Interpreters/FileCache/FileCacheMaintenanceTask.h>
 #include <Interpreters/FileCache/FileCacheSettings.h>
+#include <Interpreters/FileCache/FileCacheEfficiency.h>
+#include <Interpreters/FileCache/FileCacheSegmentSizes.h>
 #include <Interpreters/FileCache/FileCacheOriginInfo.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Interpreters/FileCache/SplitFileCachePriority.h>
@@ -47,6 +49,7 @@ struct FileCacheReserveStat
         size_t evicting_count = 0;
         size_t moving_count = 0;
         size_t invalidated_count = 0;
+        size_t locked_key_count = 0;
 
         size_t candidates_iteration_steps = 0;
         size_t clients_iterated = 0;
@@ -60,6 +63,7 @@ struct FileCacheReserveStat
             evicting_count += other.evicting_count;
             moving_count += other.moving_count;
             invalidated_count += other.invalidated_count;
+            locked_key_count += other.locked_key_count;
             candidates_iteration_steps += other.candidates_iteration_steps;
             clients_iterated += other.clients_iterated;
             return *this;
@@ -83,6 +87,7 @@ struct FileCacheReserveStat
         Evicting,
         Moving,
         Invalidated,
+        LockedKey,
     };
     void update(size_t size, FileSegmentKind kind, State state);
 
@@ -231,6 +236,9 @@ public:
 
     size_t getReserveGranularity() const { return reserve_granularity.load(std::memory_order_relaxed); }
 
+    FileCacheEfficiency & getEfficiency() { return efficiency; }
+    FileCacheSegmentSizes & getSegmentSizes() { return segment_sizes; }
+
     bool tryReserve(
         FileSegment & file_segment,
         size_t size,
@@ -299,11 +307,21 @@ private:
     const bool allow_dynamic_cache_resize;
     const size_t dynamic_resize_lock_wait_ms;
 
+    /// Runs only while a free space ratio is set; a settings reload which sets one schedules it.
     BackgroundSchedulePoolTaskHolder keep_up_free_space_ratio_task;
-    const double keep_current_size_to_max_ratio;
-    const double keep_current_elements_to_max_ratio;
-    const size_t keep_up_free_space_remove_batch;
-    const size_t keep_up_free_space_eviction_threads;
+    std::atomic<double> keep_current_size_to_max_ratio;
+    std::atomic<double> keep_current_elements_to_max_ratio;
+    std::atomic<size_t> keep_up_free_space_remove_batch;
+    std::atomic<size_t> keep_up_free_space_eviction_threads;
+    std::atomic<size_t> keep_up_free_space_state_lock_timeout_ms;
+    /// Whether a reservation which had to evict by itself may wake the task. Only `Allowed` lets it.
+    enum class FreeSpaceKeepingWakeState : uint8_t
+    {
+        Allowed,
+        Requested, /// A reservation woke the task. A run which evicts something returns to `Allowed`.
+        BlockedUntilNextRun, /// The requested run evicted nothing. The next run returns to `Allowed`.
+    };
+    std::atomic<FreeSpaceKeepingWakeState> free_space_keeping_wake_state = FreeSpaceKeepingWakeState::Allowed;
 
     /// Removes (deletes from filesystem) eviction candidate batches without holding the cache lock.
     /// Fed by `keep_up_free_space_ratio_task`, which collects candidates and frees their queue entries.
@@ -337,6 +355,8 @@ private:
     const bool skip_cache_on_disk_failure;
     std::atomic<bool> expose_eviction_metrics;
     std::atomic<bool> expose_eviction_metrics_per_user;
+    FileCacheSegmentSizes segment_sizes;
+    FileCacheEfficiency efficiency;
 
     String name;
     LoggerPtr log;
@@ -469,8 +489,13 @@ private:
 
     /// Run one background eviction pass: this (collector) thread re-evaluates the target against the
     /// live cache size, feeds batches to the `eviction_pool` removers (lock-free deletion), then
-    /// finalizes them. Sets `reschedule_ms` when the cache is too busy to proceed.
-    void freeSpaceRatioImpl(size_t & reschedule_ms);
+    /// finalizes them. Sets `reschedule_ms` when the cache is too busy. Returns the number of evicted file segments.
+    size_t freeSpaceRatioImpl(size_t & reschedule_ms);
+
+    bool isFreeSpaceRatioKeepingEnabled() const;
+
+    /// Runs the free space keeping task now instead of on its timer.
+    void requestFreeSpaceRatioKeepingRun();
 };
 
 }

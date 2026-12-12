@@ -2096,12 +2096,14 @@ inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf) { readText(x, buf); 
 template <is_integer T>
 inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf)
 {
+    const auto number_start = buf.count();
     readIntText<ReadIntTextCheckOverflow::CHECK_OVERFLOW>(x, buf);
     if (buf.eof())
         return;
 
+    const bool has_digits = buf.count() != number_start;
     /// Updates x depending on the suffix
-    auto finish = [&buf, &x] (UInt64 base, int power_of_two) mutable
+    auto finish = [&buf, &x, has_digits] (UInt64 base, int power_of_two) mutable
     {
         ++buf.position();
         UInt64 multiplier = 0;
@@ -2117,6 +2119,8 @@ inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf)
         else
             return;
 
+        if (!has_digits)
+            throwNumberWithoutDigits();
         if (x == 0)
             return;
 

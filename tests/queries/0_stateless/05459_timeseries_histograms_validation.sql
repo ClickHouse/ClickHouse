@@ -109,7 +109,7 @@ INSERT INTO ts_val (metric_name, tags, histograms)
 INSERT INTO ts_val (metric_name, tags, histograms) SELECT 'm', map('job', 'api'), CAST([(toDateTime64(100, 3), [1])], 'Array(Tuple(timestamp DateTime64(3), custom_values Array(Float64)))'); -- { serverError INCORRECT_DATA }
 
 SELECT '-- nothing of a rejected insert is written';
-SELECT (SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_val)), (SELECT count() FROM timeSeriesTimeRanges({CLICKHOUSE_DATABASE:Identifier}.ts_val)), (SELECT count() FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts_val));
+SELECT (SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_val)), (SELECT count() FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts_val));
 
 SELECT '-- the accepted histograms are stored as sent (one per timestamp)';
 -- An empty integer histogram: the timestamp alone.

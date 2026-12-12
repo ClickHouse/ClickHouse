@@ -9,13 +9,21 @@
 
 #include <fmt/format.h>
 
+#include <base/defines.h>
+
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 
+#if defined(OS_WINDOWS)
+#include <io.h>
+#include <Poco/UnWindows.h>
+#else
 #include <poll.h>
 #include <termios.h>
 #include <unistd.h>
+#endif
 
 namespace DB
 {
@@ -53,6 +61,66 @@ constexpr std::string_view SHOW_CURSOR = "\033[?25h";
 constexpr std::string_view BOLD = "\033[1m";
 constexpr std::string_view GRAY = "\033[90m";
 constexpr std::string_view RESET = "\033[0m";
+
+#if defined(OS_WINDOWS)
+
+HANDLE toConsoleHandle(int fd)
+{
+    auto * handle = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (handle == INVALID_HANDLE_VALUE)
+        throw Exception(ErrorCodes::SYSTEM_ERROR, "File descriptor {} is not a valid handle", fd);
+    return handle;
+}
+
+/// The UTF-8 bytes of the characters that were taken from the console but not returned yet: a
+/// console hands over UTF-16 characters, and a character can take several bytes.
+thread_local String console_pending_bytes;
+thread_local wchar_t console_high_surrogate = 0;
+
+/// The counterpart of the POSIX `KeyByKeyMode` below for a Windows console. Without
+/// `ENABLE_LINE_INPUT` and `ENABLE_ECHO_INPUT` the keys are passed on as they are pressed and are
+/// not shown; without `ENABLE_PROCESSED_INPUT` Ctrl+C is a key like the others rather than a
+/// console control event; with `ENABLE_VIRTUAL_TERMINAL_INPUT` the arrows and the other special
+/// keys arrive as the same control sequences as from a POSIX terminal.
+class KeyByKeyMode
+{
+public:
+    explicit KeyByKeyMode(int fd)
+        : handle(toConsoleHandle(fd))
+    {
+        if (!GetConsoleMode(handle, &original))
+            throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot get the mode of the console (GetConsoleMode)");
+
+        const DWORD mode = (original & ~static_cast<DWORD>(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT))
+            | ENABLE_VIRTUAL_TERMINAL_INPUT;
+        if (!SetConsoleMode(handle, mode))
+            throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot change the mode of the console (SetConsoleMode)");
+
+        /// What was typed before is discarded, and not taken for an answer.
+        if (!FlushConsoleInputBuffer(handle))
+        {
+            SetConsoleMode(handle, original);
+            throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot discard the input of the console (FlushConsoleInputBuffer)");
+        }
+        console_pending_bytes.clear();
+        console_high_surrogate = 0;
+    }
+
+    ~KeyByKeyMode()
+    {
+        /// A console that does not take back the mode it had is gone, and there is nobody to tell.
+        SetConsoleMode(handle, original);
+    }
+
+    KeyByKeyMode(const KeyByKeyMode &) = delete;
+    KeyByKeyMode & operator=(const KeyByKeyMode &) = delete;
+
+private:
+    HANDLE handle;
+    DWORD original = 0;
+};
+
+#else
 
 /// While it lives, the terminal passes the keys on as they are pressed and does not show them,
 /// and the keys that send signals (Ctrl+C, Ctrl+Z) are keys like the others: a signal would end
@@ -94,6 +162,8 @@ private:
     struct termios original{};
 };
 
+#endif
+
 enum class Key : uint8_t
 {
     Character,
@@ -132,6 +202,99 @@ enum class ReadStatus : uint8_t
     InputEnded,
 };
 
+#if defined(OS_WINDOWS)
+
+void appendUTF8(String & to, uint32_t code_point)
+{
+    if (code_point < 0x80)
+    {
+        to += static_cast<char>(code_point);
+    }
+    else if (code_point < 0x800)
+    {
+        to += static_cast<char>(0xC0 | (code_point >> 6));
+        to += static_cast<char>(0x80 | (code_point & 0x3F));
+    }
+    else if (code_point < 0x10000)
+    {
+        to += static_cast<char>(0xE0 | (code_point >> 12));
+        to += static_cast<char>(0x80 | ((code_point >> 6) & 0x3F));
+        to += static_cast<char>(0x80 | (code_point & 0x3F));
+    }
+    else
+    {
+        to += static_cast<char>(0xF0 | (code_point >> 18));
+        to += static_cast<char>(0x80 | ((code_point >> 12) & 0x3F));
+        to += static_cast<char>(0x80 | ((code_point >> 6) & 0x3F));
+        to += static_cast<char>(0x80 | (code_point & 0x3F));
+    }
+}
+
+/// Read a byte of the input. Waits for it without a limit if `timeout_milliseconds` is negative.
+///
+/// The console input is a queue of records, most of which carry no character - key releases,
+/// focus changes, window resizes, mouse movement - so a plain `ReadFile` could block on them
+/// after the console was signalled. The records are taken one by one until a key press with a
+/// character comes.
+ReadStatus readByte(int fd, int timeout_milliseconds, unsigned char & byte)
+{
+    auto * handle = toConsoleHandle(fd);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(timeout_milliseconds, 0));
+
+    while (console_pending_bytes.empty())
+    {
+        DWORD wait_milliseconds = INFINITE;
+        if (timeout_milliseconds >= 0)
+        {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+            wait_milliseconds = static_cast<DWORD>(std::max<int64_t>(left, 0));
+        }
+
+        const DWORD wait_result = WaitForSingleObject(handle, wait_milliseconds);
+        if (wait_result == WAIT_TIMEOUT)
+            return ReadStatus::Timeout;
+        if (wait_result != WAIT_OBJECT_0)
+            throw Exception(ErrorCodes::CANNOT_POLL, "Cannot wait for the input of the console");
+
+        INPUT_RECORD record{};
+        DWORD records_read = 0;
+        if (!ReadConsoleInputW(handle, &record, 1, &records_read))
+            throw Exception(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read from the console");
+        if (records_read == 0)
+            return ReadStatus::InputEnded;
+
+        if (record.EventType != KEY_EVENT || !record.Event.KeyEvent.bKeyDown)
+            continue;
+
+        const wchar_t character = record.Event.KeyEvent.uChar.UnicodeChar;
+        if (character == 0)
+            continue;
+
+        uint32_t code_point = character;
+        if (character >= 0xD800 && character < 0xDC00)
+        {
+            console_high_surrogate = character;
+            continue;
+        }
+        if (character >= 0xDC00 && character < 0xE000)
+        {
+            if (console_high_surrogate == 0)
+                continue;
+            code_point = 0x10000 + ((static_cast<uint32_t>(console_high_surrogate) - 0xD800) << 10) + (character - 0xDC00);
+        }
+        console_high_surrogate = 0;
+
+        for (WORD i = 0; i < std::max<WORD>(record.Event.KeyEvent.wRepeatCount, 1); ++i)
+            appendUTF8(console_pending_bytes, code_point);
+    }
+
+    byte = static_cast<unsigned char>(console_pending_bytes.front());
+    console_pending_bytes.erase(0, 1);
+    return ReadStatus::Byte;
+}
+
+#else
+
 /// Read a byte of the input. Waits for it without a limit if `timeout_milliseconds` is negative.
 ReadStatus readByte(int fd, int timeout_milliseconds, unsigned char & byte)
 {
@@ -162,6 +325,8 @@ ReadStatus readByte(int fd, int timeout_milliseconds, unsigned char & byte)
             throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read from the terminal");
     }
 }
+
+#endif
 
 /// The key of a control sequence with the given parameter bytes and final byte, such as `ESC [ A`
 /// of the Up arrow or `ESC [ 5 ~` of Page Up. A modifier, as in `ESC [ 1 ; 5 A` of Ctrl+Up, is

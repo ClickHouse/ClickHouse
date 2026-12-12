@@ -162,6 +162,12 @@ Ce qui donne la configuration suivante :
   Le même changement s&#39;applique à un scalaire simple substitué via un `<include from_zk="…"/>` intégré sous un paramètre de certificat terminal ou un secret, par exemple `<password><include from_zk="/secret"/></password>` : là aussi, un scalaire est désormais conservé tel quel, octet pour octet. Ainsi, `/secret = a&amp;b` (auparavant décodé en `a&b`) est désormais résolu littéralement en `a&amp;b` et doit être stocké sous forme brute, soit `a&b`. N&#39;entourez pas cette forme d&#39;espaces, car ceux-ci font partie de la valeur du paramètre obtenue ; privilégiez la forme directe `<password from_zk="…"/>` lorsque la valeur exacte à l&#39;octet près est importante. (Une valeur `from_zk` commençant par `<`, ou un sous-arbre YAML référencé avec `<include from_zk="…" yaml="true"/>`, n&#39;est pas concerné — seules les valeurs non marquées ne commençant pas par `<` sont conservées littéralement.)
 </Note>
 
+<Note>
+  **`${...}` dans une valeur est traité comme du texte brut**
+
+  En dehors des substitutions décrites sur cette page, une valeur de la configuration est utilisée telle quelle. En particulier, `${name}` dans une valeur ne fait référence ni à un autre élément de la configuration, ni à une variable d’environnement. Les versions précédentes remplaçaient `${key}` par la valeur de l’élément `key`, et `${system.env.NAME}` par la valeur de la variable d’environnement `NAME`, dans chaque valeur de la configuration. Si votre configuration reposait sur ce comportement, utilisez plutôt les attributs `from_env` et `from_zk`, ou les substitutions avec `incl` et `include`.
+</Note>
+
 <div id="default-values">
   #### Valeurs par défaut {#default-values}
 </div>
@@ -503,6 +509,6 @@ XML correspondant :
   ## Détails d’implémentation {#implementation-details}
 </div>
 
-Pour chaque fichier de configuration, le serveur génère également au démarrage des fichiers `file-preprocessed.xml`. Ces fichiers contiennent toutes les substitutions et surcharges effectuées, et sont fournis à titre informatif. Si des substitutions ZooKeeper ont été utilisées dans les fichiers de configuration mais que ZooKeeper n’est pas disponible au démarrage du serveur, le serveur charge la configuration à partir du fichier prétraité.
+Pour chaque fichier de configuration, le serveur génère également un fichier prétraité au démarrage. Celui-ci est écrit dans le sous-répertoire `preprocessed_configs` du [`path`](/fr/reference/settings/server-settings/settings/other#path) du serveur, sous le nom du fichier de configuration avec l’extension `.xml`, par exemple `/var/lib/clickhouse/preprocessed_configs/config.xml`. Le fichier prétraité est toujours au format XML, y compris pour un fichier de configuration YAML : `config.yaml` donne `config.xml`. Ces fichiers contiennent toutes les substitutions et surcharges effectuées, et sont fournis à titre informatif. Si des substitutions ZooKeeper ont été utilisées dans les fichiers de configuration mais que ZooKeeper n’est pas disponible au démarrage du serveur, le serveur charge la configuration à partir du fichier prétraité.
 
 Le serveur surveille les modifications des fichiers de configuration, ainsi que celles des fichiers et des nœuds ZooKeeper utilisés pour effectuer les substitutions et les surcharges, et recharge à la volée les paramètres des utilisateurs et des clusters. Cela signifie que vous pouvez modifier le cluster, les utilisateurs et leurs paramètres sans redémarrer le serveur.

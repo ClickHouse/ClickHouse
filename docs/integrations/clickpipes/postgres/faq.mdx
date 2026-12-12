@@ -67,6 +67,38 @@ It's important to note that if neither a primary key nor a replica identity is d
 
 Yes, partitioned tables are supported out of the box, as long as they have a PRIMARY KEY or REPLICA IDENTITY defined. The PRIMARY KEY and REPLICA IDENTITY must be present on both the parent table and its partitions. You can read more about it [here](https://blog.peerdb.io/real-time-change-data-capture-for-postgres-partitioned-tables).
 
+### Can ClickPipes refresh data from a Postgres view on a schedule? {#refresh-from-postgres-view}
+
+No. A Postgres ClickPipe streams changes (CDC), copies the selected tables once (`Initial Load Only`), or does both. It doesn't re-read a source on a schedule.
+
+CDC can't capture a view either. Postgres logical replication only publishes changes to tables, and a [publication](https://www.postgresql.org/docs/current/sql-createpublication.html) can't contain views or materialized views.
+
+Instead, you can:
+
+- Replicate the tables that the view reads from, and rebuild the view in ClickHouse on top of the destination tables.
+- Re-read the view on a schedule with a [refreshable materialized view](/concepts/features/materialized-views/refreshable-materialized-view) that queries it through the [`postgresql` table function](/reference/functions/table-functions/postgresql). Your ClickHouse service then connects to Postgres directly, so Postgres must accept connections from it.
+
+For example, to reload the view `public.orders_summary` every hour:
+
+```sql
+CREATE MATERIALIZED VIEW orders_summary
+REFRESH EVERY 1 HOUR
+ENGINE = MergeTree ORDER BY tuple()
+AS SELECT *
+FROM postgresql('postgres-host:5432', 'mydb', 'orders_summary', 'clickhouse_user', 'password', 'public');
+```
+
+### Can a ClickPipe replicate tables from more than one schema? {#multiple-schemas}
+
+Yes. A ClickPipe can include tables from any schema of the source database. With the [OpenAPI](/integrations/clickpipes/programmatic-access/openapi), each table mapping sets its own `sourceSchemaName`.
+
+Keep in mind:
+
+- The ClickPipes user needs `USAGE` on every schema you replicate from and `SELECT` on its tables. Repeat the permission steps of your [source setup guide](/integrations/clickpipes/postgres#prerequisites) for each schema.
+- If you create the publication yourself, add the tables from every schema, for example `CREATE PUBLICATION clickpipes_publication FOR TABLE sales.orders, billing.invoices;`.
+- All tables of a ClickPipe go to its destination database. Give tables with the same name in different schemas different destination table names.
+- A ClickPipe reads from one Postgres database. To replicate several databases, create one ClickPipe per database.
+
 ### Can I connect Postgres databases that don't have a public IP or are in private networks? {#can-i-connect-postgres-databases-that-dont-have-a-public-ip-or-are-in-private-networks}
 
 Yes. See [ClickPipes networking](/integrations/clickpipes/networking) for the ways ClickPipes can reach a data source that isn't exposed to the public internet.
@@ -164,12 +196,39 @@ Currently, we don't support defining custom data type mappings as part of the pi
 
 ### How are `json` and `jsonb` columns replicated from Postgres? {#how-are-json-and-jsonb-columns-replicated-from-postgres}
 
-`json` and `jsonb` columns are replicated as String type in ClickHouse due to incompatibilities with the [native JSON type](/reference/data-types/newjson). For example:
+By default, `json` and `jsonb` columns are replicated as `String` in ClickHouse. To handle them downstream, you can use [JSON functions](/reference/functions/regular-functions/json-functions) directly on the columns. For better query performance, you can also use a materialized view to extract specific fields into typed columns.
 
-* PostgreSQL allows any valid JSON value at the top level (strings, numbers, arrays), while ClickHouse's JSON type only supports objects.
-* Keys containing dots (e.g., "app.kubernetes.io/name") are also interpreted as nested paths by ClickHouse's JSON type, which could alter the data structure.
+You can also replicate them as ClickHouse's [native JSON type](/reference/data-types/newjson), so that fields can be queried as subcolumns.
 
-To handle JSON strings downstream of a Postgres CDC ClickPipe, you can use [JSON functions](/reference/functions/regular-functions/json-functions) directly on the columns to extract and work with the data. For better query performance, you can also use a materialized view to extract specific fields into typed columns, or to cast the column to the native JSON type (keeping in mind that the cast might fail if it hits a cross-platform type incompatibility).
+#### Native JSON {#postgres-native-json}
+
+<Note>
+Native JSON type mapping can only be configured on ClickPipe creation. To change it for an existing ClickPipe, you must recreate it.
+</Note>
+
+To enable native JSON type mapping, turn on **Sync JSON values in native JSON format** when you configure tables for a new ClickPipe. With [OpenAPI](/integrations/clickpipes/programmatic-access/openapi), set `useJsonNativeFormat` to `true` in the Postgres source settings. With [Terraform](/integrations/clickpipes/programmatic-access/terraform), set `use_json_native_format` to `true` in `source.postgres.settings` (provider 3.45.0 or newer).
+
+| Postgres type | Native JSON off (default) | Native JSON on | Native JSON on, nullable columns enabled |
+|---|---|---|---|
+| `json`, `jsonb` | `String` | `JSON` | `Nullable(JSON)` |
+| `json[]`, `jsonb[]` | `String` | `Array(JSON)` | `Array(Nullable(JSON))` |
+
+ClickHouse's JSON type only accepts objects at the top level, while Postgres allows any JSON value. ClickPipes wraps any value that isn't an object as `{"_value": ...}`. The same applies to each element of a `json[]` or `jsonb[]` array:
+
+| Source value | `JSON` | `Nullable(JSON)` |
+|---|---|---|
+| `{"theme": "dark"}` | `{"theme": "dark"}` | `{"theme": "dark"}` |
+| `"dark"`, `42`, `["a", "b"]` | `{"_value": "dark"}`, `{"_value": 42}`, `{"_value": ["a", "b"]}` | Same as `JSON` |
+| JSON `null` | `{}` | `{}` |
+| SQL `NULL` | `{}` | `NULL` |
+
+A SQL `NULL` array is replicated as `[]`. In an `Array(JSON)` column, null elements are replicated as `{}`, so `[null, null]` becomes `[{}, {}]`.
+
+For example, for a `jsonb` column `preferences` and a `jsonb[]` column `tags`, object fields are subcolumns and wrapped values are under `_value`:
+
+```sql
+SELECT preferences.theme, preferences._value, tags[1].name FROM users;
+```
 
 ### What happens to inserts when a mirror is paused? {#what-happens-to-inserts-when-a-mirror-is-paused}
 
@@ -288,6 +347,14 @@ If your database generates 100 GB of WAL per day, set:
 ```sql
 max_slot_wal_keep_size = 200GB
 ```
+
+### Do I need to set `wal_sender_timeout` to `0`? {#wal-sender-timeout}
+
+No. ClickPipes sets [`wal_sender_timeout`](https://www.postgresql.org/docs/current/runtime-config-replication.html#GUC-WAL-SENDER-TIMEOUT) to 120 seconds on its own replication connection. This overrides the value on your Postgres server, so you can leave the server setting as it is.
+
+A running ClickPipe sends status updates to Postgres more often than every 120 seconds, so the timeout doesn't affect a healthy pipe.
+
+The timeout matters after a network interruption. Postgres then ends the broken connection that still holds the replication slot, so the ClickPipe can reconnect. If the timeout were `0`, the broken connection could keep the slot busy for several minutes, and the ClickPipe couldn't resume until Postgres released it.
 
 ### I'm seeing a ReceiveMessage EOF error in the logs. What does it mean? {#im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean}
 

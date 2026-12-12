@@ -11,10 +11,14 @@ import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/Exp
 
 يدعم ClickHouse عدة أنواع من الدوال المعرّفة من قبل المستخدم (UDFs):
 
-* تبدأ [UDFs القابلة للتنفيذ](#executable-user-defined-functions) برنامجًا خارجيًا أو برنامجًا نصيًا (بايثون، Bash، إلخ)، وتُمرِّر إليه كتلًا من البيانات عبر STDIN / STDOUT. استخدمها لدمج التعليمات البرمجية أو الأدوات الحالية دون الحاجة إلى إعادة تجميع ClickHouse. وهي تفرض overhead أعلى لكل استدعاء مقارنةً بالخيارات التي تعمل داخل العملية، لذا فهي الأنسب للمنطق الأثقل أو عند الحاجة إلى بيئة تشغيل مختلفة.
-* تُعرَّف [SQL UDFs](#sql-user-defined-functions) باستخدام `CREATE FUNCTION` بالكامل ضمن SQL. وتُضمَّن/تُوسَّع داخل query plan (من دون حدٍّ فاصل على مستوى العملية)، مما يجعلها lightweight ومثالية لإعادة استخدام منطق تعبير أو تبسيط columns المحسوبة المعقدة.
-* تُشغِّل [Experimental WebAssembly UDFs](#webassembly-user-defined-functions) تعليمات برمجية مُصرَّفة إلى WebAssembly داخل بيئة معزولة ضمن عملية الخادم. وهي توفّر overhead أقل لكل استدعاء مقارنةً بالبرامج التنفيذية الخارجية، مع عزل أفضل من الامتدادات native، مما يجعلها مناسبة للخوارزميات المخصّصة المكتوبة بلغات يمكنها الاستهداف إلى WASM (مثل C/C++/Rust).
-* تتيح [Experimental UDFs القابلة للتنفيذ المعتمدة على المشغّلات](#driver-based-executable-user-defined-functions) لمشغّل يوفّره المشغّل أن يحوّل مقطع شيفرة مُقدَّمًا في `CREATE FUNCTION ... ENGINE = DriverName(...) AS '...'` إلى UDF قابلة للتنفيذ عند وقت إنشاء الدالة (على سبيل المثال، عن طريق تجميعه). وهي تستند إلى UDFs القابلة للتنفيذ وتتطلب إعدادات المشغّل على جانب server.
+* تبدأ [الدوال المعرّفة من قِبل المستخدم القابلة للتنفيذ](#executable-user-defined-functions) برنامجًا خارجيًا أو نصًا برمجيًا (بايثون، Bash، إلخ)، وتُمرِّر إليه كتلًا من البيانات عبر STDIN / STDOUT. استخدمها لدمج الشيفرة أو الأدوات الحالية دون الحاجة إلى إعادة تجميع ClickHouse. وهي تفرض overhead أعلى لكل استدعاء مقارنةً بالخيارات التي تعمل داخل العملية، لذا فهي الأنسب للمنطق الأثقل أو عند الحاجة إلى بيئة تشغيل مختلفة.
+* تُعرَّف [SQL UDFs](#sql-user-defined-functions) باستخدام `CREATE FUNCTION` بالكامل ضمن SQL. وتُضمَّن/تُوسَّع داخل query plan (من دون حدٍّ فاصل على مستوى العملية)، مما يجعلها lightweight ومثالية لإعادة استخدام منطق تعبير أو تبسيط column المحسوبة المعقدة.
+* تُشغِّل [Experimental WebAssembly UDFs](#webassembly-user-defined-functions) شيفرة مُصرَّفة إلى WebAssembly داخل بيئة معزولة ضمن عملية الخادم. وهي توفّر overhead أقل لكل استدعاء مقارنةً بالبرامج التنفيذية الخارجية، مع عزل أفضل من الامتدادات native، مما يجعلها مناسبة للخوارزميات المخصّصة المكتوبة بلغات يمكنها الاستهداف إلى WASM (مثل C/C++/Rust).
+* تتيح [Experimental الدوال المعرّفة من قِبل المستخدم القابلة للتنفيذ المعتمدة على المشغّلات](#driver-based-executable-user-defined-functions) لمشغّل يوفّره المشغّل أن يحوّل مقطع شيفرة مُقدَّمًا في `CREATE FUNCTION ... ENGINE = DriverName(...) AS '...'` إلى دالة معرّفة من قِبل المستخدم قابلة للتنفيذ عند وقت إنشاء الدالة (على سبيل المثال، عن طريق تجميعه). وهي تستند إلى الدوال المعرّفة من قِبل المستخدم القابلة للتنفيذ وتتطلب إعدادات المشغّل على جانب الخادم.
+
+<Note>
+  مع الإعدادات التي تثبّتها الحزم، يعزل الخادم نفسه عن نظام الملفات (filesystem) الخاص بالمضيف (راجع [`filesystem_isolation`](/ar/reference/settings/server-settings/settings/other#filesystem_isolation))، كما أن صورة Docker الافتراضية لا تحتوي على صدفة (shell) أو مفسّر. وتحتاج الدوال المعرّفة من قِبل المستخدم القابلة للتنفيذ التي تشغّل نصوصًا برمجية، وكذلك UDFs المعتمدة على المشغّلات، إلى إعدادات إضافية. راجع [الدوال المعرّفة من قِبل المستخدم القابلة للتنفيذ مع عزل نظام الملفات (filesystem)](#filesystem-isolation).
+</Note>
 
 ## الدوال المعرّفة من قبل المستخدم القابلة للتنفيذ {#executable-user-defined-functions}
 
@@ -417,6 +421,104 @@ SELECT test_shell(number) FROM numbers(10);
     └────────────────────┘
 ```
 
+## الدوال المعرّفة من قِبل المستخدم القابلة للتنفيذ مع عزل filesystem {#filesystem-isolation}
+
+يجعل إعداد الخادم [`filesystem_isolation`](/ar/reference/settings/server-settings/settings/other#filesystem_isolation) الخادمَ يعزل نفسه عن filesystem الخاص بالمضيف عند بدء التشغيل، فلا يبقى مرئيًا له إلا المسارات التي يحتاجها. ويضبط الملف `config.xml` الذي تثبّته الحزم هذا الإعداد على `best_effort`، وبذلك يُطبَّق العزل حيثما تسمح النواة بذلك.
+
+تعمل البرامج التي يشغّلها الخادم داخل filesystem المعزول نفسه. ويشمل ذلك الدوال المعرّفة من قِبل المستخدم القابلة للتنفيذ، ودالة الجدول [`executable`](/ar/reference/functions/table-functions/executable)، ومحركَي الجداول [`Executable` و`ExecutablePool`](/ar/reference/engines/table-engines/special/executable)، ومصدرَي القواميس [`executable`](/ar/reference/statements/create/dictionary/sources/executable-file) و[`executable_pool`](/ar/reference/statements/create/dictionary/sources/executable-pool). وبالنسبة إلى هذه البرامج:
+
+* يكون الدليل [`user_scripts_path`](/ar/reference/settings/server-settings/settings/user#user_scripts_path) مرئيًا، وللقراءة فقط، وقابلًا للتنفيذ. ويُربط بالكامل، لذا تظهر أيضًا النصوص البرمجية التي تُضاف إليه أو تُعدَّل على المضيف بعد بدء التشغيل. أما الخادم نفسه فلا يمكنه تعديلها.
+* يُربط كل مسار آخر يمكن للخادم الكتابة فيه مع الخيار `noexec`، فلا يمكن تشغيل أي برنامج يوضع فيه.
+* لا تتوفر صدفة (shell) ولا مفسّر ولا مكتبة مشتركة سوى تلك الخاصة بالخادم نفسه. لذا لا يمكن تشغيل نص برمجي يبدأ بـ `#!/usr/bin/python3` أو `#!/bin/bash`، ولا أمر يكون فيه `execute_direct` = `0`، لأنه يُنفَّذ عبر `/bin/sh -c`.
+* يكون `/tmp` دليلًا خاصًا وفارغًا.
+* لا يكون مرئيًا أي ملف يقرؤه البرنامج من خارج المسارات المرئية، مثل نموذج، أو مجموعة بيانات مرجعية، أو بيئة افتراضية، أو ملف تهيئة في `/etc`.
+
+عندما يتعذّر تشغيل برنامج ما، يفشل الاستعلام مع error مشابه لما يلي، حيث يشير رمز الإرجاع `88` إلى فشل تشغيل البرنامج:
+
+```text
+Code: 754. DB::Exception: User defined function 'test_function_python' failed. Command: 'test_function.py', Arguments: [].
+Original error: Code: 302. DB::Exception: Child process was exited with return code 88. (CHILD_WAS_NOT_EXITED_NORMALLY),. (UDF_EXECUTION_FAILED)
+```
+
+للتحقق مما إذا كان العزل مُطبَّقًا، شغّل الاستعلام التالي. تعني القيمة `disabled` أن الخادم يعمل دون عزل:
+
+```sql
+SELECT value FROM system.server_settings WHERE name = 'filesystem_isolation'
+```
+
+يسجّل الخادم أيضًا عند بدء التشغيل قائمة المسارات المرئية، في رسالة تبدأ بـ `Isolated the filesystem of this process`.
+
+### إتاحة المفسرات والبيانات للرؤية {#filesystem-isolation-paths}
+
+اجعل مفسر النصوص البرمجية والمكتبات التي يحتاجها والملفات التي تقرؤها النصوص البرمجية مرئيةً عبر قسم [`filesystem_isolation_paths`](/ar/reference/settings/server-settings/settings/other#filesystem_isolation) في تكوين الخادم. على سبيل المثال، لنصوص بايثون والنصوص البرمجية للصدفة (shell) على Debian أو Ubuntu:
+
+```xml title="/etc/clickhouse-server/config.d/udf_isolation.xml"
+<clickhouse>
+    <filesystem_isolation_paths>
+        <!-- The interpreters (`/bin/sh`, `/bin/bash`, `/usr/bin/python3`, `/usr/bin/env`) and the programs the scripts run. -->
+        <read_only>/bin</read_only>
+        <read_only>/usr/bin</read_only>
+        <!-- The dynamic loader and the shared libraries, and the standard library and packages of Python. -->
+        <read_only>/lib</read_only>
+        <read_only>/lib64</read_only>
+        <read_only>/usr/lib</read_only>
+        <!-- The Python packages installed with `pip`. -->
+        <read_only>/usr/local/lib</read_only>
+        <!-- Data that the scripts read. -->
+        <read_only>/opt/models</read_only>
+        <!-- A directory that the scripts write to. -->
+        <read_write>/mnt/exchange</read_write>
+    </filesystem_isolation_paths>
+</clickhouse>
+```
+
+* يتم تجاهل المسارات غير الموجودة، مثل `/lib64` على AArch64.
+* يُعاد إنشاء الروابط الرمزية الواقعة على الطريق إلى أي مسار، مثل `/bin -> usr/bin`، داخل البيئة المعزولة، وتصبح أهدافها مرئية أيضًا.
+* يتم ربط مسار `<read_write>` مع الخيار `noexec`، شأنه شأن المسارات الأخرى القابلة للكتابة. لذا احتفظ بالبرامج في `user_scripts_path` أو في مسار `<read_only>`.
+* يُطبَّق العزل مرة واحدة فقط عند بدء التشغيل، ولا يسري أي تغيير في `filesystem_isolation_paths` إلا بعد إعادة تشغيل الخادم.
+
+يصبح كل مسار مرئي في متناول أي مهاجم يتمكن من تشغيل شيفرة داخل الخادم. لذا أدرج أضيق المسارات التي تفي بالغرض؛ فعلى سبيل المثال، أدرج دليل بيئة افتراضية واحدة بدلًا من `/usr` أو `/opt`.
+
+لا يحتاج البرنامج المرتبط ارتباطًا ثابتًا، مثل البرنامج المكتوب بلغة Go، أو بلغة Rust مع الهدف `musl`، أو بلغة C والمرتبط باستخدام `-static`، إلى أي مفسّر أو مكتبة مشتركة. فهو يعمل في `user_scripts_path` دون أي مسارات إضافية، كما يعمل في [صورة Docker](#executable-udfs-in-docker) دون shell. أما [UDFs المبنية على WebAssembly](#webassembly-user-defined-functions) فتعمل داخل عملية الخادم، ولذلك لا تتأثر بالعزل إطلاقًا.
+
+إذا تعذّر كل ما سبق، فعطّل العزل. وعندئذٍ يفقد الخادم الحماية الموضحة في [`filesystem_isolation`](/ar/reference/settings/server-settings/settings/other#filesystem_isolation):
+
+```xml title="/etc/clickhouse-server/config.d/filesystem_isolation.xml"
+<clickhouse>
+    <filesystem_isolation>disabled</filesystem_isolation>
+</clickhouse>
+```
+
+### الدوال المعرّفة من قِبل المستخدم القابلة للتنفيذ في Docker {#executable-udfs-in-docker}
+
+صورة `clickhouse/clickhouse-server` الافتراضية (أي الوسوم التي لا تحمل لاحقة) مبنية باستخدام `FROM scratch`. ولا تحتوي إلا على الملف التنفيذي `clickhouse` المرتبط ارتباطًا ثابتًا، وإعداداته، وبعض ملفات النظام. فلا يوجد فيها shell ولا مكتبة C ولا بايثون ولا أي برنامج آخر، ولذلك يتعذّر تشغيل أي نص برمجي في هذه الصورة بصرف النظر عن العزل.
+
+تستخدم الصورة ملف `config.xml` نفسه المستخدم في الحزم، مع ضبط `filesystem_isolation` على `best_effort`. ولا تسمح بيئات تشغيل الحاويات مثل Docker لأي عملية بإنشاء مساحة أسماء للمستخدم ما لم تمتلك الصلاحية `CAP_SYS_ADMIN`. لذا يعمل الخادم داخل الحاوية افتراضيًا دون عزل، ويسجّل تحذيرًا يوضّح السبب. أما إذا كانت الحاوية تمتلك `CAP_SYS_ADMIN` (`--cap-add=SYS_ADMIN`) وكان ملف تعريف الأمان الخاص بها يسمح بإنشاء مساحات الأسماء وربط أنظمة الملفات، فإن الخادم يطبّق العزل، وتحتاج البرامج حينئذٍ أيضًا إلى المسارات المذكورة في القسم السابق.
+
+اختر أحد الخيارات التالية لتشغيل الدوال المعرّفة من قِبل المستخدم القابلة للتنفيذ داخل حاوية:
+
+* استخدم برامج مرتبطة ارتباطًا ثابتًا، إذ تعمل في الصورة الافتراضية. اربطها بالمسار `user_scripts_path`، وهو `/var/lib/clickhouse/user_scripts/` في الصورة، واربط إعدادات الدوال بالمسار `/etc/clickhouse-server/`. ويجب أن يطابق ملف الإعدادات النمط `*_function.*ml` الخاص بـ [`user_defined_executable_functions_config`](/ar/reference/settings/server-settings/settings/user-defined#user_defined_executable_functions_config):
+
+  ```bash
+  docker run -d --name clickhouse-server \
+      -v "$PWD/user_scripts:/var/lib/clickhouse/user_scripts:ro" \
+      -v "$PWD/my_function.xml:/etc/clickhouse-server/my_function.xml:ro" \
+      --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+  ```
+
+* للنصوص البرمجية، ابنِ صورة استنادًا إلى الصورة التي تحمل اللاحقة `-ubuntu`، والتي تتضمن shell، وثبّت المفسّر الذي تحتاجه النصوص البرمجية:
+
+  ```dockerfile
+  FROM clickhouse/clickhouse-server:latest-ubuntu
+  RUN apt-get update \
+      && apt-get install --yes --no-install-recommends python3 \
+      && rm -rf /var/lib/apt/lists/*
+  ```
+
+  ثم شغّلها باستخدام خيارات `-v` نفسها المذكورة أعلاه.
+
+* للنصوص البرمجية التي لا تحتاج إلا إلى `/bin/sh` وأوامره المدمجة، اربط shell مرتبطًا ارتباطًا ثابتًا، مثل `busybox` من الحزمة `busybox-static` في Debian وUbuntu، داخل الصورة الافتراضية باستخدام `-v /bin/busybox:/bin/sh:ro`.
+
 ## معالجة الأخطاء {#error-handling}
 
 قد تُطلق بعض الدوال استثناءً إذا كانت البيانات غير صالحة.
@@ -533,6 +635,40 @@ SELECT my_function(10, 20);
 
 يُحمَّل سجل برامج التشغيل عند بدء تشغيل الخادم، ويُحدَّث عند `SYSTEM RELOAD CONFIG`، لذلك يمكن إضافة برامج التشغيل أو تعديلها أو إزالتها دون إعادة تشغيل الخادم.
 
+### المشغّلات وعزل filesystem {#drivers-and-filesystem-isolation}
+
+يُنشئ المشغّل برنامج الدالة في دليل العمل الخاص بها، داخل [`dynamic_user_defined_executable_functions_path`](/ar/reference/settings/server-settings/settings/other#dynamic_user_defined_executable_functions_path). وعند تفعيل [`filesystem_isolation`](/ar/reference/settings/server-settings/settings/other#filesystem_isolation)، يُربط كل مسار يكتب إليه الخادم مع الخيار `noexec`، ولذلك يتعذّر افتراضيًا بدء تشغيل هذا البرنامج. وما دام الدليل الديناميكي غير قابل للتنفيذ:
+
+* يفشل `CREATE FUNCTION ... ENGINE = DriverName(...)` مع الخطأ `SUPPORT_IS_DISABLED`.
+* عند بدء التشغيل، يتعذّر إعادة إنشاء `ATTACH FUNCTION` المحفوظ بشكل دائم إذا كانت الإعدادات المُنشأة له مفقودة، لأن ذلك يستلزم تشغيل المشغّل.
+* تظل الدوال التي أُنشئت قبل تفعيل العزل تُحمَّل من الإعدادات المُنشأة لها، لكن استدعاءها يفشل لتعذّر بدء تشغيل برامجها.
+
+لاستخدام المشغّلات مع العزل، صرّح بأن الدليل الديناميكي قابل للكتابة والتنفيذ باستخدام `<read_write_executable>` في `filesystem_isolation_paths`، واجعل بيئة تشغيل المشغّلات مرئية. تُشغَّل المشغّلات عبر `/usr/bin/env`، ويحتاج المشغّل المكتوب كبرنامج نصي للصدفة إلى `/bin/sh`:
+
+```xml title="/etc/clickhouse-server/config.d/udf_drivers_isolation.xml"
+<clickhouse>
+    <filesystem_isolation_paths>
+        <read_write_executable>/var/lib/clickhouse/dynamic_user_defined_executable_functions</read_write_executable>
+        <!-- The runtime of the drivers and of the programs they generate. -->
+        <read_only>/bin</read_only>
+        <read_only>/usr/bin</read_only>
+        <read_only>/lib</read_only>
+        <read_only>/lib64</read_only>
+        <read_only>/usr/lib</read_only>
+    </filesystem_isolation_paths>
+</clickhouse>
+```
+
+يجب أن يكون المسار هو المحدد في `dynamic_user_defined_executable_functions_path`، ويسري التغيير بعد إعادة التشغيل. يتيح المسار المُعرَّف بـ `<read_write_executable>` للخادم تشغيل الملفات التي يكتبها فيه، وهو ما يمنعه العزل في غير ذلك. اقتصر في هذا التصريح على الدليل الديناميكي وحده، لا على مسار أوسع. ولاستخدام المشغّلات دون هذا الإعداد، عطّل العزل عوضًا عن ذلك:
+
+```xml title="/etc/clickhouse-server/config.d/filesystem_isolation.xml"
+<clickhouse>
+    <filesystem_isolation>disabled</filesystem_isolation>
+</clickhouse>
+```
+
+المشغّلات نفسها برامج تحتاج إلى بيئة تشغيل. فـ[مشغّلات C النموذجية](#example-c-drivers) نصوص برمجية مكتوبة بلغة shell وبايثون 3، وتشغّل `docker` أو `runsc` أو `cc`. ولا يتوفر أيٌّ منها في صورة Docker الافتراضية، لأنها مبنية باستخدام `FROM scratch`. ولاستخدام المشغّلات داخل حاوية، أنشئ صورة مبنية على الصورة ذات اللاحقة `-ubuntu`، ثم ثبّت الأدوات التي تحتاجها المشغّلات (راجع [الدوال المعرّفة من قِبل المستخدم القابلة للتنفيذ في Docker](#executable-udfs-in-docker)).
+
 ### إعداد برنامج التشغيل {#driver-configuration}
 
 يُعرَّف برنامج التشغيل من خلال ملف XML (أو YAML) يحتوي على عنصر `<driver>` في المستوى الأعلى. الحقول التالية مدعومة:
@@ -603,8 +739,9 @@ DROP FUNCTION [IF EXISTS] name [ON CLUSTER cluster]
 ### القيود {#driver-limitations}
 
 * هذه الميزة تجريبية ولا تتاح إلا عند تفعيل `allow_experimental_executable_udf_drivers`.
-* الدوال المستندة إلى برامج التشغيل غير مدعومة مع التخزين المُكرَّر للدوال المعرّفة من قبل المستخدم (`ON CLUSTER` و `<user_defined_zookeeper_path>`)، لأن الاستعلام الأصلي فقط هو الذي يُكرَّر، وليس الملفات الناتجة.
-* تؤدي عملية `RESTORE` لدالة مستندة إلى برنامج تشغيل جرى أخذ نسخة احتياطية لها إلى الاحتفاظ بالاستعلام، لكنها لا تعيد تشغيل برنامج التشغيل؛ إذ تُطبَّق التهيئة المُولَّدة وتُحفَظ لاحقًا أثناء استرداد إعادة التشغيل.
+* عند تفعيل [`filesystem_isolation`](/ar/reference/settings/server-settings/settings/other#filesystem_isolation)، وهو مفعّل في ملف `config.xml` المرفق بالحزم، يجب تعريف `dynamic_user_defined_executable_functions_path` بوصفه `<read_write_executable>` حتى تعمل المشغّلات. راجع [المشغّلات وعزل نظام الملفات (filesystem)](#drivers-and-filesystem-isolation).
+* الدوال المستندة إلى المشغّلات غير مدعومة مع التخزين المُكرَّر للدوال المعرّفة من قبل المستخدم (`ON CLUSTER` و `<user_defined_zookeeper_path>`)، لأن الاستعلام الأصلي فقط هو الذي يُكرَّر، وليس الملفات الناتجة.
+* تؤدي عملية `RESTORE` لدالة مستندة إلى مشغّل جرى أخذ نسخة احتياطية لها إلى الاحتفاظ بالاستعلام، لكنها لا تعيد تشغيل المشغّل؛ إذ تُطبَّق الإعدادات المُولَّدة وتُحفَظ لاحقًا أثناء استرداد إعادة التشغيل.
 
 ### مثال على برامج تشغيل C {#example-c-drivers}
 

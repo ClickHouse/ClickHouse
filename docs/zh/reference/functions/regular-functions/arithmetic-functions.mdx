@@ -303,10 +303,10 @@ inf
 
 ## divideDecimal {#divideDecimal}
 
-Introduced in: v22.12.0
+引入版本： v22.12.0
 
-对两个 Decimal 执行除法运算。结果值的类型为 [Decimal256](/zh/reference/data-types/decimal)。
-结果标度可通过 `result_scale` 参数 (取值范围为 `[0, 76]` 的常量 Integer) 显式指定。若未指定，则结果标度为给定参数中的最大标度。
+对两个 Decimal 执行除法运算。结果值的类型为 [Decimal256](/zh/reference/data-types/decimal)；若其中一个参数为 `Decimal512`，则结果值的类型为 [Decimal512](/zh/reference/data-types/decimal)。
+结果标度可通过 `result_scale` 参数 (取值范围为 `[0, 76]` 的常量 Integer，对于 `Decimal512` 结果则为 `[0, 153]`) 显式指定。若未指定，则结果标度为给定参数中的最大标度。
 
 <Note>
   此函数的执行速度明显慢于常规的 `divide`。
@@ -325,7 +325,7 @@ divideDecimal(x, y[, result_scale])
 
 **返回值**
 
-按给定标度得到的除法结果。[`Decimal256`](/zh/reference/data-types/decimal)
+按给定标度得到的除法结果。[`Decimal256`](/zh/reference/data-types/decimal) 或 [`Decimal512`](/zh/reference/data-types/decimal)
 
 **示例**
 
@@ -1469,8 +1469,8 @@ SELECT multiply(5,5)
 
 引入版本：v22.12.0
 
-对两个 Decimal 执行乘法。结果值的类型为 [Decimal256](/zh/reference/data-types/decimal)。
-结果标度可以通过 `result_scale` 参数 (取值范围为 `[0, 76]` 的常量 Integer) 显式指定。若未指定，则结果标度为给定参数中的最大标度。
+对两个 Decimal 执行乘法。结果值的类型为 [Decimal256](/zh/reference/data-types/decimal)；若其中一个参数为 `Decimal512`，则结果值的类型为 [Decimal512](/zh/reference/data-types/decimal)。
+结果标度可以通过 `result_scale` 参数 (取值范围为 `[0, 76]` 的常量 Integer；若结果为 `Decimal512`，则取值范围为 `[0, 153]`) 显式指定。若未指定，则结果标度为给定参数中的最大标度。
 
 <Note>
   这些函数的运行速度明显慢于常规的 `multiply`。
@@ -1491,7 +1491,7 @@ multiplyDecimal(a, b[, result_scale])
 
 **返回值**
 
-按给定标度计算出的乘法结果。类型：[`Decimal256`](/zh/reference/data-types/decimal)
+按给定标度计算出的乘法结果。类型：[`Decimal256`](/zh/reference/data-types/decimal) 或 [`Decimal512`](/zh/reference/data-types/decimal)
 
 **示例**
 

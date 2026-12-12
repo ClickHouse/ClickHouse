@@ -198,6 +198,12 @@ Strings CompressionCodecFactory::getGateSettingNames() const
         if (String gate_setting_name = getGateSettingName(family.first); getGateTier(gate_setting_name))
             result.push_back(std::move(gate_setting_name));
     }
+    for (const auto & [_, properties] : family_name_with_properties)
+    {
+        for (const auto & gate_setting_name : properties.variant_gate_setting_names)
+            if (getGateTier(gate_setting_name))
+                result.push_back(gate_setting_name);
+    }
     return result;
 }
 
@@ -398,6 +404,9 @@ CompressionCodecFactory::CompressionCodecFactory()
 #endif
     registerCodecWallaby(*this);
     registerCodecMinLZ(*this);
+#if USE_MISA77
+    registerCodecMISA77(*this);
+#endif
 
     default_codec = get("ZSTD", 3);
 }

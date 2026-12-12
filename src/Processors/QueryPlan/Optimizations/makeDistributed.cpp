@@ -270,12 +270,6 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
                 "make_distributed_plan does not support a distributed read with a pinned block-number "
                 "boundary (for example select_sequential_consistency)"));
 
-    /// A `STREAM` read cannot be serialized, and every distributed read ships as a
-    /// serialized fragment; reject it here instead of from `serialize` mid-execution.
-    if (read->getQueryInfo().isStream())
-        return std::make_optional(
-            PreformattedMessage::create("make_distributed_plan does not support a distributed read with the STREAM modifier"));
-
     /// TODO(unique-key): support distributed plans.
     if (read->getStorageMetadata()->hasUniqueKey())
         return std::make_optional(
@@ -1088,8 +1082,11 @@ void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
     {
         /// Check if table is big enough for distributed read
         /// TODO: implement better logic for choosing number of parallel readers
+        /// A read narrowed to its top-K granules (see `tryOptimizeTopK`) is small for this reason only. Only the buckets
+        /// carry the narrowed marks to the workers, which read the whole table otherwise.
         auto analysis_result = read_from_merge_tree_step->getOrCreateAnalyzedResult();
-        if (analysis_result && analysis_result->selected_rows <= optimization_settings.distributed_plan_max_rows_to_broadcast)
+        if (analysis_result && analysis_result->selected_rows <= optimization_settings.distributed_plan_max_rows_to_broadcast
+            && !read_from_merge_tree_step->isSelectedForTopKFilterOptimization())
             return;
 
         if (configured_bucket_count == 0)

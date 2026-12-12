@@ -64,7 +64,7 @@ namespace
         for (UInt64 k : keys)
             col->insertValue(k);
         Block b;
-        b.insert({std::move(col), std::make_shared<DataTypeUInt64>(), "key"});
+        b.insert({std::move(col), DB::make_intrusive<DataTypeUInt64>(), "key"});
         return b;
     }
 
@@ -197,7 +197,7 @@ protected:
         auto context = Context::createCopy(getContext().context);
         StorageInMemoryMetadata metadata;
         ColumnsDescription columns;
-        columns.add(ColumnDescription("key", std::make_shared<DataTypeUInt64>()));
+        columns.add(ColumnDescription("key", DB::make_intrusive<DataTypeUInt64>()));
         metadata.setColumns(columns);
         auto order_by_ast = makeASTFunction("tuple");
         metadata.sorting_key = KeyDescription::getKeyFromAST(order_by_ast, metadata.columns, {}, context);
@@ -373,7 +373,7 @@ TEST_F(UniqueKeyProbeTest, FindRowIndexBatchHitsExactKeyOnly)
     std::vector<std::string_view> views{
         {e20.data(), e20.size()}, {e30.data(), e30.size()}};
     std::vector<std::optional<UInt64>> out;
-    t->findRowIndexBatch(views, out);
+    t->findRowIndexBatch(EncodedKeyBatch(views), out);
 
     ASSERT_EQ(out.size(), 2u);
     EXPECT_FALSE(out[0].has_value());
@@ -396,7 +396,7 @@ TEST_F(UniqueKeyProbeTest, FindRowIndexBatchOutOfRangeKeysMiss)
         {e30.data(), e30.size()}, {e99.data(), e99.size()}};
 
     std::vector<std::optional<UInt64>> out;
-    t->findRowIndexBatch(views, out);
+    t->findRowIndexBatch(EncodedKeyBatch(views), out);
 
     ASSERT_EQ(out.size(), 4u);
     EXPECT_FALSE(out[0].has_value()) << "below-min key must miss";
@@ -443,7 +443,7 @@ TEST_F(UniqueKeyProbeTest, FindRowIndexBatchExceedsMultiGetBatchLimit)
         views.emplace_back(e.data(), e.size());
 
     std::vector<std::optional<UInt64>> out;
-    t->findRowIndexBatch(views, out);
+    t->findRowIndexBatch(EncodedKeyBatch(views), out);
 
     ASSERT_EQ(out.size(), expected.size());
     for (size_t i = 0; i < expected.size(); ++i)
@@ -456,7 +456,7 @@ TEST_F(UniqueKeyProbeTest, FindRowIndexBatchEmptyBatchIsNoOp)
     ASSERT_NE(t, nullptr);
 
     std::vector<std::optional<UInt64>> out{7};
-    t->findRowIndexBatch({}, out);
+    t->findRowIndexBatch(EncodedKeyBatch({}), out);
     EXPECT_TRUE(out.empty());
 }
 
@@ -485,7 +485,7 @@ TEST_F(UniqueKeyProbeTest, FindRowIndexBatchAllAbsentKeysMiss)
     SSTProbeTargetPart target(/*part=*/nullptr, std::make_shared<DeleteBitmap>(), std::move(reader));
     std::vector<std::string_view> views(storage.begin(), storage.end());
     std::vector<std::optional<UInt64>> out(N, 0);
-    target.findRowIndexBatch(views, out);
+    target.findRowIndexBatch(EncodedKeyBatch(views), out);
 
     ASSERT_EQ(out.size(), N);
     for (size_t i = 0; i < N; ++i)
@@ -516,7 +516,7 @@ TEST_F(UniqueKeyProbeTest, InvalidReaderHandleFailsClosed)
     const String e = encodeKey(1);
     std::vector<std::string_view> views{{e.data(), e.size()}};
     std::vector<std::optional<UInt64>> out;
-    EXPECT_ANY_THROW(target->findRowIndexBatch(views, out));
+    EXPECT_ANY_THROW(target->findRowIndexBatch(EncodedKeyBatch(views), out));
 
     auto probe = probeOver({target});
     EXPECT_ANY_THROW(probe.probeBatch(makeKeyBlock({1}), "p0"));
@@ -539,7 +539,7 @@ TEST_F(UniqueKeyProbeTest, CorruptValueSizeFailsClosed)
     const String e = encodeKey(1);
     std::vector<std::string_view> views{{e.data(), e.size()}};
     std::vector<std::optional<UInt64>> out;
-    EXPECT_ANY_THROW(target.findRowIndexBatch(views, out));
+    EXPECT_ANY_THROW(target.findRowIndexBatch(EncodedKeyBatch(views), out));
 }
 
 /// ---------- factory switch ----------
@@ -608,7 +608,7 @@ TEST_F(UniqueKeyProbeTest, DecodedRowOutOfPartBoundsThrows)
     const String e = encodeKey(42);
     std::vector<std::string_view> views{{e.data(), e.size()}};
     std::vector<std::optional<UInt64>> out;
-    EXPECT_ANY_THROW(target.findRowIndexBatch(views, out));
+    EXPECT_ANY_THROW(target.findRowIndexBatch(EncodedKeyBatch(views), out));
 }
 
 /// ---------- single-live-part invariant ----------

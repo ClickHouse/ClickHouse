@@ -35,7 +35,7 @@ constexpr bool isPodLayout()
         return false;
     if constexpr (std::is_same_v<V, DateTime64>)
         return false;
-    if constexpr (std::is_same_v<V, Decimal32> || std::is_same_v<V, Decimal64> || std::is_same_v<V, Decimal128> || std::is_same_v<V, Decimal256>)
+    if constexpr (std::is_same_v<V, Decimal32> || std::is_same_v<V, Decimal64> || std::is_same_v<V, Decimal128> || std::is_same_v<V, Decimal256> || std::is_same_v<V, Decimal512>)
         return false;
     if constexpr (std::is_same_v<V, std::string_view>)
         return false;
@@ -241,6 +241,7 @@ template <> struct UnsignedIntegerOfSize<4> { using Type = UInt32; };
 template <> struct UnsignedIntegerOfSize<8> { using Type = UInt64; };
 template <> struct UnsignedIntegerOfSize<16> { using Type = UInt128; };
 template <> struct UnsignedIntegerOfSize<32> { using Type = UInt256; };
+template <> struct UnsignedIntegerOfSize<64> { using Type = UInt512; };
 
 /// `std::variant` of the types, each of them once.
 template <typename Variant, typename... Types>

@@ -1,0 +1,201 @@
+---
+title: 'ClickHouse 是否支持完美前向保密？'
+sidebarTitle: '完美前向保密'
+slug: /resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy
+description: 'ClickHouse 的每个 TLS 1.3 连接和每个 SSH 会话都具备前向保密性：即使私钥明天被窃取，也无法解密今天记录的流量。本页介绍前向保密的由来、因缺少前向保密而发生的事件，并列出 ClickHouse 提供的保证。'
+doc_type: 'reference'
+date: 2026-12-02
+tags: ['Security and Authentication', 'Concepts', 'Server Admin']
+keywords: ['forward secrecy', 'perfect forward secrecy', 'PFS', 'TLS', 'TLS 1.3', 'ECDHE', 'Diffie-Hellman', 'key exchange', 'Heartbleed', 'Lavabit']
+---
+
+是的。前向保密是指用于加密连接的密钥事后无法被恢复，即使有人获取了服务器的长期私钥也不行。即便有人今天记录下您的加密流量，明年又窃取了服务器私钥，也依然无法读取所记录的内容。
+
+在 ClickHouse 中：
+
+* **每个 TLS 1.3 连接都具备前向保密性。** 无论 ClickHouse 作为服务器还是客户端，默认协商的都是该协议，且 ClickHouse 中没有任何设置可以关闭这一特性。
+* **每个 SSH 会话都具备前向保密性。**
+* **使用当前主流客户端时，TLS 1.2 连接具备前向保密性**，并且只需[一行配置](#make-it-unconditional)即可使其无条件生效。
+* **会话密钥永远不会离开进程。** 它们不会被写入磁盘，并且 OpenSSL 的密钥日志功能在编译时已被移除。
+
+本页其余部分将解释这一概念，讲述因缺少前向保密而发生的事件，然后详细列出相关[保证](#what-clickhouse-guarantees)，并提供用于检查这些保证的命令。
+
+## 基本思路 {#the-idea}
+
+客户端与服务器协商加密会话密钥的方式有两种。
+
+第一种方式是：客户端随机选取一个秘密值，用服务器证书中的公钥加密后发送给服务器。只有服务器能够解密，随后双方都由它派生出会话密钥。这就是 RSA 密钥交换，多年来，互联网上的大部分加密流量都靠它保护。这种方式简单、快速，但有一个容易被忽视的特性：同一个私钥能够解开该服务器建立过的所有会话。任何人只要记录下流量，日后又拿到了这个私钥——无论是通过窃取、软件缺陷还是法院命令——就能解密全部流量，一直追溯到该私钥创建之日。
+
+第二种方式是：双方仅为本次连接各自生成一对全新的密钥，交换其中的公钥部分，再通过 Diffie-Hellman 算法计算出共享密钥。握手完成后，临时私钥随即销毁。服务器的长期私钥只剩下一项作用：对握手进行签名，以证明客户端连接的是正确的服务器。它不再加密任何内容。连接结束后，任何人都无法再推导出该连接的密钥：服务器不能，客户端不能，即使攻击者同时掌握了证书私钥和完整的流量记录也不能。
+
+第二种设计具备前向保密性：已结束对话的保密性，不依赖于任何仍然存在的秘密。
+
+## 简史 {#a-short-history}
+
+这一机制几乎与公钥密码学同样古老。Whitfield Diffie 和 Martin Hellman [于 1976 年](https://doi.org/10.1109/TIT.1976.1055638)发表了以二人名字命名的密钥协商方法。这一属性的名称则出现得更晚：Christoph Günther 于 1989 年提出了“完美前向保密”(perfect forward secrecy) 一词；1992 年，Diffie、Paul van Oorschot 和 Michael Wiener 给出了至今仍被广泛引用的[定义](https://people.scs.carleton.ca/~paulv/papers/sts-final.pdf)：
+
+> 如果长期秘密密钥材料的泄露不会危及此前各次运行中所交换密钥的保密性，则称该经过身份验证的密钥交换协议提供完美前向保密。
+
+“完美”一词属于历史沿用，如今常被省略。
+
+SSL 3.0 早在 1996 年就提供了临时 Diffie-Hellman 加密套件，但几乎无人使用。对当时的服务器而言，额外的计算开销代价高昂，而风险似乎只停留在理论层面：谁会为了将来或许能拿到密钥，而把加密流量记录多年？
+
+这个问题直到十五年后、在经历了数起事件之后才有了答案：
+
+* **2011 年。** Google 于 2011-11-22 为 Gmail 及其他 HTTPS 服务[启用了前向保密](https://security.googleblog.com/2011/11/protecting-data-for-long-term-with.html)，理由是：今天记录下的流量，不应因将来某个密钥泄露而变得可读。
+* **2013 年。** Edward Snowden 披露的文件表明，大规模记录加密流量并非假想：NSA 的规定[允许该机构存储](https://www.propublica.org/article/the-nsas-secret-campaign-to-crack-undermine-internet-encryption)其收集到的任何加密通信。同年 10 月，[SSL Pulse](https://www.ssllabs.com/ssl-pulse/) 发现，最热门的 HTTPS 站点中有 54% 对任何浏览器都不支持前向保密。Twitter 于 11 月启用了前向保密，其他公司随后纷纷跟进。
+* **2018 年。** TLS 1.3 在协议层面彻底解决了这一问题。[RFC 8446](https://www.rfc-editor.org/rfc/rfc8446) 将其列为与 TLS 1.2 的主要区别之一：“静态 RSA 和 Diffie-Hellman 加密套件已被移除；所有基于公钥的密钥交换机制现在都提供前向保密。”同年，SSL Pulse 统计中不支持前向保密的站点比例为 4.5%，到 2025 年已降至 0.2%。
+
+这次移除是有意为之，也曾引发争议。在 TLS 1.3 设计期间，一个金融机构协会[请求 IETF](https://mailarchive.ietf.org/arch/msg/tls/KQIyNhPk8K6jOoe2ScdPZ8E08RE/) 暂缓推出该标准，因为其监控工具需要借助服务器私钥来解密内部流量。IETF 并未让步。后来，另一家标准组织 ETSI 以 ETS 为名发布了一个使用长期密钥的协议变体，而它恰恰因为这一特性被分配了漏洞编号：[CVE-2019-9191](https://www.cve.org/CVERecord?id=CVE-2019-9191)，即“未提供逐会话的前向保密”。ClickHouse 并未实现该协议。
+
+## 缺失时的情况 {#when-it-was-missing}
+
+### 一份密钥管一个月的消息：Enigma，1941 年 {#enigma}
+
+早在这一术语出现之前，德国海军就以印刷密钥表的形式分发 Enigma 密码机的设置，每份密钥表覆盖一个月。1941 年，英国皇家海军先后俘获了两艘携带此类密钥表的气象船：1941-05-07 俘获 München 号，1941-06-28 俘获 Lauenburg 号。凭借缴获的密钥，布莱切利园 (Bletchley Park) [得以实时破译 1941 年 6 月和 7 月的海军通信](https://uboat.net/technical/enigma_breaking.htm)，这是此前从未做到的。一个长期有效、能够解开其保护下所发送全部内容的密钥，恰恰与前向保密背道而驰。
+
+### 截获于 1940 年代，破译持续到 1980 年：Venona {#venona}
+
+1943-02-01，美国陆军启动了一个项目，专门破译经过加密的苏联外交电报。所用的密码体制是一次性密码本，只要使用得当便无法破解，但密码本的制作方重复印制了部分页面。正是这一缺陷，让分析人员得以在此后数十年间，一点点地啃下这批档案。[该项目一直持续到 1980-10-01](https://www.nsa.gov/portals/75/documents/about/cryptologic-heritage/historical-figures-publications/publications/coldwar/venona_story.pdf)，最终至少部分破译了 1940 年至 1948 年间发出的约 3,000 封电报。
+
+Venona 是一个经典例证：有耐心的对手会把密文保存下来，而“现在没人能读懂”并不等于“永远没人能读懂”。
+
+### 一纸法院命令，波及 400,000 个邮箱：Lavabit，2013 年 {#lavabit}
+
+Lavabit 是一家拥有超过 400,000 名用户的电子邮件服务提供商。2013 年夏天，美国政府在调查其中一名用户 (据广泛报道为 Edward Snowden) 时，取得了一项法院命令，要求交出该服务的 TLS 私钥。其创始人 Ladar Levison 起初交出的私钥是一份以 4 磅字号打印的 11 页纸质文件。[法院随即对其实施制裁](https://www.ca4.uscourts.gov/Opinions/Published/134625.P.pdf)：在他以可用形式提供私钥之前，每天罚款 5,000 美元。两天后他照办了，随即关闭了该服务。
+
+这把私钥并非只能打开某一个邮箱，它保护的是所有用户的连接。不仅如此，它还能追溯过去：正如 Moxie Marlinspike 几个月后所[指出的](https://web.archive.org/web/20250823203237/https://www.dailydot.com/unclick/moxie-marlinspike-critique-lavabit/)：“由于 Lavabit 没有优先采用支持 PFS 的 SSL 加密套件，政府本可以利用 Lavabit 的 SSL 私钥回溯解密以往的流量。”
+
+### 泄露私钥的缺陷：Heartbleed，2014 年 {#heartbleed}
+
+2014-04-07，OpenSSL 中的一个缺陷被公开，借助它，互联网上的任何人都能读取存在漏洞的服务器的部分内存片段。四天后，在 [Cloudflare 发起的一次挑战](https://blog.cloudflare.com/the-results-of-the-cloudflare-challenge/) 中，有两人分别独立地用这种方法提取出了服务器的私钥。
+
+对于使用 RSA 密钥交换的服务器而言，这是一场双向的灾难：窃取的私钥既能用来在未来冒充该服务器，也能用来解密过去录下的全部流量。更换证书只能解决前一个问题。用 [该公告](https://heartbleed.com/) 的原话说，这样做“仍会让攻击者过去截获的所有流量面临被解密的风险”。同一页面也给出了补救办法：
+
+> 使用完美前向保密 (PFS) ——遗憾的是它很少被采用，但非常有效——应能保护过去的通信免遭事后解密。
+
+采用前向保密密钥交换的服务器同样必须更换证书，但它们过去的流量依然处于封存状态。Heartbleed 让前向保密从一项建议变成了硬性要求。
+
+### 密钥遭批量窃取：2015 年 SIM 卡大劫案 {#sim-card-heist}
+
+2015 年 2 月，The Intercept 根据泄露的文件[报道](https://theintercept.com/2015/02/19/great-sim-heist/)称，英国情报机构 GCHQ 在 NSA 的协助下侵入了全球最大的 SIM 卡制造商 Gemalto 的网络，复制了存储在 SIM 卡中、同时由移动运营商持有的密钥。Gemalto 承认其网络很可能遭到过入侵，但否认密钥曾被大规模窃取。
+
+手机与移动网络之间的加密正是由这一个长期有效的密钥派生而来，该报道也明确指出了其后果：
+
+> 由于手机通信不使用 PFS，如果某情报机构已经“被动”截获某人的通信长达一年，之后又获取了其永久加密密钥，就能回过头去解密所有这些通信。
+
+### 留有捷径的前向保密：Logjam，2015 年 {#logjam}
+
+如果所有人都在同一个弱群中进行密钥交换，仅靠临时密钥是不够的。2015 年 5 月，题为“Imperfect Forward Secrecy”的 [Logjam](https://weakdh.org/) 论文指出，互联网上的大量服务器共用少数几个 1024 位 Diffie-Hellman 质数，而拥有国家级资源的攻击者只需针对每个质数执行一次计算中代价高昂的部分，之后便能以极低的成本破解单个连接。攻破最常用的那个质数，就能被动窃听排名前一百万的 HTTPS 站点中的 18%；再攻破第二个，则可窃听 66% 的 VPN 服务器和 26% 的 SSH 服务器。
+
+前向保密不仅需要临时密钥，同样需要强参数，这正是现代协议采用椭圆曲线以及至少 2048 位标准化群的原因。
+
+### 其他缺失前向保密的场景 {#other-places}
+
+* 使用 PGP 或 S/MIME 的**加密电子邮件**不具备前向保密性：消息是用收件人的长期私钥加密的。即时通讯则走了另一条路：Off-the-Record Messaging [早在 2004 年](https://otr.cypherpunks.ca/otr-wpes.pdf)就将前向保密列为设计目标，Signal 协议也延续了这一思路。
+* **使用共享密码的 Wi-Fi** (WPA2-Personal) 同样不具备前向保密性：任何知道密码、并录下了某台设备握手过程的人，都能解密该设备的流量。WPA3 则改用了具备前向保密性的握手。
+* **RSA 密钥交换屡遭攻破。** 2017 年 12 月披露的 [ROBOT](https://robotattack.org/) 复活了一种 1998 年针对 TLS 中 RSA 加密的攻击，Facebook 等公司的服务器均未能幸免。作者指出，对于仅支持 RSA 密钥交换的服务器，“攻击者可以被动地录制流量，并在之后将其解密”。
+* **调试工具**清楚地展示了这一点。只要向 Wireshark 提供服务器的私钥，它就[能够解密](https://wiki.wireshark.org/TLS)录制下来的 TLS 会话，但前提是该会话未使用临时密钥交换；而对于 TLS 1.3，则完全无法解密。
+
+## ClickHouse 提供哪些保证 {#what-clickhouse-guarantees}
+
+### TLS 1.3：始终启用 {#tls-13-always}
+
+ClickHouse 会与每个支持 TLS 1.3 的对端协商使用 TLS 1.3。TLS 1.3 中的所有密钥交换都必须使用临时密钥，因此这一特性与配置、加密套件或证书类型无关：
+
+* **每次密钥交换都是临时的。** 默认使用混合算法 `X25519MLKEM768`；如果客户端不支持该混合算法，则使用 X25519 或 NIST 曲线。
+* **证书私钥仅用于对握手进行签名。** 攻击者窃取私钥后，可以在证书被替换之前冒充服务器，但无法解密任何内容。
+* **恢复的会话会重新执行密钥交换。** TLS 1.3 提供一种无需密钥交换即可恢复会话的模式。ClickHouse 作为客户端时不会提供该模式，作为服务器时也不会使用该模式，即使客户端请求也不例外。
+* **早期数据 (0-RTT) 已禁用。** 这是 TLS 1.3 中唯一不具备前向保密性的部分，ClickHouse 不接受此类数据。
+
+ClickHouse 的任何设置都无法改变上述行为。唯一的绕过方式需要刻意为之，且不在 ClickHouse 配置范围内：通过 `OPENSSL_CONF` 环境变量传入一个 OpenSSL 配置文件，并在其中使用 `Options = AllowNoDHEKEX,PreferNoDHEKEX` 启用无密钥交换的会话恢复。请勿这样做。
+
+混合密钥交换还将这一保障延伸至未来。即使没有任何密钥被窃取，传统的前向保密密钥交换仍可能被量子计算机利用录制下来的流量破解。`X25519MLKEM768` 同样能够防御此类攻击，详见 [ClickHouse 是否使用后量子密码学？](/zh/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
+
+### 所有接口，双向适用 {#all-interfaces-both-directions}
+
+服务器的每个 TLS 端口同样如此：HTTPS 接口、原生协议、复制所用的服务器间端口、MySQL 和 PostgreSQL 传输协议、gRPC，以及 ClickHouse Keeper 的客户端端口和 Raft 端口。
+
+ClickHouse 作为客户端时也是如此：包括 `clickhouse-client`、分布式查询和复制中服务器之间的连接，以及发往对象存储和其他外部数据源的出站 HTTPS 连接。
+
+### SSH：始终具备 {#ssh-always}
+
+[SSH 接口](/zh/concepts/features/connect-to-clickhouse/protocols/ssh)在每个会话中都具备前向保密性。服务器提供的所有密钥交换方法均为临时性的，主机密钥仅用于签名。
+
+### 会话密钥仅保存在内存中 {#session-keys-stay-in-memory}
+
+* 临时密钥和会话密钥仅存在于进程内存中，连接关闭后即被丢弃。
+* ClickHouse 绝不会将它们写入磁盘或日志。OpenSSL 的 `SSLKEYLOGFILE` 机制 (其他程序会依据该机制导出会话密钥以便调试) 在编译 ClickHouse 时已被移除，因此设置该变量不会产生任何效果。
+
+### TLS 1.2：搭配当前客户端 {#tls-12}
+
+为兼容旧版客户端，默认情况下仍接受 TLS 1.2。TLS 1.0 和 TLS 1.1 则会被拒绝。
+
+在 TLS 1.2 中，密钥交换是加密套件的一部分。在默认配置下，服务器会选择双方都支持的最强加密套件；若多个套件强度相同，则优先选择采用临时椭圆曲线密钥交换 (ECDHE) 的套件。当前的 TLS 库、驱动程序和浏览器都会在其最强的密码算法中提供 ECDHE，因此它们的连接具备前向保密性。服务器不接受有限域 Diffie-Hellman 套件，也就是 Logjam 攻击所针对的那类套件。
+
+与 TLS 1.3 相比，旧版协议有两处细节更弱：
+
+* **仍可能使用 RSA 密钥交换。** 如果服务器的证书使用 RSA 私钥，而客户端提供的最强套件采用 RSA 密钥交换，则所建立的连接不具备前向保密性。只有当客户端仅提供 RSA 密钥交换，或仅在较弱的密码算法中提供 ECDHE 时，才会出现这种情况。ClickHouse 作为客户端时，会优先提供 ECDHE；若服务器选择 RSA 密钥交换，也会予以接受。
+* **会话恢复会复用密钥。** TLS 1.2 会话可以通过服务器的会话缓存或会话票据恢复，无需重新进行密钥交换。这两者都仅存在于服务器的内存中，即缓存以及用于加密票据的密钥。
+
+以上两点均不适用于 TLS 1.3。
+
+由服务器进行选择，是 `preferServerCiphers` 设置的作用，该设置已在默认配置文件中启用。如果没有该设置，服务器将遵循客户端的偏好顺序。
+
+### 使其无条件生效 {#make-it-unconditional}
+
+要让每个连接都具备前向保密性，无论客户端提供哪些选项，都应只接受 TLS 1.3。请在服务器配置中设置：
+
+```xml
+<clickhouse>
+    <openSSL>
+        <server>
+            <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1,tlsv1_2</disableProtocols>
+        </server>
+        <client>
+            <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1,tlsv1_2</disableProtocols>
+        </client>
+    </openSSL>
+</clickhouse>
+```
+
+`server` 部分涵盖服务器接受的连接，`client` 部分则涵盖服务器主动发起的连接。在 `clickhouse-client` 的配置中，`client` 部分的含义相同。gRPC 端口不读取此设置，也无需读取：它只接受具备前向保密性的加密套件。
+
+如果必须为旧版客户端保留 TLS 1.2，则应改为排除 RSA 密钥交换。以下任一方式均可：
+
+* 在与上文 `disableProtocols` 相同的位置，使用 `<cipherList>ECDHE+AESGCM:ECDHE+CHACHA20</cipherList>` 将 TLS 1.2 的加密套件限制为使用临时密钥的套件。
+* 使用带有 ECDSA 私钥的证书。RSA 密钥交换依赖 RSA 私钥，没有 RSA 私钥便无法进行。
+
+## 前向保密不涵盖的内容 {#what-forward-secrecy-does-not-cover}
+
+* **静态存储状态的数据。** 已存储的数据必须始终可读，因此其密钥必须保留。这类数据依靠密钥本身及密钥轮换来保护：[加密磁盘](/zh/concepts/features/configuration/server-config/storing-data#encrypted-virtual-file-system)支持配置多个密钥，并使用当前密钥写入新数据。
+* **已遭入侵的端点。** 如果攻击者在会话期间控制了服务器或客户端，就能读取明文数据。前向保密保护的是过去，而非现在。
+* **身份模拟。** 私钥一旦被盗，在证书被撤销并替换之前，攻击者仍可在新连接中冒充服务器。
+* **其他链路。** 如果 ClickHouse 前面的 proxy 或负载均衡器终止 TLS，则该链路上的密钥交换由其自身的配置决定。
+
+## 检查方法 {#how-to-check}
+
+使用 `openssl s_client` 建立连接，查看所用的协议和密钥交换方式：
+
+```bash
+openssl s_client -connect clickhouse.example.com:9440 -brief </dev/null
+```
+
+```text
+CONNECTION ESTABLISHED
+Protocol version: TLSv1.3
+Ciphersuite: TLS_AES_256_GCM_SHA384
+Peer certificate: CN=clickhouse.example.com
+Hash used: SHA256
+Signature type: rsa_pss_rsae_sha256
+Verification: OK
+Negotiated TLS1.3 group: X25519MLKEM768
+```
+
+只要显示 `Protocol version: TLSv1.3`，即可确认该连接具备前向保密性。如果使用 TLS 1.2，则可通过加密套件判断：名称以 `ECDHE` 开头的加密套件具备前向保密性。
+
+在[将前向保密设为无条件启用](#make-it-unconditional)之后，如需检查服务器是否会拒绝 RSA 密钥交换，请显式请求该交换方式。此时握手应当失败：
+
+```bash
+openssl s_client -connect clickhouse.example.com:9440 -tls1_2 -cipher AES256-GCM-SHA384 </dev/null
+```

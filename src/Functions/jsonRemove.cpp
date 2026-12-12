@@ -618,7 +618,7 @@ public:
         };
         FunctionArgumentDescriptor path_arg{"path", string_validator, nullptr, "String"};
         validateFunctionArgumentsWithVariadics(*this, arguments, mandatory_args, path_arg);
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

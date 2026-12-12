@@ -193,6 +193,7 @@ static void registerStorageAzure(StorageFactory & factory)
         .supports_sort_order = true, // for partition by
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::AZURE,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
     },
     Documentation{
@@ -832,6 +833,7 @@ ENGINE = S3('https://my-bucket.s3.amazonaws.com/data/*.csv', extra_credentials(r
         .supports_sort_order = true, // for partition by
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::S3,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
     },
     Documentation{
@@ -877,6 +879,7 @@ static void registerStorageHDFS(StorageFactory & factory)
         .supports_sort_order = true, // for partition by
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::HDFS,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
     },
     Documentation{
@@ -1249,6 +1252,7 @@ void registerStorageIceberg(StorageFactory & factory)
             .supports_schema_inference = true,
             /// This source access type is probably a bug which was overlooked and we do not know how to fix it simply, so we keep it as it is.
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -1383,7 +1387,7 @@ ClickHouse supports partition pruning during SELECT queries for Iceberg tables, 
 
 Enable `allow_insert_into_iceberg` to use this operation.
 
-The operation is supported only for Iceberg `format-version` 2 tables with a single, non-evolved partition spec. Each manifest containing the selected partition must contain no files from other partitions. If a manifest is shared by the selected partition and another partition, the operation fails without changing the table. With `iceberg_insert_single_manifest_for_all_partitions` enabled, each insert stream of an `INSERT` writes the files of all partitions it received into one manifest (exactly one manifest per `INSERT` with `max_insert_threads = 1`), so a partition written by the same `INSERT` as other partitions cannot be dropped. The operation also rejects affected manifests containing equality-delete files.
+The operation is supported only for Iceberg `format-version` 2 tables with a single, non-evolved partition spec. A data manifest that also contains files of other partitions, for example a manifest merged on `INSERT` or written with `iceberg_insert_single_manifest_for_all_partitions` enabled, is rewritten without the files of the dropped partition. If such a manifest cannot be rewritten (its data files are encrypted with per-file `key_metadata`, it holds partition values ClickHouse cannot write, or its schema has no `schema-id` and is not a schema of the table metadata), the operation fails with a `NOT_IMPLEMENTED` exception without changing the table. The operation also rejects affected manifests containing equality-delete files, and delete manifests that also contain files of other partitions.
 
 The partition value follows the same rules as for `MergeTree`. For a single-column partition, pass a scalar literal; for a multi-column partition, pass a tuple of values:
 
@@ -1424,6 +1428,13 @@ This produces a new snapshot (a `replace` operation) that references the same da
 - `OPTIMIZE TABLE ... MANIFEST` is supported only for Iceberg tables. Running it against any other table engine throws an exception.
 - `OPTIMIZE TABLE ... MANIFEST` is supported only for Iceberg format-version 2 tables. Running it against a format-version 1 table throws an exception, and so does running it against a format-version 3 table, because the v3 row-lineage `first_row_id` metadata is not yet round-tripped through the manifest rewrite.
 - `OPTIMIZE TABLE ... MANIFEST` is not supported for encrypted Iceberg tables whose data files contain per-file `key_metadata`. Preserving this encryption metadata across a manifest rewrite is not yet implemented, so the statement throws a `NOT_IMPLEMENTED` exception.
+
+### Merge of manifest files on insert {#manifest-merge-on-insert}
+
+Every `INSERT` adds new manifest files to the table, so without compaction their number grows with the number of inserts. Like other Iceberg writers, `INSERT` merges the small manifest files of the current snapshot as part of the same commit. No experimental setting is needed, and no separate snapshot is created: the new `append` snapshot lists the same data files, so only the manifest layer is rearranged. The merge is done only for Iceberg format-version 2 tables, and the `iceberg_insert_merge_manifests` setting (enabled by default) turns it off. It has two steps:
+
+- The new manifest file of a partition takes over the entries of the newest manifest files of the same single partition, up to `iceberg_insert_manifest_target_size_bytes` bytes of them, once there are at least `iceberg_insert_manifest_min_count_to_merge` (default `20`) manifest files of the partition together with the new one. Only manifest files with the partition spec, the schema and the file format of the insert are merged this way, and not with `iceberg_insert_single_manifest_for_all_partitions` enabled.
+- The small data manifest files that are left, whatever their partitions, partition specs and schemas, are merged into fewer, larger ones when the new snapshot would have more of them than the table property `commit.manifest.min-count-to-merge`, or, when the property is not set, the `iceberg_manifest_min_count_to_compact` setting (default `100`). A manifest file merged this way spans partitions and holds up to the number of entries that fit in the table property `commit.manifest.target-size-bytes` (default 8 MiB). A data manifest file counts as small when it holds less than half of that; larger ones are kept as they are, and so are manifest files with encrypted data files or with partition values ClickHouse cannot write. Setting the table property `commit.manifest-merge.enabled` to `false` disables this step.
 
 ## Processing of tables with deleted rows {#deleted-rows}
 
@@ -1725,6 +1736,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             .supports_sort_order = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -1766,6 +1778,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             .supports_sort_order = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::AZURE,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -1788,6 +1801,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             .supports_sort_order = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::HDFS,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -1828,6 +1842,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             .supports_sort_order = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::FILE,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -1917,6 +1932,7 @@ void registerStoragePaimon(StorageFactory & factory)
             /// StorageFactory registration mechanism to support dynamic / deferred
             /// access-type resolution.
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2236,10 +2252,10 @@ The `Paimon` table engine auto-detects the storage backend from the `disk` setti
 |DOUBLE     |Float64      |
 |STRING,VARCHAR,BYTES,VARBINARY     |String      |
 |DATE     |Date32      |
-|TIME(p),TIME     |Time('UTC')      |
-|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64      |
-|TIMESTAMP(p)     |DateTime64('UTC')      |
-|CHAR     |FixedString(1)      |
+|TIME(p),TIME     |Int64      |
+|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64(p)      |
+|TIMESTAMP(p)     |DateTime64(p, 'UTC')      |
+|CHAR(n)     |FixedString(n)      |
 |BINARY(n)     |FixedString(n)      |
 |DECIMAL(P,S)     |Decimal(P,S)      |
 |ARRAY     |Array      |
@@ -2307,6 +2323,7 @@ Data types supported in Paimon partition keys:
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2356,6 +2373,7 @@ Data types supported in Paimon partition keys:
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::AZURE,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2382,6 +2400,7 @@ Data types supported in Paimon partition keys:
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::HDFS,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2430,6 +2449,7 @@ Data types supported in Paimon partition keys:
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::FILE,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2488,6 +2508,7 @@ void registerStorageDeltaLake(StorageFactory & factory)
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2698,6 +2719,7 @@ The `DeltaLake` table engine and table function support data caching, the same a
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2738,6 +2760,7 @@ The `DeltaLake` table engine and table function support data caching, the same a
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::AZURE,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2778,6 +2801,7 @@ The `DeltaLake` table engine and table function support data caching, the same a
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::FILE,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2804,6 +2828,7 @@ void registerStorageHudi(StorageFactory & factory)
             .supports_settings = false,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{

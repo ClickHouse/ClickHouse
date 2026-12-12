@@ -82,12 +82,14 @@ Byte 1: data = 0x02, continuation = 0 → accumulator = (0x02 << 7) | 0x2C = 300
 | UInt64  | 8   | 小端序              |
 | UInt128 | 16  | 小端序              |
 | UInt256 | 32  | 小端序              |
+| UInt512 | 64  | 小端序              |
 | Int8    | 1   | 原始字节，二进制补码       |
 | Int16   | 2   | 小端序，二进制补码        |
 | Int32   | 4   | 小端序，二进制补码        |
 | Int64   | 8   | 小端序，二进制补码        |
 | Int128  | 16  | 小端序，二进制补码        |
 | Int256  | 32  | 小端序，二进制补码        |
+| Int512  | 64  | 小端序，二进制补码        |
 | Float32 | 4   | IEEE 754 单精度，小端序 |
 | Float64 | 8   | IEEE 754 双精度，小端序 |
 
@@ -245,15 +247,40 @@ BlockInfo 由一系列字段组成，每个字段前面都有一个 VarUInt 类�
 **发送到服务器的块中的 kind。** 所有非默认 kind 都具有方向性：它们只会出现在服务器发送的结果块中。
 发送到服务器的块 (包括插入数据、`input` 表函数的数据、外部表数据和标量，无论来自客户端还是其他服务器) 只携带 `DEFAULT` 栈：发送方会在发送前将列转换为完整列；若此类块中出现任何其他 kind，服务器都会以 `INCORRECT_DATA` 拒绝。
 
-### Block 变体 {#block-variants}
+### 数据块变体 {#block-variants}
 
-所有 Data 家族的数据包都使用相同的 Block 传输格式。各变体之间的区别仅在于列数和行数：
+所有 Data 家族的数据包都使用相同的数据块传输格式。各变体之间的区别仅在于列数和行数：
 
-| 变体  | num&#95;columns | num&#95;rows | 用途                           |
-| --- | --------------- | ------------ | ---------------------------- |
-| 头部块 | N &gt; 0        | 0            | 声明结果 schema (列名 + 类型) 。      |
-| 结果块 | N &gt; 0        | M &gt; 0     | 实际的结果行。                      |
-| 空块  | 0               | 0            | 哨兵标记：在客户端表示输入结束，在服务器端用作边界标记。 |
+| 变体   | num&#95;columns | num&#95;rows | 用途                                                                                             |
+| ---- | --------------- | ------------ | ---------------------------------------------------------------------------------------------- |
+| 头部数据块  | N &gt; 0        | 0            | 声明结果的 schema (列名 + 类型) 。                                                                       |
+| 结果数据块  | N &gt; 0        | M &gt; 0     | 实际的结果行。                                                                                        |
+| 空数据块   | 0               | 0            | 哨兵标记：在客户端表示输入结束；在服务端作为边界标记。                                                                    |
+| 无列行数据块 | 0               | M &gt; 0     | 不携带任何值的行：结果仅为行的数量。在修订版本 `54498` 及以上写入 (`DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT`) 。 |
+
+`num_rows` 的写入独立于 `num_columns`，因此一个数据块可以声明行数，却完全不携带任何
+列。这并不矛盾：查询可以只向服务器请求行数，而不请求其他任何内容
+(例如 `SELECT count() OVER () FROM distributed_table WHERE x > 0` 中由各分片计算的部分，
+其中窗口函数在发起服务器上求值，且不接受任何参数) ，此时结果中的每一行
+都不包含任何值。读取器必须从 `num_rows` 获取此类数据块的行数：由于没有可供计数的列，
+行数没有其他来源，也无法从 (空的) 载荷中恢复。既然
+行数就是全部内容，`num_rows > 0` 的无列数据块便不携带任何列条目，这与
+其他 `num_columns = 0` 的变体完全一致。
+
+此类行只存在于中间结果中：到了 `Complete` 阶段，结果总是包含列。因此，
+该变体仅在以 `Complete` 之前的阶段发送的查询结果中有效。在其他任何位置，
+即 `Complete` 查询的结果、客户端发送给服务器的数据，以及 `Log` 和
+`ProfileEvents` 数据包中，读取器在任何修订版本下都会将其视为格式错误的数据 (`INCORRECT_DATA`) ，因此
+普通结果的消费者绝不会收到有行无列的数据块。
+
+低于修订版本 `54498` 的读取器会拒绝该变体 (`INCORRECT_DATA`) ，因此写入器只有在
+协商确定的修订版本不低于该值时才会发出它。低于该版本时，写入器会报错
+(`NOT_IMPLEMENTED`) 并拒绝此类数据块，而不会写入一个丢失行信息的空数据块；期望得到无列结果的发起服务器
+也会以同样方式拒绝修订版本低于该值的对端。写入器的错误会先于任何数据到达，因此以
+`skip_unavailable_shards_mode = 'unavailable_or_exception_before_processing'` 运行的旧版发起服务器会像对待其他
+在处理前失败的分片一样处理它：按该模式的要求跳过该分片，并记录错误。这同样确保了
+以修订版本 `0` 写入的 `Native` 文件中不会出现该变体；在这类文件中，声明了行数却没有
+列，依然意味着数据流已截断或已损坏。
 
 ### 字节级示例 {#byte-level-examples}
 
@@ -326,13 +353,14 @@ BlockInfo 由一系列字段组成，每个字段前面都有一个 VarUInt 类�
 | 线上传输中的 `LowCardinality`                    | `DBMS_MIN_REVISION_WITH_LOW_CARDINALITY_TYPE`                      | `54405` | 特殊情况——**不**遵循简单的“低于阈值即生效”规则。仅当修订版本*非零*且低于 `54405`，或另行强制剥离时，`LowCardinality(T)` 才会被剥离为基本类型 `T`。修订版本为 `0` 时会保留该类型。参见下方说明。                                                                                                                                                                                                                                                                                                                         |
 | V2 `Dynamic` / `JSON` 序列化                  | `DBMS_MIN_REVISION_WITH_V2_DYNAMIC_AND_JSON_SERIALIZATION`         | `54473` | `Dynamic` 和 `JSON`/`Object` 使用 V1 序列化 (带 `max_dynamic_*` 参数) ，而非 V2。                                                                                                                                                                                                                                                                                                                                                                            |
 | 偏移量 `String` 序列化                           | `DBMS_MIN_REVISION_WITH_STRING_WITH_SIZE_STREAM_SERIALIZATION`     | `54492` | 低于阈值时，`String` 列数据使用逐值布局 (每行一个 `VarUInt` 长度前缀 + 原始字节) ，而非[偏移量布局](#string-type) (先是以 `UInt64` 表示的累计字节偏移量，然后是拼接在一起的全部数据) 。该控制完全取决于修订版本，没有逐列的线上传输标记。达到或高于阈值时，偏移量布局同样适用于嵌套在复合类型 (`Array`、`Nullable`、`Map`、`Tuple`、`Variant`、`Dynamic`、`JSON`) 中的 `String`，但**不**适用于 `LowCardinality` 列的字典：`LowCardinality` 字典始终以默认嵌套序列化写入，因此其 `String` 值仍采用逐值布局 (包括 `LowCardinality(String)` 和 `LowCardinality(Nullable(String))`) 。`Buffers` 格式不属于协议的一部分，始终使用逐值布局。 |
+| 无列数据块的行数                                   | `DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT`               | `54498` | 不含任何列的块始终声明 `num_rows = 0`，因此无法发送不携带任何值的行 (参见[块变体](#block-variants)) 。当修订版本低于该阈值时，若读取器未获得 header，会将 `num_columns = 0` 且 `num_rows > 0` 的情况视为数据损坏，并引发 `INCORRECT_DATA`。                                                                                                                                                                                                                                                                          |
 | 聚合函数版本控制                                   | `DBMS_MIN_REVISION_WITH_AGGREGATE_FUNCTIONS_VERSIONING`            | `54452` | 写入 `AggregateFunction` 状态时不内嵌版本号。                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `quantileDeterministic` 状态中的 `skip_degree` | `DBMS_MIN_REVISION_WITH_QUANTILE_DETERMINISTIC_SKIP_DEGREE`        | `54491` | `AggregateFunction(quantileDeterministic, ...)` 状态 (以及同一函数的 `quantiles`/`median` 写法) 以状态版本 `0` 写入，不含末尾的 `UInt8 skip_degree`。参见[类型别名](#type-aliases)下的说明。                                                                                                                                                                                                                                                                                        |
 | `uniq` 状态中的 64 位哈希样本                       | `DBMS_MIN_REVISION_WITH_UNIQ_STATE_VERSION_1`                      | `54493` | `AggregateFunction(uniq, ...)` 状态以状态版本 `0` 写入：既没有开头的标志字节，也没有末尾的 64 位哈希样本。参见[类型别名](#type-aliases)下的说明。                                                                                                                                                                                                                                                                                                                                           |
 | 版本化的 `-Merge` 状态                           | `DBMS_MIN_REVISION_WITH_MERGE_COMBINATOR_STATE_VERSION`            | `54494` | `-Merge` 函数自身的状态 (而非其所合并的状态) 以版本 `0` 写入；当其类型中未写明版本时，也按版本 `0` 读取。例如，对于分布式的 `quantileDeterministicMerge(state)`，分片发送的是 `AggregateFunction(quantileDeterministicMerge, AggregateFunction(1, quantileDeterministic, UInt64, UInt64))`：载荷遵循外层 `AggregateFunction` 的版本 (此处为 `0`) ，因此不含末尾的 `skip_degree`。其中的 `1` 属于参数类型，不适用于该载荷。参见[类型别名](#type-aliases)下的说明。                                                                                           |
 | `BlockInfo` 中的 `out_of_order_buckets`      | `DBMS_MIN_REVISION_WITH_OUT_OF_ORDER_BUCKETS_IN_AGGREGATION`       | `54480` | 不写入 `BlockInfo` 字段 ID `3` (参见 [BlockInfo](#blockinfo)) 。                                                                                                                                                                                                                                                                                                                                                                                        |
 | 并行块封送 (`DETACHED`)                         | `DBMS_MIN_REVISON_WITH_PARALLEL_BLOCK_MARSHALLING`                 | `54478` | 列不会被包装在 `ColumnBLOB` 中；也不会出现 `DETACHED` / `DETACHED_OVER_SPARSE` 类别 (参见 [kind&#95;stack](#kind-stack-and-sparse-encoding)) 。                                                                                                                                                                                                                                                                                                                    |
-| `DateTime(tz)` 类型参数                        | `DBMS_MIN_REVISION_WITH_TIME_ZONE_PARAMETER_IN_DATETIME_DATA_TYPE` | `54337` | 时区参数会从 `type` 字符串中去除——`DateTime('UTC')` 仅声明为 `DateTime`。                                                                                                                                                                                                                                                                                                                                                                                        |
+| `DateTime(tz)` 类型参数                        | `DBMS_MIN_REVISION_WITH_TIME_ZONE_PARAMETER_IN_DATETIME_DATA_TYPE` | `54337` | 时区参数会从 `type` 字符串中删除——`DateTime('UTC')` 会被声明为不带参数的 `DateTime`。                                                                                                                                                                                                                                                                                                                                                                                  |
 
 因此，对几乎所有内容而言，修订版本 `0` 都是最保守的编码方式：流中没有 `BlockInfo`，没有 `has_custom_serialization` 字节，`Dynamic`/`JSON` 使用 V1，没有聚合函数版本，`DateTime` 以裸类型出现且去掉了时区参数。聚合函数*状态*版本是修订版本 `0` 下的例外：此时没有可据以推导版本的对端——流由其生成方自行写入并读回 (例如 `StripeLog` 数据文件、`Set`/`Join` 备份、`Native` 格式文件) ——因此写入器会保留类型上固定的版本 (并照常在类型字符串中写明) ，而不会将状态降级到版本 `0`；只有未固定版本的类型才会以版本 `0` 写入。
 
@@ -405,43 +433,45 @@ BlockInfo 由一系列字段组成，每个字段前面都有一个 VarUInt 类�
 
 每个值占用固定数量的字节。包含 `M` 行的列在线上传输时恰好占用 `bytes_per_row × M` 字节，各值依次紧密拼接，中间没有分隔符，也没有填充。
 
-| 类型字符串               | 每个值的字节数         | 逻辑值                                                                          | 传输编码                                             |
-| ------------------- | --------------- | ---------------------------------------------------------------------------- | ------------------------------------------------ |
-| `UInt8`             | 1               | 无符号 8 位整数                                                                    | 原始字节                                             |
-| `UInt16`            | 2               | 无符号 16 位整数                                                                   | 小端序                                              |
-| `UInt32`            | 4               | 无符号 32 位整数                                                                   | 小端序                                              |
-| `UInt64`            | 8               | 无符号 64 位整数                                                                   | 小端序                                              |
-| `UInt128`           | 16              | 无符号 128 位整数                                                                  | 小端序                                              |
-| `UInt256`           | 32              | 无符号 256 位整数                                                                  | 小端序                                              |
-| `Int8`              | 1               | 有符号 8 位整数，二进制补码                                                              | 原始字节                                             |
-| `Int16`             | 2               | 有符号 16 位整数，二进制补码                                                             | 小端序                                              |
-| `Int32`             | 4               | 有符号 32 位整数，二进制补码                                                             | 小端序                                              |
-| `Int64`             | 8               | 有符号 64 位整数，二进制补码                                                             | 小端序                                              |
-| `Int128`            | 16              | 有符号 128 位整数，二进制补码                                                            | 小端序                                              |
-| `Int256`            | 32              | 有符号 256 位整数，二进制补码                                                            | 小端序                                              |
-| `Float32`           | 4               | IEEE 754 单精度                                                                 | 小端序                                              |
-| `Float64`           | 8               | IEEE 754 双精度                                                                 | 小端序                                              |
-| `BFloat16`          | 2               | IEEE 754 `Float32` 的高 16 位                                                   | 小端序                                              |
-| `Bool`              | 1               | `0x00` = false，`0x01` = true                                                 | 原始字节                                             |
-| `Date`              | 2               | 自 `1970-01-01` 起的天数                                                          | 小端序 UInt16                                       |
-| `Date32`            | 4               | 自 `1970-01-01` 起的天数 (有符号，可表示 1970 年之前的日期)                                    | 小端序 Int32                                        |
-| `DateTime`          | 4               | 以秒为单位的 Unix 时间戳                                                              | 小端序 UInt32                                       |
-| `DateTime(tz)`      | 4               | 与 `DateTime` 相同；时区仅作为元数据                                                     | 小端序 UInt32                                       |
-| `DateTime64(s)`     | 8               | 标度为 `s` 的 tick 数 (自纪元起经过的 10^-s 秒数)                                          | 小端序 Int64                                        |
-| `DateTime64(s, tz)` | 8               | 与 `DateTime64(s)` 相同；时区仅作为元数据                                                | 小端序 Int64                                        |
-| `Time`              | 4               | 以秒为单位的有符号时钟时长                                                                | 小端序 Int32                                        |
-| `Time64(s)`         | 8               | 以标度 `s` 的 tick 为单位的有符号时钟时长                                                   | 小端序 Int64                                        |
-| `Interval<Unit>`    | 8               | 有符号计数；单位记录在类型字符串中                                                            | 小端序 Int64                                        |
-| `UUID`              | 16              | 128 位标识符                                                                     | 拆分为两个小端序 UInt64 半部分，分别进行字节交换 (参见 [UUID](#uuid))  |
-| `IPv4`              | 4               | IPv4 地址                                                                      | 小端序 UInt32                                       |
-| `IPv6`              | 16              | IPv6 地址                                                                      | 网络字节序，不做字节交换                                     |
-| `Enum8`             | 1               | 有符号 8 位整数 (枚举值索引)                                                            | 原始字节                                             |
-| `Enum16`            | 2               | 有符号 16 位整数 (枚举值索引)                                                           | 小端序                                              |
-| `Decimal(P, S)`     | 4 / 8 / 16 / 32 | 以有符号整数存储的 `value × 10^S`；宽度取决于 P (≤9 → 4 B，≤18 → 8 B，≤38 → 16 B，≤76 → 32 B)  | 小端序有符号整数                                         |
+| 类型字符串               | 每个值的字节数              | 逻辑值                                                                                     | 传输编码                                            |
+| ------------------- | -------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `UInt8`             | 1                    | 无符号 8 位整数                                                                               | 原始字节                                            |
+| `UInt16`            | 2                    | 无符号 16 位整数                                                                              | 小端序                                             |
+| `UInt32`            | 4                    | 无符号 32 位整数                                                                              | 小端序                                             |
+| `UInt64`            | 8                    | 无符号 64 位整数                                                                              | 小端序                                             |
+| `UInt128`           | 16                   | 无符号 128 位整数                                                                             | 小端序                                             |
+| `UInt256`           | 32                   | 无符号 256 位整数                                                                             | 小端序                                             |
+| `UInt512`           | 64                   | 无符号 512 位整数                                                                             | 小端序                                             |
+| `Int8`              | 1                    | 有符号 8 位整数，二进制补码                                                                         | 原始字节                                            |
+| `Int16`             | 2                    | 有符号 16 位整数，二进制补码                                                                        | 小端序                                             |
+| `Int32`             | 4                    | 有符号 32 位整数，二进制补码                                                                        | 小端序                                             |
+| `Int64`             | 8                    | 有符号 64 位整数，二进制补码                                                                        | 小端序                                             |
+| `Int128`            | 16                   | 有符号 128 位整数，二进制补码                                                                       | 小端序                                             |
+| `Int256`            | 32                   | 有符号 256 位整数，二进制补码                                                                       | 小端序                                             |
+| `Int512`            | 64                   | 有符号 512 位整数，二进制补码                                                                       | 小端序                                             |
+| `Float32`           | 4                    | IEEE 754 单精度                                                                            | 小端序                                             |
+| `Float64`           | 8                    | IEEE 754 双精度                                                                            | 小端序                                             |
+| `BFloat16`          | 2                    | IEEE 754 `Float32` 的高 16 位                                                              | 小端序                                             |
+| `Bool`              | 1                    | `0x00` = false，`0x01` = true                                                            | 原始字节                                            |
+| `Date`              | 2                    | 自 `1970-01-01` 起的天数                                                                     | 小端序 UInt16                                      |
+| `Date32`            | 4                    | 自 `1970-01-01` 起的天数 (有符号，可表示 1970 年之前的日期)                                               | 小端序 Int32                                       |
+| `DateTime`          | 4                    | 以秒为单位的 Unix 时间戳                                                                         | 小端序 UInt32                                      |
+| `DateTime(tz)`      | 4                    | 与 `DateTime` 相同；时区仅作为元数据                                                                | 小端序 UInt32                                      |
+| `DateTime64(s)`     | 8                    | 标度为 `s` 的 tick 数 (自纪元起经过的 10^-s 秒数)                                                     | 小端序 Int64                                       |
+| `DateTime64(s, tz)` | 8                    | 与 `DateTime64(s)` 相同；时区仅作为元数据                                                           | 小端序 Int64                                       |
+| `Time`              | 4                    | 以秒为单位的有符号时钟时长                                                                           | 小端序 Int32                                       |
+| `Time64(s)`         | 8                    | 以标度 `s` 的 tick 为单位的有符号时钟时长                                                              | 小端序 Int64                                       |
+| `Interval<Unit>`    | 8                    | 有符号计数；单位记录在类型字符串中                                                                       | 小端序 Int64                                       |
+| `UUID`              | 16                   | 128 位标识符                                                                                | 拆分为两个小端序 UInt64 半部分，分别进行字节交换 (参见 [UUID](#uuid)) |
+| `IPv4`              | 4                    | IPv4 地址                                                                                 | 小端序 UInt32                                      |
+| `IPv6`              | 16                   | IPv6 地址                                                                                 | 网络字节序，不做字节交换                                    |
+| `Enum8`             | 1                    | 有符号 8 位整数 (枚举值索引)                                                                       | 原始字节                                            |
+| `Enum16`            | 2                    | 有符号 16 位整数 (枚举值索引)                                                                      | 小端序                                             |
+| `Decimal(P, S)`     | 4 / 8 / 16 / 32 / 64 | 以有符号整数存储的 `value × 10^S`；宽度取决于 P (≤9 → 4 B，≤18 → 8 B，≤38 → 16 B，≤76 → 32 B，≤153 → 64 B) | 小端序有符号整数                                        |
 
 #### 整数类型 {#integer-types}
 
-`UInt8`–`UInt256` 和 `Int8`–`Int256` 直接以二进制形式编码整数值。解码器读取 `bytes_per_row × num_rows` 个字节，并按照对应类型进行解析。
+`UInt8`–`UInt512` 和 `Int8`–`Int512` 直接以二进制形式编码整数值。解码器读取 `bytes_per_row × num_rows` 个字节，并按照对应类型进行解析。
 
 例如，一个存储 `[1, 256, 65536]` 的 `UInt32` 列：
 
@@ -653,16 +683,17 @@ Enum16('a' = 1, 'b' = 30000)
 
 按 10 的幂缩放的有符号整数。整数的字节宽度由**精度** `P` 隐式决定；**标度** `S` 即负指数 (小数点后的位数) 。两者均包含在类型字符串中。
 
-| 精度 (P)      | 底层整数   | 字节数 |
-| ----------- | ------ | --- |
-| 1 ≤ P ≤ 9   | Int32  | 4   |
-| 10 ≤ P ≤ 18 | Int64  | 8   |
-| 19 ≤ P ≤ 38 | Int128 | 16  |
-| 39 ≤ P ≤ 76 | Int256 | 32  |
+| 精度 (P)       | 底层整数   | 字节数 |
+| ------------ | ------ | --- |
+| 1 ≤ P ≤ 9    | Int32  | 4   |
+| 10 ≤ P ≤ 18  | Int64  | 8   |
+| 19 ≤ P ≤ 38  | Int128 | 16  |
+| 39 ≤ P ≤ 76  | Int256 | 32  |
+| 77 ≤ P ≤ 153 | Int512 | 64  |
 
 传输编码为底层整数的小端序二进制补码表示，对应的逻辑十进制值为 `wire_integer × 10^(-S)`。
 
-无论类型以何种方式声明，ClickHouse 始终输出 `Decimal(P, S)`。`Decimal32(S)`、`Decimal64(S)` 等在线上传输时均会规范化为 `Decimal(P, S)` (其中 `P` 取该宽度的自然最大值：9、18、38、76) 。因此，解码器只需识别 `Decimal(P, S)`，即可覆盖服务器输出的所有写法。
+无论类型以何种方式声明，ClickHouse 始终输出 `Decimal(P, S)`。`Decimal32(S)`、`Decimal64(S)` 等在线上传输时均会规范化为 `Decimal(P, S)` (其中 `P` 取该宽度的自然最大值：9、18、38、76、153) 。因此，解码器只需识别 `Decimal(P, S)`，即可覆盖服务器输出的所有写法。
 
 `Decimal(9, 4)` 类型的值 `123.4567` → 底层整数 `1234567`：
 
@@ -1459,23 +1490,26 @@ ClickHouse 可以使用一种内部帧格式压缩 `Native` 流中的列数据�
 
 方法字节还用于标识[列级编解码器](/zh/reference/statements/create/table/codec)。这些编解码器在 MergeTree 磁盘路径上按列应用，而不是作用于整流帧信息；但 `decompress=1` HTTP 输入路径会从每个帧的方法字节中读取编解码器，因此这些字节中的任何一个都可能合法地出现在输入中。所以，符合规范的解码器必须能够识别整个已分配的取值空间，遇到未实现的字节时应直接拒绝，而不是错误地解析请求正文。这些编解码器的请求正文格式各不相同，不在本通用帧约定的范围内：
 
-| 字节     | 方法                                                 |
-| ------ | -------------------------------------------------- |
-| `0x91` | `Multiple` (一种复合编解码器，包装一系列嵌套编解码器)                  |
-| `0x92` | `Delta`                                            |
-| `0x93` | `T64`                                              |
-| `0x94` | `DoubleDelta`                                      |
-| `0x95` | `Gorilla`                                          |
-| `0x96` | `AES_128_GCM_SIV` (加密)                             |
-| `0x97` | `AES_256_GCM_SIV` (加密)                             |
-| `0x98` | `FPC`                                              |
-| `0x9a` | `GCD`                                              |
-| `0x9c` | `ALP`                                              |
-| `0x9d` | `SZ3`                                              |
-| `0x9e` | `Quantized`                                        |
-| `0x9f` | `ZXC`                                              |
+| 字节     | 方法                                                          |
+| ------ | ----------------------------------------------------------- |
+| `0x91` | `Multiple` (一种复合编解码器，包装一系列嵌套编解码器)                           |
+| `0x92` | `Delta`                                                     |
+| `0x93` | `T64`                                                       |
+| `0x94` | `DoubleDelta`                                               |
+| `0x95` | `Gorilla`                                                   |
+| `0x96` | `AES_128_GCM_SIV` (加密)                                      |
+| `0x97` | `AES_256_GCM_SIV` (加密)                                      |
+| `0x98` | `FPC`                                                       |
+| `0x9a` | `GCD`                                                       |
+| `0x9c` | `ALP`                                                       |
+| `0x9d` | `SZ3`                                                       |
+| `0x9e` | `Quantized`                                                 |
+| `0x9f` | `ZXC`                                                       |
 | `0xa0` | `PCO` (参见[per-column 编解码器帧](#per-column-codec-frames))      |
 | `0xa1` | `GDeflate` (参见[per-column 编解码器帧](#per-column-codec-frames)) |
+| `0xa2` | `Wallaby`                                                   |
+| `0xa3` | `MinLZ`                                                     |
+| `0xa4` | `MISA77`                                                    |
 
 `DoubleDelta` (`0x94`) 以 MSB 优先的前缀/符号/幅值位存储二阶差值。基于字的解码会保留这种编码、元素数量以及末字节填充。
 
@@ -1485,13 +1519,19 @@ ClickHouse 可以使用一种内部帧格式压缩 `Native` 流中的列数据�
 
 `0x9d` (`SZ3`) 是一种 **Experimental** 的误差有界*有损*编解码器，适用于 `Float32`、`Float64` 以及由这些类型构成的 `Array`。只有启用 `enable_sz3_codec` 设置后，才能使用 `CODEC(SZ3)` 创建表；但解压时始终接受该方法字节，以确保先前写入的数据仍可读取。
 
-`0x9e` (`Quantized`) 是一种 **Experimental** 的列编解码器，适用于稠密向量列 (`Array(Float32)` 及类似类型) 。与 `NONE` 一样，它采用直通方式，全精度请求正文按原样存储；但启用它后会附加一种序列化方式，额外写入一个紧凑的量化伴随流，用于加速向量搜索。只有启用 `enable_quantized_codec` 设置后，才能使用 `CODEC(Quantized(...))` 创建表，而解压时始终接受该方法字节。
+`0x9e` (`Quantized`) 是一种 **Experimental** 的列编解码器，适用于稠密向量列 (`Array(Float32)` 及类似类型) 。与 `NONE` 一样，它采用直通方式，全精度请求正文按原样存储；但启用它后会附加一种序列化方式，额外写入一个紧凑的量化伴随 stream，用于加速向量搜索。只有启用 `enable_quantized_codec` 设置后，才能使用 `CODEC(Quantized(...))` 创建表，而解压时始终接受该方法字节。
 
 `0x9f` (`ZXC`) 是一种 **beta** 的非对称 LZ 编解码器：压缩较慢，但解压极快，压缩率介于 `LZ4` 和 `ZSTD` 之间。只有启用 `enable_zxc_codec` 设置后，才能使用 `CODEC(ZXC)` 创建表；但解压时始终接受该方法字节，以确保先前写入的数据仍可读取。
 
 `0xa0` (`PCO`) 是一种适用于定宽数值列的 **beta** 无损编解码器，由 pcodec Rust 库实现。只有启用 `enable_pco_codec` 设置后，才能使用 `CODEC(PCO)` 创建表。在包含该库的构建中，解压时始终接受该方法字节，以确保先前写入的数据仍可读取。若服务器构建时未包含该库 (未启用 Rust，或设置了 `ENABLE_PCO=OFF`) ，则不会注册该编解码器，并会以 `UNKNOWN_CODEC` 错误拒绝 `0xa0` 帧。
 
-`0xa1` (`GDeflate`) 是一种 **Experimental** 的 Deflate 变体，其数据块可由 GPU 并行解压。只有启用 `enable_gdeflate_codec` 设置后，才能使用 `CODEC(GDeflate)` 创建表；但解压时始终接受该方法字节，以确保先前写入的数据仍可读取。
+`0xa1` (`GDeflate`) 是一种 **Experimental** 的 Deflate 变体，其块可由 GPU 并行解压。只有启用 `enable_gdeflate_codec` 设置后，才能使用 `CODEC(GDeflate)` 创建表；但解压时始终接受该方法字节，以确保先前写入的数据仍可读取。
+
+`0xa2` (`Wallaby`) 是一种适用于 `Float32` 和 `Float64` 列的 **Experimental** 无损编解码器：它将每个最多包含 16384 个值的块中的值转换为整数 (公分母的分子、某个常量的倍数或位模式) ，根据前面的值预测这些整数，再使用字母表针对该块拟合的熵编码器 (tANS) 对残差进行编码；该块以一个字节开头，其中保存格式版本和浮点宽度。只有启用 `enable_wallaby_codec` 设置后，才能使用 `CODEC(Wallaby)` 创建表；但解压时始终接受该方法字节，以确保先前写入的数据仍可读取。
+
+`0xa3` (`MinLZ`) 是一种 **Experimental** 的 LZ 编解码器：在级别 -1、1 和 2 下与 `LZ4` 属于同一类，在级别 4 到 7 下则额外使用熵编码。请求正文由一个或多个 [MinLZ 格式](https://github.com/minio/minlz/blob/main/SPEC.md)的块组成：未压缩数据被拆分为 8 MiB (8388608 字节) 的块，最后一个块容纳剩余部分，每个块对应一个 MinLZ 块。块的第一个字节为 `0x00`，随后的头部指明块的类型：按原样存储的数据、该格式第一版的块，或使用熵编码的块 ([SIMD 块](https://github.com/minio/minlz/blob/main/SPEC_SIMD.md)，块类型 1) 。级别 4 到 7 会写入全部三种类型的块，其他级别只写入前两种；而无论级别如何，读取器都接受全部三种类型。除最后一个块外，每个块前面都有一个以小端序 `UInt32` 表示的该块字节大小；最后一个块占据请求正文的剩余部分。因此，数据量不超过 8 MiB 的请求正文恰好是一个 MinLZ 块，而零字节的数据则表示为单个字节 `0x00`。只有启用 `enable_minlz_codec` 设置后，才能使用 `CODEC(MinLZ)` 创建表；但解压时始终接受该方法字节，以确保先前写入的数据仍可读取。
+
+`0xa4` (`MISA77`) 是一种 **Experimental** 的 LZ 编解码器，适用于一次写入、多次读取的数据：压缩速度慢，解压速度极快。请求正文是单个 stream：依次为 56 位小端序的未压缩大小、一个标志字节，以及采用标志所选格式的数据。标志为 `0x80` 时选择 ClickHouse 的 light2 格式，级别 1 到 5 写入的即是该格式：它由 misa77 库的 light 格式修改而来，支持任意长度的匹配、最小 16 字节的距离、三字节的控制记录，并将无法放入控制记录的长度单独存放在一个 stream 中。该格式的说明见 `contrib/misa77-cmake/light2/light2_format.h`。其他任何标志值都表示 misa77 库 0.9 版本的 stream，其中最低两位用于选择格式：heavy (1，级别 6) 或 entropy (2，级别 11 到 13) 。该库的 light 格式 (0) 从不会被写入，解压时也会被拒绝。只有启用 `enable_misa77_codec` 设置后，才能使用 `CODEC(MISA77)` 创建表。在包含该库的构建中，解压时始终接受该方法字节，以确保先前写入的数据仍可读取。构建时未包含该库的服务器 (`ENABLE_MISA77=OFF`，或 big-endian 目标平台) 不会注册该编解码器，并以 `UNKNOWN_CODEC` 拒绝 `0xa4` 帧。
 
 ### 校验和 {#checksum}
 

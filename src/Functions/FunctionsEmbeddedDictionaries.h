@@ -185,7 +185,7 @@ public:
         {
             auto col_to = ColumnVector<T>::create();
 
-            const typename ColumnVector<T>::Container & vec_from = col_from->getData();
+            typename ColumnVector<T>::ContainerView vec_from = col_from->getData();
             typename ColumnVector<T>::Container & vec_to = col_to->getData();
             vec_to.resize(input_rows_count);
 
@@ -265,8 +265,8 @@ public:
         {
             auto col_to = ColumnUInt8::create();
 
-            const typename ColumnVector<T>::Container & vec_from1 = col_vec1->getData();
-            const typename ColumnVector<T>::Container & vec_from2 = col_vec2->getData();
+            typename ColumnVector<T>::ContainerView vec_from1 = col_vec1->getData();
+            typename ColumnVector<T>::ContainerView vec_from2 = col_vec2->getData();
             typename ColumnUInt8::Container & vec_to = col_to->getData();
             vec_to.resize(input_rows_count);
 
@@ -279,7 +279,7 @@ public:
         {
             auto col_to = ColumnUInt8::create();
 
-            const typename ColumnVector<T>::Container & vec_from1 = col_vec1->getData();
+            typename ColumnVector<T>::ContainerView vec_from1 = col_vec1->getData();
             const T const_from2 = col_const2->template getValue<T>();
             typename ColumnUInt8::Container & vec_to = col_to->getData();
             vec_to.resize(input_rows_count);
@@ -294,7 +294,7 @@ public:
             auto col_to = ColumnUInt8::create();
 
             const T const_from1 = col_const1->template getValue<T>();
-            const typename ColumnVector<T>::Container & vec_from2 = col_vec2->getData();
+            typename ColumnVector<T>::ContainerView vec_from2 = col_vec2->getData();
             typename ColumnUInt8::Container & vec_to = col_to->getData();
             vec_to.resize(input_rows_count);
 
@@ -386,7 +386,7 @@ public:
             auto & res_offsets = col_offsets->getData();
             auto & res_values = col_values->getData();
 
-            const typename ColumnVector<T>::Container & vec_from = col_from->getData();
+            typename ColumnVector<T>::ContainerView vec_from = col_from->getData();
             res_offsets.resize(input_rows_count);
             res_values.reserve(input_rows_count * 4);
 
@@ -546,7 +546,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -574,7 +574,7 @@ public:
         {
             auto col_to = ColumnString::create();
 
-            const ColumnUInt32::Container & region_ids = col_from->getData();
+            ColumnUInt32::ContainerView region_ids = col_from->getData();
 
             for (unsigned int region_id : region_ids)
             {

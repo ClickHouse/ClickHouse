@@ -1,0 +1,151 @@
+---
+title: 'ISO 8601 날짜/시간 문자열을 Date 컬럼에 삽입하면 실패하는 이유는 무엇입니까?'
+sidebarTitle: 'Date 컬럼에 ISO 8601 날짜/시간 삽입'
+slug: /resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date
+description: 'date_time_input_format 설정은 DateTime과 DateTime64에만 적용됩니다. Date 컬럼은 YYYY-MM-DD 형식만 허용하므로 2018-06-08T01:02:03.000Z와 같은 값은 삽입 시 변환해야 합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Formats', 'Errors and Exceptions', 'Data Ingestion']
+keywords: ['Date', 'DateTime', 'ISO 8601', 'date_time_input_format', 'best_effort', 'CANNOT_PARSE_TEXT', 'CANNOT_PARSE_INPUT_ASSERTION_FAILED', 'toDate']
+---
+
+[`date_time_input_format`](/ko/reference/settings/formats/date-time#date_time_input_format) 설정은 `DateTime` 및 `DateTime64` 값의 텍스트 파서를 선택하는 데에만 사용됩니다. `Date` 또는 `Date32` 컬럼은 별도의 파서를 사용하며, 이 파서는 단순한 `YYYY-MM-DD` 형식의 날짜 문자열만 읽을 수 있습니다. 따라서 `2018-06-08T01:02:03.000Z`와 같은 날짜/시간 값은 설정값과 관계없이 거부됩니다. 이러한 값을 로드하려면 `DateTime`으로 읽은 뒤 `toDate`로 변환하거나, 전체 타임스탬프를 그대로 저장하십시오.
+
+## 오류 재현 {#reproducing-the-error}
+
+```sql
+CREATE TABLE events
+(
+    id UInt32,
+    event_date Date
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events FORMAT JSONEachRow {"id": 1, "event_date": "2018-06-08T01:02:03.000Z"}
+```
+
+```text
+Code: 27. DB::Exception: Cannot parse input: expected '"' before: 'T01:02:03.000Z"}': (while reading the value of key event_date): (at row 1)
+: While executing ParallelParsingBlockInputFormat. (CANNOT_PARSE_INPUT_ASSERTION_FAILED)
+```
+
+파서는 `2018-06-08`을 읽은 뒤 값이 그 지점에서 끝나기를 기대하지만, 실제로는 `T01:02:03.000Z`가 이어집니다. `INSERT ... VALUES`를 사용하면 오류 메시지는 다르지만 원인은 같습니다:
+
+```sql
+INSERT INTO events VALUES (1, '2018-06-08T01:02:03.000Z');
+```
+
+```text
+Code: 6. DB::Exception: Cannot parse string '2018-06-08T01:02:03.000Z' as Date: syntax error at position 23 (parsed just '2018-06-08T01:02:03.000'): while executing 'FUNCTION if(isNull(-dummy-0) : 3, defaultValueOfTypeName('Date') :: 2, _CAST(-dummy-0, 'Date') :: 4) -> if(isNull(-dummy-0), defaultValueOfTypeName('Date'), _CAST(-dummy-0, 'Date')) Date : 1': While executing ValuesBlockInputFormat. (CANNOT_PARSE_TEXT)
+```
+
+두 삽입 작업 모두 `date_time_input_format = 'best_effort'` 설정으로 실행되었으며, 이 값은 ClickHouse 26.5부터 기본값입니다(이전 기본값은 `basic`). `best_effort` 파서는 ISO 8601 형식을 인식하지만, `Date` 및 `Date32` 컬럼에는 적용되지 않습니다.
+
+## 삽입 시 값 변환하기 {#convert-the-value-during-the-insert}
+
+[`input`](/ko/reference/functions/table-functions/input) 테이블 함수로 입력 데이터의 구조를 정의합니다. `best_effort` 파서가 값을 읽도록 필드를 `DateTime`으로 선언한 다음, `toDate`로 변환합니다. 예를 들어 다음과 같은 `events.jsonl` 파일이 있다고 가정합니다:
+
+```json
+{"id": 1, "event_date": "2018-06-08T01:02:03.000Z"}
+{"id": 2, "event_date": "2018-06-09T23:30:00+02:00"}
+```
+
+```bash
+clickhouse-client --query "
+    INSERT INTO events
+    SELECT
+        id,
+        toDate(event_date)
+    FROM input('id UInt32, event_date DateTime(\'UTC\')')
+    FORMAT JSONEachRow" < events.jsonl
+```
+
+```sql
+SELECT * FROM events ORDER BY id;
+```
+
+```text
+   ┌─id─┬─event_date─┐
+1. │  1 │ 2018-06-08 │
+2. │  2 │ 2018-06-09 │
+   └────┴────────────┘
+```
+
+클라이언트가 보내는 쿼리를 변경할 수 없다면, 클라이언트가 [`Null`](/ko/reference/engines/table-engines/special/null) 엔진을 사용하는 랜딩 테이블로 데이터를 보내도록 설정하고 materialized view가 동일한 변환을 수행하도록 하십시오.
+
+```sql
+CREATE TABLE events_landing
+(
+    id UInt32,
+    event_date DateTime('UTC')
+)
+ENGINE = Null;
+
+CREATE MATERIALIZED VIEW events_landing_mv TO events AS
+SELECT
+    id,
+    toDate(event_date) AS event_date
+FROM events_landing;
+```
+
+같은 두 행으로 `INSERT INTO events_landing FORMAT JSONEachRow`를 실행하면 `events`에도 같은 두 행이 삽입됩니다.
+
+## 또는 시간 정보 유지하기 {#or-keep-the-time}
+
+소스가 타임스탬프를 전송하는 경우, 이를 타임스탬프 그대로 저장한 뒤 여기에서 날짜를 추출할 수 있습니다.
+
+```sql
+CREATE TABLE events_with_time
+(
+    id UInt32,
+    event_time DateTime64(3, 'UTC'),
+    event_date Date MATERIALIZED toDate(event_time)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events_with_time FORMAT JSONEachRow {"id": 1, "event_time": "2018-06-08T01:02:03.000Z"} {"id": 2, "event_time": "2018-06-09T23:30:00+02:00"}
+
+SELECT
+    id,
+    event_time,
+    event_date
+FROM events_with_time
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬──────────────event_time─┬─event_date─┐
+1. │  1 │ 2018-06-08 01:02:03.000 │ 2018-06-08 │
+2. │  2 │ 2018-06-09 21:30:00.000 │ 2018-06-09 │
+   └────┴─────────────────────────┴────────────┘
+```
+
+## 시간대 주의 사항 {#mind-the-time-zone}
+
+`Z` 또는 UTC 오프셋이 포함된 문자열은 특정 시점을 나타내므로, 해당 날짜는 어느 시간대를 기준으로 보느냐에 따라 달라집니다. `toDate`는 `DateTime` 값의 시간대를 사용하며, 별도로 지정하지 않으면 서버 시간대 또는 세션 시간대가 적용됩니다. 위의 예시에서는 시간대를 `UTC`로 고정했습니다. 문자열에 적힌 날짜를 그대로 유지하려면 대신 앞의 10개 문자를 추출하십시오.
+
+```sql
+SELECT
+    toDate(parseDateTimeBestEffort('2018-06-08T01:02:03.000Z', 'UTC')) AS utc_date,
+    toDate(parseDateTimeBestEffort('2018-06-08T01:02:03.000Z', 'America/New_York')) AS new_york_date,
+    toDate(substring('2018-06-08T01:02:03.000Z', 1, 10)) AS date_as_written;
+```
+
+```text
+   ┌───utc_date─┬─new_york_date─┬─date_as_written─┐
+1. │ 2018-06-08 │    2018-06-07 │      2018-06-08 │
+   └────────────┴───────────────┴─────────────────┘
+```
+
+<Note>
+  `INSERT ... VALUES`는 `Date` 컬럼에 `'2018-06-08 01:02:03'` 또는 `'2018-06-08T01:02:03.000'`처럼 시간대 접미사가 없는 날짜/시간 값이 들어오면 이를 허용하고 시간 부분은 버립니다. 이는 `Values` 형식에서만 나타나는 동작으로, 이 형식은 직접 파싱할 수 없는 값을 SQL 표현식(SQL expression)으로 평가합니다. 같은 값이라도 `JSONEachRow`, `CSV`, `TSV`에서는 거부되므로 이 동작에 의존하지 마십시오.
+</Note>
+
+## 관련 페이지 {#related-pages}
+
+* [`date_time_input_format` 설정](/ko/reference/settings/formats/date-time#date_time_input_format)
+* [`Date` 데이터 타입](/ko/reference/data-types/date)
+* [`DateTime64` 데이터 타입](/ko/reference/data-types/datetime64)
+* [`parseDateTimeBestEffort` 함수](/ko/reference/functions/regular-functions/type-conversion-functions#parseDateTimeBestEffort)

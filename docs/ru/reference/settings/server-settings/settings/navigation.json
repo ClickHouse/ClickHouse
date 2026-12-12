@@ -5,6 +5,7 @@
     "ru/reference/settings/server-settings/settings",
     "ru/reference/settings/server-settings/settings/access-control",
     "ru/reference/settings/server-settings/settings/aggregate-function",
+    "ru/reference/settings/server-settings/settings/ai-call",
     "ru/reference/settings/server-settings/settings/ai-function",
     "ru/reference/settings/server-settings/settings/allow",
     "ru/reference/settings/server-settings/settings/allow-experimental",
@@ -139,6 +140,7 @@
     "ru/reference/settings/server-settings/settings/users",
     "ru/reference/settings/server-settings/settings/vector-similarity",
     "ru/reference/settings/server-settings/settings/workload",
+    "ru/reference/settings/server-settings/settings/workloads-respect",
     "ru/reference/settings/server-settings/settings/zookeeper",
     "ru/reference/settings/server-settings/settings/other"
   ]

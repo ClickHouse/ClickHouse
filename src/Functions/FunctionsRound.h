@@ -473,12 +473,13 @@ private:
     using Op = FloatRoundingComputation<T, rounding_mode, scale_mode>;
     using LargeScaleOp = FloatRoundingLargeScale<rounding_mode, scale_mode>;
     using Container = typename ColumnVector<T>::Container;
+    using ContainerView = typename ColumnVector<T>::ContainerView;
 
     /// `intExp10` is exact up to 10^19.
     static constexpr int max_exact_digits = std::numeric_limits<UInt64>::digits10;
 
 public:
-    static NO_INLINE void apply(const Container & in, int digits, Container & out)
+    static NO_INLINE void apply(ContainerView in, int digits, Container & out)
     {
         const size_t size = in.size();
         const T * __restrict p_in = in.data();
@@ -521,16 +522,19 @@ struct IntegerRoundingImpl
 private:
     using Op = IntegerRoundingComputation<T, rounding_mode, scale_mode, tie_breaking_mode>;
     using Container = typename ColumnVector<T>::Container;
+    using ContainerView = typename ColumnVector<T>::ContainerView;
 
-    /// 10^digits for digits <= digits10 of T. The `intExp10OfSize` tables end at 10^76, `UInt256` also holds 10^77.
+    /// 10^digits for digits <= digits10 of T. The `intExp10OfSize` tables end at 10^76 (at 10^153 for the 512-bit
+    /// integers), `UInt256` also holds 10^77 (and `UInt512` holds 10^154).
     static T exactIntExp10(int digits) requires is_big_int_v<T>
     {
-        if (digits > 76)
-            return T(intExp10OfSize<T>(76)) * 10;
+        constexpr int table_max = sizeof(T) > sizeof(UInt256) ? 153 : 76;
+        if (digits > table_max)
+            return T(intExp10OfSize<T>(table_max)) * 10;
         return intExp10OfSize<T>(digits);
     }
 
-    static NO_INLINE void applyRuntimeScale(const Container & in, T scale, Container & out)
+    static NO_INLINE void applyRuntimeScale(ContainerView in, T scale, Container & out)
     {
         for (size_t i = 0; i < in.size(); ++i)
             Op::compute(&in[i], scale, &out[i]);
@@ -538,7 +542,7 @@ private:
 
 public:
     template <size_t scale>
-    static NO_INLINE void applyImpl(const Container & in, Container & out)
+    static NO_INLINE void applyImpl(ContainerView in, Container & out)
     {
         const T * end_in = in.data() + in.size();
 
@@ -569,7 +573,7 @@ public:
         }
     }
 
-    static NO_INLINE void apply(const Container & in, int digits, Container & out)
+    static NO_INLINE void apply(ContainerView in, int digits, Container & out)
     {
         if constexpr (scale_mode != ScaleMode::Negative)
         {
@@ -650,10 +654,11 @@ private:
     using NativeType = typename T::NativeType;
     using Op = IntegerRoundingComputation<NativeType, rounding_mode, ScaleMode::Negative, tie_breaking_mode>;
     using Container = typename ColumnDecimal<T>::Container;
+    using ContainerView = typename ColumnDecimal<T>::ContainerView;
 
 public:
     NO_SANITIZE_UNSIGNED_OVERFLOW
-    static NO_INLINE void apply(const Container & in, UInt32 in_scale, Container & out, Scale scale_arg)
+    static NO_INLINE void apply(ContainerView in, UInt32 in_scale, Container & out, Scale scale_arg)
     {
         const Int32 digits = static_cast<Int32>(in_scale) - scale_arg;
         if (digits <= 0)
@@ -795,7 +800,7 @@ public:
         const auto * value_col_typed = checkAndGetColumn<ColumnDecimal<T>>(value_col);
         if (value_col_typed)
         {
-            const typename ColumnDecimal<T>::Container & vec_src = value_col_typed->getData();
+            typename ColumnDecimal<T>::ContainerView vec_src = value_col_typed->getData();
 
             auto col_res = ColumnDecimal<T>::create(vec_src.size(), value_col_typed->getScale());
             auto & vec_res = col_res->getData();
@@ -971,7 +976,7 @@ public:
             in_column = castColumn(arguments[0], return_type);
 
         if (!array_type->equals(*return_type))
-            array_column = castColumn(arguments[1], std::make_shared<DataTypeArray>(return_type));
+            array_column = castColumn(arguments[1], make_intrusive<DataTypeArray>(return_type));
 
         const auto * in = in_column.get();
         auto boundaries = typeid_cast<const ColumnConst &>(*array_column).getValue<Array>();
@@ -992,7 +997,8 @@ public:
             && !executeDecimal<Decimal32>(in, out, boundaries)
             && !executeDecimal<Decimal64>(in, out, boundaries)
             && !executeDecimal<Decimal128>(in, out, boundaries)
-            && !executeDecimal<Decimal256>(in, out, boundaries))
+            && !executeDecimal<Decimal256>(in, out, boundaries)
+            && !executeDecimal<Decimal512>(in, out, boundaries))
         {
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of first argument of function {}", in->getName(), getName());
         }
@@ -1026,7 +1032,7 @@ private:
     }
 
     template <typename Container>
-    void NO_INLINE executeImplNumToNum(const Container & src, Container & dst, const Array & boundaries) const
+    void NO_INLINE executeImplNumToNum(PaddedSpan<const typename Container::value_type> src, Container & dst, const Array & boundaries) const
     {
         using ValueType = typename Container::value_type;
         VectorWithMemoryTracking<ValueType> boundary_values;

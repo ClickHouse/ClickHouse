@@ -1,0 +1,2 @@
+--- kafka: the query is cancelled without waiting for the poll ---
+--- kafka2: the query is cancelled without waiting for the poll ---

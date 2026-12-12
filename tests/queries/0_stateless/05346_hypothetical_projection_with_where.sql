@@ -1,4 +1,4 @@
--- a projection with WHERE stores only the rows that pass its filter, and a part with no such rows has no projection part
+-- a projection with WHERE stores only the rows that pass its filter, and a part with no such rows has an empty projection part
 -- the twin table has the projection materialized and shows the read that the optimizer selects
 -- the implicit minmax indices of add_minmax_index_for_numeric_columns would give the projection its own skip indexes, which EXPLAIN WHATIF does not estimate
 
@@ -26,7 +26,7 @@ INSERT INTO t_real SELECT number + 30000, number % 100, number * 10 + 1 FROM num
 
 CREATE HYPOTHETICAL PROJECTION p ON t_est (SELECT a, b, v WHERE v % 10 = 0 ORDER BY b);
 
-SELECT '-- the query filter implies the filter of the projection, the optimizer reads the second part from the base table';
+SELECT '-- the query filter implies the filter of the projection, the second part has an empty projection part';
 SELECT replaceRegexpAll(trim(explain), '\\s+', ' ') AS line
 FROM (EXPLAIN WHATIF projection_scan_budget_rows = 0 SELECT a, b, v FROM t_est WHERE b = 40 AND v % 10 = 0)
 WHERE match(line, '^(Baseline|With |marks:|rows:|status:|verdict:)');

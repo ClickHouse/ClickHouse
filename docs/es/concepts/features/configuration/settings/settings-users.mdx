@@ -82,7 +82,7 @@ Estructura de la sección `users`:
 
 ### user_name/password {#user-namepassword}
 
-La contraseña se puede especificar en texto plano o en SHA256 (formato hex).
+La contraseña se puede especificar en texto plano o como hash SHA256, SCRAM-SHA-256, double SHA1 o bcrypt.
 
 * Para asignar una contraseña en texto plano (**no recomendado**), colóquela en un elemento `password`.
 
@@ -104,7 +104,7 @@ La contraseña se puede especificar en texto plano o en SHA256 (formato hex).
 
 <a id="password_double_sha1_hex" />
 
-* Para mantener la compatibilidad con los clientes MySQL, la contraseña se puede especificar como hash double SHA1. Colóquela en el elemento `password_double_sha1_hex`.
+* Para mantener la compatibilidad con los clients MySQL, la contraseña se puede especificar como hash double SHA1. Colóquela en el elemento `password_double_sha1_hex`.
 
   Por ejemplo, `<password_double_sha1_hex>08b4a0f1de6ad37da17359e592c8d74788a83eb0</password_double_sha1_hex>`.
 
@@ -115,6 +115,20 @@ La contraseña se puede especificar en texto plano o en SHA256 (formato hex).
   ```
 
   La primera línea del resultado es la contraseña. La segunda línea es el hash double SHA1 correspondiente.
+
+<a id="password_bcrypt_hash" />
+
+* Para asignar una contraseña mediante su hash bcrypt, colóquela en un elemento `password_bcrypt_hash`.
+
+  Por ejemplo, `<password_bcrypt_hash>$2a$12$rz5iy2LhuwBezsM88ZzWiemOVUeJ94xHTzwAlLMDhTzwUxOHaY64q</password_bcrypt_hash>`.
+
+  Ejemplo de cómo generar una contraseña desde la shell (requiere el paquete `bcrypt` de Python):
+
+  ```bash
+  PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; python3 -c 'import bcrypt, sys; print(bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode())' "$PASSWORD"
+  ```
+
+  La primera línea del resultado es la contraseña. La segunda línea es el hash bcrypt correspondiente.
 
 ### Configuración de autenticación TOTP {#totp-authentication-configuration}
 
@@ -257,6 +271,7 @@ Se admiten los siguientes tipos de autenticación dentro de `<auth_methods>`:
 * **`password_sha256_hex`** — hash de contraseña SHA256
 * **`password_scram_sha256_hex`** — hash de contraseña SCRAM-SHA-256
 * **`password_double_sha1_hex`** — hash de contraseña double SHA1
+* **`password_bcrypt_hash`** - hash de contraseña bcrypt
 * **`ldap`** — autenticación del servidor LDAP
 * **`kerberos`** — autenticación Kerberos
 * **`ssl_certificates`** — autenticación mediante certificado SSL
@@ -268,7 +283,7 @@ Se admiten los siguientes tipos de autenticación dentro de `<auth_methods>`:
 * `<auth_methods>` **no puede** usarse junto con métodos de autenticación especificados a nivel del usuario. Use un estilo u otro, no ambos.
 * `<auth_methods>` debe contener al menos un método de autenticación.
 * Cada elemento contenedor dentro de `<auth_methods>` debe contener exactamente un tipo de autenticación (con la excepción de `<ssh_keys>`, que puede contener varios por compatibilidad con versiones anteriores).
-* TOTP (`<time_based_one_time_password>`) se especifica a nivel del usuario (fuera de `<auth_methods>`) y se aplica a todos los métodos basados en contraseña de la lista. Se requiere al menos un método basado en contraseña cuando TOTP está habilitado.
+* TOTP (`<time_based_one_time_password>`) se especifica a nivel del usuario (fuera de `<auth_methods>`) y se aplica a todos los métodos password-based de la lista. Se requiere al menos un método password-based cuando TOTP está habilitado.
 
 **Ejemplo: `auth_methods` con TOTP**
 
@@ -292,7 +307,7 @@ Se admiten los siguientes tipos de autenticación dentro de `<auth_methods>`:
 </users>
 ```
 
-En este ejemplo, la verificación TOTP se aplica al método basado en contraseña (`<password>`), mientras que el método LDAP se autentica de forma independiente frente al servidor externo.
+En este ejemplo, la verificación TOTP se aplica al método password-based (`<password>`), mientras que el método LDAP se autentica de forma independiente frente al servidor externo.
 
 ### access_management
 

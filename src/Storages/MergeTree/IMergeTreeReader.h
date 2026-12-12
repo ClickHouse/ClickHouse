@@ -172,7 +172,8 @@ protected:
     [[nodiscard]] ColumnsDescription buildCombinedColumnsForDefaultExpressions() const;
 
     /// Returns true if requested column is a subcolumn with offsets of Array which is part of Nested column.
-    [[nodiscard]] bool isSubcolumnOffsetsOfNested(const String & name_in_storage, const String & subcolumn_name) const;
+    /// Throws if a column of that Nested takes the name of the offsets.
+    [[nodiscard]] bool isSubcolumnOffsetsOfNested(const String & name_in_storage, const NameAndTypePair & required_column) const;
 
     /// Returns the string value filter to apply during deserialization of the column, or nullptr.
     /// Takes the column as it is named in the part (an element of `columns_to_read`).
@@ -183,6 +184,10 @@ protected:
 
     /// See `setReadRangesRegistry`.
     ReadRangesRegistryPtr read_ranges_registry;
+
+    /// The hash of the path of the part, which the keys of its files in `read_ranges_registry` are made of.
+    [[nodiscard]] UInt64 getReadRangesPartHash();
+    std::optional<UInt64> read_ranges_part_hash;
 
     [[nodiscard]] String getMessageForDiagnosticOfBrokenPart(size_t from_mark, size_t max_rows_to_read) const;
 
