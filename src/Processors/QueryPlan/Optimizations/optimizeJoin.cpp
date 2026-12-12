@@ -1928,8 +1928,8 @@ void markJoinInputsSortedByKey(QueryPlan::Node & node)
     }
 }
 
-/// The inputs that the join conditions of the joins under `root` read. A join graph looks up the statistics of a relation only
-/// by the name of an operand of an equality, which is one of these when it is a column of the relation.
+/// The inputs that the join conditions under `root` read, and the columns that a projection merged into the join graph
+/// renames them from: a join graph looks up the statistics of a relation by these names only.
 static NameSet collectJoinConditionColumns(const QueryPlan::Node & root)
 {
     NameSet columns;
@@ -1943,6 +1943,21 @@ static NameSet collectJoinConditionColumns(const QueryPlan::Node & root)
         plan_nodes_to_visit.pop();
         for (const auto * child : plan_node->children)
             plan_nodes_to_visit.push(child);
+
+        if (const auto * expression_step = typeid_cast<const ExpressionStep *>(plan_node->step.get()))
+        {
+            for (const auto * output : expression_step->getExpression().getOutputs())
+            {
+                if (!columns.contains(output->result_name))
+                    continue;
+                const ActionsDAG::Node * node = output;
+                while (node->type == ActionsDAG::ActionType::ALIAS)
+                    node = node->children.front();
+                if (node->type == ActionsDAG::ActionType::INPUT)
+                    columns.insert(node->result_name);
+            }
+            continue;
+        }
 
         const auto * join_step = typeid_cast<const JoinStepLogical *>(plan_node->step.get());
         if (!join_step)

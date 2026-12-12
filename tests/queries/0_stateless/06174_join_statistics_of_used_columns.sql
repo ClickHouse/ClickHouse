@@ -11,6 +11,7 @@ DROP TABLE IF EXISTS wide;
 DROP TABLE IF EXISTS wide_small;
 DROP TABLE IF EXISTS dim;
 DROP TABLE IF EXISTS big;
+DROP TABLE IF EXISTS payload_stats;
 
 CREATE TABLE wide
 (
@@ -29,6 +30,7 @@ CREATE TABLE wide_small
 ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = 'basic, uniq_v2';
 CREATE TABLE dim (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = 'basic, uniq_v2';
 CREATE TABLE big (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = 'basic, uniq_v2';
+CREATE TABLE payload_stats (k UInt64, n UInt64 STATISTICS(basic, uniq_v2)) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
 
 INSERT INTO wide SELECT number, toString(number), toString(number + 1), toString(number + 2), toString(number + 3), toString(number + 4),
     toString(number + 5), toString(number + 6), toString(number + 7), number, number + 1, number + 2, number + 3, number + 4, number + 5,
@@ -36,6 +38,7 @@ INSERT INTO wide SELECT number, toString(number), toString(number + 1), toString
 INSERT INTO wide_small SELECT * FROM wide WHERE k < 100;
 INSERT INTO dim SELECT number FROM numbers(100);
 INSERT INTO big SELECT number FROM numbers(10000);
+INSERT INTO payload_stats SELECT number, number FROM numbers(1000);
 
 SELECT table, count() FROM system.parts WHERE database = currentDatabase() AND active GROUP BY table ORDER BY table;
 
@@ -77,6 +80,16 @@ SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS e
 SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS query_plan_optimize_join_order_limit = 0, log_comment = 'used_columns_warmup';
 SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS query_plan_optimize_join_order_limit = 0, log_comment = 'used_columns_not_reordered';
 
+-- The subquery projection renames `n1`: 4 parts of `wide` x (`k`, `n1`) + 1 part of `dim` x `k` + 1 part of `big` x `k`.
+SELECT * FROM (SELECT wide.n1 AS wn, wide.n2 AS wn2 FROM wide JOIN dim ON wide.k = dim.k) AS sub JOIN big ON sub.wn = big.k
+FORMAT Null SETTINGS query_plan_merge_expression_into_join = 1, enable_hash_join_row_store = 0, log_comment = 'used_columns_warmup';
+SELECT * FROM (SELECT wide.n1 AS wn, wide.n2 AS wn2 FROM wide JOIN dim ON wide.k = dim.k) AS sub JOIN big ON sub.wn = big.k
+FORMAT Null SETTINGS query_plan_merge_expression_into_join = 1, enable_hash_join_row_store = 0, log_comment = 'used_columns_renamed_key';
+
+-- The key has no statistics, so the read loads those of all its columns: 1 part of `payload_stats` x `n` + 1 part of `dim` x `k`.
+SELECT * FROM payload_stats JOIN dim ON payload_stats.k = dim.k FORMAT Null SETTINGS log_comment = 'used_columns_warmup';
+SELECT * FROM payload_stats JOIN dim ON payload_stats.k = dim.k FORMAT Null SETTINGS log_comment = 'used_columns_keys_without_statistics';
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT replaceOne(log_comment, 'used_columns_', ''), ProfileEvents['StatisticsCacheHits'] + ProfileEvents['StatisticsCacheMisses']
@@ -88,3 +101,4 @@ DROP TABLE wide;
 DROP TABLE wide_small;
 DROP TABLE dim;
 DROP TABLE big;
+DROP TABLE payload_stats;
