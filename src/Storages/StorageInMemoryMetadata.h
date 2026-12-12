@@ -240,6 +240,12 @@ struct StorageInMemoryMetadata
     /// Returns whether the column is virtual and not shadowed by a real column.
     bool isVirtualColumn(const String & column_name) const;
 
+    /// The `source_columns` of the virtual columns that `column_names` read, also through a subcolumn (`_partition_value.1`).
+    Names getVirtualColumnsSourceColumns(const Names & column_names) const;
+
+    /// Like `ColumnsDescription::getColumnNamesForSelectAccessCheck`, plus `getVirtualColumnsSourceColumns`.
+    Names getColumnNamesForSelectAccessCheck(const Names & column_names, const ContextPtr & context, const StorageID & table_id) const;
+
     /// Returns structure with partition key.
     const KeyDescription & getPartitionKey() const;
     /// Returns ASTExpressionList of partition key expression for storage or nullptr if there is none.
