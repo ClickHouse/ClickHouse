@@ -40,6 +40,7 @@ struct Address
 
     /// The login is everything up to the first '@' after the scheme (`guest:guest` if there is no '@'),
     /// the vhost is everything after the first '/' following the host, up to an optional '?'.
+    /// The user, the password and the vhost are taken literally, not percent-decoded (stored tables rely on it).
     static Address parse(std::string_view uri);
 };
 

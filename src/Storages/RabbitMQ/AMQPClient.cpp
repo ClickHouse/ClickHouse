@@ -8,8 +8,6 @@
 
 #include "config.h"
 
-#include <Poco/URI.h>
-
 #if USE_SSL
 #include <Poco/Net/Context.h>
 #include <Poco/Net/SecureStreamSocket.h>
@@ -276,21 +274,6 @@ String formatReply(Reader & reader)
 
 Address Address::parse(std::string_view uri)
 {
-    /// The user, the password and the virtual host are percent-encoded, as in any URI (e.g. `p%40ss`, `%2Fprod`).
-    auto decode = [](std::string_view encoded)
-    {
-        String decoded;
-        try
-        {
-            Poco::URI::decode(encoded, decoded);
-        }
-        catch (const Poco::Exception &)
-        {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid percent-encoding in the RabbitMQ address");
-        }
-        return decoded;
-    };
-
     Address address;
     if (uri.starts_with("amqps://"))
     {
@@ -310,9 +293,9 @@ Address Address::parse(std::string_view uri)
         /// `user@host` means an empty password.
         const std::string_view login = uri.substr(0, at);
         const auto colon = login.find(':');
-        address.user = decode(login.substr(0, colon));
+        address.user = String(login.substr(0, colon));
         if (colon != std::string_view::npos)
-            address.password = SecretString(decode(login.substr(colon + 1)));
+            address.password = SecretString(login.substr(colon + 1));
         uri.remove_prefix(at + 1);
     }
     else
@@ -329,7 +312,7 @@ Address Address::parse(std::string_view uri)
         std::string_view vhost = uri.substr(slash + 1);
         vhost = vhost.substr(0, vhost.find('?'));
         if (!vhost.empty())
-            address.vhost = decode(vhost);
+            address.vhost = String(vhost);
     }
     else
     {
