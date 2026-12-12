@@ -24,7 +24,7 @@ static Block getBlockWithSize(const std::vector<std::string> & columns, size_t r
             column->getElement(j) = start;
             start += stride;
         }
-        cols.emplace_back(std::move(column), std::make_shared<DataTypeUInt64>(), columns[i]);
+        cols.emplace_back(std::move(column), DB::make_intrusive<DataTypeUInt64>(), columns[i]);
     }
     return Block(cols);
 }

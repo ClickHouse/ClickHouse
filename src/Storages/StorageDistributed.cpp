@@ -553,7 +553,7 @@ VirtualColumnsDescription StorageDistributed::createVirtuals()
     /// tables info. But Distributed is general-purpose engine.
     auto desc = MergeTreeData::createVirtuals(nullptr);
 
-    desc.addEphemeral("_shard_num", std::make_shared<DataTypeUInt32>(), "Deprecated. Use function shardNum instead", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_shard_num", make_intrusive<DataTypeUInt32>(), "Deprecated. Use function shardNum instead", VirtualsMaterializationPlace::Reader);
 
     return desc;
 }

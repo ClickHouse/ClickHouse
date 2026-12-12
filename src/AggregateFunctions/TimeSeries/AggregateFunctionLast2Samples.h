@@ -184,8 +184,8 @@ public:
         const auto & timestamp_type = argument_types_[0];
         const auto & value_type = argument_types_[1];
 
-        return std::make_shared<DataTypeArray>(
-                make_shared<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
+        return make_intrusive<DataTypeArray>(
+                make_intrusive<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
