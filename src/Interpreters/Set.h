@@ -114,6 +114,11 @@ public:
 
     bool transformNullIn() const { return transform_null_in; }
 
+    /// Whether the set skips every row of a subquery with `header`. With `transform_null_in = 0`, a row with
+    /// `NULL` in a key column gives no key (see `transform_null_in`), so a key column that holds only `NULL`,
+    /// such as the constant of `SELECT a, CAST(NULL AS Nullable(UInt8))`, leaves the set empty.
+    [[nodiscard]] bool skipsEveryRow(const Block & header) const;
+
     /** Set can be created either from AST or from a stream of data (subquery result).
       */
 

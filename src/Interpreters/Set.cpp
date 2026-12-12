@@ -739,10 +739,16 @@ void Set::finishWithAdaptiveSet(std::unique_ptr<AdaptiveSet> adaptive_set_)
     is_created = true;
 }
 
+bool Set::skipsEveryRow(const Block & header) const
+{
+    return !transform_null_in
+        && std::ranges::any_of(header, [](const ColumnWithTypeAndName & column) { return column.column->onlyNull(); });
+}
+
 void Set::finishWithoutAdaptiveSet(bool received_rows)
 {
     if (received_rows)
-        limits.check(0, getTotalByteCount(), "IN-set", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
+        checkSizeLimits(0, getTotalByteCount());
     finishInsert();
 }
 

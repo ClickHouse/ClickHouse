@@ -168,6 +168,10 @@ void CreatingSetStep::buildAdaptiveSet(
 {
     pipeline.dropTotalsAndExtremes();
 
+    /// A set that skips every row stays empty whatever the subquery returns, so each stream stops after its
+    /// first rows.
+    const bool reads_all_rows = !set_and_key->set->skipsEveryRow(*getInputHeaders().front());
+
     /// Only the tasks of a mutation share sets through the cache, and such a set has one transform: a
     /// transform that finds the set being built by another task waits for it in `work`, and only one thread
     /// of a task may wait (see `AdaptiveCreatingSetsTransform::createState`). The form of the keys is still
@@ -178,7 +182,8 @@ void CreatingSetStep::buildAdaptiveSet(
     /// chunks no faster than a few threads route them, so it gets at most `max_resized_streams`: each stream
     /// costs a processor, which a small set also pays for. Measurements showed that this cap keeps the gain
     /// of the resize for large sets, while a resize to every thread slowed down small ones. A set of a merge
-    /// or a mutation is built outside a query, on the thread of its caller, and keeps its one stream.
+    /// or a mutation is built outside a query, on the thread of its caller, and keeps its one stream, as does
+    /// a subquery that is read only up to its first rows.
     constexpr size_t max_resized_streams = 16;
 
     /// When the read step chose fewer streams on purpose, because the data is small, the build adds neither
@@ -187,7 +192,7 @@ void CreatingSetStep::buildAdaptiveSet(
     pipeline.setReadStreamCountWasReduced(false);
     if (prepared_sets_cache)
         pipeline.resize(1);
-    else if (!read_width_was_reduced && pipeline.getNumStreams() == 1 && build_settings.process_list_element
+    else if (reads_all_rows && !read_width_was_reduced && pipeline.getNumStreams() == 1 && build_settings.process_list_element
         && build_settings.max_threads > 1)
         pipeline.resize(std::min(build_settings.max_threads, max_resized_streams));
     const bool reads_in_parallel = pipeline.getNumStreams() > 1;
@@ -196,7 +201,8 @@ void CreatingSetStep::buildAdaptiveSet(
         : build_settings.max_threads;
 
     auto build_state = AdaptiveCreatingSetsTransform::createState(
-        set_and_key, prepared_sets_cache, std::move(spill_settings), recoverable_build, pipeline.getNumStreams(), max_build_workers);
+        set_and_key, prepared_sets_cache, std::move(spill_settings), recoverable_build, pipeline.getNumStreams(), max_build_workers,
+        reads_all_rows);
 
     size_t stream = 0;
     pipeline.addSimpleTransform([&](const SharedHeader & header)

@@ -35,13 +35,19 @@ public:
     /// and none would be left for the task's other work, such as the build of its other sets. So the subquery
     /// is read on one stream, and only one thread waits, as with `CreatingSetsTransform`. The stages of the
     /// build still run on up to `max_build_workers` threads.
+    ///
+    /// Without `reads_all_rows`, the caller guarantees that the set skips every row of the subquery (see
+    /// `Set::skipsEveryRow`), so each stream ends after its first rows and the set stays empty. Each stream
+    /// still reads its first rows, so that the set checks its size limits as a build that received rows does
+    /// (see `Set::finishWithoutAdaptiveSet`).
     static StatePtr createState(
         SetAndKeyPtr set_and_key,
         PreparedSetsCachePtr prepared_sets_cache,
         SetSpillSettings spill_settings,
         bool recoverable_build,
         size_t num_streams,
-        size_t max_build_workers);
+        size_t max_build_workers,
+        bool reads_all_rows);
 
     /// The processor of the stream numbered `stream_`.
     AdaptiveCreatingSetsTransform(SharedHeader in_header, SharedHeader out_header, StatePtr state_, size_t stream_);
@@ -88,6 +94,7 @@ private:
 
     Step step = Step::Read;
     Chunk chunk;
+
     /// Whether the stream delivered a chunk.
     bool consumed_chunk = false;
     UInt64 read_rows = 0;
@@ -97,11 +104,14 @@ private:
     /// Ends the stream of this processor. Returns whether it ended last, so that this processor completes the
     /// build.
     bool endStream();
+
     /// Finishes the input and starts the first build stage.
     void finishInput();
+
     /// Starts `build_stage`: creates the processors of its other threads, or skips it when it has no work, or
     /// gives the keys to the set after the last stage.
     void startBuildStage();
+
     /// Whether every processor of `build_workers` is done. Asks for the inputs that are not finished.
     bool areWorkersFinished();
 };

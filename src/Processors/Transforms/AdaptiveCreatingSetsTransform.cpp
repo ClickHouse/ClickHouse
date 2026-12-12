@@ -29,17 +29,20 @@ public:
         SetSpillSettings spill_settings,
         bool recoverable_build,
         size_t num_streams_,
-        size_t max_build_workers_)
+        size_t max_build_workers_,
+        bool reads_all_rows_)
         : build_state(std::move(set_and_key), prepared_sets_cache, recoverable_build, std::move(spill_settings))
         , num_streams(num_streams_)
         , max_build_workers(max_build_workers_)
+        , reads_all_rows(reads_all_rows_)
     {
-        /// The wait for a set that another thread builds holds the mutex of `build`, so a second processor
-        /// would wait as well.
+        /// The wait for a set that another thread builds holds the mutex of `build_state` (see
+        /// `SetBuildState::start`), so a second processor would wait as well.
         chassert(!prepared_sets_cache || num_streams == 1);
     }
 
-    /// Resolves the cache and constructs a builder only when this pipeline is responsible for the set.
+    /// Resolves the cache and constructs a builder only when this pipeline is responsible for the set. Returns
+    /// whether this pipeline builds the set.
     bool start()
     {
         callOnce(started, [&]
@@ -62,6 +65,9 @@ public:
 
     /// Counts a stream as ended. Returns whether it is the last one.
     [[nodiscard]] bool recordStreamFinished() { return finished_streams.fetch_add(1) + 1 == num_streams; }
+
+    /// Whether the streams read every row of the subquery (see `createState`).
+    [[nodiscard]] bool readsAllRows() const { return reads_all_rows; }
 
     [[nodiscard]] ProcessorMemoryStats getMemoryStats() const
     {
@@ -89,9 +95,12 @@ public:
 private:
     const size_t num_streams;
     const size_t max_build_workers;
+    const bool reads_all_rows;
     OnceFlag started;
     AdaptiveSetBuilderPtr builder;
-    /// The graph registers the state before a builder exists. Publish the target once and retain ownership.
+
+    /// The builder that spill requests reach, set once `start` creates it: the pipeline registers the
+    /// spillable of the state before the builder exists. `builder` owns it.
     std::atomic<IAdaptiveSetBuilder *> spillable_builder{nullptr};
     SpillableAdapter<State> spillable{*this};
     std::atomic<size_t> finished_streams{0};
@@ -106,9 +115,9 @@ namespace
 ///
 /// One call of `work` does one part of the work (`IAdaptiveSetBuilder::buildNext`), and the processor is
 /// ready again while parts are left. The executor starts a thread for a queued processor only when one of its
-/// threads comes back from a task. A subquery of fewer streams than `max_threads` has run on that many
-/// threads, so a `work` that went on until no part was left kept the other threads from starting before the
-/// build was over.
+/// threads comes back from a task. A subquery of fewer streams than `max_threads` runs on that many threads,
+/// so a `work` that went on until no part is left would keep the other threads from starting before the
+/// build is over.
 class AdaptiveCreatingSetsWorker final : public IProcessor
 {
 public:
@@ -150,6 +159,7 @@ public:
 private:
     AdaptiveCreatingSetsTransform::StatePtr state;
     const size_t stage;
+
     /// Whether a part of the work may be left. It is false once `buildNext` has found every part taken.
     bool has_work = true;
 };
@@ -162,10 +172,17 @@ AdaptiveCreatingSetsTransform::StatePtr AdaptiveCreatingSetsTransform::createSta
     SetSpillSettings spill_settings,
     bool recoverable_build,
     size_t num_streams,
-    size_t max_build_workers)
+    size_t max_build_workers,
+    bool reads_all_rows)
 {
     return std::make_shared<State>(
-        std::move(set_and_key), std::move(prepared_sets_cache), std::move(spill_settings), recoverable_build, num_streams, max_build_workers);
+        std::move(set_and_key),
+        std::move(prepared_sets_cache),
+        std::move(spill_settings),
+        recoverable_build,
+        num_streams,
+        max_build_workers,
+        reads_all_rows);
 }
 
 AdaptiveCreatingSetsTransform::AdaptiveCreatingSetsTransform(
@@ -219,6 +236,10 @@ IProcessor::Status AdaptiveCreatingSetsTransform::prepare()
         input.setNotNeeded();
         return Status::PortFull;
     }
+
+    /// Without `reads_all_rows`, a stream ends after the chunk that brought its first rows.
+    if (!state->readsAllRows() && read_rows)
+        input.close();
 
     if (input.isFinished())
     {
