@@ -339,7 +339,13 @@ void processAndOptimizeTextIndexFunctions(
     const FindSingleNodeRead & find_single_node_read,
     const Optimization::ExtraSettings & settings);
 void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
-void optimizePrewhere(QueryPlan::Node & parent_node, bool remove_unused_columns, bool suppress_for_vector_search = true);
+/// `find_single_node_read` is set only while the probe plan of automatic parallel replicas is optimized: its reads have no
+/// index analysis of their own and take the one of the single-node read they stand for.
+void optimizePrewhere(
+    QueryPlan::Node & parent_node,
+    bool remove_unused_columns,
+    bool suppress_for_vector_search = true,
+    const FindSingleNodeRead * find_single_node_read = nullptr);
 void installTopKDynamicFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
 void optimizeAggregationInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings, size_t max_limit_for_lazy_materialization);
