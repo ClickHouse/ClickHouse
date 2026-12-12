@@ -436,7 +436,7 @@ static ActionsDAG calculateGlobalOffset(ReadFromMergeTree & reading_step)
     dag.addInput("_part_starting_offset", uint64_type);
     dag.addInput("_part_offset", uint64_type);
 
-    auto plus = FunctionFactory::instance().get("plus", nullptr);
+    auto plus = FunctionFactory::instance().get("plus", reading_step.getContext());
     const auto * global_offset_node = &dag.addFunction(plus, dag.getInputs(), {});
     global_offset_node = &dag.addAlias(*global_offset_node, "__global_row_index");
 

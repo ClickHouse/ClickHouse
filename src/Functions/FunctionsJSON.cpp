@@ -910,7 +910,8 @@ public:
         return calculateResultType(columns);
     }
 
-    FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const override
+private:
+    FunctionBasePtr buildFunction(const ColumnsWithTypeAndName & arguments) const override
     {
         const ColumnsWithTypeAndName arguments_without_low_cardinality = removeLowCardinalityFromArguments(arguments);
 
@@ -927,7 +928,6 @@ public:
             null_presence, allow_simdjson, argument_types, return_type, json_return_type, format_settings, settings_hash);
     }
 
-private:
     /// `LowCardinality` arguments are unwrapped by the default implementation before `executeImpl` runs,
     /// so the null presence and the result type must be computed from the types without it. A
     /// `LowCardinality(Nullable(T))` argument otherwise reports no nullable argument, because

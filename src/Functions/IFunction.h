@@ -38,6 +38,7 @@ using FieldIntervalPtr = std::shared_ptr<FieldInterval>;
 
 class IFunctionOverloadResolver;
 using FunctionOverloadResolverPtr = std::shared_ptr<IFunctionOverloadResolver>;
+class FunctionAccessCheck;
 using FunctionCreator = std::function<FunctionOverloadResolverPtr(ContextPtr)>;
 
 /// The simplest executable object.
@@ -498,7 +499,7 @@ class IFunctionOverloadResolver : public std::enable_shared_from_this<IFunctionO
 public:
     virtual ~IFunctionOverloadResolver() = default;
 
-    virtual FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const;
+    FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const;
 
     /// Checks the privileges required to use the function. `build` calls it before anything else.
     /// Do not check privileges in the creator of a function: `FunctionFactory::get` creates functions
@@ -508,6 +509,16 @@ public:
     /// Checks the privileges that depend on the arguments, for example on the name of a dictionary. `build` calls it before it
     /// validates the arguments and before it chooses an adaptor for `Dynamic`, which resolves the function only at execution.
     virtual void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & /*arguments*/) const {}
+
+    /// `checkAccessOnBuild` and the `FUNCTION` grant required by `requireFunctionGrantOnBuild`. `build` calls it, and
+    /// so must the code which checks the privileges of a function without building it.
+    void checkPrivilegesOnBuild() const;
+    void checkPrivilegesOnBuild(const ColumnsWithTypeAndName & arguments) const;
+
+    /// Require `GRANT FUNCTION ON <function_name>` when the resolver is built. An explicit user context supplies
+    /// its own access check (including for `SQL SECURITY DEFINER`). Without one, use the query attached to the
+    /// building thread, since a context-free resolver may be shared by several queries.
+    void requireFunctionGrantOnBuild(std::shared_ptr<const FunctionAccessCheck> access_check, String function_name);
 
     void getLambdaArgumentTypes(DataTypes & arguments) const;
 
@@ -612,6 +623,8 @@ public:
 
 protected:
 
+    /// Specialize this when the function handles argument and result types without the default adaptors.
+    virtual FunctionBasePtr buildFunction(const ColumnsWithTypeAndName & arguments) const;
     virtual FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & /* arguments */, const DataTypePtr & /* result_type */) const;
 
     virtual DataTypePtr getReturnTypeImpl(const DataTypes & /*arguments*/) const;
@@ -694,6 +707,9 @@ private:
 
     /// mutable beacuse it's set after construction by FunctionFactory, resolvers themselves are otherwise immutable
     mutable const FunctionCreator * factory_handle = nullptr;
+
+    std::shared_ptr<const FunctionAccessCheck> function_grant_check;
+    String function_grant_name;
 };
 
 /// Old function interface. Check documentation in IFunction.h.

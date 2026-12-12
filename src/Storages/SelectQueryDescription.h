@@ -15,6 +15,9 @@ struct SelectQueryDescription
     ASTPtr select_query;
     /// First query from select_query list
     ASTPtr inner_query;
+    /// SQL function calls that were replaced by their bodies in an ordinary view.
+    ASTPtr function_dependencies;
+    void checkFunctionDependencies(const ContextPtr & context) const;
 
     /// Parse description from select query for materialized view. Also
     /// validates query.

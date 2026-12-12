@@ -16,6 +16,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/FunctionSignature.h>
 #include <DataTypes/Native.h>
+#include <Functions/FunctionAccessCheck.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/Context.h>
@@ -945,11 +946,40 @@ DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndNam
     return getReturnTypeWithoutLowCardinality(arguments);
 }
 
-FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & arguments) const
+void IFunctionOverloadResolver::checkPrivilegesOnBuild() const
 {
     checkAccessOnBuild();
-    checkArgumentsAccessOnBuild(arguments);
 
+    if (function_grant_check)
+        function_grant_check->check(AccessType::FUNCTION, function_grant_name);
+    else if (!function_grant_name.empty())
+    {
+        /// Query-plan optimizations also use resolvers created without a user context.
+        if (auto query_context = CurrentThread::tryGetQueryContext())
+            query_context->checkAccess(AccessType::FUNCTION, function_grant_name);
+    }
+}
+
+void IFunctionOverloadResolver::requireFunctionGrantOnBuild(std::shared_ptr<const FunctionAccessCheck> access_check, String function_name)
+{
+    function_grant_check = std::move(access_check);
+    function_grant_name = std::move(function_name);
+}
+
+void IFunctionOverloadResolver::checkPrivilegesOnBuild(const ColumnsWithTypeAndName & arguments) const
+{
+    checkPrivilegesOnBuild();
+    checkArgumentsAccessOnBuild(arguments);
+}
+
+FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & arguments) const
+{
+    checkPrivilegesOnBuild(arguments);
+    return buildFunction(arguments);
+}
+
+FunctionBasePtr IFunctionOverloadResolver::buildFunction(const ColumnsWithTypeAndName & arguments) const
+{
     FunctionBasePtr base;
 
     /// Use FunctionBaseDynamicAdaptor if default implementation for Dynamic is enabled and we have Dynamic type in arguments.

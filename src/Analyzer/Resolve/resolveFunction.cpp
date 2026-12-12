@@ -47,6 +47,7 @@
 #include <Functions/exists.h>
 #include <Columns/validateColumnType.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/checkFunctionAccess.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
@@ -1644,6 +1645,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         auto function_lookup_result = tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
     }
+
+    /// Once no lambda in scope shadows the name, it is a call of the function with this name. The functions which
+    /// `FunctionFactory` creates check the grant when they are built, but user defined functions do not come from
+    /// it, and the special cases below can replace a call before its function is built.
+    if (!lambda_expression_untyped)
+        checkFunctionAccess(scope.context, function_name);
 
     /// A lambda with the name of an aggregate function is not an aggregate function: its arguments are not calculated
     /// before the aggregation, so with `group_by_use_nulls` the GROUP BY keys inside them are Nullable, as everywhere else.
@@ -3632,8 +3639,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 /// The cache is shared by all scopes of the query, but the access rights depend on the settings
                 /// of the scope (for example, `allow_introspection_functions` in the `SETTINGS` of a subquery).
                 /// `build` checks them, so check them also when the cached function is reused.
-                function->checkAccessOnBuild();
-                function->checkArgumentsAccessOnBuild(argument_columns);
+                function->checkPrivilegesOnBuild(argument_columns);
             }
 
             function_base = cached_function;

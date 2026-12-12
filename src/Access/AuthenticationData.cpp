@@ -503,6 +503,7 @@ boost::intrusive_ptr<ASTAuthenticationData> AuthenticationData::toAST(bool attac
 
 AuthenticationData AuthenticationData::fromAST(const ASTAuthenticationData & query, ContextPtr context, bool validate, std::optional<time_t> now)
 {
+    AccessControl::checkFunctionGrantsAreEnabled(query.grants);
     auto auth_data = fromASTImpl(query, context, validate, now);
 
     if (!query.grants.structurallyEmpty())
@@ -526,6 +527,11 @@ AuthenticationData AuthenticationData::fromAST(const ASTAuthenticationData & que
 
         AccessRightsElements grants = query.grants;
         grants.replaceDeprecated();
+
+        /// The limit is intersected with the user's grants, which store `FUNCTION ON <name>` under the
+        /// registered name, so `GRANTS (FUNCTION ON HEX)` must become `hex` here as well. This is also
+        /// the path of loading the user from a storage.
+        AccessControl::canonicalizeFunctionNames(grants);
 
         /// Elements like `SELECT ON table` (without a database) are bound to the current database once,
         /// when the query is interpreted, so that the restriction does not depend on the session which
