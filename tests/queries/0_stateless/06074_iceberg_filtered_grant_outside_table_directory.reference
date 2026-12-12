@@ -14,8 +14,8 @@ ACCESS_DENIED
 ACCESS_DENIED
 ACCESS_DENIED
 -- a copy with the location and UUID of the table, whose manifests are in the cache
-S3_ERROR
-S3_ERROR
+INCORRECT_DATA
+INCORRECT_DATA
 -- the UUID of the table, whose latest metadata file is in the cache
 1
 FILE_DOESNT_EXIST

@@ -79,8 +79,12 @@ for s in m['snapshots']:
     s['manifest-list'] = s['manifest-list'].replace('/$DIR/secret/', '/$DIR/mine/m/')
     s['summary'] = {k: v for k, v in s['summary'].items() if not k.startswith('total-') and not k.startswith('added-')}"
 # A copy that keeps the location, UUID and manifest list of `secret`, with that manifest list copied in: its paths
-# resolve inside its own directory, where its manifests are not.
+# resolve inside its own directory, where the files that its manifest list names are not manifests.
 read_object "secret/metadata/$manifest_list" | write_object "mine/reloc/metadata/$manifest_list"
+for manifest in $($CLICKHOUSE_CLIENT -q "SELECT replaceRegexpOne(manifest_path, '.*/', '')
+    FROM s3(s3_conn, filename = '$DIR/secret/metadata/$manifest_list', format = Avro, structure = 'manifest_path String')"); do
+    echo 'not a manifest' | write_object "mine/reloc/metadata/$manifest"
+done
 edit_metadata secret mine/reloc v1.metadata.json "
 for s in m['snapshots']:
     s['summary'] = {k: v for k, v in s['summary'].items() if not k.startswith('total-') and not k.startswith('added-')}"
