@@ -12,9 +12,10 @@ import urllib.parse
 import urllib.request
 from collections import defaultdict
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 
-from ci.jobs.performance_coverage_sharding import test_identity
+from ci.jobs.performance_coverage_sharding import assign_tests, load_timings, test_identity
 from ci.jobs.scripts.coverage_selection import (
     attach_bracket_owners,
     build_bracket_owners_queries,
@@ -36,6 +37,7 @@ from ci.jobs.scripts.test_selection_config import (
     INTEGRATION_SELECTION_CONFIG,
     SELECTION_CONFIG,
 )
+from ci.praktika.utils import Utils
 
 VERSION = "performance-combined-query300-header300-fixed196-v1"
 FIXED_TESTS = Path(__file__).with_name("performance_fixed_tests.json")
@@ -702,6 +704,49 @@ class PerformanceSelection(Targeting):
         selected_files = sorted(available[name] for name in selected)
         return selected_files, set(selected_files)
 
+    def shard_tests(self, test_files, shards, arch, directory=Path("tests/performance")):
+        # Selected tests run all their queries; balance the runtimes of the earlier PR runs that did too.
+        # Every attempt of the run reads the same rows, so a rerun of some shards with the same selection keeps the assignment of the others.
+        start = datetime.fromtimestamp(self.info.workflow_start_time, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        cutoff = sql_string(start)
+        rows = self.rows(f"""
+            SELECT test, quantileExact(wall_clock_sec) AS seconds
+            FROM (
+                SELECT test, wall_clock_sec, queries, max(queries) OVER (PARTITION BY test) AS all_queries
+                FROM perf_test_times_v1
+                WHERE arch = {sql_string(arch)} AND workflow_name = 'PR' AND wall_clock_sec > 0
+                  AND check_start_time >= toDateTime({cutoff}, 'UTC') - INTERVAL 8 DAY
+                  AND check_start_time < toDateTime({cutoff}, 'UTC') - INTERVAL 1 DAY
+            )
+            WHERE queries = all_queries
+            GROUP BY test FORMAT JSONEachRow
+        """)
+        coverage = load_timings()
+        timings = {
+            "job_overhead_seconds": 0,
+            "tests": {
+                row["test"] + ".xml": {
+                    "seconds": float(row["seconds"]),
+                    "kind": "measured_wall",
+                    # A test changed since the coverage table was measured keeps the changed-input floor.
+                    "input_sha256": coverage["tests"].get(row["test"] + ".xml", {}).get("input_sha256"),
+                }
+                for row in rows
+            },
+        }
+        buckets, plan = assign_tests(
+            [directory / name for name in test_files],
+            shards,
+            timings if timings["tests"] else coverage,
+            skip_shell_queries=False,
+        )
+        self.selection_diagnostics["shard_balance"] = {
+            "weights_before": start,
+            "weighted_tests": len(timings["tests"]),
+            "predicted_seconds": plan["predicted_job_seconds"],
+        }
+        return [sorted(path.name for path in bucket) for bucket in buckets]
+
 
 # Where the `perf_select_tests_hook` pre-hook leaves the selection it ran on the
 # host (where the privileged CIDB connection is reachable), and the in-docker job
@@ -710,7 +755,7 @@ class PerformanceSelection(Targeting):
 PERF_SELECTION_PREHOOK_MANIFEST = Path("ci/tmp/perf_selection_prehook.json")
 
 
-def run_perf_prehook_selection(info):
+def run_perf_prehook_selection(info, shards):
     """Run the PR performance selection and return the manifest payload.
 
     Runs on the host in `perf_select_tests_hook`, where `_ci_db` can resolve the
@@ -724,9 +769,11 @@ def run_perf_prehook_selection(info):
     try:
         test_files = test_discovery.list_test_files("./tests/performance/")
         selected, _ = selector.select(test_files)
+        placement = selector.shard_tests(selected, shards, "arm" if Utils.is_arm() else "amd")
         return {
             "status": "ok",
             "selected": selected,
+            "placement": placement,
             "selection_diagnostics": selector.selection_diagnostics,
         }
     except CIDBTimeoutError as ex:
@@ -744,8 +791,9 @@ def run_perf_prehook_selection(info):
 
 
 def load_perf_prehook_selection():
-    """Return `(selected_files, selection_diagnostics)` the `perf_select_tests_hook`
-    pre-hook computed host-side, re-raising the same exception types the in-docker
+    """Return `(placement, selection_diagnostics)` the `perf_select_tests_hook`
+    pre-hook computed host-side, `placement[i]` being the selected tests of shard
+    `i`, re-raising the same exception types the in-docker
     `PerformanceSelection.select` raised so the job's handling is unchanged.
 
     On the error path the (partial) diagnostics travel on the raised exception's
@@ -760,7 +808,7 @@ def load_perf_prehook_selection():
     payload = json.loads(PERF_SELECTION_PREHOOK_MANIFEST.read_text())
     status = payload.get("status")
     if status == "ok":
-        return payload["selected"], payload["selection_diagnostics"]
+        return payload["placement"], payload["selection_diagnostics"]
     message = payload.get("message", "")
     if status == "cidb_timeout":
         raise CIDBTimeoutError(message or "CIDB timed out during performance selection")

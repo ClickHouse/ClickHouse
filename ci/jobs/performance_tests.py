@@ -3615,6 +3615,7 @@ def main():
     # A pull request runs every query of the tests it adds or changes.
     all_query_tests = set(test_discovery.changed_tests(info.get_changed_files() or [], "./tests/performance/")) if info.pr_number > 0 else set()
     selection_result = None
+    do_not_cache = False
 
     # Selected up front (after the release_base vintage checkout above): Configure needs the list for the S3 decision.
     test_files = test_discovery.list_test_files("./tests/performance/")
@@ -3666,12 +3667,14 @@ def main():
         reason = full_suite_reason(info, test_options[0])
         if reason:
             selection = {"mode": "full", "reason": reason, "selected": test_files}
+            test_files = test_files[batch_num::total_batches]
         else:
             # The selection ran host-side in the `perf_select_tests_hook` pre-hook,
             # where the privileged CIDB connection is reachable; read its result
             # here instead of resolving the secret in the container.
             try:
-                test_files, selection_diagnostics = load_perf_prehook_selection()
+                placement, selection_diagnostics = load_perf_prehook_selection()
+                test_files = placement[batch_num]
                 all_query_tests = set(test_files)
             except (CIDBTimeoutError, GitHubUnavailableError) as error:
                 message = f"Performance tests were not run: test selection unavailable: {error}"
@@ -3699,7 +3702,8 @@ def main():
                 ).complete_job()
                 return
             selection = {"mode": "selected", **selection_diagnostics}
-        test_files = test_files[batch_num::total_batches]
+            # The selected tests and their shard placement come from CIDB, which the job digest does not cover.
+            do_not_cache = True
         selection.update(
             shard=batch_num + 1,
             shards=total_batches,
@@ -3716,7 +3720,7 @@ def main():
         )
         if not test_files:
             selection_result.info = "No selected tests assigned to this shard"
-            selection_result.complete_job()
+            selection_result.complete_job(do_not_cache=do_not_cache)
             return
     else:
         test_files = test_files[batch_num::total_batches]
@@ -4537,7 +4541,7 @@ def main():
             link=dashboard_link,
             hint="Combined performance dashboard for this run (all shards, amd + arm)",
         )
-    result.complete_job()
+    result.complete_job(do_not_cache=do_not_cache)
 
 
 if __name__ == "__main__":
