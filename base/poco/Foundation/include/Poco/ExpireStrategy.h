@@ -59,12 +59,22 @@ public:
         Timestamp now;
         typename TimeIndex::value_type tiValue(now, args.key());
         IndexIterator it = _keyIndex.insert(tiValue);
-        typename Keys::value_type kValue(args.key(), it);
-        std::pair<Iterator, bool> stat = _keys.insert(kValue);
-        if (!stat.second)
+        try
         {
-            _keyIndex.erase(stat.first->second);
-            stat.first->second = it;
+            typename Keys::value_type kValue(args.key(), it);
+            std::pair<Iterator, bool> stat = _keys.insert(kValue);
+            if (!stat.second)
+            {
+                _keyIndex.erase(stat.first->second);
+                stat.first->second = it;
+            }
+        }
+        catch (...)
+        {
+            /// An entry of the index without its key would never be removed, and once it expired
+            /// it would evict the key right after every insertion of it.
+            _keyIndex.erase(it);
+            throw;
         }
     }
 
