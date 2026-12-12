@@ -10,3 +10,8 @@ if (USE_PULSAR)
     clickhouse_add_executable (pulsar_frame_fuzzer pulsar_frame_fuzzer.cpp)
     target_link_libraries (pulsar_frame_fuzzer PRIVATE dbms clickhouse_pulsar_proto)
 endif()
+
+if (USE_HDFS)
+    clickhouse_add_executable (hdfs_rpc_fuzzer hdfs_rpc_fuzzer.cpp)
+    target_link_libraries (hdfs_rpc_fuzzer PRIVATE dbms)
+endif()

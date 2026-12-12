@@ -1,2 +1,5 @@
 clickhouse_add_executable (lzma_decompress_fuzzer lzma_decompress_fuzzer.cpp)
 target_link_libraries (lzma_decompress_fuzzer PRIVATE dbms)
+
+clickhouse_add_executable (protobuf_wire_fuzzer protobuf_wire_fuzzer.cpp)
+target_link_libraries (protobuf_wire_fuzzer PRIVATE dbms)

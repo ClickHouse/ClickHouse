@@ -34,6 +34,20 @@ namespace HDFS
 {
 
 
+String readReceivedSize(ReadBuffer & in, size_t size)
+{
+    /// The first step is the size of the buffer of a socket, then the result doubles with each step.
+    static constexpr size_t initial_size = 64 * 1024;
+    String result;
+    while (result.size() < size)
+    {
+        const size_t received = result.size();
+        result.resize(std::min(size, std::max(initial_size, received * 2)));
+        in.readStrict(result.data() + received, result.size() - received);
+    }
+    return result;
+}
+
 void connectSocket(Poco::Net::StreamSocket & socket, const Poco::Net::SocketAddress & address, Poco::Timespan timeout)
 {
     if (timeout == 0)
@@ -97,9 +111,7 @@ String DataNodeConnection::receiveMessage()
     readVarUInt(size, *in_buffer);
     if (size > MAX_MESSAGE_SIZE)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Too large message of size {} from HDFS datanode {}", size, datanode.toString());
-    String message(size, '\0');
-    in_buffer->readStrict(message.data(), size);
-    return message;
+    return readReceivedSize(*in_buffer, size);
 }
 
 /// `BlockOpResponseProto` of `datatransfer.proto`.
@@ -234,10 +246,8 @@ Packet readPacket(ReadBuffer & in)
     if (packet.header.data_length < 0 || static_cast<size_t>(packet.header.data_length) > body_length)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid data length {} in a packet of length {} from HDFS", packet.header.data_length, payload_length);
 
-    packet.checksums.resize(body_length - packet.header.data_length);
-    in.readStrict(packet.checksums.data(), packet.checksums.size());
-    packet.data.resize(packet.header.data_length);
-    in.readStrict(packet.data.data(), packet.data.size());
+    packet.checksums = readReceivedSize(in, body_length - packet.header.data_length);
+    packet.data = readReceivedSize(in, packet.header.data_length);
     return packet;
 }
 
