@@ -1670,6 +1670,12 @@ private:
         /// every gathered element.
         int deferred_side = -1;
         PaddedPODArray<UInt64> deferred_positions;
+        /// Tuple elements are not gathered either, because a field after the one that decides the comparison can be
+        /// large: `element_args` of such a side holds all the elements of its array column (`ColumnUInt64` of the
+        /// positions in it of every gathered element is here), and only the fields that are needed are taken from them
+        /// (see `compareIndexedElementsForOrder`). Nullptr when the elements of the side are gathered.
+        ColumnPtr lazy_indexes0;
+        ColumnPtr lazy_indexes1;
     };
 
     /// Gathers the aligned elements at the positions `[window_begin, window_end)` of the common prefixes, only for the
@@ -1793,26 +1799,42 @@ private:
                 gathered.deferred_side = 1;
         }
 
+        /// Tuple elements are gathered lazily (see `lazy_indexes0`). Their `LowCardinality` fields are stripped when
+        /// the fields are taken.
+        const bool lazy0 = gathered.deferred_side != 0 && isTuple(removeNullable(nested_type0));
+        const bool lazy1 = gathered.deferred_side != 1 && isTuple(removeNullable(nested_type1));
+
         /// Strip it recursively from both the types and the gathered columns so the `Nullable` unwrapping just
         /// below and the scalar comparison see plain columns.
-        gathered.full_elements0 = recursiveRemoveLowCardinality(
-            gathered.deferred_side == 0 ? column_array0.getDataPtr() : column_array0.getDataPtr()->index(*indexes0, 0));
-        gathered.full_elements1 = recursiveRemoveLowCardinality(
-            gathered.deferred_side == 1 ? column_array1.getDataPtr() : column_array1.getDataPtr()->index(*indexes1, 0));
+        if (lazy0)
+            gathered.full_elements0 = column_array0.getDataPtr();
+        else
+            gathered.full_elements0 = recursiveRemoveLowCardinality(
+                gathered.deferred_side == 0 ? column_array0.getDataPtr() : column_array0.getDataPtr()->index(*indexes0, 0));
+        if (lazy1)
+            gathered.full_elements1 = column_array1.getDataPtr();
+        else
+            gathered.full_elements1 = recursiveRemoveLowCardinality(
+                gathered.deferred_side == 1 ? column_array1.getDataPtr() : column_array1.getDataPtr()->index(*indexes1, 0));
         if (gathered.deferred_side >= 0)
             gathered.deferred_positions = gathered.deferred_side == 0 ? std::move(idx0) : std::move(idx1);
+        if (lazy0)
+            gathered.lazy_indexes0 = std::move(indexes0);
+        if (lazy1)
+            gathered.lazy_indexes1 = std::move(indexes1);
         ColumnPtr elements0 = gathered.full_elements0;
         ColumnPtr elements1 = gathered.full_elements1;
-        auto collect_nulls = [&](const ColumnPtr & elements, const DataTypePtr & nested_type, bool deferred, NullMap & is_null)
+        auto collect_nulls = [&](const ColumnPtr & elements, const DataTypePtr & nested_type, bool deferred, const ColumnPtr & lazy_indexes, NullMap & is_null)
         {
             if (!canContainNull(*nested_type))
                 return;
+            const UInt64 * lazy_positions = lazy_indexes ? assert_cast<const ColumnUInt64 &>(*lazy_indexes).getData().data() : nullptr;
             is_null.resize(gathered.num_elements);
             for (size_t j = 0; j < gathered.num_elements; ++j)
-                is_null[j] = elements->isNullAt(deferred ? gathered.deferred_positions[j] : j);
+                is_null[j] = elements->isNullAt(deferred ? gathered.deferred_positions[j] : (lazy_positions ? lazy_positions[j] : j));
         };
-        collect_nulls(gathered.full_elements0, nested_type0, gathered.deferred_side == 0, gathered.is_null0);
-        collect_nulls(gathered.full_elements1, nested_type1, gathered.deferred_side == 1, gathered.is_null1);
+        collect_nulls(gathered.full_elements0, nested_type0, gathered.deferred_side == 0, gathered.lazy_indexes0, gathered.is_null0);
+        collect_nulls(gathered.full_elements1, nested_type1, gathered.deferred_side == 1, gathered.lazy_indexes1, gathered.is_null1);
         if (const auto * nullable0 = checkAndGetColumn<ColumnNullable>(gathered.full_elements0.get()))
             elements0 = nullable0->getNestedColumnPtr();
         if (const auto * nullable1 = checkAndGetColumn<ColumnNullable>(gathered.full_elements1.get()))
@@ -1830,6 +1852,35 @@ private:
         return anyInTypeTree(type, [](const IDataType & t) { return isFixedString(t); });
     }
 
+    /// An untyped `NULL` has the type `Nullable(Nothing)`: all its values are NULL and its nested column cannot
+    /// be compared, so the verdict is decided by the NULL handling alone.
+    static bool isAlwaysNullType(const DataTypePtr & type)
+    {
+        return isNothing(removeNullable(removeLowCardinality(type)));
+    }
+
+    /// The common type to which `compareElementsForOrder` casts the elements of the types `left_type` and `right_type`
+    /// to compare them by `IColumn::compareAt`, or nullptr when it compares them otherwise.
+    ///
+    /// Elements without a `FixedString` compared with another type are compared as in the comparison of arrays of
+    /// the same type: by `IColumn::compareAt` of the values cast to their common type. It orders NaN after the other
+    /// numbers and equal to another NaN, and handles the NULLs inside composite values, also in `Dynamic` and `Variant`.
+    /// So are the elements that can hold a value of any type (`Dynamic`, `Variant`, `JSON`): their equality keeps the
+    /// type of the value, so a `FixedString` is not equal to a `String` there, and their order must agree with it.
+    static DataTypePtr getCompareAtCommonType(const DataTypePtr & left_type, const DataTypePtr & right_type)
+    {
+        auto holds_any_type = [](const DataTypePtr & type)
+        {
+            auto nested = removeNullable(removeLowCardinality(type));
+            return isDynamic(nested) || isVariant(nested) || isObject(nested);
+        };
+        if ((left_type->equals(*right_type) || (!containsFixedString(*left_type) && !containsFixedString(*right_type))
+                || holds_any_type(left_type) || holds_any_type(right_type))
+            && !isAlwaysNullType(left_type) && !isAlwaysNullType(right_type))
+            return tryGetLeastSupertype(DataTypes{left_type, right_type});
+        return nullptr;
+    }
+
     /// Order verdict of a pair of elements: 0 if they are equal, 1 if the left one comes first in the direction of the
     /// comparison (`order_resolver` returns 1), and -1 otherwise. Without `order_resolver`, only the equality is
     /// determined: unequal elements get a nonzero verdict. A NULL element (of a `Nullable`, `Dynamic` or `Variant` type,
@@ -1844,44 +1895,27 @@ private:
     {
         static constexpr bool order_is_less = IsOperation<Op>::less || IsOperation<Op>::less_or_equals;
 
-        /// An untyped `NULL` has the type `Nullable(Nothing)`: all its values are NULL and its nested column cannot
-        /// be compared, so the verdict is decided by the NULL handling below alone.
-        auto is_always_null = [](const DataTypePtr & type) { return isNothing(removeNullable(removeLowCardinality(type))); };
+        auto is_always_null = [](const DataTypePtr & type) { return isAlwaysNullType(type); };
 
-        /// Elements without a `FixedString` compared with another type are compared as in the comparison of arrays of
-        /// the same type: by `IColumn::compareAt` of the values cast to their common type. It orders NaN after the other
-        /// numbers and equal to another NaN, and handles the NULLs inside composite values, also in `Dynamic` and `Variant`.
-        /// So are the elements that can hold a value of any type (`Dynamic`, `Variant`, `JSON`): their equality keeps the
-        /// type of the value, so a `FixedString` is not equal to a `String` there, and their order must agree with it.
-        auto holds_any_type = [](const DataTypePtr & type)
+        if (DataTypePtr common_type = getCompareAtCommonType(left.type, right.type))
         {
-            auto nested = removeNullable(removeLowCardinality(type));
-            return isDynamic(nested) || isVariant(nested) || isObject(nested);
-        };
-        if ((left.type->equals(*right.type) || (!containsFixedString(*left.type) && !containsFixedString(*right.type))
-                || holds_any_type(left.type) || holds_any_type(right.type))
-            && !is_always_null(left.type) && !is_always_null(right.type))
-        {
-            if (DataTypePtr common_type = tryGetLeastSupertype(DataTypes{left.type, right.type}))
+            /// A constant is compared by its single row, without copying it for every row.
+            ColumnPtr left_column = castColumn(left, common_type);
+            ColumnPtr right_column = castColumn(right, common_type);
+            const bool left_is_const = isColumnConst(*left_column);
+            const bool right_is_const = isColumnConst(*right_column);
+            if (left_is_const)
+                left_column = assert_cast<const ColumnConst &>(*left_column).getDataColumnPtr();
+            if (right_is_const)
+                right_column = assert_cast<const ColumnConst &>(*right_column).getDataColumnPtr();
+            verdict.resize(rows);
+            for (size_t row = 0; row < rows; ++row)
             {
-                /// A constant is compared by its single row, without copying it for every row.
-                ColumnPtr left_column = castColumn(left, common_type);
-                ColumnPtr right_column = castColumn(right, common_type);
-                const bool left_is_const = isColumnConst(*left_column);
-                const bool right_is_const = isColumnConst(*right_column);
-                if (left_is_const)
-                    left_column = assert_cast<const ColumnConst &>(*left_column).getDataColumnPtr();
-                if (right_is_const)
-                    right_column = assert_cast<const ColumnConst &>(*right_column).getDataColumnPtr();
-                verdict.resize(rows);
-                for (size_t row = 0; row < rows; ++row)
-                {
-                    int cmp = left_column->compareAt(
-                        left_is_const ? 0 : row, right_is_const ? 0 : row, *right_column, /*nan_direction_hint=*/ 1);
-                    verdict[row] = cmp == 0 ? 0 : ((order_is_less ? cmp < 0 : cmp > 0) ? 1 : -1);
-                }
-                return;
+                int cmp = left_column->compareAt(
+                    left_is_const ? 0 : row, right_is_const ? 0 : row, *right_column, /*nan_direction_hint=*/ 1);
+                verdict[row] = cmp == 0 ? 0 : ((order_is_less ? cmp < 0 : cmp > 0) ? 1 : -1);
             }
+            return;
         }
 
         /// A NULL is equal only to another NULL and sorts after every non-NULL value.
@@ -1990,6 +2024,129 @@ private:
         apply_null_order();
     }
 
+    /// `compareElementsForOrder` of the elements at the positions `left_index` and `right_index` of the columns of `left`
+    /// and `right`. A nullptr index means that the element of row `i` is at position `i`, and a constant is never indexed.
+    /// A tuple is compared field by field, as in `compareElementsForOrder`, and each field is taken only at the positions
+    /// of the rows that the previous fields did not decide: a large field after the one that decides is never copied.
+    /// The other elements are taken at their positions and compared by `compareElementsForOrder`.
+    static void compareIndexedElementsForOrder(
+        const FunctionOverloadResolverPtr & equals_resolver,
+        const FunctionOverloadResolverPtr & order_resolver,
+        const ColumnWithTypeAndName & left,
+        const ColumnUInt64 * left_index,
+        const ColumnWithTypeAndName & right,
+        const ColumnUInt64 * right_index,
+        size_t rows,
+        PaddedPODArray<Int8> & verdict)
+    {
+        static constexpr bool order_is_less = IsOperation<Op>::less || IsOperation<Op>::less_or_equals;
+
+        if (!left_index && !right_index)
+        {
+            compareElementsForOrder(equals_resolver, order_resolver, left, right, rows, verdict);
+            return;
+        }
+
+        auto position = [](const ColumnUInt64 * index, size_t row) -> size_t { return index ? index->getData()[row] : row; };
+        const bool compare_at = getCompareAtCommonType(left.type, right.type) != nullptr;
+
+        /// A `Nullable` tuple is compared as the tuple of its non-NULL values, and then the NULLs of the tuple itself
+        /// are applied: a NULL is equal only to another NULL and sorts after every non-NULL value.
+        if (!compare_at && (left.type->isNullable() || right.type->isNullable()) && !isAlwaysNullType(left.type)
+            && !isAlwaysNullType(right.type) && isTuple(removeNullable(left.type)) && isTuple(removeNullable(right.type)))
+        {
+            auto remove_nullable = [rows](const ColumnWithTypeAndName & argument) -> ColumnWithTypeAndName
+            {
+                if (const auto * constant = checkAndGetColumn<ColumnConst>(argument.column.get()))
+                {
+                    if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&constant->getDataColumn()))
+                        return {ColumnConst::create(nullable->getNestedColumnPtr(), rows), removeNullable(argument.type), argument.name};
+                    return argument;
+                }
+                if (const auto * nullable = checkAndGetColumn<ColumnNullable>(argument.column.get()))
+                    return {nullable->getNestedColumnPtr(), removeNullable(argument.type), argument.name};
+                return argument;
+            };
+            compareIndexedElementsForOrder(
+                equals_resolver, order_resolver, remove_nullable(left), left_index, remove_nullable(right), right_index, rows, verdict);
+            for (size_t row = 0; row < rows; ++row)
+            {
+                bool left_is_null = left.column->isNullAt(position(left_index, row));
+                bool right_is_null = right.column->isNullAt(position(right_index, row));
+                if (left_is_null && right_is_null)
+                    verdict[row] = 0;
+                else if (left_is_null || right_is_null)
+                    verdict[row] = (order_is_less ? right_is_null : left_is_null) ? 1 : -1;
+            }
+            return;
+        }
+
+        const auto * left_tuple_type = typeid_cast<const DataTypeTuple *>(left.type.get());
+        const auto * right_tuple_type = typeid_cast<const DataTypeTuple *>(right.type.get());
+        if (!compare_at && left_tuple_type && right_tuple_type
+            && left_tuple_type->getElements().size() == right_tuple_type->getElements().size())
+        {
+            verdict.assign(rows, Int8(0));
+
+            /// The rows that the previous fields did not decide.
+            PaddedPODArray<UInt64> undecided_rows(rows);
+            for (size_t row = 0; row < rows; ++row)
+                undecided_rows[row] = row;
+
+            PaddedPODArray<Int8> field_verdict;
+            for (size_t i = 0; i < left_tuple_type->getElements().size() && !undecided_rows.empty(); ++i)
+            {
+                const size_t num_rows = undecided_rows.size();
+                /// The field `i` of `argument`, and in `field_index` its positions for the undecided rows.
+                auto take_field = [&](const ColumnWithTypeAndName & argument, const ColumnUInt64 * index, const DataTypePtr & field_type,
+                    ColumnPtr & field_index) -> ColumnWithTypeAndName
+                {
+                    if (const auto * constant = checkAndGetColumn<ColumnConst>(argument.column.get()))
+                        return {ColumnConst::create(assert_cast<const ColumnTuple &>(constant->getDataColumn()).getColumnPtr(i), num_rows),
+                                field_type, ""};
+                    auto positions = ColumnUInt64::create(num_rows);
+                    auto & positions_data = positions->getData();
+                    for (size_t k = 0; k < num_rows; ++k)
+                        positions_data[k] = position(index, undecided_rows[k]);
+                    field_index = std::move(positions);
+                    return {assert_cast<const ColumnTuple &>(*argument.column).getColumnPtr(i), field_type, ""};
+                };
+                ColumnPtr left_field_index;
+                ColumnPtr right_field_index;
+                auto left_field = take_field(left, left_index, left_tuple_type->getElement(i), left_field_index);
+                auto right_field = take_field(right, right_index, right_tuple_type->getElement(i), right_field_index);
+                compareIndexedElementsForOrder(
+                    equals_resolver,
+                    order_resolver,
+                    left_field,
+                    left_field_index ? &assert_cast<const ColumnUInt64 &>(*left_field_index) : nullptr,
+                    right_field,
+                    right_field_index ? &assert_cast<const ColumnUInt64 &>(*right_field_index) : nullptr,
+                    num_rows,
+                    field_verdict);
+
+                size_t num_remaining = 0;
+                for (size_t k = 0; k < num_rows; ++k)
+                {
+                    verdict[undecided_rows[k]] = field_verdict[k];
+                    if (field_verdict[k] == 0)
+                        undecided_rows[num_remaining++] = undecided_rows[k];
+                }
+                undecided_rows.resize(num_remaining);
+            }
+            return;
+        }
+
+        /// The elements are taken at their positions. A lazily gathered column can have `LowCardinality` fields.
+        auto take = [](const ColumnWithTypeAndName & argument, const ColumnUInt64 * index) -> ColumnWithTypeAndName
+        {
+            if (!index)
+                return argument;
+            return {recursiveRemoveLowCardinality(argument.column->index(*index, 0)), argument.type, argument.name};
+        };
+        compareElementsForOrder(equals_resolver, order_resolver, take(left, left_index), take(right, right_index), rows, verdict);
+    }
+
     /// The verdicts of `compareElementsForOrder` for the gathered element pairs. The elements of a deferred constant
     /// (see `GatheredArrayElements::deferred_side`) are compared one position of the constant at a time, as a
     /// `ColumnConst` against the elements of the other side that are paired with it, so they are never copied.
@@ -1999,10 +2156,22 @@ private:
         const GatheredArrayElements & gathered,
         PaddedPODArray<Int8> & verdict)
     {
+        auto lazy_index = [](const ColumnPtr & indexes) -> const ColumnUInt64 *
+        {
+            return indexes ? &assert_cast<const ColumnUInt64 &>(*indexes) : nullptr;
+        };
+
         if (gathered.deferred_side < 0)
         {
-            compareElementsForOrder(
-                equals_resolver, order_resolver, gathered.element_args[0], gathered.element_args[1], gathered.num_elements, verdict);
+            compareIndexedElementsForOrder(
+                equals_resolver,
+                order_resolver,
+                gathered.element_args[0],
+                lazy_index(gathered.lazy_indexes0),
+                gathered.element_args[1],
+                lazy_index(gathered.lazy_indexes1),
+                gathered.num_elements,
+                verdict);
             return;
         }
 
@@ -2053,13 +2222,23 @@ private:
                 continue;
             }
 
-            auto group_indexes = ColumnUInt64::create();
-            group_indexes->getData().assign(grouped_data.begin() + begin, grouped_data.begin() + begin + rows);
+            /// The positions of the paired elements of the other side, in its lazily gathered column if it is one.
+            const ColumnUInt64 * other_lazy_index = lazy_index(other_side == 0 ? gathered.lazy_indexes0 : gathered.lazy_indexes1);
+            auto group_indexes = ColumnUInt64::create(rows);
+            auto & group_indexes_data = group_indexes->getData();
+            for (size_t k = 0; k < rows; ++k)
+            {
+                const size_t j = grouped_data[begin + k];
+                group_indexes_data[k] = other_lazy_index ? other_lazy_index->getData()[j] : j;
+            }
 
             ColumnsWithTypeAndName args(2);
-            args[other_side] = {other_elements.column->index(*group_indexes, 0), other_elements.type, other_elements.name};
+            const ColumnUInt64 * indexes[2] = {nullptr, nullptr};
+            args[other_side] = other_elements;
+            indexes[other_side] = group_indexes.get();
             args[const_side] = {ColumnConst::create(const_elements.column->cut(p, 1), rows), const_elements.type, const_elements.name};
-            compareElementsForOrder(equals_resolver, order_resolver, args[0], args[1], rows, group_verdict);
+            compareIndexedElementsForOrder(
+                equals_resolver, order_resolver, args[0], indexes[0], args[1], indexes[1], rows, group_verdict);
 
             for (size_t k = 0; k < rows; ++k)
                 verdict[grouped_data[begin + k]] = group_verdict[k];
