@@ -129,13 +129,8 @@ StorageDictionary::StorageDictionary(
     const ColumnsDescription & columns_,
     const String & comment,
     Location location_,
-    ContextPtr context_,
-    bool synthetic_data_source_)
-    : StorageWithCommonVirtualColumns(table_id_)
-    , WithContext(context_->getGlobalContext())
-    , dictionary_name(dictionary_name_)
-    , location(location_)
-    , synthetic_data_source(synthetic_data_source_)
+    ContextPtr context_)
+    : StorageWithCommonVirtualColumns(table_id_), WithContext(context_->getGlobalContext()), dictionary_name(dictionary_name_), location(location_)
 {
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns_);
@@ -298,7 +293,7 @@ std::shared_ptr<const IDictionary> StorageDictionary::getDictionary(const Contex
     checkDictionaryAccess(dictionary.id, query_context);
 
     /// The planner applies the row policies of the dictionary only to its own table, so other reads cannot apply them.
-    if (location != Location::SameDatabaseAndNameAsDictionary && !synthetic_data_source)
+    if (location != Location::SameDatabaseAndNameAsDictionary)
     {
         auto row_policy_filter = query_context->getRowPolicyFilter(
             IDictionary::getDatabaseOrNoDatabaseTag(dictionary.id), dictionary.id.getTableName(), RowPolicyFilterType::SELECT_FILTER);

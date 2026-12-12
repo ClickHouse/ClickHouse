@@ -43,8 +43,7 @@ public:
         const ColumnsDescription & columns_,
         const String & comment,
         Location location_,
-        ContextPtr context_,
-        bool synthetic_data_source_ = false);
+        ContextPtr context_);
 
     StorageDictionary(
         const StorageID & table_id_,
@@ -81,8 +80,6 @@ public:
     static void checkDictionaryAccess(const StorageID & dictionary_id, const ContextPtr & local_context);
 
     bool isDictionary() const override { return true; }
-    /// True for the stand-in that `InverseDictionaryLookupPass` reads in place of `dictGet`, which applies no row policy.
-    bool isSyntheticDataSource() const override { return synthetic_data_source; }
     bool supportsTruncate() const override { return false; }
     bool supportsColumnsWithDynamicStructure() const override { return true; }
     void shutdown(bool is_drop) override;
@@ -102,7 +99,6 @@ public:
 private:
     String dictionary_name;
     const Location location;
-    const bool synthetic_data_source = false;
 
     mutable std::mutex dictionary_config_mutex;
     LoadablesConfigurationPtr configuration TSA_GUARDED_BY(dictionary_config_mutex);
