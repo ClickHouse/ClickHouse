@@ -112,7 +112,8 @@ public:
 
     static bool tryBindIdentifierToArrayJoinExpressions(
         const IdentifierLookup & identifier_lookup,
-        const IdentifierResolveScope & scope);
+        const IdentifierResolveScope & scope,
+        const IQueryTreeNode * array_join_node_to_ignore = nullptr);
 
     /** If the resolved expression is a column (possibly wrapped into a subcolumn or `Nested` accessor function) of a subquery,
       * union or table function that has neither an alias nor a name of its own (a CTE name, the name of a parameterized
