@@ -2044,6 +2044,30 @@ static std::set<ProjectionDescriptionRawPtr> getProjectionsToRecalculate(
     return projections_to_recalc;
 }
 
+static MutationCommands getStaleProjectionsToRebuild(
+    const MergeTreeDataPartPtr & source_part,
+    const StorageMetadataPtr & metadata_snapshot,
+    const MutationCommands & commands_for_part)
+{
+    NameSet projections_in_commands;
+    for (const auto & command : commands_for_part)
+    {
+        if (command.type == MutationCommand::Type::DROP_PROJECTION)
+            projections_in_commands.insert(command.column_name);
+        else if (command.type == MutationCommand::Type::MATERIALIZE_PROJECTION)
+            projections_in_commands.insert(command.projection_name);
+    }
+
+    MutationCommands result;
+    for (const auto & projection : metadata_snapshot->getProjections())
+    {
+        /// A broken projection part is included: an eagerly loaded index that no longer decodes is what broke it.
+        if (!projections_in_commands.contains(projection.name) && projection.isSortingKeyStaleInPart(*source_part))
+            result.push_back({.type = MutationCommand::Type::MATERIALIZE_PROJECTION, .projection_name = projection.name});
+    }
+    return result;
+}
+
 static std::unordered_map<String, size_t> getStreamCounts(
     const MergeTreeDataPartPtr & data_part,
     const MergeTreeDataPartChecksums & source_part_checksums,
@@ -5058,7 +5082,7 @@ static bool canSkipConversionToVariant(const MergeTreeDataPartPtr & part, const 
     return isVariantExtension(part_column->type, command.data_type);
 }
 
-static bool canSkipMutationCommandForPart(const MergeTreeDataPartPtr & part, const StorageMetadataPtr & metadata_snapshot, const MutationCommand & command, const ContextPtr & context)
+static bool isMutationCommandForOtherPartition(const MergeTreeDataPartPtr & part, const MutationCommand & command, const ContextPtr & context)
 {
     /// The partition ids of a command scoped with `IN PARTITION` are resolved once, when the mutation
     /// entry is created or loaded (`MergeTreeData::resolvePartitionIdsOfScopedCommands`), and they are
@@ -5095,6 +5119,14 @@ static bool canSkipMutationCommandForPart(const MergeTreeDataPartPtr & part, con
                 return true;
         }
     }
+
+    return false;
+}
+
+static bool canSkipMutationCommandForPart(const MergeTreeDataPartPtr & part, const StorageMetadataPtr & metadata_snapshot, const MutationCommand & command, const ContextPtr & context)
+{
+    if (isMutationCommandForOtherPartition(part, command, context))
+        return true;
 
     /// APPLY PATCHES command is handled separately.
     if (command.type == MutationCommand::APPLY_PATCHES)
@@ -5437,8 +5469,10 @@ bool MutateTask::prepare()
     /// A mutation reads its source part; a distributed plan would rebuild the read over every part of the table.
     context_for_reading->setSetting("make_distributed_plan", false);
 
+    bool mutation_applies_to_part = false;
     for (const auto & command : *ctx->commands)
     {
+        mutation_applies_to_part |= !isMutationCommandForOtherPartition(ctx->source_part, command, context_for_reading);
         if (!canSkipMutationCommandForPart(ctx->source_part, ctx->metadata_snapshot, command, context_for_reading))
             ctx->commands_for_part.emplace_back(command);
     }
@@ -5524,11 +5558,18 @@ bool MutateTask::prepare()
         cancel_mutate_entry
     );
 
+    MutationCommands stale_projections;
+    if (mutation_applies_to_part)
+        stale_projections = MutationHelpers::getStaleProjectionsToRebuild(ctx->source_part, ctx->metadata_snapshot, ctx->commands_for_part);
+    for (const auto & command : stale_projections)
+        LOG_DEBUG(ctx->log, "Projection {} of part {} was sorted under other key types and will be rebuilt",
+            command.projection_name, ctx->source_part->name);
+
     ctx->changes_storage_type = ctx->source_part->getDataPartStorage().getType() != ctx->future_part->part_format.storage_type;
 
     /// The no-op fast path clones every file by hardlink/path-share, which only works within one storage type;
     /// a storage-type change must fall through to the full rewrite.
-    if (!is_storage_touched.any_rows_affected && !ctx->changes_storage_type)
+    if (!is_storage_touched.any_rows_affected && !ctx->changes_storage_type && stale_projections.empty())
     {
         NameSet files_to_copy_instead_of_hardlinks;
         auto settings_ptr = ctx->data->getSettings();
@@ -5622,6 +5663,16 @@ bool MutateTask::prepare()
             return false;
         }
     }
+
+    /// Like the clone, a mutation that changes no row of the part applies nothing to it but the rebuilds.
+    if (!is_storage_touched.any_rows_affected && !ctx->changes_storage_type)
+    {
+        ctx->commands_for_part.clear();
+        commands_for_execution = &ctx->commands_for_part;
+    }
+    ctx->commands_for_part.insert(ctx->commands_for_part.end(), stale_projections.begin(), stale_projections.end());
+    if (commands_for_execution == &coalesced_commands)
+        coalesced_commands.insert(coalesced_commands.end(), stale_projections.begin(), stale_projections.end());
 
     LOG_TRACE(ctx->log, "Mutating part {} to mutation version {}", ctx->source_part->name, ctx->future_part->part_info.mutation);
 

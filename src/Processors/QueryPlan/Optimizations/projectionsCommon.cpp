@@ -364,6 +364,9 @@ static bool projectionPartHasRequiredColumns(
     const StorageMetadataPtr & parent_metadata,
     const Names & required_column_names)
 {
+    if (projection.isSortingKeyStaleInPart(parent_part))
+        return false;
+
     const auto & parent_table_columns = parent_metadata->getColumns();
 
     /// The primary index of the part is read with the key of the projection, so the part must have the columns of that key.
