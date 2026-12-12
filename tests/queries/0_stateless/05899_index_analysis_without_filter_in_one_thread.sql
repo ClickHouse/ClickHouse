@@ -4,7 +4,8 @@
 SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_threads_for_indexes = 0, max_streams_to_max_threads_ratio = 1, max_streams_for_merge_tree_reading = 0;
 
 DROP TABLE IF EXISTS t_index_analysis_threads;
-CREATE TABLE t_index_analysis_threads (k UInt64, v UInt64, INDEX k_minmax k TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY intHash32(k) SAMPLE BY intHash32(k);
+CREATE TABLE t_index_analysis_threads (k UInt64, v UInt64, INDEX k_minmax k TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY intHash32(k) SAMPLE BY intHash32(k)
+    SETTINGS add_minmax_index_for_numeric_columns = 0; -- an implicit index on `v` would make `05899_filter` use the parallel analysis
 SYSTEM STOP MERGES t_index_analysis_threads;
 INSERT INTO t_index_analysis_threads SELECT number, number % 1000 FROM numbers(0, 10000);
 INSERT INTO t_index_analysis_threads SELECT number, number % 1000 FROM numbers(10000, 10000);

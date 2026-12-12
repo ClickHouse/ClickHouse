@@ -270,12 +270,6 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
                 "make_distributed_plan does not support a distributed read with a pinned block-number "
                 "boundary (for example select_sequential_consistency)"));
 
-    /// A `STREAM` read cannot be serialized, and every distributed read ships as a
-    /// serialized fragment; reject it here instead of from `serialize` mid-execution.
-    if (read->getQueryInfo().isStream())
-        return std::make_optional(
-            PreformattedMessage::create("make_distributed_plan does not support a distributed read with the STREAM modifier"));
-
     /// TODO(unique-key): support distributed plans.
     if (read->getStorageMetadata()->hasUniqueKey())
         return std::make_optional(
@@ -1088,8 +1082,11 @@ void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
     {
         /// Check if table is big enough for distributed read
         /// TODO: implement better logic for choosing number of parallel readers
+        /// A read narrowed to its top-K granules (see `tryOptimizeTopK`) is small for this reason only. Only the buckets
+        /// carry the narrowed marks to the workers, which read the whole table otherwise.
         auto analysis_result = read_from_merge_tree_step->getOrCreateAnalyzedResult();
-        if (analysis_result && analysis_result->selected_rows <= optimization_settings.distributed_plan_max_rows_to_broadcast)
+        if (analysis_result && analysis_result->selected_rows <= optimization_settings.distributed_plan_max_rows_to_broadcast
+            && !read_from_merge_tree_step->isSelectedForTopKFilterOptimization())
             return;
 
         if (configured_bucket_count == 0)
@@ -1200,11 +1197,11 @@ static bool isSortColumnPreserved(const ActionsDAG & dag, const String & column_
 /// otherwise a downstream step whose sort was removed based on the window's output order would silently
 /// receive unordered data. This must run before the exchange rewrites below, which replace the matched
 /// scatter/gather pairs with shuffles.
-static void tryPushWindowBelowSortedGather(QueryPlan::Node & node, const QueryPlanOptimizationSettings & optimization_settings)
+static void tryPushWindowBelowSortedGather(QueryPlan::Node & subtree_root, const QueryPlanOptimizationSettings & optimization_settings)
 {
-    if (node.children.size() != 1)
+    if (subtree_root.children.size() != 1)
         return;
-    auto * window_step = typeid_cast<WindowStep *>(node.step.get());
+    auto * window_step = typeid_cast<WindowStep *>(subtree_root.step.get());
     if (!window_step)
         return;
 
@@ -1215,16 +1212,28 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & node, const QueryPl
     if (partition_by.empty())
         return;
 
-    QueryPlan::Node * gather_node = node.children[0];
-    auto * gather_step = typeid_cast<GatherExchangeStep *>(gather_node->step.get());
-    if (!gather_step || gather_node->children.size() != 1)
+    auto & root_child = *subtree_root.children.front();
+    const auto * expression_step = typeid_cast<const ExpressionStep *>(root_child.step.get());
+    if (expression_step)
+    {
+        if (root_child.children.size() != 1 || !canHoistGatherThroughStep(*expression_step))
+            return;
+
+        for (const auto & sort_column : full_sort_description)
+            if (!isSortColumnPreserved(expression_step->getExpression(), sort_column.column_name))
+                return;
+    }
+
+    auto & gather_source = expression_step ? *root_child.children.front() : root_child;
+    auto * gather_step = typeid_cast<GatherExchangeStep *>(gather_source.step.get());
+    if (!gather_step || gather_source.children.size() != 1)
         return;
     /// The gather must guarantee exactly the order the window needs; that is the evidence this
     /// gather-sort chain was built for this window.
     if (!gather_step->getMaintainSortDescription() || *gather_step->getMaintainSortDescription() != full_sort_description)
         return;
 
-    QueryPlan::Node * sorting_node = gather_node->children[0];
+    QueryPlan::Node * sorting_node = gather_source.children[0];
     auto * sorting_step = typeid_cast<SortingStep *>(sorting_node->step.get());
     if (!sorting_step || sorting_node->children.size() != 1)
         return;
@@ -1274,16 +1283,18 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & node, const QueryPl
     /// after the window, which destroys the per-stream order the sorted gather merges by. The fan-out
     /// exists to re-parallelize downstream work on a single node; in the distributed shape that
     /// parallelism comes from the buckets themselves.
+    const auto & window_input_header = root_child.step->getOutputHeader();
     auto bucket_window = std::make_unique<WindowStep>(
-        sorting_node->step->getOutputHeader(), window_description, window_step->getWindowFunctions(), /*streams_fan_out_=*/false,
+        window_input_header, window_description, window_step->getWindowFunctions(), /*streams_fan_out_=*/false,
         window_step->getSortSettings(), window_step->getFunctionSettings());
     bucket_window->setStepDescription(*window_step);
+    gather_step->updateInputHeader(bucket_window->getOutputHeader());
 
     /// Move the gather above the window; the children links already form the target chain.
-    node.step = std::move(gather_node->step);
-    QueryPlan::Node * window_node = gather_node;
-    window_node->step = std::move(bucket_window);
-    node.step->updateInputHeader(window_node->step->getOutputHeader());
+    subtree_root.step = std::move(gather_source.step);
+    if (expression_step)
+        gather_source.step = std::move(root_child.step);
+    root_child.step = std::move(bucket_window);
 
     auto keyed_scatter = std::make_unique<ScatterExchangeStep>(
         scatter_node->children[0]->step->getOutputHeader(), partition_names, bucket_count);

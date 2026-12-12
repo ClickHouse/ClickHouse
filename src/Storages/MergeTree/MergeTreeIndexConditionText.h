@@ -163,6 +163,12 @@ public:
 
     ~MergeTreeIndexConditionText() override = default;
     static bool isSupportedFunction(const String & function_name);
+
+    /// The text search functions that take the tokenizer, the preprocessor or the postprocessor of a text index over the
+    /// expression they read instead of their own (see `TextIndexDAGReplacer`). has/hasAll/hasAny bypass all three.
+    static bool needApplyTokenizer(const String & function_name);
+    static bool needApplyPreprocessor(const String & function_name);
+    static bool needApplyPostprocessor(const String & function_name);
     [[nodiscard]] TextIndexDirectReadMode getDirectReadMode(const String & function_name) const;
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
@@ -273,7 +279,7 @@ private:
         const Field & value_field,
         RPNElement & out) const;
 
-    /// `m['key'] IN (...)`: one pair token per set element, searched as one `Any` query.
+    /// `m['key'] IN (...)` and `has(array, m['key'])`: one pair token per element, searched as one `Any` query.
     bool traverseMapElementKeyValueSetNode(
         const RPNBuilderTreeNode & lhs,
         const RPNBuilderTreeNode & rhs,
@@ -297,6 +303,7 @@ private:
     [[nodiscard]] std::vector<OptimizedRegularExpression>
     stringLikeToPatterns(const Field & field, bool case_insensitive, bool allow_arbitrary_patterns, bool ascii_case_folding = false) const;
 
+    /// `lhs IN rhs`, or `has(rhs, lhs)` with a constant array `rhs`, which the index treats as `lhs IN rhs`.
     bool tryPrepareSetForTextSearch(const RPNBuilderTreeNode & lhs, const RPNBuilderTreeNode & rhs, const String & function_name, RPNElement & out) const;
 
     [[nodiscard]] bool hasIndexForColumn(const String & column_name) const { return header.has(column_name) || column_name == normalized_index_column_name; }

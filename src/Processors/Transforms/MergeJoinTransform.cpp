@@ -51,8 +51,8 @@ FullMergeJoinCursor createCursor(const Block & block, const Names & columns, Joi
 
 
 template <typename T>
-int nullableCompareAt(const T & left_column, const NullMap * left_null_map,
-                      const T & right_column, const NullMap * right_null_map,
+int nullableCompareAt(const T & left_column, std::optional<NullMapView> left_null_map,
+                      const T & right_column, std::optional<NullMapView> right_null_map,
                       size_t lpos, size_t rpos, int null_direction_hint)
 {
     if (left_null_map && (*left_null_map)[lpos])
@@ -64,11 +64,11 @@ int nullableCompareAt(const T & left_column, const NullMap * left_null_map,
     return left_column.compareAt(lpos, rpos, right_column, null_direction_hint);
 }
 
-ConstNullMapPtr getNullMapData(const ColumnPtr & column)
+std::optional<NullMapView> getNullMapData(const ColumnPtr & column)
 {
     if (!column)
-        return nullptr;
-    return &assert_cast<const ColumnUInt8 &>(*column).getData();
+        return std::nullopt;
+    return assert_cast<const ColumnUInt8 &>(*column).getData();
 }
 
 template <typename TCursor>
@@ -119,8 +119,8 @@ FirstKeyCompare ALWAYS_INLINE trackCursorsFirstKey(const FullMergeJoinCursor & l
     const size_t rpos = rhs.getRow();
     const IColumn & left_column = *lhs.sort_columns.front();
     const IColumn & right_column = *rhs.sort_columns.front();
-    const auto * left_null_map = getNullMapData(lhs.null_maps.front());
-    const auto * right_null_map = getNullMapData(rhs.null_maps.front());
+    const auto left_null_map = getNullMapData(lhs.null_maps.front());
+    const auto right_null_map = getNullMapData(rhs.null_maps.front());
 
     /// Rows with NULL in the first key column are ordered by the null map, not by the values
     /// of the nested column; their runs are skipped by nextDistinct.
@@ -152,7 +152,7 @@ FirstKeyCompare ALWAYS_INLINE trackCursorsFirstKey(const FullMergeJoinCursor & l
     const size_t pos = cmp < 0 ? lpos : rpos;
     const size_t other_pos = cmp < 0 ? rpos : lpos;
     const size_t rows = cmp < 0 ? lhs.rows : rhs.rows;
-    const auto * null_map = cmp < 0 ? left_null_map : right_null_map;
+    const auto & null_map = cmp < 0 ? left_null_map : right_null_map;
 
     auto is_less = [&](size_t row)
     {
@@ -198,7 +198,7 @@ int ALWAYS_INLINE totallyCompare(FullMergeJoinCursor & lhs, FullMergeJoinCursor 
     return 0;
 }
 
-ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, const PaddedPODArray<UInt64> & indices)
+ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, PaddedSpan<const UInt64> indices)
 {
     auto new_col = column->cloneEmpty();
     new_col->reserve(indices.size());
@@ -216,7 +216,7 @@ ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, const 
     return new_col;
 }
 
-Columns indexColumns(const Columns & columns, const DataTypes & types, const PaddedPODArray<UInt64> & indices)
+Columns indexColumns(const Columns & columns, const DataTypes & types, PaddedSpan<const UInt64> indices)
 {
     Columns new_columns;
     new_columns.reserve(columns.size());
@@ -236,7 +236,7 @@ size_t ALWAYS_INLINE nextDistinct(FullMergeJoinCursor & impl)
         impl.rows,
         [&](size_t i, size_t from, size_t bound)
         {
-            const auto * nm = getNullMapData(impl.null_maps[i]);
+            const auto nm = getNullMapData(impl.null_maps[i]);
             const bool ref_is_null = nm && (*nm)[from] != 0;
 
             size_t column_run_end = bound;
@@ -348,7 +348,7 @@ void inline addMany(PaddedPODArray<UInt64> & values, UInt64 value, size_t num)
 
 JoinKeyRow::JoinKeyRow(const FullMergeJoinCursor & cursor, size_t pos)
 {
-    bool is_null = std::ranges::any_of(cursor.null_maps | std::views::transform(getNullMapData), [pos](const auto * nm) { return nm && (*nm)[pos]; });
+    bool is_null = std::ranges::any_of(cursor.null_maps | std::views::transform(getNullMapData), [pos](const std::optional<NullMapView> & nm) { return nm && (*nm)[pos]; });
     if (is_null)
         return;
 
@@ -379,7 +379,7 @@ bool JoinKeyRow::equals(const FullMergeJoinCursor & cursor) const
         return false;
 
     size_t pos = cursor.getRow();
-    if (std::ranges::any_of(cursor.null_maps | std::views::transform(getNullMapData), [pos](const auto * nm) { return nm && (*nm)[pos]; }))
+    if (std::ranges::any_of(cursor.null_maps | std::views::transform(getNullMapData), [pos](const std::optional<NullMapView> & nm) { return nm && (*nm)[pos]; }))
         return false;
 
     for (size_t i = 0; i < cursor.sort_columns.size(); ++i)
@@ -1203,10 +1203,10 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
         auto cmp = compareCursors(left_cursor, right_cursor, null_direction_hint);
         if (cmp == 0)
         {
-            const auto * lhs_null_map = getNullMapData(left_cursor.null_maps.back());
+            const auto lhs_null_map = getNullMapData(left_cursor.null_maps.back());
             if (lhs_null_map && (*lhs_null_map)[lpos])
                 cmp = -1;
-            const auto * rhs_null_map = getNullMapData(right_cursor.null_maps.back());
+            const auto rhs_null_map = getNullMapData(right_cursor.null_maps.back());
             if (rhs_null_map && (*rhs_null_map)[rpos])
                 cmp = 1;
         }

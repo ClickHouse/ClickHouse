@@ -40,6 +40,16 @@ public:
                    reinterpret_cast<char *>(this) + sizeof(*this))
             ->push_back_raw(ptr);
     }
+
+    /// Resizes the internal array to `size` elements, without initialization of the new ones, and returns it.
+    template <size_t ELEMENT_SIZE>
+    char * resizeRawData(size_t size)
+    {
+        auto * array = reinterpret_cast<PODArrayBase<ELEMENT_SIZE, 4096, Allocator<false>, PADDING_FOR_SIMD - 1, PADDING_FOR_SIMD> *>(
+            reinterpret_cast<char *>(this) + sizeof(*this));
+        array->resize(size);
+        return const_cast<char *>(array->raw_data());
+    }
 };
 
 }

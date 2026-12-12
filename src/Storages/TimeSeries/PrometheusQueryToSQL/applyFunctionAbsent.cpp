@@ -97,7 +97,7 @@ SQLQueryPiece applyFunctionAbsent(const PrometheusQueryTree::Function * function
 
     const auto & argument = arguments[0];
 
-    const auto & node_range = context.node_range_getter.get(function_node);
+    const auto & node_range = context.node_range_getter.getEvaluationRange(function_node);
     if (node_range.empty())
         return SQLQueryPiece{function_node, function_node->result_type, StoreMethod::EMPTY};
 

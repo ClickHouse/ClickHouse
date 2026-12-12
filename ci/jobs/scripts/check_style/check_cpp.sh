@@ -255,6 +255,10 @@ xargs < "$STYLE_TMPDIR/nobase_excluded" rg '([!=]=\s*LoadingStrictnessLevel::ATT
 # Forbid using std::shared_mutex and point to the faster alternative
 xargs < "$STYLE_TMPDIR/nobase_excluded" grep 'std::shared_mutex' | \
   xargs -I{} echo "Found std::shared_mutex '{}'. Please use DB::SharedMutex instead"
+
+# Forbid std::iota and std::ranges::iota and point to the auto-vectorized alternative (std::views::iota is a lazy range, it is fine).
+# An unqualified iota with iterators is std::iota found by argument-dependent lookup: DB::iota takes a pointer and a count.
+xargs < "$STYLE_TMPDIR/nobase_excluded" rg -n 'std::(ranges::)?iota\b|(^|[^\w:])iota\s*\([^;]*begin\s*\(' | grep -vE ':[[:space:]]*//' && echo "Use DB::iota from Common/iota.h instead of std::iota"
 } > "$O.07a" 2>&1 &
 
 # 07b: Forbidden patterns in nobase_excluded (part 2)
@@ -268,6 +272,14 @@ xargs < "$STYLE_TMPDIR/nobase_excluded" rg '(std::mt19937|std::mersenne_twister_
 # Require checking return value of close(),
 # since it can hide fd misuse and break other places.
 xargs < "$STYLE_TMPDIR/nobase_excluded" rg -e ' close\(.*fd' -e ' ::close\(' | grep -v = | grep -vE ':\s*(///?|\*)' && echo "Return value of close() should be checked"
+
+# Forbid getenv: the getenv of our libc (contrib/musl) answers that no variable is set, so that third-party libraries
+# do not read the environment behind our back. Tests and base/poco are checked as well; base/glibc-compatibility is
+# a part of another libc, and gtest_environment_variables.cpp tests what `getenv` answers.
+find $ROOT_PATH/{src,base,programs,utils} -name '*.h' -or -name '*.cpp' -or -name '*.c' 2>/dev/null | \
+    grep -v -e '/glibc-compatibility/' -e 'base/base/clickhouseGetEnv.h' -e 'src/Common/tests/gtest_environment_variables.cpp' | \
+    xargs rg -Hn '(^|[^\w.>])(std::|::)?(secure_)?getenv\s*\(' | \
+    grep -vE '^[^:]+:[0-9]+:[[:space:]]*(\*|//|/\*)' && echo "^ Use clickhouseGetEnv (from base/clickhouseGetEnv.h) instead of getenv"
 } > "$O.07b" 2>&1 &
 
 # 08: std containers lint
@@ -290,6 +302,7 @@ directories_to_lint_std_containers_usages=(
     src/Functions
     src/IO
     src/Loggers
+    src/Parsers
     src/Processors
     src/QueryPipeline
     src/TableFunctions
@@ -324,7 +337,6 @@ std_cerr_cout_excludes=(
     src/Common/ProgressIndication.h
     src/Common/Scheduler/Debug.h
     src/Client/LineReader.h
-    src/Client/ReplxxLineReader.h
     src/Client/Suggest.cpp
     src/Client/ClientBase.h
     src/Daemon/BaseDaemon.cpp

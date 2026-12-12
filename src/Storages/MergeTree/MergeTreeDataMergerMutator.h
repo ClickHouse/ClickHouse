@@ -169,6 +169,7 @@ std::unordered_map<String, PartitionStatistics> calculateStatisticsForPartitions
 
 String getBestPartitionToOptimizeEntire(
     size_t max_total_size_to_merge,
+    size_t max_parts_to_merge,
     const ContextPtr & context,
     const MergeTreeSettingsPtr & settings,
     const std::unordered_map<String, PartitionStatistics> & stats,

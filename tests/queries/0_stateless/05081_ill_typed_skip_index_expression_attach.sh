@@ -14,13 +14,15 @@ $CLICKHOUSE_CLIENT --allow_deprecated_database_ordinary=1 -q "CREATE DATABASE ${
 
 # Emulates a table stored before the check existed in a clickhouse-local data directory: a well-typed
 # index is created, its stored definition is rewritten to the ill-typed one, and the next start loads it.
+# The implicit min-max indices are pinned off: D4 below lists every index of the table by name, and the
+# implicit ones over `c1` and the column `x` added by D2 would show up there.
 local_query()
 {
     $CLICKHOUSE_LOCAL --path="${CLICKHOUSE_TMP:?}/05081_data" "$@"
 }
 attach_stored_ill_typed()
 {
-    local_query -q "CREATE TABLE $1 (c0 String, c1 Int8, INDEX i0 c0 = toString(c1) TYPE set(0)) ENGINE = MergeTree ORDER BY c1"
+    local_query -q "CREATE TABLE $1 (c0 String, c1 Int8, INDEX i0 c0 = toString(c1) TYPE set(0)) ENGINE = MergeTree ORDER BY c1 SETTINGS add_minmax_index_for_numeric_columns = 0"
     $CLICKHOUSE_LOCAL --param_metadata="${CLICKHOUSE_TMP:?}/05081_data/metadata/default/$1.sql" --param_copy="${CLICKHOUSE_TMP:?}/05081_data.sql" -q "
         SET engine_file_truncate_on_insert = 1;
         INSERT INTO FUNCTION file({copy:String}, 'RawBLOB')

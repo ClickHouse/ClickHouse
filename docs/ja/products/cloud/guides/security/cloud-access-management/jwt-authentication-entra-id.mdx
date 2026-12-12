@@ -2,220 +2,195 @@
 sidebarTitle: 'Entra ID を使用した JWT認証'
 slug: /cloud/security/jwt-authentication-entra-id
 title: 'Microsoft Entra ID を使用した JWT認証'
-description: 'ClickHouse Cloud サービス向けに JWT を発行するよう Microsoft Entra ID を設定し、Entra ID のアプリロールを ClickHouse ロールにマッピングする方法'
-doc_type: 'guide'
-keywords: ['ClickHouse Cloud', 'JWT', 'JWKS', 'Entra ID', 'Azure AD', 'Microsoft', 'OAuth', 'OIDC', 'app roles', 'authentication', 'identity provider']
+description: 'ClickHouse Cloud サービスまたは ClickHouse プライベート / Government クラスター向けに JWT を発行するよう Microsoft Entra ID を設定し、Entra ID のアプリロールを ClickHouse ロールにマッピングする方法'
+keywords: ['ClickHouse Cloud', 'ClickHouse プライベート', 'ClickHouse Government', 'JWT', 'JWKS', 'Entra ID', 'Azure AD', 'Microsoft', 'OAuth', 'OIDC', 'app roles', 'authentication', 'identity provider']
 ---
 
 import { EnterprisePlanFeatureBadge } from "/snippets/ja/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
 
 import { VersionBadge } from "/snippets/ja/components/VersionBadge/VersionBadge.jsx";
 
+import RegisterEntraId from "/snippets/ja/cloud/security/_jwt_entra_id_register.mdx";
+
 <VersionBadge minVersion="26.4" />
 
-<EnterprisePlanFeatureBadge feature="JWT authentication with a custom identity provider" />
+このガイドでは、ユーザーやアプリケーションがデータベースのパスワードの代わりに **Microsoft Entra ID** のアクセストークンを使用して ClickHouse に接続できるようにする方法を説明します。Entra ID の旧称は Azure Active Directory です。
 
-このガイドでは、**Microsoft Entra ID** (旧 Azure Active Directory) を設定し、ユーザーやアプリケーションがデータベースのパスワードの代わりに Entra ID のアクセストークンを使用して ClickHouse Cloud サービスに接続できるようにする方法を説明します。Entra ID のアプリロールは ClickHouse ロールにマッピングされるため、Entra ID 上でユーザー、グループ、アプリケーションをアプリロールに割り当てることでアクセスを制御できます。
+Entra ID の各アプリロールは、ClickHouse ロールにマッピングされます。アクセスを制御するには、Entra ID 上でユーザー、グループ、アプリケーションをアプリロールに割り当てます。
+
+このガイドでは ClickHouse Cloud と ClickHouse プライベートの両方を扱います。**Cloud** または **プライベート** を選択すると、ご利用のデプロイメントに対応した手順が表示されます。
 
 <Tip>
-  このガイドでは、Entra ID 側の設定と、ClickHouse Cloud に入力する値について説明します。JWTプロバイダーの概要については、[JWT認証の設定](/ja/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup)を参照してください。トークンのクレームや一時ユーザーの仕組みについては、[JWT認証](/ja/concepts/features/security/external-authenticators/jwt)のリファレンスを参照してください。
+  その他のアイデンティティプロバイダーを使用した JWT認証については、[JWT認証の設定](/ja/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup)を参照してください。トークンのクレームや一時ユーザーについては、[JWT認証](/ja/concepts/features/security/external-authenticators/jwt)のリファレンスを参照してください。
 </Tip>
-
-## 始める前に {#before-you-begin}
-
-以下のものが必要です。
-
-* **Enterprise** プランの組織と、**ClickHouse バージョン 26.4 以降**で稼働しているサービス。
-* JWT プロバイダーを追加するための、対象サービスに対する `control-plane:service:manage` アクセス許可を持つ ClickHouse Cloud ロール (例: **管理者** または **サービス管理者**) 。
-* **Cloud Application Administrator** 以上のロールを持つ、**Microsoft Entra admin center** へのアクセス権。
-* 個々のユーザーではなくグループをアプリロールに割り当てる場合は、Microsoft Entra ID P1 または P2。
-* セットアップをテストするための [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) (`az`) と [`clickhouse-client`](/ja/concepts/features/interfaces/client)。
-* Entra ID 経由で付与する ClickHouse ロールの一覧。各ロールは、同じ名前の Entra ID アプリロールとして作成します。このガイドでは次の 2 つを使用します。
-
-  | アプリロールの値      | ClickHouse の権限                         |
-  | ------------- | -------------------------------------- |
-  | `ch_analyst`  | `analytics.*` に対する `SELECT` と `INSERT` |
-  | `ch_readonly` | `*.*` に対する `SELECT`                    |
 
 ## 仕組み {#how-it-works}
 
-1. ClickHouse Cloud サービスを表すアプリケーションを Entra ID に登録し、ClickHouse ロールごとにアプリロールを 1 つずつ定義します。
-2. Entra ID のユーザー、グループ、アプリケーションを、それらのアプリロールに割り当てます。
-3. ユーザーが Azure CLI または `clickhouse-client --login` でサインインするか、アプリケーションがクライアント認証情報グラントを使用します。Entra ID は v2.0 アクセストークンを発行します。このトークンの `aud` claim にはアプリケーション (クライアント) ID が設定され、`roles` claim には呼び出し元に割り当てられたアプリロールが列挙されます。
-4. ClickHouse Cloud は Entra ID の公開鍵を使用してトークンの署名を検証し、`iss` および `aud` claim を確認したうえで、`roles` claim で指定された ClickHouse ロールの権限を持つ一時ユーザーを作成します。ただし、この権限は `default` ユーザーの権限が上限となります。
+1. ClickHouse サービスまたはクラスターを表すアプリケーションを Entra ID に登録し、ClickHouse ロールごとに 1 つずつアプリロールを作成します。
+2. Entra ID のユーザー、グループ、アプリケーションをアプリロールに割り当てます。
+3. ユーザーは Azure CLI または `clickhouse-client --login` でサインインし、アプリケーションはクライアント認証情報グラントを使用します。すると Entra ID が v2.0 アクセストークンを発行します。トークンの `aud` 永続ボリューム要求はアプリケーション (クライアント) ID で、`roles` 永続ボリューム要求には呼び出し元のアプリロールが列挙されます。
+4. ClickHouse は Entra ID の公開鍵でトークンの署名を検証し、`iss` および `aud` 永続ボリューム要求を確認します。続いて、`roles` 永続ボリューム要求に含まれる ClickHouse ロールの権限を持つ一時ユーザーを作成します。一時ユーザーが権限上限を超える権限を得ることはありません。ClickHouse Cloud では、権限上限は `default` ユーザーです。ClickHouse Private では、`permission_limit` で設定します。
 
-## Entra ID に ClickHouse を登録する {#register-in-entra-id}
+<RegisterEntraId />
 
-<Steps>
-  <Step title="アプリの登録を作成する" id="create-app-registration">
-    Microsoft Entra 管理センターで **App registrations** を開き、**New registration** を選択します。
+<View title="Cloud">
+  <EnterprisePlanFeatureBadge feature="カスタム ID プロバイダーによる JWT認証" />
 
-    * **Name**: 表示名を入力します。例: `clickhouse-cloud-production`
-    * **Supported account types**: シングルテナントを選択します。ポータルのバージョンによって、このオプションは **Single tenant only** または **Accounts in this organizational directory only** と表示されます。
-    * **Redirect URI**: 空欄のままにします。ユーザーはリダイレクト URI を使用しないデバイスコードフローでサインインします。
+  ## 始める前に {#before-you-begin}
 
-    <div className="ch-image-lg">
-      <Frame>
-        ![Microsoft Entra 管理センターのアプリケーション登録フォーム。シングルテナントのアカウントタイプが選択され、リダイレクト URI は未設定](/images/cloud/security/jwt/entra-register-application.webp)
-      </Frame>
-    </div>
+  以下が必要です。
 
-    **Register** を選択します。**Overview** ページで、次の値をコピーします。
+  * **Enterprise** プランの組織と、**ClickHouse バージョン 26.4 以降**を実行しているサービス。
+  * JWT プロバイダーを追加するための、サービスに対する `control-plane:service:manage` アクセス許可を持つ ClickHouse Cloud ロール (例: **管理者** または **サービス管理者**)。
+  * **Microsoft Entra admin center** へのアクセス権 (**Cloud Application Administrator** 以上のロール)。
+  * 個々のユーザーではなくグループをアプリロールに割り当てる場合は、Microsoft Entra ID P1 または P2。
+  * セットアップをテストするための [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) (`az`) と [`clickhouse-client`](/ja/concepts/features/interfaces/client)。このガイドでは `clickhouse-client` バージョン 26.10 以降を前提としています。
+  * Entra ID を通じて付与する ClickHouse ロールの一覧。各ロールは同じ名前の Entra ID アプリロールになります。このガイドでは次の 2 つを使用します。
 
-    * **Application (client) ID** (以下 `<CLIENT_ID>`) 。トークンの `aud` claim になります。
-    * **Directory (tenant) ID** (以下 `<TENANT_ID>`) 。発行元および JWKS URL の一部として使用されます。
-  </Step>
+    | アプリロールの値      | ClickHouse の権限                         |
+    | ------------- | -------------------------------------- |
+    | `ch_analyst`  | `analytics.*` に対する `SELECT` と `INSERT` |
+    | `ch_readonly` | `*.*` に対する `SELECT`                    |
 
-  <Step title="v2.0 アクセストークンをリクエストする" id="request-v2-tokens">
-    デフォルトでは、Entra ID は v1.0 のアクセストークンを発行し、その発行元は `https://sts.windows.net/<TENANT_ID>/` です。代わりに v2.0 トークンを受け取るようにアプリケーションを設定してください。v2.0 トークンの発行元は `https://login.microsoftonline.com/<TENANT_ID>/v2.0` で、`aud` claim は常にクライアント ID になります。
+  ## ClickHouse に対応するロールを作成する {#create-clickhouse-roles}
 
-    アプリの登録で **Manifest** を開き、アクセストークンのバージョンを `2` に設定して **保存** を選択します。プロパティ名は、エディターに表示されるマニフェストのフォーマットによって異なります。
+  SQL コンソールなどから `default` ユーザーとしてサービスに接続し、アプリロールの値ごとにロールを作成します。
 
-    * Microsoft Graph フォーマット: `api` セクション内の `requestedAccessTokenVersion`
-    * Azure AD Graph フォーマット: 下のスクリーンショットのとおり、top-level の `accessTokenAcceptedVersion`
+  ```sql
+  CREATE ROLE ch_analyst;
+  GRANT SELECT, INSERT ON analytics.* TO ch_analyst;
 
-    <div className="ch-image-lg">
-      <Frame>
-        ![accessTokenAcceptedVersion が 2 に設定されたアプリケーションマニフェストエディター](/images/cloud/security/jwt/entra-manifest-token-version.webp)
-      </Frame>
-    </div>
-  </Step>
+  CREATE ROLE ch_readonly;
+  GRANT SELECT ON *.* TO ch_readonly;
+  ```
 
-  <Step title="API を公開する" id="expose-an-api">
-    **Expose an API** を開きます。
+  以下の点に注意してください。
 
-    1. **Application ID URI** の横にある **Add** を選択し、デフォルト値 `api://<CLIENT_ID>` のまま保存します。クライアントはこの URI を使用して ClickHouse 用のトークンをリクエストします。なお、この設定によって v2.0 トークンの `aud` claim が変わることはなく、値はクライアント ID のままです。
+  * ロール名は大文字と小文字を区別し、アプリロールの値と一致している必要があります。
+  * `roles` 永続ボリューム要求に含まれる名前のうち、サービス上の既存ロールと一致しないものは ClickHouse によって無視されます。
+  * ClickHouse Cloud における JWT プロバイダーの権限上限は `default` ユーザーです。ロールの権限のうち `default` ユーザーが持たないものは、ClickHouse によってすべて除外されます。
 
-       <div className="ch-image-lg">
-         <Frame>
-           ![デフォルトの api:// 値が表示された Application ID URI パネルを含む Expose an API ページ](/images/cloud/security/jwt/entra-application-id-uri.webp)
-         </Frame>
-       </div>
+  ## Entra ID を JWT プロバイダーとして追加する {#add-jwt-provider}
 
-    2. **Add a scope** を選択し、フォームに入力します。このスコープは、ユーザーがサインインする際にリクエストされます。アプリケーション自身として認証するアプリケーションでは使用されません。
+  [JWT プロバイダーを追加する](/ja/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup#add-a-jwt-provider)の手順に従い、次の値を入力します。
 
-       | フィールド                          | 値                                            |
-       | ------------------------------ | -------------------------------------------- |
-       | **Scope name**                 | `access_as_application`                      |
-       | **Who can consent?**           | **Admins only**                              |
-       | **Admin consent display name** | 例: `Access ClickHouse as the signed-in user` |
-       | **Admin consent description**  | 任意の説明                                        |
-       | **State**                      | **Enabled**                                  |
+  | フィールド           | 値                                                                       |
+  | --------------- | ----------------------------------------------------------------------- |
+  | **Name**        | 任意の名前 (例: `entra-id`)                                                   |
+  | **Issuer**      | `https://login.microsoftonline.com/<tenant-id>/v2.0`                    |
+  | **Audience**    | アプリケーション (クライアント) ID である `<client-id>`。`api://<client-id>` は使用しないでください。 |
+  | **JWKS URL**    | `https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys`     |
+  | **ロールクレーム** | `roles`                                                                 |
 
-       <div className="ch-image-lg">
-         <Frame>
-           ![access_as_application スコープ、管理者のみに限定された同意、Enabled に設定された State を示す Add a scope パネル](/images/cloud/security/jwt/entra-add-scope.webp)
-         </Frame>
-       </div>
-  </Step>
+  <Warning>
+    **ロールクレーム** は必ず `roles` に設定してください。空のままにすると、ClickHouse は `clickhouse:roles` 永続ボリューム要求からロールを読み取ろうとしますが、Entra ID のトークンにはこの永続ボリューム要求が含まれないため、ユーザーは権限のない状態で認証されます。
+  </Warning>
+</View>
 
-  <Step title="ユーザーのサインインに使用するクライアントアプリケーションを承認する" id="authorize-client-application">
-    ユーザーはパブリッククライアントアプリケーションを介してトークンを取得します。このアプリケーションを `access_as_application` スコープに対して事前承認しておけば、ユーザーに同意を求める画面は表示されません。このガイドでは、`az` と `clickhouse-client --login` の両方に Azure CLI (クライアント ID: `04b07795-8ddb-461a-bbee-02f9e1bf7b46`) を使用します。
+<View title="プライベート">
+  ## 始める前に {#before-you-begin}
 
-    **Expose an API** の **Authorized client applications** で、**Add a client application** を選択します。`04b07795-8ddb-461a-bbee-02f9e1bf7b46` を入力し、`api://<CLIENT_ID>/access_as_application` スコープを選択してから、**Add application** を選択します。
+  以下が必要です。
 
-    <div className="ch-image-lg">
-      <Frame>
-        ![Azure CLI のクライアント ID と access_as_application スコープが選択された Add a client application パネル](/images/cloud/security/jwt/entra-authorize-client-application.webp)
-      </Frame>
-    </div>
+  * **ClickHouse 26.4 以降**が稼働している ClickHouse Private クラスター。
+  * `ClickHouseCluster` リソースまたは Helm リリースの設定値で、クラスターのサーバー構成を変更するためのアクセス許可。
+  * **Cloud Application Administrator** 以上のロールを持ち、**Microsoft Entra admin center** にアクセスできること。
+  * 個々のユーザーではなくグループをアプリロールに割り当てる場合は、Microsoft Entra ID P1 または P2。
+  * セットアップをテストするための [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) (`az`) と [`clickhouse-client`](/ja/concepts/features/interfaces/client)。
+  * Entra ID 経由で付与する ClickHouse のロールの一覧。各 ClickHouse のロールは、同じ名前の Entra ID アプリロールに対応します。このガイドでは次の 2 つのロールを使用します。
 
-    <Note>
-      Azure CLI ではなく独自のクライアントアプリケーションを使用する場合は、別途アプリケーションを登録し、**Authentication** で **Allow public client flows** を **Yes** に設定したうえで、そのクライアント ID をここで事前承認します。その後、[clickhouse-client でサインイン](#sign-in-with-clickhouse-client)する際に、そのクライアント ID を `--oauth-client-id` に指定します。tenant でユーザーによる同意が許可されていない場合は、そのアプリケーションの `openid`、`profile`、`offline_access` アクセス許可について、管理者による同意の付与も必要です。
-    </Note>
-  </Step>
+    | アプリロールの値      | ClickHouse の権限                         |
+    | ------------- | -------------------------------------- |
+    | `ch_analyst`  | `analytics.*` に対する `SELECT` と `INSERT` |
+    | `ch_readonly` | `*.*` に対する `SELECT`                    |
 
-  <Step title="アプリロールを作成する" id="create-app-roles">
-    各アプリロールは、1つのClickHouseロールに対応します。アプリロールの **Value** はトークンの `roles` claimに含まれる値であり、大文字・小文字の区別も含めてClickHouseロールの名前と完全に一致している必要があります。
+  ## ClickHouse に対応するロールを作成する {#create-clickhouse-roles}
 
-    **App roles** を開き、ClickHouseロールごとに **Create app role** を選択します。
+  ロールの作成と権限の付与ができるユーザーで、`clickhouse-client` を使ってクラスターに接続します。アプリロールの値ごとに ClickHouse のロールを 1 つずつ作成します。
 
-    | フィールド                                    | 値                                                                                                                    |
-    | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-    | **Display name**                         | わかりやすい名前 (例: `ClickHouse analyst`)                                                                                   |
-    | **Allowed member types**                 | **Both (Users/Groups + Applications)**。ユーザーのみが接続する場合は **Users/Groups** を、アプリケーションのみが接続する場合は **Applications** を選択します。 |
-    | **Value**                                | ClickHouseロール名 (例: `ch_analyst`)                                                                                     |
-    | **Description**                          | 任意の説明                                                                                                                |
-    | **Do you want to enable this app role?** | オン (選択)                                                                                                              |
+  ```sql
+  CREATE ROLE ch_analyst;
+  GRANT SELECT, INSERT ON analytics.* TO ch_analyst;
 
-    次の例では、ClickHouseロール名を値とする3つのアプリロールを定義しています。
+  CREATE ROLE ch_readonly;
+  GRANT SELECT ON *.* TO ch_readonly;
+  ```
 
-    <div className="ch-image-lg">
-      <Frame>
-        ![ClickHouse Admin、ClickHouse Analyst DB、ClickHouse Read Onlyが、それぞれ値ch_admin、ch_analyst、ch_readonlyとともに一覧表示されたApp rolesページ](/images/cloud/security/jwt/entra-app-roles.webp)
-      </Frame>
-    </div>
-  </Step>
+  次のルールが適用されます。
 
-  <Step title="割り当てを必須にする" id="require-assignment">
-    デフォルトでは、tenant 内のすべてのユーザーがアプリケーションのトークンを取得できます。トークンの取得をアプリロールに割り当てたユーザー、グループ、アプリケーションのみに制限するには、**Enterprise applications** を開いてアプリ登録と同じ名前のアプリケーションを選択し、**Properties** を開きます。次に、**Assignment required?** を **Yes** に設定して **Save** を選択します。
+  * ロール名では大文字と小文字が区別されます。各ロール名はアプリロールの値と完全に一致させる必要があります。
+  * `roles` 永続ボリューム要求に含まれる名前のうち、クラスター上の既存のロールと一致しないものは ClickHouse によって無視されます。
+  * ロールの権限のうち、`permission_limit` ユーザーが持っていないものは ClickHouse によってすべて除外されます。このガイドでは、`default` ユーザーを `permission_limit` ユーザーとして使用します。
 
-    <div className="ch-image-lg">
-      <Frame>
-        ![Assignment required が Yes に設定されたエンタープライズアプリケーションのプロパティ](/images/cloud/security/jwt/entra-assignment-required.webp)
-      </Frame>
-    </div>
-  </Step>
+  ## JWT 認証サービスを設定する {#configure-jwt-authenticator}
 
-  <Step title="ユーザーとグループをアプリのロールに割り当てる" id="assign-users-and-groups">
-    同じエンタープライズアプリケーションで **Users and groups** を開き、**Add user/group** を選択します。ユーザーまたはグループを選び、アプリロールを選択してから **Assign** を選択します。この手順を、ユーザーまたはグループごとに繰り返します。
+  クラスターのサーバー構成で、`user_directories` に `jwt` エントリを追加します。以下の値を使用します。
 
-    <div className="ch-image-lg">
-      <Frame>
-        ![ClickHouse Read Only アプリロールにユーザーが割り当てられている、エンタープライズアプリケーションの Users and groups ページ](/images/cloud/security/jwt/entra-assign-users-and-groups.webp)
-      </Frame>
-    </div>
+  | 設定                        | 値                                                                                                                    |
+  | ------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+  | `aud`                     | `<client-id>` (アプリケーション (クライアント) ID) 。`api://<client-id>` は使用しないでください。                                               |
+  | `iss`                     | `https://login.microsoftonline.com/<tenant-id>/v2.0`                                                                 |
+  | `jwks.url`                | `https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys`。エアギャップ環境のクラスターでは、このドキュメントを内部に複製したものの URL を使用します。 |
+  | `jwks.update_interval_ms` | ClickHouse が鍵を再取得する時間間隔 (ミリ秒) 。例では `300000` (5 分) を使用しています。                                                          |
+  | `permission_limit.user`   | JWT ユーザーの権限の上限となるユーザー (例: `default`) 。このガイドでは `permission_limit` ユーザーと呼びます。                                          |
+  | `remap_claims.roles`      | `roles` (Entra ID のアプリロールを含む永続ボリューム要求) 。                                                                                  |
 
-    直接またはグループ経由で複数のアプリロールが割り当てられているユーザーの場合、`roles` claim にはそれらすべてのロールが含まれます。
+  <Tabs>
+    <Tab title="ClickHouseCluster リソース" id="clickhousecluster-resource">
+      `ClickHouseCluster` リソースの `spec.extraConfig.server` 配下に設定を記述します。
 
-    <Note>
-      グループをアプリロールに割り当てるには、Microsoft Entra ID P1 または P2 が必要です。ネストされたグループはサポートされていません。アプリロールが付与されるのは、割り当てられたグループの直接のメンバーのみです。
-    </Note>
-  </Step>
-</Steps>
+      ```yaml
+      spec:
+        extraConfig:
+          server:
+            user_directories:
+              jwt:
+                aud: "<client-id>"
+                iss: "https://login.microsoftonline.com/<tenant-id>/v2.0"
+                jwks:
+                  url: "https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys"
+                  update_interval_ms: 300000
+                permission_limit:
+                  user: default
+                remap_claims:
+                  roles: roles
+      ```
+    </Tab>
 
-## ClickHouse で対応するロールを作成する {#create-clickhouse-roles}
+    <Tab title="Helm の設定値" id="helm-values">
+      Helm リリースの設定値の `server.config` 配下に設定を記述します。
 
-SQL コンソールなどから `default` ユーザーとしてサービスに接続し、アプリロールの値ごとにロールを作成します。
+      ```yaml
+      server:
+        config:
+          user_directories:
+            jwt:
+              aud: "<client-id>"
+              iss: "https://login.microsoftonline.com/<tenant-id>/v2.0"
+              jwks:
+                url: "https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys"
+                update_interval_ms: 300000
+              permission_limit:
+                user: default
+              remap_claims:
+                roles: roles
+      ```
+    </Tab>
+  </Tabs>
 
-```sql
-CREATE ROLE ch_analyst;
-GRANT SELECT, INSERT ON analytics.* TO ch_analyst;
-
-CREATE ROLE ch_readonly;
-GRANT SELECT ON *.* TO ch_readonly;
-```
-
-以下の点に注意してください:
-
-* ロール名は case-sensitive であり、アプリロールの値と一致している必要があります。
-* ClickHouse は、`roles` claim に含まれる名前のうち、サービス上の既存のロールと一致しないものを無視します。
-* ClickHouse Cloud における JWTプロバイダーの権限上限は `default` ユーザーです。ロールの権限のうち `default` ユーザーが持たないものは、ClickHouse によってすべて削除されます。
-
-## Entra ID を JWTプロバイダーとして追加する {#add-jwt-provider}
-
-[JWTプロバイダーを追加する](/ja/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup#add-a-jwt-provider) の手順に従い、次の値を入力します。
-
-| フィールド           | 値                                                                      |
-| --------------- | ---------------------------------------------------------------------- |
-| **Name**        | 任意の名前 (例: `entra-id`)                                                  |
-| **Issuer**      | `https://login.microsoftonline.com/<TENANT_ID>/v2.0`                   |
-| **Audience**    | `<CLIENT_ID>` (アプリケーション (クライアント) ID) 。`api://<CLIENT_ID>` は使用しないでください。 |
-| **JWKS URL**    | `https://login.microsoftonline.com/<TENANT_ID>/discovery/v2.0/keys`    |
-| **Roles claim** | `roles`                                                                |
-
-<Warning>
-  **Roles claim** には必ず `roles` を設定してください。空欄のままにすると、ClickHouse は `clickhouse:roles` claim からロールを読み取ろうとします。しかし Entra ID のトークンにはこの claim が含まれていないため、ユーザーは権限を一切持たない状態で認証されてしまいます。
-</Warning>
+  <Warning>
+    `remap_claims.roles` は必ず `roles` に設定してください。設定しない場合、ClickHouse は `clickhouse:roles` 永続ボリューム要求からロールを読み取ります。Entra ID のトークンにはこの永続ボリューム要求が含まれないため、ユーザーは権限を持たない状態で接続することになります。
+  </Warning>
+</View>
 
 ## ユーザーとして接続する {#connect-as-a-user}
 
-アプリ登録で取得した値とサービスホスト名を、シェル変数として設定します。
+アプリ登録で取得した各 ID と、ClickHouse サービスまたはクラスターのホスト名をシェル変数に設定します。
 
 ```bash
-TENANT_ID="<TENANT_ID>"
-CLIENT_ID="<CLIENT_ID>"
-CH_HOST="<your-service-hostname>"
+TENANT_ID="<tenant-id>"
+CLIENT_ID="<client-id>"
+CH_HOST="<your-clickhouse-hostname>"
 ```
 
 ### Azure CLI トークンを渡す {#pass-an-azure-cli-token}
@@ -226,7 +201,7 @@ Azure CLI でサインインして ClickHouse アプリケーション用のア�
 az login --tenant "$TENANT_ID" --allow-no-subscriptions
 TOKEN=$(az account get-access-token --resource "api://$CLIENT_ID" --query accessToken --output tsv)
 
-clickhouse-client --host "$CH_HOST" --secure --jwt "$TOKEN"
+clickhouse-client --host "$CH_HOST" --jwt "$TOKEN"
 ```
 
 同じトークンを HTTP インターフェースでも使用できます：
@@ -252,9 +227,9 @@ clickhouse-client --host "$CH_HOST" --secure --login \
 
 ## アプリケーションとして接続する {#connect-as-an-application}
 
-ETL ジョブやバックエンドサービスなどのアプリケーションは、OAuth 2.0 のクライアント資格情報グラントを使用して、アプリケーション自身として認証します。アプリケーションに付与するアプリロールでは、メンバーの種類として **Applications** が許可されている必要があります。
+ETL ジョブやバックエンドサービスなどのアプリケーションは、OAuth 2.0 のクライアント認証情報グラントを使用して、アプリケーション自身として認証します。アプリケーションに付与するアプリロールでは、メンバーの種類として **Applications** が許可されている必要があります。
 
-1. **App registrations** で、ワークロード専用のアプリケーションを別途登録します。**Certificates &amp; secrets** で、クライアントシークレットを作成するか、証明書をアップロードします。以下のコマンドでは、ワークロードのクライアント ID とシークレットをそれぞれ `<WORKLOAD_CLIENT_ID>`、`<WORKLOAD_CLIENT_SECRET>` と表記します。
+1. **App registrations** で、ワークロード専用のアプリケーションを別途登録します。**Certificates &amp; secrets** で、クライアントシークレットを作成するか、証明書をアップロードします。以下のコマンドでは、ワークロードのクライアント ID とシークレットをそれぞれ `<workload-client-id>`、`<workload-client-secret>` と表記します。
 2. ワークロードのアプリ登録で **API permissions** を開き、**Add a permission** を選択します。**APIs my organization uses** で ClickHouse アプリケーションを探して **Application permissions** を選択し、ワークロードに必要なアプリロールを選んで **Add permissions** を選択します。
 3. **Grant admin consent** を選択して、アプリロールをワークロードに割り当てます。
 
@@ -263,8 +238,8 @@ Entra ID のトークンエンドポイントからトークンを取得し、Cl
 ```bash
 TOKEN=$(curl -s "https://login.microsoftonline.com/$TENANT_ID/oauth2/v2.0/token" \
   -d grant_type=client_credentials \
-  -d client_id="<WORKLOAD_CLIENT_ID>" \
-  --data-urlencode client_secret="<WORKLOAD_CLIENT_SECRET>" \
+  -d client_id="<workload-client-id>" \
+  --data-urlencode client_secret="<workload-client-secret>" \
   --data-urlencode scope="api://$CLIENT_ID/.default" | jq -r .access_token)
 
 curl -H "Authorization: Bearer $TOKEN" "https://$CH_HOST:8443/?query=SELECT%20currentUser()"
@@ -282,13 +257,13 @@ SHOW GRANTS;
 SHOW CURRENT ROLES;
 ```
 
-| クエリ                    | 期待される結果                                                                               |
-| ---------------------- | ------------------------------------------------------------------------------------- |
-| `SELECT currentUser()` | `JWT::<sub>::<hash>` 形式の名前 (`<sub>` はトークンの `sub` claim)                               |
-| `SHOW GRANTS`          | トークンの `roles` claim に含まれるロールの権限 (例: `ch_readonly` の場合は `GRANT SELECT ON *.* TO ...`)  |
-| `SHOW CURRENT ROLES`   | 行なし                                                                                   |
+| クエリ                    | 期待される結果                                                                              |
+| ---------------------- | ------------------------------------------------------------------------------------ |
+| `SELECT currentUser()` | `JWT::<sub>::<hash>` 形式の名前 (`<sub>` はトークンの `sub` 永続ボリューム要求)                              |
+| `SHOW GRANTS`          | トークンの `roles` 永続ボリューム要求に含まれるロールの権限 (例: `ch_readonly` の場合は `GRANT SELECT ON *.* TO ...`) |
+| `SHOW CURRENT ROLES`   | 行なし                                                                                  |
 
-ClickHouse は、ロールそのものを一時ユーザーに付与するわけではありません。トークンで指定されたロールの権限を収集し、`default` ユーザーの権限との積集合を求めたうえで、その結果をユーザーに直接付与します。そのため、`SHOW CURRENT ROLES` は行を返しません。
+ClickHouse は、ロールそのものを一時ユーザーに付与するわけではありません。トークンで指定されたロールの権限を収集し、[権限上限](/ja/concepts/features/security/external-authenticators/jwt#access-rights)の権限との積集合を求めたうえで、その結果をユーザーに直接付与します。そのため、`SHOW CURRENT ROLES` は行を返しません。
 
 ユーザートークンの場合、Entra ID は `sub` に、ユーザーとアプリケーションの組み合わせごとに一意な不透明な識別子を設定します。これはユーザーのメールアドレスやオブジェクト ID ではありません。
 
@@ -314,7 +289,7 @@ Entra ID は、トークンの発行時に `roles` claim を書き込みます�
   </Accordion>
 
   <Accordion title="オーディエンスが原因でトークンが拒否される" id="audience-mismatch">
-    * ClickHouse Cloud のプロバイダーの **Audience** には、`api://<CLIENT_ID>` ではなくクライアント ID を指定する必要があります。
+    * オーディエンスには、`api://<client-id>` ではなくクライアント ID を設定してください。ClickHouse Cloud では、オーディエンスはプロバイダーの **Audience** フィールドです。ClickHouse Private では、`aud` 設定です。
     * ClickHouse アプリケーション向けのトークンを要求しているか確認してください。`--resource` を指定しないと、`az account get-access-token` は Azure Resource Manager 向けのトークンを返します。
   </Accordion>
 
@@ -329,12 +304,12 @@ Entra ID は、トークンの発行時に `roles` claim を書き込みます�
   <Accordion title="認証は成功するが、クエリが ACCESS_DENIED で失敗する" id="no-privileges">
     一時ユーザーに、クエリの実行に必要な権限がありません。次の点を確認してください。
 
-    * プロバイダーの **Roles claim** が `roles` に設定されていること。
-    * トークンに `roles` クレームが含まれていること。呼び出し元がアプリロールなしでアプリケーションに割り当てられている場合、このクレームは含まれません。
-    * `roles` クレームの各値が、サービス上の既存の ClickHouse ロールと大文字・小文字まで一致していること。
-    * ロールに付与した権限を `default` ユーザーが保持していること。
+    * ロールクレームが `roles` であること。ClickHouse Cloud では、これはプロバイダーの **ロールクレーム** フィールドです。ClickHouse Private では、`remap_claims.roles` 設定です。
+    * トークンに `roles` 永続ボリューム要求が含まれていること。呼び出し元がアプリロールなしでアプリケーションに割り当てられている場合、この永続ボリューム要求は含まれません。
+    * `roles` 永続ボリューム要求の各値が、サービスまたはクラスター上の既存の ClickHouse ロールと大文字・小文字まで一致していること。
+    * ロールに付与した権限を権限上限が保持していること。ClickHouse Cloud では、権限上限は `default` ユーザーです。ClickHouse Private では、`permission_limit` ユーザーです。
 
-    トークン内のクレームを確認するには、ペイロードをローカルでデコードします。
+    トークン内の永続ボリューム要求を確認するには、ペイロードをローカルでデコードします。
 
     ```bash
     python3 -c 'import sys, base64, json; p = sys.argv[1].split(".")[1]; print(json.dumps(json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4))), indent=2))' "$TOKEN"
@@ -342,11 +317,11 @@ Entra ID は、トークンの発行時に `roles` claim を書き込みます�
   </Accordion>
 
   <Accordion title="クレームマッピングポリシーの設定後にトークンが拒否される" id="app-signing-key">
-    アプリケーションにクレームマッピングポリシーやカスタム署名キーを設定している場合、Entra ID はテナントの JWKS に含まれないキーでトークンに署名します。プロバイダーの **JWKS URL** を `https://login.microsoftonline.com/<TENANT_ID>/discovery/v2.0/keys?appid=<CLIENT_ID>` に設定してください。
+    アプリケーションに永続ボリューム要求マッピングポリシーやカスタム署名キーを設定している場合、Entra ID はテナントの JWKS に含まれないキーでトークンに署名します。JWKS URL を `https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys?appid=<client-id>` に設定してください。ClickHouse Cloud では、これはプロバイダーの **JWKS URL** フィールドです。ClickHouse Private では、`jwks.url` 設定です。
   </Accordion>
 </AccordionGroup>
 
 ## 関連項目 {#related}
 
-* [JWT認証のセットアップ](/ja/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup): クラウドコンソールでJWTプロバイダーを追加、更新、削除する方法について説明します。
+* [JWT認証の設定](/ja/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup): ClickHouse Cloud または ClickHouse Private で、他のアイデンティティプロバイダーを使用してJWT認証を設定する方法について説明します。
 * [JWT認証](/ja/concepts/features/security/external-authenticators/jwt): トークンのクレーム、一時ユーザー、クライアントでの使用方法について説明します。

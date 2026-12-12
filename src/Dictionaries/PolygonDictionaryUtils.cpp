@@ -73,7 +73,7 @@ size_t pointCount(const Polygon & polygon)
     return count;
 }
 
-FinalCell::FinalCell(const VectorWithMemoryTracking<size_t> & polygon_ids_, const VectorWithMemoryTracking<Polygon> &, const Box &, bool is_last_covered_):
+FinalCell::FinalCell(const VectorWithMemoryTracking<size_t> & polygon_ids_, const VectorWithMemoryTracking<Polygon> &, const Box &, bool is_last_covered_, const std::function<void()> &):
 polygon_ids(polygon_ids_)
 {
     if (is_last_covered_)
@@ -93,7 +93,7 @@ size_t FinalCell::getBytesAllocated() const
     return sizeof(*this) + polygon_ids.capacity() * sizeof(size_t);
 }
 
-FinalCellWithSlabs::FinalCellWithSlabs(const VectorWithMemoryTracking<size_t> & polygon_ids_, const VectorWithMemoryTracking<Polygon> & polygons_, const Box & box_, bool is_last_covered_)
+FinalCellWithSlabs::FinalCellWithSlabs(const VectorWithMemoryTracking<size_t> & polygon_ids_, const VectorWithMemoryTracking<Polygon> & polygons_, const Box & box_, bool is_last_covered_, const std::function<void()> & check_cancellation)
 {
     const BoxF64 extended = toBoxF64(box_, static_cast<Float64>(GridRoot<FinalCellWithSlabs>::kEps));
     const PolygonF64 box_polygon = toPolygonF64(extended);
@@ -105,6 +105,8 @@ FinalCellWithSlabs::FinalCellWithSlabs(const VectorWithMemoryTracking<size_t> & 
         first_covered = polygon_ids_.back();
     for (size_t i = 0; i + is_last_covered_ < polygon_ids_.size(); ++i)
     {
+        if (check_cancellation)
+            check_cancellation();
         toPolygonF64(polygons_[polygon_ids_[i]], polygon_f64);
         Geo::intersectionOf<Geo::Cartesian>(box_parts, Geo::GeometryParts(polygon_f64), intersection);
         for (size_t piece = 0; piece < intersection.polygonCount(); ++piece)

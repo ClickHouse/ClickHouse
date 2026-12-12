@@ -171,7 +171,7 @@ private:
 
 public:
     explicit AggregateFunctionVariance(VarKind kind_, const DataTypePtr & arg)
-        : IAggregateFunctionDataHelper<AggregateFunctionVarianceData, AggregateFunctionVariance>({arg}, {}, std::make_shared<DataTypeFloat64>()),
+        : IAggregateFunctionDataHelper<AggregateFunctionVarianceData, AggregateFunctionVariance>({arg}, {}, make_intrusive<DataTypeFloat64>()),
         kind(kind_)
     {
     }
@@ -444,7 +444,7 @@ private:
 public:
     explicit AggregateFunctionCovariance(CovarKind kind_, const DataTypes & args) : IAggregateFunctionDataHelper<
         CovarianceData<compute_marginal_moments>,
-        AggregateFunctionCovariance<compute_marginal_moments>>(args, {}, std::make_shared<DataTypeFloat64>()),
+        AggregateFunctionCovariance<compute_marginal_moments>>(args, {}, make_intrusive<DataTypeFloat64>()),
         kind(kind_)
     {
     }

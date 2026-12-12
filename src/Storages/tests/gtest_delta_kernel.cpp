@@ -6,10 +6,12 @@
 
 #if USE_DELTA_KERNEL_RS
 
+#include <base/clickhouseGetEnv.h>
 #include <base/scope_guard.h>
 #include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
+#include <Common/tests/gtest_unset_environment_variable.h>
 #include <Common/logger_useful.h>
 
 #include <IO/ReadHelpers.h>
@@ -35,7 +37,7 @@ public:
         Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
         Poco::Logger::root().setChannel(channel);
 
-        if (const char * test_log_level = std::getenv("TEST_LOG_LEVEL")) // NOLINT(concurrency-mt-unsafe)
+        if (const char * test_log_level = clickhouseGetEnv("TEST_LOG_LEVEL"))
             Poco::Logger::root().setLevel(test_log_level);
         else
             Poco::Logger::root().setLevel("none");
@@ -53,8 +55,8 @@ TEST_F(DeltaKernelTest, ExpressionVisitor)
     {
         auto dag = DeltaLake::visitExpression(
             predicate,
-            DB::NamesAndTypesList({DB::NameAndTypePair("col", std::make_shared<DB::DataTypeString>())}),
-            DB::NamesAndTypesList({DB::NameAndTypePair("col", std::make_shared<DB::DataTypeString>())}));
+            DB::NamesAndTypesList({DB::NameAndTypePair("col", DB::make_intrusive<DB::DataTypeString>())}),
+            DB::NamesAndTypesList({DB::NameAndTypePair("col", DB::make_intrusive<DB::DataTypeString>())}));
     }
     catch (DB::Exception & e)
     {
@@ -307,12 +309,12 @@ class ScopedEnv
 public:
     ScopedEnv(const char * name_, const char * value) : name(name_)
     {
-        if (const char * old = std::getenv(name)) // NOLINT(concurrency-mt-unsafe)
+        if (const char * old = clickhouseGetEnv(name))
             old_value = old;
         if (value)
             setenv(name, value, 1); // NOLINT(concurrency-mt-unsafe)
         else
-            unsetenv(name); // NOLINT(concurrency-mt-unsafe)
+            unsetEnvironmentVariable(name);
     }
 
     ~ScopedEnv()
@@ -320,7 +322,7 @@ public:
         if (old_value)
             setenv(name, old_value->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
         else
-            unsetenv(name); // NOLINT(concurrency-mt-unsafe)
+            unsetEnvironmentVariable(name);
     }
 
 private:

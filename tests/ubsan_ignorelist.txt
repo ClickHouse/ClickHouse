@@ -47,6 +47,12 @@ src:*/widechar_width/*
 src:*/Client/BuzzHouse/Utils/HugeInt.cpp
 src:*/Client/BuzzHouse/Utils/UHugeInt.cpp
 
+# The implementation of LZMA: the range coder with its branchless updates of probabilities,
+# the hash functions and the cyclic positions of the match finders, CRC32, CRC64 and SHA-256,
+# the BCJ filters converting between relative and absolute addresses - all of it is arithmetic
+# modulo 2^32 or 2^64 by construction, in almost every function of the library.
+src:*/IO/LZMA/*
+
 # The implementation of DEFLATE, zlib and gzip: the hash functions and the 16-bit positions of the
 # match finders, the buffer of bits of the decoder (the count of bits is updated by subtracting
 # a whole table entry), CRC-32 and Adler-32 - all of it is arithmetic modulo 2^16, 2^32 or 2^64

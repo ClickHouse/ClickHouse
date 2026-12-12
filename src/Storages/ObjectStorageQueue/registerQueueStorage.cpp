@@ -98,6 +98,7 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "External data source must have arguments");
 
     auto configuration = std::make_shared<Configuration>();
+    configuration->is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
     /// Parse with the create context so a `SETTINGS s3_allow_server_credentials_in_user_queries = 1` on the
     /// `CREATE` is honored (see `StorageS3Configuration::fromAST`); the processing context stays global below.
     StorageObjectStorageConfiguration::initialize(*configuration, args.engine_args, args.getLocalContext(), false, &args.table_id);
@@ -197,10 +198,9 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         info.expand_special_macros_only = true;
 
         const auto database = DatabaseCatalog::instance().getDatabase(args.table_id.database_name);
-        const auto is_on_cluster = args.getLocalContext()->isDDLOrOnClusterInternal();
-        const auto is_replicated_database = is_on_cluster && database->getEngineName() == "Replicated";
 
-        if (is_replicated_database)
+        /// Decided by the database engine alone, because the `ATTACH` on server startup has no DDL context.
+        if (database->getEngineName() == "Replicated")
             info.replica = getReplicatedDatabaseReplicaName(database);
         else
             info.replica = Context::getGlobalContextInstance()->getMacros()->tryGetValue("replica");
@@ -257,6 +257,7 @@ void registerStorageS3Queue(StorageFactory & factory)
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = ObjectStorageQueueSettings::hasBuiltin,
             .get_export_access_fn = getS3QueueMoveDestinationAccess,
         },
@@ -865,6 +866,7 @@ void registerStorageAzureQueue(StorageFactory & factory)
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::AZURE,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = ObjectStorageQueueSettings::hasBuiltin,
             .get_export_access_fn = getAzureQueueMoveDestinationAccess,
         },

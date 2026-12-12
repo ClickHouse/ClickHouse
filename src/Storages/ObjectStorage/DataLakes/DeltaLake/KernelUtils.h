@@ -47,7 +47,7 @@ namespace KernelUtils
     /// DeltaKernel would use these functions to do the allocations.
     /// We would be responsible for deallocations as well, not the library.
     void * allocateString(::KernelStringSlice slice);
-    ::EngineError * allocateError(::KernelError etype, ::KernelStringSlice message);
+    ::EngineError * allocateError(::FFIKernelError etype, ::KernelStringSlice message);
 
     [[noreturn]] void throwError(::EngineError * error, const std::string & from);
 

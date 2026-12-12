@@ -21,7 +21,7 @@ extern const int ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER;
 MULTITARGET_FUNCTION_X86_V4(
 MULTITARGET_FUNCTION_HEADER(
 template <typename T>
-void), convertColumnToBoolImpl, MULTITARGET_FUNCTION_BODY((const typename ColumnVector<T>::Container & data, IColumnFilter & res)
+void), convertColumnToBoolImpl, MULTITARGET_FUNCTION_BODY((typename ColumnVector<T>::ContainerView data, IColumnFilter & res)
 {
     for (size_t i = 0; i < res.size(); ++i)
         res[i] = static_cast<bool>(data[i]);
@@ -36,7 +36,7 @@ ALWAYS_INLINE bool tryConvertColumnToBool(const IColumn & column, IColumnFilter 
         return false;
     chassert(res.size() == column.size());
 
-    auto & data = column_typed->getData();
+    const auto & data = column_typed->getData();
 #if USE_X86_64_MULTITARGET_CODE
     if (isArchSupported(TargetArch::x86_64_v4))
     {
@@ -146,7 +146,7 @@ ColumnPtr FilterDescription::preprocessFilterColumn(ColumnPtr column)
             column_filter = std::move(assert_cast<ColumnUInt8 &>(*mut_col).getData());
         }
 
-        const NullMap & null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
+        NullMapView null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
         IColumn::Filter & res = *column_filter;
 
         const auto size = res.size();
@@ -173,7 +173,7 @@ ColumnPtr FilterDescription::preprocessFilterColumn(ColumnPtr column)
 FilterDescription::FilterDescription(const IColumn & column_)
 {
     data_holder = preprocessFilterColumn(column_.getPtr());
-    data = &assert_cast<const ColumnUInt8 &>(*data_holder).getData();
+    data = assert_cast<const ColumnUInt8 &>(*data_holder).getData();
 }
 
 ColumnPtr FilterDescription::filter(const IColumn & column, ssize_t result_size_hint) const

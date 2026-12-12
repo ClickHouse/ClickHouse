@@ -37,6 +37,8 @@ public:
     ~LogFileImpl();
     void writeImpl(const std::string & text, bool flush);
     void writeBinaryImpl(const char * data, size_t size, bool flush);
+    void truncateImpl(UInt64 size);
+    void discardBufferImpl();
     UInt64 sizeImpl() const;
     Timestamp creationDateImpl() const;
     const std::string & pathImpl() const;

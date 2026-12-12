@@ -23,11 +23,8 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int CANNOT_ALLOCATE_MEMORY;
     extern const int LOGICAL_ERROR;
-    extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int QUERY_WAS_CANCELLED;
-    extern const int STD_EXCEPTION;
     extern const int TIMEOUT_EXCEEDED;
 }
 
@@ -45,16 +42,13 @@ constexpr UInt64 VIEWS_CHECK_INTERVAL_MS = 100;
 /// outside of `isParseError` would be redelivered forever with `pulsar_handle_error_mode = 'stream'`.
 bool isNotCausedByMessage(const Exception & e)
 {
-    const int code = e.code();
-    if (code == ErrorCodes::MEMORY_LIMIT_EXCEEDED
-        || code == ErrorCodes::CANNOT_ALLOCATE_MEMORY
-        || code == ErrorCodes::TIMEOUT_EXCEEDED
-        || code == ErrorCodes::QUERY_WAS_CANCELLED
-        || code == ErrorCodes::LOGICAL_ERROR)
+    if (isMemoryAllocationError(e))
         return true;
 
-    /// `StreamingFormatExecutor` wraps a `std::exception` with its type name in front of the message.
-    return code == ErrorCodes::STD_EXCEPTION && e.message().starts_with("std::bad_alloc");
+    const int code = e.code();
+    return code == ErrorCodes::TIMEOUT_EXCEEDED
+        || code == ErrorCodes::QUERY_WAS_CANCELLED
+        || code == ErrorCodes::LOGICAL_ERROR;
 }
 
 }

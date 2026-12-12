@@ -168,7 +168,7 @@ jobs:
   {JOB_NAME_NORMALIZED}:
     runs-on: [{RUNS_ON}]
     needs:{NEEDS}{IF_EXPRESSION}
-    name: "{JOB_NAME_GH}"{TIMEOUT_MINUTES}
+    name: "{JOB_NAME_GH}"{TIMEOUT_MINUTES}{JOB_CONCURRENCY}
     outputs:
       data: ${{{{ steps.run.outputs.DATA }}}}
       pipeline_status: ${{{{ steps.run.outputs.pipeline_status || 'undefined' }}}}
@@ -423,6 +423,11 @@ class PullRequestPushYamlGen:
                 JOB_NAME_NORMALIZED=job_name_normalized,
                 IF_EXPRESSION=if_expression,
                 TIMEOUT_MINUTES=timeout_minutes,
+                JOB_CONCURRENCY=(
+                    f"\n    concurrency:\n      group: {orig_job.concurrency_group}\n      queue: max"
+                    if orig_job and orig_job.concurrency_group
+                    else ""
+                ),
                 CHECKOUT_EXTRA=checkout_extra,
                 RUNS_ON=", ".join(job.runs_on),
                 NEEDS=needs,

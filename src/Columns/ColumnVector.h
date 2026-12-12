@@ -39,6 +39,7 @@ private:
 public:
     using ValueType = T;
     using Container = PaddedPODArray<ValueType>;
+    using ContainerView = PaddedSpan<const ValueType>;
 
 private:
     ColumnVector() = default;
@@ -179,7 +180,7 @@ public:
     void updatePermutation(IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability,
                     size_t limit, int nan_direction_hint, IColumn::Permutation & res, EqualRanges& equal_ranges) const override;
 
-    [[nodiscard]] size_t estimateCardinalityInPermutedRange(const IColumn::Permutation & permutation, const EqualRange & equal_range) const override;
+    [[nodiscard]] size_t estimateCardinalityInPermutedRange(IColumn::PermutationView permutation, const EqualRange & equal_range) const override;
 
     void reserve(size_t n) override
     {
@@ -264,22 +265,22 @@ public:
         bool src_true_is_const,
         const IColumn & src_false,
         bool src_false_is_const,
-        const IColumn::Filter & condition) override;
+        IColumn::FilterView condition) override;
 
-    [[nodiscard]] ColumnPtr filter(const IColumn::Filter & filt, ssize_t result_size_hint) const override;
+    [[nodiscard]] ColumnPtr filter(IColumn::FilterView filt, ssize_t result_size_hint) const override;
 
-    void filter(const IColumn::Filter & filt) override;
+    void filter(IColumn::FilterView filt) override;
 
-    void expand(const IColumn::Filter & mask, bool inverted) override;
+    void expand(IColumn::FilterView mask, bool inverted) override;
 
-    [[nodiscard]] ColumnPtr permute(const IColumn::Permutation & perm, size_t limit) const override;
+    [[nodiscard]] ColumnPtr permute(IColumn::PermutationView perm, size_t limit) const override;
 
     [[nodiscard]] ColumnPtr index(const IColumn & indexes, size_t limit) const override;
 
     template <typename Type>
-    ColumnPtr indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const;
+    ColumnPtr indexImpl(PaddedSpan<const Type> indexes, size_t limit) const;
 
-    [[nodiscard]] ColumnPtr replicate(const IColumn::Offsets & offsets) const override;
+    [[nodiscard]] ColumnPtr replicate(IColumn::OffsetsView offsets) const override;
 
     void getExtremes(Field & min, Field & max, size_t start, size_t end) const override;
 
@@ -326,17 +327,17 @@ public:
 
     [[nodiscard]] bool structureEquals(const IColumn & rhs) const override
     {
-        return typeid(rhs) == typeid(ColumnVector<T>);
+        return typeidEquals(typeid(rhs), typeid(ColumnVector<T>));
     }
 
-    [[nodiscard]] ColumnPtr createWithOffsets(const IColumn::Offsets & offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const override;
+    [[nodiscard]] ColumnPtr createWithOffsets(IColumn::OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const override;
 
     void updateAt(const IColumn & src, size_t dst_pos, size_t src_pos) override;
 
     [[nodiscard]] ColumnPtr compress(bool force_compression) const override;
 
     /// Replace elements that match the filter with zeroes. If inverted replaces not matched elements.
-    void applyZeroMap(const IColumn::Filter & filt, bool inverted = false);
+    void applyZeroMap(IColumn::FilterView filt, bool inverted = false);
 
     void serializeAsComparable(size_t n, String & out) const override;
     void batchSerializeAsComparable(size_t num_rows, VectorWithMemoryTracking<String> & out, const IColumn::Permutation * permutation, const UInt8 * null_map) const override;
@@ -347,7 +348,7 @@ public:
         return data;
     }
 
-    const Container & getData() const
+    ContainerView getData() const
     {
         return data;
     }
@@ -377,12 +378,14 @@ extern template class ColumnVector<UInt32>;
 extern template class ColumnVector<UInt64>;
 extern template class ColumnVector<UInt128>;
 extern template class ColumnVector<UInt256>;
+extern template class ColumnVector<UInt512>;
 extern template class ColumnVector<Int8>;
 extern template class ColumnVector<Int16>;
 extern template class ColumnVector<Int32>;
 extern template class ColumnVector<Int64>;
 extern template class ColumnVector<Int128>;
 extern template class ColumnVector<Int256>;
+extern template class ColumnVector<Int512>;
 extern template class ColumnVector<BFloat16>;
 extern template class ColumnVector<Float32>;
 extern template class ColumnVector<Float64>;

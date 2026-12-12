@@ -149,16 +149,6 @@ In this table, **Write** shows whether ClickHouse can create columns of the type
 | Metadata log and `write.metadata.previous-versions-max` | v1 | ✅ | ✅ | The length of the metadata log is limited by the table property or the setting `iceberg_metadata_previous_versions_max` (since 26.12). |
 | Compressed metadata files | v1 | ✅ | ⚠️ | Compressed `metadata.json` files are read. Writing gzip-compressed metadata is experimental (`iceberg_metadata_compression_method`). |
 
-## Table maintenance {#maintenance}
-
-| Feature | Read | Write | Notes |
-|---|:-:|:-:|---|
-| Expire snapshots | — | ⚠️ | Experimental: `ALTER TABLE ... EXECUTE expire_snapshots(...)` with `allow_expire_snapshots = 1`. Honors the retention of branches and tags and the `history.expire.*` table properties. See [Expire snapshots](/reference/functions/table-functions/iceberg#iceberg-expire-snapshots). |
-| Remove orphan files | — | ⚠️ | Experimental: `ALTER TABLE ... EXECUTE remove_orphan_files(...)` with `allow_iceberg_remove_orphan_files = 1`. See [Remove orphan files](/reference/functions/table-functions/iceberg#iceberg-remove-orphan-files). |
-| Rewrite manifests | — | ⚠️ | Experimental: `OPTIMIZE TABLE ... MANIFEST` with `allow_experimental_iceberg_compaction = 1`. Version 2 tables. See [Manifest file compaction](/reference/engines/table-engines/integrations/iceberg#manifest-compaction). |
-| Rewrite data files (compaction) | — | ⚠️ | Experimental: `OPTIMIZE TABLE` with `allow_experimental_iceberg_compaction = 1` applies position deletes to the data files. Version 2 tables, not available for tables in a catalog. See [Compaction](/reference/functions/table-functions/iceberg#iceberg-writes-compaction). |
-| Table properties | ⚠️ | ❌ | ClickHouse honors `history.expire.*`, `write.data.path`, `write.metadata.previous-versions-max` and `write.metadata.compression-codec`, but doesn't change Iceberg table properties. `write.target-file-size-bytes`, `write.parquet.compression-codec`, `write.metadata.metrics.*` and `write.metadata.delete-after-commit.enabled` are not honored. |
-
 ## Statistics and query optimization {#statistics}
 
 | Feature | Spec | Read | Write | Notes |
@@ -176,7 +166,7 @@ In this table, **Write** shows whether ClickHouse can create columns of the type
 | Pruning with join runtime filters | — | ✅ | — | Skips data files, row groups and pages that can't match the join (since 26.11). |
 | `ORDER BY ... LIMIT` optimizations | — | ✅ | — | Top-N dynamic filtering, lazy materialization and the query condition cache. |
 | Distributed reading | — | ✅ | — | With `icebergCluster` table functions and parallel replicas, also splitting files by row groups. |
-| Caching | — | ✅ | — | Metadata cache, filesystem cache, userspace page cache, and the experimental columns cache. See [Metadata cache](/reference/engines/table-engines/integrations/iceberg#metadata-cache) and [Data cache](/reference/engines/table-engines/integrations/iceberg#data-cache). |
+| Caching | — | ✅ | — | Metadata cache, filesystem cache, userspace page cache, and the columns cache (beta). See [Metadata cache](/reference/engines/table-engines/integrations/iceberg#metadata-cache) and [Data cache](/reference/engines/table-engines/integrations/iceberg#data-cache). |
 
 ## Encryption and views {#encryption-and-views}
 
@@ -223,16 +213,3 @@ The [`DataLakeCatalog`](/reference/engines/database-engines/datalake) database e
 | Loading only referenced snapshots | ✅ | Database setting `snapshot_loading_mode = 'refs'` (since 26.11). |
 | Remote signing, register table, credentials refresh endpoint | ❌ | |
 | AWS SigV4 for the `rest` catalog type | ❌ | SigV4 is used for the `s3tables` catalog type. |
-
-### Built-in Iceberg REST catalog server {#rest-catalog-server}
-
-ClickHouse can itself act as an Iceberg REST catalog for other engines such as Spark, Trino and PyIceberg. This is an experimental feature, enabled with the server setting `enable_iceberg_rest_catalog` and the configuration keys `iceberg_rest_catalog.port` or `iceberg_rest_catalog.secure_port` (since 26.10).
-
-| Feature | Supported | Notes |
-|---|:-:|---|
-| Configuration, namespaces and namespace properties | ✅ | Listing, creation, loading, property updates and dropping of empty namespaces (dropping since 26.12). |
-| Tables | ✅ | Listing, creation (including staged creation), loading, commits, renaming and dropping (since 26.11). |
-| Multi-table commits | ✅ | Since 26.11. |
-| Warehouses | ✅ | Since 26.11. |
-| Schema and partition spec evolution in commits | ❌ | |
-| Registering tables, credential vending, remote signing, scan planning, views | ❌ | |

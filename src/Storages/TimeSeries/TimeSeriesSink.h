@@ -63,6 +63,8 @@ private:
         ~TargetPipeline();
     };
 
+    /// Creates the target pipelines on the first non-empty chunk, so an `INSERT` whose sink never receives data does not build them.
+    void initPipelines();
     void initTagsAndSamplesPipelines();
     void initMetricFamiliesPipeline();
     std::unique_ptr<TargetPipeline> createTargetPipeline(ViewTarget::Kind kind, const Block & header);
@@ -74,13 +76,13 @@ private:
     /// by the id generator, the columns `metric_name` and the columns from the `tags_to_columns` setting, `tags`,
     /// and `min_time`, `max_time` if the tags table stores them (tables of earlier versions).
     Block makeTagsBlock(
-        const IColumn::Filter & filter,
+        IColumn::FilterView filter,
         size_t num_time_series,
         const IColumn & metric_name_column,
-        const IColumn::Offsets & tags_offsets,
+        IColumn::OffsetsView tags_offsets,
         const IColumn & tags_keys,
         const IColumn & tags_values,
-        const IColumn::Offsets & ts_offsets,
+        IColumn::OffsetsView ts_offsets,
         const IColumn & ts_timestamps) const;
 
     StorageTimeSeries & time_series_storage;
@@ -90,6 +92,7 @@ private:
     bool insert_tags_and_samples = false;
     bool insert_metric_families = false;
     bool async_insert = false;
+    bool pipelines_initialized = false;
 
     /// Whether the samples tables store histogram samples (the table has the outer column `histograms`),
     /// and whether the INSERT writes them.
@@ -119,6 +122,10 @@ private:
     /// and std::nullopt means there is no `recent_samples` table.
     Decimal64 samples_bucket_step{0};
     std::optional<Decimal64> recent_samples_bucket_step;
+
+    /// The step of the buckets of the tags table with the scale of `timestamp_type`.
+    /// Here zero means a table of an earlier version storing one row per time series.
+    Decimal64 tags_bucket_step{0};
 
     /// The type of the `histograms` column of the samples blocks (see `TimeSeriesHistogramsColumns::makeHistogramsArrayType`) and
     /// the `native_histogram_bucket_limit` setting. Set when `has_histograms_column` is set; only the type is used when

@@ -106,9 +106,21 @@ VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
 value 3	40	
 value 2
 value 1
+1	0	\N
+value 1
+value 2
+value 3
+1	0
 {"server": "standalone", "command": {"find": "dictionary", "filter": {}, "lsid": {"id": "<session>"}, "$db": "db"}}
 {"server": "standalone", "command": {"find": "dictionary", "filter": {"id": {"$in": [{"$numberLong": "2"}]}}, "lsid": {"id": "<session>"}, "$db": "db"}}
 {"server": "standalone", "command": {"find": "dictionary", "filter": {"$or": [{"$and": [{"key": "k1"}, {"number": {"$numberLong": "10"}}]}]}, "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"find": "dictionary", "filter": {"id": {"$in": [{"$numberLong": "2"}]}}, "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"find": "dictionary", "filter": {"id": {"$in": [{"$numberLong": "100"}]}}, "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"find": "dictionary", "filter": {"id": {"$in": [{"$numberLong": "100"}]}}, "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"find": "dictionary", "filter": {"id": {"$in": [{"$numberLong": "100"}]}}, "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"find": "dictionary", "filter": {"id": {"$in": [{"$numberLong": "1"}, {"$numberLong": "2"}, {"$numberLong": "3"}]}}, "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"find": "dictionary", "filter": {"$or": [{"$and": [{"key": "k1"}, {"number": {"$numberLong": "10"}}]}]}, "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"find": "dictionary", "filter": {"$or": [{"$and": [{"key": "k1"}, {"number": {"$numberLong": "20"}}]}]}, "lsid": {"id": "<session>"}, "$db": "db"}}
 --- A logical session: the cursor is continued in the session it was opened in, then the session is ended
 10
 {"server": "standalone", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "lsid": {"id": "<session>"}, "$db": "db"}}

@@ -43,7 +43,7 @@ The connection and source can also be a [connection variable or data source vari
 
 The parameters available depend on the chart type:
 
-**Time Series charts (including stacked bars):**
+**Time Series charts (including stacked bars and stacked lines):**
 
 | Parameter                       | Type    | Description                                                      |
 |---------------------------------|---------|------------------------------------------------------------------|
@@ -96,7 +96,7 @@ AND TimestampTime <= toDateTime(fromUnixTimestamp64Milli({endDateMilliseconds:In
 
 ### Time interval macros {#time-interval-macros}
 
-These macros bucket a timestamp column into intervals matching the dashboard granularity. They are typically used in `SELECT` and `GROUP BY` clauses for time series charts. These macros are only available for **Time Series** visualizations, including stacked bars.
+These macros bucket a timestamp column into intervals matching the dashboard granularity. They are typically used in `SELECT` and `GROUP BY` clauses for time series charts. These macros are only available for **Time Series** visualizations, including stacked bars and stacked lines.
 
 | Macro                        | Description                                                            |
 |------------------------------|------------------------------------------------------------------------|

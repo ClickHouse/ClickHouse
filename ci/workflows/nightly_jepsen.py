@@ -10,9 +10,9 @@ from ci.defs.defs import (
 )
 from ci.defs.job_configs import JobConfigs
 
-binary_build_job = Job.Config.get_job(
-    JobConfigs.build_jobs, f"Build ({BuildTypes.AMD_BINARY})"
-).set_provides(ArtifactNames.CH_AMD_BINARY, reset=True)
+release_build_job = Job.Config.get_job(
+    JobConfigs.release_build_jobs, f"Build ({BuildTypes.AMD_RELEASE})"
+).set_provides(ArtifactNames.CH_AMD_RELEASE, reset=True)
 
 # TODO: add alert on workflow failure
 
@@ -22,7 +22,7 @@ workflow = Workflow.Config(
     branches=[BASE_BRANCH],
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
-        binary_build_job,
+        release_build_job,
         JobConfigs.jepsen_keeper,
         # Serialize server Jepsen after keeper: both use the single shared
         # jepsen_group autoscaling group and must not run concurrently. This is

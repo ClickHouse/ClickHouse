@@ -43,6 +43,7 @@ namespace Coordination
     static_cast<int32_t>(OpNum::SetWatch2),
     static_cast<int32_t>(OpNum::ListRecursive),
     static_cast<int32_t>(OpNum::ListWithOptions),
+    static_cast<int32_t>(OpNum::EnablePipelinedRequests),
 };
 
 OpNum getOpNum(int32_t raw_op_num)
@@ -91,6 +92,7 @@ std::string_view opNumToString(OpNum op_num)
         case OpNum::TryRemove: return "TryRemove";
         case OpNum::ListRecursive: return "ListRecursive";
         case OpNum::ListWithOptions: return "ListWithOptions";
+        case OpNum::EnablePipelinedRequests: return "EnablePipelinedRequests";
         case OpNum::FilteredListWithStatsAndData: return "FilteredListWithStatsAndData";
     }
 }
@@ -142,6 +144,7 @@ const char * toOperationTypeMetricLabel(OpNum op_num)
         case OpNum::Error:
         case OpNum::Heartbeat:
         case OpNum::Auth:
+        case OpNum::EnablePipelinedRequests:
         case OpNum::SessionID:
             return "session";
     }

@@ -336,6 +336,11 @@ void insertLeafValue(IColumn & column, const DataTypePtr & type, const BigQueryF
 
 }
 
+void insertBigQueryGeographyValue(IColumn & column, const DataTypePtr & type, const BigQueryField & field, const String & text)
+{
+    insertGeographyValue(column, type, field, text);
+}
+
 void insertBigQueryValue(IColumn & column, const DataTypePtr & type, const BigQueryField & field, const Poco::Dynamic::Var & value)
 {
     if (field.repeated)

@@ -150,6 +150,16 @@ X509Certificate HTTPServerRequest::peerCertificate() const
 }
 #endif
 
+std::string HTTPServerRequest::getTLSServerNameIndication() const
+{
+#if USE_SSL
+    if (secure)
+        if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket))
+            return secure_socket->getServerNameIndication();
+#endif
+    return {};
+}
+
 void HTTPServerRequest::readRequest(ReadBuffer & in)
 {
     char ch = 0;

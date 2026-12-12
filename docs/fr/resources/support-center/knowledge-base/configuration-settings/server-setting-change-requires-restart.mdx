@@ -1,0 +1,82 @@
+---
+title: 'Comment vérifier si un paramètre du serveur peut être modifié sans restart'
+sidebarTitle: 'Paramètres du serveur et restarts'
+slug: /resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart
+description: 'Utilisez la colonne changeable_without_restart de system.server_settings pour savoir si la modification d’un paramètre du serveur est prise en compte lors du rechargement de la configuration ou nécessite un restart.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Settings', 'Server Admin', 'System Tables']
+keywords: ['paramètres du serveur', 'system.server_settings', 'changeable_without_restart', 'restart', 'rechargement de la configuration', 'SYSTEM RELOAD CONFIG']
+---
+
+Recherchez le paramètre dans la table [`system.server_settings`](/fr/reference/system-tables/server_settings). La colonne `changeable_without_restart` indique si le serveur applique une nouvelle valeur lorsqu’il recharge son fichier de configuration, ou uniquement à son démarrage. Cette colonne n’est pas un booléen, mais un `Enum8` à quatre valeurs.
+
+Cet article concerne ClickHouse autogéré, où vous modifiez vous-même les fichiers de configuration du serveur.
+
+## Vérifier un paramètre {#check-a-setting}
+
+```sql
+SELECT name, changeable_without_restart
+FROM system.server_settings
+WHERE name IN ('max_concurrent_queries', 'mark_cache_size', 'background_schedule_pool_size', 'max_thread_pool_size', 'async_insert_threads')
+ORDER BY name;
+```
+
+```text
+   ┌─name──────────────────────────┬─changeable_without_restart─┐
+1. │ async_insert_threads          │ No                         │
+2. │ background_schedule_pool_size │ IncreaseOnly               │
+3. │ mark_cache_size               │ Yes                        │
+4. │ max_concurrent_queries        │ Yes                        │
+5. │ max_thread_pool_size          │ No                         │
+   └───────────────────────────────┴────────────────────────────┘
+```
+
+Signification des valeurs :
+
+| Valeur         | Signification                                                                                                                                                                                                                                                                                                                              |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Yes`          | La nouvelle valeur est appliquée lorsque le serveur recharge sa configuration. Aucun restart n’est nécessaire.                                                                                                                                                                                                                         |
+| `IncreaseOnly` | Une valeur plus élevée est appliquée lors du rechargement. Une valeur plus faible est ignorée (le serveur consigne un avertissement dans son journal) jusqu’au prochain restart. Dans la version 26.12, cela concerne la taille des pools de threads en arrière-plan, comme `background_pool_size` et `background_schedule_pool_size`. |
+| `DecreaseOnly` | Réservé aux paramètres qui peuvent uniquement être diminués pendant l’exécution. Aucun paramètre ne l’utilise dans la version 26.12.                                                                                                                                                                                                       |
+| `No`           | Le paramètre est lu au démarrage. Toute modification prend effet après un restart.                                                                                                                                                                                                                                                     |
+
+Comme la colonne est de type enum, comparez-la à un nom plutôt qu’à un nombre. Un test tel que `changeable_without_restart != 0` correspond également à `IncreaseOnly` et `DecreaseOnly`, qui ne s’appliquent que dans un seul sens :
+
+```sql
+SELECT name
+FROM system.server_settings
+WHERE changeable_without_restart = 'Yes'
+ORDER BY name;
+```
+
+Les mêmes informations figurent pour chaque paramètre dans les pages de référence des [paramètres du serveur](/fr/reference/settings/server-settings/settings).
+
+## Application d&#39;une modification {#how-a-change-is-applied}
+
+1. Placez la nouvelle valeur dans un fichier du répertoire `config.d`, situé à côté du fichier de configuration principal (voir [Fichiers de configuration](/fr/concepts/features/configuration/server-config/configuration-files)).
+2. Toutes les [`config_reload_interval_ms`](/fr/reference/settings/server-settings/settings/other#config_reload_interval_ms) millisecondes (2000 par défaut), le serveur vérifie si ses fichiers de configuration ont été modifiés et, le cas échéant, les recharge. Pour les recharger immédiatement, exécutez [`SYSTEM RELOAD CONFIG`](/fr/reference/statements/system#reload-config).
+3. Si le paramètre vaut `No`, ou s&#39;il vaut `IncreaseOnly` et que vous avez diminué sa valeur, redémarrez le serveur.
+
+## Vérifier la valeur utilisée {#verify-the-value-in-use}
+
+```sql
+SELECT name, value, default, changed, changeable_without_restart
+FROM system.server_settings
+WHERE name = 'max_concurrent_queries';
+```
+
+`changed` vaut `1` lorsque le paramètre est défini dans la configuration.
+
+Pour un paramètre modifiable à chaud (`Yes`, `IncreaseOnly`), `value` correspond à la valeur utilisée par le serveur en cours d’exécution, ce qui vous permet de la voir changer après un rechargement. Pour un paramètre marqué `No`, `value` est lu dans la configuration chargée : une fois le fichier modifié, il peut déjà afficher la nouvelle valeur alors que le serveur continue d’utiliser l’ancienne jusqu’à son restart.
+
+## Ce que la table ne couvre pas {#what-the-table-does-not-cover}
+
+* Les utilisateurs et leurs paramètres définis dans `users.xml` ou `users.d` ne sont pas des paramètres du serveur. Le serveur les recharge à la volée.
+* Les valeurs par défaut à l&#39;échelle du serveur pour les tables `MergeTree` (la section `merge_tree` du fichier de configuration) sont calculées une seule fois et conservées pendant toute la durée de vie du processus serveur, y compris l&#39;effet qu&#39;exerce sur elles le paramètre `compatibility` du profil par défaut. Leur modification nécessite un restart. Pour modifier un paramètre d&#39;une seule table sans restart, utilisez `ALTER TABLE ... MODIFY SETTING`.
+
+## Pages associées {#related-pages}
+
+* [`system.server_settings`](/fr/reference/system-tables/server_settings)
+* [Paramètres du serveur](/fr/reference/settings/server-settings/settings)
+* [Fichiers de configuration](/fr/concepts/features/configuration/server-config/configuration-files)

@@ -174,6 +174,7 @@ bool authenticateUserByHTTP(
     /// rejection below, so its session-log record has the same address as regular HTTP
     /// authentication failures.
     session.setHTTPClientInfo(request);
+    session.setTLSServerNameIndication(request.getTLSServerNameIndication());
     const auto & client_info = session.getClientInfo();
     auto forwarded_address = client_info.getLastForwardedFor();
     const bool use_forwarded_address = global_context->getConfigRef().getBool("auth_use_forwarded_address", false);

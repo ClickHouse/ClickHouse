@@ -11,6 +11,7 @@ import os
 import re
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -28,6 +29,31 @@ LINKER_THUNK = re.compile(r"__AArch64\w*Thunk_")
 # The list is also converted to a profile in the text format of LLVM (see make_profile.cmake), where a name
 # cannot contain a comma or a space, or start with a digit or with one of the characters `#`, `:`, `$`.
 VALID_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.$]*")
+
+# Common query shapes that the server trace runs after the startup: their functions follow the startup functions
+# in the list, so the first queries after a cold start read less of the executable.
+TRAINING_TABLE = [
+    "CREATE TABLE train (id UInt64, t DateTime, d Date, k UInt32, u UInt64, s String, url String, f Float64, i Int16) "
+    "ENGINE = MergeTree ORDER BY (k, d, id)",
+    "INSERT INTO train SELECT number, toDateTime('2024-01-01 00:00:00') + number * 37 % 31536000, toDate(toDateTime('2024-01-01 00:00:00') + number * 37 % 31536000), "
+    "number % 1000, cityHash64(number) % 100000, if(number % 3 = 0, '', concat('w', toString(number % 5000))), "
+    "concat('https://site', toString(number % 300), '.example/', toString(number % 20000)), number / 3, number % 7 FROM numbers(1000000)",
+]
+TRAINING_QUERIES = [
+    "SELECT count() FROM train",
+    "SELECT count() FROM train WHERE i != 0",
+    "SELECT sum(k), count(), avg(f) FROM train",
+    "SELECT min(d), max(d) FROM train",
+    "SELECT uniqExact(u) FROM train",
+    "SELECT k, count() AS c FROM train WHERE i != 0 GROUP BY k ORDER BY c DESC LIMIT 10",
+    "SELECT s, count() AS c FROM train WHERE s != '' GROUP BY s ORDER BY c DESC LIMIT 10",
+    "SELECT k, s, count() AS c FROM train GROUP BY k, s ORDER BY c DESC LIMIT 10",
+    "SELECT count() FROM train WHERE url LIKE '%site1%'",
+    "SELECT * FROM train WHERE u = 4242 LIMIT 10",
+    "SELECT s FROM train WHERE s != '' ORDER BY t LIMIT 10",
+    "SELECT toStartOfMinute(t) AS m, count() FROM train WHERE k = 62 AND d >= '2024-03-01' AND d <= '2024-03-31' "
+    "GROUP BY m ORDER BY m LIMIT 10",
+]
 
 
 def free_ports(count):
@@ -52,7 +78,7 @@ def trace_local(binary, workdir):
 
 def trace_server(binary, workdir, config_source):
     """`clickhouse server` with the packaged configuration: the startup up to accepting connections,
-    a trivial query over HTTP, and the shutdown."""
+    a trivial query over HTTP, the training queries over HTTP and the native protocol, and the shutdown."""
     root = os.path.join(workdir, "server")
     config_dir = os.path.join(root, "config")
     os.makedirs(os.path.join(config_dir, "config.d"))
@@ -90,15 +116,16 @@ def trace_server(binary, workdir, config_source):
 </clickhouse>
 """)
 
-    def query(text):
+    def query(text, timeout=10):
         request = urllib.request.Request(f"http://127.0.0.1:{http}/", data=text.encode())
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.read()
 
     ready = []
+    errors = []
 
     def drive(pid):
-        """Waits until the server accepts queries, runs one, and stops the server."""
+        """Waits until the server accepts queries, runs the training queries, and stops the server."""
         deadline = time.monotonic() + 600
         while time.monotonic() < deadline:
             try:
@@ -108,6 +135,15 @@ def trace_server(binary, workdir, config_source):
             except OSError:
                 pass
             time.sleep(0.1)
+        if ready:
+            try:
+                for text in TRAINING_TABLE + TRAINING_QUERIES:
+                    query(text, timeout=600)
+                for text in TRAINING_QUERIES:
+                    subprocess.run([binary, "client", "--host", "127.0.0.1", "--port", str(tcp), "--query", text],
+                                   check=True, stdout=subprocess.DEVNULL, timeout=600)
+            except Exception as e:
+                errors.append(repr(e))
         os.kill(pid, signal.SIGTERM)
 
     # The watchdog would fork the server, and the child would inherit the breakpoints without a tracer.
@@ -116,6 +152,8 @@ def trace_server(binary, workdir, config_source):
                   env=env, cwd=root, on_started=drive)
     if not ready:
         raise RuntimeError(f"the server did not start, see the logs in {root}/log")
+    if errors:
+        raise RuntimeError(f"a training query failed: {errors[0]}, see the logs in {root}/log")
     return order
 
 

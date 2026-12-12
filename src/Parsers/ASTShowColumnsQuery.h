@@ -34,10 +34,11 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-    /// `where_expression` and `limit_length` are not in `children`, so they are checked here.
-    bool hasSecretParts() const override;
-
 protected:
+    /// `where_expression` and `limit_length` are separate pointers to nodes that `children` holds
+    /// too, so a visitor that replaces a child has to be able to repair them.
+    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
+
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;

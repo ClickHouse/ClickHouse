@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Tags: long, no-fasttest, no-parallel, no-object-storage, no-random-settings, no-flaky-check
+# min_bytes_for_full_part_storage = 0: the test checks the file segments of the separate files of a part,
+# and on object storage a small part is in packed storage by default.
 # Tag no-flaky-check: the test reads through the shared `s3_cache`, `local_cache` and `azure_cache` caches
 # and expects exact cache hit/miss sequences. Repeated runs start while background merges of `test.hits_s3`
 # are still writing through `s3_cache` with `cache_on_write_operations`, which fills the whole cache with
@@ -18,7 +20,7 @@ for STORAGE_POLICY in 's3_cache' 'local_cache' 'azure_cache'; do
 
     $CLICKHOUSE_CLIENT --query "DROP TABLE IF EXISTS test_2242"
     $CLICKHOUSE_CLIENT --query "DROP TABLE IF EXISTS system.filesystem_cache_log"
-    $CLICKHOUSE_CLIENT --query "CREATE TABLE test_2242 (key UInt32, value String) Engine=MergeTree() ORDER BY key SETTINGS storage_policy='$STORAGE_POLICY', min_bytes_for_wide_part = 10485760, compress_marks=false, compress_primary_key=false, serialization_info_version = 'basic'"
+    $CLICKHOUSE_CLIENT --query "CREATE TABLE test_2242 (key UInt32, value String) Engine=MergeTree() ORDER BY key SETTINGS storage_policy='$STORAGE_POLICY', min_bytes_for_wide_part = 10485760, compress_marks=false, compress_primary_key=false, serialization_info_version = 'basic', min_bytes_for_full_part_storage = 0"
     $CLICKHOUSE_CLIENT --query "SYSTEM STOP MERGES test_2242"
     $CLICKHOUSE_CLIENT --enable_filesystem_cache_on_write_operations=0 --enable_filesystem_cache_log=1 --query "INSERT INTO test_2242 SELECT number, toString(number) FROM numbers(100000)"
 

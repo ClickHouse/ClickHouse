@@ -10,7 +10,8 @@ bool isDiskFunction(ASTPtr ast)
         return false;
 
     const auto * function = ast->as<ASTFunction>();
-    return function && function->name.starts_with("disk") && function->arguments->as<ASTExpressionList>();
+    /// A parameterless function, like the index type `disk`, has no arguments.
+    return function && function->name.starts_with("disk") && function->arguments && function->arguments->as<ASTExpressionList>();
 }
 
 }

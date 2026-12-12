@@ -34,6 +34,7 @@
 #include <base/arithmeticOverflow.h>
 
 #include <algorithm>
+#include <optional>
 
 namespace DB
 {
@@ -127,7 +128,7 @@ Int64 RecordBatchEncoder::appendValidity(const IColumn * null_map_column, size_t
     return countBytesInFilter(null_map.data(), begin, end);
 }
 
-void RecordBatchEncoder::appendOffsets(const IColumn::Offsets & ch_offsets, size_t begin, size_t end)
+void RecordBatchEncoder::appendOffsets(IColumn::OffsetsView ch_offsets, size_t begin, size_t end)
 {
     const size_t num_rows = end - begin;
     const UInt64 base = ch_offsets[static_cast<ssize_t>(begin) - 1];
@@ -264,8 +265,9 @@ void RecordBatchEncoder::encodeValues(
             for (UInt32 i = scale; i < target_scale; ++i)
                 factor *= 10;
             const auto & data = assert_cast<const ColumnDecimal<DateTime64> &>(column).getData();
-            const NullMap * null_map
-                = null_map_column ? &assert_cast<const ColumnUInt8 &>(*null_map_column).getData() : nullptr;
+            std::optional<NullMapView> null_map;
+            if (null_map_column)
+                null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
             PODArray<Int64> values(num_rows);
             for (size_t i = 0; i < num_rows; ++i)
             {
@@ -293,8 +295,9 @@ void RecordBatchEncoder::encodeValues(
             /// instead of writing out-of-spec Arrow data. A null row carries an arbitrary value masked by
             /// the validity bitmap, so skip it.
             const auto & data = assert_cast<const ColumnInt32 &>(column).getData();
-            const NullMap * null_map
-                = null_map_column ? &assert_cast<const ColumnUInt8 &>(*null_map_column).getData() : nullptr;
+            std::optional<NullMapView> null_map;
+            if (null_map_column)
+                null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
             for (size_t i = 0; i < num_rows; ++i)
             {
                 if (null_map && (*null_map)[begin + i])
@@ -321,8 +324,9 @@ void RecordBatchEncoder::encodeValues(
             const Int64 source_units_per_day = timeUnitsPerDay(scale);
             const bool to_time32 = (unit == flatbuf::TimeUnit_SECOND || unit == flatbuf::TimeUnit_MILLISECOND);
             const auto & data = assert_cast<const ColumnDecimal<Time64> &>(column).getData();
-            const NullMap * null_map
-                = null_map_column ? &assert_cast<const ColumnUInt8 &>(*null_map_column).getData() : nullptr;
+            std::optional<NullMapView> null_map;
+            if (null_map_column)
+                null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
             if (to_time32)
             {
                 PODArray<Int32> values(num_rows);
@@ -399,8 +403,9 @@ void RecordBatchEncoder::encodeValues(
             const auto & cs = assert_cast<const ColumnString &>(column);
             const auto & chars = cs.getChars();
             const auto & offs = cs.getOffsets();
-            const NullMap * null_map
-                = null_map_column ? &assert_cast<const ColumnUInt8 &>(*null_map_column).getData() : nullptr;
+            std::optional<NullMapView> null_map;
+            if (null_map_column)
+                null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
             /// ClickHouse ColumnString stores no trailing '\0', so the offsets rebased against the row
             /// before the range already are the Arrow ones.
             const UInt64 base = offs[static_cast<ssize_t>(begin) - 1];
@@ -459,8 +464,9 @@ void RecordBatchEncoder::encodeValues(
             /// data buffer, instead of a single fixed-width values buffer.
             const size_t n = cfs.getN();
             const auto & chars = cfs.getChars();
-            const NullMap * null_map
-                = null_map_column ? &assert_cast<const ColumnUInt8 &>(*null_map_column).getData() : nullptr;
+            std::optional<NullMapView> null_map;
+            if (null_map_column)
+                null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
             PODArray<Int32> arrow_offsets(num_rows + 1);
             arrow_offsets[0] = 0;
             if (!null_map)
@@ -506,6 +512,8 @@ void RecordBatchEncoder::encodeValues(
         case TypeIndex::UInt128: appendFixedWidth<ColumnVector<UInt128>>(*this, column, begin, end); return;
         case TypeIndex::Int256: appendFixedWidth<ColumnVector<Int256>>(*this, column, begin, end); return;
         case TypeIndex::UInt256: appendFixedWidth<ColumnVector<UInt256>>(*this, column, begin, end); return;
+        case TypeIndex::Int512: appendFixedWidth<ColumnVector<Int512>>(*this, column, begin, end); return;
+        case TypeIndex::UInt512: appendFixedWidth<ColumnVector<UInt512>>(*this, column, begin, end); return;
         case TypeIndex::IPv6: appendFixedWidth<ColumnVector<IPv6>>(*this, column, begin, end); return;
         case TypeIndex::Interval: appendFixedWidth<ColumnVector<Int64>>(*this, column, begin, end); return;
         case TypeIndex::UUID:
@@ -590,8 +598,9 @@ void RecordBatchEncoder::encodeAsOpaque(
     /// addresses instead of aggregate states. `serializeText`/`serializeBinary` are pure virtual on
     /// `ISerialization`, so every type has a real per-value representation here.
     const size_t num_rows = end - begin;
-    const NullMap * null_map
-        = null_map_column ? &assert_cast<const ColumnUInt8 &>(*null_map_column).getData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (null_map_column)
+        null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
     /// `SchemaConverter::buildField` types this column from the same predicate, so what is written here
     /// cannot disagree with what the reader has been told the column holds.
     const bool as_text = arrowOpaqueValueIsText(settings.arrow.output_unsupported_types, type);
