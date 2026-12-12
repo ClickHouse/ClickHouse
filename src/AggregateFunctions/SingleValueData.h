@@ -5,6 +5,7 @@
 #include <Columns/ColumnDecimal.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <base/AlignedUnion.h>
 
@@ -118,7 +119,13 @@ struct SingleValueDataFixed
             writeBinaryLittleEndian(value, out);
     }
 
-    void read(ReadBuffer & buf, const ISerialization &, const DataTypePtr &, Arena *);
+    void read(ReadBuffer & buf, const ISerialization &, const DataTypePtr &, Arena *)
+    {
+        readBinary(has_value, buf);
+        if (has())
+            readBinaryLittleEndian(value, buf);
+    }
+
     [[nodiscard]] bool isEqualTo(const IColumn & column, size_t index) const;
     [[nodiscard]] bool isEqualTo(const Self & to) const;
 
