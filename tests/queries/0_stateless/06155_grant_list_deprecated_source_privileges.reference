@@ -1,0 +1,10 @@
+--- a list keeps its grants
+1
+--- the list becomes ALL again
+GRANT ALL ON *.* TO u2 WITH GRANT OPTION
+--- and can grant ALL
+GRANT ALL ON *.* TO ub
+--- a revoked SOURCES stays revoked
+0	1
+--- a role
+GRANT ALL ON *.* TO r2
