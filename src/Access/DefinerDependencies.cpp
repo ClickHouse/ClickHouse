@@ -1,4 +1,5 @@
 #include <Access/AccessControl.h>
+#include <Access/DefinerClone.h>
 #include <Access/DefinerDependencies.h>
 #include <Access/User.h>
 #include <Interpreters/Context.h>
@@ -70,11 +71,15 @@ void DefinerDependencies::unregisterObject(const UUID & object_uuid)
 
 void DefinerDependencies::releaseDefinerIfUnusedLocked(const String & definer)
 {
-    if (!definer.ends_with(":definer") || definer_to_objects.contains(definer) || definer_to_handlers.contains(definer))
+    if (!isDefinerCloneName(definer) || definer_to_objects.contains(definer) || definer_to_handlers.contains(definer))
         return;
 
+    /// Only a definer clone is removed, not a user which only has the name of one, see `DefinerClone.h`.
     auto & access_control = Context::getGlobalContextInstance()->getGlobalContext()->getAccessControl();
-    if (const auto uuid = access_control.find<User>(definer))
+    const auto uuid = access_control.find<User>(definer);
+    if (!uuid)
+        return;
+    if (const auto user = access_control.tryRead<User>(*uuid); user && isDefinerClone(*user))
         access_control.tryRemove(*uuid);
 }
 
