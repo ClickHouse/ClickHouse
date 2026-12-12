@@ -69,6 +69,7 @@
 #include <Common/TLDListsHolder.h>
 #include <Common/Config/AbstractConfigurationComparison.h>
 #include <Common/Config/ConfigHelper.h>
+#include <Common/Config/ConfigVersion.h>
 #include <Common/assertProcessUserMatchesDataOwner.h>
 #include <Common/makeSocketAddress.h>
 #include <Common/FailPoint.h>
@@ -1948,7 +1949,7 @@ try
         loaded_config = config_processor.loadConfigWithZooKeeperIncludes(
             main_config_zk_node_cache.get(), main_config_zk_changed_event, /* fallback_to_preprocessed = */ true);
         config_processor.savePreprocessedConfig(loaded_config, path_str);
-        config().replace("default", loaded_config.configuration.duplicate(), PRIO_DEFAULT, false);
+        replaceLiveConfig(config(), "default", loaded_config.configuration.duplicate(), PRIO_DEFAULT, false);
     }
 
     Settings::checkNoSettingNamesAtTopLevel(config(), config_path);
@@ -2862,7 +2863,7 @@ try
                     reload_server_settings[ServerSetting::streaming_exchange_rcvbuf]);
             }
 
-            config().replace("default", loaded_config, PRIO_DEFAULT, true);
+            replaceLiveConfig(config(), "default", loaded_config, PRIO_DEFAULT, true);
 
             ServerSettings new_server_settings;
             new_server_settings.loadSettingsFromConfig(config());

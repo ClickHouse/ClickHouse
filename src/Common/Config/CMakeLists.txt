@@ -1,6 +1,7 @@
 set (SRCS
     AbstractConfigurationComparison.cpp
     ConfigProcessor.cpp
+    ConfigVersion.cpp
     ConfigurationWithUsageTracking.cpp
     getClientConfigPath.cpp
     getConfigPath.cpp
