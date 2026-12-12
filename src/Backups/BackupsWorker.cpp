@@ -596,7 +596,6 @@ struct BackupsWorker::BackupStarter
         if (process_list_element)
         {
             process_list_element_holder = process_list_element->getProcessListEntry();
-            /// Its pipelines read the memory reservation after the request has ended.
             process_list_element->keepMemoryReservationUntilDestroyed();
         }
     }
@@ -1263,7 +1262,6 @@ struct BackupsWorker::RestoreStarter
         if (process_list_element)
         {
             process_list_element_holder = process_list_element->getProcessListEntry();
-            /// Its pipelines read the memory reservation after the request has ended.
             process_list_element->keepMemoryReservationUntilDestroyed();
         }
     }

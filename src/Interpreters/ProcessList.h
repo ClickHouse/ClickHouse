@@ -371,8 +371,8 @@ public:
     /// in `PipelineExecutor`) and would race with its destruction.
     void releaseMemoryReservation();
 
-    /// For an operation that runs pipelines of the query after the request has ended (`BACKUP`, `RESTORE`):
-    /// `releaseMemoryReservation` does nothing after this, and the reservation is destroyed with this object.
+    /// For a query whose pipelines keep running after the request has ended: `releaseMemoryReservation`
+    /// does nothing after this, and the reservation is destroyed with this object.
     void keepMemoryReservationUntilDestroyed();
 };
 
