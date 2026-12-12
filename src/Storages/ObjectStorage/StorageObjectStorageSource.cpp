@@ -477,6 +477,15 @@ namespace
     }
 }
 
+FileCacheKey getObjectStorageFileCacheKey(const IObjectStorage & object_storage, const String & path, const String & content_token)
+{
+    SipHash hash;
+    hash.update(getObjectStorageHash(object_storage));
+    hash.update(path);
+    hash.update(content_token);
+    return FileCacheKey::fromKey(hash.get128());
+}
+
 namespace Setting
 {
     extern const SettingsUInt64 max_download_buffer_size;
@@ -3285,12 +3294,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
         }
         else
         {
-            SipHash hash;
-            hash.update(getObjectStorageHash(*object_storage));
-            hash.update(object_info.getPath());
-            hash.update(*content_token);
-
-            auto cache_key = FileCacheKey::fromKey(hash.get128());
+            auto cache_key = getObjectStorageFileCacheKey(*object_storage, object_info.getPath(), *content_token);
             auto cache = FileCacheFactory::instance().get(filesystem_cache_name);
 
             pipeline.needFilesystemCache(
@@ -3306,7 +3310,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
                 filesystem_cache_name,
                 object_info.getPath(),
                 *content_token,
-                toString(hash.get128()));
+                cache_key.toString());
         }
     }
 
