@@ -38,6 +38,9 @@ public:
         bool use_const_size_tasks_for_remote_reading = false;
         /// Upper bound for `min_marks_per_task`, 0 means no bound.
         size_t max_min_marks_per_task = 0;
+        /// Lower bound of a task of a part on a remote disk, in bytes of the columns to read. It wins over the upper
+        /// bound, see `getMinMarksPerTaskByBytes`. 0 means no bound.
+        size_t min_bytes_per_task = 0;
 
         // Not the same as the similar field in `ParallelReadingExtension`. Accounts for `max_parallel_replicas`.
         const size_t total_query_nodes{};
@@ -79,6 +82,14 @@ public:
     RangesInDataPartsDescription buildAnnouncementDescriptions() const;
 
     const RangesInDataParts & getPartsRanges() const { return parts_ranges; }
+
+    /// Compressed bytes of `columns` in the part.
+    static size_t getSizeOfColumns(const IMergeTreeDataPart & part, const Names & columns, const Settings & settings);
+
+    /// The fewest marks of `part` that have `min_bytes` of `columns`, but no more than leaves a task for every thread:
+    /// the lower bound of a task of a read by parallel replicas from a remote disk (`PoolSettings::min_bytes_per_task`).
+    static size_t getMinMarksPerTaskByBytes(
+        const IMergeTreeDataPart & part, const Names & columns, size_t min_bytes, size_t sum_marks, size_t threads, const Settings & settings);
 
     /// Must be called before the pipeline starts to call getTask. Not every pool applies the
     /// refiner: see refineReadRanges calls in getTask of the concrete pools.
