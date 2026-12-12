@@ -2833,12 +2833,27 @@ void LogsQLParser::parsePipeMath(Layer & layer)
         for (const auto & expression : computed)
             ++result_names[expression->tryGetAlias()];
 
+        /// Neither must a result of this pipe be a part of the name of the column that ends before a dot:
+        /// `a.b` next to a result `a` can be read as an element of that result. The asterisk of this pipe
+        /// gives such a column another name, qualified with the name of its table (see
+        /// `qualifyColumnNodesWithProjectionNames`), and the result replaces a column `a` whose element is `b`.
+        auto keeps_name = [&](const String & column)
+        {
+            for (size_t end = column.find('.');; end = column.find('.', end + 1))
+            {
+                if (result_names.contains(column.substr(0, end)))
+                    return false;
+                if (end == String::npos)
+                    return true;
+            }
+        };
+
         for (const auto & expression : computed)
         {
             String result_name = expression->tryGetAlias();
             auto column_plus_constant = tryGetColumnPlusConstant(expression);
             if (column_plus_constant && result_names[result_name] == 1 && columnName(result_name) == result_name
-                && !result_names.contains(column_plus_constant->first))
+                && keeps_name(column_plus_constant->first))
                 layer.math_fields[result_name] = {column_plus_constant->first, column_plus_constant->second};
         }
     }
