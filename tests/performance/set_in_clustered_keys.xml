@@ -65,6 +65,10 @@
     <query>SELECT count() FROM t_in_clustered WHERE (k, u) IN (SELECT DISTINCT k, u FROM t_in_clustered)</query>
     <query>SELECT count() FROM t_in_unclustered WHERE (k, u) IN (SELECT DISTINCT k, u FROM t_in_unclustered)</query>
 
+    <!-- One numeric key: the clustered query must stay neutral, the unclustered one is looked up in the lookup table. -->
+    <query>SELECT count() FROM t_in_clustered WHERE k IN (SELECT DISTINCT k FROM t_in_clustered)</query>
+    <query>SELECT count() FROM t_in_unclustered WHERE k IN (SELECT DISTINCT k FROM t_in_unclustered)</query>
+
     <!--
         The set build alone (a 10-row probe) and `DISTINCT` over a 33-byte key, in long runs of equal rows; and set
         builds with a NULL map (states that skip rows, never scanned): runs of 4 rows over 2048 keys, and runs of 4096
