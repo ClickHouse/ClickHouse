@@ -40,7 +40,11 @@ CREATE TABLE ${db}.dist_buf (s String) ENGINE = Buffer(${db}, dist, 1, 3600, 360
 EOF
 run_user --query "INSERT INTO ${db}.dist_buf SETTINGS async_insert = 0 VALUES ('dist')"
 ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.dist_buf" 2>/dev/null
-echo -n "dropped, not written:       "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${db}.dist_buf"
+# Counts the rows left in the buffer and those in the table of the shard: on this branch, `count()` over a buffer of a
+# `Distributed` table returns a row for each.
+echo -n "dropped, not written:       "
+${CLICKHOUSE_CLIENT} --query "
+    SELECT (SELECT total_rows FROM system.tables WHERE database = '${db}' AND name = 'dist_buf') + (SELECT count() FROM ${protected_db}.t)"
 ${CLICKHOUSE_CLIENT} --query "GRANT INSERT ON ${protected_db}.t TO ${user}"
 run_user --query "INSERT INTO ${db}.dist_buf SETTINGS async_insert = 0 VALUES ('dist')"
 ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.dist_buf"
