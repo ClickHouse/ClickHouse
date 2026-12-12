@@ -108,7 +108,7 @@ SELECT uniqCombined(number) FROM numbers(1e6);
         )",
         R"(
 ┌─uniqCombined(number)─┐
-│              1001148 │
+│              1001220 │
 └──────────────────────┘
         )"
     },
@@ -119,7 +119,7 @@ SELECT uniqCombined(15)(number) FROM numbers(1e5);
         )",
         R"(
 ┌─uniqCombined(15)(number)─┐
-│                   100768 │
+│                    99814 │
 └──────────────────────────┘
         )"
     }
