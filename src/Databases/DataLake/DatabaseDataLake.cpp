@@ -1719,6 +1719,9 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
         /* is_table_function */!want_stateful,
         /* lazy_init */!want_stateful);
 
+    /// The initiator may read this table through the `StorageObjectStorageCluster` above.
+    result_storage->setHasClusterVariant();
+
     if (context_->hasQueryContext() && context_->getSettingsRef()[Setting::log_queries])
         context_->getQueryContext()->addQueryFactoriesInfo(Context::QueryLogFactories::Storage, result_storage->getName());
 
