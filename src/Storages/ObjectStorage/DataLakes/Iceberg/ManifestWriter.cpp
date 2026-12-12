@@ -6,6 +6,7 @@
 
 #include <Columns/IColumn.h>
 #include <Core/Block.h>
+#include <Core/UUID.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
@@ -15,6 +16,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <base/Decimal.h>
+#include <base/unaligned.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
@@ -627,6 +629,16 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
                     return avro::GenericDatum(partition_values[i].safeGet<Decimal32>().getValue());
                 case Field::Types::Decimal64:
                     return avro::GenericDatum(partition_values[i].safeGet<Decimal64>().getValue());
+                case Field::Types::UUID:
+                {
+                    /// Iceberg writes a `uuid` as a 16-byte `fixed` in big-endian order.
+                    const auto & uuid = partition_values[i].safeGet<UUID>();
+                    avro::GenericDatum datum(value_schema);
+                    auto & bytes = datum.value<avro::GenericFixed>().value();
+                    unalignedStoreBigEndian<UInt64>(bytes.data(), UUIDHelpers::getHighBytes(uuid));
+                    unalignedStoreBigEndian<UInt64>(bytes.data() + sizeof(UInt64), UUIDHelpers::getLowBytes(uuid));
+                    return datum;
+                }
                 default:
                     throw Exception(
                         ErrorCodes::BAD_ARGUMENTS,
