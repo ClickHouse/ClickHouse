@@ -36,6 +36,7 @@
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTime64.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesDecimal.h>
@@ -610,6 +611,15 @@ Field parseIcebergDefaultValue(
             auto micros = parseIcebergTime(text);
             if (!micros)
                 throwInvalidDefault(value, iceberg_type, field_name);
+            /// Iceberg `time` is read as `Time64(6)`, or as `Int64` microseconds with setting `iceberg_time_as_int64`.
+            if (const auto * time64_type = typeid_cast<const DataTypeTime64 *>(nested_type.get()))
+            {
+                const UInt32 scale = time64_type->getScale();
+                if (scale != 6)
+                    throw Exception(
+                        ErrorCodes::LOGICAL_ERROR, "Iceberg time field {} is mapped to {}, expected Time64(6)", field_name, type->getName());
+                return DecimalField<Time64>(Time64(*micros), scale);
+            }
             return Field(*micros);
         }
         if (type_name == f_timestamp || type_name == f_timestamptz || type_name == f_timestamp_ns || type_name == f_timestamptz_ns)
@@ -1443,7 +1453,8 @@ NamesAndTypesList IcebergSchemaProcessor::tryGetFieldsCharacteristics(Int32 sche
     return fields;
 }
 
-DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, bool allow_geo_parser, const String & timezone_for_timestamptz)
+DataTypePtr IcebergSchemaProcessor::getSimpleType(
+    const String & type_name_arg, bool allow_geo_parser, bool time_as_int64, const String & timezone_for_timestamptz)
 {
     /// Parameterized primitive type strings (decimal(P, S), fixed[N], geography(...)) can be
     /// serialized with different inner whitespace across metadata files. Canonicalize by removing
@@ -1463,7 +1474,11 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
     if (type_name == f_date)
         return make_intrusive<DataTypeDate32>();
     if (type_name == f_time)
-        return make_intrusive<DataTypeInt64>();
+    {
+        if (time_as_int64)
+            return make_intrusive<DataTypeInt64>();
+        return make_intrusive<DataTypeTime64>(6);
+    }
     if (type_name == f_timestamp)
         return make_intrusive<DataTypeDateTime64>(6);
     if (type_name == f_timestamptz)
@@ -1582,7 +1597,7 @@ DataTypePtr IcebergSchemaProcessor::getFieldType(
     if (type.isString())
     {
         const String & type_name = type.extract<String>();
-        auto data_type = getSimpleType(type_name, allow_geo_parser, timezone_for_timestamptz);
+        auto data_type = getSimpleType(type_name, allow_geo_parser, time_as_int64, timezone_for_timestamptz);
         if (required && data_type->onlyNull())
             throw Exception(
                 ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
