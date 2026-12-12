@@ -149,6 +149,9 @@ struct QueryState
     bool at_packet_boundary = true;
     bool query_duration_already_logged = false;
     bool run_query_in_background = false;
+    /// The secondary query of an incremental refresh from a `Distributed` table reports the cursor of its streaming read
+    /// (`report_streaming_cursor` in the settings received from the initiator). Decided once, before the query is executed.
+    bool report_streaming_cursor = false;
 
     ProfileEvents::ThreadIdToCountersSnapshot last_sent_snapshots;
 
@@ -370,6 +373,7 @@ private:
     /// `final_report` is the report after all the data of the `INSERT` has been received.
     void sendInsertProfileEvents(QueryState & state, bool final_report = false) TSA_REQUIRES(callback_mutex);
     void sendTimezone(QueryState & state);
+    void sendStreamingCursor(QueryState & state);
 
     /// Creates state.block_in/block_out for blocks read/write, depending on whether compression is enabled.
     static void initMaybeCompressedOut(QueryState & state, std::shared_ptr<TCPHandlerPocoChunkedWriter> out);

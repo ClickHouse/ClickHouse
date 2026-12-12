@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/ReadFromRemote.h>
+#include <Processors/Transforms/ReadToEndTransform.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
@@ -77,6 +78,7 @@ namespace Setting
     extern const SettingsUInt64 max_replica_delay_for_distributed_queries;
     extern const SettingsMaxThreads max_threads;
     extern const SettingsBool parallel_replicas_filter_pushdown;
+    extern const SettingsBool report_streaming_cursor;
     extern const SettingsBool parallel_replicas_allow_in_with_subquery;
 }
 
@@ -767,7 +769,8 @@ void ReadFromRemote::addLazyPipe(
             my_shard = shard, my_shard_count = shard_count, my_distributed_fanout = shards.size(),
             my_unavailable_shard_tracker = tracker, my_cluster_name = cluster_name,
             query = shard.query, remote_query, header = shard.header,
-            my_context = context, my_throttler = throttler, my_log = log,
+            my_context = ClusterProxy::getStreamingCursorContextForShard(context, shard.shard_info.getAllNodeCount()),
+            my_throttler = throttler, my_log = log,
             my_main_table = main_table, my_table_func_ptr = table_func_ptr,
             my_scalars = scalars, my_external_tables = external_tables,
             my_stage = stage, my_storage = storage, my_shard_scope_identity = shard_scope_identity,
@@ -846,8 +849,18 @@ void ReadFromRemote::addLazyPipe(
                 if (local_stage == QueryProcessingStage::WithMergeableStateAfterAggregationAndLimit)
                     local_stage = QueryProcessingStage::WithMergeableStateAfterAggregation;
 
+                /// The local read of an incremental refresh reports its cursor under the shard number, as the remote one would.
+                ContextPtr local_context = my_context;
+                if (auto streaming_cursor = my_context->getStreamingCursor())
+                {
+                    auto mutable_local_context = Context::createCopy(my_context);
+                    mutable_local_context->setStreamingCursor(
+                        StreamingCursor::createChild(std::move(streaming_cursor), {toString(my_shard.shard_info.shard_num)}));
+                    local_context = std::move(mutable_local_context);
+                }
+
                 auto plan = createLocalPlan(
-                    query, *header, my_context, local_stage, my_shard.shard_info.shard_num, my_shard_count);
+                    query, *header, local_context, local_stage, my_shard.shard_info.shard_num, my_shard_count);
 
                 return std::move(*plan->buildQueryPipeline(QueryPlanOptimizationSettings(my_context), BuildQueryPipelineSettings(my_context)));
             }
@@ -931,6 +944,9 @@ void ReadFromRemote::addPipe(
     /// parallel replicas custom key case
     if (shard.shard_filter_generator)
     {
+        /// An incremental refresh requires a cursor that does not depend on the replica only from a shard with several replicas.
+        const ContextPtr shard_context = ClusterProxy::getStreamingCursorContextForShard(context, shard.shard_info.getAllNodeCount());
+
         for (size_t i = 0; i < shard.shard_info.per_replica_pools.size(); ++i)
         {
             auto query = shard.query->clone();
@@ -959,7 +975,7 @@ void ReadFromRemote::addPipe(
                 shard.shard_info.pool,
                 query_string,
                 shard.header,
-                context,
+                shard_context,
                 throttler,
                 scalars,
                 external_tables,
@@ -987,6 +1003,9 @@ void ReadFromRemote::addPipe(
         if (filter_actions_dag)
             addFilters(&external_tables, context, context, shard.query, shard.query_tree, shard.planner_context, *filter_actions_dag, false);
 
+        /// An incremental refresh requires a cursor that does not depend on the replica only from a shard with several replicas.
+        const ContextPtr shard_context = ClusterProxy::getStreamingCursorContextForShard(context, shard.shard_info.getAllNodeCount());
+
         const String query_string = formattedAST(shard.query);
         auto stage_to_use = shard.query_plan ? QueryProcessingStage::QueryPlan : stage;
 
@@ -994,7 +1013,7 @@ void ReadFromRemote::addPipe(
             shard.shard_info.pool,
             query_string,
             shard.header,
-            context,
+            shard_context,
             throttler,
             scalars,
             external_tables,
@@ -1074,7 +1093,20 @@ void ReadFromRemote::initializePipeline(QueryPipelineBuilder & pipeline, const B
     for (const auto & processor : pipe.getProcessors())
         processor->setStorageLimits(storage_limits);
 
+    /// An incremental refresh from a `Distributed` table: every shard reports the cursor of its bounded read at the end of
+    /// its stream (see `report_streaming_cursor`). If the query does not need the rest of the rows (e.g. a `DISTINCT` by
+    /// constants), it would cancel the queries of the shards, which then do not report their cursors; so the stream of
+    /// every shard is read to the end instead.
+    if (context->getSettingsRef()[Setting::report_streaming_cursor])
+        if (auto streaming_cursor = context->getStreamingCursor())
+            pipe.addSimpleTransform([&](const SharedHeader & header) { return std::make_shared<ReadToEndTransform>(header, streaming_cursor); });
+
     pipeline.init(std::move(pipe));
+
+    /// Neither `RemoteSource` nor the `DelayedSource` of a local replica knows that the shards read an unbounded STREAM,
+    /// so the steps above (`DISTINCT`, `LIMIT BY`) would wait for the end of a stream that never ends.
+    if (unbounded_stream)
+        pipeline.setUnbounded();
 }
 
 static ASTPtr makeExplain(const ExplainPlanOptions & options, ASTPtr query)

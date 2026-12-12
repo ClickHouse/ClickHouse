@@ -2,7 +2,14 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <memory>
 #include <optional>
+#include <variant>
+#include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/TableNode.h>
+#include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/Utils.h>
+#include <Core/Streaming/CursorTree.h>
+#include <Core/Streaming/Settings.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <base/scope_guard.h>
@@ -24,6 +31,7 @@
 #include <Interpreters/OptimizeShardingKeyRewriteInVisitor.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/getCustomKeyFilterForParallelReplicas.h>
+#include <IO/ReadHelpers.h>
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
@@ -69,6 +77,8 @@ namespace Setting
 {
     extern const SettingsMap additional_table_filters;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
+    extern const SettingsBool report_streaming_cursor;
+    extern const SettingsBool streaming_cursor_requires_replica_independent_table;
     extern const SettingsBool async_insert_select_as_async_insert;
     extern const SettingsUInt64 force_optimize_skip_unused_shards;
     extern const SettingsUInt64 force_optimize_skip_unused_shards_nesting;
@@ -140,6 +150,128 @@ namespace ErrorCodes
     extern const int UNEXPECTED_CLUSTER;
     extern const int INCONSISTENT_CLUSTER_DEFINITION;
     extern const int NOT_IMPLEMENTED;
+    extern const int INVALID_CURSOR_LOOKUP;
+}
+
+namespace
+{
+
+/// The cursor of a `Distributed` table is a map: shard number -> the cursor of the table on the shard.
+/// Returns the modifiers of the STREAM read for a shard: with the part of the cursor for the shard.
+std::optional<TableExpressionModifiers> getStreamModifiersForShard(const std::optional<TableExpressionModifiers> & modifiers, UInt32 shard_num)
+{
+    if (!modifiers || !modifiers->hasStream())
+        return {};
+
+    StreamSettings stream_settings = *modifiers->getStreamSettings();
+    if (stream_settings.watermark)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK is not supported for STREAM from a distributed table");
+
+    /// A shard without an entry is read from the beginning: a new shard has no entry in a cursor saved before it was added.
+    /// The key is the ordinal shard number of the cluster definition, the same identity of a shard as for `_shard_num`
+    /// and for routing the inserted rows by the sharding key: the cluster definition has no other stable identity of
+    /// a shard (its replicas can be replaced). So the cursor stays valid when shards are appended, but inserting,
+    /// removing, or reordering shards in the middle of the cluster renumbers them, and then the cursor must be reset.
+    /// But an entry which is not a cursor of a shard must not be silently ignored, or the rows would be read again.
+    CursorTreeNodePtr cursor_for_shard;
+    if (stream_settings.cursor)
+    {
+        for (const auto & [key, value] : *stream_settings.cursor)
+        {
+            UInt32 key_shard_num = 0;
+            if (!tryParse(key_shard_num, key) || key_shard_num == 0)
+                throw Exception(ErrorCodes::INVALID_CURSOR_LOOKUP,
+                    "The cursor of a distributed table maps the shard number to the cursor of the table on the shard, "
+                    "but its key '{}' is not a shard number", key);
+
+            if (!std::holds_alternative<CursorTreeNodePtr>(value))
+                throw Exception(ErrorCodes::INVALID_CURSOR_LOOKUP,
+                    "The cursor of a distributed table maps the shard number to the cursor of the table on the shard, "
+                    "but the value for the shard {} is a number", key);
+
+            if (key_shard_num == shard_num)
+                cursor_for_shard = std::get<CursorTreeNodePtr>(value);
+        }
+    }
+    stream_settings.cursor = std::move(cursor_for_shard);
+
+    return TableExpressionModifiers(
+        modifiers->hasFinal(), modifiers->getSampleSizeRatio(), modifiers->getSampleOffsetRatio(), std::move(stream_settings));
+}
+
+/// Whether any table expression of the query, including subqueries, is read with STREAM.
+class HasStreamReadVisitor : public ConstInDepthQueryTreeVisitor<HasStreamReadVisitor>
+{
+public:
+    bool has_stream_read = false;
+
+    void visitImpl(const QueryTreeNodePtr & node)
+    {
+        std::optional<TableExpressionModifiers> modifiers;
+        if (const auto * table_node = node->as<TableNode>())
+            modifiers = table_node->getTableExpressionModifiers();
+        else if (const auto * table_function_node = node->as<TableFunctionNode>())
+            modifiers = table_function_node->getTableExpressionModifiers();
+
+        if (modifiers && modifiers->hasStream())
+            has_stream_read = true;
+    }
+
+    [[nodiscard]] bool needChildVisit(const QueryTreeNodePtr &, const QueryTreeNodePtr &) const { return !has_stream_read; }
+};
+
+bool hasStreamRead(const QueryTreeNodePtr & query_tree)
+{
+    HasStreamReadVisitor visitor;
+    visitor.visit(query_tree);
+    return visitor.has_stream_read;
+}
+
+/// Replace the cursor of the STREAM read of the distributed table in the query for a shard by its part for the shard.
+/// The distributed table expression was replaced by the table (or the table function) on the shards, and is found by
+/// its alias among the table expressions of the join tree of the query for the shards (where the alias was taken from
+/// by `getAliasOfTableExpressionInQueryTreeForShard`), in which the aliases are unique. Subqueries are not searched:
+/// aliases are scoped per query, so a table of a subquery (e.g. of `IN`) can have the same generated alias. Another read
+/// of the same table in the query, e.g. in a JOIN or a subquery, has its own cursor, which is not keyed by the shard
+/// number, so it must not be rewritten.
+void setStreamCursorForShard(QueryTreeNodePtr & query_for_shard, const String & table_expression_alias, UInt32 shard_num)
+{
+    if (table_expression_alias.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The table expression of a STREAM read from a distributed table has no alias");
+
+    auto * query_node = query_for_shard->as<QueryNode>();
+    if (!query_node)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a query node for a STREAM read from a distributed table, got {}",
+            query_for_shard->getNodeTypeName());
+
+    size_t rewritten = 0;
+    for (const auto & table_expression : extractTableExpressions(query_node->getJoinTreeNodeTyped()))
+    {
+        if (table_expression->getAlias() != table_expression_alias)
+            continue;
+
+        if (auto * table_node = table_expression->as<TableNode>())
+        {
+            if (auto modifiers = getStreamModifiersForShard(table_node->getTableExpressionModifiers(), shard_num))
+                table_node->setTableExpressionModifiers(*modifiers);
+        }
+        else if (auto * table_function_node = table_expression->as<TableFunctionNode>())
+        {
+            if (auto modifiers = getStreamModifiersForShard(table_function_node->getTableExpressionModifiers(), shard_num))
+                table_function_node->setTableExpressionModifiers(*modifiers);
+        }
+        else
+            continue;
+
+        ++rewritten;
+    }
+
+    if (rewritten != 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Expected one table expression with the alias '{}' for a STREAM read from a distributed table, found {}",
+            table_expression_alias, rewritten);
+}
+
 }
 
 namespace FailPoints
@@ -594,7 +726,8 @@ void executeQuery(
     const std::string & sharding_key_column_name,
     const DistributedSettings & distributed_settings,
     AdditionalShardFilterGenerator shard_filter_generator,
-    bool is_remote_function)
+    bool is_remote_function,
+    const String & stream_table_expression_alias)
 {
     const Settings & settings = context->getSettingsRef();
 
@@ -620,6 +753,27 @@ void executeQuery(
     }
 
     new_context->increaseDistributedDepth();
+
+    /// An incremental refresh of a materialized view: every shard reports the cursor of its bounded streaming read.
+    const bool report_streaming_cursor = query_info.isStream() && context->getStreamingCursor();
+    if (report_streaming_cursor)
+    {
+        new_context->setSetting("report_streaming_cursor", true);
+        /// A skipped shard would not report its cursor, and the refresh would commit a result without the rows of this shard.
+        /// Fail the refresh instead (it is retried), whatever path skips the shard: no replicas to connect to, lost
+        /// connections, an exception before processing (`skip_unavailable_shards_mode`) or a missing local table.
+        new_context->setSetting("skip_unavailable_shards", false);
+
+        /// The next refresh can read a shard with several replicas from another replica, so the cursor of such a shard
+        /// must not depend on the replica. The initiator does not know the tables on the shards, so they check it.
+        /// The requirement is set for each shard separately (see `getStreamingCursorContextForShard`): a shard with a
+        /// single replica is always read from it, so its table does not have to be replicated.
+    }
+
+    /// A serialized query plan (`ReadFromTableStep`, `ReadFromTableFunctionStep`) does not keep the settings of STREAM,
+    /// so the shard would make an ordinary snapshot read. Send the query text to the shards instead.
+    if (new_context->getSettingsRef()[Setting::serialize_query_plan] && hasStreamRead(query_info.query_tree))
+        new_context->setSetting("serialize_query_plan", false);
 
     const size_t shards = cluster->getShardCount();
     ProfileEvents::increment(ProfileEvents::Shards, shards);
@@ -662,6 +816,24 @@ void executeQuery(
             optimizeShardingKeyRewriteIn(query_for_shard, std::move(visitor_data), query_info.table_expression->getAlias(), new_context);
         }
 
+        ContextPtr shard_context = new_context;
+        if (query_info.isStream())
+        {
+            /// The cursor differs between the shards, so the query tree shared by all shards must not be modified.
+            if (query_for_shard == query_for_all_shards)
+                query_for_shard = query_for_shard->clone();
+            setStreamCursorForShard(query_for_shard, stream_table_expression_alias, shard_info.shard_num);
+
+            /// A local shard reports the cursor of its read under the shard number (a remote one, by the `RemoteQueryExecutor`).
+            if (report_streaming_cursor)
+            {
+                auto mutable_shard_context = Context::createCopy(getStreamingCursorContextForShard(new_context, shard_info.getAllNodeCount()));
+                mutable_shard_context->setStreamingCursor(
+                    StreamingCursor::createChild(new_context->getStreamingCursor(), {toString(shard_info.shard_num)}));
+                shard_context = std::move(mutable_shard_context);
+            }
+        }
+
         // decide for each shard if parallel reading from replicas should be enabled
         // according to settings and number of replicas declared per shard
         const auto & addresses = cluster->getShardsAddresses().at(i);
@@ -672,7 +844,7 @@ void executeQuery(
             query_for_shard,
             main_table,
             table_func_ptr,
-            new_context,
+            shard_context,
             plans,
             remote_shards,
             static_cast<UInt32>(shards),
@@ -706,6 +878,9 @@ void executeQuery(
             not_optimized_cluster->getShardScopeIdentity(),
             std::move(unavailable_shard_tracker));
 
+        if (query_info.isStream() && query_info.table_expression_modifiers->getStreamSettings()->subscribe_for_updates)
+            read_from_remote->setUnboundedStream();
+
         read_from_remote->setStepDescription("Read from remote replica");
         plan->addStep(std::move(read_from_remote));
         plan->addInterpreterContext(new_context);
@@ -728,6 +903,18 @@ void executeQuery(
 
     auto union_step = std::make_unique<UnionStep>(std::move(input_headers));
     query_plan.unitePlans(std::move(union_step), std::move(plans));
+}
+
+ContextPtr getStreamingCursorContextForShard(const ContextPtr & context, size_t shard_node_count)
+{
+    const auto & settings = context->getSettingsRef();
+    if (!settings[Setting::report_streaming_cursor] || settings[Setting::streaming_cursor_requires_replica_independent_table]
+        || shard_node_count <= 1)
+        return context;
+
+    auto shard_context = Context::createCopy(context);
+    shard_context->setSetting("streaming_cursor_requires_replica_independent_table", true);
+    return shard_context;
 }
 
 /// Second column of the `_shard_num` scalar block: which shard numbering the shard number belongs to.

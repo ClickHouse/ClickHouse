@@ -144,6 +144,12 @@ size_t getReplicasCountForParallelReplicas(const ContextPtr & context, const Clu
 /// provenance atomically; a separate scalar would survive a hop that replaced only the number.
 Block makeShardNumScalar(UInt32 shard_num, const String & shard_scope_identity);
 
+/// The context of the read of a shard in an incremental refresh of a materialized view (`report_streaming_cursor`).
+/// When the shard has several replicas, the next refresh can read it from another replica, so the shard is required
+/// to report a cursor that does not depend on the replica (`streaming_cursor_requires_replica_independent_table`).
+/// A shard with a single replica is always read from it, and `context` is returned as is.
+ContextPtr getStreamingCursorContextForShard(const ContextPtr & context, size_t shard_node_count);
+
 enum class ShardScopeKind : uint8_t
 {
     None, /// no `_shard_num` scalar: the query is not running inside a distributed sub-query
@@ -187,6 +193,8 @@ std::optional<LocalPlanParallelReplicasInfo> dropReadFromRemoteInPlan(QueryPlan 
 /// Execute a distributed query, creating a query plan, from which the query pipeline can be built.
 /// `stream_factory` object encapsulates the logic of creating plans for a different type of query
 /// (currently SELECT, DESCRIBE).
+/// `stream_table_expression_alias` is the alias, in `query_info.query_tree`, of the table expression that replaced
+/// the distributed one. It is required for a STREAM read, to give every shard its part of the cursor.
 void executeQuery(
     QueryPlan & query_plan,
     SharedHeader header,
@@ -201,7 +209,8 @@ void executeQuery(
     const std::string & sharding_key_column_name,
     const DistributedSettings & distributed_settings,
     AdditionalShardFilterGenerator shard_filter_generator,
-    bool is_remote_function);
+    bool is_remote_function,
+    const String & stream_table_expression_alias = {});
 
 std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
     const ASTInsertQuery & query_ast,
