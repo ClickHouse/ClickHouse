@@ -107,7 +107,7 @@ bool startsWithSet(const char * pos, const char * end)
 
 /// Finds the end of a SQL statement starting at `pos`: the first `;` outside of SQL quotes and comments.
 /// A `SET` query is SQL, so a `(` or a `;` in its string literal does not end it or extend it the way q text would.
-QueryBounds findSqlStatementEnd(const char * pos, const char * end)
+QueryBounds findSQLStatementEnd(const char * pos, const char * end)
 {
     const char * at = pos;
     while (at < end)
@@ -397,7 +397,7 @@ ASTPtr parseQQuery(
     /// A SQL `SET` query ends by the rules of SQL. If the text is not one, it is q, and `set` is a q function.
     if (startsWithSet(pos, end))
     {
-        QueryBounds set_bounds = findSqlStatementEnd(pos, end);
+        QueryBounds set_bounds = findSQLStatementEnd(pos, end);
         if (max_query_size && static_cast<size_t>(set_bounds.query_end - pos) > max_query_size)
             throw Exception(ErrorCodes::QUERY_IS_TOO_LARGE, "Query is too large ({} bytes), maximum is {} bytes", set_bounds.query_end - pos, max_query_size);
         if (ASTPtr set_query = tryParseSet(pos, set_bounds.query_end, max_query_size, max_parser_depth, max_parser_backtracks))
@@ -445,7 +445,7 @@ ASTPtr tryParseQSetQuery(
     const char * start = skipInsignificant(begin, pos, end);
     if (!startsWithSet(start, end))
         return nullptr;
-    QueryBounds bounds = findSqlStatementEnd(start, end);
+    QueryBounds bounds = findSQLStatementEnd(start, end);
     const char * rest = skipInsignificant(begin, bounds.next, end);
     if (rest != end)
         return nullptr;
