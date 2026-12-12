@@ -298,6 +298,8 @@ public:
 
     QueryStatusInfo getInfo(bool get_thread_list = false, bool get_profile_events = false, bool get_settings = false) const;
 
+    IAST::QueryKind getQueryKind() const { return query_kind; }
+
     /// Adds the increments of a `ProfileEvents` packet received from a remote server executing a part
     /// of this query. Gauges and events unknown to this server are skipped. `from_insert` is set for the
     /// packets of the remote side of a distributed `INSERT`, which does not report its read progress, so

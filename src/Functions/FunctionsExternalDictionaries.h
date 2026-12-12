@@ -172,6 +172,10 @@ public:
     /// A stored expression is executed later without the user, so functions call it from `checkArgumentsAccessOnBuild`.
     void checkDictionaryAccess(const ColumnsWithTypeAndName & arguments, size_t name_position = 0, bool analysis_needs_dictionary = false) const
     {
+        /// A `SELECT` stores no expression and executes the function as the user, and `getDictionary` checks the grant then.
+        if (isSelectQuery())
+            return;
+
         if (arguments.size() <= name_position)
             return;
 
@@ -214,6 +218,9 @@ public:
     const ContextPtr context;
 
 private:
+    /// Whether the statement that the user runs is a `SELECT`.
+    bool isSelectQuery() const;
+
     /// We must not cache dictionary or dictionary's structure here, because there are places
     /// where ExpressionActionsPtr is cached (StorageDistributed caching it for sharding_key_expr and
     /// optimize_skip_unused_shards), and if the dictionary will be cached within "query" then
