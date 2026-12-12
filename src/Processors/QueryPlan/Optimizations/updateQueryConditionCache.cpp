@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Core/Settings.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -11,6 +12,11 @@
 #include <Storages/VirtualColumnUtils.h>
 
 #include <boost/functional/hash.hpp>
+
+namespace DB::Setting
+{
+    extern const SettingsBool use_query_condition_cache;
+}
 
 namespace DB::QueryPlanOptimizations
 {
@@ -90,6 +96,10 @@ void updateQueryConditionCache(const Stack & stack, const QueryPlanOptimizationS
 
     auto * read_from_merge_tree = dynamic_cast<ReadFromMergeTree *>(frame.node->step.get());
     if (!read_from_merge_tree)
+        return;
+
+    /// A view or a subquery can turn the cache off for this read only.
+    if (!read_from_merge_tree->getContext()->getSettingsRef()[Setting::use_query_condition_cache])
         return;
 
     /// The query condition cache for `ORDER BY ... LIMIT N` (TopK) reads is gated behind the

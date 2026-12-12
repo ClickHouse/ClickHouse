@@ -10,6 +10,7 @@ namespace DB
 {
 
 struct Settings;
+class Context;
 class ColumnsDescription;
 class ColumnMapper;
 struct FormatSettings;
@@ -24,6 +25,10 @@ UInt64 queryConditionCacheSettingsSalt(const Settings & settings);
 /// Combines the hash of a condition's `ActionsDAG` with that salt. Every producer of a query condition
 /// cache key has to use it, or a verdict written by one query is never found by the next one.
 UInt64 queryConditionCacheHash(UInt64 condition_dag_hash, UInt64 settings_salt);
+
+/// Turns the cache off in a context derived for a part of a query (a nested `SETTINGS` clause, a `SQL SECURITY` body) whose salt
+/// differs from the one of the context it is derived from: the filters in and around it are built with other settings than its key names.
+void disableQueryConditionCacheIfSaltChanged(Context & context, UInt64 outer_salt, bool outer_uses_cache);
 
 
 /// An implementation of predicate caching a la https://doi.org/10.1145/3626246.3653395

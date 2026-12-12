@@ -11,6 +11,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeEnum.h>
+#include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <IO/Operators.h>
@@ -31,6 +32,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_experimental_analyzer;
+    extern const SettingsBool use_query_condition_cache;
 }
 
 namespace ErrorCodes
@@ -303,6 +305,9 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     /// `getSetting` inside the body report an analysis that did not happen.
     if (!new_context->getSettingsRef()[Setting::allow_experimental_analyzer])
         new_context->setSetting("allow_experimental_analyzer", true);
+
+    disableQueryConditionCacheIfSaltChanged(
+        *new_context, queryConditionCacheSettingsSalt(context->getSettingsRef()), context->getSettingsRef()[Setting::use_query_condition_cache]);
 
     return new_context;
 }

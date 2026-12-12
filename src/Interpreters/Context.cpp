@@ -429,6 +429,7 @@ namespace Setting
     extern const SettingsBool use_page_cache_for_local_disks;
     extern const SettingsBool use_page_cache_for_object_storage;
     extern const SettingsBool use_page_cache_with_distributed_cache;
+    extern const SettingsBool use_query_condition_cache;
     extern const SettingsUInt64 use_structure_from_insertion_table_in_table_functions;
     extern const SettingsString workload;
     extern const SettingsDouble weight;
@@ -4457,6 +4458,9 @@ SettingsChanges Context::applyNestedQuerySettingsClamped(const SettingsChanges &
     /// from the last-wins reading the clause has everywhere else. `clampToSettingsConstraintsRejectingInvalidChanges`
     /// keeps a change that does not change the value, so clamping one change at a time does not lose the batch's
     /// `compatibility` marker: `SETTINGS use_variant_as_common_type = 1, compatibility = '25.12'` keeps the `1`.
+    const UInt64 outer_query_condition_cache_salt = queryConditionCacheSettingsSalt(getSettingsRef());
+    const bool outer_uses_query_condition_cache = getSettingsRef()[Setting::use_query_condition_cache];
+
     SettingsChanges effective_changes;
     for (const auto & change : changes)
     {
@@ -4478,6 +4482,7 @@ SettingsChanges Context::applyNestedQuerySettingsClamped(const SettingsChanges &
         applySettingsChanges(clamped_resets);
     }
 
+    disableQueryConditionCacheIfSaltChanged(*this, outer_query_condition_cache_salt, outer_uses_query_condition_cache);
     return effective_changes;
 }
 

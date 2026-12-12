@@ -812,7 +812,9 @@ std::unique_ptr<ReadFromMergeTree> ReadFromMergeTree::createLocalParallelReplica
     /// copy `top_k_filter_info` by value - the part-set salt is already folded into its `condition_hash`
     /// by `setTopKColumn` - and copy `allow_query_condition_cache`, which is what actually gates both
     /// index analysis and the reader.
-    parallel_replicas_step->allow_query_condition_cache = allow_query_condition_cache;
+    /// `context_` can be the query's context; the cache verdict of this read's own context must survive.
+    parallel_replicas_step->allow_query_condition_cache = allow_query_condition_cache
+        && context->getSettingsRef()[Setting::use_query_condition_cache];
     parallel_replicas_step->allow_top_k_prewhere_query_condition_cache = allow_top_k_prewhere_query_condition_cache;
     parallel_replicas_step->top_k_filter_info = top_k_filter_info;
     /// (`index_read_tasks` is copied above for the same reason: `createLocalPlanForParallelReplicas`
