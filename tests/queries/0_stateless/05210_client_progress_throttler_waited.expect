@@ -22,7 +22,7 @@ file delete -force -- $local_path
 
 log_user 0
 set timeout 60
-match_max 100000
+match_max -d 100000
 # The resource usage annotation is shown only when the progress bar is wider than twice the
 # annotation, so the terminal has to be wide enough for "(0.0 CPU, 1.9 waited)" to fit.
 set stty_init "rows 25 cols 240"
