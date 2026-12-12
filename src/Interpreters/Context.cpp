@@ -2062,6 +2062,14 @@ std::vector<UUID> Context::getCurrentRoles() const
     return getRolesInfo()->getCurrentRoles();
 }
 
+std::vector<UUID> Context::getExternalRoles() const
+{
+    SharedLockGuard lock(mutex);
+    if (external_roles)
+        return *external_roles;
+    return {};
+}
+
 std::vector<UUID> Context::getEnabledRoles() const
 {
     return getRolesInfo()->getEnabledRoles();
@@ -3425,9 +3433,9 @@ void Context::setCurrentDatabase(const String & name)
     setCurrentDatabaseWithLock(name, lock);
 }
 
-void Context::setCurrentDatabaseUnchecked(const String & name)
+void Context::setCurrentDatabaseUnchecked(const String & name, bool allow_empty)
 {
-    if (name.empty())
+    if (name.empty() && !allow_empty)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Database name cannot be empty");
 
     std::lock_guard lock(mutex);
