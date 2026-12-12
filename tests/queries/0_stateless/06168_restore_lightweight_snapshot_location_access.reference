@@ -1,0 +1,15 @@
+--- an explicit url override of the collection
+denied: grant SHOW NAMED COLLECTIONS SECRETS ON
+--- the same location named by the metadata
+denied: grant SHOW NAMED COLLECTIONS SECRETS ON
+denied: grant SHOW NAMED COLLECTIONS SECRETS ON
+0
+--- with SHOW NAMED COLLECTIONS SECRETS
+allowed
+canary_04_lw
+--- an explicit url, with READ ON S3 filtered to the url
+denied: grant READ ON S3
+0
+--- with READ ON S3
+allowed
+canary_04_lw

@@ -105,6 +105,11 @@ public:
     /// database is created.
     void checkSourceAccess(const BackupInfo & backup_info, ContextPtr context, OpenMode open_mode) const;
 
+    /// A location named by a backup's metadata and read with the backup's credentials is authorized on the whole `source`,
+    /// and as an override of `location_keys` when the backup is opened through a named collection.
+    static void checkSourceAccessForMetadataLocation(
+        const ContextPtr & context, AccessTypeObjects::Source source, const NamedCollectionPtr & collection, const Strings & location_keys);
+
     using CreatorFn = std::function<BackupMutablePtr(const CreateParams & params)>;
     using DestinationIdentityFn = std::function<Strings(const BackupInfo & backup_info, ContextPtr context)>;
     void registerBackupEngine(
