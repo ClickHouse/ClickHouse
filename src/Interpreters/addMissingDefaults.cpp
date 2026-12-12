@@ -12,6 +12,9 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Functions/FunctionFactory.h>
 
+#include <unordered_map>
+#include <unordered_set>
+
 
 namespace DB
 {
@@ -99,51 +102,59 @@ ActionsDAG addMissingDefaults(
     if (auto dag = evaluateMissingDefaults(actions.getResultColumns(), required_columns, columns, context, true, null_as_default))
         actions = ActionsDAG::merge(std::move(actions), std::move(*dag));
 
-    for (const auto & [offsets_name, missing_columns] : nested_without_offsets)
+    if (!nested_without_offsets.empty())
     {
-        const ActionsDAG::Node * sizes_source = nullptr;
+        /// Find the sizes source of every structure with a single pass over the columns,
+        /// so the cost does not grow with the number of structures times the number of columns.
+        std::unordered_map<std::string_view, const ActionsDAG::Node *> current_outputs;
+        for (const auto * output : actions.getOutputs())
+            current_outputs[output->result_name] = output;
+
+        std::map<String, const ActionsDAG::Node *> sizes_sources;
         for (const auto & column : required_columns)
         {
-            if (header.has(column.name) || !columns.hasDefault(column.name) || column.name == offsets_name
-                || Nested::extractTableName(column.name) != offsets_name)
+            if (header.has(column.name) || !columns.hasDefault(column.name))
                 continue;
 
-            sizes_source = actions.tryFindInOutputs(column.name);
-            if (sizes_source && typeid_cast<const DataTypeArray *>(sizes_source->result_type.get()))
-                break;
+            String offsets_name = Nested::extractTableName(column.name);
+            if (column.name == offsets_name || !nested_without_offsets.contains(offsets_name) || sizes_sources.contains(offsets_name))
+                continue;
 
-            sizes_source = nullptr;
+            auto it = current_outputs.find(column.name);
+            if (it != current_outputs.end() && typeid_cast<const DataTypeArray *>(it->second->result_type.get()))
+                sizes_sources.emplace(offsets_name, it->second);
         }
 
-        if (!sizes_source)
-            continue;
-
-        for (const auto & column : missing_columns)
-        {
-            /// Other defaults or materialized columns may already be computed from the empty value of this member.
-            /// Replacing the output would leave them inconsistent with the stored arrays, so keep the old behavior.
-            const ActionsDAG::Node * current = nullptr;
-            for (const auto * output : actions.getOutputs())
-                if (output->result_name == column.name)
-                    current = output;
-
-            bool has_dependents = false;
+        std::unordered_set<const ActionsDAG::Node *> nodes_with_dependents;
+        if (!sizes_sources.empty())
             for (const auto & node : actions.getNodes())
                 for (const auto * child : node.children)
-                    has_dependents |= child == current;
+                    nodes_with_dependents.insert(child);
 
-            if (!current || has_dependents)
-                continue;
+        std::unordered_map<std::string_view, const ActionsDAG::Node *> replacements;
+        for (const auto & [offsets_name, sizes_source] : sizes_sources)
+        {
+            for (const auto & column : nested_without_offsets[offsets_name])
+            {
+                /// Other defaults or materialized columns may already be computed from the empty value of this member.
+                /// Replacing the output would leave them inconsistent with the stored arrays, so keep the old behavior.
+                auto it = current_outputs.find(column.name);
+                if (it == current_outputs.end() || nodes_with_dependents.contains(it->second))
+                    continue;
 
-            const auto & nested_type = assert_cast<const DataTypeArray &>(*column.type).getNestedType();
-            auto nested_column = nested_type->createColumnConstWithDefaultValue(0);
-            const auto & constant = actions.addColumn(std::move(nested_column), nested_type, column.name);
-            const auto & replicated = actions.addFunction(func_builder_replicate, {&constant, sizes_source}, constant.result_name);
+                const auto & nested_type = assert_cast<const DataTypeArray &>(*column.type).getNestedType();
+                auto nested_column = nested_type->createColumnConstWithDefaultValue(0);
+                const auto & constant = actions.addColumn(std::move(nested_column), nested_type, column.name);
+                const auto & replicated = actions.addFunction(func_builder_replicate, {&constant, sizes_source}, constant.result_name);
 
-            for (auto & output : actions.getOutputs())
-                if (output->result_name == column.name)
-                    output = &replicated;
+                replacements[column.name] = &replicated;
+            }
         }
+
+        if (!replacements.empty())
+            for (auto & output : actions.getOutputs())
+                if (auto it = replacements.find(output->result_name); it != replacements.end())
+                    output = it->second;
     }
 
     /// Removes unused columns and reorders result.
