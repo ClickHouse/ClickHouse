@@ -414,6 +414,8 @@ The data encoding is chosen per query and is never changed silently. A client mu
 
 The format of the result is the one the HTTP interface would use: the `output_format` setting, then the `format` setting, then the `FORMAT` clause of the query, then the `default_format` setting, then `TabSeparated`. The format settings (`output_format_*`, `format_csv_delimiter`, ...) apply as well. To ask for a format, set `output_format` or `default_format` in the settings of the `Query` packet, or add a `FORMAT` clause; these settings can be changed even in the `readonly` mode. With `discard_query_data = 1` the format is `Null`.
 
+The server does not see where the client writes the result, so for the settings whose `auto` value depends on whether the output is a terminal (`output_format_pretty_color`, `output_format_pretty_glue_chunks`, `chart_output`, `chart_text_width` with `0`, `output_format_image_terminal_mode`) it resolves `auto` as for a file or a pipe. A client that writes to a terminal can send their resolved values in the settings of the `Query` packet. If the `SETTINGS` clause of the query sets one of them back to its automatic value, the value from the `Query` packet is used, because the automatic value means the choice of the client.
+
 The flow of a query whose result is encoded by the server:
 
 ```mermaid
