@@ -310,6 +310,8 @@ struct RegisteredFunctionArity
 std::optional<RegisteredFunctionArity> tryGetRegisteredFunctionArity(const String & function_name, const ContextPtr & context)
 {
     auto resolver = FunctionFactory::instance().tryGet(function_name, context);
+    /// A probe is not a use: the UDF factories must not record the function for `query_log` or `make_distributed_plan`.
+    Context::SuppressQueryFactoriesInfoScope suppress_factories_info;
     if (!resolver && UserDefinedExecutableFunctionFactory::has(function_name, context)) /// NOLINT(readability-static-accessed-through-instance)
     {
         /// `has` first: `tryGet` instantiates `UserDefinedFunction` with empty parameters,
