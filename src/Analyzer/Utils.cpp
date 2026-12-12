@@ -1906,7 +1906,7 @@ ASTPtr makeExactDecimalCarrierAST(const Field & field)
     return makeASTFunction("_CAST", make_intrusive<ASTLiteral>(text), make_intrusive<ASTLiteral>(carrier_type_name));
 }
 
-/// A conversion to `Date32`/`Time`/`Time64` saturates past the range of the type, and `plus` does not.
+/// A conversion to `Date32`/`Time`/`Time64` does not keep a value past the range of the type, and `plus` does.
 ASTPtr makeOffsetCastAST(ASTPtr base, Int64 offset, const String & type_name)
 {
     return makeASTFunction(

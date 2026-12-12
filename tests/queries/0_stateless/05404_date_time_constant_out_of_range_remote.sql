@@ -1,5 +1,5 @@
 -- A DateTime64, Date32, Time or Time64 constant has to reach another server as the same value, also past the
--- range of its type (arithmetic gets there), where a conversion from a number or text into the type saturates.
+-- range of its type (arithmetic gets there), where a conversion from a number or text into the type does not keep it.
 SET prefer_localhost_replica = 0;
 
 DROP TABLE IF EXISTS t_time;
