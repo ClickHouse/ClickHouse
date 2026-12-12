@@ -12,3 +12,13 @@
 0
 0
 0
+--- a table of version 0 is stored without the setting, as the servers before the setting wrote it ---
+
+	1
+
+time_series
+1
+--- a stored definition without the setting is formatted as version 0 ---
+ATTACH TABLE ts ENGINE = TimeSeries METRICS db.m
+ATTACH TABLE ts ENGINE = TimeSeries SETTINGS version = 4 METRIC FAMILIES db.m
+CREATE TABLE ts ENGINE = TimeSeries METRIC FAMILIES db.m

@@ -11,6 +11,7 @@ namespace DB
 /// The set of the target tables and their structure can change between ClickHouse versions, so every TimeSeries
 /// table stores its version in the `version` setting, pinned into its CREATE query at creation
 /// (see normalizeTimeSeriesDefinition). A definition without the setting is upgraded to version 0 on ATTACH.
+/// A definition of version 0 is stored without the setting, as the servers before it wrote it, so that they can still read it.
 ///
 /// Version history:
 ///   0 - Tables created before the `version` setting was introduced (including "prealpha" tables
