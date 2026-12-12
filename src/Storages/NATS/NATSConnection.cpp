@@ -212,4 +212,21 @@ NATSClient::Connection & NATSConnection::get()
     return *connection;
 }
 
+void NATSStreamConnection::keepAlive()
+{
+    std::unique_lock lock(use_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || hasFailed())
+        return;
+
+    try
+    {
+        get().processIncoming();
+    }
+    catch (...)
+    {
+        /// The connection keeps the error, and the read reports it once it uses the connection again.
+        tryLogCurrentException("NATSStreamConnection", "Failed to keep the connection of a streaming read from NATS alive", LogsLevel::debug);
+    }
+}
+
 }
