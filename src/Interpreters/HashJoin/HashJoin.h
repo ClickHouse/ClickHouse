@@ -1190,6 +1190,8 @@ private:
     /// Whether the maps keep no reference to a block that brings no new key, so that a round drops it. Only such maps run the
     /// repeated rounds that no store requested.
     bool canRunRepeatedRounds() const;
+    /// Whether only the size of the tables of the last round depends on the key estimate.
+    bool onlyLastRoundReadsEstimate() const;
     /// Whether a repeated round is due: the streams store, the build has not stopped, and no round was refused. Then a round
     /// that a store requested is due; any other only for `canRunRepeatedRounds`, when enough rows wait for the estimated keys
     /// and fewer than half of the streams have finished their input. Takes no lock, so `maybeRunRepeatedRound` checks it

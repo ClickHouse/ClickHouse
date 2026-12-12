@@ -441,6 +441,8 @@ struct HashJoin::DelayedBuild
     /// A round runs only while this many rows wait, and the rows are at least `min_rows_per_key_for_round` times the keys.
     static constexpr size_t min_waiting_rows_for_round = 1 << 20;
     static constexpr size_t min_rows_per_key_for_round = 4;
+    /// The stores stop sketching once the rows are this many times the keys, if only the last round reads the estimate.
+    static constexpr size_t rows_per_key_to_stop_sketching = 64;
 
     struct alignas(CH_CACHE_LINE_SIZE) Stream
     {
@@ -512,6 +514,8 @@ struct HashJoin::DelayedBuild
     std::atomic<size_t> sketched_rows = 0;
     /// Claimed by the store that refreshes the estimate, so that other stores go on meanwhile.
     std::atomic<bool> refreshing = false;
+    /// Set by a refresh, see `rows_per_key_to_stop_sketching`. The last round may then grow its tables past the estimate.
+    std::atomic<bool> sketching_stopped = false;
 
     /// Only the thread that claimed `refreshing`, or `HashJoin::openRound` under the exclusive lock, touches it.
     JoinKeySketch::Union sketch_union;
@@ -1587,6 +1591,7 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
             for (const auto & name : table_join->getOnlyClause().key_names_right)
                 key_columns.push_back(waiting.key_columns.at(name).get());
             null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
+            if (!delayed->sketching_stopped.load(std::memory_order_relaxed))
             {
                 ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::HashJoinSaveKeysMicroseconds);
                 data->tables.front()->sketchKeys(
@@ -3219,6 +3224,8 @@ void HashJoin::refreshEstimate()
     /// The keys of all the rounds, in the tables and waiting. A row dropped before it was stored brings no key that the tables lack.
     const size_t keys = std::min(static_cast<size_t>(std::llround(distinct_keys)), sketched_rows);
     state.estimated_keys.store(keys, std::memory_order_relaxed);
+    if (keys && sketched_rows / keys >= DelayedBuild::rows_per_key_to_stop_sketching && onlyLastRoundReadsEstimate())
+        state.sketching_stopped.store(true, std::memory_order_relaxed);
     if (data->tables.front()->holds<MapsAll>())
         state.repeated_key_share.store(JoinKeySketch::repeatedKeyShare(sketches), std::memory_order_relaxed);
     const RoundPlan plan = planRound(keys);
@@ -3560,6 +3567,13 @@ bool HashJoin::canRunRepeatedRounds() const
     /// A set map that must keep the blocks still drops each block that brings no new key, see `HashJoinTable::insert`.
     return table_join->oneDisjunct() && !needUsedFlagsForPerRightTableRow(table_join)
         && (table.holds<MapsSet>() || (table.holds<MapsOne>() && !any_take_last_row));
+}
+
+bool HashJoin::onlyLastRoundReadsEstimate() const
+{
+    /// The repeated rounds, a limited spill budget, the size limits and an algorithm that takes the blocks read it too.
+    return table_join->oneDisjunct() && !canRunRepeatedRounds() && data->budget->isUnlimited() && !right_blocks_may_be_taken
+        && !table_join->sizeLimits().hasLimits();
 }
 
 void HashJoin::onBuildStreamInputFinished(size_t stream)
