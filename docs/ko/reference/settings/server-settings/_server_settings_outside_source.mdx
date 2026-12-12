@@ -220,9 +220,9 @@ ClickHouse는 x초마다 내장 딕셔너리를 다시 로드합니다. 따라�
 
 ## 암호화 {#encryption}
 
-[암호화 코덱](/ko/reference/statements/create/table/codec#encryption-codecs)에서 사용할 키를 가져오는 명령을 설정합니다. 키(또는 여러 키)는 환경 변수에 지정하거나 설정 파일에서 설정해야 합니다.
+[암호화 코덱](/ko/reference/statements/create/table/codec#encryption-codecs)에서 사용할 키(Key)를 가져오는 명령을 설정합니다. 키(Key)(또는 여러 키(Key))는 환경 변수에 지정하거나 설정 파일에서 설정해야 합니다.
 
-키는 16바이트 길이의 16진수 값 또는 문자열일 수 있습니다.
+키(Key)는 16바이트 길이의 16진수 값 또는 문자열일 수 있습니다.
 
 **예시**
 
@@ -237,10 +237,10 @@ ClickHouse는 x초마다 내장 딕셔너리를 다시 로드합니다. 따라�
 ```
 
 <Note>
-  키를 설정 파일에 저장하는 것은 권장되지 않습니다. 안전하지 않기 때문입니다. 키는 안전한 디스크의 별도 설정 파일로 옮기고, 해당 설정 파일에 대한 심볼릭 링크를 `config.d/` 폴더에 둘 수 있습니다.
+  키(Key)를 설정 파일에 저장하는 것은 권장되지 않습니다. 안전하지 않기 때문입니다. 키(Key)는 안전한 디스크의 별도 설정 파일로 옮기고, 해당 설정 파일에 대한 심볼릭 링크를 `config.d/` 폴더에 둘 수 있습니다.
 </Note>
 
-키가 16진수일 때 설정에서 로드하기:
+키(Key)가 16진수일 때 설정에서 로드하기:
 
 ```xml
 <encryption_codecs>
@@ -250,7 +250,7 @@ ClickHouse는 x초마다 내장 딕셔너리를 다시 로드합니다. 따라�
 </encryption_codecs>
 ```
 
-환경 변수에서 개인 키를 불러오는 중:
+환경 변수에서 개인 키(Key)를 불러오는 중:
 
 ```xml
 <encryption_codecs>
@@ -260,9 +260,9 @@ ClickHouse는 x초마다 내장 딕셔너리를 다시 로드합니다. 따라�
 </encryption_codecs>
 ```
 
-여기서 `current_key_id`는 암호화에 사용할 현재 키를 설정하고, 지정된 모든 키는 복호화에 사용할 수 있습니다.
+여기서 `current_key_id`는 암호화에 사용할 현재 키(Key)를 설정하고, 지정된 모든 키(Key)는 복호화에 사용할 수 있습니다.
 
-다음 각 방법은 여러 키에 적용할 수 있습니다:
+다음 각 방법은 여러 키(Key)에 적용할 수 있습니다:
 
 ```xml
 <encryption_codecs>
@@ -274,7 +274,7 @@ ClickHouse는 x초마다 내장 딕셔너리를 다시 로드합니다. 따라�
 </encryption_codecs>
 ```
 
-여기서 `current_key_id`는 암호화에 사용되는 현재 키를 나타냅니다.
+여기서 `current_key_id`는 암호화에 사용되는 현재 키(Key)를 나타냅니다.
 
 또한 길이가 반드시 12바이트인 nonce를 추가할 수 있습니다(기본적으로 암호화 및 복호화 과정에서는 0바이트로만 이루어진 nonce를 사용합니다):
 
@@ -286,18 +286,18 @@ ClickHouse는 x초마다 내장 딕셔너리를 다시 로드합니다. 따라�
 </encryption_codecs>
 ```
 
-또는 16진수로 지정할 수 있습니다:
+또는 24자리 16진수로 지정할 수 있습니다:
 
 ```xml
 <encryption_codecs>
     <aes_128_gcm_siv>
-        <nonce_hex>abcdefabcdef</nonce_hex>
+        <nonce_hex>abcdefabcdefabcdefabcdef</nonce_hex>
     </aes_128_gcm_siv>
 </encryption_codecs>
 ```
 
 <Note>
-  위에서 언급한 모든 내용은 `aes_256_gcm_siv`에도 적용됩니다(단, 키는 32바이트 길이여야 합니다).
+  위에서 언급한 모든 내용은 `aes_256_gcm_siv`에도 적용됩니다(단, 키(Key)는 32바이트 길이여야 합니다).
 </Note>
 
 ## error_log {#error_log}

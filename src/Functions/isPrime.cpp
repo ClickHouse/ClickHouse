@@ -39,7 +39,7 @@ public:
             {"n", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), nullptr, "(U)Int8/(U)Int16/(U)Int32/(U)Int64"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args);
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

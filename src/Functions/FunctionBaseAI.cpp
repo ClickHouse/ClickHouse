@@ -324,6 +324,10 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "AI named collection '{}' has a malformed endpoint", credentials);
     }
 
+    if (endpoint_uri.getScheme() != "http" && endpoint_uri.getScheme() != "https")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "AI named collection '{}' has an endpoint with an unsupported scheme, expected 'http' or 'https'", credentials);
+
     context->getRemoteHostFilter().checkURL(endpoint_uri);
 
     /// Refuse to send prompts and API keys over an unencrypted connection to a remote host.
@@ -395,7 +399,7 @@ void FunctionBaseAI::insertProcessedResult(IColumn & column, const String & proc
 
 void FunctionBaseAI::checkHasUser(const ContextPtr & context)
 {
-    if (context->getUserID())
+    if (context->getUserID() && !context->isBackgroundContext())
         return;
 
     /// A background operation is retried, and its failure is visible only in the logs and system tables.
