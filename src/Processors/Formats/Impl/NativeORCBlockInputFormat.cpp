@@ -1265,6 +1265,51 @@ static void getFileReader(
     file_reader = createORCReader(std::move(input_stream), options);
 }
 
+/// The field of the ORC struct `orc_type` that the path `target` names or starts with, and the rest of the path.
+static std::pair<std::string, const ORC::Type *> findORCStructFieldByPath(
+    const std::string & target, const ORC::Type * orc_type, bool ignore_case, bool * ambiguous)
+{
+    auto search_pass = [&](bool fold) -> std::pair<std::string, const ORC::Type *>
+    {
+        auto target_copy = target;
+        if (fold)
+            boost::to_lower(target_copy);
+
+        std::optional<size_t> match;
+        for (size_t i = 0; i < orc_type->getSubtypeCount(); ++i)
+        {
+            auto field_name = orc_type->getFieldName(i);
+            if (fold)
+                boost::to_lower(field_name);
+
+            if (startsWith(target_copy, field_name) && (target_copy.size() == field_name.size() || target_copy[field_name.size()] == '.'))
+            {
+                if (!fold)
+                    return {target_copy.size() == field_name.size() ? "" : target.substr(field_name.size() + 1), orc_type->getSubtype(i)};
+                if (match && ambiguous)
+                {
+                    *ambiguous = true;
+                    return {"", nullptr};
+                }
+                if (match)
+                    DataTypeTuple::throwAmbiguousCaseInsensitiveName(target, orc_type->getFieldName(*match), orc_type->getFieldName(i));
+                match = i;
+            }
+        }
+        if (!match)
+            return {"", nullptr};
+        const size_t length = orc_type->getFieldName(*match).size();
+        return {target.size() == length ? "" : target.substr(length + 1), orc_type->getSubtype(*match)};
+    };
+
+    /// A field spelled exactly like the request always wins: a struct may hold several fields
+    /// whose names differ only by case.
+    auto exact_match = search_pass(/*fold=*/false);
+    if (exact_match.second || !ignore_case)
+        return exact_match;
+    return search_pass(/*fold=*/true);
+}
+
 static VectorWithMemoryTracking<std::optional<size_t>> matchORCStructFieldsByName(
     const ORC::Type * orc_type, const Strings & element_names, bool ignore_case, bool * ambiguous);
 
@@ -1280,49 +1325,6 @@ static const ORC::Type * traverseDownORCTypeByName(
     if (target.empty())
         return orc_type;
 
-    auto search_struct_field = [&](const std::string & target_, const ORC::Type * type_) -> std::pair<std::string, const ORC::Type *>
-    {
-        auto search_pass = [&](bool fold) -> std::pair<std::string, const ORC::Type *>
-        {
-            auto target_copy = target_;
-            if (fold)
-                boost::to_lower(target_copy);
-
-            std::optional<size_t> match;
-            for (size_t i = 0; i < type_->getSubtypeCount(); ++i)
-            {
-                auto field_name = type_->getFieldName(i);
-                if (fold)
-                    boost::to_lower(field_name);
-
-                if (startsWith(target_copy, field_name) && (target_copy.size() == field_name.size() || target_copy[field_name.size()] == '.'))
-                {
-                    if (!fold)
-                        return {target_copy.size() == field_name.size() ? "" : target_.substr(field_name.size() + 1), type_->getSubtype(i)};
-                    if (match && ambiguous)
-                    {
-                        *ambiguous = true;
-                        return {"", nullptr};
-                    }
-                    if (match)
-                        DataTypeTuple::throwAmbiguousCaseInsensitiveName(target_, type_->getFieldName(*match), type_->getFieldName(i));
-                    match = i;
-                }
-            }
-            if (!match)
-                return {"", nullptr};
-            const size_t length = type_->getFieldName(*match).size();
-            return {target_.size() == length ? "" : target_.substr(length + 1), type_->getSubtype(*match)};
-        };
-
-        /// A field spelled exactly like the request always wins: a struct may hold several fields
-        /// whose names differ only by case.
-        auto exact_match = search_pass(/*fold=*/false);
-        if (exact_match.second || !ignore_case)
-            return exact_match;
-        return search_pass(/*fold=*/true);
-    };
-
     if (ORC::STRUCT == orc_type->getKind())
     {
         /// The fields of the root are columns, and one named like a dotted request wins over a subcolumn of another one.
@@ -1333,7 +1335,7 @@ static const ORC::Type * traverseDownORCTypeByName(
             if (ambiguous && *ambiguous)
                 return nullptr;
         }
-        const auto [next_target, next_orc_type] = search_struct_field(target, orc_type);
+        const auto [next_target, next_orc_type] = findORCStructFieldByPath(target, orc_type, ignore_case, ambiguous);
         return next_orc_type ? traverseDownORCTypeByName(next_target, next_orc_type, type, ignore_case, ambiguous) : nullptr;
     }
     if (ORC::LIST == orc_type->getKind())
@@ -1345,7 +1347,7 @@ static const ORC::Type * traverseDownORCTypeByName(
         const auto * orc_nested_type = orc_type->getSubtype(0);
         if (array_type && ORC::STRUCT == orc_nested_type->getKind())
         {
-            auto next_type_and_target = search_struct_field(target, orc_nested_type);
+            auto next_type_and_target = findORCStructFieldByPath(target, orc_nested_type, ignore_case, ambiguous);
             const auto & next_target = next_type_and_target.first;
             const auto * next_orc_type = next_type_and_target.second;
             if (next_orc_type)
@@ -3815,10 +3817,21 @@ static const ORC::Type * findStructElementORCType(
 }
 
 /// The element of the struct `path` that the subcolumn path `subpath` starts with, and the rest. Of a struct with the elements `s`
-/// and `s.j`, `s.j` is the element `s.j`. Without the data lake schema, the element is the part before the first dot.
-static std::pair<String, String> splitStructElementName(const String & path, const String & subpath, const ColumnMapper * column_mapper)
+/// and `s.j`, `s.j` is the element `s.j`. For a plain file, the field that `traverseDownORCTypeByName` selects.
+static std::pair<String, String> splitStructElementName(
+    const String & path, const String & subpath, const ORC::Type * orc_type, const ColumnMapper * column_mapper, bool ignore_case)
 {
-    for (size_t end = subpath.size(); column_mapper && end != String::npos && end != 0; end = subpath.rfind('.', end - 1))
+    if (!column_mapper)
+    {
+        if (orc_type && orc_type->getKind() == ORC::STRUCT)
+        {
+            const auto [rest, field] = findORCStructFieldByPath(subpath, orc_type, ignore_case, nullptr);
+            if (field)
+                return {rest.empty() ? subpath : subpath.substr(0, subpath.size() - rest.size() - 1), rest};
+        }
+        return Nested::splitName(subpath);
+    }
+    for (size_t end = subpath.size(); end != String::npos && end != 0; end = subpath.rfind('.', end - 1))
     {
         const String * struct_path = column_mapper->getIcebergStructPath(path + "." + subpath.substr(0, end));
         if (struct_path && *struct_path == path)
@@ -3845,7 +3858,11 @@ static DataTypePtr makeTypeHintFromSubcolumns(
         is_list = orc_type->getKind() == ORC::LIST;
     else if (column_mapper)
         is_list = column_mapper->getStorageColumnEncoding().contains(element_path) && !column_mapper->getIcebergStructPath(element_path);
-    if (is_list && std::ranges::all_of(subcolumns, [](const auto & subcolumn) { return isArray(subcolumn.second); }))
+    auto is_element = [](const auto & subcolumn) { return isArray(subcolumn.second); };
+    /// Without the data lake schema, the sizes of the list are left out of the hint.
+    if (is_list && !column_mapper && std::ranges::any_of(subcolumns, is_element))
+        std::erase_if(subcolumns, std::not_fn(is_element));
+    if (is_list && std::ranges::all_of(subcolumns, is_element))
     {
         for (auto & [_, type] : subcolumns)
             type = typeid_cast<const DataTypeArray &>(*type).getNestedType();
@@ -3863,7 +3880,7 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::pair<String, DataTypePtr>>> nested_subcolumns;
     for (const auto & [subpath, type] : subcolumns)
     {
-        auto [name, rest] = splitStructElementName(path, subpath, column_mapper);
+        auto [name, rest] = splitStructElementName(path, subpath, orc_type, column_mapper, ignore_case);
         /// Without the data lake schema, a name that is not a field of the struct (e.g. its null map) is left out of the hint.
         if (!column_mapper && !findStructElementORCType(path, name, orc_type, column_mapper, ignore_case, field_ids_cache))
             continue;
