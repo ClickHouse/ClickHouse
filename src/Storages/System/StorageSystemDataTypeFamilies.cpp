@@ -14,14 +14,14 @@ ColumnsDescription StorageSystemDataTypeFamilies::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", make_intrusive<DataTypeString>(), "Data type name."},
-        {"case_insensitive", make_intrusive<DataTypeUInt8>(), "Property that shows whether you can use a data type name in a query in case insensitive manner or not. For example, `Date` and `date` are both valid."},
-        {"alias_to", make_intrusive<DataTypeString>(), "Data type name for which `name` is an alias."},
-        {"description", make_intrusive<DataTypeString>(), "A high-level description of what the data type is."},
-        {"syntax", make_intrusive<DataTypeString>(), "How the data type is spelled in a query."},
-        {"examples", make_intrusive<DataTypeString>(), "Usage examples."},
-        {"introduced_in", make_intrusive<DataTypeString>(), "The ClickHouse version in which the data type was first introduced, in the form major.minor."},
-        {"related", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The names of related data types."},
+        {"name", std::make_shared<DataTypeString>(), "Data type name."},
+        {"case_insensitive", std::make_shared<DataTypeUInt8>(), "Property that shows whether you can use a data type name in a query in case insensitive manner or not. For example, `Date` and `date` are both valid."},
+        {"alias_to", std::make_shared<DataTypeString>(), "Data type name for which `name` is an alias."},
+        {"description", std::make_shared<DataTypeString>(), "A high-level description of what the data type is."},
+        {"syntax", std::make_shared<DataTypeString>(), "How the data type is spelled in a query."},
+        {"examples", std::make_shared<DataTypeString>(), "Usage examples."},
+        {"introduced_in", std::make_shared<DataTypeString>(), "The ClickHouse version in which the data type was first introduced, in the form major.minor."},
+        {"related", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "The names of related data types."},
     };
 }
 

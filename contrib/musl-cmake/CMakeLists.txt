@@ -1,9 +1,9 @@
 set(MUSL_SOURCE_DIR "${ClickHouse_SOURCE_DIR}/contrib/musl")
 
 # MUSL_ARCH is musl's name for the target architecture (the arch/<MUSL_ARCH>
-# directory in the musl sources), set by the cmake/linux/toolchain-*.cmake files.
+# directory in the musl sources), set by cmake/linux/toolchain-*-musl.cmake.
 if (NOT MUSL_ARCH)
-    message(FATAL_ERROR "Building musl from sources requires one of the cmake/linux toolchain files")
+    message(FATAL_ERROR "Building musl from sources requires one of the cmake/linux/toolchain-*-musl.cmake toolchains")
 endif()
 
 enable_language(ASM)
@@ -15,7 +15,7 @@ file(MAKE_DIRECTORY "${MUSL_GENERATED_DIR}/bits")
 # and must be generated eagerly at configure time (like version.h below), not by a build target.
 # Both cmake/linux/toolchain-*-musl.cmake add ${CMAKE_BINARY_DIR}/contrib/musl-cmake/include to
 # the global compile flags of every C/C++/ASM target via MUSL_INCLUDE_FLAGS. If these headers were
-# produced by a normal build target, only the targets that depend on it (musl, musl-rcrt1, cxx,
+# produced by a normal build target, only the targets that depend on it (musl, musl-crt1, cxx,
 # cxxabi, unwind) would be ordered after their generation; any other target that transitively
 # includes a musl libc header (e.g. via <stdint.h> or <sys/types.h>) could start compiling before
 # the files exist and fail on a clean parallel build. Generating at configure time makes them
@@ -34,13 +34,12 @@ execute_process(
     COMMAND sed -f "${MUSL_SOURCE_DIR}/tools/mkalltypes.sed"
             "${MUSL_SOURCE_DIR}/arch/${MUSL_ARCH}/bits/alltypes.h.in"
             "${MUSL_SOURCE_DIR}/include/alltypes.h.in"
-    OUTPUT_VARIABLE MUSL_ALLTYPES
+    OUTPUT_FILE "${MUSL_GENERATED_DIR}/bits/alltypes.h"
     RESULT_VARIABLE MUSL_ALLTYPES_RESULT
 )
 if (NOT MUSL_ALLTYPES_RESULT EQUAL 0)
     message(FATAL_ERROR "Failed to generate bits/alltypes.h for ${MUSL_ARCH}")
 endif()
-write_file_if_changed("${MUSL_GENERATED_DIR}/bits/alltypes.h" "${MUSL_ALLTYPES}")
 
 # bits/syscall.h: the syscall numbers, followed by the SYS_* aliases derived from them.
 file(READ "${MUSL_SOURCE_DIR}/arch/${MUSL_ARCH}/bits/syscall.h.in" MUSL_SYSCALL_NUMBERS)
@@ -52,7 +51,7 @@ execute_process(
 if (NOT MUSL_SYSCALL_RESULT EQUAL 0)
     message(FATAL_ERROR "Failed to generate bits/syscall.h for ${MUSL_ARCH}")
 endif()
-write_file_if_changed("${MUSL_GENERATED_DIR}/bits/syscall.h" "${MUSL_SYSCALL_NUMBERS}${MUSL_SYSCALL_ALIASES}")
+file(WRITE "${MUSL_GENERATED_DIR}/bits/syscall.h" "${MUSL_SYSCALL_NUMBERS}${MUSL_SYSCALL_ALIASES}")
 
 # Generate version.h
 execute_process(
@@ -63,7 +62,7 @@ execute_process(
 )
 
 set(MUSL_VERSION_HEADER "${CMAKE_CURRENT_BINARY_DIR}/version.h")
-write_file_if_changed("${MUSL_VERSION_HEADER}" "#define VERSION \"${MUSL_VERSION}\"\n")
+file(WRITE "${MUSL_VERSION_HEADER}" "#define VERSION \"${MUSL_VERSION}\"\n")
 
 add_custom_target(musl-headers
     DEPENDS
@@ -149,12 +148,14 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/conf/legacy.c"
     "${MUSL_SOURCE_DIR}/src/conf/pathconf.c"
     "${MUSL_SOURCE_DIR}/src/conf/sysconf.c"
+    "${MUSL_SOURCE_DIR}/src/crypt/crypt.c"
     "${MUSL_SOURCE_DIR}/src/crypt/crypt_blowfish.c"
     "${MUSL_SOURCE_DIR}/src/crypt/crypt_des.c"
     "${MUSL_SOURCE_DIR}/src/crypt/crypt_md5.c"
     "${MUSL_SOURCE_DIR}/src/crypt/crypt_r.c"
     "${MUSL_SOURCE_DIR}/src/crypt/crypt_sha256.c"
     "${MUSL_SOURCE_DIR}/src/crypt/crypt_sha512.c"
+    "${MUSL_SOURCE_DIR}/src/crypt/encrypt.c"
     "${MUSL_SOURCE_DIR}/src/ctype/__ctype_b_loc.c"
     "${MUSL_SOURCE_DIR}/src/ctype/__ctype_get_mb_cur_max.c"
     "${MUSL_SOURCE_DIR}/src/ctype/__ctype_tolower_loc.c"
@@ -210,10 +211,12 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/env/__libc_start_main.c"
     "${MUSL_SOURCE_DIR}/src/env/__reset_tls.c"
     "${MUSL_SOURCE_DIR}/src/env/__stack_chk_fail.c"
+    "${MUSL_SOURCE_DIR}/src/env/clearenv.c"
     "${MUSL_SOURCE_DIR}/src/env/getenv.c"
     "${MUSL_SOURCE_DIR}/src/env/putenv.c"
     "${MUSL_SOURCE_DIR}/src/env/secure_getenv.c"
     "${MUSL_SOURCE_DIR}/src/env/setenv.c"
+    "${MUSL_SOURCE_DIR}/src/env/unsetenv.c"
     "${MUSL_SOURCE_DIR}/src/errno/__errno_location.c"
     "${MUSL_SOURCE_DIR}/src/errno/strerror.c"
     "${MUSL_SOURCE_DIR}/src/exit/_Exit.c"
@@ -269,13 +272,16 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/ldso/dlopen.c"
     "${MUSL_SOURCE_DIR}/src/ldso/dlsym.c"
     "${MUSL_SOURCE_DIR}/src/ldso/tlsdesc.c"
+    "${MUSL_SOURCE_DIR}/src/legacy/cuserid.c"
     "${MUSL_SOURCE_DIR}/src/legacy/daemon.c"
     "${MUSL_SOURCE_DIR}/src/legacy/err.c"
     "${MUSL_SOURCE_DIR}/src/legacy/euidaccess.c"
+    "${MUSL_SOURCE_DIR}/src/legacy/ftw.c"
     "${MUSL_SOURCE_DIR}/src/legacy/futimes.c"
     "${MUSL_SOURCE_DIR}/src/legacy/getdtablesize.c"
     "${MUSL_SOURCE_DIR}/src/legacy/getloadavg.c"
     "${MUSL_SOURCE_DIR}/src/legacy/getpagesize.c"
+    "${MUSL_SOURCE_DIR}/src/legacy/getpass.c"
     "${MUSL_SOURCE_DIR}/src/legacy/getusershell.c"
     "${MUSL_SOURCE_DIR}/src/legacy/isastream.c"
     "${MUSL_SOURCE_DIR}/src/legacy/lutimes.c"
@@ -349,9 +355,12 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/linux/wait3.c"
     "${MUSL_SOURCE_DIR}/src/linux/wait4.c"
     "${MUSL_SOURCE_DIR}/src/linux/xattr.c"
+    "${MUSL_SOURCE_DIR}/src/locale/__lctrans.c"
+    "${MUSL_SOURCE_DIR}/src/locale/__mo_lookup.c"
     "${MUSL_SOURCE_DIR}/src/locale/bind_textdomain_codeset.c"
     "${MUSL_SOURCE_DIR}/src/locale/c_locale.c"
     "${MUSL_SOURCE_DIR}/src/locale/catclose.c"
+    "${MUSL_SOURCE_DIR}/src/locale/catgets.c"
     "${MUSL_SOURCE_DIR}/src/locale/catopen.c"
     "${MUSL_SOURCE_DIR}/src/locale/dcngettext.c"
     "${MUSL_SOURCE_DIR}/src/locale/duplocale.c"
@@ -359,7 +368,10 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/locale/iconv.c"
     "${MUSL_SOURCE_DIR}/src/locale/iconv_close.c"
     "${MUSL_SOURCE_DIR}/src/locale/langinfo.c"
+    "${MUSL_SOURCE_DIR}/src/locale/locale_map.c"
+    "${MUSL_SOURCE_DIR}/src/locale/localeconv.c"
     "${MUSL_SOURCE_DIR}/src/locale/newlocale.c"
+    "${MUSL_SOURCE_DIR}/src/locale/pleval.c"
     "${MUSL_SOURCE_DIR}/src/locale/setlocale.c"
     "${MUSL_SOURCE_DIR}/src/locale/strcoll.c"
     "${MUSL_SOURCE_DIR}/src/locale/strfmon.c"
@@ -512,7 +524,9 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/math/ldexp.c"
     "${MUSL_SOURCE_DIR}/src/math/ldexpf.c"
     "${MUSL_SOURCE_DIR}/src/math/ldexpl.c"
+    "${MUSL_SOURCE_DIR}/src/math/lgamma.c"
     "${MUSL_SOURCE_DIR}/src/math/lgamma_r.c"
+    "${MUSL_SOURCE_DIR}/src/math/lgammaf.c"
     "${MUSL_SOURCE_DIR}/src/math/lgammaf_r.c"
     "${MUSL_SOURCE_DIR}/src/math/lgammal.c"
     "${MUSL_SOURCE_DIR}/src/math/llrint.c"
@@ -615,6 +629,8 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/math/truncf.c"
     "${MUSL_SOURCE_DIR}/src/math/truncl.c"
     "${MUSL_SOURCE_DIR}/src/misc/a64l.c"
+    "${MUSL_SOURCE_DIR}/src/misc/basename.c"
+    "${MUSL_SOURCE_DIR}/src/misc/dirname.c"
     "${MUSL_SOURCE_DIR}/src/misc/ffs.c"
     "${MUSL_SOURCE_DIR}/src/misc/ffsl.c"
     "${MUSL_SOURCE_DIR}/src/misc/ffsll.c"
@@ -626,6 +642,7 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/misc/getentropy.c"
     "${MUSL_SOURCE_DIR}/src/misc/gethostid.c"
     "${MUSL_SOURCE_DIR}/src/misc/getopt.c"
+    "${MUSL_SOURCE_DIR}/src/misc/getopt_long.c"
     "${MUSL_SOURCE_DIR}/src/misc/getpriority.c"
     "${MUSL_SOURCE_DIR}/src/misc/getresgid.c"
     "${MUSL_SOURCE_DIR}/src/misc/getresuid.c"
@@ -636,8 +653,11 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/misc/ioctl.c"
     "${MUSL_SOURCE_DIR}/src/misc/issetugid.c"
     "${MUSL_SOURCE_DIR}/src/misc/lockf.c"
+    "${MUSL_SOURCE_DIR}/src/misc/login_tty.c"
     "${MUSL_SOURCE_DIR}/src/misc/mntent.c"
+    "${MUSL_SOURCE_DIR}/src/misc/nftw.c"
     "${MUSL_SOURCE_DIR}/src/misc/openpty.c"
+    "${MUSL_SOURCE_DIR}/src/misc/ptsname.c"
     "${MUSL_SOURCE_DIR}/src/misc/pty.c"
     "${MUSL_SOURCE_DIR}/src/misc/realpath.c"
     "${MUSL_SOURCE_DIR}/src/misc/setdomainname.c"
@@ -646,6 +666,7 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/misc/syscall.c"
     "${MUSL_SOURCE_DIR}/src/misc/syslog.c"
     "${MUSL_SOURCE_DIR}/src/misc/uname.c"
+    "${MUSL_SOURCE_DIR}/src/misc/wordexp.c"
     "${MUSL_SOURCE_DIR}/src/mman/madvise.c"
     "${MUSL_SOURCE_DIR}/src/mman/mincore.c"
     "${MUSL_SOURCE_DIR}/src/mman/mlock.c"
@@ -659,10 +680,22 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/mman/munmap.c"
     "${MUSL_SOURCE_DIR}/src/mman/posix_madvise.c"
     "${MUSL_SOURCE_DIR}/src/mman/shm_open.c"
+    "${MUSL_SOURCE_DIR}/src/mq/mq_close.c"
+    "${MUSL_SOURCE_DIR}/src/mq/mq_getattr.c"
+    "${MUSL_SOURCE_DIR}/src/mq/mq_notify.c"
+    "${MUSL_SOURCE_DIR}/src/mq/mq_open.c"
+    "${MUSL_SOURCE_DIR}/src/mq/mq_receive.c"
+    "${MUSL_SOURCE_DIR}/src/mq/mq_send.c"
+    "${MUSL_SOURCE_DIR}/src/mq/mq_setattr.c"
+    "${MUSL_SOURCE_DIR}/src/mq/mq_timedreceive.c"
+    "${MUSL_SOURCE_DIR}/src/mq/mq_timedsend.c"
+    "${MUSL_SOURCE_DIR}/src/mq/mq_unlink.c"
     "${MUSL_SOURCE_DIR}/src/multibyte/btowc.c"
     "${MUSL_SOURCE_DIR}/src/multibyte/c16rtomb.c"
     "${MUSL_SOURCE_DIR}/src/multibyte/c32rtomb.c"
     "${MUSL_SOURCE_DIR}/src/multibyte/internal.c"
+    "${MUSL_SOURCE_DIR}/src/multibyte/mblen.c"
+    "${MUSL_SOURCE_DIR}/src/multibyte/mbrlen.c"
     "${MUSL_SOURCE_DIR}/src/multibyte/mbrtoc16.c"
     "${MUSL_SOURCE_DIR}/src/multibyte/mbrtoc32.c"
     "${MUSL_SOURCE_DIR}/src/multibyte/mbrtowc.c"
@@ -672,7 +705,9 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/multibyte/mbstowcs.c"
     "${MUSL_SOURCE_DIR}/src/multibyte/mbtowc.c"
     "${MUSL_SOURCE_DIR}/src/multibyte/wcrtomb.c"
+    "${MUSL_SOURCE_DIR}/src/multibyte/wcsnrtombs.c"
     "${MUSL_SOURCE_DIR}/src/multibyte/wcsrtombs.c"
+    "${MUSL_SOURCE_DIR}/src/multibyte/wcstombs.c"
     "${MUSL_SOURCE_DIR}/src/multibyte/wctob.c"
     "${MUSL_SOURCE_DIR}/src/multibyte/wctomb.c"
     "${MUSL_SOURCE_DIR}/src/network/accept.c"
@@ -683,17 +718,23 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/network/dn_expand.c"
     "${MUSL_SOURCE_DIR}/src/network/dn_skipname.c"
     "${MUSL_SOURCE_DIR}/src/network/dns_parse.c"
+    "${MUSL_SOURCE_DIR}/src/network/ent.c"
     "${MUSL_SOURCE_DIR}/src/network/ether.c"
     "${MUSL_SOURCE_DIR}/src/network/freeaddrinfo.c"
     "${MUSL_SOURCE_DIR}/src/network/gai_strerror.c"
     "${MUSL_SOURCE_DIR}/src/network/getaddrinfo.c"
+    "${MUSL_SOURCE_DIR}/src/network/gethostbyaddr.c"
     "${MUSL_SOURCE_DIR}/src/network/gethostbyaddr_r.c"
+    "${MUSL_SOURCE_DIR}/src/network/gethostbyname.c"
+    "${MUSL_SOURCE_DIR}/src/network/gethostbyname2.c"
     "${MUSL_SOURCE_DIR}/src/network/gethostbyname2_r.c"
     "${MUSL_SOURCE_DIR}/src/network/gethostbyname_r.c"
     "${MUSL_SOURCE_DIR}/src/network/getifaddrs.c"
     "${MUSL_SOURCE_DIR}/src/network/getnameinfo.c"
     "${MUSL_SOURCE_DIR}/src/network/getpeername.c"
+    "${MUSL_SOURCE_DIR}/src/network/getservbyname.c"
     "${MUSL_SOURCE_DIR}/src/network/getservbyname_r.c"
+    "${MUSL_SOURCE_DIR}/src/network/getservbyport.c"
     "${MUSL_SOURCE_DIR}/src/network/getservbyport_r.c"
     "${MUSL_SOURCE_DIR}/src/network/getsockname.c"
     "${MUSL_SOURCE_DIR}/src/network/getsockopt.c"
@@ -711,6 +752,7 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/network/inet_addr.c"
     "${MUSL_SOURCE_DIR}/src/network/inet_aton.c"
     "${MUSL_SOURCE_DIR}/src/network/inet_legacy.c"
+    "${MUSL_SOURCE_DIR}/src/network/inet_ntoa.c"
     "${MUSL_SOURCE_DIR}/src/network/inet_ntop.c"
     "${MUSL_SOURCE_DIR}/src/network/inet_pton.c"
     "${MUSL_SOURCE_DIR}/src/network/listen.c"
@@ -718,9 +760,11 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/network/lookup_name.c"
     "${MUSL_SOURCE_DIR}/src/network/lookup_serv.c"
     "${MUSL_SOURCE_DIR}/src/network/netlink.c"
+    "${MUSL_SOURCE_DIR}/src/network/netname.c"
     "${MUSL_SOURCE_DIR}/src/network/ns_parse.c"
     "${MUSL_SOURCE_DIR}/src/network/ntohl.c"
     "${MUSL_SOURCE_DIR}/src/network/ntohs.c"
+    "${MUSL_SOURCE_DIR}/src/network/proto.c"
     "${MUSL_SOURCE_DIR}/src/network/recv.c"
     "${MUSL_SOURCE_DIR}/src/network/recvfrom.c"
     "${MUSL_SOURCE_DIR}/src/network/recvmmsg.c"
@@ -737,27 +781,43 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/network/sendmmsg.c"
     "${MUSL_SOURCE_DIR}/src/network/sendmsg.c"
     "${MUSL_SOURCE_DIR}/src/network/sendto.c"
+    "${MUSL_SOURCE_DIR}/src/network/serv.c"
     "${MUSL_SOURCE_DIR}/src/network/setsockopt.c"
     "${MUSL_SOURCE_DIR}/src/network/shutdown.c"
     "${MUSL_SOURCE_DIR}/src/network/sockatmark.c"
     "${MUSL_SOURCE_DIR}/src/network/socket.c"
     "${MUSL_SOURCE_DIR}/src/network/socketpair.c"
+    "${MUSL_SOURCE_DIR}/src/passwd/fgetgrent.c"
+    "${MUSL_SOURCE_DIR}/src/passwd/fgetpwent.c"
+    "${MUSL_SOURCE_DIR}/src/passwd/fgetspent.c"
     "${MUSL_SOURCE_DIR}/src/passwd/getgr_a.c"
     "${MUSL_SOURCE_DIR}/src/passwd/getgr_r.c"
+    "${MUSL_SOURCE_DIR}/src/passwd/getgrent.c"
     "${MUSL_SOURCE_DIR}/src/passwd/getgrent_a.c"
     "${MUSL_SOURCE_DIR}/src/passwd/getgrouplist.c"
     "${MUSL_SOURCE_DIR}/src/passwd/getpw_a.c"
     "${MUSL_SOURCE_DIR}/src/passwd/getpw_r.c"
+    "${MUSL_SOURCE_DIR}/src/passwd/getpwent.c"
     "${MUSL_SOURCE_DIR}/src/passwd/getpwent_a.c"
     "${MUSL_SOURCE_DIR}/src/passwd/getspent.c"
+    "${MUSL_SOURCE_DIR}/src/passwd/getspnam.c"
     "${MUSL_SOURCE_DIR}/src/passwd/getspnam_r.c"
     "${MUSL_SOURCE_DIR}/src/passwd/lckpwdf.c"
     "${MUSL_SOURCE_DIR}/src/passwd/nscd_query.c"
     "${MUSL_SOURCE_DIR}/src/passwd/putgrent.c"
     "${MUSL_SOURCE_DIR}/src/passwd/putpwent.c"
     "${MUSL_SOURCE_DIR}/src/passwd/putspent.c"
+    "${MUSL_SOURCE_DIR}/src/prng/__rand48_step.c"
+    "${MUSL_SOURCE_DIR}/src/prng/__seed48.c"
+    "${MUSL_SOURCE_DIR}/src/prng/drand48.c"
+    "${MUSL_SOURCE_DIR}/src/prng/lcong48.c"
+    "${MUSL_SOURCE_DIR}/src/prng/lrand48.c"
+    "${MUSL_SOURCE_DIR}/src/prng/mrand48.c"
     "${MUSL_SOURCE_DIR}/src/prng/rand.c"
     "${MUSL_SOURCE_DIR}/src/prng/rand_r.c"
+    "${MUSL_SOURCE_DIR}/src/prng/random.c"
+    "${MUSL_SOURCE_DIR}/src/prng/seed48.c"
+    "${MUSL_SOURCE_DIR}/src/prng/srand48.c"
     "${MUSL_SOURCE_DIR}/src/process/_Fork.c"
     "${MUSL_SOURCE_DIR}/src/process/execl.c"
     "${MUSL_SOURCE_DIR}/src/process/execle.c"
@@ -787,6 +847,7 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/process/posix_spawnattr_setsigdefault.c"
     "${MUSL_SOURCE_DIR}/src/process/posix_spawnattr_setsigmask.c"
     "${MUSL_SOURCE_DIR}/src/process/posix_spawnp.c"
+    "${MUSL_SOURCE_DIR}/src/process/system.c"
     "${MUSL_SOURCE_DIR}/src/process/vfork.c"
     "${MUSL_SOURCE_DIR}/src/process/wait.c"
     "${MUSL_SOURCE_DIR}/src/process/waitid.c"
@@ -815,6 +876,7 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/search/tdestroy.c"
     "${MUSL_SOURCE_DIR}/src/search/tfind.c"
     "${MUSL_SOURCE_DIR}/src/search/tsearch.c"
+    "${MUSL_SOURCE_DIR}/src/search/twalk.c"
     "${MUSL_SOURCE_DIR}/src/select/poll.c"
     "${MUSL_SOURCE_DIR}/src/select/ppoll.c"
     "${MUSL_SOURCE_DIR}/src/select/pselect.c"
@@ -839,11 +901,13 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/signal/sigfillset.c"
     "${MUSL_SOURCE_DIR}/src/signal/sighold.c"
     "${MUSL_SOURCE_DIR}/src/signal/sigignore.c"
+    "${MUSL_SOURCE_DIR}/src/signal/siginterrupt.c"
     "${MUSL_SOURCE_DIR}/src/signal/sigisemptyset.c"
     "${MUSL_SOURCE_DIR}/src/signal/sigismember.c"
     "${MUSL_SOURCE_DIR}/src/signal/siglongjmp.c"
     "${MUSL_SOURCE_DIR}/src/signal/signal.c"
     "${MUSL_SOURCE_DIR}/src/signal/sigorset.c"
+    "${MUSL_SOURCE_DIR}/src/signal/sigpause.c"
     "${MUSL_SOURCE_DIR}/src/signal/sigpending.c"
     "${MUSL_SOURCE_DIR}/src/signal/sigprocmask.c"
     "${MUSL_SOURCE_DIR}/src/signal/sigqueue.c"
@@ -853,6 +917,7 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/signal/sigset.c"
     "${MUSL_SOURCE_DIR}/src/signal/sigsetjmp.c"
     "${MUSL_SOURCE_DIR}/src/signal/sigsetjmp_tail.c"
+    "${MUSL_SOURCE_DIR}/src/signal/sigsuspend.c"
     "${MUSL_SOURCE_DIR}/src/signal/sigtimedwait.c"
     "${MUSL_SOURCE_DIR}/src/signal/sigwait.c"
     "${MUSL_SOURCE_DIR}/src/signal/sigwaitinfo.c"
@@ -931,6 +996,7 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/stdio/getc.c"
     "${MUSL_SOURCE_DIR}/src/stdio/getc_unlocked.c"
     "${MUSL_SOURCE_DIR}/src/stdio/getchar.c"
+    "${MUSL_SOURCE_DIR}/src/stdio/getchar_unlocked.c"
     "${MUSL_SOURCE_DIR}/src/stdio/getdelim.c"
     "${MUSL_SOURCE_DIR}/src/stdio/getline.c"
     "${MUSL_SOURCE_DIR}/src/stdio/gets.c"
@@ -948,6 +1014,7 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/stdio/putc.c"
     "${MUSL_SOURCE_DIR}/src/stdio/putc_unlocked.c"
     "${MUSL_SOURCE_DIR}/src/stdio/putchar.c"
+    "${MUSL_SOURCE_DIR}/src/stdio/putchar_unlocked.c"
     "${MUSL_SOURCE_DIR}/src/stdio/puts.c"
     "${MUSL_SOURCE_DIR}/src/stdio/putw.c"
     "${MUSL_SOURCE_DIR}/src/stdio/putwc.c"
@@ -970,6 +1037,7 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/stdio/swscanf.c"
     "${MUSL_SOURCE_DIR}/src/stdio/tempnam.c"
     "${MUSL_SOURCE_DIR}/src/stdio/tmpfile.c"
+    "${MUSL_SOURCE_DIR}/src/stdio/tmpnam.c"
     "${MUSL_SOURCE_DIR}/src/stdio/ungetc.c"
     "${MUSL_SOURCE_DIR}/src/stdio/ungetwc.c"
     "${MUSL_SOURCE_DIR}/src/stdio/vasprintf.c"
@@ -996,6 +1064,8 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/stdlib/atoll.c"
     "${MUSL_SOURCE_DIR}/src/stdlib/bsearch.c"
     "${MUSL_SOURCE_DIR}/src/stdlib/div.c"
+    "${MUSL_SOURCE_DIR}/src/stdlib/ecvt.c"
+    "${MUSL_SOURCE_DIR}/src/stdlib/fcvt.c"
     "${MUSL_SOURCE_DIR}/src/stdlib/gcvt.c"
     "${MUSL_SOURCE_DIR}/src/stdlib/imaxabs.c"
     "${MUSL_SOURCE_DIR}/src/stdlib/imaxdiv.c"
@@ -1051,6 +1121,7 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/string/strsignal.c"
     "${MUSL_SOURCE_DIR}/src/string/strspn.c"
     "${MUSL_SOURCE_DIR}/src/string/strstr.c"
+    "${MUSL_SOURCE_DIR}/src/string/strtok.c"
     "${MUSL_SOURCE_DIR}/src/string/strtok_r.c"
     "${MUSL_SOURCE_DIR}/src/string/strverscmp.c"
     "${MUSL_SOURCE_DIR}/src/string/swab.c"
@@ -1094,10 +1165,12 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/termios/cfsetospeed.c"
     "${MUSL_SOURCE_DIR}/src/termios/cfsetspeed.c"
     "${MUSL_SOURCE_DIR}/src/termios/tcdrain.c"
+    "${MUSL_SOURCE_DIR}/src/termios/tcflow.c"
     "${MUSL_SOURCE_DIR}/src/termios/tcflush.c"
     "${MUSL_SOURCE_DIR}/src/termios/tcgetattr.c"
     "${MUSL_SOURCE_DIR}/src/termios/tcgetsid.c"
     "${MUSL_SOURCE_DIR}/src/termios/tcgetwinsize.c"
+    "${MUSL_SOURCE_DIR}/src/termios/tcsendbreak.c"
     "${MUSL_SOURCE_DIR}/src/termios/tcsetattr.c"
     "${MUSL_SOURCE_DIR}/src/termios/tcsetwinsize.c"
     "${MUSL_SOURCE_DIR}/src/thread/__lock.c"
@@ -1107,9 +1180,22 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/thread/__tls_get_addr.c"
     "${MUSL_SOURCE_DIR}/src/thread/__unmapself.c"
     "${MUSL_SOURCE_DIR}/src/thread/__wait.c"
+    "${MUSL_SOURCE_DIR}/src/thread/call_once.c"
     "${MUSL_SOURCE_DIR}/src/thread/clone.c"
+    "${MUSL_SOURCE_DIR}/src/thread/cnd_broadcast.c"
+    "${MUSL_SOURCE_DIR}/src/thread/cnd_destroy.c"
+    "${MUSL_SOURCE_DIR}/src/thread/cnd_init.c"
+    "${MUSL_SOURCE_DIR}/src/thread/cnd_signal.c"
+    "${MUSL_SOURCE_DIR}/src/thread/cnd_timedwait.c"
+    "${MUSL_SOURCE_DIR}/src/thread/cnd_wait.c"
     "${MUSL_SOURCE_DIR}/src/thread/default_attr.c"
     "${MUSL_SOURCE_DIR}/src/thread/lock_ptc.c"
+    "${MUSL_SOURCE_DIR}/src/thread/mtx_destroy.c"
+    "${MUSL_SOURCE_DIR}/src/thread/mtx_init.c"
+    "${MUSL_SOURCE_DIR}/src/thread/mtx_lock.c"
+    "${MUSL_SOURCE_DIR}/src/thread/mtx_timedlock.c"
+    "${MUSL_SOURCE_DIR}/src/thread/mtx_trylock.c"
+    "${MUSL_SOURCE_DIR}/src/thread/mtx_unlock.c"
     "${MUSL_SOURCE_DIR}/src/thread/pthread_atfork.c"
     "${MUSL_SOURCE_DIR}/src/thread/pthread_attr_destroy.c"
     "${MUSL_SOURCE_DIR}/src/thread/pthread_attr_get.c"
@@ -1207,9 +1293,16 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/thread/sem_wait.c"
     "${MUSL_SOURCE_DIR}/src/thread/synccall.c"
     "${MUSL_SOURCE_DIR}/src/thread/syscall_cp.c"
+    "${MUSL_SOURCE_DIR}/src/thread/thrd_create.c"
+    "${MUSL_SOURCE_DIR}/src/thread/thrd_exit.c"
+    "${MUSL_SOURCE_DIR}/src/thread/thrd_join.c"
+    "${MUSL_SOURCE_DIR}/src/thread/thrd_sleep.c"
+    "${MUSL_SOURCE_DIR}/src/thread/thrd_yield.c"
     "${MUSL_SOURCE_DIR}/src/thread/tls.c"
+    "${MUSL_SOURCE_DIR}/src/thread/tss_create.c"
+    "${MUSL_SOURCE_DIR}/src/thread/tss_delete.c"
+    "${MUSL_SOURCE_DIR}/src/thread/tss_set.c"
     "${MUSL_SOURCE_DIR}/src/thread/vmlock.c"
-    "${MUSL_SOURCE_DIR}/src/time/__clock_offset.c"
     "${MUSL_SOURCE_DIR}/src/time/__map_file.c"
     "${MUSL_SOURCE_DIR}/src/time/__month_to_secs.c"
     "${MUSL_SOURCE_DIR}/src/time/__secs_to_tm.c"
@@ -1217,6 +1310,7 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/time/__tz.c"
     "${MUSL_SOURCE_DIR}/src/time/__utc.c"
     "${MUSL_SOURCE_DIR}/src/time/__year_to_secs.c"
+    "${MUSL_SOURCE_DIR}/src/time/asctime.c"
     "${MUSL_SOURCE_DIR}/src/time/asctime_r.c"
     "${MUSL_SOURCE_DIR}/src/time/clock.c"
     "${MUSL_SOURCE_DIR}/src/time/clock_getcpuclockid.c"
@@ -1224,12 +1318,15 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/time/clock_gettime.c"
     "${MUSL_SOURCE_DIR}/src/time/clock_nanosleep.c"
     "${MUSL_SOURCE_DIR}/src/time/clock_settime.c"
+    "${MUSL_SOURCE_DIR}/src/time/ctime.c"
     "${MUSL_SOURCE_DIR}/src/time/ctime_r.c"
     "${MUSL_SOURCE_DIR}/src/time/difftime.c"
     "${MUSL_SOURCE_DIR}/src/time/ftime.c"
     "${MUSL_SOURCE_DIR}/src/time/getdate.c"
     "${MUSL_SOURCE_DIR}/src/time/gettimeofday.c"
+    "${MUSL_SOURCE_DIR}/src/time/gmtime.c"
     "${MUSL_SOURCE_DIR}/src/time/gmtime_r.c"
+    "${MUSL_SOURCE_DIR}/src/time/localtime.c"
     "${MUSL_SOURCE_DIR}/src/time/localtime_r.c"
     "${MUSL_SOURCE_DIR}/src/time/mktime.c"
     "${MUSL_SOURCE_DIR}/src/time/nanosleep.c"
@@ -1270,6 +1367,7 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/unistd/getgid.c"
     "${MUSL_SOURCE_DIR}/src/unistd/getgroups.c"
     "${MUSL_SOURCE_DIR}/src/unistd/gethostname.c"
+    "${MUSL_SOURCE_DIR}/src/unistd/getlogin.c"
     "${MUSL_SOURCE_DIR}/src/unistd/getlogin_r.c"
     "${MUSL_SOURCE_DIR}/src/unistd/getpgid.c"
     "${MUSL_SOURCE_DIR}/src/unistd/getpgrp.c"
@@ -1309,12 +1407,14 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/unistd/setsid.c"
     "${MUSL_SOURCE_DIR}/src/unistd/setuid.c"
     "${MUSL_SOURCE_DIR}/src/unistd/setxid.c"
+    "${MUSL_SOURCE_DIR}/src/unistd/sleep.c"
     "${MUSL_SOURCE_DIR}/src/unistd/symlink.c"
     "${MUSL_SOURCE_DIR}/src/unistd/symlinkat.c"
     "${MUSL_SOURCE_DIR}/src/unistd/sync.c"
     "${MUSL_SOURCE_DIR}/src/unistd/tcgetpgrp.c"
     "${MUSL_SOURCE_DIR}/src/unistd/tcsetpgrp.c"
     "${MUSL_SOURCE_DIR}/src/unistd/truncate.c"
+    "${MUSL_SOURCE_DIR}/src/unistd/ttyname.c"
     "${MUSL_SOURCE_DIR}/src/unistd/ttyname_r.c"
     "${MUSL_SOURCE_DIR}/src/unistd/ualarm.c"
     "${MUSL_SOURCE_DIR}/src/unistd/unlink.c"
@@ -1447,6 +1547,8 @@ set(MUSL_COMPAT_SOURCES
     "${MUSL_SOURCE_DIR}/compat/time32/clock_gettime32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/clock_nanosleep_time32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/clock_settime32.c"
+    "${MUSL_SOURCE_DIR}/compat/time32/cnd_timedwait_time32.c"
+    "${MUSL_SOURCE_DIR}/compat/time32/ctime32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/ctime32_r.c"
     "${MUSL_SOURCE_DIR}/compat/time32/difftime32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/fstat_time32.c"
@@ -1458,11 +1560,16 @@ set(MUSL_COMPAT_SOURCES
     "${MUSL_SOURCE_DIR}/compat/time32/getitimer_time32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/getrusage_time32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/gettimeofday_time32.c"
+    "${MUSL_SOURCE_DIR}/compat/time32/gmtime32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/gmtime32_r.c"
+    "${MUSL_SOURCE_DIR}/compat/time32/localtime32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/localtime32_r.c"
     "${MUSL_SOURCE_DIR}/compat/time32/lstat_time32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/lutimes_time32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/mktime32.c"
+    "${MUSL_SOURCE_DIR}/compat/time32/mq_timedreceive_time32.c"
+    "${MUSL_SOURCE_DIR}/compat/time32/mq_timedsend_time32.c"
+    "${MUSL_SOURCE_DIR}/compat/time32/mtx_timedlock_time32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/nanosleep_time32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/ppoll_time32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/pselect_time32.c"
@@ -1481,6 +1588,7 @@ set(MUSL_COMPAT_SOURCES
     "${MUSL_SOURCE_DIR}/compat/time32/sigtimedwait_time32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/stat_time32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/stime32.c"
+    "${MUSL_SOURCE_DIR}/compat/time32/thrd_sleep_time32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/time32.c"
     "${MUSL_SOURCE_DIR}/compat/time32/time32gm.c"
     "${MUSL_SOURCE_DIR}/compat/time32/timer_gettime32.c"
@@ -1496,18 +1604,6 @@ set(MUSL_COMPAT_SOURCES
 )
 
 list(REMOVE_ITEM MUSL_SOURCES_BASE_COMMON ${MUSL_ARCH_REMOVE_SOURCES})
-
-# The functions listed in base/harmful/harmful.c are removed from the library: the traps of
-# base/harmful are their only definitions. `dirname`, `sleep` and `system` are the exception for
-# fuzzers: libFuzzer calls them (`dirname` for `-artifact_prefix`, `system` to run the subprocesses
-# of `-merge=1` and `-fork`), and base/harmful does not trap them in that build.
-if (ENABLE_FUZZING)
-    list(APPEND MUSL_SOURCES_BASE_COMMON
-        "${MUSL_SOURCE_DIR}/src/misc/dirname.c"
-        "${MUSL_SOURCE_DIR}/src/process/system.c"
-        "${MUSL_SOURCE_DIR}/src/unistd/sleep.c"
-    )
-endif ()
 
 set(MUSL_C_SOURCES
     ${MUSL_SOURCES_BASE_COMMON}
@@ -1542,9 +1638,9 @@ add_dependencies(musl musl-headers)
 # x86_64). -iquote also bypasses CMake's include deduplication against the SYSTEM
 # PUBLIC dirs below, which would otherwise flip the order.
 target_compile_options(musl BEFORE PRIVATE
-    "SHELL:-iquote ${MUSL_SOURCE_DIR}/arch/${MUSL_ARCH}"
-    "SHELL:-iquote ${MUSL_SOURCE_DIR}/arch/generic"
-    "SHELL:-iquote ${MUSL_GENERATED_DIR}"
+    "-iquote" "${MUSL_SOURCE_DIR}/arch/${MUSL_ARCH}"
+    "-iquote" "${MUSL_SOURCE_DIR}/arch/generic"
+    "-iquote" "${MUSL_GENERATED_DIR}"
 )
 target_include_directories(musl BEFORE PRIVATE
     "${MUSL_SOURCE_DIR}/src/include"
@@ -1567,6 +1663,7 @@ target_compile_options(musl PRIVATE
     -std=c99
     -ffreestanding
     -fno-builtin
+    -fno-stack-protector
     -fomit-frame-pointer
 
     # Never instrument libc: its early-init code (__init_libc, CRT) runs before
@@ -1587,42 +1684,6 @@ target_compile_options(musl PRIVATE
     -Werror=pointer-arith
 )
 
-if (ENABLE_CFI)
-    # Clang CFI needs no runtime, so turn it back on after `-fno-sanitize=all`.
-    separate_arguments(_musl_cfi_flags UNIX_COMMAND "${CFI_FLAGS}")
-    # C only: clang rejects `-fsanitize=cfi` on preprocessed assembly (`.S`) without the C flags `-flto` and `-fvisibility`.
-    target_compile_options(musl PRIVATE "$<$<COMPILE_LANGUAGE:C>:${_musl_cfi_flags}>")
-    if (ENABLE_CFI_DIAGNOSTICS)
-        # A function built without CFI has no entry in the CFI jump tables, so a checked indirect call to it always
-        # fails. With diagnostics, the UBSan runtime that reports the violations is linked in, is built without CFI,
-        # and passes its own functions to musl: `atexit` handlers (e.g. `__sanitizer_cov_dump`) and `dl_iterate_phdr`
-        # callbacks (while it symbolizes a report). `CFI_UNCHECKED_RUNTIME` exempts only the musl functions that call
-        # them, those marked `no_cfi_icall_runtime` (see src/include/features.h in musl). Without diagnostics there is
-        # no runtime: those callbacks are built with CFI, and the calls stay checked.
-        target_compile_definitions(musl PRIVATE CFI_UNCHECKED_RUNTIME)
-    endif ()
-endif ()
-
-if (ENABLE_XRAY)
-    # Emit XRay sleds in libc too, so `SYSTEM INSTRUMENT` can patch musl
-    # functions. Sleds are inert nops until patched, so early-init code is
-    # unaffected. The dispatch handler's thread-local reentrancy guard makes
-    # patching functions the handler itself calls safe. CRT objects stay
-    # uninstrumented: rcrt1 runs before static-PIE self-relocation. Note this
-    # only covers C sources - the hot asm routines (memcpy and friends) have
-    # no sleds.
-    #
-    # Flags mirror cmake/xray_instrumentation.cmake, which activates XRay for
-    # the rest of the tree only if LLVM is built along (ch_contrib::llvm
-    # exists). It runs after contrib is configured, and so does
-    # contrib/llvm-project-cmake, so the same condition is applied here through
-    # a generator expression, evaluated at generate time when the target's
-    # existence is known.
-    target_compile_options(musl PRIVATE
-        "$<$<TARGET_EXISTS:ch_contrib::llvm>:-fxray-instrument;-fxray-modes=none;-fxray-instrumentation-bundle=function>"
-    )
-endif ()
-
 # Suppress warnings expected in musl's own code
 target_compile_options(musl PRIVATE
     -Wno-unused-function
@@ -1640,68 +1701,19 @@ target_compile_definitions(musl PRIVATE
     -D_XOPEN_SOURCE=700
 )
 
-# The rest of libc is compiled with the global -fstack-protector-strong, but the objects below
-# must not be: they run before the canary exists, or they are what installs it. This is upstream
-# musl's own NOSSP_OBJS list (Makefile), minus the objects this build compiles from assembly.
-# __init_ssp writes the canary into the thread pointer, so a function that reads it on entry and
-# again on return would see two different values; __init_tls and __set_thread_area set up the
-# thread pointer the canary is read through; memcpy and memset are called from that path.
-set_source_files_properties(
-    "${MUSL_SOURCE_DIR}/src/env/__init_tls.c"
-    "${MUSL_SOURCE_DIR}/src/env/__libc_start_main.c"
-    "${MUSL_SOURCE_DIR}/src/env/__stack_chk_fail.c"
-    "${MUSL_SOURCE_DIR}/src/string/memcpy.c"
-    "${MUSL_SOURCE_DIR}/src/string/memset.c"
-    "${MUSL_SOURCE_DIR}/src/thread/__set_thread_area.c"
-    "${MUSL_SOURCE_DIR}/src/thread/aarch64/__set_thread_area.c"
-    "${MUSL_SOURCE_DIR}/ldso/dlstart.c"
-    "${MUSL_SOURCE_DIR}/ldso/dynlink.c"
-    PROPERTIES COMPILE_OPTIONS "-fno-stack-protector"
-)
-
 target_compile_definitions(musl PUBLIC
     -D__MUSL__=1
 )
 
 # CRT objects (startup/shutdown code), linked into every executable in the canonical
-# order rcrt1.o, crti.o, [program objects and libraries], crtn.o: crti/crtn provide the
+# order crt1.o, crti.o, [program objects and libraries], crtn.o: crti/crtn provide the
 # prologue/epilogue of the `.init`/`.fini` sections and must wrap every other
 # contribution to them. CMake's Ninja generator always emits $<TARGET_OBJECTS:...>
 # before the target's own objects, so the order cannot be expressed through source
 # lists; instead the objects are copied to stable paths below and wired into the link
-# line in cmake/linux/default_libs.cmake (rcrt1/crti through CMAKE_EXE_LINKER_FLAGS,
+# line in cmake/linux/default_libs.cmake (crt1/crti through CMAKE_EXE_LINKER_FLAGS,
 # which precede all objects, and crtn through DEFAULT_LIBS, which follow all libraries).
 
-# rcrt1.o is the startup file of static PIE executables: it includes ldso/dlstart.c, which
-# applies the executable's own relocations before anything else runs.
-add_library(musl-rcrt1 OBJECT "${MUSL_SOURCE_DIR}/crt/rcrt1.c")
-target_include_directories(musl-rcrt1 PRIVATE
-    # src/include first: provides features.h with the 'hidden' and 'weak' macros
-    "${MUSL_SOURCE_DIR}/src/include"
-    "${MUSL_SOURCE_DIR}/src/internal"
-    "${MUSL_SOURCE_DIR}/arch/${MUSL_ARCH}"
-    "${MUSL_GENERATED_DIR}"
-)
-target_compile_options(musl-rcrt1 PRIVATE
-    -std=c99
-    # Same as upstream musl's Makefile for rcrt1.o.
-    -fPIC
-    -DCRT
-    -ffreestanding
-    # Runs before the thread pointer and the canary exist (upstream musl NOSSP_OBJS covers all CRT objects).
-    -fno-stack-protector
-    -fno-sanitize=all
-    -fno-builtin
-    # On x86_64, `_dlstart_c` takes the address of the hidden `__dls2` only inside inline asm
-    # (`GETFUNCSYM` in arch/x86_64/reloc.h). LTO does not see that reference, drops `__dls2`,
-    # and the link fails with "undefined hidden symbol: __dls2".
-    -fno-lto
-    -fno-whole-program-vtables
-)
-add_dependencies(musl-rcrt1 musl-headers)
-
-# crt1.o: the non-PIE static startup file. Only `clickhouse-examples` uses it, which is linked
-# with -no-pie (see src/Examples/CMakeLists.txt); everything else is a static PIE with rcrt1.o.
 add_library(musl-crt1 OBJECT "${MUSL_SOURCE_DIR}/crt/crt1.c")
 target_include_directories(musl-crt1 PRIVATE
     # src/include first: provides features.h with the 'hidden' and 'weak' macros
@@ -1712,15 +1724,10 @@ target_include_directories(musl-crt1 PRIVATE
 )
 target_compile_options(musl-crt1 PRIVATE
     -std=c99
-    -DCRT
     -ffreestanding
-    # Runs before the thread pointer and the canary exist (upstream musl NOSSP_OBJS covers all CRT objects).
     -fno-stack-protector
     -fno-sanitize=all
     -fno-builtin
-    # The entry points are referenced only from inline asm, which LTO cannot see (see musl-rcrt1).
-    -fno-lto
-    -fno-whole-program-vtables
 )
 add_dependencies(musl-crt1 musl-headers)
 
@@ -1743,12 +1750,12 @@ target_compile_options(musl-crtn PRIVATE -Qunused-arguments -Wa,--noexecstack)
 # the `musl` -> `musl-crt` dependency below that would form a dependency cycle
 # involving non-static-library targets, which CMake rejects. They also don't link
 # anything — they only compile standalone startup objects.
-set_target_properties(musl-crt1 musl-rcrt1 musl-crti musl-crtn PROPERTIES LINK_LIBRARIES "" INTERFACE_LINK_LIBRARIES "")
+set_target_properties(musl-crt1 musl-crti musl-crtn PROPERTIES LINK_LIBRARIES "" INTERFACE_LINK_LIBRARIES "")
 
 # Copy the CRT objects to stable paths so that the link flags in
 # cmake/linux/default_libs.cmake can reference them. Every executable links the `musl`
 # library, and `musl` depends on `musl-crt`, so the copies exist before any link runs.
-foreach (crt crt1 rcrt1 crti crtn)
+foreach (crt crt1 crti crtn)
     add_custom_command(
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${crt}.o"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_OBJECTS:musl-${crt}>" "${CMAKE_CURRENT_BINARY_DIR}/${crt}.o"
@@ -1760,7 +1767,6 @@ endforeach ()
 add_custom_target(musl-crt
     DEPENDS
         "${CMAKE_CURRENT_BINARY_DIR}/crt1.o"
-        "${CMAKE_CURRENT_BINARY_DIR}/rcrt1.o"
         "${CMAKE_CURRENT_BINARY_DIR}/crti.o"
         "${CMAKE_CURRENT_BINARY_DIR}/crtn.o"
 )

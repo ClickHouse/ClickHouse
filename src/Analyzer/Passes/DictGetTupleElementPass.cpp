@@ -101,7 +101,6 @@ class DictGetTupleElementVisitor : public InDepthQueryTreeVisitorWithContext<Dic
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<DictGetTupleElementVisitor>;
-    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     void enterImpl(QueryTreeNodePtr & node)
@@ -133,9 +132,6 @@ public:
         /// dictGet has at least 3 args: dict_name, attr_names, key_expr [, ...]
         /// dictGetOrDefault has at least 4: dict_name, attr_names, key_expr, default_value [, ...]
         if (dict_get_args.size() < 3)
-            return;
-
-        if (readsGroupByKey(node))
             return;
 
         /// Extract attribute names from the second argument

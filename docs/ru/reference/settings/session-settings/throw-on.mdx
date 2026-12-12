@@ -14,13 +14,17 @@ import { ExperimentalBadge } from "/snippets/ru/components/ExperimentalBadge/Exp
 
 Эти настройки доступны в [system.settings](/ru/reference/system-tables/settings) и автоматически генерируются на основе [исходного кода](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## throw_on_error_from_cache_on_write_operations {#throw_on_error_from_cache_on_write_operations}
+<div id="throw_on_error_from_cache_on_write_operations">
+  ## throw_on_error_from_cache_on_write_operations
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 Игнорировать ошибки кэша при кэшировании во время операций записи (INSERT, слияния)
 
-## throw_on_hive_partitioning_resolution_failure {#throw_on_hive_partitioning_resolution_failure}
+<div id="throw_on_hive_partitioning_resolution_failure">
+  ## throw_on_hive_partitioning_resolution_failure
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -28,7 +32,9 @@ import { ExperimentalBadge } from "/snippets/ru/components/ExperimentalBadge/Exp
 
 Генерировать исключение вместо записи предупреждения в журнал, если при определении секционирования в стиле Hive для таблицы в объектном хранилище не удаётся получить список объектов хранилища. Если настройка отключена, запрос выполняется без столбцов партиций Hive, что может изменить его результат.
 
-## throw_on_max_partitions_per_insert_block {#throw_on_max_partitions_per_insert_block}
+<div id="throw_on_max_partitions_per_insert_block">
+  ## throw_on_max_partitions_per_insert_block
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -43,17 +49,9 @@ import { ExperimentalBadge } from "/snippets/ru/components/ExperimentalBadge/Exp
   Это может быть полезно, если вы хотите оценить влияние изменения [`max_partitions_per_insert_block`](/ru/reference/settings/session-settings/max-partitions#max_partitions_per_insert_block) на пользователей.
 </Tip>
 
-## throw_on_unknown_storage_setting {#throw_on_unknown_storage_setting}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Новая настройка, позволяющая восстановить поведение, действовавшее до версии 26.10, с помощью настройки `compatibility`."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "Отклонять в секции `SETTINGS` таблиц `File`, `URL`, `S3` и таблиц семейства `Log` имена, которые вообще не являются настройками"}]}]} />
-
-Генерировать исключение, если секция `SETTINGS` запроса `CREATE TABLE` для движков `File`, `URL`, `S3`, `AzureBlobStorage`, `HDFS` и движков семейства `Log` содержит имя, которое не является ни настройкой движка таблицы, ни настройкой запроса, например опечатку или настройку `MergeTree`. То же относится к аргументу вида `key = value`, который не считывается табличной функцией `s3` или движками `S3` и `S3Queue`, например к `secret_access_key` с опечаткой, а также к аргументу вида `key = value`, который запрос передаёт поверх именованной коллекции в табличную функцию или движок HDFS или Local (например, `hdfs`, `icebergLocal` или `deltaLakeLocal`) и который ими не считывается.
-
-Если настройка отключена, такое имя или аргумент игнорируется, а в журнал сервера записывается предупреждение, как и в более ранних версиях. Проверка применяется только к новым определениям таблиц: таблицы, в которых уже есть такое имя, загружаются независимо от значения этой настройки.
-
-## throw_on_unsupported_query_inside_transaction {#throw_on_unsupported_query_inside_transaction}
+<div id="throw_on_unsupported_query_inside_transaction">
+  ## throw_on_unsupported_query_inside_transaction
+</div>
 
 <ExperimentalBadge />
 

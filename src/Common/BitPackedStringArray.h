@@ -6,7 +6,6 @@
 #include <base/types.h>
 #include <Common/BitPackedUInt64Array.h>
 #include <Common/PODArray.h>
-#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -23,17 +22,17 @@ class BitPackedStringArray
 public:
     BitPackedStringArray() = default;
     BitPackedStringArray(std::span<const char> chars_, std::span<const UInt64> offsets_);
-    BitPackedStringArray(PaddedSpan<const UInt8> chars_, PaddedSpan<const UInt64> offsets_);
+    BitPackedStringArray(const PaddedPODArray<UInt8> & chars_, const PaddedPODArray<UInt64> & offsets_);
 
-    [[nodiscard]] std::string_view get(size_t idx) const;
+    std::string_view get(size_t idx) const;
 
-    [[nodiscard]] size_t size() const { return offsets.size(); }
-    [[nodiscard]] bool empty() const { return offsets.empty(); }
-    [[nodiscard]] size_t allocatedBytes() const;
+    size_t size() const { return offsets.size(); }
+    bool empty() const { return offsets.empty(); }
+    size_t allocatedBytes() const;
 
 private:
     PODArray<char> chars;
-    /// End offsets of strings in chars: i-th string is chars[offsets[static_cast<ssize_t>(i) - 1], offsets[i]).
+    /// End offsets of strings in chars: i-th string is chars[offsets[i - 1], offsets[i]).
     BitPackedUInt64Array offsets;
 };
 

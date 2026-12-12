@@ -3,7 +3,6 @@
 #include <filesystem>
 #include <iostream>
 
-#include <Common/DNSResolver.h>
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/ShuffleHost.h>
 #include <Common/ZooKeeper/ZooKeeperArgs.h>
@@ -56,9 +55,6 @@ void ConnectionFactory::parseHostsFromConfig(const Poco::Util::AbstractConfigura
         if (config.has(key + ".use_compression"))
             connection_info.use_compression = config.getBool(key + ".use_compression");
 
-        if (config.has(key + ".pipelined_requests"))
-            connection_info.pipelined_requests = config.getBool(key + ".pipelined_requests");
-
         if (config.has(key + ".use_xid_64"))
             connection_info.use_xid_64 = config.getBool(key + ".use_xid_64");
     };
@@ -96,7 +92,7 @@ std::shared_ptr<Coordination::ZooKeeper> ConnectionFactory::getConnection(const 
     host.host = connection_info.host;
     host.secure = connection_info.secure;
     host.original_index = static_cast<UInt8>(connection_info_idx);
-    host.address = DB::DNSResolver::instance().resolveAddress(connection_info.host);
+    host.address = Poco::Net::SocketAddress{connection_info.host};
 
     zkutil::ShuffleHosts nodes{host};
     zkutil::ZooKeeperArgs args;
@@ -104,7 +100,6 @@ std::shared_ptr<Coordination::ZooKeeper> ConnectionFactory::getConnection(const 
     args.connection_timeout_ms = connection_info.connection_timeout_ms;
     args.operation_timeout_ms = connection_info.operation_timeout_ms;
     args.use_compression = connection_info.use_compression;
-    args.pipelined_requests = connection_info.pipelined_requests;
     args.use_xid_64 = connection_info.use_xid_64;
     args.pass_opentelemetry_tracing_context = enable_tracing;
     return std::make_shared<Coordination::ZooKeeper>(nodes, args, nullptr, nullptr);
@@ -122,7 +117,7 @@ void BenchmarkOutput::initializeFromConfig(const Poco::Util::AbstractConfigurati
         if (config.has(output_file_key + ".path"))
         {
             file_output = config.getString(output_file_key + ".path");
-            output_file_with_timestamp = config.getBool(output_file_key + ".with_timestamp", false);
+            output_file_with_timestamp = config.getBool(output_file_key + ".with_timestamp");
         }
         else
             file_output = config.getString(output_file_key);

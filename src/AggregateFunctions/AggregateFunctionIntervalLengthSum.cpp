@@ -179,7 +179,7 @@ private:
     }
 
 public:
-    [[nodiscard]] String getName() const override { return "intervalLengthSum"; }
+    String getName() const override { return "intervalLengthSum"; }
 
     explicit AggregateFunctionIntervalLengthSum(const DataTypes & arguments, const Array & parameters_)
         : IAggregateFunctionDataHelper<Data, AggregateFunctionIntervalLengthSum<T, Data>>(arguments, parameters_, createResultType())
@@ -189,24 +189,24 @@ public:
     static DataTypePtr createResultType()
     {
         if constexpr (is_floating_point<T>)
-            return make_intrusive<DataTypeFloat64>();
-        return make_intrusive<DataTypeUInt64>();
+            return std::make_shared<DataTypeFloat64>();
+        return std::make_shared<DataTypeUInt64>();
     }
 
     /// Parameters are non-semantic here and never reach the serialized state, so parameterized and
     /// parameterless states share one representation and stay Merge-/CAST-compatible.
-    [[nodiscard]] DataTypePtr getNormalizedStateType() const override
+    DataTypePtr getNormalizedStateType() const override
     {
         DataTypes normalized_argument_types;
         normalized_argument_types.reserve(this->argument_types.size());
         for (const auto & arg : this->argument_types)
             normalized_argument_types.emplace_back(arg->getNormalizedType());
-        return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
+        return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
     }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+    bool allocatesMemoryInArena() const override { return false; }
 
-    [[nodiscard]] AggregateFunctionPtr getOwnNullAdapter(
+    AggregateFunctionPtr getOwnNullAdapter(
         const AggregateFunctionPtr & nested_function,
         const DataTypes & arguments,
         const Array & params,
@@ -265,7 +265,7 @@ createAggregateFunctionIntervalLengthSum(const std::string & name, const DataTyp
 
     for (const auto & arg : args)
     {
-        if (!isNativeNumber(*arg) && !isDate(*arg) && !isDateTime(*arg))
+        if (!isNativeNumber(arg) && !isDate(arg) && !isDateTime(arg))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                             "Illegal type {} of argument of aggregate function {}, must "
                             "be native integral type, Date/DateTime or Float", arg->getName(), name);
@@ -278,7 +278,7 @@ createAggregateFunctionIntervalLengthSum(const std::string & name, const DataTyp
 
     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                     "Illegal type {} of argument of aggregate function {}, must "
-                    "be native integral type, Date/DateTime or Float", arguments.front()->getName(), name);
+                    "be native integral type, Date/DateTime or Float", arguments.front().get()->getName(), name);
 }
 
 }
@@ -350,7 +350,7 @@ SELECT id, intervalLengthSum(start, end), toTypeName(intervalLengthSum(start, en
     FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction("intervalLengthSum", {createAggregateFunctionIntervalLengthSum<AggregateFunctionIntervalLengthSumData>, documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
+    factory.registerFunction("intervalLengthSum", {createAggregateFunctionIntervalLengthSum<AggregateFunctionIntervalLengthSumData>, documentation});
 }
 
 }
