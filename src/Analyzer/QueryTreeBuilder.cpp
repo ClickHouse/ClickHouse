@@ -1,13 +1,23 @@
 #include <Interpreters/applyColumnsTransformer.h>
 #include <Analyzer/QueryTreeBuilder.h>
 
+#include <algorithm>
 #include <unordered_set>
 
 #include <Common/FieldVisitorToString.h>
 #include <Common/SettingSource.h>
 #include <Common/quoteString.h>
 
+#include <Common/checkStackSize.h>
+
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnConst.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/FieldToDataType.h>
+#include <Interpreters/castColumn.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
 #include <Parsers/ASTExpressionList.h>
@@ -66,6 +76,7 @@ namespace Setting
     extern const SettingsJoinStrictness join_default_strictness;
     extern const SettingsBool enable_order_by_all;
     extern const SettingsBool use_variant_as_common_type;
+    extern const SettingsBool allow_lossy_numeric_supertype;
     extern const SettingsString implicit_table_at_top_level;
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 max_parser_depth;
@@ -95,6 +106,66 @@ void throwIfQueryParameter(const ASTIdentifier & identifier)
 
     const auto & parameter = static_cast<const IAST &>(identifier).children.front()->as<ASTQueryParameter &>();
     throw Exception(ErrorCodes::UNKNOWN_QUERY_PARAMETER, "Query parameter {} was not set", backQuote(parameter.name));
+}
+
+/// Whether the type of a literal has a `Variant` inside: the elements of an array do not have a common type.
+bool containsVariant(const IDataType & type)
+{
+    if (typeid_cast<const DataTypeVariant *>(&type))
+        return true;
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
+        return containsVariant(*array_type->getNestedType());
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
+    {
+        const auto & elements = tuple_type->getElements();
+        return std::any_of(elements.begin(), elements.end(), [](const auto & element) { return containsVariant(*element); });
+    }
+    return false;
+}
+
+/// The type of a literal and its value as a column of one row. The elements of an array are put together as the `array` function
+/// does it: the type is the common type of the types of the elements, with `Variant` where there is none, and every element is
+/// cast to it. Inserting the `Field` of an array into a `Variant` would store an element in any alternative that accepts it,
+/// not in the one of its own type, and would not know `allow_lossy_numeric_supertype`.
+std::pair<DataTypePtr, ColumnPtr> buildLiteralColumn(const Field & value, bool allow_lossy_numeric_supertype)
+{
+    if (value.getType() != Field::Types::Array)
+    {
+        auto type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), value);
+        auto column = type->createColumn();
+        column->insert(convertFieldToTypeOrThrow(value, *type));
+        return {std::move(type), std::move(column)};
+    }
+
+    checkStackSize();
+
+    const auto & elements = value.safeGet<Array>();
+
+    std::vector<std::pair<DataTypePtr, ColumnPtr>> element_columns;
+    DataTypes element_types;
+    element_columns.reserve(elements.size());
+    element_types.reserve(elements.size());
+    for (const auto & element : elements)
+    {
+        element_columns.push_back(buildLiteralColumn(element, allow_lossy_numeric_supertype));
+        element_types.push_back(element_columns.back().first);
+    }
+
+    auto nested_type = getLeastSupertypeOrVariant(element_types, allow_lossy_numeric_supertype);
+
+    auto data = nested_type->createColumn();
+    data->reserve(elements.size());
+    for (const auto & [element_type, element_column] : element_columns)
+    {
+        ColumnPtr cast_column = element_type->equals(*nested_type)
+            ? element_column
+            : castColumn(ColumnWithTypeAndName{element_column, element_type, {}}, nested_type);
+        data->insertFrom(*cast_column->convertToFullColumnIfConst(), 0);
+    }
+
+    auto offsets = ColumnArray::ColumnOffsets::create();
+    offsets->getData().push_back(elements.size());
+    return {std::make_shared<DataTypeArray>(std::move(nested_type)), ColumnArray::create(std::move(data), std::move(offsets))};
 }
 
 /// Column names from the `name (col1, col2, ...)` alias list of a CTE/table expression
@@ -759,8 +830,19 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
     }
     else if (const auto * ast_literal = expression->as<ASTLiteral>())
     {
-        if (context->getSettingsRef()[Setting::use_variant_as_common_type])
-            result = std::make_shared<ConstantNode>(ast_literal->value, applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), ast_literal->value));
+        const auto & settings = context->getSettingsRef();
+        if (settings[Setting::use_variant_as_common_type])
+        {
+            auto type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), ast_literal->value);
+            if (ast_literal->value.getType() == Field::Types::Array && containsVariant(*type))
+            {
+                auto [literal_type, literal_column]
+                    = buildLiteralColumn(ast_literal->value, settings[Setting::allow_lossy_numeric_supertype]);
+                result = std::make_shared<ConstantNode>(ColumnConst::create(std::move(literal_column), 1), std::move(literal_type));
+            }
+            else
+                result = std::make_shared<ConstantNode>(ast_literal->value, std::move(type));
+        }
         else
             result = std::make_shared<ConstantNode>(ast_literal->value);
     }
