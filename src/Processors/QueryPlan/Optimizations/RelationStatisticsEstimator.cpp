@@ -1,7 +1,9 @@
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
+#include <base/arithmeticOverflow.h>
 #include <algorithm>
+#include <limits>
 
 #include <Core/Settings.h>
 #include <Interpreters/ActionsDAG.h>
@@ -27,6 +29,7 @@
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/SaveSubqueryResultToBufferStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/QueryPlan/UnionStep.h>
 #include <Storages/StorageMemory.h>
 #include <Storages/StorageValues.h>
 #include <Storages/IStorage.h>
@@ -808,6 +811,43 @@ RelationStats estimateRelationStatsUnderFilter(QueryPlan::Node & node, const Act
 
     if (const auto * reference = typeid_cast<const CommonSubplanReferenceStep *>(node.step.get()))
         return estimateRelationStatsUnderFilter(*reference->getSubplanReferenceRoot(), filter, options);
+
+    if (typeid_cast<const UnionStep *>(node.step.get()))
+    {
+        /// A union concatenates its inputs. If any input row count is unknown, the union's row count is unknown too.
+        RelationStats stats{.estimated_rows = 0, .table_name = {}, .rows_exact = true};
+        for (auto * child : node.children)
+        {
+            auto child_stats = estimateRelationStatsUnderFilter(*child, filter, options);
+            if (!stats.estimated_rows || !child_stats.estimated_rows)
+            {
+                stats.estimated_rows.reset();
+            }
+            else
+            {
+                UInt64 rows = 0;
+                /// The inputs can exceed `UInt64` together, for example when a limit estimates an otherwise unknown
+                /// source at its limit. A wrapped sum would make the union look smaller than its inputs and turn a
+                /// huge relation into the build side, so it saturates instead.
+                if (common::addOverflow(*stats.estimated_rows, *child_stats.estimated_rows, rows))
+                {
+                    rows = std::numeric_limits<UInt64>::max();
+                    stats.imprecise_estimate = true;
+                    stats.rows_exact = false;
+                }
+                stats.estimated_rows = rows;
+            }
+            stats.imprecise_estimate |= child_stats.imprecise_estimate;
+            stats.rows_exact &= child_stats.rows_exact;
+        }
+        if (!stats.estimated_rows)
+        {
+            stats.imprecise_estimate = true;
+            stats.rows_exact = false;
+            stats.source = RowEstimateSource::NoStatistics;
+        }
+        return stats;
+    }
 
     const auto kind = classifyUnaryStepStats(*node.step);
     /// Unsupported steps must stop before their children are visited: the result is unknown anyway.

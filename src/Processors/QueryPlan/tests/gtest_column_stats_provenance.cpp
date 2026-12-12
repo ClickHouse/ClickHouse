@@ -650,7 +650,7 @@ TEST(ColumnStatsProvenance, FilterAboveArrayJoinIsNotPushedBelowIt)
     }
 }
 
-TEST(ColumnStatsProvenance, DistinctFillingAndUnionAreUnsupportedBoundaries)
+TEST(ColumnStatsProvenance, DistinctAndFillingAreUnsupportedBoundaries)
 {
     const auto header = makeHeader();
 
@@ -660,7 +660,13 @@ TEST(ColumnStatsProvenance, DistinctFillingAndUnionAreUnsupportedBoundaries)
     auto fill_sort = sortByKey();
     fill_sort.front().with_fill = true;
     expectUnsupportedUnaryStepStopsBeforeChild(std::make_unique<FillingStep>(header, std::move(fill_sort), nullptr, false), header);
+}
 
+TEST(ColumnStatsProvenance, UnionSumsItsInputsAndPropagatesUnknown)
+{
+    const auto header = makeHeader();
+
+    /// A union concatenates its inputs, so it visits every one of them and adds their row counts.
     size_t left_visits = 0;
     size_t right_visits = 0;
     QueryPlan::Node left;
@@ -671,11 +677,27 @@ TEST(ColumnStatsProvenance, DistinctFillingAndUnionAreUnsupportedBoundaries)
     union_node.step = std::make_unique<UnionStep>(SharedHeaders{header, header});
     union_node.children = {&left, &right};
 
+    /// An input without an estimate leaves the union without one too.
     const auto union_result = estimateReadRowsCount(union_node);
     EXPECT_FALSE(union_result.estimated_rows.has_value());
+    EXPECT_FALSE(union_result.rows_exact);
     EXPECT_TRUE(union_result.column_stats.empty());
-    EXPECT_EQ(left_visits, 0);
-    EXPECT_EQ(right_visits, 0);
+    EXPECT_EQ(left_visits, 1);
+    EXPECT_EQ(right_visits, 1);
+
+    QueryPlan::Node one;
+    one.step = std::make_unique<TestSystemOneStep>(header);
+    QueryPlan::Node another;
+    another.step = std::make_unique<TestSystemOneStep>(header);
+    QueryPlan::Node known_union;
+    known_union.step = std::make_unique<UnionStep>(SharedHeaders{header, header});
+    known_union.children = {&one, &another};
+
+    const auto known_result = estimateReadRowsCount(known_union);
+    ASSERT_TRUE(known_result.estimated_rows.has_value());
+    EXPECT_EQ(*known_result.estimated_rows, 2);
+    EXPECT_TRUE(known_result.rows_exact);
+    EXPECT_TRUE(known_result.column_stats.empty());
 }
 
 TEST(ColumnStatsProvenance, TransformationsAppendToBothFactsIdempotently)
