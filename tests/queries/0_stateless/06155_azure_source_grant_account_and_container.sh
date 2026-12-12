@@ -31,8 +31,11 @@ CREATE USER $user;
 GRANT CREATE TEMPORARY TABLE ON *.* TO $user;
 GRANT BACKUP, SELECT ON $db.t TO $user;
 GRANT CREATE TABLE, INSERT ON $db.* TO $user;
+GRANT TABLE ENGINE ON MergeTree TO $user;
 GRANT READ, WRITE ON AZURE('$url/$container/$db/data/.*') TO $user;
 GRANT WRITE ON AZURE('$url/$container/$db/pct/%41/.*') TO $user;
+GRANT WRITE ON AZURE('$url/$container/$db/pw/[^1]*') TO $user;
+GRANT WRITE ON AZURE('$url/$container/$db/ren/a.csv') TO $user;
 GRANT READ ON AZURE('$db/old/.*') TO $user;
 "
 
@@ -65,10 +68,16 @@ echo "a filter of the blob path alone: $(check 'READ ON AZURE' "SELECT x FROM $(
 
 ${CLICKHOUSE_CLIENT} --user "$user" -q "INSERT INTO FUNCTION $(azure "$url" devstoreaccount1 "$container" "$db/pct/%41/{_partition_id}.csv") PARTITION BY x SELECT number FROM numbers(2)"
 echo "partitions with an escape in the path: $(${CLICKHOUSE_CLIENT} -q "SELECT arraySort(groupArray(x)) FROM (SELECT x FROM $(azure "$url" devstoreaccount1 "$container" "$db/pct/%41/0.csv") UNION ALL SELECT x FROM $(azure "$url" devstoreaccount1 "$container" "$db/pct/%41/1.csv"))")"
+echo "a partition outside the grant: $(check 'WRITE ON AZURE' "INSERT INTO FUNCTION $(azure "$url" devstoreaccount1 "$container" "$db/pw/{_partition_id}.csv") PARTITION BY x SELECT number FROM numbers(2)")"
+
+${CLICKHOUSE_CLIENT} --user "$user" -q "INSERT INTO FUNCTION $(azure "$url" devstoreaccount1 "$container" "$db/ren/a.csv") SELECT 1"
+echo "a renamed key outside the grant: $(check 'WRITE ON AZURE' "INSERT INTO FUNCTION $(azure "$url" devstoreaccount1 "$container" "$db/ren/a.csv") SETTINGS azure_truncate_on_insert = 0, azure_create_new_file_on_insert = 1 SELECT 1")"
 
 echo "backup: $(${CLICKHOUSE_CLIENT} --user "$user" -q "BACKUP TABLE $db.t TO AzureBlobStorage('$url', '$container', '$db/data/backup', 'devstoreaccount1', '$key')" | cut -f2)"
 echo "backup to another container: $(check 'WRITE ON AZURE' "BACKUP TABLE $db.t TO AzureBlobStorage('$url', 'other-$container', '$db/data/backup', 'devstoreaccount1', '$key')")"
-echo "restore from another container: $(check 'READ ON AZURE' "RESTORE TABLE $db.t AS $db.r FROM AzureBlobStorage('$url', 'other-$container', '$db/data/backup', 'devstoreaccount1', '$key')")"
+echo "restore: $(${CLICKHOUSE_CLIENT} --user "$user" -q "RESTORE TABLE $db.t AS $db.r FROM AzureBlobStorage('$url', '$container', '$db/data/backup', 'devstoreaccount1', '$key')" | cut -f2)"
+echo "restored rows: $(${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db.r")"
+echo "restore from another container: $(check 'READ ON AZURE' "RESTORE TABLE $db.t AS $db.r2 FROM AzureBlobStorage('$url', 'other-$container', '$db/data/backup', 'devstoreaccount1', '$key')")"
 
 # Each of these would match the filter on `$url/$container/$db/data/` if the container URL were not refused.
 echo "escaped dot segments in the account URL: $(check 'READ ON AZURE' "SELECT x FROM $(azure "$url/$container/$db/data/%2e%2e/%2e%2e/%2e%2e/%2e%2e/otheraccount" otheraccount c a.csv)")"
@@ -77,3 +86,7 @@ echo "empty segment in the container: $(check 'READ ON AZURE' "SELECT x FROM $(a
 echo "query in the account URL: $(check 'READ ON AZURE' "SELECT x FROM $(azure "$url?x=/$container/$db/data" devstoreaccount1 "$container" "$db/data/a.csv")")"
 echo "query in the container: $(check 'WRITE ON AZURE' "BACKUP TABLE $db.t TO AzureBlobStorage('$url', '$container/$db/data/x?y', 'a', 'devstoreaccount1', '$key')")"
 echo "fragment in the container: $(check 'READ ON AZURE' "SELECT x FROM $(azure "$url" devstoreaccount1 "$container/$db/data/x#y" a.csv)")"
+# `\\` in a string literal is one `\`.
+bs="\\\\"
+echo "backslash in the container: $(check 'READ ON AZURE' "SELECT x FROM $(azure "$url" devstoreaccount1 "$container/$db/data/..$bs..$bs..$bs..${bs}otheraccount${bs}c" a.csv)")"
+echo "backslash in the blob path: $(check 'READ ON AZURE' "SELECT x FROM $(azure "$url" devstoreaccount1 "$container" "$db/data/x$bs..$bs..${bs}a.csv")")"

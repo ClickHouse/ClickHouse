@@ -158,4 +158,11 @@ TEST(URIForAccessCheck, AzurePercentEscapes)
         "http://localhost:10000/devstoreaccount1/cont/data/%41/a.tsv");
 }
 
+/// A `\` can be resolved as a separator, so only the grant on the whole source passes.
+TEST(URIForAccessCheck, AzureBackslash)
+{
+    EXPECT_EQ(DB::ITableFunction::getAzureURIForAccessCheck("http://localhost:10000/devstoreaccount1/cont/data/..\\..\\x", "a.tsv"), "");
+    EXPECT_EQ(DB::ITableFunction::getAzureURIForAccessCheck("http://localhost:10000/devstoreaccount1/cont", "data/x\\..\\..\\a.tsv"), "");
+}
+
 #endif
