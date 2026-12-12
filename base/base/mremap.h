@@ -5,7 +5,8 @@
 #include <sys/mman.h>
 
 
-#ifdef MREMAP_MAYMOVE
+/// Cosmopolitan Libc defines the flags, but not the function.
+#if defined(MREMAP_MAYMOVE) && !defined(OS_COSMOPOLITAN)
     #define HAS_MREMAP 1
 #else
     #define HAS_MREMAP 0
@@ -35,7 +36,9 @@ void * mremap_fallback(
 
 
 #if !HAS_MREMAP
-    #define MREMAP_MAYMOVE 1
+    #if !defined(MREMAP_MAYMOVE)
+        #define MREMAP_MAYMOVE 1
+    #endif
 
     inline void * mremap(
         void * old_address,

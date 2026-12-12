@@ -60,8 +60,9 @@ private:
     void fillWordsFromBlock(const Block & block);
 
     /// Words are fetched asynchronously.
-    /// `clickhouse-local` runs the suggestion query in this thread, which needs more than macOS' 512 KiB `std::thread` stack.
-#if defined(OS_DARWIN)
+    /// `clickhouse-local` runs the suggestion query in this thread, which needs more than macOS' 512 KiB
+    /// (or the 80 KiB of Cosmopolitan Libc) `std::thread` stack.
+#if defined(OS_DARWIN) || defined(OS_COSMOPOLITAN)
     using LoadingThread = ThreadWithStackSize;
 #else
     using LoadingThread = std::thread;

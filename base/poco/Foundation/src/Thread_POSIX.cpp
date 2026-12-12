@@ -121,6 +121,8 @@ void ThreadImpl::setPriorityImpl(int prio)
 
 void ThreadImpl::setOSPriorityImpl(int prio, int policy)
 {
+	if (policy == POLICY_DEFAULT_IMPL)
+		policy = SCHED_OTHER;
 	if (prio != _pData->osPrio || policy != _pData->policy)
 	{
 		if (_pData->pRunnableTarget)
@@ -139,6 +141,8 @@ void ThreadImpl::setOSPriorityImpl(int prio, int policy)
 
 int ThreadImpl::getMinOSPriorityImpl(int policy)
 {
+	if (policy == POLICY_DEFAULT_IMPL)
+		policy = SCHED_OTHER;
 #if defined(POCO_THREAD_PRIORITY_MIN)
 	return POCO_THREAD_PRIORITY_MIN;
 #else
@@ -149,6 +153,8 @@ int ThreadImpl::getMinOSPriorityImpl(int policy)
 
 int ThreadImpl::getMaxOSPriorityImpl(int policy)
 {
+	if (policy == POLICY_DEFAULT_IMPL)
+		policy = SCHED_OTHER;
 #if defined(POCO_THREAD_PRIORITY_MAX)
 	return POCO_THREAD_PRIORITY_MAX;
 #else

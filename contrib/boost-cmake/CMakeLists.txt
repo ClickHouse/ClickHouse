@@ -123,6 +123,15 @@ if (ARCH_AARCH64)
             "${LIBRARY_DIR}/libs/context/src/asm/make_arm64_aapcs_elf_gas.S"
             "${LIBRARY_DIR}/libs/context/src/asm/ontop_arm64_aapcs_elf_gas.S"
         )
+        if (OS_COSMOPOLITAN)
+            # Cosmopolitan Libc keeps the thread pointer in `x28`, so a context switch must leave it alone:
+            # a new context has no value for it, and a fiber may be resumed in another thread.
+            # These sources go through the C preprocessor, and a store or a load of `xzr` changes no register.
+            set_source_files_properties (
+                "${LIBRARY_DIR}/libs/context/src/asm/jump_arm64_aapcs_elf_gas.S"
+                "${LIBRARY_DIR}/libs/context/src/asm/ontop_arm64_aapcs_elf_gas.S"
+                PROPERTIES COMPILE_DEFINITIONS "x28=xzr")
+        endif ()
     endif()
 elseif (ARCH_PPC64LE)
     set (SRCS_CONTEXT ${SRCS_CONTEXT}

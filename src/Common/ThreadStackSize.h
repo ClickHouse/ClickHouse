@@ -15,7 +15,10 @@ namespace DB
 ///
 /// To avoid this, on Darwin we explicitly request an 8 MiB stack, matching the usual Linux default.
 /// A value of 0 means "use the OS default" and is used on every other platform.
-#if defined(OS_DARWIN)
+///
+/// Cosmopolitan Libc is in the same position with an even smaller default: 80 KiB for every thread
+/// but the main one, so that `checkStackSize` refuses almost any query on a secondary thread.
+#if defined(OS_DARWIN) || defined(OS_COSMOPOLITAN)
 inline constexpr size_t DEFAULT_THREAD_STACK_SIZE = 8 * 1024 * 1024;
 #else
 inline constexpr size_t DEFAULT_THREAD_STACK_SIZE = 0;

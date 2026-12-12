@@ -254,6 +254,14 @@ std::string_view getFaultMemoryAccessType(int sig, const siginfo_t & info, [[may
 #endif
 }
 
+#if defined(OS_COSMOPOLITAN)
+/// The signal codes are not compile-time constants in Cosmopolitan Libc, so they cannot be the labels of a `switch`:
+/// one executable runs on several operating systems, and their codes differ.
+std::string getSignalCodeDescription(int, int si_code)
+{
+    return fmt::format("Signal code: {}.", si_code);
+}
+#else
 std::string getSignalCodeDescription(int sig, int si_code)
 {
     /// Signal codes that apply to all signals
@@ -435,6 +443,7 @@ std::string getSignalCodeDescription(int sig, int si_code)
             return "";
     }
 }
+#endif
 
 static void * getCallerAddress([[maybe_unused]] const ucontext_t & context)
 {
@@ -496,7 +505,24 @@ struct MainObjectBounds
 }
 #endif
 
-#if defined(__ELF__) && !defined(OS_FREEBSD)
+#if defined(OS_COSMOPOLITAN)
+/// Symbols of the linker scripts of Cosmopolitan Libc: the first byte of the image of the executable,
+/// and the one after its last byte. The ELF header is not always in the image there.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wreserved-identifier"
+extern "C" unsigned char __executable_start[];
+extern "C" unsigned char _end[];
+#pragma clang diagnostic pop
+
+namespace
+{
+/// The executable is linked at a fixed address: its addresses in memory are the ones in its file.
+MainObjectBounds getMainObjectBounds()
+{
+    return {.bias = 0, .begin = reinterpret_cast<uintptr_t>(__executable_start), .end = reinterpret_cast<uintptr_t>(_end)};
+}
+}
+#elif defined(__ELF__) && !defined(OS_FREEBSD)
 /// Defined by the linker at the runtime address of the executable's ELF header.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wreserved-identifier"
@@ -824,6 +850,38 @@ void StackTrace::forEachFrame(
 /// Windows reports faults through Structured Exception Handling and has neither
 /// `siginfo_t` nor `ucontext_t`; see the note in StackTrace.h. Capturing the current
 /// stack, below, stays available.
+#if defined(OS_COSMOPOLITAN)
+/// The unwinder cannot step over what Cosmopolitan Libc puts between the interrupted code and the signal handler: it has
+/// no unwind information. But everything is compiled with frame pointers there, the libc included, so the frame records
+/// are walked instead, starting from the registers of the interrupted code.
+static size_t captureByFramePointers(const ucontext_t & context, FramePointers & frame_pointers)
+{
+#if defined(__aarch64__)
+    uintptr_t frame = context.uc_mcontext.regs[29];
+#elif defined(__x86_64__)
+    uintptr_t frame = context.uc_mcontext.rbp;
+#endif
+
+    size_t size = 0;
+    frame_pointers[size++] = getCallerAddress(context);
+
+    while (frame && frame % sizeof(uintptr_t) == 0 && size < frame_pointers.size())
+    {
+        /// A frame record is the address of the record of the caller and the return address.
+        uintptr_t record[2];
+        memcpy(record, reinterpret_cast<const void *>(frame), sizeof(record));
+        if (!record[1])
+            break;
+        frame_pointers[size++] = reinterpret_cast<void *>(record[1]);
+        /// The stack grows down, so the record of the caller is above.
+        if (record[0] <= frame)
+            break;
+        frame = record[0];
+    }
+    return size;
+}
+#endif
+
 StackTrace::StackTrace(const ucontext_t & signal_context)
 {
     /// This variable from signal handler is not instrumented by Memory Sanitizer.
@@ -891,6 +949,8 @@ StackTrace::StackTrace(const ucontext_t & signal_context)
         size = 0;
 #elif defined(OS_DARWIN)
         size = backtrace(frame_pointers.data(), FRAMEPOINTER_CAPACITY);
+#elif defined(OS_COSMOPOLITAN)
+        size = captureByFramePointers(signal_context, frame_pointers);
 #else
         size = unw_backtrace(frame_pointers.data(), FRAMEPOINTER_CAPACITY);
 #endif

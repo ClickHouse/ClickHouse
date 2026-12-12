@@ -294,8 +294,9 @@ namespace Poco {
 void EnvironmentImpl::nodeIdImpl(NodeId& id)
 {
 	std::memset(&id, 0, sizeof(id));
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) || defined(__COSMOPOLITAN__)
 	// No networking and no ARP in a WebAssembly sandbox; leave the node id zeroed.
+	// Cosmopolitan Libc has no interface to the ARP table either.
 	return;
 #else
 	char name[MAXHOSTNAMELEN];

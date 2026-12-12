@@ -18,7 +18,12 @@
 ///    adjustments performed by adjtime(3).
 /// Emscripten defines `CLOCK_MONOTONIC_RAW` but `clock_gettime` returns EINVAL for it, so it
 /// cannot be the default there - see the note on `CLOCK_MONOTONIC_COARSE` in `base/time.h`.
-#if defined(CLOCK_MONOTONIC_RAW) && !defined(OS_WASM)
+///
+/// With Cosmopolitan Libc the clock identifiers are not constants: the program finds out their values
+/// when it starts, on the operating system where it runs. Not every one of them has the raw clock.
+#if defined(OS_COSMOPOLITAN)
+#    define STOPWATCH_DEFAULT_CLOCK CLOCK_MONOTONIC
+#elif defined(CLOCK_MONOTONIC_RAW) && !defined(OS_WASM)
 static constexpr clockid_t STOPWATCH_DEFAULT_CLOCK = CLOCK_MONOTONIC_RAW;
 #else
 static constexpr clockid_t STOPWATCH_DEFAULT_CLOCK = CLOCK_MONOTONIC;
@@ -31,7 +36,7 @@ UInt64 clock_gettime_ns(clockid_t clock_type = STOPWATCH_DEFAULT_CLOCK);
 /// You should use this if OS does not support CLOCK_MONOTONIC_RAW
 inline UInt64 clock_gettime_ns_adjusted(UInt64 prev_time, clockid_t clock_type = STOPWATCH_DEFAULT_CLOCK)
 {
-#ifdef CLOCK_MONOTONIC_RAW
+#if defined(CLOCK_MONOTONIC_RAW) && !defined(OS_COSMOPOLITAN)
     if (likely(clock_type == CLOCK_MONOTONIC_RAW))
         return clock_gettime_ns(clock_type);
 #endif

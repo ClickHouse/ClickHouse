@@ -3,6 +3,14 @@ set(ABSL_COMMON_INCLUDE_DIRS "${ABSL_ROOT_DIR}")
 
 set(CMAKE_CXX_STANDARD 17)
 
+if (OS_COSMOPOLITAN)
+    # Abseil decides that there is `mmap` from the name of the operating system, and Cosmopolitan Libc
+    # is none of those it knows. Without `mmap` it leaves out `LowLevelAlloc` and what is built on it,
+    # which `absl::Mutex` needs. `ABSL_HAVE_MMAP` cannot be set directly; this macro, meant for WASI, is
+    # the only switch for it, and Abseil looks at it nowhere else.
+    add_compile_definitions (_WASI_EMULATED_MMAN)
+endif ()
+
 # This is a minimized version of the function definition in CMake/AbseilHelpers.cmake
 
 #

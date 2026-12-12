@@ -55,7 +55,13 @@ public:
 
     enum Policy
     {
+#if defined(__COSMOPOLITAN__)
+        /// With Cosmopolitan Libc `SCHED_OTHER` is not a constant: its value depends on the operating
+        /// system the program runs on. The functions that take a policy replace this value by it.
+        POLICY_DEFAULT_IMPL = -1
+#else
         POLICY_DEFAULT_IMPL = SCHED_OTHER
+#endif
     };
 
     ThreadImpl();

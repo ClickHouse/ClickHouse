@@ -54,8 +54,14 @@ no_warning(missing-noreturn) # too aggressive with no clear benefit, see https:/
 # see contrib/musl/include/stdio.h) so that their address can be taken; any use of a
 # stream inside another macro (gtest death tests, fmt, ...) then trips
 # -Wdisabled-macro-expansion. The expansion is valid C, so under musl the warning is noise.
-if (USE_MUSL)
+if (USE_MUSL OR OS_COSMOPOLITAN)
     no_warning(disabled-macro-expansion)
+endif ()
+if (OS_COSMOPOLITAN)
+    # The headers of Cosmopolitan Libc define `__builtin_trap` as a macro with a statement expression,
+    # and do not look at the feature test macros, such as `_POSIX_C_SOURCE`, which the sources define.
+    no_warning(gnu-statement-expression-from-macro-expansion)
+    no_warning(unused-macros)
 endif ()
 # Hard-code knowledge of clang version-specific warnings rather than probing the compiler.
 # `lifetime-safety-*` were introduced in clang 23.

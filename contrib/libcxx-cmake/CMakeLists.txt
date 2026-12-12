@@ -115,6 +115,19 @@ if (OS_WINDOWS)
     target_compile_definitions(cxx PUBLIC -D_LIBCPP_HAS_THREAD_API_PTHREAD=1)
 endif ()
 
+if (OS_COSMOPOLITAN)
+    # libc++ recognizes its platform by macros such as `__linux__`, and Cosmopolitan Libc defines none
+    # of them: say what it would otherwise find out. PUBLIC for the same reason as on Windows above.
+    #
+    # Threads are pthreads, and the tables of `std::ctype<char>` are the ones of libc++.
+    target_compile_definitions(cxx PUBLIC -D_LIBCPP_HAS_THREAD_API_PTHREAD=1 -D_LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE)
+    # `std::chrono::steady_clock` is `clock_gettime(CLOCK_MONOTONIC)`: libc++ looks for `_POSIX_TIMERS`,
+    # which Cosmopolitan does not define (it has no `timer_create`).
+    target_compile_definitions(cxx PRIVATE -D_LIBCPP_HAS_CLOCK_GETTIME)
+    # The locale backend, see the header in this directory. It has to precede the headers of libc++.
+    target_include_directories(cxx SYSTEM BEFORE PUBLIC $<$<COMPILE_LANGUAGE:CXX>:$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/cosmopolitan>>)
+endif ()
+
 # Enable capturing stack traces for all exceptions.
 target_compile_definitions(cxx PUBLIC -DSTD_EXCEPTION_HAS_STACK_TRACE=1)
 

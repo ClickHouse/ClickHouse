@@ -106,8 +106,8 @@ static bool isClickHouseApp(std::string_view app_suffix, std::vector<char *> & a
 /// `USE_GPU` lifts it for the same reason `programs/main.cpp` does - the CUDA runtime reaches a
 /// device only by `dlopen`.
 ///
-/// Not on WebAssembly: see the comment in `programs/main.cpp`.
-#if !(defined(USE_MUSL) || USE_OPENSSL_FIPS || USE_GPU || defined(OS_WASM))
+/// Not on WebAssembly and not with Cosmopolitan Libc: see the comment in `programs/main.cpp`.
+#if !(defined(USE_MUSL) || USE_OPENSSL_FIPS || USE_GPU || defined(OS_WASM) || defined(OS_COSMOPOLITAN))
 /// Exported even under `-fvisibility=hidden`: otherwise libc would use its real `dlopen`.
 #pragma GCC visibility push(default)
 extern "C"

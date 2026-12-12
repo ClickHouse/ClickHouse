@@ -59,7 +59,13 @@
 // Define to desired default thread stack size
 // Zero means OS default
 #ifndef POCO_THREAD_STACK_SIZE
-#    define POCO_THREAD_STACK_SIZE 0
+#    if defined(__COSMOPOLITAN__)
+// The default thread stack of Cosmopolitan Libc is 80 KiB,
+// while the threads of the server that process connections need megabytes.
+#        define POCO_THREAD_STACK_SIZE (8 * 1024 * 1024)
+#    else
+#        define POCO_THREAD_STACK_SIZE 0
+#    endif
 #endif
 
 

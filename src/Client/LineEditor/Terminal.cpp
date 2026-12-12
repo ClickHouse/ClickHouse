@@ -109,7 +109,8 @@ DWORD timeUntil(std::chrono::steady_clock::time_point deadline, bool has_deadlin
 
 #else
 
-constexpr int READY_EVENTS = POLLIN | POLLHUP | POLLERR | POLLNVAL;
+/// Not `constexpr`: in Cosmopolitan Libc these are variables, their values depend on the operating system.
+const int READY_EVENTS = POLLIN | POLLHUP | POLLERR | POLLNVAL;
 
 /// The write end of the pipe of the terminal that is notified about a change of the window size.
 std::atomic<int> window_change_notification_fd{-1};

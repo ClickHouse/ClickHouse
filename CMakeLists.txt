@@ -483,7 +483,8 @@ endif()
 # under the 2 GiB reach of `R_X86_64_PC32`, which the extra prologues push over; the fuzzers are never
 # shipped, and Address Sanitizer reports stack buffer overflows earlier and in more detail than an abort.
 # The Rust crates get the same canaries (see contrib/corrosion-cmake).
-if (NOT ENABLE_FUZZING)
+# Cosmopolitan Libc has neither `__stack_chk_guard` nor `__stack_chk_fail`.
+if (NOT ENABLE_FUZZING AND NOT OS_COSMOPOLITAN)
     set (COMPILER_FLAGS "${COMPILER_FLAGS} -fstack-protector-strong")
     list (APPEND RUSTFLAGS_ADD "-Zstack-protector=strong")
 endif()
@@ -896,7 +897,9 @@ include(cmake/dbms_glob_sources.cmake)
 # compile without -fPIE. That only breaks with compilers that do not default to PIE
 # (clang with CLANG_DEFAULT_PIE_ON_LINUX=OFF, as configured by some distributions), because then the
 # non-relocatable objects of those libraries cannot be linked into the PIE executable.
-if (ARCH_AMD64 OR ARCH_AARCH64)
+#
+# Not with Cosmopolitan Libc: its executables are loaded at a fixed address.
+if ((ARCH_AMD64 OR ARCH_AARCH64) AND NOT OS_COSMOPOLITAN)
     set(ENABLE_POSITION_INDEPENDENT_BINARY 1)
 
     # -fPIE only makes the code relocatable; whether the executable itself is position independent is
@@ -930,6 +933,8 @@ elseif (OS_WINDOWS)
     include(cmake/windows/default_libs.cmake)
 elseif (OS_WASM)
     include(cmake/wasm/default_libs.cmake)
+elseif (OS_COSMOPOLITAN)
+    include(cmake/cosmopolitan/default_libs.cmake)
 endif ()
 
 link_libraries(global-group)
@@ -975,7 +980,8 @@ endif ()
 # Not on Darwin: ld64 does not accept '-z' options.
 # The native SunOS linker supports '-z now' but not '-z relro'; LLD supports both.
 # Not on Windows either: '-z' is an ELF concept, and the PE/COFF driver of lld rejects it outright.
-if (NOT OS_DARWIN AND NOT OS_WINDOWS)
+# Not with Cosmopolitan Libc: its loader does not apply RELRO (see cmake/cosmopolitan/default_libs.cmake).
+if (NOT OS_DARWIN AND NOT OS_WINDOWS AND NOT OS_COSMOPOLITAN)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,now")
     if (NOT LINKER_IS_SOLARIS)
         set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,relro")
@@ -986,13 +992,14 @@ endif ()
 # Not on Darwin (no '-z' options in ld64), not on WebAssembly (no ELF segments), and not on Windows
 # (the PE/COFF driver of lld rejects '-z').
 # The native SunOS linker does not support '-z separate-code'.
-if (NOT OS_DARWIN AND NOT OS_WASM AND NOT OS_WINDOWS AND NOT LINKER_IS_SOLARIS)
+# The layout of a Cosmopolitan executable is fixed by its linker script.
+if (NOT OS_DARWIN AND NOT OS_WASM AND NOT OS_WINDOWS AND NOT LINKER_IS_SOLARIS AND NOT OS_COSMOPOLITAN)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,separate-code")
 endif ()
 
 # Keep the stack non-executable even if an input object asks for an executable one (for GNU ld, an assembly source
 # without a `.note.GNU-stack` section does), and forbid loading the executable with `dlopen`. Same exclusions as above.
-if (NOT OS_DARWIN AND NOT OS_WASM AND NOT OS_WINDOWS AND NOT LINKER_IS_SOLARIS)
+if (NOT OS_DARWIN AND NOT OS_WASM AND NOT OS_WINDOWS AND NOT LINKER_IS_SOLARIS AND NOT OS_COSMOPOLITAN)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,noexecstack -Wl,-z,nodlopen")
 endif ()
 
@@ -1000,7 +1007,7 @@ endif ()
 # their own groups instead of next to their translation units all over `.text`. Startup then reads a few
 # hundred contiguous pages instead of thousands scattered over the binary, which matters most when the
 # binary is not in the page cache. Supported by lld and mold; same exclusions as above.
-if (NOT OS_DARWIN AND NOT OS_WASM AND NOT OS_WINDOWS)
+if (NOT OS_DARWIN AND NOT OS_WASM AND NOT OS_WINDOWS AND NOT OS_COSMOPOLITAN)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,keep-text-section-prefix")
 endif ()
 

@@ -59,6 +59,17 @@ elseif (CMAKE_SYSTEM_NAME MATCHES "Windows")
     # and claiming POSIX conformance on a platform that does not have it makes third-party
     # feature detection pick branches that then fail to link - OpenSSL, for instance,
     # switches `CRYPTO_aligned_alloc` to `posix_memalign`, which mingw-w64 does not provide.
+elseif (CMAKE_SYSTEM_NAME MATCHES "Cosmopolitan")
+    # Cosmopolitan Libc: one executable for Linux, macOS, Windows, FreeBSD, OpenBSD and NetBSD,
+    # see cmake/cosmopolitan/toolchain-common.cmake.
+    # This is for fun and not in CI, so expect it to be broken.
+    set (OS_COSMOPOLITAN 1)
+    add_definitions(-D OS_COSMOPOLITAN)
+    # Note: no `_GNU_SOURCE` and no `_COSMO_SOURCE` here. The headers of Cosmopolitan declare the
+    # extensions of BSD and GNU that this tree needs without them, `_COSMO_SOURCE` adds a lot of
+    # macros with plain names, and `_GNU_SOURCE` makes OpenSSL select the GNU `strerror_r`, which
+    # returns `char *` and which Cosmopolitan does not have. (Clang defines `_GNU_SOURCE` for C++
+    # itself.)
 elseif (CMAKE_SYSTEM_NAME MATCHES "Emscripten")
     # WebAssembly, through the Emscripten toolchain. Configure with `emcmake cmake ...`, which
     # sets CMAKE_SYSTEM_NAME and points CMAKE_TOOLCHAIN_FILE at Emscripten's own toolchain file.
@@ -276,6 +287,34 @@ if (CMAKE_CROSSCOMPILING)
         # (`src/Storages/Kafka/Clients`) waits with `poll` on a socket together with a pipe,
         # which Windows cannot do. The client is not compiled there, see `src/CMakeLists.txt`.
         set (ENABLE_KAFKA OFF CACHE INTERNAL "")
+    elseif (OS_COSMOPOLITAN)
+        # The program is one for every operating system, so it can use only what all of them have,
+        # and the libc is linked statically at a fixed address.
+        #
+        # `jemalloc` is configured at build time for one operating system, its page size and its
+        # virtual address bits. The allocator is the one of the libc.
+        set (ENABLE_JEMALLOC OFF CACHE INTERNAL "")
+        set (ENABLE_TCMALLOC OFF CACHE INTERNAL "")
+        # No Rust target for Cosmopolitan.
+        set (ENABLE_RUST OFF CACHE INTERNAL "")
+        set (ENABLE_DELTA_KERNEL_RS OFF CACHE INTERNAL "")
+        set (ENABLE_BLAKE3 OFF CACHE INTERNAL "")
+        # The JIT would have to generate code for the ABI of Cosmopolitan (a reserved register on
+        # aarch64, calls into the libc for thread-local storage on x86_64).
+        set (ENABLE_EMBEDDED_COMPILER OFF CACHE INTERNAL "")
+        set (ENABLE_DWARF_PARSER OFF CACHE INTERNAL "")
+        # Interfaces of the Linux kernel.
+        set (ENABLE_LIBURING OFF CACHE INTERNAL "")
+        set (ENABLE_NUMACTL OFF CACHE INTERNAL "")
+        set (ENABLE_RSEQ OFF CACHE INTERNAL "")
+        # `libfiu` injects failures through `dlsym` interposition.
+        set (ENABLE_LIBFIU OFF CACHE INTERNAL "")
+        # The math functions come from the libc.
+        set (ENABLE_LLVM_LIBC_MATH OFF CACHE INTERNAL "")
+        set (GLIBC_COMPATIBILITY OFF CACHE INTERNAL "")
+        # Hand-written assembly does not know about the reserved registers on aarch64, and does
+        # not go through the rewriting of thread-local storage accesses on x86_64.
+        set (OPENSSL_NO_ASM ON CACHE INTERNAL "")
     elseif (OS_SUNOS)
         # The SunOS toolchain supplies the cross compiler and sysroot.
     elseif (OS_WASM)

@@ -902,7 +902,9 @@ typedef uint64_t uintmax_t;
 #define HAVE_MKDIR 1
 
 /* Define to 1 if you have the `mkfifo' function. */
+#if !defined(__COSMOPOLITAN__)
 #define HAVE_MKFIFO 1
+#endif
 
 /* Define to 1 if you have the `mknod' function. */
 #define HAVE_MKNOD 1

@@ -417,8 +417,11 @@ static MainFunc getStandaloneKeeperApp(std::vector<char *> & argv)
 /// pulls it in), so the override would be a duplicate symbol at the link - and a sandbox
 /// cannot load libraries in the first place.
 ///
+/// Not with Cosmopolitan Libc: its own `dlopen` is the same kind of stub (it always returns null),
+/// so the override would be a duplicate symbol at the link.
+///
 /// Keep this guard identical to the one in `programs/keeper/keeper_main.cpp`.
-#if !(defined(USE_MUSL) || USE_OPENSSL_FIPS || USE_GPU || defined(OS_WASM))
+#if !(defined(USE_MUSL) || USE_OPENSSL_FIPS || USE_GPU || defined(OS_WASM) || defined(OS_COSMOPOLITAN))
 /// Exported even under `-fvisibility=hidden`: otherwise libc would use its real `dlopen`.
 #pragma GCC visibility push(default)
 extern "C"
