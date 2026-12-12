@@ -357,12 +357,14 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack);
 /// Register the applied `__applyFilter` conjuncts on the reading step at the top of the stack.
 void collectAppliedJoinRuntimeFilters(const Stack & stack);
 void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids);
+/// With stream_reads, rewrites only above StreamFromMergeTree scans; it runs after PREWHERE optimization.
 void processAndOptimizeTextIndexFunctions(
     const Stack & stack,
     QueryPlan::Nodes & nodes,
     bool direct_read_from_text_index,
     const FindSingleNodeRead & find_single_node_read,
-    const Optimization::ExtraSettings & settings);
+    const Optimization::ExtraSettings & settings,
+    bool stream_reads);
 void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 /// A full sorting without LIMIT or PARTITION BY merges all its streams in one thread, so a small read all of whose streams
 /// reach it keeps its default stream count.
