@@ -38,6 +38,9 @@ using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
 ///
 /// When `build_subquery_sets` is false and `unbuilt_subquery_sets` is not null, it receives the
 /// unbuilt sets, for a caller that plans a step to build them (see `addDelayedCreatingSetsStep`).
+///
+/// When `keep_functions_apart_from_input_columns` is true, a function named like an input column
+/// is computed from its arguments instead of reading that column.
 ActionsDAG analyzeExpressionToActionsDAG(
     const ASTPtr & expression_ast,
     const NamesAndTypesList & available_columns,
@@ -45,7 +48,8 @@ ActionsDAG analyzeExpressionToActionsDAG(
     bool add_aliases = false,
     bool project_result = true,
     bool build_subquery_sets = true,
-    std::vector<FutureSetFromSubqueryPtr> * unbuilt_subquery_sets = nullptr);
+    std::vector<FutureSetFromSubqueryPtr> * unbuilt_subquery_sets = nullptr,
+    bool keep_functions_apart_from_input_columns = false);
 
 /// Same but returns ExpressionActionsPtr (wraps ActionsDAG in ExpressionActions).
 ExpressionActionsPtr analyzeExpressionToActions(
