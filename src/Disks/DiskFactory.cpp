@@ -3,6 +3,7 @@
 
 #include <Common/Config/ConfigurationWithUsageTracking.h>
 #include <Common/ProxyConfigurationResolverProvider.h>
+#include <Common/logger_useful.h>
 #include <Interpreters/Context.h>
 
 #include <fmt/ranges.h>
@@ -14,6 +15,29 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_ELEMENT_IN_CONFIG;
+}
+
+namespace
+{
+
+void markObsoleteSettingsAsUsed(const auto & config, const auto & config_prefix, const auto & tracked_config)
+{
+    static constexpr std::string_view obsolete_settings[] = {
+        "wait_for_blob_removal",
+    };
+
+    for (const auto setting : obsolete_settings)
+    {
+        const auto key = config_prefix + "." + String(setting);
+
+        if (!config.has(key))
+            continue;
+
+        tracked_config.markAsUsed(key);
+        LOG_WARNING(getLogger("DiskFactory"), "The element `{}` is obsolete and has no effect", key);
+    }
+}
+
 }
 
 DiskFactory & DiskFactory::instance()
@@ -70,6 +94,8 @@ DiskPtr DiskFactory::create(
         tracked_config->markAsUsed(config_prefix + "._server_credentials_allowed");
         tracked_config->markAsUsed(config_prefix + "._azure_server_credentials_allowed");
     }
+
+    markObsoleteSettingsAsUsed(config, config_prefix, *tracked_config);
 
     const auto disk_type = tracked_config->getString(config_prefix + ".type", "local");
 
@@ -142,6 +168,8 @@ void DiskFactory::applyNewSettings(
         for (const auto & key : creation_usage.used)
             tracked_config->markAsUsed(key);
     }
+
+    markObsoleteSettingsAsUsed(config, config_prefix, *tracked_config);
 
     /// `type` is read by the factory, not by the disk itself.
     const auto disk_type = tracked_config->getString(config_prefix + ".type", "local");
