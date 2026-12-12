@@ -1,0 +1,10 @@
+big	1
+dim	1
+wide	4
+wide_small	1
+wide_probe	5
+group_by	5
+filter	9
+build_side	10
+build_side_no_row_store	2
+not_reordered	8

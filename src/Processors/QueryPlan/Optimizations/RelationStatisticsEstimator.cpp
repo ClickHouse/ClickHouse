@@ -3,7 +3,10 @@
 
 #include <algorithm>
 
+#include <Core/Block.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -20,6 +23,7 @@
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsUtils.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
@@ -40,6 +44,8 @@
 #include <Storages/MergeTree/StreamFromMergeTree.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
+#include <Common/StackWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
@@ -255,6 +261,69 @@ bool prunesNothingAtPlanTime(const ActionsDAG::Node * node)
         return std::ranges::any_of(node->children, prunesNothingAtPlanTime);
 
     return false;
+}
+
+/// The input columns of `step` whose statistics give its `required_outputs` in `estimateUnaryStepStats`.
+NameSet getRequiredInputColumns(const IQueryPlanStep & step, const NameSet & required_outputs)
+{
+    const ActionsDAG * actions = nullptr;
+    if (const auto * expression_step = typeid_cast<const ExpressionStep *>(&step))
+        actions = &expression_step->getExpression();
+    else if (const auto * filter_step = typeid_cast<const FilterStep *>(&step))
+        actions = &filter_step->getExpression();
+
+    if (actions)
+    {
+        /// The input an output is traced to by `traceActionsDAGLineage`, walked only for the required outputs.
+        NameSet required_inputs;
+        for (const auto * output : actions->getOutputs())
+        {
+            if (!required_outputs.contains(output->result_name))
+                continue;
+            const ActionsDAG::Node * node = output;
+            while (node->type != ActionsDAG::ActionType::INPUT && describeActionsDAGLineageHop(*node))
+                node = node->children.front();
+            if (node->type == ActionsDAG::ActionType::INPUT)
+                required_inputs.insert(node->result_name);
+        }
+        return required_inputs;
+    }
+
+    /// The estimated rows of an aggregation multiply the distinct counts of all its keys.
+    if (const auto * aggregating_step = typeid_cast<const AggregatingStep *>(&step))
+    {
+        const auto & keys = aggregating_step->getAggregatorParameters().keys;
+        return NameSet(keys.begin(), keys.end());
+    }
+    if (const auto * merging_aggregated_step = typeid_cast<const MergingAggregatedStep *>(&step))
+    {
+        const auto & keys = merging_aggregated_step->getParams().keys;
+        return NameSet(keys.begin(), keys.end());
+    }
+
+    /// The other steps keep the statistics of their input under the same names.
+    return required_outputs;
+}
+
+/// Inserts the names of `node` and of all nodes below it into `names`.
+void collectNodeNames(const ActionsDAG::Node * node, NameSet & names)
+{
+    if (!node)
+        return;
+
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    StackWithMemoryTracking<const ActionsDAG::Node *> nodes_to_visit;
+    nodes_to_visit.push(node);
+    while (!nodes_to_visit.empty())
+    {
+        const auto * current = nodes_to_visit.top();
+        nodes_to_visit.pop();
+        if (!visited.insert(current).second)
+            continue;
+        names.insert(current->result_name);
+        for (const auto * child : current->children)
+            nodes_to_visit.push(child);
+    }
 }
 
 /// The conditions on the rows of a read: the filter above it and the `PREWHERE`, as MergeTree estimates them, and the row policy.
@@ -621,7 +690,26 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
         const bool use_statistics = reading->getContext()->getSettingsRef()[Setting::use_statistics];
         if (use_statistics)
         {
-            if (auto estimator = reading->getConditionSelectivityEstimator(reading->getAllColumnNames(), analyzed_result))
+            const Names & read_columns = reading->getAllColumnNames();
+            Names statistics_columns;
+            if (options.required_columns)
+            {
+                NameSet condition_columns;
+                collectNodeNames(plan_time_filter, condition_columns);
+                collectNodeNames(prewhere_node, condition_columns);
+                for (const auto & column : read_columns)
+                    if (options.required_columns->contains(column) || condition_columns.contains(column))
+                        statistics_columns.push_back(column);
+            }
+
+            /// An empty list would load the statistics of every column of a part.
+            auto estimator
+                = reading->getConditionSelectivityEstimator(statistics_columns.empty() ? read_columns : statistics_columns, analyzed_result);
+            /// Without statistics of these columns, those of the other read columns still give the estimate of the rows.
+            if (!estimator && !statistics_columns.empty() && statistics_columns.size() < read_columns.size())
+                estimator = reading->getConditionSelectivityEstimator(read_columns, analyzed_result);
+
+            if (estimator)
             {
                 auto relation_profile = estimator->estimateRelationProfile(reading->getStorageMetadata(), plan_time_filter, prewhere_node);
                 RelationStats stats{
@@ -822,6 +910,13 @@ RelationStats estimateRelationStatsUnderFilter(QueryPlan::Node & node, const Act
         child_filter = static_cast<const ActionsDAG::Node *>(dag.tryFindInOutputs(filter_step->getFilterColumnName()));
     }
 
+    NameSet child_required_columns;
+    if (options.required_columns)
+    {
+        child_required_columns = getRequiredInputColumns(*node.step, *options.required_columns);
+        options.required_columns = &child_required_columns;
+    }
+
     auto input_stats = estimateRelationStatsUnderFilter(*node.children.front(), child_filter, options);
     auto stats = estimateUnaryStepStats(*node.step, std::move(input_stats));
     if (stats && kind == UnaryStepStatsKind::ArrayJoin && filter)
@@ -834,6 +929,15 @@ RelationStats estimateRelationStatsUnderFilter(QueryPlan::Node & node, const Act
 RelationStats estimateReadRowsCount(QueryPlan::Node & node, RelationStatsOptions options)
 {
     return estimateRelationStatsUnderFilter(node, /*filter=*/nullptr, options);
+}
+
+NameSet getStringColumnNames(const Block & header)
+{
+    NameSet names;
+    for (const auto & column : header)
+        if (isString(removeNullable(removeLowCardinality(column.type))))
+            names.insert(column.name);
+    return names;
 }
 }
 }
