@@ -59,6 +59,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ExpressionListParsers.h>
 
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
@@ -345,7 +346,8 @@ bool hasToHideLambdaArgument(
         /// `tryResolveIdentifierInParentScopes` does not look at aliases above a query boundary
         /// when `enable_global_with_statement` is disabled, so a binding there must not count either.
         if (current_scope->scope_node->getNodeType() == QueryTreeNodeType::QUERY
-            && !current_scope->context->getSettingsRef()[Setting::enable_global_with_statement])
+            && !current_scope->context->getSettingsRef()[Setting::enable_global_with_statement]
+            && !isAllSubqueryAlias(name))
             allow_to_check_aliases = false;
     }
 
@@ -1840,7 +1842,10 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierInParentScopes(const 
 
         if (!scope.context->getSettingsRef()[Setting::enable_global_with_statement])
         {
-            identifier_resolve_context.allow_to_check_aliases = false;
+            /// The right-hand side of `x = ALL (subquery)` is rewritten by the parser into an `IN` subquery which
+            /// refers to an alias of the enclosing query, see `isAllSubqueryAlias`. It is not a global `WITH`.
+            if (!isAllSubqueryAlias(identifier_lookup.identifier.getFullName()))
+                identifier_resolve_context.allow_to_check_aliases = false;
             identifier_resolve_context.allow_to_check_cte = false;
         }
     }
