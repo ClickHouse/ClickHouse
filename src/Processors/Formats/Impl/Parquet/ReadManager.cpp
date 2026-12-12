@@ -93,6 +93,7 @@ void ReadManager::init(
         reader.setFileFooter(Reader::readFileFooter(reader.prefetcher, reader.options.format.parquet.footer_read_size));
 
     row_groups_to_read = std::move(row_groups_to_read_);
+    reader.memory_fraction_per_reader = SharedResourcesExt::getMemoryFractionPerReader(*parser_shared_resources, 1.);
     reader.prefilterAndInitRowGroups(row_groups_to_read);
     reader.preparePrewhere();
 
@@ -378,6 +379,23 @@ void ReadManager::finishRowGroupStage(size_t row_group_idx, ReadStage stage, Mem
                         && !column.use_dictionary_filter && !column.decode_dictionary_early;
                     if (!column.decode_dictionary_for_top_k)
                         column.top_k_dictionary_page_prefetch.reset(&diff);
+                    /// The dictionary pages decoded early were admitted by `Reader::initColumnsCache` against the budget of
+                    /// a row group, but several row groups may be in this stage at the same time, and the pages are held
+                    /// until the column chunk is cleared. So they are also charged to the budget shared by all row groups of
+                    /// the reader; a page that does not fit is not read early, as if it had not been admitted.
+                    if (column.decode_dictionary_early && column.early_dictionary_page_reserved_bytes == 0)
+                    {
+                        const auto & meta = column.meta->meta_data;
+                        const size_t page_bytes = size_t(meta.data_page_offset - meta.dictionary_page_offset);
+                        const size_t before = reader.early_dictionary_page_bytes.fetch_add(page_bytes, std::memory_order_relaxed);
+                        if (page_bytes > reader.max_early_dictionary_bytes || before > reader.max_early_dictionary_bytes - page_bytes)
+                        {
+                            reader.early_dictionary_page_bytes.fetch_sub(page_bytes, std::memory_order_relaxed);
+                            column.decode_dictionary_early = false;
+                        }
+                        else
+                            column.early_dictionary_page_reserved_bytes = page_bytes;
+                    }
                     if (column.use_dictionary_filter || column.decode_dictionary_early || column.decode_dictionary_for_top_k)
                         add_tasks.push_back(Task {
                             .stage = ReadStage::Dictionary,
@@ -1200,6 +1218,12 @@ void ReadManager::scheduleTask(Task task, bool is_first_in_group, MemoryUsageDif
                 if (column.decode_dictionary_for_top_k && column.top_k_dictionary_page_prefetch)
                     reader.prefetcher.startPrefetchWithinLimit(
                         {&column.top_k_dictionary_page_prefetch}, &diff, std::numeric_limits<size_t>::max());
+                /// A dictionary decoded early is read before `PREWHERE`, and only because the dictionary pages of the row
+                /// group are small together, see `Reader::initColumnsCache`. Read only the page: `startPrefetch` would let
+                /// the read task take in the adjacent data pages, which may be much larger, while no row may need them.
+                else if (column.decode_dictionary_early && column.dictionary_page_prefetch)
+                    reader.prefetcher.startPrefetchWithinLimit(
+                        {&column.dictionary_page_prefetch}, &diff, std::numeric_limits<size_t>::max());
                 else
                     prefetches.push_back(&column.dictionary_page_prefetch);
                 break;
@@ -1375,6 +1399,18 @@ void ReadManager::runTask(Task task, bool last_in_batch, MemoryUsageDiff & diff)
                     /// `applyBloomAndDictionaryFilters` then treats it as a full scan, and the dictionary
                     /// is decoded later (throttled) on the data-read path if needed.
                     column.dictionary_reservation = pruningMemoryReservation(diff);
+                    /// A dictionary decoded only to bound the size of the strings is read before `PREWHERE`, even if no row
+                    /// that passes it needs the column, so its decoded size is also bounded by the small part of the memory
+                    /// limit of the query that the compressed pages of the row group are bounded by: a compressed page may
+                    /// expand a lot, and the watermark of the reader may be larger than the memory limit of the query. The budget
+                    /// is shared by all row groups of the reader, since several of them may be in this stage at the same time.
+                    /// When the dictionary filter or the TopN threshold needs the dictionary too, it is decoded for them as
+                    /// without the cache, so this budget is not applied.
+                    if (column.decode_dictionary_early && !column.use_dictionary_filter && !column.decode_dictionary_for_top_k)
+                    {
+                        column.dictionary_reservation.extra_memory = &reader.early_dictionary_decoded_bytes;
+                        column.dictionary_reservation.extra_limit = reader.max_early_dictionary_bytes;
+                    }
                     if (!reader.decodeDictionaryPage(
                             column, column_info, column.dictionary_reservation, &column.dictionary_reserved_bytes,
                             /*for_top_k_bound=*/ column.decode_dictionary_for_top_k))
@@ -1469,6 +1505,10 @@ void ReadManager::clearColumnChunk(ColumnChunk & column, MemoryUsageDiff & diff)
     column.dictionary_values.reset();
     column.dictionary_reservation.release(column.dictionary_reserved_bytes);
     column.dictionary_reserved_bytes = 0;
+    /// Same order for the compressed page of a dictionary decoded early.
+    column.dictionary_page_prefetch.reset(&diff);
+    reader.early_dictionary_page_bytes.fetch_sub(column.early_dictionary_page_reserved_bytes, std::memory_order_relaxed);
+    column.early_dictionary_page_reserved_bytes = 0;
     for (auto & page : column.data_pages)
         page.prefetch.reset(&diff);
     column.bloom_filter_header_prefetch.reset(&diff);
