@@ -1,0 +1,9 @@
+ARRAY JOIN
+dist	3	0
+dist	4	0
+JOIN
+dist	3	0	3
+dist	4	0	4
+type conversion
+dist	3	0
+dist	4	0
