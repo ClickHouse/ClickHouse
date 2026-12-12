@@ -71,13 +71,15 @@ void checkConnectedOnlyInsideGroup(const Processors & group)
     }
 }
 
-ExecutingProcessor & addRecord(Records & records, IProcessor * processor)
+ExecutingProcessor & addRecord(Records & records, Processors::iterator position)
 {
+    IProcessor * processor = position->get();
     auto [it, inserted] = records.try_emplace(processor);
     if (!inserted)
         Wyrd::abort("Processor {} was already added to pipeline", processor->getName());
 
     it->second.setProcessor(*processor);
+    it->second.position = position;
     return it->second;
 }
 
@@ -121,8 +123,8 @@ ExecutingPipeline::ExecutingPipeline(std::shared_ptr<Processors> processors_)
     Wyrd::setName(mutex, "pipeline.mutex");
     Wyrd::setName(cancel_reason, "pipeline.cancel_reason");
 
-    for (const auto & processor : *processors)
-        addRecord(records, processor.get());
+    for (auto position = processors->begin(); position != processors->end(); ++position)
+        addRecord(records, position);
 
     for (const auto & processor : *processors)
         connectPorts(records, records.at(processor.get()));
@@ -147,10 +149,8 @@ VectorWithMemoryTracking<ExecutingProcessor *> ExecutingPipeline::sinks()
 VectorWithMemoryTracking<ExecutingProcessor *> ExecutingPipeline::addProcessors(ExecutingProcessor & requester, const Processors & to_add)
 {
     VectorWithMemoryTracking<ExecutingProcessor *> added;
-    for (const auto & processor : to_add)
-        added.push_back(&addRecord(records, processor.get()));
-
-    processors->insert(processors->end(), to_add.begin(), to_add.end());
+    for (auto position = processors->insert(processors->end(), to_add.begin(), to_add.end()); position != processors->end(); ++position)
+        added.push_back(&addRecord(records, position));
 
     const auto reason = cancel_reason.load();
     if (reason != IProcessor::CancelReason::NotCancelled)
@@ -200,8 +200,8 @@ Processors ExecutingPipeline::removeReady()
             Wyrd::abort("Trying to remove not finished processor {}", processor->getName());
 
         disconnectPorts(*processor);
+        processors->erase(it->second.position);
         records.erase(it);
-        processors->remove(processor);
     }
 
     return ready;

@@ -34,6 +34,7 @@ struct ExecutingProcessor
     std::unique_lock<Wyrd::Mutex> lockRound();
 
     IProcessor * processor = nullptr;
+    Processors::iterator position;
     Wyrd::Mutex round_mutex;
     Wyrd::Atomic<Status> status = Status::Idle;
     RoundUpdates round_updates;
