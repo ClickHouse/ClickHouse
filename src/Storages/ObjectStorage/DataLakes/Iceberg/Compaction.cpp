@@ -298,7 +298,8 @@ static Plan getPlan(
                 log,
                 manifest_file,
                 static_cast<Int32>(current_schema_id),
-                initial_metadata_object->getValue<Int32>(Iceberg::f_format_version));
+                initial_metadata_object->getValue<Int32>(Iceberg::f_format_version),
+                Iceberg::tryGetPartitionSpecs(initial_metadata_object));
 
             ManifestFilePlan * new_data_manifest = nullptr;
             if (data_manifest_indexes.emplace(manifest_file.manifest_file_path, plan.data_manifests.size()).second)

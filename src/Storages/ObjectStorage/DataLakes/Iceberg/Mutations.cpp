@@ -784,7 +784,7 @@ static DeletionVectorPlan planDeletionVectors(
         const auto & manifest = manifest_list[manifest_index];
         auto files_handle = getManifestFileEntriesHandle(
             object_storage, persistent_table_components, context, log, manifest, current_schema_id,
-            metadata->getValue<Int32>(f_format_version));
+            metadata->getValue<Int32>(f_format_version), tryGetPartitionSpecs(metadata));
 
         for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
@@ -1358,7 +1358,8 @@ void validateSnapshotForMutation(
             log,
             manifest_list_entry,
             current_schema_id,
-            metadata->getValue<Int32>(f_format_version));
+            metadata->getValue<Int32>(f_format_version),
+            tryGetPartitionSpecs(metadata));
 
         for (const auto & file_entry : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {

@@ -1203,13 +1203,14 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     {
                         const auto schema_id = static_cast<Int32>(current_schema_id);
                         const auto table_format_version = metadata->getValue<Int32>(Iceberg::f_format_version);
+                        const auto table_partition_specs = Iceberg::tryGetPartitionSpecs(metadata);
                         const auto manifests_to_merge = compaction_searcher->getManifestsForMerge(
                             partition_key,
                             [&](const ManifestFileCacheKey & candidate)
                             {
                                 return Iceberg::readManifestIfMergeable(
-                                    candidate, partition_key, schema_id, table_format_version, write_format, persistent_table_components,
-                                    object_storage, context);
+                                    candidate, partition_key, schema_id, table_format_version, table_partition_specs, write_format,
+                                    persistent_table_components, object_storage, context);
                             });
                         Iceberg::mergeManifests(manifest, manifests_to_merge);
                         for (const auto & merged_manifest : manifests_to_merge)
