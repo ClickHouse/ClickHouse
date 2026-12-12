@@ -506,7 +506,8 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
     std::shared_ptr<const ActionsDAG> filter_dag_,
     Int32 table_snapshot_schema_id_,
     Int32 table_format_version_,
-    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope_)
+    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope_,
+    IcebergNameMappingPtr name_mapping_)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergManifestFileIteratorCreateMicroseconds);
 
@@ -597,19 +598,6 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
             manifest_schema_id = legacy_schema_scope->schema_id;
             manifest_schema_is_legacy = true;
         }
-        else if (legacy_schema_scope && legacy_schema_scope->needs_name_mapping)
-            throw Exception(
-                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                "Manifest file '{}' has no '{}' or '{}' in its Avro metadata and the table metadata has no '{}' for the snapshot {} "
-                "that added it. The legacy '{}' of the table metadata is not used for its data files, because '{}' names fields "
-                "differently from it: data files without field ids have to be read through the name mapping, which is not supported",
-                path_to_manifest_file_,
-                f_schema,
-                f_schema_id,
-                f_schema_id,
-                inherited_snapshot_id_,
-                f_schema,
-                f_name_mapping_default);
         else
             throw Exception(
                 ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
@@ -690,7 +678,8 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
         partition_record_fields_count,
         total_rows,
         std::move(filter_dag_),
-        table_snapshot_schema_id_));
+        table_snapshot_schema_id_,
+        std::move(name_mapping_)));
 }
 
 ManifestFileIterator::ManifestFileIterator(
@@ -713,7 +702,8 @@ ManifestFileIterator::ManifestFileIterator(
     size_t partition_record_fields_count_,
     size_t total_rows_,
     std::shared_ptr<const ActionsDAG> filter_dag_,
-    Int32 table_snapshot_schema_id_)
+    Int32 table_snapshot_schema_id_,
+    IcebergNameMappingPtr name_mapping_)
     : manifest_file_deserializer(std::move(manifest_file_deserializer_))
     , path_to_manifest_file(path_to_manifest_file_)
     , format_version(format_version_)
@@ -737,6 +727,7 @@ ManifestFileIterator::ManifestFileIterator(
     , equality_deletes_files_without_deleted(std::make_shared<std::vector<ProcessedManifestFileEntryPtr>>())
     , filter_dag(std::move(filter_dag_))
     , schema_processor_ptr(&schema_processor)
+    , name_mapping(std::move(name_mapping_))
 {
     if (!inherited_first_row_id_.has_value())
         return;
@@ -863,6 +854,20 @@ ProcessedManifestFileEntryPtr ManifestFileIterator::processRow(size_t row_index)
                 f_schema,
                 parsed_entry->file_path_key,
                 parsed_entry->file_format);
+        /// The mapping does not name the fields as the schema does, and only a Parquet file without field ids is matched
+        /// through the mapping: a file of another format would be matched by the names of the schema.
+        if (legacy_schema_scope->needs_name_mapping && file_format != "PARQUET")
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Manifest file '{}' has no '{}' in its Avro metadata, and the legacy '{}' of the table metadata is not used for "
+                "its data file '{}' of the format {}, because '{}' names fields differently from it: data files without field ids "
+                "have to be read through the name mapping, which is not supported for this format",
+                path_to_manifest_file,
+                f_schema,
+                f_schema,
+                parsed_entry->file_path_key,
+                parsed_entry->file_format,
+                f_name_mapping_default);
     }
     if (!schema_id_opt.has_value())
     {
@@ -980,6 +985,7 @@ const ManifestFilesPruner * ManifestFileIterator::getOrCreatePruner(Int32 schema
         filter_dag.get(),
         partition_key_description.get(),
         *common_partition_specification,
+        name_mapping.get(),
         context);
     return pruners_by_schema_id.emplace(schema_id, std::move(pruner)).first->second.get();
 }
