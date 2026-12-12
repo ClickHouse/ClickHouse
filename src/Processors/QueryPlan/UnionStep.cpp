@@ -124,6 +124,8 @@ QueryPipelineBuilderPtr UnionStep::updatePipeline(QueryPipelineBuilders pipeline
     }
 
     *pipeline = QueryPipelineBuilder::unitePipelines(std::move(pipelines), new_max_threads, &processors);
+    if (read_stream_count_was_reduced)
+        pipeline->setReadStreamCountWasReduced(true);
 
     /// The `max_streams_for_union_step*` cap only applies to steps built for SQL
     /// `UNION ALL` / `UNION DISTINCT`, and only while no downstream step relies on
@@ -185,6 +187,8 @@ void UnionStep::serialize(Serialization & ctx) const
     UInt8 flags = 0;
     if (allow_narrowing)
         flags |= 1;
+    if (read_stream_count_was_reduced)
+        flags |= 2;
     writeIntBinary(flags, ctx.out);
 }
 
@@ -195,12 +199,17 @@ QueryPlanStepPtr UnionStep::deserialize(Deserialization & ctx)
 
     UInt8 flags = 0;
     readIntBinary(flags, ctx.in);
-    return std::make_unique<UnionStep>(ctx.input_headers, /*max_threads_=*/0, /*allow_narrowing_=*/flags & 1);
+    auto step = std::make_unique<UnionStep>(ctx.input_headers, /*max_threads_=*/0, /*allow_narrowing_=*/flags & 1);
+    if (flags & 2)
+        step->markReadStreamCountReduced();
+    return step;
 }
 
 QueryPlanStepPtr UnionStep::clone() const
 {
-    return std::make_unique<UnionStep>(input_headers, max_threads, allow_narrowing);
+    auto step = std::make_unique<UnionStep>(input_headers, max_threads, allow_narrowing);
+    step->read_stream_count_was_reduced = read_stream_count_was_reduced;
+    return step;
 }
 
 void registerUnionStep(QueryPlanStepRegistry & registry);

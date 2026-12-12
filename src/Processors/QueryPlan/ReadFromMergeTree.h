@@ -372,11 +372,17 @@ public:
         bool skip_ranges_analysis,
         bool report_index_usage,
         bool stop_at_first_match,
+        bool allow_exact_count_optimization = true,
         /// The given ranges are already the result of the index analysis: keep them.
         bool index_analysis_already_done = false);
 
 
     AnalysisResultPtr selectRangesToRead(bool find_exact_ranges = false) const;
+    /// Collect speculative proofs after the caller has analyzed the ordinary read and checked its row limits.
+    /// These ranges can bridge gaps, so intersect them with the ordinary selection before using them.
+    /// Do not check execution row limits on this temporary analysis, report the index usage, or enable exact-count candidate policy.
+    AnalysisResultPtr selectRangesToReadForPredicateElimination() const;
+
     /// Analyze ranges only for an intermediate cardinality estimate, without enforcing row limits,
     /// memoizing the result or reporting the index usage. The executed read analyzes again after its final mode is known.
     /// `allow_query_condition_cache_ = false` also bypasses the query condition cache: an estimate runs
@@ -534,6 +540,23 @@ public:
     {
         return output_streams_limit ? std::min(output_streams_limit, requested_num_streams) : requested_num_streams;
     }
+    /// The number of output streams a default (unordered) read of the ranges of `result` creates: unlike
+    /// `getNumOutputStreams`, it takes into account the reduction of the number of streams for small reads.
+    [[nodiscard]] size_t estimateNumOutputStreams(const AnalysisResult & result) const;
+    /// Lower the number of output streams when another read shares the pipeline width with this one.
+    /// The internal width of an asynchronous read pool is kept.
+    void limitNumOutputStreams(size_t num_streams)
+    {
+        num_streams = std::max<size_t>(1, num_streams);
+        if (output_streams_limit)
+            output_streams_limit = std::min(output_streams_limit, num_streams);
+        else
+            requested_num_streams = std::min(requested_num_streams, num_streams);
+    }
+    /// Mark the pipeline of this read as built with a deliberately reduced number of streams, regardless of the
+    /// number of streams it creates. Used when this read replaces another read whose number of streams was reduced,
+    /// so that the downstream `AggregatingStep` does not expand the pipeline beyond the width of the original read.
+    void markReadStreamCountReduced() { read_stream_count_was_reduced = true; }
     bool isParallelReadingEnabled() const { return read_task_callback != std::nullopt; }
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
@@ -852,6 +875,8 @@ public:
     static std::unique_ptr<IQueryPlanStep> deserialize(Deserialization & ctx);
 
 private:
+    AnalysisResultPtr selectRangesToReadImpl(bool find_exact_ranges, bool allow_exact_count_optimization, bool check_row_limits) const;
+
     /// The name this read is coordinated under, which every replica must announce identically.
     String getParallelReplicasStreamId() const;
 
@@ -902,6 +927,8 @@ private:
 
     size_t requested_num_streams;
     size_t output_streams_limit = 0;
+    /// See `markReadStreamCountReduced`.
+    bool read_stream_count_was_reduced = false;
 
     /// Used for aggregation optimization (see DB::QueryPlanOptimizations::tryAggregateEachPartitionIndependently).
     bool output_each_partition_through_separate_port = false;
@@ -1022,6 +1049,22 @@ private:
     /// ports is a part of the plan: the JOIN above consumes exactly one port per layer and pairs the
     /// ports of its two sides positionally (see `QueryPipelineBuilder::joinPipelinesYShapedByShards`).
     size_t getNumStreamsWhenNothingToRead(const AnalysisResult & result) const;
+
+    struct DefaultReadStreams
+    {
+        size_t num_streams;
+        bool pool_cuts_tasks_of_exact_size;
+    };
+
+    /// Reduces `num_streams` of a default (unordered) read of `parts_with_ranges` when the read is small,
+    /// and lowers `min_marks_for_concurrent_read` to match the number of streams.
+    DefaultReadStreams adjustNumStreamsForDefaultRead(
+        const RangesInDataParts & parts_with_ranges,
+        const Names & column_names,
+        size_t num_streams,
+        size_t sum_marks,
+        const VectorWithMemoryTracking<size_t> & sum_marks_in_parts,
+        size_t & min_marks_for_concurrent_read) const;
 
     Pipe spreadMarkRangesAmongStreams(
         RangesInDataParts && parts_with_ranges,
