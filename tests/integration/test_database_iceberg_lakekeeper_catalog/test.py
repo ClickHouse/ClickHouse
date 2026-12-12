@@ -100,7 +100,7 @@ def started_cluster():
         cluster.add_instance(
             "node1",
             main_configs=[],
-            user_configs=[],
+            user_configs=["configs/named_collections_users.xml"],
             stay_alive=True,
             with_iceberg_catalog=True,
             extra_parameters={
@@ -456,6 +456,139 @@ def test_static_credentials_when_vended_credentials_disabled(started_cluster):
     assert result == "1\ta\n2\tb\n3\tc\n", f"unexpected result:\n{result}"
 
     node.query(f"DROP DATABASE IF EXISTS {db_name}")
+
+
+def test_s3_named_collection_credentials(started_cluster):
+    """The storage credentials are taken from an S3 named collection, the second argument of the engine."""
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_s3_collection_{uuid.uuid4().hex[:8]}"
+    namespace = (f"{test_ref}_namespace",)
+    table_name = f"{test_ref}_table"
+    catalog = load_catalog_impl(started_cluster)
+    catalog.create_namespace(namespace)
+
+    schema = Schema(
+        NestedField(field_id=1, name="id", field_type=DoubleType(), required=False),
+        NestedField(field_id=2, name="data", field_type=StringType(), required=False),
+    )
+    table = catalog.create_table(
+        namespace + (table_name,),
+        schema=schema,
+        properties={"write.metadata.compression-codec": "none"},
+    )
+    table.append(pa.Table.from_pandas(pd.DataFrame({"id": [1.0, 2.0, 3.0], "data": ["a", "b", "c"]})))
+
+    db_name = f"{test_ref}_db"
+    collection = f"{test_ref}_collection"
+    settings = {"allow_database_iceberg": 1}
+    create_database = (
+        f"CREATE DATABASE {db_name} ENGINE = DataLakeCatalog('{BASE_URL}', {collection}) "
+        "SETTINGS catalog_type = 'rest', warehouse = 'demo', storage_endpoint = 'http://minio1:9001/warehouse-rest'"
+    )
+
+    try:
+        # The collection with a wrong key: the read must fail, the vended credentials must not replace it.
+        node.query(
+            f"CREATE NAMED COLLECTION {collection} AS url = 'http://minio1:9001/warehouse-rest/', "
+            f"access_key_id = '{minio_access_key}', secret_access_key = 'wrong_secret_key'"
+        )
+        node.query(create_database, settings=settings)
+        with pytest.raises(Exception):
+            node.query(f"SELECT id, data FROM {db_name}.`{namespace[0]}.{table_name}` ORDER BY id")
+
+        # The key of the collection is changed, and the same database reads the data without being attached again.
+        node.query(f"ALTER NAMED COLLECTION {collection} SET secret_access_key = '{minio_secret_key}'")
+        result = node.query(f"SELECT id, data FROM {db_name}.`{namespace[0]}.{table_name}` ORDER BY id FORMAT TSV")
+        assert result == "1\ta\n2\tb\n3\tc\n", f"unexpected result:\n{result}"
+
+        # The query contains the name of the collection, and not the secret.
+        show_result = node.query(f"SHOW CREATE DATABASE {db_name}")
+        assert collection in show_result
+        assert minio_secret_key not in show_result
+
+        # The definition of a table does not contain the collection, so it can be shown and copied.
+        show_table = node.query(f"SHOW CREATE TABLE {db_name}.`{namespace[0]}.{table_name}`")
+        assert collection not in show_table
+        assert minio_secret_key not in show_table
+
+        # `CREATE TABLE ... AS` copies the definition of the table, and it must be a valid one.
+        copy_table = f"{test_ref}_copy"
+        try:
+            node.query(f"CREATE TABLE {copy_table} AS {db_name}.`{namespace[0]}.{table_name}`")
+        except QueryRuntimeException as e:
+            # The copy has no storage credentials, so it can fail to read the storage, but not to parse the definition.
+            assert "UNKNOWN_FORMAT" not in str(e), str(e)
+        finally:
+            node.query(f"DROP TABLE IF EXISTS {copy_table}")
+
+        # The database works after it is attached again.
+        node.query(f"DETACH DATABASE {db_name}")
+        node.query(f"ATTACH DATABASE {db_name}")
+        assert node.query(f"SELECT count() FROM {db_name}.`{namespace[0]}.{table_name}`") == "3\n"
+    finally:
+        node.query(f"DROP DATABASE IF EXISTS {db_name}")
+        node.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
+
+
+def test_s3_named_collection_credentials_rotation_with_compaction(started_cluster):
+    """A table with compaction is cached, and a key of the collection that is changed after a successful read applies as well."""
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_s3_collection_cached_{uuid.uuid4().hex[:8]}"
+    namespace = (f"{test_ref}_namespace",)
+    table_name = f"{test_ref}_table"
+    catalog = load_catalog_impl(started_cluster)
+    catalog.create_namespace(namespace)
+
+    schema = Schema(
+        NestedField(field_id=1, name="id", field_type=DoubleType(), required=False),
+        NestedField(field_id=2, name="data", field_type=StringType(), required=False),
+    )
+    table = catalog.create_table(
+        namespace + (table_name,),
+        schema=schema,
+        properties={"write.metadata.compression-codec": "none"},
+    )
+    table.append(pa.Table.from_pandas(pd.DataFrame({"id": [1.0, 2.0, 3.0], "data": ["a", "b", "c"]})))
+
+    db_name = f"{test_ref}_db"
+    collection = f"{test_ref}_collection"
+    full_table_name = f"{db_name}.`{namespace[0]}.{table_name}`"
+
+    try:
+        node.query(
+            f"CREATE NAMED COLLECTION {collection} AS url = 'http://minio1:9001/warehouse-rest/', "
+            f"access_key_id = '{minio_access_key}', secret_access_key = '{minio_secret_key}'"
+        )
+        node.query(
+            f"CREATE DATABASE {db_name} ENGINE = DataLakeCatalog('{BASE_URL}', {collection}) "
+            "SETTINGS catalog_type = 'rest', warehouse = 'demo', allow_experimental_iceberg_compaction = 1, "
+            "storage_endpoint = 'http://minio1:9001/warehouse-rest'",
+            settings={"allow_database_iceberg": 1},
+        )
+
+        read_data = f"SELECT sum(id) FROM {full_table_name}"
+        assert node.query(read_data) == "6\n"
+
+        # Move one character between the keys. Their concatenation stays the same, but the cached
+        # storage must be replaced. The appended file requires a new authenticated read.
+        node.query(
+            f"ALTER NAMED COLLECTION {collection} SET access_key_id = '{minio_access_key}{minio_secret_key[0]}', "
+            f"secret_access_key = '{minio_secret_key[1:]}'"
+        )
+        table.append(pa.Table.from_pandas(pd.DataFrame({"id": [4.0], "data": ["d"]})))
+        with pytest.raises(QueryRuntimeException, match="S3_ERROR"):
+            node.query(read_data)
+
+        node.query(
+            f"ALTER NAMED COLLECTION {collection} SET access_key_id = '{minio_access_key}', "
+            f"secret_access_key = '{minio_secret_key}'"
+        )
+        assert node.query(read_data) == "10\n"
+    finally:
+        node.query(f"DROP DATABASE IF EXISTS {db_name}")
+        node.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
 
 
 def test_create_without_engine_arguments_vended_credentials(started_cluster):
