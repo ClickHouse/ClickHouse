@@ -431,5 +431,23 @@ using AggregationMethodPreallocSerialized = AggregationMethodSerialized<TData, f
 template <typename TData>
 using AggregationMethodNullablePreallocSerialized = AggregationMethodSerialized<TData, true, true>;
 
+/// Whether the key columns of `Method` may come as `ColumnReplicated`. The lazy replication does not take a
+/// `LowCardinality` column, or a column of values of a fixed width of up to 8 bytes (see `isLazyReplicationUseful`).
+/// So the methods of such keys alone get no replicated keys from it: the methods of one number without NULLs, of
+/// keys of fixed width without NULLs that are packed into 64 bits or less, and of `LowCardinality` keys. The kernels
+/// that look a key up once for the rows of a block that share it (see `groupRowsOfReplicatedColumns`) are compiled
+/// for every method that takes them, so they are not compiled for these methods: if a key of them comes
+/// replicated all the same, the keys of its rows are looked up one by one.
+template <typename Method>
+constexpr bool aggregation_method_keys_may_be_replicated = true;
+template <typename FieldType, typename TData, bool consecutive_keys_optimization>
+constexpr bool aggregation_method_keys_may_be_replicated<
+    AggregationMethodOneNumber<FieldType, TData, consecutive_keys_optimization, /*nullable=*/ false>> = false;
+template <typename TData, bool has_nullable_keys, bool has_low_cardinality, bool consecutive_keys_optimization>
+constexpr bool aggregation_method_keys_may_be_replicated<
+    AggregationMethodKeysFixed<TData, has_nullable_keys, has_low_cardinality, consecutive_keys_optimization>>
+    = !has_low_cardinality && (has_nullable_keys || sizeof(typename TData::key_type) > 8);
+template <typename SingleColumnMethod>
+constexpr bool aggregation_method_keys_may_be_replicated<AggregationMethodSingleLowCardinalityColumn<SingleColumnMethod>> = false;
 
 }

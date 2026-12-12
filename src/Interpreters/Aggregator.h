@@ -51,6 +51,7 @@ class CompiledAggregateFunctionsHolder;
 struct MemoryTrackerSwitcher;
 class NativeWriter;
 struct OutputBlockColumns;
+struct ReplicatedRowsGroups;
 class PartitionedRecordBuffer;
 
 struct GroupingSetsParams
@@ -639,6 +640,8 @@ public:
         bool can_optimize_equal_keys_ranges = true;
         /// The only argument is a `LowCardinality` column whose used values are added once (aggregation without keys).
         bool has_low_cardinality_argument = false;
+        /// The only argument is a `ColumnReplicated` whose used values are added once (aggregation without keys).
+        bool has_replicated_argument = false;
         /// The arguments are copies of constants with this many rows, added repeatedly to cover the rows (aggregation without keys); 0 otherwise.
         size_t constant_argument_rows = 0;
     };
@@ -1058,6 +1061,34 @@ private:
         AggregateDataPtr overflow_row,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
+    /// Aggregates the rows of a block whose key columns are replicated with common indexes (see `groupRowsOfReplicatedColumns`):
+    /// `key_columns` hold the keys of the groups of rows, one row per group, and every key is looked up once for its group.
+    /// The aggregate functions get the rows of the block as usual, with the states of their groups.
+    /// Only for a method that `looksKeysUpByGroups`, and while the table takes new keys.
+    void executeImplByGroups(
+        AggregatedDataVariants & result,
+        const ReplicatedRowsGroups & groups,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
+
+    template <typename Method>
+    void executeImplByGroups(
+        Method & method,
+        Arena * aggregates_pool,
+        const ReplicatedRowsGroups & groups,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
+
+    /// Whether the method of the variant looks a key up once for the rows of a block that share it (see
+    /// `AggregationMethodOfKeyGroups`).
+    [[nodiscard]] static bool looksKeysUpByGroups(AggregatedDataVariants::Type type);
+
+    /// The kernels of the groups of rows are not compiled for the other methods. If one of them gets the groups, it
+    /// throws, out of line.
+    [[noreturn]] static void throwMethodTakesNoKeyGroups();
+
     /// The learning consume path of the adaptive aggregation, taken for a block that can push
     /// the table past the freeze threshold: aggregates like `executeImpl`, but in slices, and
     /// stops at the first row where the table stands at or past the threshold (the slicing
@@ -1254,6 +1285,29 @@ private:
         AdaptiveAggregationProducer & adaptive,
         bool all_keys_are_const,
         MemoryTracker * local_memory_tracker) const;
+
+    /// The frozen path of a lone `count` for a block whose key columns are replicated with common indexes
+    /// (see `groupRowsOfReplicatedColumns`): `key_columns` hold the keys of the groups of rows, one row per
+    /// group. Every key is looked up once: a key of the local table gets the rows of its group, and any
+    /// other key stages one record that counts them.
+    void executeFrozenCountOfGroups(
+        const Columns & columns,
+        const ReplicatedRowsGroups & groups,
+        AggregatedDataVariants & result,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveAggregationProducer & adaptive) const;
+
+    /// `rows_in_group` are the rows of the block in every group.
+    template <typename LocalMethod, typename SharedMethod>
+    void executeFrozenCountOfGroupsImpl(
+        LocalMethod & local_method,
+        std::type_identity<SharedMethod>,
+        const Columns & columns,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveAggregationProducer & adaptive,
+        const PaddedPODArray<UInt32> & rows_in_group) const;
 
     /// Stages a frozen block without the frozen kernel when every row misses: the probe is bypassed and the
     /// tails are closed. Only for a key-only aggregation or a lone `count` by a fixed-width key without a
