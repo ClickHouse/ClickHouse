@@ -5,6 +5,8 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Databases/IDatabase.h>
+#include <Functions/FunctionFactory.h>
+#include <Functions/IFunction.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDictionary.h>
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
@@ -562,6 +564,24 @@ std::vector<String> getNamedCollectionsReferencedByTableDefinition(const ASTCrea
             /// scalar literal into the configuration text: `NAME 123` resolves the collection `123`.
             else if (const auto * literal = pair->second->as<ASTLiteral>(); literal && literal->value.getType() != Field::Types::Array)
                 collection_names.push_back(convertFieldToString(literal->value));
+            /// Metadata written before 22.10 can keep a zero-argument function such as `currentDatabase()`,
+            /// which `buildConfigurationFromFunctionWithKeyValueArguments` still evaluates while the server
+            /// starts. Evaluate it the same way, so a failed startup load of such a dictionary still blocks
+            /// dropping the collection it resolves on the next startup. An unknown function makes the
+            /// definition unloadable, so it references no collection.
+            else if (const auto * function = pair->second->as<ASTFunction>())
+            {
+                auto global_context = Context::getGlobalContextInstance();
+                if (auto builder = FunctionFactory::instance().tryGet(function->name, global_context))
+                {
+                    auto function_base = builder->build({});
+                    function_base->prepare({});
+                    auto result = function_base->execute({}, function_base->getResultType(), 1, /* dry_run = */ false);
+                    Field value;
+                    result->get(0, value);
+                    collection_names.push_back(convertFieldToString(value));
+                }
+            }
         }
     }
 
