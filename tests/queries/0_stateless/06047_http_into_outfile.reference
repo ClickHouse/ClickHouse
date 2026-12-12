@@ -1,0 +1,128 @@
+--- format from the extension
+Content-Disposition: attachment; filename="n.csv"
+Content-Type: text/csv; charset=UTF-8; header=absent
+HTTP 200 OK
+X-ClickHouse-Format: CSV
+0
+1
+2
+--- only the base name, no file on the server
+Content-Disposition: attachment; filename="DB_x.tsv"
+Content-Type: text/tab-separated-values; charset=UTF-8
+HTTP 200 OK
+X-ClickHouse-Format: TSV
+1	a
+no file on the server
+--- compression from the extension
+Content-Disposition: attachment; filename="n.csv.gz"
+Content-Type: text/csv; charset=UTF-8; header=absent
+HTTP 200 OK
+X-ClickHouse-Format: CSV
+0
+1
+2
+--- COMPRESSION and LEVEL
+Content-Disposition: attachment; filename="n.csv"
+Content-Type: text/csv; charset=UTF-8; header=absent
+HTTP 200 OK
+X-ClickHouse-Format: CSV
+0
+1
+2
+--- TRUNCATE, APPEND, AND STDOUT
+1	2
+1	2
+1	2
+--- invalid LEVEL
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+--- FORMAT clause
+Content-Disposition: attachment; filename="x.csv"
+Content-Type: application/x-ndjson; charset=UTF-8
+HTTP 200 OK
+X-ClickHouse-Format: JSONEachRow
+{"x":1}
+--- X-ClickHouse-Format header
+Content-Disposition: attachment; filename="x.csv"
+Content-Type: text/tab-separated-values; charset=UTF-8
+HTTP 200 OK
+X-ClickHouse-Format: TSV
+1
+--- no extension, default_format
+Content-Disposition: attachment; filename="noext"
+Content-Type: text/csv; charset=UTF-8; header=absent
+HTTP 200 OK
+X-ClickHouse-Format: CSV
+1,"a"
+--- no extension
+Content-Disposition: attachment; filename="noext"
+Content-Type: text/tab-separated-values; charset=UTF-8
+HTTP 200 OK
+X-ClickHouse-Format: TabSeparated
+1	a
+--- framing requested in the URL
+Content-Disposition: attachment; filename="n.csv"
+Content-Type: text/csv; charset=UTF-8; header=absent
+HTTP 200 OK
+X-ClickHouse-Format: CSV
+0
+1
+2
+--- framing requested in the query
+Content-Disposition: attachment; filename="n.csv"
+Content-Type: text/csv; charset=UTF-8; header=absent
+HTTP 200 OK
+X-ClickHouse-Format: CSV
+0
+1
+2
+--- control characters and quotes in the file name
+Content-Disposition: attachment; filename="aX-Injected: 1.csv"
+Content-Type: text/csv; charset=UTF-8; header=absent
+HTTP 200 OK
+X-ClickHouse-Format: CSV
+1
+--- compression setting
+Content-Disposition: attachment; filename="x.csv.gz"
+Content-Type: text/csv; charset=UTF-8; header=absent
+HTTP 200 OK
+X-ClickHouse-Format: CSV
+0
+1
+2
+--- a failed query leaves no complete compressed file
+gzip -t exit code: 1
+--- the Web UI request
+Content-Disposition: attachment; filename="n.csv"
+Content-Type: text/csv; charset=UTF-8; header=absent
+HTTP 200 OK
+X-ClickHouse-Format: CSV
+0
+1
+2
+1
+--- the framed Web UI request
+Content-Disposition: attachment; filename="n.csv"
+Content-Type: text/csv; charset=UTF-8; header=absent
+HTTP 200 OK
+X-ClickHouse-Format: CSV
+0
+1
+2
+--- EXPLAIN AST: the explained statement owns the clause
+Content-Type: text/tab-separated-values; charset=UTF-8
+HTTP 200 OK
+X-ClickHouse-Format: TabSeparated
+Content-Disposition: attachment; filename="outer.csv"
+Content-Type: text/csv; charset=UTF-8; header=absent
+HTTP 200 OK
+X-ClickHouse-Format: CSV
+--- a file that fails after the first rows
+f.jsonl: curl exit code 18, last line __exception__
+f.json: curl exit code 18, last line __exception__
+--- the Web UI saves the file
+INTO OUTFILE is detected on run and on download: OK
+the result is saved as a file: OK
+a failed transfer is not saved: OK
+only an attachment is saved: OK
+the saved message restores as text: OK

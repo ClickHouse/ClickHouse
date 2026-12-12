@@ -116,7 +116,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -337,6 +337,27 @@ The format settings also work with other protocols, including the native client 
 `compression` is specific to HTTP response shaping and is consumed before query execution. Supply it through an HTTP URL parameter, a path extension, or a user profile. It is rejected in an in-query `SETTINGS` clause.
 
 Binary and compressed HTTP responses include a `Content-Disposition: attachment; filename=…` header. The filename is derived from the URL path, or uses `result.<format>.<compression>` when the path does not provide one.
+
+### Download a query result as a file {#into-outfile}
+
+A query with [`INTO OUTFILE`](/reference/statements/select/into-outfile) returns the file as the response. The server does not write a file. A query written for the command-line client can be pasted into a browser UI, and the browser downloads the result.
+
+- The response has a `Content-Disposition: attachment` header with the file name, without directories.
+- The format and the compression come from the file name, like in the command-line client.
+- The `FORMAT` clause and the `format` and `output_format` settings win over the file extension. `default_format` applies only to a file name without a known extension.
+- The response is never framed, even if `framing_output_format` is set.
+- If the query fails after the response starts, the transfer breaks. Discard the incomplete file.
+
+```bash
+curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
+zcat numbers.csv.gz
+```
+
+```response
+0
+1
+2
+```
 
 ### Use a path table with a query {#implicit-table}
 

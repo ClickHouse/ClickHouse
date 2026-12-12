@@ -399,7 +399,7 @@ The output stays in the standard `gzip` format and can be read by any decompress
 
 Possible values:
 
-- 0 or `auto` - the number of CPU cores (default). For `INTO OUTFILE`, which `clickhouse-client` and `clickhouse-local` compress themselves, it is the number of CPU cores of the client machine.
+- 0 or `auto` - the number of CPU cores (default). For `INTO OUTFILE`, which `clickhouse-client` and `clickhouse-local` compress themselves, it is the number of CPU cores of the client machine. Over HTTP, the server compresses the `INTO OUTFILE` file.
 - 1 - single-threaded compression.
 - Positive integer greater than 1 - compress on up to this many threads.
 
@@ -3312,6 +3312,8 @@ Anything a query enables only through its own `SETTINGS` clause - a framing form
 The same late-discovery caveat applies to `send_logs_source_regexp`: the log queue filters entries by source at the moment each entry is captured, so a regexp set only in the query's own `SETTINGS` clause takes effect from query execution onwards. The `log` packets of the parse, plan, and analysis phase are filtered by the session or URL value of the setting (they are unfiltered when it is not set there), so they may include sources that do not match the query-level regexp; conversely, entries dropped by a narrower session or URL regexp are not recovered by a broader query-level one. Set `send_logs_source_regexp` on the session or the URL to filter the whole query lifecycle.
 
 The setting currently applies to the HTTP protocol and is ignored for other interfaces.
+
+A query with `INTO OUTFILE` is never framed: its response is the file.
 
 Possible values:
 

@@ -11902,7 +11902,12 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     /// query text. Empty unless the run is a single statement the settings apply to (see
     /// `resolveShapeForRun`), so a multi-statement run never pushes one statement's shape onto the
     /// others.
-    url += shape_params;
+    ///
+    /// A query with `INTO OUTFILE` returns the file it names, its format inferred from the file name,
+    /// so it is sent without the result shape, the extremes, the page's framing and `default_format`,
+    /// and its result is saved as that file instead of being rendered (see below).
+    const into_outfile = await detectIntoOutfile(query);
+    if (!into_outfile) url += shape_params;
 
     for (const [name, value] of Object.entries(paramValuesSnapshot))
     {
@@ -11917,7 +11922,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     /// page's own `EventStream` request (losing the streamed logs and metrics).
     const explicit_format = await detectExplicitFormat(query);
     const default_format_applies = !explicit_format;
-    if (default_format_applies) url += '&extremes=1';
+    if (default_format_applies && !into_outfile) url += '&extremes=1';
 
     /// The `Chart` format draws a picture of a fixed size in pixels. Ask for the width of the result
     /// area, so the picture is drawn for this window, with the text and the lines of their natural
@@ -11961,7 +11966,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     /// `SELECT 'framing_output_format = None'` - is not mistaken for a real setting and does not
     /// change how the request is framed.
     const { user_framing, user_disables_framing, user_sets_session_framing, has_ambiguous_post_format_settings } = await detectFramingSetting(query);
-    let use_framing = !user_framing && !(explicit_format && explicit_format.toLowerCase() === 'jsoncompactcolumns');
+    let use_framing = !into_outfile && !user_framing && !(explicit_format && explicit_format.toLowerCase() === 'jsoncompactcolumns');
     /// The framed and the plain request ask for different default formats: the server rejects the
     /// in-band-progress `default_format` under framing (progress arrives as separate `progress`
     /// packets instead), so the framed request uses `framed_default_format` and the table renderer
@@ -11975,7 +11980,8 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     /// compatibility retry after a framing rejection, and the raw rendering - would receive a packet
     /// stream instead. A query-level `SETTINGS framing_output_format = ...` clause is applied after
     /// the URL parameters, so a query that intentionally chooses a framing still overrides this.
-    url += '&framing_output_format=None&default_format=' + (user_framing ? framed_default_format : default_format);
+    if (into_outfile) url += '&framing_output_format=None';
+    else url += '&framing_output_format=None&default_format=' + (user_framing ? framed_default_format : default_format);
 
     targetResultEl.queryText = query;
 
@@ -12035,7 +12041,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
         {
             throw new Error("This page cannot safely determine whether SETTINGS after an INSERT FORMAT clause is SQL or inline data. Put the settings before FORMAT, or remove the ambiguous SETTINGS row.");
         }
-        if (user_disables_framing)
+        if (user_disables_framing && !into_outfile)
         {
             throw new Error("This page requires framing to render results; it cannot run a query that sets framing_output_format = 'None' - or to a value it cannot know upfront (DEFAULT, or a query-parameter placeholder like {fmt:String}).");
         }
@@ -12298,6 +12304,46 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             }
 
             return { format, exception_tag, reply, display_error, plain_http_each_row_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
+        } else if (into_outfile && /^\s*attachment\b/i.test(response.headers.get('Content-Disposition') ?? '')) {
+            /// Only the server knows whether the response is the file: in `EXPLAIN AST`, the explained
+            /// statement can own the clause, and then the result is shown below as usual.
+            /// Save the file under the name the server sends in `Content-Disposition`. `fetch`
+            /// exposes a header value as a Latin-1 byte string, so the name is decoded as UTF-8.
+            /// Only the message is kept in the result, so a history or tab restore never downloads again.
+            is_raw = true;
+            /// A query that fails after the body started breaks the transfer after an `__exception__`
+            /// marker (the server never writes the exception into the file): then nothing is saved.
+            const chunks = [];
+            let stream_exception = null;
+            const reader = response.body.getReader();
+            try {
+                for (;;) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    chunks.push(value);
+                }
+            } catch (e) {
+                if (!(e instanceof TypeError)) throw e;
+                const marker = parseExceptionMarker(await new Blob(chunks).slice(-INBAND_TAIL_LIMIT).text(), exception_tag);
+                if (marker === null) throw e;
+                stream_exception = marker.message;
+            }
+            if (posted_request_num != tab.reqNum) { return { cancelled: true }; }
+            if (stream_exception !== null) {
+                targetResultEl.renderError(stream_exception);
+                display_error = stream_exception;
+                return { format, exception_tag, reply, display_error, response_ok: false, is_table: false, is_raw: false, is_chart: false, is_image: false, is_error: true };
+            }
+            const blob = new Blob(chunks, { type: content_type });
+            const disposition = /filename="([^"]*)"/.exec(response.headers.get('Content-Disposition') ?? '');
+            const name = disposition && disposition[1] !== ''
+                ? new TextDecoder().decode(Uint8Array.from(disposition[1], c => c.charCodeAt(0)))
+                : 'result';
+            downloadBlob(name, blob);
+            reply = `Saved the result to ${name} (${blob.size} bytes).`;
+            /// The reply is this message, not the file: without a format, every restore shows it as text.
+            format = null;
+            targetResultEl.updateRaw(reply);
         } else if ((content_type.startsWith('image/') || image_mime) && !content_type.startsWith('text/event-stream')) {
             /// A non-framed image response: the whole body is the image. (A framed image response is
             /// an event stream and is handled below, where the base64 payload is decoded to bytes.)
@@ -16295,7 +16341,12 @@ function parseTabsMarkdown(text) {
 
 /// Hand `text` to the browser as a downloaded attachment.
 function downloadTextFile(name, text) {
-    const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+    downloadBlob(name, new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+}
+
+/// Hand `blob` to the browser as a downloaded file named `name`.
+function downloadBlob(name, blob) {
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
     link.download = name;
@@ -18842,8 +18893,8 @@ function fallbackTokenize(text)
     return tokens;
 }
 
-/// `tokenizeOrNull` for the two detectors whose answer changes the request shape
-/// (`detectFramingSetting`, `detectExplicitFormatClause`): when the lexer cannot produce a token
+/// `tokenizeOrNull` for the detectors whose answer changes the request shape
+/// (`detectFramingSetting`, `detectExplicitFormatClause`, `detectIntoOutfile`): when the lexer cannot produce a token
 /// list, the same walk runs over `fallbackTokenize`'s tokens instead of a divergent text-match
 /// heuristic.
 async function tokenizeWithFallback(text)
@@ -19292,6 +19343,33 @@ async function detectExplicitFormatClause(query)
 async function detectExplicitFormat(query)
 {
     return (await detectExplicitFormatClause(query))?.name ?? null;
+}
+
+/// Whether the query has a real `INTO OUTFILE 'file'` clause: a `BareWord` `into` at bracket depth 0,
+/// immediately followed by a `BareWord` `outfile` and a string literal or a heredoc (the parser's shape;
+/// `INSERT INTO outfile VALUES ...` has no string literal there). Over HTTP the result of such a query
+/// is usually the file, so `postImpl` requests it as one and saves it when the server sends an
+/// attachment. Regression coverage lives in
+/// `src/Parsers/tests/gtest_play_detect_explicit_format.cpp`; keep the two in sync.
+async function detectIntoOutfile(query)
+{
+    const raw_tokens = await tokenizeWithFallback(query);
+    const tokens = tokensBeforeInlineInsertPayload(raw_tokens.filter(t => t.significant));
+    let depth = 0;
+    for (let i = 0; i + 2 < tokens.length; ++i) {
+        const t = tokens[i];
+        if (OPENING_BRACKETS.has(t.type)) {
+            ++depth;
+        } else if (CLOSING_BRACKETS.has(t.type)) {
+            if (depth > 0) --depth;
+        } else if (depth === 0
+            && t.type === TT.BareWord && t.token.toLowerCase() === 'into'
+            && tokens[i + 1].type === TT.BareWord && tokens[i + 1].token.toLowerCase() === 'outfile'
+            && (tokens[i + 2].type === TT.StringLiteral || tokens[i + 2].type === TT.HereDoc)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /// Regression coverage for this function lives in
@@ -22511,6 +22589,13 @@ document.getElementById('download-button').addEventListener('click', async funct
     const { user_framing, user_sets_session_framing } = await detectFramingSetting(query);
     if (user_framing || user_sets_session_framing) {
         alert(`This query chooses its own framing_output_format, which overrides the download format, so the downloaded file would contain framing packets instead of ${format}. Remove the framing_output_format setting from the query to download the result as ${format}.`);
+        return;
+    }
+
+    /// The result of an `INTO OUTFILE` query is the file it names, in the format of its file name,
+    /// which wins over the download's `default_format`, so the file would be mislabeled.
+    if (await detectIntoOutfile(query)) {
+        alert(`This query writes its result INTO OUTFILE, in the format of that file name rather than ${format}. Run the query to save that file, or remove the INTO OUTFILE clause to download the result as ${format}.`);
         return;
     }
 

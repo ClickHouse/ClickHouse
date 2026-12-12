@@ -1368,7 +1368,7 @@ void HTTPHandler::processQuery(
         if (details.query_cache_entry_expires_at)
             response.add("Expires", std::format("{:%a, %d %b %Y %H:%M:%S} GMT", *details.query_cache_entry_expires_at));
 
-        /// Set Content-Disposition: attachment for binary/compressed responses, unless the handler
+        /// Set Content-Disposition: attachment for `INTO OUTFILE`, binary and compressed responses, unless the handler
         /// already configured a `Content-Disposition` header. A `predefined_query_handler` /
         /// `dynamic_query_handler` may set `Content-Disposition: inline` or a fixed filename via
         /// `http_response_headers`; that explicit contract must win over the automatic attachment,
@@ -1386,10 +1386,24 @@ void HTTPHandler::processQuery(
                 }
         bool response_is_binary = details.format && isBinaryOutputFormat(*details.format);
         bool response_is_compressed = !disposition_compression.empty();
-        if (!content_disposition_configured && (response_is_binary || response_is_compressed))
+        String out_file_name;
+        if (details.out_file)
+        {
+            out_file_name = *details.out_file;
+            if (size_t last_separator = out_file_name.find_last_of("/\\"); last_separator != String::npos)
+                out_file_name = out_file_name.substr(last_separator + 1);
+        }
+        if (!content_disposition_configured && (details.out_file || response_is_binary || response_is_compressed))
         {
             String filename;
-            if (!disposition_format_override.empty())
+            if (!out_file_name.empty())
+            {
+                /// The `INTO OUTFILE` name describes the file before the response compression.
+                filename = out_file_name;
+                if (response_is_compressed)
+                    filename += "." + disposition_compression;
+            }
+            else if (!disposition_format_override.empty())
             {
                 /// An explicit `output_format` / `format` override supersedes the path's format
                 /// extension; rebuild from the path table name (or `result`) + the override format.
@@ -1449,7 +1463,7 @@ void HTTPHandler::processQuery(
             safe.reserve(filename.size());
             for (char c : filename)
             {
-                if (isControlASCII(static_cast<unsigned char>(c)) || c == '"' || c == '\\' || c == '/')
+                if (isControlOrDeleteASCII(c) || c == '"' || c == '\\' || c == '/')
                     continue;
                 safe += c;
             }
@@ -1860,7 +1874,7 @@ void HTTPHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse 
         thread_trace_context->root_span.addAttribute("http.method", request.getMethod());
 
         response.setContentType("text/plain; charset=UTF-8");
-        response.add("Access-Control-Expose-Headers", "X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag");
+        response.add("Access-Control-Expose-Headers", "X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition");
         response.set("X-ClickHouse-Server-Display-Name", server_display_name);
 
         if (!request.get("Origin", "").empty())
