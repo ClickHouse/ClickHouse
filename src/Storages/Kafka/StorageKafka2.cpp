@@ -1199,6 +1199,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
             retry_batch = retry;
             ProfileEvents::increment(ProfileEvents::KafkaMessagesRead);
             new_rows = executor.execute(*buf);
+            consumer.addNumMessagesSkipped(executor.getLastNumSkippedRowsWithErrors());
         }
 
         if (new_rows || is_dead_letter)
