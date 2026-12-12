@@ -354,15 +354,19 @@ def _setting_value_end(s, start):
 
 SETTING_NAME = re.compile(r"\w+")
 
-CREATE_TABLE = re.compile(r"CREATE (?:OR REPLACE )?(?:TEMPORARY )?TABLE ")
+CREATE_TABLE = re.compile(r"(?:CREATE (?:OR REPLACE )?(?:TEMPORARY )?|REPLACE )TABLE ")
 
 
 def _fills_table(query):
     """Whether a statement in the canonical one-line format runs a query that writes
-    rows into a table: an `INSERT`, or a `CREATE TABLE ... AS SELECT`."""
+    rows into a table: an `INSERT`, or a `CREATE TABLE ... AS` with a query after
+    the `AS` (`AS SELECT`, `AS WITH`, `AS (SELECT ...)`), not a table or a table function."""
     if query.startswith("INSERT INTO "):
         return True
-    return bool(CREATE_TABLE.match(query)) and any(_find_keyword(query, keyword) != -1 for keyword in ("AS SELECT", "AS WITH"))
+    if not CREATE_TABLE.match(query):
+        return False
+    position = _find_keyword(query, "AS")
+    return position != -1 and query.startswith(("SELECT ", "WITH ", "("), position + len("AS "))
 
 
 def rewrite_setup_settings(query, binary):
