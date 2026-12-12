@@ -420,7 +420,7 @@ bool canPushFilterIntoSubquery(const QueryTreeNodePtr & subquery, size_t column_
 /// Whether the projection column `column_index` of the resolved subquery of a CTE is not calculated when the subquery
 /// is inlined and no reference uses the column. A key of the aggregation or a column of `SELECT DISTINCT` determines
 /// the rows of the subquery, so it is calculated anyway, e.g. for `SELECT count() FROM cte`.
-bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_index)
+bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_index, const VectorWithMemoryTracking<bool> & is_column_used)
 {
     if (const auto * union_node = subquery->as<UnionNode>())
     {
@@ -428,7 +428,7 @@ bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_i
             return false;
 
         for (const auto & query : union_node->getQueries().getNodes())
-            if (canPruneColumnOfSubquery(query, column_index))
+            if (canPruneColumnOfSubquery(query, column_index, is_column_used))
                 return true;
         return false;
     }
@@ -462,9 +462,10 @@ bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_i
                 return false;
     }
 
-    /// The column is calculated anyway if other clauses of the subquery or other columns use its expression
+    /// The column is calculated anyway if other clauses of the subquery or other used columns use its expression
     /// (a reference to an alias is resolved to that expression), e.g. `ORDER BY` of this column.
-    /// The other clauses, e.g. `ORDER BY` of another column, do not need it.
+    /// The other clauses, e.g. `ORDER BY` of another column, do not need it. Other columns that no reference uses
+    /// are pruned as well, so they do not count, e.g. two unused columns with the same expression.
     bool is_used_elsewhere = false;
     auto find_column = [&](const QueryTreeNodePtr & clause)
     {
@@ -476,7 +477,7 @@ bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_i
     };
 
     for (size_t other_index = 0; other_index < projection_nodes.size(); ++other_index)
-        if (other_index != column_index)
+        if (other_index != column_index && other_index < is_column_used.size() && is_column_used[other_index])
             find_column(projection_nodes[other_index]);
     if (query_node->hasOrderBy())
         find_column(query_node->getOrderByNode());
@@ -636,9 +637,13 @@ void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, co
 
         const auto & cte_used_columns = used_columns[materialized_cte.get()];
         const auto projection_columns = getSubqueryProjectionColumns(subquery);
+        VectorWithMemoryTracking<bool> is_column_used(projection_columns.size());
+        for (size_t column_index = 0; column_index < projection_columns.size(); ++column_index)
+            is_column_used[column_index] = cte_used_columns.contains(projection_columns[column_index].name);
+
         for (size_t column_index = 0; column_index < projection_columns.size(); ++column_index)
         {
-            if (!cte_used_columns.contains(projection_columns[column_index].name) && canPruneColumnOfSubquery(subquery, column_index))
+            if (!is_column_used[column_index] && canPruneColumnOfSubquery(subquery, column_index, is_column_used))
             {
                 materialized_cte->must_inline = true;
                 break;
