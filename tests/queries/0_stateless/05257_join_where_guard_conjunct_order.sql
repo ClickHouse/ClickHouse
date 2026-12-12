@@ -143,3 +143,82 @@ SELECT count(), min(g) FROM (
     SETTINGS optimize_use_projections = 0);
 
 DROP TABLE t_guard_proj;
+
+-- A WHERE equality merged into the JOIN key is computed on every input row, so one that can throw stays
+-- behind a condition written before it.
+DROP TABLE IF EXISTS t_guard_key_l;
+DROP TABLE IF EXISTS t_guard_key_r;
+CREATE TABLE t_guard_key_l (id UInt32, j UInt32, x Int64, z Int64) ENGINE = Memory;
+CREATE TABLE t_guard_key_r (id UInt32, j UInt32, y Int64, z Int64) ENGINE = Memory;
+INSERT INTO t_guard_key_l VALUES (1, 1, 0, 7), (2, 1, 2, 3), (3, 1, 1, 3);
+INSERT INTO t_guard_key_r VALUES (10, 1, 5, 3);
+
+SELECT l.id, r.id FROM t_guard_key_l AS l INNER JOIN t_guard_key_r AS r ON l.j = r.j
+WHERE l.x * r.y != 0 AND intDiv(10, l.x) = r.y ORDER BY ALL
+SETTINGS query_plan_merge_filter_into_join_condition = 1;
+
+SELECT l.id, r.id FROM t_guard_key_l AS l CROSS JOIN t_guard_key_r AS r
+WHERE l.x * r.y != 0 AND intDiv(10, l.x) = r.y ORDER BY ALL
+SETTINGS query_plan_merge_filter_into_join_condition = 1, cross_to_inner_join_rewrite = 0;
+
+SELECT l.id, r.id FROM t_guard_key_l AS l INNER JOIN t_guard_key_r AS r ON l.j = r.j
+WHERE l.z = r.z AND l.x * r.y != 0 AND intDiv(10, l.x) = r.y ORDER BY ALL
+SETTINGS query_plan_merge_filter_into_join_condition = 1;
+
+-- `Clauses:` is the JOIN condition, `AND column:` an atom the filter splits out, `FUNCTION` what it computes.
+SELECT countIf(position(explain, 'AND column: notEquals(multiply(__table1.x, __table2.y), 0_UInt8)') > 0) > 0
+   AND countIf(position(explain, 'Clauses:') > 0 AND position(explain, 'intDiv(10_UInt8, __table1.x)') > 0) = 0
+   AND countIf(position(explain, 'FUNCTION equals(intDiv(10_UInt8, __table1.x)') > 0) > 0
+FROM (
+    EXPLAIN actions = 1, compact = 0, pretty = 0
+    SELECT l.id, r.id FROM t_guard_key_l AS l INNER JOIN t_guard_key_r AS r ON l.j = r.j
+    WHERE l.x * r.y != 0 AND intDiv(10, l.x) = r.y ORDER BY ALL
+    SETTINGS enable_join_runtime_filters = 0, query_plan_merge_filter_into_join_condition = 1,
+             query_plan_filter_push_down = 1, query_plan_merge_filters = 1,
+             query_plan_remove_unused_columns = 1, query_plan_optimize_join_order_limit = 0,
+             query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'false',
+             optimize_move_to_prewhere = 0
+);
+
+SELECT countIf(position(explain, 'Clauses:') > 0 AND position(explain, '__table1.z') > 0) > 0
+   AND countIf(position(explain, 'FUNCTION equals(__table1.z :') > 0) = 0
+FROM (
+    EXPLAIN actions = 1, compact = 0, pretty = 0
+    SELECT l.id, r.id FROM t_guard_key_l AS l INNER JOIN t_guard_key_r AS r ON l.j = r.j
+    WHERE l.x * r.y != 0 AND l.z = r.z ORDER BY ALL
+    SETTINGS enable_join_runtime_filters = 0, query_plan_merge_filter_into_join_condition = 1,
+             query_plan_filter_push_down = 1, query_plan_merge_filters = 1,
+             query_plan_remove_unused_columns = 1, query_plan_optimize_join_order_limit = 0,
+             query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'false',
+             optimize_move_to_prewhere = 0
+);
+
+SELECT countIf(position(explain, 'Clauses:') > 0 AND position(explain, 'intDiv(10_UInt8, __table1.x)') > 0) > 0
+   AND countIf(position(explain, 'AND column: equals(intDiv(10_UInt8, __table1.x), __table2.y)') > 0) = 0
+FROM (
+    EXPLAIN actions = 1, compact = 0, pretty = 0
+    SELECT l.id, r.id FROM t_guard_key_l AS l INNER JOIN t_guard_key_r AS r ON l.j = r.j
+    WHERE intDiv(10, l.x) = r.y AND l.x * r.y != 0 ORDER BY ALL
+    SETTINGS enable_join_runtime_filters = 0, query_plan_merge_filter_into_join_condition = 1,
+             query_plan_filter_push_down = 1, query_plan_merge_filters = 1,
+             query_plan_remove_unused_columns = 1, query_plan_optimize_join_order_limit = 0,
+             query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'false',
+             optimize_move_to_prewhere = 0
+);
+
+SELECT countIf(position(explain, 'Clauses:') > 0 AND position(explain, '__table1.z') > 0) > 0
+   AND countIf(position(explain, 'Clauses:') > 0 AND position(explain, 'intDiv(10_UInt8, __table1.x)') > 0) = 0
+   AND countIf(position(explain, 'FUNCTION equals(intDiv(10_UInt8, __table1.x)') > 0) > 0
+FROM (
+    EXPLAIN actions = 1, compact = 0, pretty = 0
+    SELECT l.id, r.id FROM t_guard_key_l AS l INNER JOIN t_guard_key_r AS r ON l.j = r.j
+    WHERE l.z = r.z AND l.x * r.y != 0 AND intDiv(10, l.x) = r.y ORDER BY ALL
+    SETTINGS enable_join_runtime_filters = 0, query_plan_merge_filter_into_join_condition = 1,
+             query_plan_filter_push_down = 1, query_plan_merge_filters = 1,
+             query_plan_remove_unused_columns = 1, query_plan_optimize_join_order_limit = 0,
+             query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'false',
+             optimize_move_to_prewhere = 0
+);
+
+DROP TABLE t_guard_key_l;
+DROP TABLE t_guard_key_r;
