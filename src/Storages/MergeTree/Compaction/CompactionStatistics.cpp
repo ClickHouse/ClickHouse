@@ -28,6 +28,7 @@
 #include <DataTypes/TypeTree.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Processors/Transforms/ColumnGathererTransform.h>
 #include <Columns/ColumnConst.h>
 #include <Common/BitHelpers.h>
@@ -244,11 +245,68 @@ size_t countMaterializedSkipIndexStreams(
 /// source part already stores the index, the merged index is priced at the sum of the source parts' index
 /// bytes (data and marks), doubled for the same capacity growth, which keeps a table with many small
 /// skip indexes (`add_minmax_index_for_numeric_columns`) from reserving megabytes per index for a small
-/// merge. An index some source part lacks is materialized by this merge with an unknown volume, and the
+/// merge. A `set` index is not bounded by its source files, so its data is bounded by `boundSetSkipIndexData`
+/// instead. An index some source part lacks is materialized by this merge with an unknown volume, and the
 /// sizes of a projection part are calculated against the parent table's indexes, so both are priced at
 /// the worst case, and so is a merge that applies patch parts (they carry no skip indexes, so passing them
 /// in `source_parts` disables the cap). Pass empty `source_parts` when no source part represents the
 /// written index (a rebuilt projection).
+/// An upper bound of the data a merge writes into a `set` skip index, or nullopt when it cannot be derived.
+/// Unlike the other skip indexes, the size of a `set` granule depends on how the rows are grouped into granules, so
+/// the source index files do not bound the merged one: when every source granule overflows `max_rows`, it is stored as
+/// an eight-byte marker, while the merged granules, which interleave the rows of both parts, can each hold a full set.
+/// The values of a granule are a subset of its rows, though, so the merged index data never exceeds the serialized
+/// values of the index expressions over all rows, plus the row count of every index granule. A value of a fixed-size
+/// type has a known size; for an index expression that is a plain column, the uncompressed size of the column bounds
+/// its values (a compact part does not track per-column sizes, so its whole uncompressed data is used).
+std::optional<UInt64> boundSetSkipIndexData(const IndexDescription & index_description, const MergeTreeDataPartsVector & source_parts)
+{
+    const ASTs no_expressions;
+    const ASTs & expressions = index_description.expression_list_ast ? index_description.expression_list_ast->children : no_expressions;
+    if (expressions.size() != index_description.data_types.size() || expressions.size() != index_description.column_names.size())
+        return std::nullopt;
+
+    UInt64 rows = 0;
+    UInt64 granules = 0;
+    for (const auto & part : source_parts)
+    {
+        rows = saturatingAdd(rows, part->rows_count);
+        granules = saturatingAdd(granules, part->getMarksCount());
+    }
+
+    UInt64 bound = saturatingStreamsTimesBuffer(granules, sizeof(UInt64));
+    for (size_t i = 0; i < expressions.size(); ++i)
+    {
+        const auto & type = index_description.data_types[i];
+        if (type->isValueUnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion())
+        {
+            bound = saturatingAdd(bound, saturatingStreamsTimesBuffer(rows, type->getSizeOfValueInMemory()));
+            continue;
+        }
+
+        const auto * identifier = expressions[i]->as<ASTIdentifier>();
+        if (!identifier)
+            return std::nullopt;
+
+        const String & column_name = index_description.column_names[i];
+        for (const auto & part : source_parts)
+        {
+            if (part->rows_count == 0)
+                continue;
+            const auto column = part->tryGetColumn(column_name);
+            if (!column || !column->type->equals(*type))
+                return std::nullopt;
+            const UInt64 column_bytes = part->getType() == MergeTreeDataPartType::Wide
+                ? part->getColumnSize(column_name).data_uncompressed
+                : part->getTotalColumnsSize().data_uncompressed;
+            if (column_bytes == 0)
+                return std::nullopt;
+            bound = saturatingAdd(bound, column_bytes);
+        }
+    }
+    return bound;
+}
+
 UInt64 estimatePackedSkipIndexAccumulators(
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeSettings & settings,
@@ -294,6 +352,14 @@ UInt64 estimatePackedSkipIndexAccumulators(
                     saturatingStreamsTimesBuffer(part->getMarksCount(), part->index_granularity_info.getMarkSizeInBytes()));
                 const UInt64 marks_bytes = std::max<UInt64>(size.marks, unencoded_marks_bytes);
                 source_index_bytes = saturatingAdd(source_index_bytes, saturatingAdd(data_bytes, marks_bytes));
+            }
+            if (stored_in_every_part && index_description.type == "set")
+            {
+                /// The source files do not bound a regrouped `set` index; its own bound replaces their data.
+                if (auto set_data_bound = boundSetSkipIndexData(index_description, source_parts))
+                    source_index_bytes = saturatingAdd(source_index_bytes, *set_data_bound);
+                else
+                    stored_in_every_part = false;
             }
             if (stored_in_every_part)
                 estimate = std::min(worst_case, saturatingStreamsTimesBuffer(2, source_index_bytes));
