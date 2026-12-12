@@ -346,8 +346,7 @@ ColumnsWithTypeAndName createBlockFromCollection(
         {
             auto converted = convertColumnToTypeCheckEnum(*member.column, member.type, lhs_type, params.forbid_unknown_enum_values);
 
-            bool need_insert_null
-                = canContainNull(*lhs_type) && (params.transform_null_in || !isNullableOrLowCardinalityNullable(lhs_type));
+            bool need_insert_null = params.transform_null_in ? canContainNull(*lhs_type) : inKeyKeepsNullAsValue(lhs_type);
             if (converted && (!(*converted)->isNullAt(0) || need_insert_null))
                 column->insertRangeFrom(**converted, 0, 1);
         }
@@ -395,8 +394,8 @@ ColumnsWithTypeAndName createBlockFromCollection(
             if (!converted)
                 break;
 
-            bool need_insert_null = canContainNull(*lhs_unpacked_types[i])
-                && (params.transform_null_in || !isNullableOrLowCardinalityNullable(lhs_unpacked_types[i]));
+            bool need_insert_null
+                = params.transform_null_in ? canContainNull(*lhs_unpacked_types[i]) : inKeyKeepsNullAsValue(lhs_unpacked_types[i]);
             if ((*converted)->isNullAt(0) && !need_insert_null)
                 break;
 
@@ -688,6 +687,11 @@ DataTypes getInKeyColumnTypes(const DataTypePtr & lhs_type)
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(lhs_type.get()); tuple_type && tuple_type->getElements().size() > 1)
         return tuple_type->getElements();
     return {lhs_type};
+}
+
+bool inKeyKeepsNullAsValue(const DataTypePtr & key_type)
+{
+    return canContainNull(*key_type) && !isNullableOrLowCardinalityNullable(key_type);
 }
 
 bool nullableTupleKeyCanHoldAllNullTuple(const DataTypeTuple & key_tuple_type, size_t rhs_tuple_size)

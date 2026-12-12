@@ -295,11 +295,14 @@ size_t getInKeyColumnCount(const DataTypePtr & type, const ASTPtr & ast)
     return 1;
 }
 
-ASTPtr makeTupleHasNoNullElementsPredicate(const ASTPtr & tuple_value, size_t tuple_size)
+ASTPtr makeTupleHasNoNullElementsPredicate(const ASTPtr & tuple_value, size_t tuple_size, const DataTypes & key_types)
 {
     ASTPtr result;
     for (size_t i = 0; i != tuple_size; ++i)
     {
+        if (!key_types.empty() && inKeyKeepsNullAsValue(key_types[i]))
+            continue;
+
         auto element_is_not_null = makeASTFunction(
             "not",
             makeASTFunction(
@@ -411,6 +414,7 @@ ASTPtr makeNonConstantInReplacement(
     const DataTypePtr & right_operand_type,
     bool left_operand_is_tuple,
     size_t left_operand_key_column_count,
+    const DataTypes & left_operand_key_types,
     bool left_operand_is_always_null,
     const DataTypePtr & cast_elements_to)
 {
@@ -492,15 +496,16 @@ ASTPtr makeNonConstantInReplacement(
         left_operand->clone());
 
     ASTPtr result = has_function;
-    /// `IN` compares the columns of a multi-column key separately, and with `transform_null_in = 0` a NULL
-    /// element never matches, while `has` compares the tuples as values, where equal NULL elements match.
-    /// Guard the elements to preserve the `IN` semantics; a single key needs no guard, its NULL fields are
-    /// values.
+    /// `IN` compares the columns of a multi-column key separately, and with `transform_null_in = 0` a NULL element of a
+    /// nullable key column never matches, while `has` compares the tuples as values, where equal NULL elements match.
+    /// Guard those elements to preserve the `IN` semantics; a `Variant` or `Dynamic` NULL is a value (see
+    /// `inKeyKeepsNullAsValue`), and a single key needs no guard, its NULL fields are values.
     if (!inFunctionComparesNulls(node.name) && left_operand_key_column_count > 1)
-        result = makeASTFunction(
-            "and",
-            makeTupleHasNoNullElementsPredicate(left_operand, left_operand_key_column_count),
-            std::move(result));
+    {
+        if (auto elements_are_not_null
+            = makeTupleHasNoNullElementsPredicate(left_operand, left_operand_key_column_count, left_operand_key_types))
+            result = makeASTFunction("and", std::move(elements_are_not_null), std::move(result));
+    }
 
     if (!inFunctionComparesNulls(node.name))
     {
@@ -1295,6 +1300,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                         right_argument_type,
                         left_argument_is_tuple,
                         getInKeyColumnCount(left_argument_type, node.arguments->children.at(0)),
+                        left_argument_type ? getInKeyColumnTypes(left_argument_type) : DataTypes{},
                         left_argument_type && left_argument_type->onlyNull(),
                         cast_elements_to);
                 }

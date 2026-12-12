@@ -47,7 +47,9 @@ E table	[1,2]
 E table_not_in	[3,4]
 E table_subquery	[1,2]
 E mt	[1,2]
-E mt_no_skip_index	[1,2]
+E mt_nullIn	[1,2]
+E mt_nullIn_no_skip_index	[1,2]
+E mt_nullIn_uses_i_set	1
 E mt_subquery	[1,2]
 E nullIn	1
 E notNullIn	0
@@ -61,3 +63,9 @@ E ctl_nullable_subquery	0
 E ctl_lc_nullable	0
 E ctl_nullable_nullIn	0
 E ctl_1	1
+E nonconst	1
+E nonconst_not_in	0
+E nonconst_table	[1,2]
+E nonconst_ctl_nullable	0
+E nonconst_mutation	[3,4]
+E nonconst_ttl	[3,4]
