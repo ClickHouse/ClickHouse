@@ -8308,6 +8308,9 @@ void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, Setting
     MergeTreeSettings::resolveDiskSetting(current_changes, local_context, /*is_loading_from_existing_metadata=*/true);
     MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
 
+    /// A `Replicated` database replay may carry a change an older initiator committed before the setting was read-only.
+    const bool check_readonly = !isSecondaryDDLReplay(local_context);
+
     bool found_disk_setting = false;
     bool found_storage_policy_setting = false;
 
@@ -8318,7 +8321,7 @@ void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, Setting
         MergeTreeSettings::checkCanSet(setting_name, new_value);
         const Field * current_value = current_changes.tryGet(setting_name);
 
-        if ((!current_value || *current_value != new_value) && isReadonlySetting(setting_name))
+        if (check_readonly && (!current_value || *current_value != new_value) && isReadonlySetting(setting_name))
         {
             throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
         }
@@ -8355,7 +8358,7 @@ void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, Setting
         const auto & setting_name = current_setting.name;
         const Field * new_value = new_changes.tryGet(setting_name);
         /// Prevent unsetting readonly setting
-        if (isReadonlySetting(setting_name) && !new_value)
+        if (check_readonly && isReadonlySetting(setting_name) && !new_value)
         {
             throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
         }

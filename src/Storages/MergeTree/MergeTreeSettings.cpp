@@ -249,7 +249,10 @@ bytes) replace it to SipHash128
     DECLARE(Bool, escape_index_filenames, true, R"(
 Prior to 26.1 we didn't escape special symbols in filenames created for secondary indices, which could lead to issues with some
 characters in index names producing broken parts. This is added purely for compatibility reasons. It should not be changed unless you
-are reading old parts with indices using non-ascii characters in their names.
+are reading old parts with indices whose names contain characters other than ASCII letters, digits and underscores.
+
+Since version 26.12, the setting is read-only: `ALTER TABLE ... MODIFY SETTING` and `ALTER TABLE ... RESET SETTING` cannot change it.
+To use such an old index again, rebuild it with `ALTER TABLE ... MATERIALIZE INDEX`.
 )", 0, \
         {"26.1", false, true, "Escape non-ascii characters in filenames created for indices"}) \
     DECLARE(UInt64, max_file_name_length, 127, R"(
@@ -3955,6 +3958,7 @@ bool MergeTreeSettings::isReadonlySetting(const String & name)
         || name == "table_disk"
         || name == "allow_tuple_element_aggregation"
         || name == "share_nested_offsets"
+        || name == "escape_index_filenames"
     ;
 }
 
