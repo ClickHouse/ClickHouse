@@ -45,7 +45,7 @@ namespace
 
 SharedHeader makeHeader(const String & name)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block{ColumnWithTypeAndName(type->createColumn(), type, name)});
 }
 
