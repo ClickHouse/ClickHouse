@@ -1805,6 +1805,16 @@ private:
         return discriminator && isFlatAlternative(*erased, *discriminator);
     }
 
+    /// Whether every subset of the rows of `column` peels the same way as all of them: a column of a type
+    /// erasing nothing, which is not peeled at all, or one hasOneFlatAlternative accepts.
+    static bool peelsAlikeInEverySubset(const IColumn & column, const DataTypePtr & type)
+    {
+        if (!hasTypeErasingElement(*removeNullable(recursiveRemoveLowCardinality(type))))
+            return true;
+
+        return hasOneFlatAlternative(column, type);
+    }
+
     /// Whether the peel of `column`, a plain Dynamic or Variant column with no enclosing wrapper, surely
     /// declines: it holds values of several alternatives, or of the shared variant only. An evaluation
     /// over the whole column can then be skipped, as it would give no answer anyway.
@@ -1864,11 +1874,7 @@ private:
         const DataTypePtr & element_type,
         const DataTypePtr & needle_type) const
     {
-        if (!hasOneFlatAlternative(array.getData(), element_type))
-            return nullptr;
-
-        if (hasTypeErasingElement(*removeNullable(recursiveRemoveLowCardinality(needle_type)))
-            && !hasOneFlatAlternative(*full_needle, needle_type))
+        if (!peelsAlikeInEverySubset(array.getData(), element_type) || !peelsAlikeInEverySubset(*full_needle, needle_type))
             return nullptr;
 
         const size_t rows = array.size();
@@ -1974,8 +1980,10 @@ private:
     /// like executeErasedEqualityEarlyExit does, so a needle matching early costs about one comparison
     /// instead of one per element. Every row shares the elements, so the rows still searched all take
     /// the same window, which is copied as one contiguous range per row. Only taken when every subset
-    /// of the elements and of the needles peels the same way as all of them. Returns false when not
-    /// taken, or when a window cannot be compared; `result_data` must then be computed otherwise.
+    /// of the elements peels the same way as all of them. Needles of several alternatives are searched
+    /// per alternative, as the grouping of executeErasedEqualityPerRowGroup would split them. Returns
+    /// false when not taken, or when a window cannot be compared; `result_data` must then be computed
+    /// otherwise.
     [[nodiscard]] bool searchConstArrayInWindows(
         const ColumnPtr & elements,
         const ColumnPtr & full_needle,
@@ -1984,13 +1992,67 @@ private:
         size_t rows_per_batch,
         typename ResultColumnType::Container & result_data) const
     {
-        if (!hasOneFlatAlternative(*elements, element_type))
+        if (!peelsAlikeInEverySubset(*elements, element_type))
             return false;
 
-        if (hasTypeErasingElement(*removeNullable(recursiveRemoveLowCardinality(needle_type)))
-            && !hasOneFlatAlternative(*full_needle, needle_type))
+        if (peelsAlikeInEverySubset(*full_needle, needle_type))
+            return searchConstArrayRowsInWindows(elements, full_needle, element_type, needle_type, rows_per_batch, result_data);
+
+        auto erased = getPlainErasedColumn(*full_needle, needle_type);
+        if (!erased)
             return false;
 
+        /// The rows of each local discriminator of the needle, NULL included: every one of these sets
+        /// peels the same way in each of its subsets when its alternative is flat.
+        const auto & variant_column = *erased->variant_column;
+        const auto & local_discriminators = variant_column.getLocalDiscriminators();
+        const size_t rows = full_needle->size();
+
+        static constexpr size_t discriminators_count = size_t(std::numeric_limits<ColumnVariant::Discriminator>::max()) + 1;
+        VectorWithMemoryTracking<ColumnUInt64::MutablePtr> rows_by_discriminator(discriminators_count);
+        for (size_t row = 0; row < rows; ++row)
+        {
+            auto & selector = rows_by_discriminator[local_discriminators[row]];
+            if (!selector)
+                selector = ColumnUInt64::create();
+            selector->getData().push_back(row);
+        }
+
+        for (size_t local = 0; local < discriminators_count; ++local)
+        {
+            if (rows_by_discriminator[local] && local != ColumnVariant::NULL_DISCRIMINATOR
+                && !isFlatAlternative(*erased, variant_column.globalDiscriminatorByLocal(static_cast<ColumnVariant::Discriminator>(local))))
+                return false;
+        }
+
+        typename ResultColumnType::Container group_result;
+        for (const auto & selector : rows_by_discriminator)
+        {
+            if (!selector)
+                continue;
+
+            const auto & selector_data = selector->getData();
+            group_result.resize(selector_data.size());
+            if (!searchConstArrayRowsInWindows(
+                    elements, full_needle->index(*selector, 0), element_type, needle_type, rows_per_batch, group_result))
+                return false;
+
+            for (size_t i = 0; i < selector_data.size(); ++i)
+                result_data[selector_data[i]] = group_result[i];
+        }
+
+        return true;
+    }
+
+    /// The window search of searchConstArrayInWindows over needles whose every subset peels the same way.
+    [[nodiscard]] bool searchConstArrayRowsInWindows(
+        const ColumnPtr & elements,
+        const ColumnPtr & full_needle,
+        const DataTypePtr & element_type,
+        const DataTypePtr & needle_type,
+        size_t rows_per_batch,
+        typename ResultColumnType::Container & result_data) const
+    {
         const size_t elements_count = elements->size();
         const size_t rows = full_needle->size();
         IColumn::Offsets window_offsets;
