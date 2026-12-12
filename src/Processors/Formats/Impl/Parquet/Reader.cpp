@@ -2340,6 +2340,7 @@ void Reader::preparePrewhere()
                 createInternalFunctionTopKFilterResolver(top_k.threshold_tracker), {dag.getInputs().front()}, {});
             dag.getOutputs().push_back(&filter_node);
             add_single_step(dag, filter_node.result_name, /*needs_filter=*/ true, /*step_idx=*/ 0);
+            top_k_filter_is_first_step = true;
         }
     }
 
@@ -5536,6 +5537,18 @@ void Reader::initColumnsCache()
                 }
                 ++misses;
             }
+
+            /// The filter by the running threshold of a TopN query is the first step, see `preparePrewhere`: it passes
+            /// every row until the threshold is set, and few rows after that. So of a column that is decoded after it,
+            /// the first chunk of a row group is decoded whole and written at once, and a next one is not, which
+            /// withdraws the column, see `addToColumnsCacheWrite`. The entry of the first chunk has evicted other
+            /// entries for nothing by then, and if a later step filters the column (e.g. `notEmpty` of an array under
+            /// `ARRAY JOIN`), its rows have been copied out of the chunk instead of filtered in place, because the
+            /// entry shares it: every run of the query pays for a write that never completes. In a row group of one
+            /// chunk nothing is written before the column is known to be whole.
+            if (top_k_filter_is_first_step && primitive_columns.at(info.primitive_start).first_step_to_calculate != 1
+                && size_t(row_group.meta->num_rows) > COLUMNS_CACHE_CHUNK_ROWS)
+                continue;
 
             if (columns_cache_writes_possible && cache.shouldAdmit())
             {

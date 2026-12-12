@@ -669,6 +669,8 @@ struct Reader
     std::optional<size_t> top_k_best_value_column_pos;
     /// `row_groups` are ordered by the TopN sort column's statistics instead of file position.
     bool row_groups_ordered_by_top_k = false;
+    /// TopN dynamic filtering: the first of `steps` is the filter by the running threshold, see `preparePrewhere`.
+    bool top_k_filter_is_first_step = false;
 
     /// Columns cache, see `ReadOptions::columns_cache` and `initColumnsCache`.
     /// The rows of a row group are cached in chunks of this many rows (the target rows of a stripe of the
