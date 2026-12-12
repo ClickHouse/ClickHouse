@@ -1,15 +1,16 @@
 #pragma once
 
 #include <IO/BufferWithOwnMemory.h>
-#include <IO/LZMA/LZMA.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteBufferDecorator.h>
+
+#include <lzma.h>
 
 
 namespace DB
 {
 
-/// Compresses the data to the `.xz` format (see `IO/LZMA/LZMA.h`) and writes it to out_ WriteBuffer.
+/// Performs compression using lzma library and writes compressed data to out_ WriteBuffer.
 class LZMADeflatingWriteBuffer : public WriteBufferWithOwnMemoryDecorator
 {
 public:
@@ -31,19 +32,12 @@ public:
 private:
     void initialize(int compression_level);
 
-    /// Runs the encoder once, writing to the nested buffer. Returns true when the stream is finished.
-    bool encode(const UInt8 *& input_pos, const UInt8 * input_end, LZMA::Action action);
-
     void nextImpl() override;
 
     void finalFlushBefore() override;
     void finalFlushAfter() override;
 
-    LZMA::CoderPtr encoder;
-    /// Whether anything was written to the nested buffer.
-    bool has_output = false;
-    /// Whether the last call of the encoder has filled the nested buffer completely.
-    bool output_is_full = false;
+    lzma_stream lstr;
 
     bool compress_empty = true;
 };

@@ -68,12 +68,8 @@ void registerInputFormatORC(FormatFactory & factory);
 void registerOutputFormatORC(FormatFactory & factory);
 void registerInputFormatParquet(FormatFactory & factory);
 void registerOutputFormatParquet(FormatFactory & factory);
-#if USE_ARROW
 void registerInputFormatArrow(FormatFactory & factory);
 void registerOutputFormatArrow(FormatFactory & factory);
-#endif
-void registerInputFormatVortex(FormatFactory & factory);
-void registerOutputFormatVortex(FormatFactory & factory);
 void registerInputFormatAvro(FormatFactory & factory);
 void registerOutputFormatAvro(FormatFactory & factory);
 void registerInputFormatRawBLOB(FormatFactory & factory);
@@ -85,12 +81,6 @@ void registerOutputFormatCapnProto(FormatFactory & factory);
 void registerInputFormatNpy(FormatFactory & factory);
 void registerOutputFormatNpy(FormatFactory & factory);
 void registerInputFormatForm(FormatFactory & factory);
-void registerInputFormatExcel(FormatFactory & factory);
-void registerOutputFormatXLSX(FormatFactory & factory);
-#if USE_SQLITE
-void registerInputFormatSQLite(FormatFactory & factory);
-void registerOutputFormatSQLite(FormatFactory & factory);
-#endif
 
 /// Output only (presentational) formats.
 
@@ -102,13 +92,10 @@ void registerOutputFormatXML(FormatFactory & factory);
 void registerOutputFormatODBCDriver2(FormatFactory & factory);
 void registerOutputFormatNull(FormatFactory & factory);
 void registerOutputFormatMySQLWire(FormatFactory & factory);
-void registerOutputFormatLaTeX(FormatFactory & factory);
 void registerOutputFormatMarkdown(FormatFactory & factory);
 void registerOutputFormatPostgreSQLWire(FormatFactory & factory);
 void registerOutputFormatPrometheus(FormatFactory & factory);
 void registerOutputFormatSQLInsert(FormatFactory & factory);
-void registerOutputFormatPNG(FormatFactory & factory);
-void registerOutputFormatChart(FormatFactory & factory);
 void registerOutputFormatHash(FormatFactory & factory);
 
 /// Input only formats.
@@ -119,27 +106,19 @@ void registerInputFormatJSONAsObject(FormatFactory & factory);
 void registerInputFormatLineAsString(FormatFactory & factory);
 void registerInputFormatMySQLDump(FormatFactory & factory);
 void registerInputFormatParquetMetadata(FormatFactory & factory);
-void registerInputFormatFreeform(FormatFactory & factory);
-void registerInputFormatPuffin(FormatFactory & factory);
-void registerOutputFormatPuffin(FormatFactory & factory);
 void registerInputFormatDWARF(FormatFactory & factory);
-void registerInputFormatPCAP(FormatFactory & factory);
 void registerInputFormatOne(FormatFactory & factory);
 
 #if USE_HIVE
 void registerInputFormatHiveText(FormatFactory & factory);
 #endif
-void registerOutputFormatHiveText(FormatFactory & factory);
 
 /// Non trivial prefix and suffix checkers for disabling parallel parsing.
 void registerNonTrivialPrefixAndSuffixCheckerJSONEachRow(FormatFactory & factory);
 void registerNonTrivialPrefixAndSuffixCheckerJSONAsString(FormatFactory & factory);
 void registerNonTrivialPrefixAndSuffixCheckerJSONAsObject(FormatFactory & factory);
 
-#if USE_ARROW
 void registerArrowSchemaReader(FormatFactory & factory);
-#endif
-void registerVortexSchemaReader(FormatFactory & factory);
 void registerParquetSchemaReader(FormatFactory & factory);
 void registerORCSchemaReader(FormatFactory & factory);
 void registerTSVSchemaReader(FormatFactory & factory);
@@ -170,25 +149,13 @@ void registerTemplateSchemaReader(FormatFactory & factory);
 void registerMySQLSchemaReader(FormatFactory & factory);
 void registerBSONEachRowSchemaReader(FormatFactory & factory);
 void registerParquetMetadataSchemaReader(FormatFactory & factory);
-void registerFreeformSchemaReader(FormatFactory & factory);
-void registerPuffinSchemaReaders(FormatFactory & factory);
 void registerDWARFSchemaReader(FormatFactory & factory);
-void registerPCAPSchemaReader(FormatFactory & factory);
 void registerOneSchemaReader(FormatFactory & factory);
 void registerNpySchemaReader(FormatFactory & factory);
 void registerFormSchemaReader(FormatFactory & factory);
-void registerExcelSchemaReaders(FormatFactory & factory);
-#if USE_SQLITE
-void registerSQLiteSchemaReader(FormatFactory & factory);
-#endif
-
-void registerInputFormatGeoJSON(FormatFactory & factory);
-void registerOutputFormatGeoJSON(FormatFactory & factory);
-void registerGeoJSONSchemaReader(FormatFactory & factory);
 
 void registerFileExtensions(FormatFactory & factory);
 
-void registerFormats();
 void registerFormats()
 {
     auto & factory = FormatFactory::instance();
@@ -260,20 +227,10 @@ void registerFormats()
     registerOutputFormatParquet(factory);
     registerInputFormatAvro(factory);
     registerOutputFormatAvro(factory);
-#if USE_ARROW
     registerInputFormatArrow(factory);
     registerOutputFormatArrow(factory);
-#endif
-    registerInputFormatVortex(factory);
-    registerOutputFormatVortex(factory);
     registerInputFormatNpy(factory);
     registerOutputFormatNpy(factory);
-    registerOutputFormatXLSX(factory);
-    registerInputFormatExcel(factory);
-#if USE_SQLITE
-    registerInputFormatSQLite(factory);
-    registerOutputFormatSQLite(factory);
-#endif
 
     registerOutputFormatPretty(factory);
     registerOutputFormatVertical(factory);
@@ -283,46 +240,33 @@ void registerFormats()
     registerOutputFormatODBCDriver2(factory);
     registerOutputFormatNull(factory);
     registerOutputFormatMySQLWire(factory);
-    registerOutputFormatLaTeX(factory);
     registerOutputFormatMarkdown(factory);
     registerOutputFormatPostgreSQLWire(factory);
     registerOutputFormatCapnProto(factory);
     registerOutputFormatPrometheus(factory);
     registerOutputFormatSQLInsert(factory);
-    registerOutputFormatPNG(factory);
-    registerOutputFormatChart(factory);
     registerOutputFormatHash(factory);
 
     registerInputFormatRegexp(factory);
     registerInputFormatJSONAsString(factory);
     registerInputFormatJSONAsObject(factory);
-    registerInputFormatGeoJSON(factory);
-    registerOutputFormatGeoJSON(factory);
     registerInputFormatLineAsString(factory);
 #if USE_HIVE
     registerInputFormatHiveText(factory);
 #endif
-    registerOutputFormatHiveText(factory);
 
     registerInputFormatCapnProto(factory);
     registerInputFormatMySQLDump(factory);
-    registerInputFormatFreeform(factory);
 
     registerInputFormatParquetMetadata(factory);
-    registerInputFormatPuffin(factory);
-    registerOutputFormatPuffin(factory);
     registerInputFormatDWARF(factory);
-    registerInputFormatPCAP(factory);
     registerInputFormatOne(factory);
 
     registerNonTrivialPrefixAndSuffixCheckerJSONEachRow(factory);
     registerNonTrivialPrefixAndSuffixCheckerJSONAsString(factory);
     registerNonTrivialPrefixAndSuffixCheckerJSONAsObject(factory);
 
-#if USE_ARROW
     registerArrowSchemaReader(factory);
-#endif
-    registerVortexSchemaReader(factory);
     registerParquetSchemaReader(factory);
     registerORCSchemaReader(factory);
     registerTSVSchemaReader(factory);
@@ -333,7 +277,6 @@ void registerFormats()
     registerJSONObjectEachRowSchemaReader(factory);
     registerJSONAsStringSchemaReader(factory);
     registerJSONAsObjectSchemaReader(factory);
-    registerGeoJSONSchemaReader(factory);
     registerJSONColumnsSchemaReader(factory);
     registerJSONCompactColumnsSchemaReader(factory);
     registerJSONColumnsWithMetadataSchemaReader(factory);
@@ -354,17 +297,10 @@ void registerFormats()
     registerMySQLSchemaReader(factory);
     registerBSONEachRowSchemaReader(factory);
     registerParquetMetadataSchemaReader(factory);
-    registerFreeformSchemaReader(factory);
-    registerPuffinSchemaReaders(factory);
     registerDWARFSchemaReader(factory);
-    registerPCAPSchemaReader(factory);
     registerOneSchemaReader(factory);
     registerNpySchemaReader(factory);
     registerFormSchemaReader(factory);
-    registerExcelSchemaReaders(factory);
-#if USE_SQLITE
-    registerSQLiteSchemaReader(factory);
-#endif
 }
 
 }

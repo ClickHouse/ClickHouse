@@ -30,7 +30,7 @@ node = cluster.add_instance(
     main_configs=["configs/allowed_hosts.xml"],
 )
 # The <kafka> section of the server configuration (and named collections, loaded by the same code)
-# can override the broker list the Kafka client receives, behind the back of the validated
+# can override the broker list librdkafka receives, behind the back of the validated
 # `kafka_broker_list` setting. This instance carries such an override to a forbidden host.
 node_kafka_override = cluster.add_instance(
     "node_kafka_override",
@@ -52,29 +52,29 @@ KAFKA_CASES = [
     pytest.param("localhost:9093", "UNACCEPTABLE_URL", "localhost:9093", id="forbidden_broker"),
     # One allowed broker must not smuggle a forbidden one past the filter.
     pytest.param("localhost:19092,localhost:9093", "UNACCEPTABLE_URL", "localhost:9093", id="element_wise"),
-    # The syntax of librdkafka allows `scheme://host:port` entries; the filter must see host:port.
+    # librdkafka accepts `scheme://host:port` entries; the filter must see host:port.
     pytest.param("PLAINTEXT://localhost:9093", "UNACCEPTABLE_URL", "localhost:9093", id="scheme_prefix"),
-    # A bare host must be checked with the default port 9092, as in librdkafka.
+    # A bare host must be checked with librdkafka's default port 9092.
     pytest.param("localhost", "UNACCEPTABLE_URL", "localhost:9092", id="default_port"),
     # A bare `<host>` allowlist entry allows the host on any port, as for other engines.
     pytest.param("allowed-any-port:9095", None, None, id="host_allowed_for_any_port"),
     pytest.param("localhost:19092", None, None, id="allowed_broker"),
-    # In the syntax of librdkafka an entry ends at the first `/` after `scheme://`. Without the strict
-    # parse, the filter would see the host `evil.com/.allowed.example.com`, the `host_regexp` allowlist
-    # entry would fully match it, and librdkafka would have dialed `evil.com`.
+    # librdkafka cuts an entry at the first `/` after `scheme://`. Without the strict parse, the
+    # filter would see the host `evil.com/.allowed.example.com`, the `host_regexp` allowlist entry
+    # would fully match it, and librdkafka would dial `evil.com`.
     pytest.param(
         "PLAINTEXT://evil.com/.allowed.example.com", "BAD_ARGUMENTS", "Unexpected character '/'",
         id="path_does_not_bypass_host_regexp",
     ),
-    # In the syntax of librdkafka the broker list is split on spaces too. Without doing the same, the
-    # filter would see the single host `evil.com .allowed.example.com`, the `host_regexp` allowlist
-    # entry would fully match it, and librdkafka would have dialed `evil.com`.
+    # librdkafka splits the broker list on spaces too. Without doing the same, the filter would see
+    # the single host `evil.com .allowed.example.com`, the `host_regexp` allowlist entry would fully
+    # match it, and librdkafka would dial `evil.com`.
     pytest.param("evil.com .allowed.example.com", "UNACCEPTABLE_URL", "evil.com:9092", id="space_separator"),
-    # In the syntax of librdkafka an empty host means `localhost`.
+    # librdkafka substitutes `localhost` for an empty host.
     pytest.param(":9092", "BAD_ARGUMENTS", "Empty host", id="empty_host"),
-    # With librdkafka the broker list was a C string, and a NUL would truncate it after the check.
+    # The broker list reaches librdkafka as a C string, so a NUL must not truncate it after the check.
     pytest.param("evil.com\\0.allowed.example.com", "BAD_ARGUMENTS", "NUL", id="nul"),
-    # The validated entries are rebuilt and rejoined; the original text never reaches the Kafka client.
+    # The validated entries are rebuilt and rejoined; the original text never reaches librdkafka.
     pytest.param("localhost:19092 ,  localhost:19092", None, None, id="canonicalized"),
     # An allowed host by the `host_regexp` allowlist entry.
     pytest.param("sub.allowed.example.com", None, None, id="host_regexp_allowed"),

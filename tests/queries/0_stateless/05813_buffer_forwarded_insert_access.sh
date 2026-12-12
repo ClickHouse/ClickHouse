@@ -15,7 +15,6 @@ user="u_05813_${CLICKHOUSE_DATABASE}"
 definer_ok="u_05813_definer_ok_${CLICKHOUSE_DATABASE}"
 definer_no="u_05813_definer_no_${CLICKHOUSE_DATABASE}"
 shard_user="u_05813_shard_${CLICKHOUSE_DATABASE}"
-nc="nc_05813_${CLICKHOUSE_DATABASE}"
 
 run_user() { ${CLICKHOUSE_CLIENT} --user "${user}" "$@"; }
 run_shard_user() { ${CLICKHOUSE_CLIENT} --user "${shard_user}" "$@"; }
@@ -132,21 +131,9 @@ echo -n "error logged:               "; echo "${out}" | grep -q "<Error>.*writin
 echo -n "not written:                "; ${CLICKHOUSE_CLIENT} --query "SELECT countIf(s = 'lost') FROM ${protected_db}.t"
 echo -n "dropped:                    "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${db}.lost_buf WHERE s = 'lost'"
 
-echo "## A flush rejects AI functions"
-${CLICKHOUSE_CLIENT} --multiquery <<EOF
-DROP NAMED COLLECTION IF EXISTS ${nc};
-CREATE NAMED COLLECTION ${nc} AS provider = 'openai', endpoint = 'http://localhost:1/v1/chat/completions', api_key = 'fake-key';
-CREATE TABLE ${db}.ai_dst (x String, CONSTRAINT c CHECK aiFilter(x, 'c', map('credentials', '${nc}', 'model', 'm'))) ENGINE = MergeTree ORDER BY x;
-CREATE TABLE ${db}.ai_buf (x String) ENGINE = Buffer(${db}, ai_dst, 1, 3600, 3600, 1000000, 1000000, 1000000000, 1000000000);
-INSERT INTO ${db}.ai_buf SETTINGS async_insert = 0 VALUES ('a');
-EOF
-${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.ai_buf" 2>/dev/null
-echo -n "dropped:                    "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${db}.ai_buf"
-
 ${CLICKHOUSE_CLIENT} --multiquery <<EOF
 DROP TABLE ${db}.mv_ok;
 DROP TABLE ${db}.mv_no;
 DROP USER ${user}, ${definer_ok}, ${definer_no}, ${ignore_user}, ${shard_user};
-DROP NAMED COLLECTION ${nc};
 DROP DATABASE ${protected_db};
 EOF

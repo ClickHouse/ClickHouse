@@ -1,8 +1,6 @@
 #pragma once
 
-#include <Columns/IColumn_fwd.h>
-#include <Common/Logger.h>
-#include <Core/Types.h>
+#include <Processors/Sinks/SinkToStorage.h>
 #include <Interpreters/Context_fwd.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 
@@ -29,10 +27,6 @@ public:
 
     /// Cancel producer.
     virtual void cancel() noexcept = 0;
-
-    /// Called from another thread when the query is cancelled, possibly while `produce` or `finish`
-    /// is in progress: makes them stop waiting for the broker. It has to be thread-safe.
-    virtual void interrupt() noexcept {}
 
     virtual ~IMessageProducer() = default;
 

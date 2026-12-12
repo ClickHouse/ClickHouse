@@ -2,19 +2,11 @@
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/SingleValueData.h>
-#include <AggregateFunctions/SingleValueDataTuple.h>
 #include <Columns/ColumnTuple.h>
-#include <Common/CacheLine.h>
-#include <Common/HashTable/Prefetching.h>
-#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/TypeTree.h>
-#include <DataTypes/getLeastSupertype.h>
-
-#include <variant>
 
 
 namespace DB
@@ -40,20 +32,14 @@ private:
 
 public:
     ResultType & result() { return result_data; }
-    [[nodiscard]] const ResultType & result() const { return result_data; }
+    const ResultType & result() const { return result_data; }
     ValueType & value() { return value_data; }
-    [[nodiscard]] const ValueType & value() const { return value_data; }
-
-    /// A numeric result has no layout that the states share. An empty type keeps the hundreds of numeric
-    /// instantiations as they were: it takes no space in the function, and `allocatesMemoryInArena` stays a
-    /// constant for them.
-    using ResultLayout = std::monostate;
-    static ResultLayout createResultLayout(const DataTypePtr &) { return {}; }
+    const ValueType & value() const { return value_data; }
 
     AggregateFunctionArgMinMaxData() = default;
-    AggregateFunctionArgMinMaxData(const DataTypePtr &, const ResultLayout &) {}
+    explicit AggregateFunctionArgMinMaxData(const DataTypePtr &) {}
 
-    static bool allocatesMemoryInArena(TypeIndex, const ResultLayout &)
+    static bool allocatesMemoryInArena(TypeIndex)
     {
         return ResultType::allocatesMemoryInArena() || ValueType::allocatesMemoryInArena();
     }
@@ -63,43 +49,28 @@ template <class ValueType>
 struct AggregateFunctionArgMinMaxDataGeneric
 {
 private:
-    /// Raw storage populated by `generateSingleValueFromType` via placement construction in the
-    /// `DataTypePtr` constructor. Default-initializing with `{}` would zero the whole block on every
-    /// aggregate-state creation (hot for high-cardinality `GROUP BY`); skip it deliberately.
-    SingleValueDataBaseMemoryBlock result_data; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    SingleValueDataBaseMemoryBlock result_data;
     ValueType value_data;
 
 public:
     SingleValueDataBase & result() { return result_data.get(); }
-    [[nodiscard]] const SingleValueDataBase & result() const { return result_data.get(); }
+    const SingleValueDataBase & result() const { return result_data.get(); }
     ValueType & value() { return value_data; }
-    [[nodiscard]] const ValueType & value() const { return value_data; }
+    const ValueType & value() const { return value_data; }
 
-    /// The layout of a `Tuple` result, which `SingleValueDataTuple` keeps, and null for a result type without
-    /// one (see `SingleValueTupleLayout::create`).
-    using ResultLayout = std::unique_ptr<const SingleValueTupleLayout>;
-    static ResultLayout createResultLayout(const DataTypePtr & result_type) { return SingleValueTupleLayout::create(result_type); }
-
-    [[noreturn]] AggregateFunctionArgMinMaxDataGeneric() // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    [[noreturn]] AggregateFunctionArgMinMaxDataGeneric()
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "AggregateFunctionArgMinMaxData initialized empty");
     }
 
-    /// The caller guarantees that `result_layout` outlives the state.
-    AggregateFunctionArgMinMaxDataGeneric(const DataTypePtr & result_type, const ResultLayout & result_layout) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
-        : value_data()
+    explicit AggregateFunctionArgMinMaxDataGeneric(const DataTypePtr & result_type) : value_data()
     {
-        if (result_layout)
-            new (&result_data.memory) SingleValueDataTuple(*result_layout);
-        else
-            generateSingleValueFromType(result_type, result_data);
+        generateSingleValueFromType(result_type, result_data);
     }
 
-    static bool allocatesMemoryInArena(TypeIndex result_type_index, const ResultLayout & result_layout)
+    static bool allocatesMemoryInArena(TypeIndex result_type_index)
     {
-        const bool result_allocates
-            = result_layout ? SingleValueDataTuple::allocatesMemoryInArena() : singleValueTypeAllocatesMemoryInArena(result_type_index);
-        return result_allocates || ValueType::allocatesMemoryInArena();
+        return singleValueTypeAllocatesMemoryInArena(result_type_index) || ValueType::allocatesMemoryInArena();
     }
 
     ~AggregateFunctionArgMinMaxDataGeneric() { result().~SingleValueDataBase(); }
@@ -108,59 +79,6 @@ public:
 static_assert(
     sizeof(AggregateFunctionArgMinMaxDataGeneric<Int8>) <= 2 * SingleValueDataBase::MAX_STORAGE_SIZE,
     "Incorrect size of AggregateFunctionArgMinMaxData struct");
-
-/// The validation and throw paths are outlined into non-template functions: they would otherwise
-/// be duplicated (together with the exception-message formatting) into the constructor and
-/// `deserialize` of every one of the hundreds of template instantiations below.
-NO_INLINE void validateArgMinMaxValueType(const DataTypePtr & type_val, const String & function_name)
-{
-    if (!type_val->isComparable())
-        throw Exception(
-            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-            "Illegal type {} of second argument of aggregate function {} because the values of that data type are not comparable",
-            type_val->getName(),
-            function_name);
-
-    auto check_not_dynamic_or_variant = [&](const IDataType & type)
-    {
-        if (isDynamic(type) || isVariant(type))
-            throw Exception(
-                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Illegal type {} of argument of aggregate function {} because the values of that data type can contain values with "
-                "different data types. Consider using typed subcolumns or cast column to a specific data type{}",
-                type_val->getName(),
-                function_name,
-                getNumericVariantSupertypeHint(type.getPtr()));
-    };
-    forEachInTypeTree(*type_val, check_not_dynamic_or_variant);
-}
-
-[[noreturn]] NO_INLINE void throwArgMinMaxInvalidDeserializedState(const String & function_name, bool has_value, bool has_result)
-{
-    throw Exception(
-        ErrorCodes::INCORRECT_DATA,
-        "Invalid state of the aggregate function {}: has_value ({}) != has_result ({})",
-        function_name,
-        has_value,
-        has_result);
-}
-
-/// Whether the result of `Data` has its type chosen at runtime, as in `AggregateFunctionArgMinMaxDataGeneric`.
-template <typename Data>
-constexpr bool has_runtime_result_type
-    = std::is_same_v<std::remove_cvref_t<decltype(std::declval<const Data &>().result())>, SingleValueDataBase>;
-
-/// Prefetches the cache lines that `[begin, begin + size)` intersects, at most `max_lines` of them.
-ALWAYS_INLINE inline void prefetchLines(const void * begin, size_t size, size_t max_lines)
-{
-    if (size == 0 || max_lines == 0)
-        return;
-    const uintptr_t first = reinterpret_cast<uintptr_t>(begin) / CH_CACHE_LINE_SIZE;
-    const uintptr_t last_in_range = (reinterpret_cast<uintptr_t>(begin) + size - 1) / CH_CACHE_LINE_SIZE;
-    const uintptr_t last = first + std::min<uintptr_t>(last_in_range - first, max_lines - 1);
-    for (uintptr_t line = first; line <= last; ++line)
-        prefetchAddress(reinterpret_cast<const void *>(line * CH_CACHE_LINE_SIZE));
-}
 
 /// Returns the first arg value found for the minimum/maximum value. Example: argMin(arg, value).
 /// When return_both is true, returns tuple (arg, value). Example: argAndMin(arg, value).
@@ -176,15 +94,11 @@ private:
     const TypeIndex result_type_index;
     const bool return_both;
 
-    /// The layout of the result, which all states share (see `Data::ResultLayout`). It is empty for the
-    /// numeric data.
-    [[no_unique_address]] const typename Data::ResultLayout result_layout;
-
     using Base = IAggregateFunctionDataHelper<Data, AggregateFunctionArgMinMax<Data, isMin>>;
 
 public:
-    explicit AggregateFunctionArgMinMax(const DataTypes & argument_types_, const Array & parameters_, bool return_both_)
-        : Base(argument_types_, parameters_, createResultType(argument_types_, return_both_))
+    explicit AggregateFunctionArgMinMax(const DataTypes & argument_types_, bool return_both_)
+        : Base(argument_types_, {}, createResultType(argument_types_, return_both_))
         , type_val(this->argument_types[1])
         , data_type_res(this->argument_types[0])
         , serialization_res(this->argument_types[0]->getDefaultSerialization())
@@ -192,9 +106,21 @@ public:
         , serialization_val(this->argument_types[1]->getDefaultSerialization())
         , result_type_index(WhichDataType(this->argument_types[0]).idx)
         , return_both(return_both_)
-        , result_layout(Data::createResultLayout(this->argument_types[0]))
     {
-        validateArgMinMaxValueType(type_val, getName());
+        if (!type_val->isComparable())
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Illegal type {} of second argument of aggregate function {} because the values of that data type are not comparable",
+                type_val->getName(),
+                getName());
+
+        if (isDynamic(this->type_val) || isVariant(this->type_val))
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Illegal type {} of argument of aggregate function {} because the column of that type can contain values with different "
+                "data types. Consider using typed subcolumns or cast column to a specific data type",
+                this->type_val->getName(),
+                getName());
     }
 
     static DataTypePtr createResultType(const DataTypes & argument_types_, bool return_both_)
@@ -202,28 +128,17 @@ public:
         if (return_both_)
         {
             DataTypes types = {argument_types_[0], argument_types_[1]};
-            return make_intrusive<DataTypeTuple>(std::move(types));
+            return std::make_shared<DataTypeTuple>(std::move(types));
         }
         return argument_types_[0];
     }
 
-    /// Parameters are non-semantic here and never reach the serialized state, so parameterized and
-    /// parameterless states share one representation and stay Merge-/CAST-compatible.
-    [[nodiscard]] DataTypePtr getNormalizedStateType() const override
-    {
-        DataTypes normalized_argument_types;
-        normalized_argument_types.reserve(this->argument_types.size());
-        for (const auto & arg : this->argument_types)
-            normalized_argument_types.emplace_back(arg->getNormalizedType());
-        return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
-    }
-
     void create(AggregateDataPtr __restrict place) const override /// NOLINT
     {
-        new (place) Data(data_type_res, result_layout);
+        new (place) Data(data_type_res);
     }
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         if (return_both)
         {
@@ -239,16 +154,6 @@ public:
             else
                 return "argMax";
         }
-    }
-
-    /// The row with the extreme value, the second argument, of the rows that a state receives, and the first
-    /// of several rows with that value, because the value replaces the kept one only when it is strictly
-    /// better. The values need a total order, as for `min` and `max`.
-    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
-    {
-        if (!singleValueTypeIsTotallyOrdered(type_val))
-            return {};
-        return {.kind = AggregateFunctionRowSelection::Kind::BestRow, .ordering_argument = 1, .largest = !isMin};
     }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
@@ -329,7 +234,7 @@ public:
             add(place, columns, *idx, arena);
     }
 
-    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
     {
         if constexpr (isMin)
         {
@@ -354,12 +259,17 @@ public:
         this->data(place).result().read(buf, *serialization_res, data_type_res, arena);
         this->data(place).value().read(buf, *serialization_val, data_type_val, arena);
         if (unlikely(this->data(place).value().has() != this->data(place).result().has()))
-            throwArgMinMaxInvalidDeserializedState(getName(), this->data(place).value().has(), this->data(place).result().has());
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Invalid state of the aggregate function {}: has_value ({}) != has_result ({})",
+                getName(),
+                this->data(place).value().has(),
+                this->data(place).result().has());
     }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override
+    bool allocatesMemoryInArena() const override
     {
-        return Data::allocatesMemoryInArena(result_type_index, result_layout);
+        return Data::allocatesMemoryInArena(result_type_index);
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
@@ -376,77 +286,11 @@ public:
             this->data(place).result().insertResultInto(to, data_type_res);
         }
     }
-
-    void insertResultIntoBatch(
-        size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset, IColumn & to, Arena * arena) const override
-    {
-        if constexpr (has_runtime_result_type<Data>)
-        {
-            if (result_type_index == TypeIndex::String)
-            {
-                insertStringResultsWithPrefetch<true>(row_begin, row_end, places, place_offset, to, arena);
-                return;
-            }
-        }
-        Base::insertResultIntoBatch(row_begin, row_end, places, place_offset, to, arena);
-    }
-
-    void insertResultIntoBatchWithoutDestroying(
-        size_t row_begin, size_t row_end, const AggregateDataPtr * places, size_t place_offset, IColumn & to, Arena * arena) const override
-    {
-        if constexpr (has_runtime_result_type<Data>)
-        {
-            if (result_type_index == TypeIndex::String)
-            {
-                insertStringResultsWithPrefetch<false>(row_begin, row_end, places, place_offset, to, arena);
-                return;
-            }
-        }
-        Base::insertResultIntoBatchWithoutDestroying(row_begin, row_end, places, place_offset, to, arena);
-    }
-
-private:
-    /// A state is prefetched this many places ahead, and a long `String` value once its state has arrived.
-    static constexpr size_t state_prefetch_distance = 32;
-    static constexpr size_t value_prefetch_distance = 16;
-    static constexpr size_t max_state_lines = sizeof(Data) / CH_CACHE_LINE_SIZE + 2;
-    static constexpr size_t max_value_lines = 4;
-
-    template <bool destroy>
-    void insertStringResultsWithPrefetch(
-        size_t row_begin, size_t row_end, const AggregateDataPtr * places, size_t place_offset, IColumn & to, Arena * arena) const
-    {
-        size_t i = row_begin;
-        try
-        {
-            for (; i < row_end; ++i)
-            {
-                if (i + state_prefetch_distance < row_end)
-                    prefetchLines(places[i + state_prefetch_distance] + place_offset, sizeof(Data), max_state_lines);
-                if (i + value_prefetch_distance < row_end)
-                {
-                    const std::string_view value = assert_cast<const SingleValueDataString &>(
-                        this->data(places[i + value_prefetch_distance] + place_offset).result()).getValueOutsideState();
-                    prefetchLines(value.data(), value.size(), max_value_lines);
-                }
-                insertResultInto(places[i] + place_offset, to, arena);
-                if constexpr (destroy)
-                    this->destroyUpToState(places[i] + place_offset);
-            }
-        }
-        catch (...)
-        {
-            if constexpr (destroy)
-                for (; i < row_end; ++i)
-                    this->destroy(places[i] + place_offset);
-            throw;
-        }
-    }
 };
 
 
 template <bool isMin, typename ResultType>
-IAggregateFunction * createWithTwoTypesSecond(const DataTypes & argument_types, const Array & parameters, const bool return_both) //NOLINT(misc-unused-parameters)
+IAggregateFunction * createWithTwoTypesSecond(const DataTypes & argument_types, const bool return_both) //NOLINT(misc-unused-parameters)
 {
     const DataTypePtr & value_type = argument_types[1];
     WhichDataType which_value(value_type);
@@ -454,93 +298,93 @@ IAggregateFunction * createWithTwoTypesSecond(const DataTypes & argument_types, 
     if (which_value.idx == TypeIndex::UInt8)
     {
         using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<UInt8>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
+        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, return_both);
     }
     if (which_value.idx == TypeIndex::UInt16)
     {
         using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<UInt16>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
+        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, return_both);
     }
     if (which_value.idx == TypeIndex::UInt32)
     {
         using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<UInt32>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
+        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, return_both);
     }
     if (which_value.idx == TypeIndex::UInt64)
     {
        using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<UInt64>>;
-       return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
+       return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, return_both);
     }
     if (which_value.idx == TypeIndex::Int8)
     {
         using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<Int8>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
+        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, return_both);
     }
     if (which_value.idx == TypeIndex::Int16)
     {
         using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<Int16>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
+        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, return_both);
     }
     if (which_value.idx == TypeIndex::Int32)
     {
         using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<Int32>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
+        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, return_both);
     }
     if (which_value.idx == TypeIndex::Int64)
     {
         using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<Int64>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
+        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, return_both);
     }
     if (which_value.idx == TypeIndex::Float32)
     {
         using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<Float32>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
+        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, return_both);
     }
     if (which_value.idx == TypeIndex::Float64)
     {
         using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<Float64>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
+        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, return_both);
     }
     if (which_value.idx == TypeIndex::Date)
     {
         using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<UInt16>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
+        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, return_both);
     }
     if (which_value.idx == TypeIndex::DateTime)
     {
         using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<UInt32>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
+        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, return_both);
     }
 
     return nullptr;
 }
 
 template <bool isMin>
-IAggregateFunction * createWithTwoTypes(const DataTypes & argument_types, const Array & parameters, const bool return_both)
+IAggregateFunction * createWithTwoTypes(const DataTypes & argument_types, const bool return_both)
 {
     const DataTypePtr & result_type = argument_types[0];
     WhichDataType which_result(result_type);
 
     if (which_result.idx == TypeIndex::UInt8)
-        return createWithTwoTypesSecond<isMin, UInt8>(argument_types, parameters, return_both);
+        return createWithTwoTypesSecond<isMin, UInt8>(argument_types, return_both);
     if (which_result.idx == TypeIndex::UInt16)
-        return createWithTwoTypesSecond<isMin, UInt16>(argument_types, parameters, return_both);
+        return createWithTwoTypesSecond<isMin, UInt16>(argument_types, return_both);
     if (which_result.idx == TypeIndex::UInt32)
-        return createWithTwoTypesSecond<isMin, UInt32>(argument_types, parameters, return_both);
+        return createWithTwoTypesSecond<isMin, UInt32>(argument_types, return_both);
     if (which_result.idx == TypeIndex::UInt64)
-        return createWithTwoTypesSecond<isMin, UInt64>(argument_types, parameters, return_both);
+        return createWithTwoTypesSecond<isMin, UInt64>(argument_types, return_both);
     if (which_result.idx == TypeIndex::Int8)
-        return createWithTwoTypesSecond<isMin, Int8>(argument_types, parameters, return_both);
+        return createWithTwoTypesSecond<isMin, Int8>(argument_types, return_both);
     if (which_result.idx == TypeIndex::Int16)
-        return createWithTwoTypesSecond<isMin, Int16>(argument_types, parameters, return_both);
+        return createWithTwoTypesSecond<isMin, Int16>(argument_types, return_both);
     if (which_result.idx == TypeIndex::Int32)
-        return createWithTwoTypesSecond<isMin, Int32>(argument_types, parameters, return_both);
+        return createWithTwoTypesSecond<isMin, Int32>(argument_types, return_both);
     if (which_result.idx == TypeIndex::Int64)
-        return createWithTwoTypesSecond<isMin, Int64>(argument_types, parameters, return_both);
+        return createWithTwoTypesSecond<isMin, Int64>(argument_types, return_both);
     if (which_result.idx == TypeIndex::Float32)
-        return createWithTwoTypesSecond<isMin, Float32>(argument_types, parameters, return_both);
+        return createWithTwoTypesSecond<isMin, Float32>(argument_types, return_both);
     if (which_result.idx == TypeIndex::Float64)
-        return createWithTwoTypesSecond<isMin, Float64>(argument_types, parameters, return_both);
+        return createWithTwoTypesSecond<isMin, Float64>(argument_types, return_both);
 
     return nullptr;
 }
@@ -548,11 +392,11 @@ IAggregateFunction * createWithTwoTypes(const DataTypes & argument_types, const 
 
 template <bool isMin>
 AggregateFunctionPtr createAggregateFunctionArgMinMax(
-    const std::string & name, const DataTypes & argument_types, const Array & parameters, const Settings *, const bool return_both)
+    const std::string & name, const DataTypes & argument_types, const Array &, const Settings *, const bool return_both)
 {
     assertBinary(name, argument_types);
 
-    AggregateFunctionPtr result = AggregateFunctionPtr(createWithTwoTypes<isMin>(argument_types, parameters, return_both));
+    AggregateFunctionPtr result = AggregateFunctionPtr(createWithTwoTypes<isMin>(argument_types, return_both));
 
     if (!result)
     {
@@ -560,48 +404,46 @@ AggregateFunctionPtr createAggregateFunctionArgMinMax(
         WhichDataType which(value_type);
 #define DISPATCH(TYPE) \
         if (which.idx == TypeIndex::TYPE) \
-            return AggregateFunctionPtr(new AggregateFunctionArgMinMax<AggregateFunctionArgMinMaxDataGeneric<SingleValueDataFixed<TYPE>>, isMin>(argument_types, parameters, return_both)); /// NOLINT
+            return AggregateFunctionPtr(new AggregateFunctionArgMinMax<AggregateFunctionArgMinMaxDataGeneric<SingleValueDataFixed<TYPE>>, isMin>(argument_types, return_both)); /// NOLINT
         FOR_SINGLE_VALUE_NUMERIC_TYPES(DISPATCH)
-        FOR_SINGLE_VALUE_WIDE_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 
         if (which.idx == TypeIndex::Date)
             return AggregateFunctionPtr(
                 new AggregateFunctionArgMinMax<AggregateFunctionArgMinMaxDataGeneric<SingleValueDataFixed<DataTypeDate::FieldType>>, isMin>(
-                    argument_types, parameters, return_both));
+                    argument_types, return_both));
         if (which.idx == TypeIndex::DateTime)
             return AggregateFunctionPtr(new AggregateFunctionArgMinMax<
                                         AggregateFunctionArgMinMaxDataGeneric<SingleValueDataFixed<DataTypeDateTime::FieldType>>,
-                                        isMin>(argument_types, parameters, return_both));
+                                        isMin>(argument_types, return_both));
         if (which.idx == TypeIndex::String)
             return AggregateFunctionPtr(new AggregateFunctionArgMinMax<AggregateFunctionArgMinMaxDataGeneric<SingleValueDataString>, isMin>(
-                argument_types, parameters, return_both));
+                argument_types, return_both));
 
         if (canUseFieldForValueData(value_type))
             return AggregateFunctionPtr(
                 new AggregateFunctionArgMinMax<AggregateFunctionArgMinMaxDataGeneric<SingleValueDataGeneric>, isMin>(
-                    argument_types, parameters, return_both));
+                    argument_types, return_both));
         return AggregateFunctionPtr(
             new AggregateFunctionArgMinMax<AggregateFunctionArgMinMaxDataGeneric<SingleValueDataGenericWithColumn>, isMin>(
-                argument_types, parameters, return_both));
+                argument_types, return_both));
     }
     return result;
 }
 
 }
 
-void registerAggregateFunctionsArgMinArgMax(AggregateFunctionFactory & factory);
 void registerAggregateFunctionsArgMinArgMax(AggregateFunctionFactory & factory)
 {
-    AggregateFunctionProperties properties = {.returns_default_when_only_null = false, .is_order_dependent = true, .variant_arguments_conversion = VariantArgumentsConversion::AllExceptFirst};
+    AggregateFunctionProperties properties = {.returns_default_when_only_null = false, .is_order_dependent = true};
 
     FunctionDocumentation::Description description_argMin = R"(
 Calculates the `arg` value for a minimum `val` value. If there are multiple rows with equal `val` being the maximum, which of the associated `arg` is returned is not deterministic.
-Both parts the `arg` and the `min` behave as [aggregate functions](/reference/functions/aggregate-functions/index), they both [skip `Null`](/reference/functions/aggregate-functions/index#null-processing) during processing and return not `Null` values if not `Null` values are available.
+Both parts the `arg` and the `min` behave as [aggregate functions](/sql-reference/aggregate-functions/index.md), they both [skip `Null`](/sql-reference/aggregate-functions/index.md#null-processing) during processing and return not `Null` values if not `Null` values are available.
 
 **See also**
 
-- [Tuple](/reference/data-types/tuple)
+- [Tuple](/sql-reference/data-types/tuple.md)
     )";
     FunctionDocumentation::Syntax syntax_argMin = R"(
 argMin(arg, val)
@@ -616,15 +458,6 @@ argMin(arg, val)
     {
         "Basic usage",
         R"(
-CREATE TABLE salary
-(
-    user String,
-    salary UInt32
-)
-ENGINE = Memory AS
-SELECT *
-FROM VALUES(('worker', 1000), ('manager', 3000), ('director', 5000));
-
 SELECT argMin(user, salary) FROM salary;
         )",
         R"(
@@ -659,9 +492,9 @@ SELECT argMin(a, b), min(b) FROM test;
 SELECT argMin(a, (b, a)), min(tuple(b, a)) FROM test;
         )",
         R"(
-┌─argMin(a, (b, a))─┬─min((b, a))─┐
-│ a                 │ (0,NULL)    │
-└───────────────────┴─────────────┘
+┌─argMin(a, tuple(b, a))─┬─min(tuple(b, a))─┐
+│ d                      │ (NULL,NULL)      │
+└────────────────────────┴──────────────────┘
         )"
     }
     };
@@ -677,11 +510,11 @@ SELECT argMin(a, (b, a)), min(tuple(b, a)) FROM test;
 
     FunctionDocumentation::Description description_argMax = R"(
 Calculates the `arg` value for a maximum `val` value. If there are multiple rows with equal `val` being the maximum, which of the associated `arg` is returned is not deterministic.
-Both parts the `arg` and the `max` behave as [aggregate functions](/reference/functions/aggregate-functions/index), they both [skip `Null`](/reference/functions/aggregate-functions/index#null-processing) during processing and return not `Null` values if not `Null` values are available.
+Both parts the `arg` and the `max` behave as [aggregate functions](/sql-reference/aggregate-functions/index.md), they both [skip `Null`](/sql-reference/aggregate-functions/index.md#null-processing) during processing and return not `Null` values if not `Null` values are available.
 
 **See also**
 
-- [Tuple](/reference/data-types/tuple)
+- [Tuple](/sql-reference/data-types/tuple.md)
     )";
     FunctionDocumentation::Syntax syntax_argMax = R"(
 argMax(arg, val)
@@ -696,15 +529,6 @@ argMax(arg, val)
     {
         "Basic usage",
         R"(
-CREATE TABLE salary
-(
-    user String,
-    salary UInt32
-)
-ENGINE = Memory AS
-SELECT *
-FROM VALUES(('worker', 1000), ('manager', 3000), ('director', 5000));
-
 SELECT argMax(user, salary) FROM salary;
         )",
         R"(
@@ -739,9 +563,9 @@ SELECT argMax(a, b), max(b) FROM test;
 SELECT argMax(a, (b,a)) FROM test;
         )",
         R"(
-┌─argMax(a, (b, a))─┐
-│ c                 │
-└───────────────────┘
+┌─argMax(a, tuple(b, a))─┐
+│ c                      │
+└────────────────────────┘
         )"
     }
     };
@@ -755,22 +579,19 @@ SELECT argMax(a, (b,a)) FROM test;
          { return createAggregateFunctionArgMinMax<false>(name, argument_types, params, settings, false); },
          documentation_argMax, properties});
 
-    factory.registerAlias("min_by", "argMin", AggregateFunctionFactory::Case::Insensitive);
-    factory.registerAlias("max_by", "argMax", AggregateFunctionFactory::Case::Insensitive);
-
     FunctionDocumentation::Description description_argAndMin = R"(
 Calculates the `arg` and `val` value for a minimum `val` value.
 If there are multiple rows with equal `val` being the minimum, which of the associated `arg` and `val` is returned is not deterministic.
-Both parts the `arg` and the `min` behave as [aggregate functions](/reference/functions/aggregate-functions/index), they both [skip `Null`](/reference/functions/aggregate-functions/index#null-processing) during processing and return not `Null` values if not `Null` values are available.
+Both parts the `arg` and the `min` behave as [aggregate functions](/sql-reference/aggregate-functions/index.md), they both [skip `Null`](/sql-reference/aggregate-functions/index.md#null-processing) during processing and return not `Null` values if not `Null` values are available.
 
-<Note>
+:::note
 The only difference with `argMin` is that `argAndMin` returns both argument and value.
-</Note>
+:::
 
 **See also**
 
-- [argMin](/reference/functions/aggregate-functions/argMin)
-- [Tuple](/reference/data-types/tuple)
+- [argMin](/sql-reference/aggregate-functions/reference/argMin.md)
+- [Tuple](/sql-reference/data-types/tuple.md)
     )";
     FunctionDocumentation::Syntax syntax_argAndMin = R"(
 argAndMin(arg, val)
@@ -785,15 +606,6 @@ argAndMin(arg, val)
     {
         "Basic usage",
         R"(
-CREATE TABLE salary
-(
-    user String,
-    salary UInt32
-)
-ENGINE = Memory AS
-SELECT *
-FROM VALUES(('worker', 1000), ('manager', 3000), ('director', 5000));
-
 SELECT argAndMin(user, salary) FROM salary;
         )",
         R"(
@@ -847,16 +659,16 @@ SELECT argAndMin(a, (b, a)), min(tuple(b, a)) FROM test;
     FunctionDocumentation::Description description_argAndMax = R"(
 Calculates the `arg` and `val` value for a maximum `val` value.
 If there are multiple rows with equal `val` being the maximum, which of the associated `arg` and `val` is returned is not deterministic.
-Both parts the `arg` and the `max` behave as [aggregate functions](/reference/functions/aggregate-functions/index), they both [skip `Null`](/reference/functions/aggregate-functions/index#null-processing) during processing and return not `Null` values if not `Null` values are available.
+Both parts the `arg` and the `max` behave as [aggregate functions](/sql-reference/aggregate-functions/index.md), they both [skip `Null`](/sql-reference/aggregate-functions/index.md#null-processing) during processing and return not `Null` values if not `Null` values are available.
 
-<Note>
+:::note
 The only difference with `argMax` is that `argAndMax` returns both argument and value.
-</Note>
+:::
 
 **See also**
 
-- [argMax](/reference/functions/aggregate-functions/argMax)
-- [Tuple](/reference/data-types/tuple)
+- [argMax](/sql-reference/aggregate-functions/reference/argMax.md)
+- [Tuple](/sql-reference/data-types/tuple.md)
     )";
     FunctionDocumentation::Syntax syntax_argAndMax = R"(
 argAndMax(arg, val)
@@ -871,15 +683,6 @@ argAndMax(arg, val)
     {
         "Basic usage",
         R"(
-CREATE TABLE salary
-(
-    user String,
-    salary UInt32
-)
-ENGINE = Memory AS
-SELECT *
-FROM VALUES(('worker', 1000), ('manager', 3000), ('director', 5000));
-
 SELECT argAndMax(user, salary) FROM salary;
         )",
         R"(

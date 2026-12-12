@@ -4,9 +4,6 @@
 
 SELECT * FROM url('http://SECRET_06022_TOKEN:wrong_password_06022@127.0.0.1:8123/?query=SELECT+1', 'TSV', 'x UInt8') SETTINGS http_max_tries = 1; -- { serverError RECEIVED_ERROR_FROM_REMOTE_IO_SERVER }
 
--- The same through a user name that is the whole userinfo.
-SELECT * FROM url('http://SECRET_06022_ALONE@127.0.0.1:8123/?query=SELECT+1', 'TSV', 'x UInt8') SETTINGS http_max_tries = 1; -- { serverError RECEIVED_ERROR_FROM_REMOTE_IO_SERVER }
-
 SYSTEM FLUSH LOGS query_log;
 
 SELECT 'query_log', count() FROM system.query_log
