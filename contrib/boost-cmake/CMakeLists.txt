@@ -181,6 +181,9 @@ if (SANITIZE OR BOOST_USE_UCONTEXT)
     )
 endif()
 
+# `_boost_context` is linked into libc++ through Silk, so it must be a real archive also in clang-tidy builds.
+# Do not enable the dummy launchers again in this file: `CMAKE_AR` is read with the value at the end of the
+# directory, so the archive would be empty. The targets below are built for real too.
 disable_dummy_launchers_if_needed()
 add_library (_boost_context ${SRCS_CONTEXT})
 add_library (boost::context ALIAS _boost_context)

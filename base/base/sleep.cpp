@@ -4,6 +4,8 @@
 #include <ctime>
 #include <cerrno>
 #include <system_error>
+#include <chrono>
+#include <thread>
 
 #if defined(OS_DARWIN)
 #include <mach/mach.h>
@@ -28,7 +30,7 @@ void sleepForNanoseconds(uint64_t nanoseconds)
 #if USE_SILK
     if (silk::FiberScheduler::getCurrentFiberId().raw != 0)
     {
-        silk::FiberScheduler::sleep(nanoseconds);
+        std::this_thread::sleep_for(std::chrono::duration<uint64_t, std::nano>(nanoseconds));
         return;
     }
 #endif

@@ -19,7 +19,7 @@ struct __clickhouse_condvar_waiter
     /// For futex waiting.
     /// Needs acquire-release:
     /// 1. Notifier thread reads from the waiter object and sets notified = 1.
-    /// 2. Waiter thread reads notified == 1 and destoys the object.
+    /// 2. Waiter thread reads notified == 1 and destroys the object.
     /// 3. Reading from the object must happen-before destroying it.
     uint32_t notified = 0;
 
@@ -33,7 +33,7 @@ struct __clickhouse_condvar_waiter
     /// In ConditionVariable::wait, when the wait times out, another thread may concurrently call notify_all and destroy the storage.
     /// To avoid UAF on the storage:
     /// (a) We keep the storage alive while the waiter list is non-empty.
-    /// (b) Removing a waiter list node requires claiming the node first (= CAS on the node itself, does not touch the storage).
+    /// (b) Removing a waiter list node requires claiming the node first (an exchange on the node itself, which does not touch the storage).
     bool claimed = false;
 };
 
@@ -119,7 +119,8 @@ public:
                 if (!storage.__head)
                     return;
             }
-            silk::cpuPause();
+            if (!silk::spinWait([&] { return empty(); }))
+                silk::schedYield();
         }
     }
 
@@ -182,8 +183,8 @@ public:
                 WaiterList(storage).remove(waiter);
             else
             {
-                /// The notifier thread concurrently removed us from the wait list,
-                /// wait until it calls notify(*waiter) object before we destroy it.
+                /// The notifier thread has already removed us from the wait list and is about to call notify(waiter).
+                /// Wait for it before the waiter object is destroyed.
                 waitForNotify(waiter, UINT64_MAX);
                 result = 0;
             }
