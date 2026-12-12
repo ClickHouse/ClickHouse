@@ -7,6 +7,7 @@ for aiGenerate, aiClassify, aiFilter, aiExtract, and aiTranslate.
 
 import json
 import os
+import time
 import typing
 import uuid
 
@@ -3045,11 +3046,21 @@ def test_kill_query_stops_issuing_requests(started_cluster):
     wait_condition(
         _concurrency_stats, lambda stats: stats["requests"] >= 2, max_attempts=100, delay=0.1
     )
+    # Polling the mock goes through `docker exec`, which can take seconds on a loaded host, so the
+    # query may have sent many requests before the kill. Bound the requests by the count just before
+    # the kill instead: the one in flight finishes, and few more fit into the time `KILL` takes.
+    kill_started = time.monotonic()
+    requests_before_kill = _concurrency_stats()["requests"]
     instance.query(f"KILL QUERY WHERE query_id = '{qid}' SYNC")
+    kill_seconds = time.monotonic() - kill_started
 
     assert "Query was cancelled" in request.get_error()
     requests = _concurrency_stats()["requests"]
-    assert requests < 40, f"the killed query kept sending requests: {requests} of 400 were sent"
+    allowed = requests_before_kill + 2 + int(kill_seconds / 0.5)
+    assert requests < 400 and requests <= allowed, (
+        f"the killed query kept sending requests: {requests} of 400 were sent, "
+        f"{requests_before_kill} before the kill, which took {kill_seconds:.1f}s"
+    )
 
     instance.query("SYSTEM FLUSH LOGS")
     exception_code = instance.query(
