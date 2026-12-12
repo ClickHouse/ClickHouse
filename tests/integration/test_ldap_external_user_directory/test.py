@@ -1,10 +1,12 @@
 import logging
+import threading
 import uuid
 
 import pytest
 
 from helpers.cluster import ClickHouseCluster
-from helpers.test_tools import TSV
+from helpers.network import PartitionManager
+from helpers.test_tools import TSV, wait_condition
 
 LDAP_ADMIN_BIND_DN = "cn=admin,dc=example,dc=org"
 LDAP_ADMIN_PASSWORD = "clickhouse"
@@ -33,6 +35,22 @@ instance2 = cluster.add_instance(
     macros={"shard": 1, "replica": "instance2"},
     stay_alive=True,
     with_zookeeper=True,
+)
+
+instance3 = cluster.add_instance(
+    "instance3",
+    main_configs=["configs/ldap_unreachable_server.xml"],
+    user_configs=["configs/users.xml", "configs/users_ldap_auth.xml"],
+)
+
+instance4 = cluster.add_instance(
+    "instance4",
+    main_configs=[
+        "configs/ldap_with_role_mapping.xml",
+        "configs/ldap_verification_cooldown.xml",
+        "configs/http_handler_with_user.xml",
+    ],
+    user_configs=["configs/users.xml"],
 )
 
 
@@ -98,6 +116,21 @@ def delete_ldap_group(ldap_cluster, group_cn):
         f"test_ldap_external_user_directory code:{code} stdout:{stdout}, stderr:{stderr}"
     )
     assert code == 0
+
+
+def syn_sent_count(instance, port, address=None):
+    # TCP sockets of `instance` in SYN_SENT to `port` (and to `address`, hex as in /proc/net/tcp, if given).
+    count = 0
+    for line in instance.exec_in_container(["cat", "/proc/net/tcp"]).splitlines()[1:]:
+        fields = line.split()
+        remote_address, remote_port = fields[2].split(":")
+        if (
+            fields[3] == "02"
+            and remote_port == f"{port:04X}"
+            and address in (None, remote_address)
+        ):
+            count += 1
+    return count
 
 
 # NOTE: In this test suite we have default user explicitly disabled because of `test_push_role_to_other_nodes`.
@@ -262,6 +295,209 @@ def test_remote_query_user_does_not_exist_locally(ldap_cluster):
 
     instance2.query("DROP USER IF EXISTS non_local", user="common_user", password="qwerty")
     instance2.query("DROP TABLE IF EXISTS test_table SYNC", user="common_user", password="qwerty")
+
+
+def test_login_not_blocked_by_unreachable_ldap_server(ldap_cluster):
+    errors = []
+
+    def login(user):
+        errors.append(
+            instance3.http_query_and_get_error(
+                "SELECT 1", user=user, password="secret", timeout=120
+            )
+        )
+
+    with PartitionManager() as pm:
+        pm.add_rule(
+            {
+                "instance": instance3,
+                "chain": "OUTPUT",
+                "destination": "127.0.0.1",
+                "destination_port": 1390,
+                "protocol": "tcp",
+                "action": "DROP",
+            }
+        )
+
+        # Unknown users are authenticated by the `ldap` user directory, i.e. by the unreachable server.
+        threads = [
+            threading.Thread(target=login, args=(f"ghost{i}",)) for i in range(2)
+        ]
+        for thread in threads:
+            thread.start()
+
+        # Both LDAP logins are connecting at the same time.
+        wait_condition(
+            lambda: syn_sent_count(instance3, 1390, "0100007F"),
+            lambda n: n == 2,
+            max_attempts=200,
+            delay=0.1,
+        )
+
+        # A local user and a user of a healthy LDAP server log in while both are still connecting.
+        assert (
+            instance3.http_query(
+                "SELECT currentUser()",
+                user="common_user",
+                password="qwerty",
+                timeout=60,
+            )
+            == "common_user\n"
+        )
+        assert (
+            instance3.http_query(
+                "SELECT currentUser()", user="janedoe", password="qwerty", timeout=60
+            )
+            == "janedoe\n"
+        )
+        assert syn_sent_count(instance3, 1390, "0100007F") == 2
+
+    for thread in threads:
+        thread.join(timeout=120)
+        assert not thread.is_alive()
+    assert len(errors) == 2
+    for error in errors:
+        assert "AUTHENTICATION_FAILED" in error
+
+
+def test_concurrent_first_login_of_same_ldap_user(ldap_cluster):
+    # A new name in every run, so that both logins create the user in the `ldap` user directory.
+    user = f"concurrent_{uuid.uuid4().hex[:8]}"
+    add_ldap_user(ldap_cluster, user, "qwerty")
+
+    results = []
+
+    def login():
+        try:
+            results.append(
+                instance2.http_query(
+                    "SELECT currentUser()", user=user, password="qwerty", timeout=120
+                )
+            )
+        except Exception as e:
+            results.append(str(e))
+
+    with PartitionManager() as pm:
+        pm.add_rule(
+            {
+                "instance": instance2,
+                "chain": "OUTPUT",
+                "destination_port": ldap_cluster.ldap_port,
+                "protocol": "tcp",
+                "action": "DROP",
+            }
+        )
+
+        threads = [threading.Thread(target=login) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+
+        # Both logins have looked the user up and are connecting to the LDAP server.
+        wait_condition(
+            lambda: syn_sent_count(instance2, ldap_cluster.ldap_port),
+            lambda n: n == 2,
+            max_attempts=200,
+            delay=0.1,
+        )
+
+    for thread in threads:
+        thread.join(timeout=120)
+        assert not thread.is_alive()
+    assert results == [f"{user}\n"] * 2
+    assert (
+        instance2.query(
+            f"SELECT count() FROM system.users WHERE name = '{user}'",
+            user="common_user",
+            password="qwerty",
+        )
+        == "1\n"
+    )
+
+
+def test_roles_of_earlier_ldap_check_do_not_overwrite_later_login(ldap_cluster):
+    admin = {"user": "common_user", "password": "qwerty"}
+    failpoint = "external_authenticators_pause_after_ldap_check"
+    suffix = uuid.uuid4().hex[:8]
+    user = f"roles_order_{suffix}"
+    role = f"roles_order_role_{suffix}"
+    role_grants = f"SELECT count() FROM system.role_grants WHERE user_name = '{user}'"
+    add_ldap_user(ldap_cluster, user, "qwerty")
+    instance1.query(f"CREATE ROLE {role}", **admin)
+    add_ldap_group(ldap_cluster, group_cn=f"clickhouse-{role}", member_cn=user)
+    group_exists = True
+    thread = None
+    results = []
+
+    def login():
+        try:
+            results.append(
+                instance1.http_query(
+                    "SELECT currentUser()", user=user, password="qwerty", timeout=120
+                )
+            )
+        except Exception as e:
+            results.append(str(e))
+
+    try:
+        instance1.query("SELECT 1", user=user, password="qwerty")
+        assert instance1.query(role_grants, **admin) == "1\n"
+
+        # The first login has checked the credentials while the user is still in the group of the role.
+        instance1.query(f"SYSTEM ENABLE FAILPOINT {failpoint}", **admin)
+        thread = threading.Thread(target=login)
+        thread.start()
+        instance1.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60, **admin)
+
+        delete_ldap_group(ldap_cluster, group_cn=f"clickhouse-{role}")
+        group_exists = False
+
+        # The second login checks the credentials after that and revokes the role.
+        instance1.query("SELECT 1", user=user, password="qwerty")
+        assert instance1.query(role_grants, **admin) == "0\n"
+
+        instance1.query(f"SYSTEM NOTIFY FAILPOINT {failpoint}", **admin)
+        thread.join(timeout=120)
+        assert not thread.is_alive()
+        assert results == [f"{user}\n"]
+        assert instance1.query(role_grants, **admin) == "0\n"
+    finally:
+        instance1.query(f"SYSTEM DISABLE FAILPOINT {failpoint}", **admin)
+        if thread is not None:
+            thread.join(timeout=120)
+        if group_exists:
+            delete_ldap_group(ldap_cluster, group_cn=f"clickhouse-{role}")
+        instance1.query(f"DROP ROLE IF EXISTS {role}", **admin)
+        delete_ldap_user(ldap_cluster, user)
+
+
+def test_always_allow_login_does_not_hide_cached_ldap_roles(ldap_cluster):
+    # `instance4` caches LDAP checks, and its HTTP handler authenticates `http_handler_user`
+    # with `AlwaysAllowCredentials`, which do not retrieve roles from the LDAP server.
+    admin = {"user": "common_user", "password": "qwerty"}
+    user = "http_handler_user"
+    suffix = uuid.uuid4().hex[:8]
+    # A new password in every run, so that the first login is not served from the cache of a previous run.
+    password = f"password_{suffix}"
+    role = f"cached_role_{suffix}"
+    role_grants = f"SELECT count() FROM system.role_grants WHERE user_name = '{user}' AND granted_role_name = '{role}'"
+    add_ldap_user(ldap_cluster, user, password)
+    instance4.query(f"CREATE ROLE {role}", **admin)
+    add_ldap_group(ldap_cluster, group_cn=f"clickhouse-{role}", member_cn=user)
+    try:
+        instance4.query("SELECT 1", user=user, password=password)
+        assert instance4.query(role_grants, **admin) == "1\n"
+
+        response = instance4.http_request("handler_with_user")
+        assert response.status_code == 200, response.text
+        assert response.text.strip() == user
+
+        # This login gets the roles of the first one from the cache.
+        instance4.query("SELECT 1", user=user, password=password)
+        assert instance4.query(role_grants, **admin) == "1\n"
+    finally:
+        delete_ldap_group(ldap_cluster, group_cn=f"clickhouse-{role}")
+        instance4.query(f"DROP ROLE IF EXISTS {role}", **admin)
+        delete_ldap_user(ldap_cluster, user)
 
 
 def add_ldap_group_with_escaped_name(ldap_cluster, group_cn, member_cn):

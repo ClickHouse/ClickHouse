@@ -93,6 +93,7 @@ void LDAPAccessStorage::setConfiguration(const Poco::Util::AbstractConfiguration
     common_role_names.swap(common_roles_cfg);
 
     users_external_roles.clear();
+    users_external_roles_timestamps.clear();
     users_per_roles.clear();
     roles_per_users.clear();
     granted_role_ids.clear();
@@ -456,7 +457,8 @@ std::set<String> LDAPAccessStorage::mapExternalRolesNoLock(const LDAPClient::Sea
 
 
 bool LDAPAccessStorage::areLDAPCredentialsValidNoLock(const User & user, const Credentials & credentials,
-    const ExternalAuthenticators & external_authenticators, LDAPClient::SearchResultsList & role_search_results) const
+    const ExternalAuthenticators & external_authenticators, LDAPClient::SearchResultsList & role_search_results,
+    std::optional<std::chrono::steady_clock::time_point> & check_timestamp) const
 {
     if (!credentials.isReady())
         return false;
@@ -468,7 +470,11 @@ bool LDAPAccessStorage::areLDAPCredentialsValidNoLock(const User & user, const C
         return true;
 
     if (const auto * basic_credentials = dynamic_cast<const BasicCredentials *>(&credentials))
-        return external_authenticators.checkLDAPCredentials(ldap_server_name, *basic_credentials, &role_search_params, &role_search_results);
+    {
+        check_timestamp.emplace();
+        return external_authenticators.checkLDAPCredentials(
+            ldap_server_name, *basic_credentials, &role_search_params, &role_search_results, &*check_timestamp);
+    }
 
     return false;
 }
@@ -526,10 +532,7 @@ String LDAPAccessStorage::getStorageParamsJSON() const
 }
 
 
-/// The read-only methods below don't lock `mutex`: `memory_storage` is synchronized by itself,
-/// and `mutex` is held by `authenticateImpl` during the network communication with the LDAP server.
-/// Waiting for it here would make lookups (e.g. the check for a name collision in `MultipleAccessStorage`)
-/// wait for unrelated LDAP authentications.
+/// The read-only methods below don't lock `mutex`: `memory_storage` is synchronized by itself.
 std::optional<UUID> LDAPAccessStorage::findImpl(AccessEntityType type, const String & name) const
 {
     return memory_storage.find(type, name);
@@ -569,9 +572,12 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
     bool /* allow_no_password */,
     bool /* allow_plaintext_password */) const
 {
-    std::lock_guard lock(mutex);
-    auto id = memory_storage.find<User>(credentials.getUserName());
-    UserPtr user = id ? memory_storage.read<User>(*id) : nullptr;
+    UserPtr user;
+    {
+        std::lock_guard lock(mutex);
+        if (auto id = memory_storage.find<User>(credentials.getUserName()))
+            user = memory_storage.read<User>(*id);
+    }
 
     std::shared_ptr<User> new_user;
     if (!user)
@@ -587,8 +593,10 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
     if (!isAddressAllowed(*user, address))
         throwAddressNotAllowed(address);
 
+    /// Not under `mutex`: the check waits for the LDAP server, and other logins and role changes in this storage would wait with it.
     LDAPClient::SearchResultsList external_roles;
-    if (!areLDAPCredentialsValidNoLock(*user, credentials, external_authenticators, external_roles))
+    std::optional<std::chrono::steady_clock::time_point> check_timestamp;
+    if (!areLDAPCredentialsValidNoLock(*user, credentials, external_authenticators, external_roles, check_timestamp))
     {
         // We don't know why the authentication has just failed:
         // either there is no such user in LDAP or the password is not correct.
@@ -600,19 +608,38 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
             return {};
     }
 
-    if (new_user)
+    std::lock_guard lock(mutex);
+
+    /// Concurrent logins of a user can get here in another order than their LDAP checks finished:
+    /// keep the roles found by the latest check, as `ExternalAuthenticators` keeps its cache.
+    /// Credentials which are not checked by the LDAP server carry no `check_timestamp` and are not ordered.
+    auto * latest_check_timestamp = check_timestamp ? &users_external_roles_timestamps[credentials.getUserName()] : nullptr;
+    if (latest_check_timestamp && *check_timestamp < *latest_check_timestamp)
     {
+        if (const auto it = users_external_roles.find(credentials.getUserName()); it != users_external_roles.end())
+            external_roles = it->second;
+    }
+
+    /// A concurrent login of the same user may have added it while its credentials were checked.
+    auto id = memory_storage.find<User>(credentials.getUserName());
+    if (id)
+    {
+        // Just in case external_roles are changed. This will be no-op if they are not.
+        updateAssignedRolesNoLock(*id, user->getName(), external_roles);
+    }
+    else
+    {
+        chassert(new_user);
+
         // TODO: if these were AlwaysAllowCredentials, then mapped external roles are not available here,
         // since without a password we can't authenticate and retrieve roles from the LDAP server.
 
         assignRolesNoLock(*new_user, external_roles);
         id = memory_storage.insert(new_user);
     }
-    else
-    {
-        // Just in case external_roles are changed. This will be no-op if they are not.
-        updateAssignedRolesNoLock(*id, user->getName(), external_roles);
-    }
+
+    if (latest_check_timestamp)
+        *latest_check_timestamp = std::max(*latest_check_timestamp, *check_timestamp);
 
     if (id)
         return AuthResult{ .user_id = *id, .authentication_data = AuthenticationData(AuthenticationType::LDAP), .user_name = credentials.getUserName() };
