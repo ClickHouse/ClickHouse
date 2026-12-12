@@ -1624,3 +1624,90 @@ def test_pending_rechecks_survive_a_failed_batch_extraction(started_cluster):
         DROP TABLE IF EXISTS {table_name};
         """
         )
+
+
+def test_terminal_node_resolves_trusted_foreign_observation_in_ordered_mode(started_cluster):
+    """A terminal node must be seen while the observation of a foreign `processing` node is trusted.
+
+    With a positive `processing_state_cache_ttl_seconds`, a file observed as processed by another
+    processor is not tried again until the observation expires. But the other processor can fail
+    (or commit) the file and remove its `processing` node earlier: the next listing pass must
+    discover the terminal node right away, update the cached state, and unblock the later files
+    of the ordering domain, instead of waiting for the (here: hour-long) observation to expire.
+    """
+    node = started_cluster.instances["instance"]
+
+    table_name = f"test_foreign_processing_trusted_terminal_{generate_random_string()}"
+    dst_table_name = f"{table_name}_dst"
+    keeper_path = f"/clickhouse/test_{table_name}"
+    files_path = f"{table_name}_data"
+
+    files_to_generate = 4
+    generate_random_files(started_cluster, files_path, files_to_generate, start_ind=0, row_num=1)
+
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "ordered",
+        files_path,
+        additional_settings={
+            "keeper_path": keeper_path,
+            "s3queue_processing_threads_num": 1,
+            "s3queue_loading_retries": 100,
+            "s3queue_processing_state_cache_ttl_seconds": 3600,
+            "s3queue_polling_max_timeout_ms": 1000,
+        },
+    )
+
+    # `test_1.csv` is held by the foreign processor: `test_2.csv` and `test_3.csv` must wait for it.
+    conflict_file = f"{files_path}/test_1.csv"
+    conflict_node = node.query(f"SELECT sipHash64('{conflict_file}')").strip()
+    zk = started_cluster.get_kazoo_client("zoo1")
+    zk.ensure_path(f"{keeper_path}/processing")
+    zk.create(f"{keeper_path}/processing/{conflict_node}", b"another processor")
+
+    try:
+        create_mv(node, table_name, dst_table_name)
+
+        def get_count():
+            return int(node.query(f"SELECT count() FROM {dst_table_name}").strip())
+
+        def get_cached_status():
+            return node.query(
+                f"SELECT status FROM system.s3queue_metadata_cache "
+                f"WHERE file_path LIKE '%{conflict_file}'"
+            ).strip()
+
+        run_with_retry(lambda x: x == 1, get_count)
+        run_with_retry(lambda x: x == "Processing", get_cached_status)
+
+        # The foreign processor fails the file for good and removes its `processing` node.
+        zk.ensure_path(f"{keeper_path}/failed")
+        zk.create(
+            f"{keeper_path}/failed/{conflict_node}",
+            json.dumps(
+                {
+                    "file_path": conflict_file,
+                    "last_processed_timestamp": int(time.time()),
+                    "last_exception": "Cannot parse the file",
+                    "retries": 100,
+                    "processor_id": "0",
+                }
+            ).encode(),
+        )
+        zk.delete(f"{keeper_path}/processing/{conflict_node}")
+
+        # The terminal node is discovered long before the observation expires,
+        # and the files after the failed one follow.
+        run_with_retry(lambda x: x == "Failed", get_cached_status)
+        run_with_retry(lambda x: x == files_to_generate - 1, get_count)
+        assert node.query(f"SELECT count() FROM {dst_table_name} WHERE _path LIKE '%test_1.csv'").strip() == "0"
+        assert_each_file_inserted_once(node, dst_table_name, files_to_generate - 1)
+    finally:
+        node.query(
+            f"""
+        DROP TABLE IF EXISTS {dst_table_name};
+        DROP TABLE IF EXISTS {table_name};
+        """
+        )

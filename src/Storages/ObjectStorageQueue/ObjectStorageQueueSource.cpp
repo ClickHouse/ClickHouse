@@ -727,6 +727,15 @@ void ObjectStorageQueueSource::FileIterator::filterProcessableFiles(ObjectInfos 
 
     std::unordered_map<std::string, ObjectStorageQueueIFileMetadata::FileTerminalState> terminal_states;
 
+    /// A trusted observation of a foreign `processing` node only saves the attempt to take the
+    /// file: it must not hide a terminal node. The owner can commit or fail the file and remove
+    /// its `processing` node at any moment, and the terminal state has to resolve the cached
+    /// `Processing` state (and, in ordered mode, unblock the later files of its ordering domain)
+    /// right away rather than when the observation expires. So the skipped files take part in
+    /// the check of terminal nodes below, and only those which are not terminal are skipped.
+    for (const auto & [path, _] : skipped_foreign_processing)
+        paths.push_back(path);
+
     const auto & zookeeper_name = metadata->getZooKeeperName();
     if (mode == ObjectStorageQueueMode::UNORDERED)
         ObjectStorageQueueUnorderedFileMetadata::filterOutProcessedAndFailed(
@@ -747,6 +756,18 @@ void ObjectStorageQueueSource::FileIterator::filterProcessableFiles(ObjectInfos 
             [&](const std::string & path) { return metadata->tryGetFileStatus(path) != nullptr; },
             terminal_states,
             log);
+
+    if (!skipped_foreign_processing.empty())
+    {
+        std::unordered_set<std::string> not_terminal;
+        for (const auto & path : paths)
+            if (skipped_foreign_processing.contains(path))
+                not_terminal.insert(path);
+
+        /// A skipped file found terminal is resolved below, together with the others: it needs no recheck.
+        std::erase_if(skipped_foreign_processing, [&](const auto & entry) { return !not_terminal.contains(entry.first); });
+        std::erase_if(paths, [&](const std::string & path) { return not_terminal.contains(path); });
+    }
 
     for (auto & object : objects)
     {
