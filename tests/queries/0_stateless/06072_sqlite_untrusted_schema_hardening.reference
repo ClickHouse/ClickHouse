@@ -1,0 +1,39 @@
+-- views and generated columns stay readable
+1	A	001
+2	B	002
+1	4	integer
+2	4	integer
+1
+2
+5	6	10
+-- a view that uses a pragma function is refused
+SQLITE_ENGINE_ERROR: unsafe use of virtual table
+-- query: reads and schema introspection work
+1
+2
+3
+s
+x
+-- query: extension loading and huge values are refused
+SQLITE_ENGINE_ERROR: no such function: load_extension
+SQLITE_ENGINE_ERROR: string or blob too big
+-- insert: a trigger of the file may insert
+OK
+OK
+9
+-- insert: a trigger of the file may not delete, and nothing is inserted
+OK
+SQLITE_ENGINE_ERROR: not authorized
+0
+2
+-- the SQLite format, from a file and from memory
+1	A	001
+2	B	002
+1	A	001
+2	B	002
+SQLITE_ENGINE_ERROR: unsafe use of virtual table
+SQLITE_ENGINE_ERROR: unsafe use of virtual table
+-- the SQLite format: write and read back
+0
+1
+2

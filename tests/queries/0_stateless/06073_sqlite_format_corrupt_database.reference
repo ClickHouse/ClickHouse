@@ -1,0 +1,12 @@
+-- valid
+300	45150
+300	45150
+-- _truncated
+SQLITE_ENGINE_ERROR: database disk image is malformed
+SQLITE_ENGINE_ERROR: database disk image is malformed
+-- _page_type
+SQLITE_ENGINE_ERROR: database disk image is malformed
+SQLITE_ENGINE_ERROR: database disk image is malformed
+-- _cell_pointer
+SQLITE_ENGINE_ERROR: database disk image is malformed
+SQLITE_ENGINE_ERROR: database disk image is malformed
