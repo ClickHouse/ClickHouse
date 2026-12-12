@@ -236,12 +236,6 @@ static bool subtreeIsShippable(const QueryPlan::Node * node)
     return false;
 }
 
-/// True if `predicate` holds for any `ActionsDAG` a step in this subtree hands to its `serialize` - a
-/// filter, an expression, a join's `ON` conditions, a `HAVING` over totals, a filter fused into `ARRAY JOIN`, or a
-/// source step's row-level filter and PREWHERE. Only those DAGs are visited, because only they reach a replica; a step which
-/// serializes a DAG not listed here would escape every check built on this walk. Child plans are walked
-/// too, so a subplan held by a step (`ReadFromMerge`) is not invisible.
-static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::function<bool(const ActionsDAG &)> & predicate);
 
 /// True if the DAG references an `IN`/`NOT IN` subquery set which cannot be shipped. This path always
 /// ships such a set as its subquery plan, never as data: `serializeSets` takes the `SubqueryPlan` branch
@@ -320,83 +314,6 @@ static bool dagReferencesUnshippableSubquerySet(const ActionsDAG & dag, Unordere
     return false;
 }
 
-static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::function<bool(const ActionsDAG &)> & predicate)
-{
-    if (!node)
-        return false;
-
-    auto * step = node->step.get();
-    if (const auto * filter = typeid_cast<const FilterStep *>(step))
-    {
-        if (predicate(filter->getExpression()))
-            return true;
-    }
-    else if (const auto * expression = typeid_cast<const ExpressionStep *>(step))
-    {
-        if (predicate(expression->getExpression()))
-            return true;
-    }
-    else if (const auto * join = typeid_cast<const JoinStepLogical *>(step))
-    {
-        /// `JoinStepLogical::serialize` writes this one DAG; `join_operator` (the `ON` conditions and the
-        /// residual filter) and `actions_after_join` are only node ids into it. An `ON` conjunct which reads
-        /// the preserved side of an outer join stays here instead of being pushed down to that side - see
-        /// `canPushDownFromOn` - so this is where such a set is found.
-        if (predicate(join->getActionsDAG()))
-            return true;
-    }
-    else if (const auto * totals_having = typeid_cast<const TotalsHavingStep *>(step))
-    {
-        /// A fragment never holds the outer query's `HAVING` - it ends at the partial aggregation, and
-        /// `HAVING` runs above the merge on the initiator. A set's subquery plan is shipped whole, though,
-        /// so `IN (SELECT ... GROUP BY ... WITH TOTALS HAVING ...)` does put one in the walked plan.
-        if (const auto * actions = totals_having->getActions())
-            if (predicate(*actions))
-                return true;
-    }
-    else if (const auto * array_join = typeid_cast<const ArrayJoinStep *>(step))
-    {
-        /// `ArrayJoinStep::serialize` writes the element filter fused into it from a `FilterStep` above.
-        if (const auto & element_filter = array_join->getElementFilter())
-            if (predicate(*element_filter))
-                return true;
-    }
-    else if (const auto * limit_range = typeid_cast<const LimitRangeStep *>(step))
-    {
-        /// The conditions of `LIMIT ... AFTER` and `LIMIT ... UNTIL` are serialized with the step.
-        if (predicate(limit_range->getConditions()))
-            return true;
-    }
-    else if (const auto * filling = typeid_cast<const FillingStep *>(step))
-    {
-        /// The `INTERPOLATE` expressions of `WITH FILL` are serialized with the step.
-        if (const auto & interpolate = filling->getInterpolateDescription())
-            if (predicate(interpolate->actions))
-                return true;
-    }
-    else if (const auto * source_with_filter = dynamic_cast<const SourceStepWithFilter *>(step))
-    {
-        /// Both are serialized with the read (`ReadFromMergeTree::serialize` writes `row_level_filter` and
-        /// `prewhere_info`), and index analysis builds the sets of both in place, so either can carry a set
-        /// whose plan is gone. A row policy (`USING k IN (SELECT ...)`) reaches the read this way.
-        if (const auto row_level_filter = source_with_filter->getRowLevelFilter())
-            if (predicate(row_level_filter->actions))
-                return true;
-
-        if (const auto prewhere_info = source_with_filter->getPrewhereInfo())
-            if (predicate(prewhere_info->prewhere_actions))
-                return true;
-    }
-
-    for (auto * child_plan : step->getChildPlans(/*for_explain=*/ false))
-        if (child_plan && checkQueryPlanActionDAGs(child_plan->getRootNode(), predicate))
-            return true;
-
-    for (const auto * child : node->children)
-        if (checkQueryPlanActionDAGs(child, predicate))
-            return true;
-    return false;
-}
 
 /// True if any step in the fragment references a subquery set which cannot be shipped. Used to keep that
 /// fragment local instead of shipping it.

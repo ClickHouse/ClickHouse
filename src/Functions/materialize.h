@@ -47,6 +47,9 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
+    /// It only converts a constant to a full column.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
     [[nodiscard]] size_t getNumberOfArguments() const override
     {
         return 1;

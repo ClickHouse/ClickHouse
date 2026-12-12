@@ -1937,6 +1937,38 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
             return updated_steps;
     }
 
+    /// Nothing is pushed below a row policy that the read does not apply itself, except the conditions that reveal
+    /// nothing about the rows it rejects, if the policy decides on each row by the row alone. They are copied below it
+    /// (the filter above keeps them), so that they can reach the read and its PREWHERE (see `optimizePrewhere`).
+    if (auto * row_policy_filter = typeid_cast<RowPolicyFilterStep *>(child.get()))
+    {
+        /// The policy must behave the same for a row when the copied conditions removed other rows before it.
+        if (!canBeEvaluatedOnFewerRows(row_policy_filter->getExpression()))
+            return 0;
+
+        /// The columns the policy passes through unchanged. They are computed below it, on all rows anyway.
+        const auto & policy_actions = row_policy_filter->getExpression();
+        const auto & policy_input_header = *row_policy_filter->getInputHeaders().front();
+        Names available_inputs;
+        for (const auto & column : *row_policy_filter->getOutputHeader())
+        {
+            if (!policy_input_header.has(column.name))
+                continue;
+            const auto * output = policy_actions.tryFindInOutputs(column.name);
+            if (output && output->type != ActionsDAG::ActionType::INPUT)
+                continue;
+            available_inputs.push_back(column.name);
+        }
+
+        auto safe_filter = tryToExtractPartialPredicate(
+            filter->getExpression(), filter->getFilterColumnName(), available_inputs, /*only_conditions_safe_on_more_rows=*/ true);
+        if (!safe_filter || !row_policy_filter->pushed_down_safe_conditions.insert(safe_filter->getOutputs().front()->getHash()).second)
+            return 0;
+
+        addFilterOnTop(*child_node, 0, nodes, std::move(*safe_filter));
+        return 3;
+    }
+
     if (auto * array_join = typeid_cast<ArrayJoinStep *>(child.get()))
     {
         const auto & keys = array_join->getColumns();

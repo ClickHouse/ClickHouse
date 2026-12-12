@@ -2426,7 +2426,14 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 const auto & prewhere_actions = table_expression_data.getPrewhereFilterActions();
                 const auto & columns_names = table_expression_data.getColumnNames();
 
-                std::vector<std::pair<FilterDAGInfo, DescriptionHolderPtr>> where_filters;
+                struct WhereFilter
+                {
+                    FilterDAGInfo info;
+                    DescriptionHolderPtr description;
+                    /// See `RowPolicyFilterStep`.
+                    bool is_row_policy = false;
+                };
+                VectorWithMemoryTracking<WhereFilter> where_filters;
                 bool row_policy_filter_not_pushed = false;
 
                 /// A view does not execute `PREWHERE` itself. The condition is a filter step above the plan of the view,
@@ -2436,9 +2443,10 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 if (is_prewhere_on_view && !select_query_options.build_logical_plan && query_context->canUseParallelReplicasOnInitiator())
                     planner_context->getMutableQueryContext()->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
 
-                if (prewhere_actions && (select_query_options.build_logical_plan || is_prewhere_on_view))
+                /// Turns PREWHERE into a filter step above the read, keeping the columns the later filters need.
+                auto make_prewhere_filter = [&](ActionsDAG prewhere_actions_clone)
                 {
-                    /// Collect columns needed by row policy and additional filters
+                    /// Collect columns needed by additional filters
                     NameSet columns_needed_by_other_filters;
 
                     /// Pre-build additional table filter to know what columns it needs
@@ -2450,8 +2458,6 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             columns_needed_by_other_filters.insert(input->result_name);
                     }
 
-                    /// Clone prewhere actions and add required columns to outputs
-                    auto prewhere_actions_clone = prewhere_actions->clone();
                     const auto prewhere_column_name = prewhere_actions_clone.getOutputs().at(0)->result_name;
 
                     /// Add columns needed by other filters to prewhere outputs
@@ -2476,12 +2482,12 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     const bool keep_for_filters = columns_needed_by_other_filters.contains(prewhere_column_name);
                     const bool remove_prewhere_column = !keep_for_query && !keep_for_filters;
 
-                    where_filters.emplace_back(
-                        FilterDAGInfo{
-                            std::move(prewhere_actions_clone),
-                            prewhere_column_name,
-                            remove_prewhere_column},
-                        makeDescription("Prewhere"));
+                    return FilterDAGInfo{std::move(prewhere_actions_clone), prewhere_column_name, remove_prewhere_column};
+                };
+
+                if (prewhere_actions && (select_query_options.build_logical_plan || is_prewhere_on_view))
+                {
+                    where_filters.emplace_back(make_prewhere_filter(prewhere_actions->clone()), makeDescription("Prewhere"));
                 }
                 else if (prewhere_actions)
                 {
@@ -2537,19 +2543,39 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     /// executes the plan rebuilds the read without it and would return the rows the policy
                     /// excludes. For a storage whose PREWHERE support depends on the columns (e.g. `Memory`)
                     /// that node cannot tell whether the policy was pushed down, so keep the policy as an
-                    /// explicit filter step of the plan, ahead of the PREWHERE filter step, so that the
-                    /// user's conditions never see the excluded rows.
+                    /// explicit step of the plan (`RowPolicyFilterStep`), ahead of the PREWHERE filter step, so
+                    /// that the user's conditions never see the excluded rows.
                     /// A table function read directly on that node loses a pushed-down policy whatever its contract.
                     if (select_query_options.build_logical_plan
                         && (storage->supportedPrewhereColumns().has_value() || (table_function_node && can_push_down_filter)))
-                        where_filters.emplace(where_filters.begin(), std::move(*row_policy_filter_info), makeDescription("Row-level security filter"));
+                        where_filters.emplace(
+                            where_filters.begin(),
+                            std::move(*row_policy_filter_info),
+                            makeDescription("Row-level security filter"),
+                            /*is_row_policy=*/ true);
                     /// TODO: Never put row-level security filter in WHERE clause for storages that do not support PREWHERE to avoid merging of filters.
                     else if (can_push_down_filter)
                         row_level_filter = std::make_shared<FilterDAGInfo>(std::move(*row_policy_filter_info));
                     else
                     {
-                        where_filters.emplace_back(std::move(*row_policy_filter_info), makeDescription("Row-level security filter"));
+                        /// The filter step of the policy is above the read, so the PREWHERE of the query is evaluated
+                        /// on the rows the policy excludes, and removes rows before the policy sees them. It may stay
+                        /// in the read only if it reveals nothing about these rows and the policy decides on each row
+                        /// by the row alone: otherwise apply PREWHERE as a filter step after the policy.
+                        const bool keep_prewhere_in_read = prewhere_info
+                            && canBeEvaluatedOnMoreRows(prewhere_info->prewhere_actions)
+                            && canBeEvaluatedOnFewerRows(row_policy_filter_info->actions);
+
+                        where_filters.emplace_back(
+                            std::move(*row_policy_filter_info), makeDescription("Row-level security filter"), /*is_row_policy=*/ true);
                         row_policy_filter_not_pushed = true;
+
+                        if (prewhere_info && !keep_prewhere_in_read)
+                        {
+                            auto prewhere_actions_with_outputs = std::move(prewhere_info->prewhere_actions);
+                            prewhere_info.reset();
+                            where_filters.emplace_back(make_prewhere_filter(std::move(prewhere_actions_with_outputs)), makeDescription("Prewhere"));
+                        }
                     }
                 }
 
@@ -3387,15 +3413,22 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
 
                 /// A logical plan keeps the `PREWHERE` of a view as a filter step, like for any other storage.
                 bool move_prewhere_into_view = is_prewhere_on_view && !select_query_options.build_logical_plan;
-                for (auto && [filter_info, description] : where_filters)
+                for (auto && [filter_info, description, is_row_policy] : where_filters)
                 {
                     if (query_plan.isInitialized() &&
                         till_stage == QueryProcessingStage::FetchColumns)
                     {
-                        auto filter_step = std::make_unique<FilterStep>(query_plan.getCurrentHeader(),
-                            std::move(filter_info.actions),
-                            filter_info.column_name,
-                            filter_info.do_remove_column);
+                        std::unique_ptr<FilterStep> filter_step;
+                        if (is_row_policy)
+                            filter_step = std::make_unique<RowPolicyFilterStep>(query_plan.getCurrentHeader(),
+                                std::move(filter_info.actions),
+                                filter_info.column_name,
+                                filter_info.do_remove_column);
+                        else
+                            filter_step = std::make_unique<FilterStep>(query_plan.getCurrentHeader(),
+                                std::move(filter_info.actions),
+                                filter_info.column_name,
+                                filter_info.do_remove_column);
                         description->setStepDescription(*filter_step);
                         query_plan.addStep(std::move(filter_step));
 

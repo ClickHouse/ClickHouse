@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Processors/QueryPlan/ITransformingStep.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/ActionsDAG.h>
 
@@ -19,6 +20,18 @@ struct FilterDAGOutputPruningResult
 
 /// Can the atom be evaluated before the atoms that precede it in the AND chain? See the definition.
 bool canBeMovedToTheFrontOfAndChain(const ActionsDAG::Node * node);
+
+/// Can all the outputs of the DAG be computed on more rows than they would be otherwise, e.g. on the rows a row policy
+/// excludes, without revealing anything about them? The same conditions as in `canBeMovedToTheFrontOfAndChain`.
+bool canBeEvaluatedOnMoreRows(const ActionsDAG & dag);
+
+/// Does the DAG behave the same for each row, when other rows are removed from its input before it? The result for a row
+/// must not depend on the other rows: no stateful function (`runningDifference`), none with observable side effects
+/// (`sleepEachRow`, which throws depending on the number of rows in the block), none that is not deterministic in the
+/// scope of the query (`rowNumberInBlock`, `blockSize`, `rand`). And it must not throw for the removed rows: otherwise
+/// a condition evaluated before a row policy lets the query succeed where the policy throws (`intDiv` by zero), and
+/// varying the condition tells which rows the policy throws for. The same conditions as in `canBeEvaluatedOnMoreRows`.
+bool canBeEvaluatedOnFewerRows(const ActionsDAG & dag);
 
 /// Implements WHERE, HAVING operations. See FilterTransform.
 class FilterStep : public ITransformingStep
@@ -170,6 +183,32 @@ private:
     std::optional<std::pair<UInt64, String>> condition; /// for query condition cache
 
     std::optional<bool> optimize_constant_columns_after_filter;
+};
+
+/// The filter of a row policy that is not applied by the reading step itself (e.g. the storage cannot evaluate it in
+/// PREWHERE). Nothing of the query may be evaluated on the rows it rejects, so it is a step of its own type:
+/// the optimizations that work with `FilterStep` (matched by `typeid_cast`) do not merge other filters into it and do
+/// not move anything below it. Only the conditions that reveal nothing about the rejected rows are pushed below it, by
+/// `tryPushDownFilter`. It is not serializable: a server that executes a serialized plan would get it as an ordinary
+/// filter. So a plan fragment with it stays on the node that planned it (parallel replicas, distributed plans), and a
+/// shard gets the query instead of the plan with it (`serialize_query_plan`), and applies the policy itself.
+class RowPolicyFilterStep final : public FilterStep
+{
+public:
+    using FilterStep::FilterStep;
+
+    RowPolicyFilterStep(const RowPolicyFilterStep & other) = default;
+
+    [[nodiscard]] QueryPlanStepPtr clone() const override;
+
+    [[nodiscard]] bool isSerializable() const override { return false; }
+    void serialize(Serialization & ctx) const override;
+
+    static bool isInPlan(const QueryPlan & plan);
+
+    /// The hashes of the conditions that were copied below this filter because they are safe to evaluate before it
+    /// (see `tryPushDownFilter`). Prevents copying the same conditions again on every pass of the optimization.
+    UnorderedSetWithMemoryTracking<UInt64> pushed_down_safe_conditions;
 };
 
 }

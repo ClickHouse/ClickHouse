@@ -2421,6 +2421,7 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
 
     QueryPlan plan;
     bool applies_row_policy = false;
+    PrewhereInfoPtr prewhere_after_row_policy;
 
     bool must_return_interpreter_select_query_plan
         = processed_stage > QueryProcessingStage::FetchColumns && dynamic_cast<StorageMerge *>(storage.get());
@@ -2440,6 +2441,20 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
             {
                 modified_query_info.row_level_filter = std::move(row_level_filter);
                 applies_row_policy = true;
+            }
+            else
+            {
+                /// The policy is applied by a filter step above the read (see `convertAndFilterSourceStream`),
+                /// so PREWHERE is evaluated on the rows the policy excludes, and removes rows before the policy sees them.
+                /// It may stay in the read only if it reveals nothing about these rows and the policy decides on each
+                /// row by the row alone: otherwise apply PREWHERE after the policy.
+                if (modified_query_info.prewhere_info
+                    && !(canBeEvaluatedOnMoreRows(modified_query_info.prewhere_info->prewhere_actions)
+                         && canBeEvaluatedOnFewerRows(row_policy_data_opt->getActions())))
+                {
+                    prewhere_after_row_policy = std::move(modified_query_info.prewhere_info);
+                    modified_query_info.prewhere_info = nullptr;
+                }
             }
         }
 
@@ -2504,7 +2519,11 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
         applies_row_policy = true;
     }
 
-    return ChildPlan{.plan = std::move(plan), .stage = storage_stage, .applies_row_policy = applies_row_policy};
+    return ChildPlan{
+        .plan = std::move(plan),
+        .stage = storage_stage,
+        .applies_row_policy = applies_row_policy,
+        .prewhere_after_row_policy = std::move(prewhere_after_row_policy)};
 }
 
 namespace
@@ -2722,7 +2741,7 @@ void ReadFromMerge::RowPolicyData::addStorageFilter(SourceStepWithFilter * step)
 
 void ReadFromMerge::RowPolicyData::addFilterTransform(QueryPlan & plan, ContextPtr local_context) const
 {
-    auto filter_step = std::make_unique<FilterStep>(plan.getCurrentHeader(), actions_dag.clone(), filter_column_name, true /* remove filter column */);
+    auto filter_step = std::make_unique<RowPolicyFilterStep>(plan.getCurrentHeader(), actions_dag.clone(), filter_column_name, true /* remove filter column */);
     plan.addStep(std::move(filter_step));
 
     addCreatingSetsStep(plan, local_context);
@@ -3124,6 +3143,18 @@ void ReadFromMerge::convertAndFilterSourceStream(
     /// This is the filter for the individual source table, that's why filtering has to be done before all structure adaptations.
     if (row_policy_data_opt && !child.applies_row_policy)
         row_policy_data_opt->addFilterTransform(child.plan, local_context);
+
+    if (child.prewhere_after_row_policy)
+    {
+        const auto & prewhere_info = *child.prewhere_after_row_policy;
+        auto prewhere_step = std::make_unique<FilterStep>(
+            child.plan.getCurrentHeader(),
+            prewhere_info.prewhere_actions.clone(),
+            prewhere_info.prewhere_column_name,
+            prewhere_info.remove_prewhere_column);
+        prewhere_step->setStepDescription("Prewhere after row-level security filter");
+        child.plan.addStep(std::move(prewhere_step));
+    }
 
     /** Output headers may differ from what StorageMerge expects in some cases.
       * When the child table engine produces a query plan for the stage after FetchColumns,
@@ -3615,7 +3646,8 @@ std::vector<StorageID> ReadFromMerge::computeExpandableReads(
         /// row policy filter of `convertAndFilterSourceStream`. Anything else means the child is not read
         /// by a plain read, whatever its leaf turns out to be.
         while (node && node->children.size() == 1
-               && (typeid_cast<const ExpressionStep *>(node->step.get()) || typeid_cast<const FilterStep *>(node->step.get())))
+               && (typeid_cast<const ExpressionStep *>(node->step.get()) || typeid_cast<const FilterStep *>(node->step.get())
+                   || typeid_cast<const RowPolicyFilterStep *>(node->step.get())))
             node = node->children.front();
 
         const auto * reading = node ? typeid_cast<const ReadFromMergeTree *>(node->step.get()) : nullptr;

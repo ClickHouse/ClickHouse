@@ -332,11 +332,23 @@ static SplitExpressionStepResult splitExpressionStep(const ExpressionStep & expr
     return { std::move(split_result.first), std::move(split_result.second), std::move(new_required_inputs) };
 }
 
+/// A row policy filter (see `RowPolicyFilterStep`) is split like any filter: the lazy part computes only the columns the
+/// filter does not need, after it, so nothing more is evaluated on the rows it rejects.
+template <typename Step>
+static auto * asFilterStep(Step * step)
+{
+    using Result = std::conditional_t<std::is_const_v<Step>, const FilterStep, FilterStep>;
+    if (typeid_cast<std::conditional_t<std::is_const_v<Step>, const RowPolicyFilterStep, RowPolicyFilterStep> *>(step))
+        return static_cast<Result *>(step);
+    return typeid_cast<Result *>(step);
+}
+
 struct MainFilterStep
 {
     FilterDAGInfo filter_dag_info;
     /// See `FilterStep::getOptimizeConstantColumnsAfterFilter`.
     std::optional<bool> optimize_constant_columns_after_filter;
+    bool is_row_policy = false;
 };
 
 struct SplitFilterResult
@@ -422,7 +434,10 @@ static SplitFilterResult splitFilterStep(const FilterStep & filter_step, const V
     filter_dag_info.column_name = name;
     filter_dag_info.do_remove_column = filter_step.removesFilterColumn();
 
-    MainFilterStep main_filter_step{std::move(filter_dag_info), filter_step.getOptimizeConstantColumnsAfterFilter()};
+    MainFilterStep main_filter_step{
+        std::move(filter_dag_info),
+        filter_step.getOptimizeConstantColumnsAfterFilter(),
+        typeid_cast<const RowPolicyFilterStep *>(&filter_step) != nullptr};
     return { std::move(main_filter_step), std::move(split_result.second), std::move(new_required_inputs) };
 }
 
@@ -463,7 +478,7 @@ static IQueryPlanStep * findReadingStep(QueryPlan::Node & node, StepStack & back
     if (node.children.size() != 1)
         return nullptr;
 
-    if (typeid_cast<ExpressionStep *>(step) || typeid_cast<FilterStep *>(step))
+    if (typeid_cast<ExpressionStep *>(step) || asFilterStep(step))
         return findReadingStep(*node.children.front(), backward_path);
 
     return nullptr;
@@ -479,7 +494,7 @@ static bool allExpressionsSuitableForLazyMaterialization(const QueryPlan::Node *
             if (expr_step->getExpression().hasArrayJoin() || expr_step->getExpression().hasInputNameShadowedByComputedNode())
                 return false;
         }
-        else if (const auto * filter_step = typeid_cast<FilterStep *>(node->step.get()))
+        else if (const auto * filter_step = asFilterStep(node->step.get()))
         {
             if (filter_step->getExpression().hasArrayJoin() || filter_step->getExpression().hasInputNameShadowedByComputedNode())
                 return false;
@@ -610,7 +625,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             step_to_split.required_positions.insert(step_to_split.required_positions.end(), required_columns.begin(), required_columns.begin() + expr.getOutputs().size());
             required_columns = getRequiredHeaderPositions(expr, *expr_step->getInputHeaders().front() , std::move(required_columns));
         }
-        else if (const auto * filter_step = typeid_cast<FilterStep *>(step))
+        else if (const auto * filter_step = asFilterStep(step))
         {
             const auto & expr = filter_step->getExpression();
             /// Same reasoning as above: an `arrayJoin` action in a `FilterStep`'s DAG
@@ -754,7 +769,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             lazy_steps.push_back(std::move(split_result.lazy_expression_step));
             required_columns = std::move(split_result.available_input_positions);
         }
-        else if (const auto * filter_step = typeid_cast<FilterStep *>(step_to_split.step))
+        else if (const auto * filter_step = asFilterStep(step_to_split.step))
         {
             // std::cerr << "fsplit_s: " << filter_step->getExpression().dumpDAG() << std::endl;
             auto split_result = splitFilterStep(*filter_step, step_to_split.required_positions, required_columns);
@@ -800,9 +815,13 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         {
             auto main_filter_step = std::move(std::get<MainFilterStep>(step));
             auto & filter_dag_info = main_filter_step.filter_dag_info;
-            auto new_filter_step = std::make_unique<FilterStep>(
-                main_plan.getCurrentHeader(),
-                std::move(filter_dag_info.actions), filter_dag_info.column_name, filter_dag_info.do_remove_column);
+            auto new_filter_step = main_filter_step.is_row_policy
+                ? std::make_unique<RowPolicyFilterStep>(
+                    main_plan.getCurrentHeader(),
+                    std::move(filter_dag_info.actions), filter_dag_info.column_name, filter_dag_info.do_remove_column)
+                : std::make_unique<FilterStep>(
+                    main_plan.getCurrentHeader(),
+                    std::move(filter_dag_info.actions), filter_dag_info.column_name, filter_dag_info.do_remove_column);
             new_filter_step->setOptimizeConstantColumnsAfterFilter(main_filter_step.optimize_constant_columns_after_filter);
             new_step = std::move(new_filter_step);
         }

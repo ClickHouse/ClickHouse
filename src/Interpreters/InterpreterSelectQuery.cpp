@@ -1770,7 +1770,7 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
 
         if (expressions.row_policy_info)
         {
-            auto row_level_security_step = std::make_unique<FilterStep>(
+            auto row_level_security_step = std::make_unique<RowPolicyFilterStep>(
                 query_plan.getCurrentHeader(),
                 expressions.row_policy_info->actions.clone(),
                 expressions.row_policy_info->column_name,
@@ -1884,7 +1884,7 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
             // Thus, we don't actually need to check if projection is active.
             if (expressions.row_policy_info && !shouldPushRowLevelFilterToStorage())
             {
-                auto row_level_security_step = std::make_unique<FilterStep>(
+                auto row_level_security_step = std::make_unique<RowPolicyFilterStep>(
                     query_plan.getCurrentHeader(),
                     expressions.row_policy_info->actions.clone(),
                     expressions.row_policy_info->column_name,
