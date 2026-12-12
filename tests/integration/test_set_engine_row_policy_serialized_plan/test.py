@@ -163,8 +163,9 @@ def replicated_set_with_row_policy(started_cluster):
     initiator.query("GRANT CREATE TEMPORARY TABLE ON *.* TO view_mutator")
     initiator.query("GRANT SELECT ON replicated_view_rp.v TO view_mutator")
     initiator.query("GRANT SELECT ON replicated_view_rp.set_rp TO view_mutator")
+    # The predicates and assigned values read the columns of `data_rp`, which requires `SELECT` on them.
     initiator.query(
-        "GRANT ALTER DELETE, ALTER UPDATE ON replicated_view_rp.data_rp "
+        "GRANT SELECT, ALTER DELETE, ALTER UPDATE ON replicated_view_rp.data_rp "
         "TO view_mutator"
     )
     initiator.query(
@@ -262,9 +263,15 @@ def test_on_cluster_mutation_checks_initiator_row_policy(started_cluster):
     initiator.query("CREATE ROLE cluster_mutator_role")
     initiator.query("CREATE USER cluster_mutator DEFAULT ROLE cluster_mutator_role")
     initiator.query("GRANT CLUSTER ON *.* TO cluster_mutator_role")
+    # The predicates and assigned values read the columns of the mutated tables, which requires `SELECT` on them.
     initiator.query(
-        "GRANT ALTER DELETE, ALTER UPDATE ON default.cluster_data_rp "
+        "GRANT SELECT, ALTER DELETE, ALTER UPDATE ON default.cluster_data_rp "
         "TO cluster_mutator_role"
+    )
+    # Only the columns: the initiator does not have this table, and must not take `cluster_set_rp` on the right
+    # side of `IN`, which it has, for a column of it.
+    initiator.query(
+        "GRANT SELECT(k, v) ON default.remote_cluster_data_rp TO cluster_mutator_role"
     )
     initiator.query(
         "CREATE ROW POLICY cluster_set_rp_filter ON cluster_set_rp "

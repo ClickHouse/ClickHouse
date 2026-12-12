@@ -30,14 +30,20 @@
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryMetadataCache.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/misc.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTTLElement.h>
 #include <Disks/DiskFromAST.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/AlterCommands.h>
@@ -1029,6 +1035,331 @@ void InterpreterAlterQuery::addRequiredAccessForModifyQuerySQLSecurity(
         required_access.emplace_back(AccessType::SET_DEFINER, definer_name);
 }
 
+namespace
+{
+
+/** Prepares a copy of an expression of an `ALTER` for `RequiredSourceColumnsVisitor`, which runs on the AST as written
+  * and takes every identifier for a column:
+  *  - A column may be qualified with the table (`t.col` or `db.t.col`, as the analyzer accepts in a mutation). Such an
+  *    identifier is replaced with the unqualified name, so that the grant on the column applies. If the qualified name
+  *    is a column too (a subcolumn `col` of a column `t`), the identifier is kept and the unqualified name is added to
+  *    `extra_columns`, so both are checked.
+  *  - An identifier may name a table rather than a column: on the right side of `IN` (`x IN t`, `x IN db.t`) and in
+  *    the first argument of `dictGet` / `joinGet`. In these places it may also be a column (`x IN (col)` is parsed as
+  *    `x IN col` and compares with the column), so it is replaced with `NULL` only if it is not a column of the table
+  *    in either form; reading the other table is checked when the expression is analyzed.
+  * Without the metadata (an `ON CLUSTER` query for a table that this host does not have) the columns of the table are
+  * unknown, so every name may be a column and every form of it is checked, except in the places where a table is
+  * allowed. On the right side of `IN` the name is taken for a table: `checkNoRowPolicyForSetOperands` rejects the query
+  * if no such table exists on this host, and with `distributed_ddl_use_initial_user_and_roles` every host checks the
+  * query as the user with its own metadata. In `dictGet` / `joinGet` it is taken for a table or dictionary if one exists
+  * on this host.
+  */
+class ColumnIdentifiersPreparer
+{
+public:
+    ColumnIdentifiersPreparer(
+        const String & database_, const String & table_, const StorageMetadataHandle & metadata_, const ContextPtr & context_)
+        : database(database_), table(table_), metadata(metadata_), context(context_)
+    {
+    }
+
+    void prepare(ASTPtr & ast, NameSet & extra_columns) const
+    {
+        if (ast->as<ASTSubquery>())
+            return;
+
+        if (const auto * identifier = ast->as<ASTIdentifier>())
+        {
+            prepareIdentifier(ast, *identifier, extra_columns);
+            return;
+        }
+
+        if (auto * function = ast->as<ASTFunction>(); function && function->arguments)
+        {
+            auto & arguments = function->arguments->children;
+            const bool is_in = functionIsInOrGlobalInOperator(function->name);
+            std::optional<size_t> table_argument;
+            if (is_in && arguments.size() == 2)
+                table_argument = 1;
+            else if ((functionIsDictGet(function->name) || functionIsJoinGet(function->name)) && !arguments.empty())
+                table_argument = 0;
+
+            if (table_argument)
+            {
+                if (const auto * identifier = arguments[*table_argument]->as<ASTIdentifier>(); identifier && namesTable(*identifier, is_in))
+                    arguments[*table_argument] = make_intrusive<ASTLiteral>(Field());
+            }
+        }
+
+        for (auto & child : ast->children)
+            prepare(child, extra_columns);
+    }
+
+private:
+    const String & database;
+    const String & table;
+    const StorageMetadataHandle & metadata;
+    const ContextPtr & context;
+
+    [[nodiscard]] bool isColumn(const String & name) const
+    {
+        return !metadata
+            || metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, name)
+            || metadata->isVirtualColumn(name);
+    }
+
+    /// The number of leading parts of `identifier` that qualify a column with this table: 1 for `t.col`, 2 for
+    /// `db.t.col`, and 0 if it is not qualified with this table.
+    [[nodiscard]] std::vector<size_t> tableQualifierLengths(const ASTIdentifier & identifier) const
+    {
+        std::vector<size_t> lengths;
+        const auto & parts = identifier.name_parts;
+        /// A part given by a query parameter is only known later, it does not name this table.
+        if (std::ranges::any_of(parts, [](const String & part) { return part.empty(); }))
+            return lengths;
+        if (parts.size() >= 2 && parts[0] == table)
+            lengths.push_back(1);
+        if (parts.size() >= 3 && parts[0] == database && parts[1] == table)
+            lengths.push_back(2);
+        return lengths;
+    }
+
+    static String joinParts(const std::vector<String> & parts, size_t from)
+    {
+        String result;
+        for (size_t i = from; i < parts.size(); ++i)
+        {
+            if (i != from)
+                result += '.';
+            result += parts[i];
+        }
+        return result;
+    }
+
+    /// Whether `identifier` in a place where a table is allowed (the right side of `IN` if `is_in`) names a table or a
+    /// dictionary rather than a column.
+    [[nodiscard]] bool namesTable(const ASTIdentifier & identifier, bool is_in) const
+    {
+        if (metadata)
+            return !mayBeColumn(identifier);
+        if (is_in)
+            return true;
+
+        const auto & parts = identifier.name_parts;
+        if (parts.size() > 2 || std::ranges::any_of(parts, [](const String & part) { return part.empty(); }))
+            return false;
+        StorageID id = parts.size() == 2 ? StorageID(parts[0], parts[1]) : StorageID("", parts[0]);
+        id = context->tryResolveStorageID(id);
+        return id && (DatabaseCatalog::instance().isTableExist(id, context) || DatabaseCatalog::instance().isDictionaryExist(id));
+    }
+
+    [[nodiscard]] bool mayBeColumn(const ASTIdentifier & identifier) const
+    {
+        if (isColumn(identifier.name()))
+            return true;
+        for (size_t length : tableQualifierLengths(identifier))
+            if (isColumn(joinParts(identifier.name_parts, length)))
+                return true;
+        return false;
+    }
+
+    void prepareIdentifier(ASTPtr & ast, const ASTIdentifier & identifier, NameSet & extra_columns) const
+    {
+        const auto lengths = tableQualifierLengths(identifier);
+        if (lengths.empty())
+            return;
+
+        const bool full_name_is_column = isColumn(identifier.name());
+        std::optional<size_t> replacement;
+        for (size_t length : lengths)
+        {
+            const String unqualified = joinParts(identifier.name_parts, length);
+            if (!isColumn(unqualified))
+                continue;
+            if (full_name_is_column || replacement)
+                extra_columns.insert(unqualified);
+            else
+                replacement = length;
+        }
+
+        if (replacement)
+        {
+            auto unqualified = make_intrusive<ASTIdentifier>(
+                std::vector<String>(identifier.name_parts.begin() + *replacement, identifier.name_parts.end()));
+            unqualified->alias = identifier.alias;
+            ast = std::move(unqualified);
+        }
+    }
+};
+
+}
+
+/** Adds `SELECT` on every table column that `expressions` read. Used for the expressions of an `ALTER` that are
+  * evaluated over the data of the table on behalf of the user, but not by a `SELECT` that would check them:
+  *  - the `DEFAULT`, `MATERIALIZED`, `ALIAS` or `EPHEMERAL` expression and the `TTL` of a column are stored in the
+  *    table metadata and later evaluated for every reader: a `SELECT` of an `ALIAS` column is authorized by the
+  *    grant on the alias name alone (see `collectReferencedColumnNames`);
+  *  - the assignments and the predicate of `UPDATE` write the values they read into the updated columns;
+  *  - the predicate of `DELETE` decides which rows disappear, so whoever can read the remaining rows learns it;
+  *  - the table `TTL` deletes or moves rows by its condition and `GROUP BY ... SET` writes aggregates into columns.
+  * Evaluating such an expression is therefore an act of reading every column it references.
+  *
+  * Names are taken from the statement as written: a name that does not resolve to a column of the current
+  * metadata (a column added or renamed by the same statement) is still checked, which fails closed.
+  * A column may be qualified with the table, and an identifier may name another table or a dictionary rather than
+  * a column (`x IN t`, `dictGet(d, ...)`), see `ColumnIdentifiersPreparer`.
+  * SQL user-defined functions are already expanded by `executeToTable` before the access check.
+  */
+void InterpreterAlterQuery::addRequiredSelectAccessForExpressions(
+    AccessRightsElements & required_access,
+    const ASTs & expressions,
+    const String & database,
+    const String & table,
+    const StoragePtr & storage,
+    const ContextPtr & context_,
+    const NameSet & columns_added_by_statement)
+{
+    const StorageMetadataHandle metadata_snapshot = storage ? storage->getInMemoryMetadataPtr(context_, /*bypass_metadata_cache=*/ false) : StorageMetadataHandle{};
+    const ColumnIdentifiersPreparer preparer(database, table, metadata_snapshot, context_);
+
+    RequiredSourceColumnsVisitor::Data data;
+    NameSet extra_columns;
+    for (const auto & expression : expressions)
+    {
+        if (!expression)
+            continue;
+        ASTPtr copy = expression->clone();
+        preparer.prepare(copy, extra_columns);
+        RequiredSourceColumnsVisitor(data).visit(copy);
+    }
+
+    NameSet referenced = data.requiredColumns();
+    referenced.insert(extra_columns.begin(), extra_columns.end());
+
+    /// A column added by an earlier command of the same statement does not exist yet, and its own expression has
+    /// already been checked, so reading it reads nothing that was not checked. The same holds for its subcolumns.
+    std::erase_if(referenced, [&](const String & name)
+    {
+        return std::ranges::any_of(columns_added_by_statement, [&](const String & added)
+        {
+            return name == added || (name.starts_with(added) && name.size() > added.size() && name[added.size()] == '.');
+        });
+    });
+
+    if (referenced.empty())
+        return;
+
+    Names column_names(referenced.begin(), referenced.end());
+    std::ranges::sort(column_names);
+
+    /// A subcolumn inherits the grants of its column, as for `SELECT`. Without the storage (an `ON CLUSTER` query
+    /// for a table that this host does not have) the names are checked as written.
+    if (metadata_snapshot)
+        column_names = metadata_snapshot->getColumns().getColumnNamesForSelectAccessCheck(
+            column_names, context_, StorageID(database, table));
+
+    required_access.emplace_back(AccessType::SELECT, database, table, column_names);
+}
+
+ASTs InterpreterAlterQuery::getUpdateExpressionsReadingTable(
+    const IAST & assignments, IAST * predicate, RowExistsColumnKind row_exists_column_kind)
+{
+    /// The lightweight-delete form `_row_exists = 0` (what `DELETE FROM` is rewritten to) reads nothing but its
+    /// constant. Any other assignment copies what it reads into a column. As for the `ALTER UPDATE` right, the form
+    /// counts as a delete only when `_row_exists` is known to be the hidden marker. The predicate decides which rows
+    /// get the values or disappear, so it is read in both cases.
+    ASTs expressions;
+    for (const ASTPtr & assignment_ast : assignments.children)
+    {
+        const auto & assignment = assignment_ast->as<const ASTAssignment &>();
+        if (isLightweightDeleteAssignment(assignment) && row_exists_column_kind == RowExistsColumnKind::LightweightDeleteMarker)
+            continue;
+        expressions.push_back(assignment.expression());
+    }
+    if (predicate)
+        expressions.push_back(predicate->ptr());
+    return expressions;
+}
+
+void InterpreterAlterQuery::addRequiredSelectAccessForCommandExpressions(
+    AccessRightsElements & required_access,
+    const ASTAlterCommand & command,
+    const StoragePtr & storage,
+    RowExistsColumnKind row_exists_column_kind,
+    NameSet & columns_added_by_statement) const
+{
+    const auto & alter = query_ptr->as<const ASTAlterQuery &>();
+    ASTs expressions;
+    switch (command.type)
+    {
+        case ASTAlterCommand::ADD_COLUMN:
+        case ASTAlterCommand::MODIFY_COLUMN:
+        {
+            if (!command.col_decl)
+                return;
+            const auto & declaration = command.col_decl->as<const ASTColumnDeclaration &>();
+
+            /// `ADD COLUMN IF NOT EXISTS` of an existing column and `MODIFY COLUMN IF EXISTS` of a missing one do
+            /// nothing. This is known only with the metadata; without it the command is checked as if it is applied.
+            if (storage && (command.if_not_exists || command.if_exists))
+            {
+                const auto metadata_snapshot = storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false);
+                const bool exists = metadata_snapshot->getColumns().has(declaration.name);
+                if ((command.type == ASTAlterCommand::ADD_COLUMN && command.if_not_exists && exists)
+                    || (command.type == ASTAlterCommand::MODIFY_COLUMN && command.if_exists && !exists))
+                    return;
+            }
+
+            expressions = {declaration.getDefaultExpression(), declaration.getTTL()};
+            addRequiredSelectAccessForExpressions(
+                required_access, expressions, alter.getDatabase(), alter.getTable(), storage, getContext(), columns_added_by_statement);
+
+            /// Without the metadata, `IF NOT EXISTS` may skip the command on a host that has the column, and then a
+            /// later command would read the existing column, so it is not counted as added.
+            if (command.type == ASTAlterCommand::ADD_COLUMN && !(command.if_not_exists && !storage))
+                columns_added_by_statement.insert(declaration.name);
+            return;
+        }
+        case ASTAlterCommand::UPDATE:
+        {
+            expressions = getUpdateExpressionsReadingTable(*command.update_assignments, command.predicate, row_exists_column_kind);
+            break;
+        }
+        case ASTAlterCommand::DELETE:
+        {
+            if (command.predicate)
+                expressions = {command.predicate->ptr()};
+            break;
+        }
+        case ASTAlterCommand::MODIFY_TTL:
+        {
+            if (!command.ttl)
+                return;
+            for (const auto & child : command.ttl->children)
+            {
+                const auto * element = child->as<ASTTTLElement>();
+                if (!element)
+                {
+                    expressions.push_back(child);
+                    continue;
+                }
+                expressions.push_back(element->ttl());
+                expressions.push_back(element->where());
+                expressions.insert(expressions.end(), element->group_by_key.begin(), element->group_by_key.end());
+                for (const auto & assignment_ast : element->group_by_assignments)
+                    expressions.push_back(assignment_ast->as<const ASTAssignment &>().expression());
+            }
+            break;
+        }
+        default:
+            return;
+    }
+
+    addRequiredSelectAccessForExpressions(
+        required_access, expressions, alter.getDatabase(), alter.getTable(), storage, getContext(), columns_added_by_statement);
+}
+
 AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr & storage) const
 {
     AccessRightsElements required_access;
@@ -1047,6 +1378,8 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         alter.command_list->children,
         [](const auto & child) { return child->template as<ASTAlterCommand &>().sql_security != nullptr; });
 
+    /// The columns added by the commands checked so far, see `addRequiredSelectAccessForExpressions`.
+    NameSet columns_added_by_statement;
     for (const auto & child : alter.command_list->children)
     {
         const auto & command = child->as<ASTAlterCommand &>();
@@ -1062,6 +1395,8 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
 
         if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
+
+        addRequiredSelectAccessForCommandExpressions(required_access, command, storage, row_exists_column_kind, columns_added_by_statement);
     }
 
     if (!alter.cluster.empty() && DiskFromAST::usesCustomDisk(alter.command_list->ptr(), getContext()))
