@@ -26,3 +26,5 @@ SELECT kqlBinAt(toIntervalNanosecond(9223372036854775807), toIntervalNanosecond(
 
 SELECT kqlBinAt(toIntervalNanosecond(-9223372036854775807), toIntervalMicrosecond(1), toIntervalNanosecond(9223372036854775807)); -- { serverError CANNOT_CONVERT_TYPE }
 SELECT kqlBinAt(toIntervalNanosecond(9223372036854775807), toIntervalMicrosecond(1), toIntervalNanosecond(-9223372036854775807));
+
+SELECT if(n = toIntervalSecond(1), kqlBin(n, toIntervalNanosecond(1)), toIntervalNanosecond(0)) FROM values('n IntervalSecond', toIntervalSecond(1), toIntervalSecond(10000000000));
