@@ -1,6 +1,8 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
+#include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
@@ -245,6 +247,21 @@ void pushLimitByIntoSort(const Stack & stack, bool push_down_limit)
     /// `FinishSorting`) and therefore cannot see the hint.
     if (sort->willAddPerStreamLimitBy())
         preferMultipleStreamsForReadingBelow(sort_node->children.front());
+}
+
+void pushLimitIntoJoin(const Stack & stack)
+{
+    IQueryPlanStep * step = stack.back().node->step.get();
+    if (auto * join = typeid_cast<JoinStep *>(step))
+    {
+        if (canStopReadingEarly(stack))
+            join->setLimitAbove();
+    }
+    else if (auto * nested_loop_join = typeid_cast<BlockNestedLoopJoinStep *>(step))
+    {
+        if (canStopReadingEarly(stack))
+            nested_loop_join->setLimitAbove();
+    }
 }
 
 }

@@ -1801,34 +1801,6 @@ bool sortPrefixCanGroupDistinctKeys(const InputOrder & order_info, const Names &
     return getCollationAwareSortPrefixInColumns(order_info.sort_description, keys, header).size() == order_info.sort_description.size();
 }
 
-/// Whether a `LIMIT` above the step at the top of `stack` can stop reading early, i.e. no step in between reads its input till the end.
-bool canStopReadingEarly(const Stack & stack)
-{
-    for (size_t i = stack.size(); i > 0;)
-    {
-        --i;
-        const QueryPlan::Node & node = *stack[i].node;
-        const IQueryPlanStep * step = node.step.get();
-        if (const auto * limit = typeid_cast<const LimitStep *>(step))
-            return !limit->alwaysReadTillEnd();
-        if (const auto * limit_range = typeid_cast<const LimitRangeStep *>(step); limit_range && limit_range->canStopReadingEarly())
-            return true;
-        if (const auto * distinct = typeid_cast<const DistinctStep *>(step); distinct && distinct->getLimitHint())
-            return true;
-        if (typeid_cast<const SortingStep *>(step) || typeid_cast<const AggregatingStep *>(step)
-            || typeid_cast<const CreatingSetStep *>(step))
-            return false;
-        /// A join reads the input it builds its table from till the end, and which input that is is known only for a `JoinStep`.
-        if (typeid_cast<const JoinStepLogical *>(step))
-            return false;
-        const auto * join = typeid_cast<const JoinStep *>(step);
-        if (join && join->getJoin()->pipelineType() == JoinPipelineType::FillRightFirst
-            && stack[i + 1].node != node.children[join->swap_streams ? 1 : 0])
-            return false;
-    }
-    return false;
-}
-
 InputOrder buildInputOrderInfo(
     DistinctStep & distinct, QueryPlan::Node & node, const QueryPlanOptimizationSettings & optimization_settings, bool can_stop_early)
 {
@@ -2047,6 +2019,34 @@ bool readingFromParallelReplicas(const QueryPlan::Node * node)
     return typeid_cast<const ReadFromParallelRemoteReplicasStep *>(step);
 }
 
+}
+
+/// Whether a `LIMIT` above the step at the top of `stack` can stop reading early, i.e. no step in between reads its input till the end.
+bool canStopReadingEarly(const Stack & stack)
+{
+    for (size_t i = stack.size(); i > 0;)
+    {
+        --i;
+        const QueryPlan::Node & node = *stack[i].node;
+        const IQueryPlanStep * step = node.step.get();
+        if (const auto * limit = typeid_cast<const LimitStep *>(step))
+            return !limit->alwaysReadTillEnd();
+        if (const auto * limit_range = typeid_cast<const LimitRangeStep *>(step); limit_range && limit_range->canStopReadingEarly())
+            return true;
+        if (const auto * distinct = typeid_cast<const DistinctStep *>(step); distinct && distinct->getLimitHint())
+            return true;
+        if (typeid_cast<const SortingStep *>(step) || typeid_cast<const AggregatingStep *>(step)
+            || typeid_cast<const CreatingSetStep *>(step))
+            return false;
+        /// A join reads the input it builds its table from till the end, and which input that is is known only for a `JoinStep`.
+        if (typeid_cast<const JoinStepLogical *>(step))
+            return false;
+        const auto * join = typeid_cast<const JoinStep *>(step);
+        if (join && join->getJoin()->pipelineType() == JoinPipelineType::FillRightFirst && i + 1 < stack.size()
+            && stack[i + 1].node != node.children[join->swap_streams ? 1 : 0])
+            return false;
+    }
+    return false;
 }
 
 QueryPlan::Node * findReadingStepForReadInOrder(QueryPlan::Node & node, bool read_in_order_through_join)
