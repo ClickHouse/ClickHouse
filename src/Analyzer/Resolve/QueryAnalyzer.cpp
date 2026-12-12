@@ -125,6 +125,7 @@ namespace Setting
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsBool enable_materialized_cte;
     extern const SettingsBool enable_scopes_for_with_statement;
+    extern const SettingsBool enable_named_columns_in_function_tuple;
     extern const SettingsBool enable_order_by_all;
     extern const SettingsBool enable_positional_arguments;
     extern const SettingsBool joined_subquery_requires_alias;
@@ -947,6 +948,15 @@ void QueryAnalyzer::mergeWindowWithParentWindow(const QueryTreeNodePtr & window_
         window_node_typed.getOrderByNode() = parent_window_node_typed.getOrderBy().clone();
 }
 
+/// A remote server can find a `JOIN USING` key among nested aliases, and `formatRow` and a named `tuple` write aliases into the result.
+static bool remoteResultCanDependOnAliases(const IdentifierResolveScope & scope)
+{
+    const auto & settings = scope.context->getSettingsRef();
+    return (settings[Setting::analyzer_compatibility_join_using_top_level_identifier] && scope.using_joins_count)
+        || hasFunctionNode(scope.scope_node, "formatRow") || hasFunctionNode(scope.scope_node, "formatRowNoNewline")
+        || (settings[Setting::enable_named_columns_in_function_tuple] && hasFunctionNode(scope.scope_node, "tuple"));
+}
+
 /** Replace nodes in node list with positional arguments.
   *
   * Example: SELECT id, value FROM test_table GROUP BY 1, 2;
@@ -963,6 +973,7 @@ void QueryAnalyzer::replaceNodesWithPositionalArguments(QueryTreeNodePtr & node_
         return;
 
     auto & node_list_typed = node_list->as<ListNode &>();
+    std::optional<bool> keep_aliases;
 
     for (auto & node : node_list_typed.getNodes())
     {
@@ -1016,6 +1027,13 @@ void QueryAnalyzer::replaceNodesWithPositionalArguments(QueryTreeNodePtr & node_
         *node_to_replace = projection_nodes[pos]->clone();
         if (auto it = resolved_expressions.find(projection_nodes[pos]); it != resolved_expressions.end())
         {
+            /// The copy is not resolved again, so its aliases are removed here. The projection expression loses them after
+            /// the analysis, and a remote server must not see two definitions of one alias.
+            if (!keep_aliases.has_value())
+                keep_aliases = remoteResultCanDependOnAliases(scope);
+            if (!*keep_aliases)
+                removeAliasesRecursive(*node_to_replace);
+
             resolved_expressions[*node_to_replace] = it->second;
         }
     }
