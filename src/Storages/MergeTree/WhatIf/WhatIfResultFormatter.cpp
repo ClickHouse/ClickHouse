@@ -80,6 +80,8 @@ void WhatIfResult::format(WriteBuffer & out) const
             case WhatIfCandidateResult::ApplicabilityOnly: estimate_source_str = "applicability_only"; break;
         }
         writeString(fmt::format("  source:           {}\n", estimate_source_str), out);
+        if (idx.row_selectivity)
+            writeString(fmt::format("  row_selectivity:  {:.1f}%\n", *idx.row_selectivity * 100.0), out);
 
         String empirical_status_str;
         switch (idx.empirical_status)
