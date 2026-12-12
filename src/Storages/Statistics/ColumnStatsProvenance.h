@@ -40,7 +40,8 @@ enum class ColumnStatsOrigin : UInt8
     Unknown,
     /// Read from stored statistics: the statistics of MergeTree parts or the column metrics of data lake manifests.
     /// A distinct count is the estimate of an approximate sketch or derived from the metrics (e.g. from the values of
-    /// an identity partition).
+    /// an identity partition, or the span of the bounds), or bounded by the `=` and `IN` of the filter of a read (see
+    /// `ConditionSelectivityEstimator::RPNElement::getDistinctCountBounds`).
     MeasuredStatistics,
     /// A heuristic distinct count, guessed in the absence of a distinct-count statistic.
     SyntheticFallback,
@@ -74,6 +75,8 @@ struct ColumnStatsProvenance
     UInt16 transformations = 0;
 
     void add(ColumnStatsTransformation transformation) { transformations |= transformation; }
+    /// For a fact that a transformation no longer describes, e.g. a distinct count replaced by a bound of the filter.
+    void remove(ColumnStatsTransformation transformation) { transformations &= static_cast<UInt16>(~transformation); }
     [[nodiscard]] bool has(ColumnStatsTransformation transformation) const { return transformations & transformation; }
     [[nodiscard]] bool hasOnly(UInt16 allowed) const { return (transformations & ~allowed) == 0; }
 
