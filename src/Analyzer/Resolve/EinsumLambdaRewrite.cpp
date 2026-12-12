@@ -9,10 +9,12 @@
 #include <Common/checkStackSize.h>
 
 #include <functional>
+#include <optional>
 #include <set>
 #include <span>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 
 namespace DB
@@ -311,63 +313,81 @@ struct FunctionBinding
     /// The lambda function inside the lambda function of einsum and its scope, if the name refers to it.
     const IQueryTreeNode * lambda = nullptr;
     const AliasScope * lambda_scope = nullptr;
+    /// The name of the function bound outside of the lambda function of einsum (or of a builtin function) which is called,
+    /// if the name refers to it: the name itself, or the identifier of a local alias, like `f` in `f AS g`.
+    String outer_name;
 };
+
+FunctionBinding resolveFunctionNameImpl(
+    const String & name,
+    const AliasScope & scope,
+    const ScopedFunctionLookup & is_scoped_function,
+    std::unordered_set<const IQueryTreeNode *> & visited)
+{
+    for (const AliasScope * current = &scope; current; current = current->parent)
+    {
+        /// A parameter of a nested lambda function can be a lambda function, like `f` in `invoke(f -> f(0), x -> [x])`.
+        /// A parameter that is a value, like `x` in `arrayMap(x -> ..., arr)`, does not hide a function, as in the analyzer.
+        if (current->parameters.contains(name) && !current->parameters_are_scalars)
+        {
+            FunctionBinding binding;
+            binding.is_lambda = true;
+            binding.is_local = true;
+            binding.is_ambiguous_parameter = true;
+            return binding;
+        }
+
+        auto it = current->aliases.find(name);
+        if (it == current->aliases.end() || !isFunctionAliasExpression(*it->second))
+            continue;
+
+        const IQueryTreeNode * expression = it->second.get();
+        if (expression->getNodeType() == QueryTreeNodeType::LAMBDA)
+        {
+            FunctionBinding binding;
+            binding.is_lambda = true;
+            binding.is_local = true;
+            binding.lambda = expression;
+            binding.lambda_scope = current;
+            return binding;
+        }
+
+        /// An alias of an identifier, the identifier is looked up as a function in the scope of the alias.
+        const auto & identifier = expression->as<const IdentifierNode &>().getIdentifier();
+        if (!identifier.isShort() || !visited.insert(expression).second)
+        {
+            FunctionBinding binding;
+            binding.is_local = true;
+            return binding;
+        }
+
+        auto target = resolveFunctionNameImpl(identifier.getFullName(), *current, is_scoped_function, visited);
+        if (target.is_local || target.is_lambda)
+        {
+            target.is_local = true;
+            return target;
+        }
+
+        /// The identifier is not a function, like a value `x` in `arrayMap(x -> (x AS g) + g(0), arr)`,
+        /// so the analyzer does not use the alias and looks up the name further.
+    }
+
+    FunctionBinding binding;
+    binding.is_lambda = is_scoped_function(name) != nullptr;
+    binding.outer_name = name;
+    return binding;
+}
 
 /** Looks up the name of a function like the analyzer does: among the aliases of lambda functions and of identifiers
   * (see `isFunctionAliasExpression`), following the chains of aliases like `f AS g, g AS multiply`, and then among the functions
   * bound in the query outside of the lambda function of einsum (`is_scoped_function`). A scalar alias with the name of a function
-  * does not hide the function.
+  * does not hide the function, and neither does an alias of an identifier which is not a function.
   */
 FunctionBinding resolveFunctionName(
-    String name, const AliasScope & scope, const ScopedFunctionLookup & is_scoped_function)
+    const String & name, const AliasScope & scope, const ScopedFunctionLookup & is_scoped_function)
 {
-    FunctionBinding binding;
     std::unordered_set<const IQueryTreeNode *> visited;
-    const AliasScope * lookup_scope = &scope;
-    while (true)
-    {
-        const IQueryTreeNode * expression = nullptr;
-        const AliasScope * expression_scope = nullptr;
-        for (const AliasScope * current = lookup_scope; current && !expression; current = current->parent)
-        {
-            /// A parameter of a nested lambda function can be a lambda function, like `f` in `invoke(f -> f(0), x -> [x])`.
-            /// A parameter that is a value, like `x` in `arrayMap(x -> ..., arr)`, does not hide a function, as in the analyzer.
-            if (current->parameters.contains(name) && !current->parameters_are_scalars)
-            {
-                binding.is_lambda = true;
-                binding.is_local = true;
-                binding.is_ambiguous_parameter = true;
-                return binding;
-            }
-            if (auto it = current->aliases.find(name); it != current->aliases.end() && isFunctionAliasExpression(*it->second))
-            {
-                expression = it->second.get();
-                expression_scope = current;
-            }
-        }
-
-        if (!expression)
-        {
-            binding.is_lambda = is_scoped_function(name) != nullptr;
-            return binding;
-        }
-
-        binding.is_local = true;
-        if (expression->getNodeType() == QueryTreeNodeType::LAMBDA)
-        {
-            binding.is_lambda = true;
-            binding.lambda = expression;
-            binding.lambda_scope = expression_scope;
-            return binding;
-        }
-
-        /// An alias of an identifier, the identifier is looked up in the scope of the alias.
-        const auto & identifier = expression->as<const IdentifierNode &>().getIdentifier();
-        if (!identifier.isShort() || !visited.insert(expression).second)
-            return binding;
-        name = identifier.getFullName();
-        lookup_scope = expression_scope;
-    }
+    return resolveFunctionNameImpl(name, scope, is_scoped_function, visited);
 }
 
 /// Whether the name is a parameter of a nested lambda function or an alias visible in `scope`.
@@ -426,6 +446,10 @@ struct BoundNames
     std::unordered_set<const IQueryTreeNode *> lambdas_with_scalar_parameters;
     /// The called functions that are being expanded now, to stop at a recursion.
     std::unordered_set<String> expanded_functions;
+    /// For the lambda functions bound in the query which are expanded at a call now: whether each of their parameters
+    /// can be a function, by the argument of the call. The analyzer does not look at a parameter when it resolves the name
+    /// of a called function if the argument is a value, like `x` in `x -> ((x AS g) + g(0))` called as `f(0)`.
+    std::unordered_map<const IQueryTreeNode *, std::vector<bool>> called_lambda_function_parameters;
     ExpansionBudget & budget;
 
     void visitNode() { budget.visitNode(); }
@@ -464,20 +488,77 @@ struct BoundNames
         --functions[name];
     }
 
+    /// Enters the scope of the alias of a node and binds it. It is bound as a function if the node is a lambda function,
+    /// or an identifier which is bound as a function itself, like `f` in `f AS g` with a parameter `f` of a lambda function
+    /// passed to a lambda function bound in the query. The analyzer looks up the identifier of the alias of a called function
+    /// as a function, and if it is not a function, like a scalar `x` in `x -> ((x AS g) + g(0))`, then `g` is looked up further
+    /// and calls the outer function. An identifier which is not bound inside is not a function here: the outer function with
+    /// its name is expanded where it is used as an identifier, and the outer function with the name of the alias is expanded
+    /// at the call, so the free names of both are collected.
+    void enterAliasScope(const IQueryTreeNode & node)
+    {
+        bool is_function = node.getNodeType() == QueryTreeNodeType::LAMBDA;
+        if (const auto * identifier = node.as<IdentifierNode>(); identifier && identifier->getIdentifier().isShort())
+            is_function = hasFunction(identifier->getIdentifier().getFullName());
+
+        alias_is_function[&node].push_back(is_function);
+        bindAlias(node);
+    }
+
+    void leaveAliasScope(const IQueryTreeNode & node)
+    {
+        unbindAlias(node);
+        auto it = alias_is_function.find(&node);
+        it->second.pop_back();
+        if (it->second.empty())
+            alias_is_function.erase(it);
+    }
+
+    /// Binds the alias of a node again inside its scope, after its own expression.
     void bindAlias(const IQueryTreeNode & node)
     {
         ++values[node.getAlias()];
-        if (isFunctionAliasExpression(node))
+        if (alias_is_function.at(&node).back())
             ++functions[node.getAlias()];
     }
 
+    /// Unbinds the alias of a node inside its own expression.
     void unbindAlias(const IQueryTreeNode & node)
     {
         --values[node.getAlias()];
-        if (isFunctionAliasExpression(node))
+        if (alias_is_function.at(&node).back())
             --functions[node.getAlias()];
     }
+
+private:
+    /// Whether the alias of a node is bound as a function, see `enterAliasScope`. It is decided when the scope is entered,
+    /// so that the alias is unbound and bound again in the same way. A stack, because the expression of a called function
+    /// is visited at every call, also at a call inside of it, with the names bound at the place of the call.
+    std::unordered_map<const IQueryTreeNode *, std::vector<bool>> alias_is_function;
 };
+
+/** Whether each argument of a call of a lambda function bound in the query can be a function: a lambda function, or the name
+  * of a function bound as a function (see `BoundNames::functions`) or bound in the query. Other arguments are values, and the
+  * analyzer does not look at the parameters for them when it resolves the name of a called function. An identifier which is
+  * a function bound in a scope that is not tracked here is taken as a value: then the call of the parameter is expanded
+  * as the outer function with the same name, and the function in the argument is expanded where it is passed,
+  * so no free names are missed.
+  */
+std::vector<bool> getFunctionArgumentsOfCall(const FunctionNode & call, const BoundNames & bound, const ScopedFunctionLookup & get_called_lambda)
+{
+    std::vector<bool> res;
+    for (const auto & argument : call.getArguments().getNodes())
+    {
+        bool is_function = argument->getNodeType() == QueryTreeNodeType::LAMBDA;
+        if (const auto * identifier = argument->as<IdentifierNode>(); identifier && identifier->getIdentifier().isShort())
+        {
+            const auto & name = identifier->getIdentifier().getFullName();
+            is_function = bound.hasFunction(name) || (!bound.hasValue(name) && get_called_lambda(name));
+        }
+        res.push_back(is_function);
+    }
+    return res;
+}
 
 /// Collects the nodes with aliases of a scope, without the insides of the nested lambda functions and subqueries,
 /// which have their own scopes (like `collectScopeAliases`).
@@ -555,9 +636,30 @@ void collectFreeNames(
     {
         if (auto called_lambda = get_called_lambda(called_name))
         {
+            /// The parameters of a function called with arguments are functions only if the arguments are functions:
+            /// lambda functions, or the names of functions passed by an identifier.
+            const auto * call = node.as<FunctionNode>();
+            std::optional<std::vector<bool>> previous_function_parameters;
+            if (call && called_lambda->getNodeType() == QueryTreeNodeType::LAMBDA)
+            {
+                auto function_parameters = getFunctionArgumentsOfCall(*call, bound, get_called_lambda);
+                auto [it, inserted] = bound.called_lambda_function_parameters.try_emplace(called_lambda.get());
+                if (!inserted)
+                    previous_function_parameters = std::move(it->second);
+                it->second = std::move(function_parameters);
+            }
+
             bound.expanded_functions.insert(called_name);
             collectFreeNames(*called_lambda, bound, names, value_names, get_called_lambda);
             bound.expanded_functions.erase(called_name);
+
+            if (call && called_lambda->getNodeType() == QueryTreeNodeType::LAMBDA)
+            {
+                if (previous_function_parameters)
+                    bound.called_lambda_function_parameters[called_lambda.get()] = std::move(*previous_function_parameters);
+                else
+                    bound.called_lambda_function_parameters.erase(called_lambda.get());
+            }
         }
     }
 
@@ -579,18 +681,37 @@ void collectFreeNames(
                     collectAliasedNodes(*child, scope_aliases);
         }
 
-        bool parameters_are_scalars = lambda && bound.lambdas_with_scalar_parameters.contains(lambda);
-        for (const auto & name : parameters)
+        /// Whether each parameter can be a function: not for a lambda function passed to a builtin function,
+        /// and for a called function, only if the argument of the call is a function.
+        std::vector<bool> parameters_are_functions(parameters.size(), !(lambda && bound.lambdas_with_scalar_parameters.contains(lambda)));
+        if (auto it = bound.called_lambda_function_parameters.find(&node); it != bound.called_lambda_function_parameters.end())
+            for (size_t i = 0; i < parameters.size(); ++i)
+                parameters_are_functions[i] = parameters_are_functions[i] && i < it->second.size() && it->second[i];
+
+        for (size_t i = 0; i < parameters.size(); ++i)
         {
-            if (parameters_are_scalars)
-                bound.bindScalarParameter(name);
+            if (parameters_are_functions[i])
+                bound.bindParameter(parameters[i]);
             else
-                bound.bindParameter(name);
+                bound.bindScalarParameter(parameters[i]);
+        }
+        /// The aliases of lambda functions and of other expressions are bound first, so that an alias of an identifier
+        /// with the name of another alias of the scope knows whether it is a function, like `f AS g` with `(x -> 1) AS f` in the same scope.
+        for (const auto * aliased_node : scope_aliases)
+        {
+            if (aliased_node->getNodeType() != QueryTreeNodeType::IDENTIFIER)
+            {
+                bound.enterAliasScope(*aliased_node);
+                bound.aliased_nodes.insert(aliased_node);
+            }
         }
         for (const auto * aliased_node : scope_aliases)
         {
-            bound.bindAlias(*aliased_node);
-            bound.aliased_nodes.insert(aliased_node);
+            if (aliased_node->getNodeType() == QueryTreeNodeType::IDENTIFIER)
+            {
+                bound.enterAliasScope(*aliased_node);
+                bound.aliased_nodes.insert(aliased_node);
+            }
         }
 
         if (lambda)
@@ -607,14 +728,14 @@ void collectFreeNames(
         for (const auto * aliased_node : scope_aliases)
         {
             bound.aliased_nodes.erase(aliased_node);
-            bound.unbindAlias(*aliased_node);
+            bound.leaveAliasScope(*aliased_node);
         }
-        for (const auto & name : parameters)
+        for (size_t i = 0; i < parameters.size(); ++i)
         {
-            if (parameters_are_scalars)
-                bound.unbindScalarParameter(name);
+            if (parameters_are_functions[i])
+                bound.unbindParameter(parameters[i]);
             else
-                bound.unbindParameter(name);
+                bound.unbindScalarParameter(parameters[i]);
         }
     }
     else
@@ -633,10 +754,12 @@ void collectFreeNames(
   * called as `arrayMap(a -> get_a(1)[i], arrays)`. Returns a free name of the called function, also transitively
   * (with the names bound in the callers, see `collectFreeNames`), for which `is_wanted` is true, or an empty string.
   * `is_wanted` gets whether the name is used as a value, and not only as the name of a called function, like `plus` in `plus(x, 1)`.
-  * The names for which `is_skipped` is true are not looked at.
+  * The names for which `is_skipped` is true are not looked at. `call` is the call of the function with its arguments, if it is called,
+  * and not passed by its name: its parameters are functions only for the arguments that are functions (see `getFunctionArgumentsOfCall`).
   */
 String findFreeNameInCalledFunction(
     const String & called_name,
+    const FunctionNode * call,
     const std::function<bool(const String &)> & is_skipped,
     const std::function<bool(const String &, bool)> & is_wanted,
     const ScopedFunctionLookup & get_called_lambda,
@@ -648,6 +771,8 @@ String findFreeNameInCalledFunction(
 
     BoundNames bound(budget);
     bound.expanded_functions.insert(called_name);
+    if (call && called_lambda->getNodeType() == QueryTreeNodeType::LAMBDA)
+        bound.called_lambda_function_parameters[called_lambda.get()] = getFunctionArgumentsOfCall(*call, bound, get_called_lambda);
     std::unordered_set<String> free_names;
     std::unordered_set<String> free_value_names;
     collectFreeNames(*called_lambda, bound, free_names, free_value_names, get_called_lambda);
@@ -664,6 +789,7 @@ String findFreeNameInCalledFunction(
 /// or is an index of einsum (see `isIndexName`), or an empty string.
 String findLocalNameInCalledFunction(
     const String & called_name,
+    const FunctionNode * call,
     const AliasScope & scope,
     const std::unordered_set<String> & inner_parameters,
     const ScopedFunctionLookup & get_called_lambda,
@@ -671,6 +797,7 @@ String findLocalNameInCalledFunction(
 {
     return findFreeNameInCalledFunction(
         called_name,
+        call,
         /// A parameter of a lambda function inside the element is computed together with the element.
         [&](const String & name) { return inner_parameters.contains(name); },
         /// An index is a value: a builtin function calls the lambda function of einsum, so the index does not hide a function.
@@ -706,7 +833,7 @@ String findLocalName(
         {
             if (resolveFunctionName(name, scope, is_scoped_function).is_local)
                 return name;
-            if (String res = findLocalNameInCalledFunction(name, scope, inner_parameters, get_called_lambda, budget); !res.empty())
+            if (String res = findLocalNameInCalledFunction(name, function, scope, inner_parameters, get_called_lambda, budget); !res.empty())
                 return res;
         }
     }
@@ -720,7 +847,7 @@ String findLocalName(
             return name;
         /// A function passed to a higher-order function by its name, like `g` in `arrayMap(g, arr)`.
         if (identifier->getIdentifier().isShort())
-            return findLocalNameInCalledFunction(name, scope, inner_parameters, get_called_lambda, budget);
+            return findLocalNameInCalledFunction(name, nullptr, scope, inner_parameters, get_called_lambda, budget);
         return {};
     }
 
@@ -961,10 +1088,11 @@ private:
 
     /// The expression of a function called outside of the elements of tensors is resolved inside the lambda function, where
     /// an index is not a value: `get_a(0)` with `WITH x -> a[i] AS get_a` would use the index not as a subscript of a tensor.
-    void checkCalledFunctionDoesNotUseIndices(const String & called_name, const AliasScope & scope) const
+    void checkCalledFunctionDoesNotUseIndices(const String & called_name, const FunctionNode * call, const AliasScope & scope) const
     {
         String index = findFreeNameInCalledFunction(
             called_name,
+            call,
             [](const String &) { return false; },
             /// An index is a value, so it does not hide a function with the same name, like `plus` in `plus -> a[plus] + f(0)`.
             [&](const String & free_name, bool is_value) { return is_value && isIndexName(free_name, scope); },
@@ -1113,14 +1241,15 @@ private:
         /// The names bound inside the lambda function of einsum are not the functions bound outside of it.
         if (const auto * function = node->as<FunctionNode>())
         {
-            if (!resolveFunctionName(function->getFunctionName(), scope, is_scoped_function).is_local)
-                checkCalledFunctionDoesNotUseIndices(function->getFunctionName(), scope);
+            /// The called function can be bound outside through a local alias of an identifier, like `f` in `f AS g`.
+            if (auto binding = resolveFunctionName(function->getFunctionName(), scope, is_scoped_function); !binding.outer_name.empty())
+                checkCalledFunctionDoesNotUseIndices(binding.outer_name, function, scope);
         }
         else if (const auto * identifier = node->as<IdentifierNode>(); identifier && identifier->getIdentifier().isShort())
         {
             /// A function passed to a higher-order function by its name, like `g` in `arrayMap(g, arr)`.
             if (!isLocalName(identifier->getIdentifier().getFullName(), scope))
-                checkCalledFunctionDoesNotUseIndices(identifier->getIdentifier().getFullName(), scope);
+                checkCalledFunctionDoesNotUseIndices(identifier->getIdentifier().getFullName(), nullptr, scope);
         }
 
         for (auto & child : node->getChildren())
