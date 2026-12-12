@@ -45,6 +45,16 @@ namespace ErrorCodes
 static constexpr std::array<std::string_view, 6> named_collection_keys
     = {"url", "filename", "format", "compression_method", "compression", "structure"};
 
+SecretArgumentsSpec hdfsSecretArguments()
+{
+    return {.destination_keys = {"url"}};
+}
+
+SecretArgumentsSpec StorageHDFSConfiguration::getSecretArgumentsSpec() const
+{
+    return hdfsSecretArguments();
+}
+
 void StorageHDFSConfiguration::check(ContextPtr context)
 {
     context->getRemoteHostFilter().checkURL(parseURI(url));
@@ -121,7 +131,7 @@ void HDFSStorageParsedArguments::fromNamedCollection(const NamedCollection & col
 {
     auto filename = collection.getOrDefault<String>("filename", "");
     if (!filename.empty())
-        url_str = std::filesystem::path(collection.get<String>("url")) / filename;
+        url_str = appendFilenameToNamedCollectionURL(collection.get<String>("url"), filename);
     else
         url_str = collection.get<String>("url");
 
@@ -154,7 +164,7 @@ void StorageHDFSConfiguration::setURL(const std::string & url_)
 static void addStructureAndFormatToArgsIfNeededHDFS(
     ASTs & args, const String & structure_, const String & format_, ContextPtr context, bool with_structure, bool is_replayed_definition)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, true, nullptr, nullptr, nullptr, is_replayed_definition))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, hdfsSecretArguments(), true, nullptr, nullptr, nullptr, is_replayed_definition))
     {
         /// In case of named collection, just add key-value pairs "format='...', structure='...'"
         /// at the end of arguments to override existed format and structure with "auto" values.

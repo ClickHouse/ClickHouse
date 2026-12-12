@@ -2612,7 +2612,7 @@ SecretArgumentsSpec remoteSecretArguments()
     /// remote(named_collection, ..., password = 'password', ...), and a `password` written before the
     /// positionals. An identifier is also a cluster name when no such collection exists, and that form
     /// keeps the password in a positional slot, so the walk in `custom` has to run for it too.
-    return {.secret_keys = {"password"}, .custom = findRemoteFunctionSecretArguments};
+    return {.secret_keys = {"password"}, .custom = findRemoteFunctionSecretArguments, .destination_keys = {"host", "port"}};
 }
 
 void registerStorageDistributed(StorageFactory & factory);

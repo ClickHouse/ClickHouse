@@ -30,7 +30,7 @@ cleanup
 ${CLICKHOUSE_CLIENT} --multiquery --query "
     CREATE NAMED COLLECTION $nc AS
         url = 'http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+1',
-        format = 'TSV' OVERRIDABLE;
+        format = 'TSV';
     CREATE NAMED COLLECTION $remote_nc AS
         host = '127.0.0.1', port = ${CLICKHOUSE_PORT_TCP}, database = '${CLICKHOUSE_DATABASE}',
         user = 'default', password = '';
