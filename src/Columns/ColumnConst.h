@@ -37,6 +37,8 @@ public:
 
     ColumnPtr convertToFullColumnIfLowCardinality() const override;
 
+    ColumnPtr getValuesWithoutPositions() const override;
+
     std::string getName() const override
     {
         return "Const(" + data->getName() + ")";
