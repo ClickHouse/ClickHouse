@@ -4,6 +4,8 @@
 #include <base/defines.h>
 #include <Common/JSONParsers/ElementTypes.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -14,6 +16,9 @@ struct DummyJSONParser
 {
     class Array;
     class Object;
+
+    DummyJSONParser() = default;
+    explicit DummyJSONParser(bool) {}
 
     /// References an element in a JSON document, representing a JSON null, boolean, string, number,
     /// array or object.
@@ -34,6 +39,7 @@ struct DummyJSONParser
         static Int64 getInt64() { return 0; }
         static UInt64 getUInt64() { return 0; }
         static double getDouble() { return 0; }
+        static std::optional<std::string_view> getNumberText() { return std::nullopt; }
         static bool getBool() { return false; }
         static std::string_view getString() { return {}; }
         static Array getArray() { return {}; }
