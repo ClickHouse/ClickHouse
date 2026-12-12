@@ -800,8 +800,7 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
     return std::nullopt;
 }
 
-/// A filter copied out of the steps it was written over, rebound in place below them. `leaves`, not `dag.getInputs()`,
-/// are the nodes reading columns, named as the output columns of the step below: a rebound leaf becomes an alias.
+/// A filter copied out of the plan and rebound in place below each step. Its column reads are `leaves`, not `dag.getInputs()`.
 struct ReboundFilter
 {
     explicit ReboundFilter(const ActionsDAG::Node & filter)
@@ -816,9 +815,8 @@ struct ReboundFilter
     const ActionsDAG::Node * predicate;
 };
 
-/// Rebinds `filter` from the output columns of `step`, which `actions` computes, to its input columns, and conjoins it
-/// with `conjunct`, a node of `actions`, if given, as `tryMergeFilters` merges two filters. Returns false and changes
-/// nothing if `filter` reads a name that is not exactly one output column of `step`, or is `removed_column`.
+/// Rebinds `filter` from the output columns of `step` to its input columns and conjoins it with `conjunct`, if given.
+/// Returns false and changes nothing if `filter` reads a name that is not exactly one output column of `step`, or is `removed_column`.
 bool rebindToInputs(
     ReboundFilter & filter, const IQueryPlanStep & step, const ActionsDAG & actions, const ActionsDAG::Node * conjunct,
     const String * removed_column)
@@ -830,7 +828,6 @@ bool rebindToInputs(
     for (const auto * output : actions.getOutputs())
         outputs.emplace(output->result_name, output);
 
-    /// What each leaf reads in `actions`, or `nullptr` if it keeps its column.
     ActionsDAG::NodeRawConstPtrs sources;
     ActionsDAG::NodeRawConstPtrs to_copy;
     for (const auto * leaf : filter.leaves)
@@ -879,7 +876,6 @@ bool rebindToInputs(
 /// The statistics of the subtree rooted at `node` under `filter`, the predicate of a `FilterStep` above it, which the
 /// estimate of a read or of a sub-join accounts for. The row estimate ignores a predicate that prunes nothing at plan
 /// time (see `prunesNothingAtPlanTime`). The `FilterStep` itself records the row subset in the column statistics.
-/// `rebound_filter`, if not null, is the scratch copy whose predicate is `filter`.
 RelationStats estimateRelationStatsUnderFilter(
     QueryPlan::Node & node, const ActionsDAG::Node * filter, ReboundFilter * rebound_filter, RelationStatsOptions options)
 {
@@ -915,7 +911,7 @@ RelationStats estimateRelationStatsUnderFilter(
         const auto & dag = filter_step->getExpression();
         child_filter = static_cast<const ActionsDAG::Node *>(dag.tryFindInOutputs(filter_step->getFilterColumnName()));
         child_rebound_filter = nullptr;
-        /// The rows below pass both filters. Not through `arrayJoin`, which `tryMergeFilters` does not merge either.
+        /// The rows below pass both filters, except across an `arrayJoin`, which changes the rows.
         if (filter && child_filter && !dag.hasArrayJoin())
             rebind(dag, child_filter, filter_step->removesFilterColumn() ? &filter_step->getFilterColumnName() : nullptr);
     }
