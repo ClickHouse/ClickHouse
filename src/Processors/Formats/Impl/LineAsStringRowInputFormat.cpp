@@ -3,6 +3,7 @@
 #include <IO/ReadHelpers.h>
 #include <Columns/ColumnString.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/RowSegmentation.h>
 
 namespace DB
 {
@@ -184,6 +185,8 @@ static std::pair<bool, size_t> segmentationEngine(ReadBuffer & in, DB::Memory<> 
 
     while (loadAtPosition(in, memory, pos) && need_more_data)
     {
+        skipRowsThatCanNotEndSegment<>(in, memory, pos, number_of_rows, min_bytes, 1, max_rows);
+
         pos = find_first_symbols<'\n'>(pos, in.buffer().end());
         if (pos > in.buffer().end())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in buffer is out of bounds. There must be a bug.");

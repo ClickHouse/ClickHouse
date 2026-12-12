@@ -7,6 +7,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/RowSegmentation.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <Formats/registerWithNamesAndTypes.h>
 #include <Formats/verbosePrintString.h>
@@ -1127,6 +1128,11 @@ static std::pair<bool, size_t> fileSegmentationEngineTabSeparatedImpl(ReadBuffer
 
     while (loadAtPosition(in, memory, pos) && need_more_data)
     {
+        if (is_raw)
+            skipRowsThatCanNotEndSegment<'\r'>(in, memory, pos, number_of_rows, min_bytes, min_rows, max_rows);
+        else
+            skipRowsThatCanNotEndSegment<'\\', '\r'>(in, memory, pos, number_of_rows, min_bytes, min_rows, max_rows);
+
         if (is_raw)
             pos = find_first_symbols<'\r', '\n'>(pos, in.buffer().end());
         else
