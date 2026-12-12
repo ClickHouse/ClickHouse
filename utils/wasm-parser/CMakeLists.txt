@@ -127,7 +127,6 @@ set (SUPPORT_SOURCES
     "${CH}/base/poco/Foundation/src/Channel.cpp"
     "${CH}/base/poco/Foundation/src/Configurable.cpp"
     "${CH}/base/poco/Foundation/src/DateTime.cpp"
-    "${CH}/base/poco/Foundation/src/Debugger.cpp"
     "${CH}/base/poco/Foundation/src/Exception.cpp"
     "${CH}/base/poco/Foundation/src/Format.cpp"
     "${CH}/base/poco/Foundation/src/Logger.cpp"
