@@ -35,7 +35,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT log_comment, ProfileEvents['RuntimeDataflowStatisticsInputBytes'] > 0 AS stats_collected, ProfileEvents['ParallelReplicasUsedCount'] > 0 AS pr_used
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
     AND log_comment LIKE '06054_growing_states_%' AND type = 'QueryFinish'
 ORDER BY log_comment
 FORMAT TSVWithNames;
