@@ -64,6 +64,7 @@
 #include <Common/Jemalloc.h>
 #include <Common/ThreadStatus.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/thread_local_rng.h>
 #include <base/sleep.h>
 #include <Common/JemallocMergeTreeArena.h>
@@ -917,7 +918,7 @@ static void splitAndModifyMutationCommands(
     MergeTreeData::DataPartPtr part,
     StorageMetadataPtr metadata_snapshot,
     AlterConversionsPtr alter_conversions,
-    const MutationCommands & commands,
+    const MutationCommands & mutation_commands,
     MutationCommands & for_interpreter,
     MutationCommands & for_file_renames,
     bool suitable_for_ttl_optimization,
@@ -929,7 +930,6 @@ static void splitAndModifyMutationCommands(
 {
     auto part_columns = part->getColumnsDescription();
     const auto & table_columns = metadata_snapshot->getColumns();
-    const bool clears_block_columns = hasClearOfBlockColumns(commands, *metadata_snapshot);
     auto nameInPart = [&](String name)
     {
         if (alter_conversions->isColumnRenamed(name))
@@ -944,6 +944,55 @@ static void splitAndModifyMutationCommands(
             return column->getNameInStorage();
         return std::nullopt;
     };
+
+    /// The part does not store the column of a `MODIFY COLUMN`, e.g. it predates `ADD COLUMN ... DEFAULT`, so there is nothing to
+    /// convert, and the `READ_COLUMN` is dropped below: the part computes the column from the default when read, now with the new
+    /// type. A projection of the part computed from it keeps the values of the old type, so it is rebuilt, as `MATERIALIZE PROJECTION`
+    /// builds it, whether the mutation rewrites the part in full or some of its columns. The same holds for a mutation that writes
+    /// such a column, which it computes from the default with its type in the table, as `MATERIALIZE COLUMN` after a pending
+    /// `MODIFY COLUMN`, or a column that `MATERIALIZE INDEX` reads (see `extra_columns_for_indices` below).
+    const auto stores_column = [&](const String & column_name)
+    {
+        const auto name_in_part = nameInPart(column_name);
+        return part_columns.has(name_in_part) || part_columns.hasNested(name_in_part)
+            || part->getSerializationInfos().isMissingColumn(name_in_part);
+    };
+    UnorderedSetWithMemoryTracking<String> rebuilt_projections;
+    const auto add_rebuilds_of_projections_computed_from = [&](const String & column_name, MutationCommands & rebuilds)
+    {
+        for (const auto & projection : metadata_snapshot->getProjections())
+        {
+            if (!part->hasProjection(projection.name) && !part->hasUnloadedProjection(projection.name))
+                continue;
+            if (!MutationsInterpreter::projectionComputesFromColumn(
+                    projection, column_name, table_columns, [&](const String & name) { return !part_columns.has(nameInPart(name)); }))
+                continue;
+            if (rebuilt_projections.emplace(projection.name).second)
+                rebuilds.push_back({
+                    .type = MutationCommand::Type::MATERIALIZE_PROJECTION,
+                    .projection_name = projection.name,
+                    .rebuild_existing_projection = true,
+                });
+        }
+    };
+
+    MutationCommands projection_rebuilds;
+    for (const auto & command : mutation_commands)
+    {
+        const bool converts_column
+            = command.type == MutationCommand::Type::READ_COLUMN && command.data_type && !command.read_for_patch;
+        if ((converts_column || command.type == MutationCommand::Type::MATERIALIZE_COLUMN) && !stores_column(command.column_name))
+            add_rebuilds_of_projections_computed_from(command.column_name, projection_rebuilds);
+    }
+
+    MutationCommands commands_with_projection_rebuilds;
+    if (!projection_rebuilds.empty())
+    {
+        commands_with_projection_rebuilds = mutation_commands;
+        commands_with_projection_rebuilds.insert(commands_with_projection_rebuilds.end(), projection_rebuilds.begin(), projection_rebuilds.end());
+    }
+    const MutationCommands & commands = projection_rebuilds.empty() ? mutation_commands : commands_with_projection_rebuilds;
+    const bool clears_block_columns = hasClearOfBlockColumns(commands, *metadata_snapshot);
 
     if (haveMutationsOfDynamicColumns(part, commands) || hasDynamicColumnsWithoutRecordedSubstreams(part)
         || !isWidePart(part) || !isPerFilePartStorage(part->getDataPartStorage())
@@ -1217,6 +1266,7 @@ static void splitAndModifyMutationCommands(
 
         /// If it's compact part, then we don't need to actually remove files
         /// from disk we just don't read dropped columns
+        UnorderedSetWithMemoryTracking<String> columns_converted_by_rewrite;
         for (const auto & column : part_columns)
         {
             if (!mutated_columns.contains(column.name))
@@ -1262,6 +1312,13 @@ static void splitAndModifyMutationCommands(
 
                 for_interpreter.emplace_back(
                     MutationCommand{.type = MutationCommand::Type::READ_COLUMN, .column_name = column.name, .data_type = column.type});
+
+                /// The column is read with its type in the table, so the rewrite converts it, e.g. to the type of a pending
+                /// `MODIFY COLUMN`, which then finds nothing to convert in the new part. `DateTime` with another time zone is
+                /// an equal type, but the functions of the time zone return other values.
+                if (const auto table_column = table_columns.tryGetPhysical(column.name); table_column
+                    && (!table_column->type->equals(*column.type) || table_column->type->getName() != column.type->getName()))
+                    columns_converted_by_rewrite.insert(column.name);
             }
             else if (dropped_columns.contains(column.name))
             {
@@ -1283,6 +1340,12 @@ static void splitAndModifyMutationCommands(
             if (column_name == "_part_offset")
                 continue;
 
+            /// The part does not store the column, so the rewrite computes it from the default with its type in the table and
+            /// writes it, while the projection of the part computed it with the type of its time, e.g. before a pending
+            /// `MODIFY COLUMN`, which then finds the column already converted in the new part. A part rebuilds such a projection
+            /// once, as the new part stores the column.
+            columns_converted_by_rewrite.insert(column_name);
+
             auto data_type = metadata_snapshot->getColumns().getColumn(
                 GetColumnsOptions::AllPhysical,
                 column_name).type;
@@ -1296,12 +1359,50 @@ static void splitAndModifyMutationCommands(
                 }
             );
         }
+
+        /// A projection that the part computed from a column with its old type is rebuilt, as the mutation that changes the type
+        /// would rebuild it, see `MutationsInterpreter::projectionComputesFromColumn`. The command keeps the type of the part: it is
+        /// not a change of the type of the column, which also rebuilds or rejects its indices, as the part may keep a type
+        /// that differs from the table for good, e.g. after a skipped conversion to `Nullable`.
+        UnorderedSetWithMemoryTracking<String> projections_to_rebuild;
+        for (const auto & projection : metadata_snapshot->getProjections())
+        {
+            if (projections_being_dropped.contains(projection.name))
+                continue;
+            if (!part->hasProjection(projection.name) && !part->hasUnloadedProjection(projection.name))
+                continue;
+            if (part->hasBrokenProjection(projection.name))
+                continue;
+
+            const bool computes_from_converted_column = std::ranges::any_of(
+                columns_converted_by_rewrite,
+                [&](const String & column_name)
+                {
+                    return MutationsInterpreter::projectionComputesFromColumn(
+                        projection, column_name, table_columns, [&](const String & name) { return !part_columns.has(name); });
+                });
+            if (computes_from_converted_column)
+                projections_to_rebuild.insert(projection.name);
+        }
+
+        /// `MATERIALIZE PROJECTION` of the mutation builds only a projection that the part does not have.
+        for (auto & command : for_interpreter)
+        {
+            if (command.type == MutationCommand::Type::MATERIALIZE_PROJECTION && projections_to_rebuild.erase(command.projection_name))
+                command.rebuild_existing_projection = true;
+        }
+
+        for (const auto & projection_name : projections_to_rebuild)
+            for_interpreter.push_back({
+                .type = MutationCommand::Type::MATERIALIZE_PROJECTION,
+                .projection_name = projection_name,
+                .rebuild_existing_projection = true,
+            });
     }
     else
     {
         NameSet mutated_columns;
         NameSet extra_columns_for_indices;
-
 
         for (const auto & command : commands)
         {
@@ -1476,6 +1577,10 @@ static void splitAndModifyMutationCommands(
                     .column_name = column_name,
                     .data_type = std::move(data_type),
                 });
+
+            /// The new part stores the column, so a projection computed from it is rebuilt, see `projection_rebuilds`.
+            if (!stores_column(column_name))
+                add_rebuilds_of_projections_computed_from(column_name, for_interpreter);
         }
 
         num_for_file_renames_from_commands = for_file_renames.size();
@@ -5106,13 +5211,42 @@ static bool canSkipMutationCommandForPart(const MergeTreeDataPartPtr & part, con
     if (command.type == MutationCommand::APPLY_DELETED_MASK && !part->hasLightweightDelete())
         return true;
 
-    if (canSkipConversionToNullable(part, metadata_snapshot, command))
-        return true;
-
-    if (canSkipConversionToVariant(part, command))
-        return true;
-
     return false;
+}
+
+/// A conversion that the part skips keeps the data of the column and converts it when read, but a projection of the part computed
+/// from the column, such as an aggregate state of it, a sorting key or `toTypeName(dt)`, keeps what it computed from the values
+/// of the old type, also through the default of a column that the part does not store. Such a projection is rebuilt, as
+/// `MATERIALIZE PROJECTION` builds it, without rewriting the column.
+static void addRebuildOfProjectionsComputedFromColumn(
+    const MergeTreeDataPartPtr & part,
+    const StorageMetadataPtr & metadata_snapshot,
+    const AlterConversionsPtr & alter_conversions,
+    const String & column_name,
+    UnorderedSetWithMemoryTracking<String> & rebuilt_projections,
+    MutationCommands & commands)
+{
+    const auto & part_columns = part->getColumns();
+    auto is_computed_for_part = [&](const String & name)
+    {
+        const String name_in_part = alter_conversions && alter_conversions->isColumnRenamed(name)
+            ? alter_conversions->getColumnOldName(name) : name;
+        return !part_columns.contains(name_in_part);
+    };
+
+    for (const auto & projection : metadata_snapshot->getProjections())
+    {
+        if (!part->hasProjection(projection.name) && !part->hasUnloadedProjection(projection.name))
+            continue;
+        if (!MutationsInterpreter::projectionComputesFromColumn(projection, column_name, metadata_snapshot->getColumns(), is_computed_for_part))
+            continue;
+        if (rebuilt_projections.emplace(projection.name).second)
+            commands.push_back({
+                .type = MutationCommand::Type::MATERIALIZE_PROJECTION,
+                .projection_name = projection.name,
+                .rebuild_existing_projection = true,
+            });
+    }
 }
 
 namespace
@@ -5437,10 +5571,20 @@ bool MutateTask::prepare()
     /// A mutation reads its source part; a distributed plan would rebuild the read over every part of the table.
     context_for_reading->setSetting("make_distributed_plan", false);
 
+    UnorderedSetWithMemoryTracking<String> rebuilt_projections;
     for (const auto & command : *ctx->commands)
     {
-        if (!canSkipMutationCommandForPart(ctx->source_part, ctx->metadata_snapshot, command, context_for_reading))
-            ctx->commands_for_part.emplace_back(command);
+        if (canSkipMutationCommandForPart(ctx->source_part, ctx->metadata_snapshot, command, context_for_reading))
+            continue;
+
+        if (canSkipConversionToNullable(ctx->source_part, ctx->metadata_snapshot, command) || canSkipConversionToVariant(ctx->source_part, command))
+        {
+            addRebuildOfProjectionsComputedFromColumn(
+                ctx->source_part, ctx->metadata_snapshot, alter_conversions, command.column_name, rebuilt_projections, ctx->commands_for_part);
+            continue;
+        }
+
+        ctx->commands_for_part.emplace_back(command);
     }
 
     ctx->clears_block_columns = MutationHelpers::hasClearOfBlockColumns(ctx->commands_for_part, *ctx->metadata_snapshot);
