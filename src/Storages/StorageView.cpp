@@ -838,10 +838,17 @@ bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const Conte
     if (metadata.sql_security_type != SQLSecurityType::DEFINER && metadata.sql_security_type != SQLSecurityType::NONE)
         return false;
 
+    return isSealed(metadata, context, metadata.getSQLSecurityOverriddenContext(context));
+}
+
+bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context, const ContextPtr & view_context) const
+{
+    if (metadata.sql_security_type != SQLSecurityType::DEFINER && metadata.sql_security_type != SQLSecurityType::NONE)
+        return false;
+
     /// The view's own settings decide, not the invoker's: `getSQLSecurityOverriddenContext` keeps the value of the
     /// definer (or of the profile of a `NONE` view), which is `transparent` with a `compatibility` before 26.10.
-    if (metadata.getSQLSecurityOverriddenContext(context)->getSettingsRef()[Setting::sql_security_view_isolation]
-        == SQLSecurityViewIsolation::TRANSPARENT)
+    if (view_context->getSettingsRef()[Setting::sql_security_view_isolation] == SQLSecurityViewIsolation::TRANSPARENT)
         return false;
 
     /// A row policy of the invoker on the view itself hides rows too, even though it is applied above the read.
@@ -876,7 +883,7 @@ bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const Conte
     }
 
     /// A row policy of the view's context on the table is applied inside the read, so the projection still hides rows.
-    return getEffectiveRowPolicyFilter(*storage, metadata.getSQLSecurityOverriddenContext(context)) != nullptr;
+    return getEffectiveRowPolicyFilter(*storage, view_context) != nullptr;
 }
 
 bool StorageView::isReadByDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const
@@ -887,7 +894,9 @@ bool StorageView::isReadByDefiner(const StorageInMemoryMetadata & metadata, cons
 
 StoragePtr StorageView::tryGetUnderlyingDistributed(const StorageSnapshotPtr & snapshot, ContextPtr context) const
 {
-    if (is_parameterized_view || isSealed(*snapshot->metadata, context))
+    /// A `DEFINER` view is never pushed down, sealed or not: the pushed-down read would run as the invoker.
+    if (is_parameterized_view || snapshot->metadata->sql_security_type == SQLSecurityType::DEFINER
+        || isSealed(*snapshot->metadata, context))
     {
         return nullptr;
     }
@@ -921,8 +930,9 @@ void StorageView::readImpl(
 
     auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
 
-    const bool sealed = isSealed(*storage_snapshot->metadata, context) && !isReadByDefiner(*storage_snapshot->metadata, context);
     auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query);
+    const bool sealed = isSealed(*storage_snapshot->metadata, context, view_context)
+        && !isReadByDefiner(*storage_snapshot->metadata, context);
     {
         /// The outer filter is used only to analyze the indexes of the inner tables,
         /// but for a sealed view it would skip data by the values of the rows the view hides.
