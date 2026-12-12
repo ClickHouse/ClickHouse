@@ -24,6 +24,8 @@
 #include <Common/typeid_cast.h>
 #include <base/types.h>
 
+#include <array>
+
 namespace DB
 {
 
@@ -38,6 +40,8 @@ namespace ErrorCodes
     extern const int MULTIPLE_STREAMS_REQUIRED;
     extern const int UNEXPECTED_DATA_AFTER_PARSED_VALUE;
     extern const int LOGICAL_ERROR;
+    extern const int CORRUPTED_DATA;
+    extern const int INCORRECT_DATA;
     extern const int NOT_IMPLEMENTED;
 }
 
@@ -149,7 +153,8 @@ static ISerialization::Kind stringToKind(std::string_view str)
         return ISerialization::Kind::DETACHED;
     else if (str == "Replicated")
         return ISerialization::Kind::REPLICATED;
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown serialization kind '{}'", str);
+    /// The name comes from stored data, so an unknown name is a data error.
+    throw Exception(ErrorCodes::CORRUPTED_DATA, "Unknown serialization kind '{}'", str);
 }
 
 ISerialization::KindStack ISerialization::stringToKindStack(const String & str)
@@ -173,25 +178,50 @@ bool ISerialization::hasKind(const KindStack & kind_stack, Kind kind)
     return std::find(kind_stack.begin(), kind_stack.end(), kind) != kind_stack.end();
 }
 
-[[clang::no_destroy]] const std::set<SubstreamType> ISerialization::Substream::named_types
+/// The order in which the kinds wrap each other, innermost first: `ColumnSparse` can sit inside
+/// `ColumnReplicated` but not the other way round (see `removeSpecialRepresentations`), and nothing
+/// wraps a `ColumnBLOB`. Not the order of the enum, whose values are part of the Native format.
+static constexpr std::array canonical_kind_order
 {
-    StringSizes,
-    InlinedStringSizes,
-    TupleElement,
-    NamedOffsets,
-    NamedNullMap,
-    NamedVariantDiscriminators,
-    QuantizedCodes,
-    ProductQuantizationCodebook,
-    MapKeyValue,
-    ObjectDistinctPaths,
-    ObjectSubObject,
-    ObjectCombinedPath,
+    ISerialization::Kind::DEFAULT,
+    ISerialization::Kind::SPARSE,
+    ISerialization::Kind::REPLICATED,
+    ISerialization::Kind::DETACHED,
 };
+
+void ISerialization::checkKindStack(const KindStack & kind_stack, KindSet allowed_kinds)
+{
+    if (kind_stack.empty() || kind_stack.front() != Kind::DEFAULT)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Serialization kind stack must start with Default");
+
+    /// A stack describes nested wrappers, so it must be a subsequence of the canonical order — and
+    /// therefore free of repeats. Any other stack is a layout no writer builds and nothing unwraps.
+    auto expected = canonical_kind_order.begin();
+
+    for (auto kind : kind_stack)
+    {
+        expected = std::find(expected, canonical_kind_order.end(), kind);
+        if (expected == canonical_kind_order.end())
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Serialization kind {} is out of order in a kind stack",
+                kindToString(kind));
+
+        ++expected;
+    }
+
+    /// A well-formed stack is checked from the outermost kind, the first one a consumer would have to unwrap.
+    for (auto it = kind_stack.rbegin(); it != kind_stack.rend(); ++it)
+        if (!allowed_kinds.contains(*it))
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Unexpected serialization kind {} in the received data",
+                kindToString(*it));
+}
 
 String ISerialization::Substream::toString() const
 {
-    if (named_types.contains(type))
+    if (isNamedType(type))
         return fmt::format("{}({})", type, name_of_substream);
 
     if (type == VariantElement)
@@ -325,7 +355,7 @@ String getNameForSubstreamPath(
     size_t array_level = initial_array_level;
     for (auto it = begin; it != end; ++it)
     {
-        if (it->type == Substream::NullMap || it->type == Substream::SparseNullMap || it->type == Substream::NullMapHidden)
+        if (it->type == Substream::NullMap || it->type == Substream::SparseNullMap)
             stream_name += ".null";
         else if (it->type == Substream::ArraySizes)
         {
@@ -334,6 +364,13 @@ String getNameForSubstreamPath(
         }
         else if (it->type == Substream::ArrayElements)
             ++array_level;
+        /// The array sizes read alone are named like the `ArraySizes` they are written as: by the level of the
+        /// array in the path, which holds wherever the serialization is read from.
+        else if (it->type == Substream::NamedOffsets)
+        {
+            stream_name += ".size";
+            stream_name += toString(array_level);
+        }
         else if (it->type == Substream::StringSizes || it->type == Substream::InlinedStringSizes)
             stream_name += ".size";
         else if (it->type == Substream::DictionaryKeys)
@@ -348,7 +385,7 @@ String getNameForSubstreamPath(
             stream_name += ".repl";
         else if (it->type == Substream::ReplicatedIndexes)
             stream_name += ".repl.idx";
-        else if (Substream::named_types.contains(it->type))
+        else if (Substream::isNamedType(it->type))
         {
             /// For compatibility reasons, we use %2E (escaped dot) instead of dot.
             /// Because nested data may be represented not by Array of Tuple,
@@ -468,11 +505,10 @@ static bool isPossibleOffsetsOfNested(const ISerialization::SubstreamPath & path
         && path[0].type == ISerialization::Substream::ArraySizes)
         return true;
 
-    /// Array offsets as a separate subcolumn.
+    /// Array offsets as a separate subcolumn: with no array before them they are at level 0.
     if (path.size() == 2
         && path[0].type == ISerialization::Substream::NamedOffsets
-        && path[1].type == ISerialization::Substream::Regular
-        && path[0].name_of_substream == "size0")
+        && path[1].type == ISerialization::Substream::Regular)
         return true;
 
     return false;
@@ -628,7 +664,6 @@ bool ISerialization::isSpecialCompressionAllowed(const SubstreamPath & path)
         /// (compact parts). They hold only the serialization version or mode, have no data type, and are structural,
         /// like the other streams here.
         if (elem.type == Substream::NullMap
-            || elem.type == Substream::NullMapHidden
             || elem.type == Substream::ArraySizes
             || elem.type == Substream::StringSizes
             || elem.type == Substream::DictionaryIndexes
@@ -666,7 +701,7 @@ bool tryDeserializeText(const F deserialize, DB::IColumn & column)
 
 void ISerialization::serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const
 {
-    serializeBinary(column, row_num, ostr, {});
+    serializeBinary(column, row_num, ostr, getDefaultFormatSettings());
 }
 
 void ISerialization::serializeTextHive(const IColumn & /*column*/, size_t /*row_num*/, WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/) const
@@ -775,6 +810,17 @@ bool ISerialization::hasSubcolumnForPath(const SubstreamPath & path, size_t pref
             || path[last_elem].type == Substream::VariantElementNullMap
             || path[last_elem].type == Substream::QuantizedCodes
             || path[last_elem].type == Substream::ProductQuantizationCodebook;
+}
+
+bool ISerialization::isDeclaredSubstream(const SubstreamPath & path, size_t prefix_len)
+{
+    if (prefix_len == 0 || prefix_len > path.size())
+        return false;
+
+    auto type = path[prefix_len - 1].type;
+    /// A shared typed path is declared like any other, only its data lives elsewhere.
+    return type == Substream::TupleElement || type == Substream::VariantElement || type == Substream::ObjectTypedPath
+        || type == Substream::ObjectTypedSharedDataPath;
 }
 
 bool ISerialization::isEphemeralSubcolumn(const DB::ISerialization::SubstreamPath & path, size_t prefix_len)
@@ -893,8 +939,8 @@ ISerialization::createFromPath(const SubstreamPath & path, size_t prefix_len, co
                 creator = std::move(specialized);
 
             res.serialization = res.serialization ? creator->create(res.serialization, res.type) : res.serialization;
+            res.column = res.column ? creator->create(res.column, res.type) : res.column;
             res.type = res.type ? creator->create(res.type) : res.type;
-            res.column = res.column ? creator->create(res.column) : res.column;
         }
     }
 

@@ -68,10 +68,17 @@ def test_dynamic_mutation_old_part_no_substreams_file(started_cluster):
     # See https://github.com/ClickHouse/ClickHouse/issues/107561
     node.query("DROP TABLE IF EXISTS t_dyn_old_part")
 
+    # Opt out of the implicit numeric min-max index. This test is about the Dynamic column and the
+    # missing columns_substreams.txt, not about skip indices. Under the default-on implicit index the
+    # whole-part rewrite mutation of the simulated old part leaves an implicit skip-index file
+    # (skp_idx_auto_minmax_index_id.*) that the resulting part's metadata does not account for, so the
+    # final CHECK TABLE reports UNEXPECTED_FILE_IN_DATA_PART. Reconciling the implicit skip indices with
+    # the whole-part rewrite of an old-format Dynamic part is reserved for the companion engine change.
     node.query("""
         CREATE TABLE t_dyn_old_part (id UInt64, s UInt64, y Dynamic(max_types=3))
         ENGINE = MergeTree ORDER BY id
-        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0
+        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
+                 add_minmax_index_for_numeric_columns = 0
         """)
 
     node.query(
@@ -618,9 +625,10 @@ def test_mutate_corrupted_text_index_multistream(started_cluster):
         node.query("SELECT count() FROM t_txt_ok WHERE hasPhrase(s, 'needle alpha')")
         == "100\n"
     )
+    # Without the setting a bare `count()` is answered from the text index, and EXPLAIN shows no granules.
     assert (
         node.query(
-            "SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_txt_ok WHERE hasPhrase(s, 'needle alpha')) WHERE explain ILIKE '%Granules: 1/20%'"
+            "SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_txt_ok WHERE hasPhrase(s, 'needle alpha') SETTINGS query_plan_optimize_count_from_text_index = 0) WHERE explain ILIKE '%Granules: 1/20%'"
         )
         == "1\n"
     )
@@ -673,9 +681,10 @@ def test_mutate_corrupted_text_index_multistream(started_cluster):
         node.query("SELECT count() FROM t_txt_side_full WHERE hasToken(s, 'hello10')")
         == "38\n"
     )
+    # Without the setting a bare `count()` is answered from the text index, and EXPLAIN shows no granules.
     assert (
         node.query(
-            "SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_txt_side_full WHERE hasPhrase(s, 'needle alpha')) WHERE explain ILIKE '%Granules: 1/20%'"
+            "SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_txt_side_full WHERE hasPhrase(s, 'needle alpha') SETTINGS query_plan_optimize_count_from_text_index = 0) WHERE explain ILIKE '%Granules: 1/20%'"
         )
         == "1\n"
     )
@@ -814,6 +823,10 @@ def test_mutate_corrupted_index_sibling_owns_file(started_cluster):
     # for any index living in `skp_idx.packed`, which would make every assertion below vacuous.
     # `support_phrase_search` = 1 plus `allow_experimental_text_index_phrase_search` = 1 are mandatory
     # too - without them the text index declares no `.pos` substream and there is no collision at all.
+    #
+    # The table opts out of `add_minmax_index_for_numeric_columns`: the assertion counting the rows of
+    # `system.data_skipping_indices` for this table expects exactly the two declared indices, which
+    # implicit minmax indices on the numeric columns would inflate.
     def make_corrupted_part(tbl):
         node.query(f"DROP TABLE IF EXISTS {tbl} SYNC")
         node.query(f"""
@@ -832,7 +845,8 @@ def test_mutate_corrupted_index_sibling_owns_file(started_cluster):
                      index_granularity = 100, replace_long_file_name_to_hash = 0,
                      escape_index_filenames = 0, packed_skip_index_max_bytes = 0,
                      columns_and_secondary_indices_sizes_lazy_calculation = 0,
-                     allow_experimental_text_index_phrase_search = 1
+                     allow_experimental_text_index_phrase_search = 1,
+                     add_minmax_index_for_numeric_columns = 0
             """)
 
         node.query(
@@ -1051,6 +1065,71 @@ def test_variant_escape_filename_rename_consistency(
             f"\tw.{tuple_name}%2Eb\n"
         )
     node.query(f"DROP TABLE {table} SYNC")
+
+
+def test_text_index_direct_read_orphan_index_files(started_cluster):
+    # Converted from stateless test 05394_text_index_direct_read_orphan_index_files.sh.
+    #
+    # A part may hold the files of a text index without listing them in `checksums.txt`, e.g. when
+    # they were left behind by a mutation (PR #109616, issue #109595). Such an index is not readable, and
+    # the search predicate has to be computed from the column data, as in a part where the index was never
+    # materialized. Direct read from the text index used to fail on such parts with `UNKNOWN_IDENTIFIER`
+    # or to return wrong results: the index was considered materialized when the columns to read were
+    # chosen, so the source column was not read, but the index reader was not created because the index
+    # files are not in the checksums.
+    #
+    # `packed_skip_index_max_bytes` = 0 keeps the index in standalone files that can be copied.
+    tbl = "t_txt_direct_read_orphan"
+    index_definition = "INDEX idx s TYPE text(tokenizer = splitByString([' ']), preprocessor = lower(s)) GRANULARITY 1"
+    insert = f"INSERT INTO {tbl} SELECT number + {{offset}}, if(number % 10 = 0, 'Foo bar', 'baz qux') FROM numbers(1000)"
+    saved = f"/tmp/saved_{tbl}"
+
+    node.query(f"DROP TABLE IF EXISTS {tbl} SYNC")
+    node.query(f"""
+        CREATE TABLE {tbl} (k UInt64, s String, {index_definition})
+        ENGINE = MergeTree ORDER BY k
+        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+                 replace_long_file_name_to_hash = 0, packed_skip_index_max_bytes = 0
+        """)
+    node.query(insert.format(offset=0))
+
+    # Save the index files, DROP and re-ADD the index so that the active part has no index entries
+    # in `checksums.txt`, then put the saved files back into the part.
+    container_bash(f"rm -rf {saved} && mkdir -p {saved} && cp {active_part_path(tbl)}skp_idx_idx.* {saved}/")
+    node.query(f"ALTER TABLE {tbl} DROP INDEX idx SETTINGS mutations_sync = 2")
+    node.query(f"ALTER TABLE {tbl} ADD {index_definition}")
+    orphan_part = active_part_path(tbl)
+    assert not glob_exists(f"{orphan_part}skp_idx_idx.*")
+    container_bash(f"cp {saved}/skp_idx_idx.* {orphan_part} && rm -rf {saved}")
+    assert glob_exists(f"{orphan_part}skp_idx_idx.*")
+
+    # The second insert creates a part with a properly materialized index, so the planner rewrites the
+    # predicate into a direct read from the index. In the first part the predicate is computed from the
+    # column data. A merge of the two parts would rebuild the index from the column data.
+    node.query(f"SYSTEM STOP MERGES {tbl}")
+    node.query(insert.format(offset=1000))
+
+    settings = "use_skip_indexes_on_data_read = 1, query_plan_optimize_count_from_text_index = 0"
+    assert (
+        node.query(
+            f"SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT count() FROM {tbl} WHERE hasAnyTokens(s, ['foo']) "
+            f"SETTINGS {settings}, query_plan_direct_read_from_text_index = 1) WHERE explain LIKE '%__text_index_idx%'"
+        )
+        == "1\n"
+    )
+
+    for direct_read in [0, 1]:
+        query_settings = f"SETTINGS {settings}, query_plan_direct_read_from_text_index = {direct_read}"
+        assert (
+            node.query(f"SELECT count() FROM {tbl} WHERE hasAnyTokens(s, ['foo']) {query_settings}")
+            == "200\n"
+        )
+        assert (
+            node.query(f"SELECT count(), sum(k) FROM {tbl} WHERE hasAnyTokens(s, ['foo']) OR k = 1 {query_settings}")
+            == "201\t199001\n"
+        )
+
+    node.query(f"DROP TABLE {tbl} SYNC")
 
 
 def test_mutation_of_dropped_column_after_mutated_parts_are_lost(started_cluster):

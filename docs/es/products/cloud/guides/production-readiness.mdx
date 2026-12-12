@@ -195,6 +195,10 @@ Documente sus objetivos de tiempo de recuperación (RTO) y de punto de recuperac
 
 **Almacenamiento de copias de seguridad entre regiones**: Las organizaciones con requisitos geográficos de recuperación ante desastres pueden configurar ClickHouse Cloud para exportar copias de seguridad a buckets de almacenamiento del cliente en regiones alternativas. Esto ofrece protección frente a caídas regionales, pero requiere procedimientos de restauración manuales. Póngase en contacto con el soporte de ClickHouse para implementar exportaciones de copias de seguridad entre regiones. Las próximas versiones de la plataforma ofrecerán capacidades automatizadas de replicación multirregional.
 
+### Designar contactos de seguridad {#designate-security-contacts}
+
+En la configuración de la organización, designe hasta tres usuarios o alias de correo electrónico como contactos de seguridad de su organización. ClickHouse se pondrá en contacto con estos usuarios y alias para tratar asuntos de seguridad que afecten a su organización. Los nuevos contactos se activan 24 horas después de añadirse.
+
 ### Integración del soporte en producción {#production-support}
 
 Comprenda las expectativas del SLA de su nivel de soporte actual y los procedimientos de escalado. Cree runbooks internos que definan cuándo contactar con el soporte de ClickHouse e integre estos procedimientos en sus procesos actuales de gestión de incidentes.
