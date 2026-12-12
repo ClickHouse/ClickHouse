@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # The data of `input()` exists only for the query reading it, so a `LIMIT BY` over it keeps no hash table
-# statistics: the second insert of 650e3 groups does not presize for the first one, checked through
-# `AggregationPreallocatedElementsInHashTables`.
+# statistics: the later inserts of 650e3 groups do not presize for the earlier ones (a repeated query presizes
+# from its third run), checked through `AggregationPreallocatedElementsInHashTables`.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS dst_06155; CREATE TABLE dst_06155 (k UInt64, v UInt64) ENGINE = Null"
-for i in 1 2; do
+for i in 1 2 3; do
     $CLICKHOUSE_LOCAL -q "SELECT number, number FROM numbers(650000) FORMAT TSV" | $CLICKHOUSE_CLIENT \
         --enable_parallel_replicas 0 --collect_hash_table_stats_during_aggregation 1 \
         --max_size_to_preallocate_for_aggregation 1000000000000 \

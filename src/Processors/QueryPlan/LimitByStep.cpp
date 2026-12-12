@@ -206,7 +206,7 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
             stats_cache_key,
             canCollectHashTableStats() && pipeline.getNumStreams() == 1,
             max_entries_for_hash_table_stats,
-            settings.max_size_to_preallocate);
+            presize ? settings.max_size_to_preallocate : 0);
     };
 
     auto create_hash_transform = [&](const SharedHeader & header) -> ProcessorPtr

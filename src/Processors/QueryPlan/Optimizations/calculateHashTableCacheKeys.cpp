@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <limits>
 #include <unordered_map>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/ListWithMemoryTracking.h>
@@ -14,6 +15,7 @@
 #include <IO/WriteHelpers.h>
 #include <Parsers/IAST.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/SetSerialization.h>
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -897,6 +899,9 @@ void setLimitByHashTableCacheKeys(const QueryPlanOptimizationSettings & optimiza
         {
             auto [node, position] = stack.back();
             stack.pop_back();
+            /// A plan over query-local data keeps no statistics.
+            if (readsQueryLocalData(*node->step))
+                return;
             if (const auto * limit_by = typeid_cast<const LimitByStep *>(node->step.get()); limit_by && limit_by->canCollectHashTableStats())
                 limit_by_nodes.emplace_back(node, position);
             for (size_t i = 0; i < node->children.size(); ++i)
@@ -912,28 +917,63 @@ void setLimitByHashTableCacheKeys(const QueryPlanOptimizationSettings & optimiza
     if (limit_by_nodes.empty())
         return;
 
+    /// Only a step whose cheap gate key (position, clause, tables) has a size that `getSizeHint` presizes for hashes the whole plan.
+    VectorWithMemoryTracking<std::pair<QueryPlan::Node *, UInt64>> presized_nodes;
+    for (const auto & [limit_by_node, position] : limit_by_nodes)
+    {
+        auto * limit_by = typeid_cast<LimitByStep *>(limit_by_node->step.get());
+        SipHash gate;
+        gate.update(std::string_view("LimitBySizeGate"));
+        gate.update(position);
+        gate.update(limit_by->getGroupLength());
+        gate.update(limit_by->getGroupOffset());
+        for (const auto & column : limit_by->getColumns())
+        {
+            gate.update(column.size());
+            gate.update(column);
+        }
+        VectorWithMemoryTracking<const QueryPlan::Node *> subtree{limit_by_node};
+        while (!subtree.empty())
+        {
+            const auto * node = subtree.back();
+            subtree.pop_back();
+            const auto * read = dynamic_cast<const SourceStepWithFilter *>(node->step.get());
+            if (read && read->getStorageSnapshot())
+            {
+                const auto storage_id = read->getStorageSnapshot()->storage.getStorageID();
+                if (storage_id.hasUUID())
+                    gate.update(storage_id.uuid.toUnderType());
+                else
+                {
+                    gate.update(storage_id.database_name.size());
+                    gate.update(storage_id.database_name);
+                    gate.update(storage_id.table_name.size());
+                    gate.update(storage_id.table_name);
+                }
+            }
+            for (const auto * child : node->children)
+                subtree.push_back(child);
+        }
+
+        const UInt64 gate_key = gate.get64();
+        limit_by->setStatsCacheKey(gate_key, optimization_settings.max_entries_for_hash_table_stats, /*presize_=*/false);
+        const StatsCollectingParams gate_params(
+            gate_key, /*enable_=*/true, optimization_settings.max_entries_for_hash_table_stats,
+            /*max_size_to_preallocate_=*/std::numeric_limits<size_t>::max());
+        if (getSizeHint(gate_params, /*tables_cnt=*/1))
+            presized_nodes.emplace_back(limit_by_node, position);
+    }
+
+    if (presized_nodes.empty())
+        return;
+
     /// The steps above `LIMIT BY` decide how much of its input it reads, so the key also includes the whole plan.
     VectorWithMemoryTracking<std::pair<LimitByStep *, UInt64>> keys_to_set;
     try
     {
-        UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> cache_keys;
-        UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> raw_hashes;
-        calculateHashTableCacheKeys(root, cache_keys, raw_hashes);
-        const auto raw_hash = [&raw_hashes](const QueryPlan::Node * node) -> UInt64
+        const auto cache_keys = calculateHashTableCacheKeys(root);
+        for (const auto & [limit_by_node, position] : presized_nodes)
         {
-            const auto it = raw_hashes.find(node);
-            return it == raw_hashes.end() ? 0 : it->second;
-        };
-
-        /// A sub-plan over query-local data keeps no statistics, and its zero raw hash reaches the root.
-        if (!raw_hash(&root))
-            return;
-
-        for (const auto & [limit_by_node, position] : limit_by_nodes)
-        {
-            if (!raw_hash(limit_by_node))
-                continue;
-
             SipHash hash;
             hash.update(cache_keys.at(&root));
             hash.update(position);
@@ -951,7 +991,7 @@ void setLimitByHashTableCacheKeys(const QueryPlanOptimizationSettings & optimiza
     }
 
     for (auto & [limit_by_step, key] : keys_to_set)
-        limit_by_step->setStatsCacheKey(key, optimization_settings.max_entries_for_hash_table_stats);
+        limit_by_step->setStatsCacheKey(key, optimization_settings.max_entries_for_hash_table_stats, /*presize_=*/true);
 }
 }
 }

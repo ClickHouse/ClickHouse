@@ -105,10 +105,12 @@ public:
     }
 
     /// The key of the size statistics of the hash table (see `setLimitByHashTableCacheKeys`); zero disables them.
-    void setStatsCacheKey(UInt64 key, size_t max_entries_for_hash_table_stats_)
+    /// Without `presize_` the run only records its number of groups under the key.
+    void setStatsCacheKey(UInt64 key, size_t max_entries_for_hash_table_stats_, bool presize_)
     {
         stats_cache_key = key;
         max_entries_for_hash_table_stats = max_entries_for_hash_table_stats_;
+        presize = presize_;
     }
 
 private:
@@ -138,6 +140,7 @@ private:
 
     UInt64 stats_cache_key = 0;
     size_t max_entries_for_hash_table_stats = 0;
+    bool presize = false;
 };
 
 }

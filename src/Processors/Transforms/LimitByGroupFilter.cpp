@@ -560,7 +560,7 @@ void LimitByGroupFilter::preallocate(const InsertionCheck & can_allocate)
 {
     chassert(group_counts.empty());
     if (data->type == AggregatedDataVariants::Type::without_key || !stats_collecting_params.isCollectionAndUseEnabled()
-        || owner.isCancelled())
+        || stats_collecting_params.max_size_to_preallocate == 0 || owner.isCancelled())
         return;
 
     const auto hint = getSizeHint(stats_collecting_params, /*tables_cnt=*/1);
