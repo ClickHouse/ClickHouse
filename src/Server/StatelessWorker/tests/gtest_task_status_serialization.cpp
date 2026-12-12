@@ -260,10 +260,15 @@ TEST(TaskStatusSerialization, QueryConditionCachePayloadRejectsInconsistentMarks
     TaskCollectors collectors;
     collectors.query_condition_cache = true;
 
+    /// Not `MarkRange(5, 3)`: its constructor asserts the order, while the reader fills the fields directly.
+    MarkRange reversed;
+    reversed.begin = 5;
+    reversed.end = 3;
+
     for (const auto & bad : {
              make_entry({}, 0, true),         /// final mark without marks
              make_entry({{0, 11}}, 10, false), /// range past the last mark
-             make_entry({{5, 3}}, 10, false)}) /// reversed range
+             make_entry({reversed}, 10, false)}) /// reversed range
     {
         auto in = makeStatus();
         in.query_condition_cache_entries.push_back(bad);
