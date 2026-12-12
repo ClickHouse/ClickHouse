@@ -118,7 +118,10 @@ std::shared_ptr<MergeTreeMarksLoader> compactMarksLoader(const IMergeTreeDataPar
 
 /// The one stream of `data.bin` of a compact part, which every column of it reads, read by its `ranges`.
 std::shared_ptr<MergeTreeReaderStream> openCompactStream(
-    const IMergeTreeDataPart & part, const MergeTreeReaderSettings & settings, const MarkRanges & ranges)
+    const IMergeTreeDataPart & part,
+    const std::vector<NameAndTypePair> & columns,
+    const MergeTreeReaderSettings & settings,
+    const MarkRanges & ranges)
 {
     /// Every column is in `data.bin`, a granule after another, each column of a granule after another, and a mark of each
     /// of them: one stream reads the file through, as `MergeTreeReaderCompactSingleBuffer` does, rather than one of each
@@ -126,7 +129,19 @@ std::shared_ptr<MergeTreeReaderStream> openCompactStream(
     auto marks_loader = compactMarksLoader(part, settings, true);
     marks_loader->startAsyncLoad();
 
-    return std::make_shared<MergeTreeReaderStreamAllOfMultipleColumns>(
+    /// This reader takes a single fixed-width stream per Compact column, in file order.
+    using CompactStream = MergeTreeReaderStreamAllOfMultipleColumns;
+    CompactStream::ColumnRanges column_ranges;
+    column_ranges.reserve(columns.size());
+    for (const auto & column : columns)
+    {
+        const size_t position = markColumnOf(part, column);
+        column_ranges.push_back({position, position + 1, false});
+    }
+    std::ranges::sort(column_ranges, {}, &CompactStream::ColumnRange::begin);
+
+    return std::make_shared<CompactStream>(
+        std::move(column_ranges),
         part.getDataPartStoragePtr(),
         MergeTreeDataPartCompact::DATA_FILE_NAME,
         MergeTreeDataPartCompact::DATA_FILE_EXTENSION,
@@ -457,7 +472,7 @@ MergeTreeCompressedColumnsReader::MergeTreeCompressedColumnsReader(
     std::shared_ptr<size_t> compact_offset;
     if (part.getType() == MergeTreeDataPartType::Compact)
     {
-        compact_stream = openCompactStream(part, settings, ranges);
+        compact_stream = openCompactStream(part, columns, settings, ranges);
         compact_offset = std::make_shared<size_t>(std::numeric_limits<size_t>::max());
     }
 

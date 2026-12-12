@@ -67,6 +67,13 @@ void MergeTreeReaderStream::loadMarks()
         marks_getter = marks_loader->loadMarks();
 }
 
+size_t MergeTreeReaderStream::getReadBufferSizeLimit() const
+{
+    if (data_part_storage->isStoredOnRemoteDisk())
+        return settings.read_settings.remote_fs_settings.buffer_size;
+    return settings.read_settings.local_fs_settings.buffer_size;
+}
+
 void MergeTreeReaderStream::init()
 {
     if (initialized)
@@ -839,10 +846,19 @@ MergeTreeReaderStreamMultipleColumns::estimateMarkRangeBytesOneColumn(const Mark
     return {max_range_bytes, sum_range_bytes};
 }
 
+size_t MergeTreeReaderStreamMultipleColumns::findNextStripe(size_t row_index) const
+{
+    /// The next stripe begins when the first column follows the last column of this row in the file.
+    const auto last_column_mark = marks_getter->getMark(row_index, marks_getter->getNumColumns() - 1);
+    size_t next_stripe = row_index + 1;
+    while (next_stripe < marks_count && marks_getter->getMark(next_stripe, 0) <= last_column_mark)
+        ++next_stripe;
+    return next_stripe;
+}
+
 MarkInCompressedFile MergeTreeReaderStreamMultipleColumns::getStartOfNextStripeMark(size_t row_index, size_t column_position)
 {
     loadMarks();
-    const auto & current_mark = marks_getter->getMark(row_index, column_position);
 
     if (marks_getter->getNumColumns() == 1)
         return MarkInCompressedFile{file_size, 0};
@@ -862,10 +878,7 @@ MarkInCompressedFile MergeTreeReaderStreamMultipleColumns::getStartOfNextStripeM
          *                   -------
          * So, we need to iterate forward.
          */
-        size_t mark_index = row_index + 1;
-        while (mark_index < marks_count && marks_getter->getMark(mark_index, 0) <= current_mark)
-            ++mark_index;
-
+        const size_t mark_index = findNextStripe(row_index);
         return mark_index == marks_count
             ? MarkInCompressedFile{file_size, 0}
             : marks_getter->getMark(mark_index, 0);
@@ -881,6 +894,7 @@ MarkInCompressedFile MergeTreeReaderStreamMultipleColumns::getStartOfNextStripeM
     * So, we need to iterate backward.
     */
 
+    const auto current_mark = marks_getter->getMark(row_index, column_position);
     ssize_t mark_index = row_index;
     while (mark_index >= 0 && marks_getter->getMark(mark_index, column_position + 1) >= current_mark)
         --mark_index;
@@ -913,93 +927,79 @@ std::pair<size_t, size_t> MergeTreeReaderStreamAllOfMultipleColumns::estimateMar
     if (num_columns == 1)
         return estimateMarkRangeBytesOneColumn(mark_ranges, 0);
 
-    /// The stream reads all columns, and all columns of a stripe lie together in the file, from the mark of the first
-    /// column to the start of the next stripe. So walk whole stripes instead of estimating every column separately for
-    /// every mark: that costs the number of stripes times the number of columns, not the number of marks times the number
-    /// of columns with a search of the stripe end for each, which is slow for a part with a `JSON` column with many paths
-    /// and substream marks (thousands of columns).
-    ///
-    /// The sum is the size of the whole stripes. The maximum sizes the read buffer, and the reader seeks to every column
-    /// it reads, skipping the others, so it is the largest span of a single column, not the whole stripe: otherwise
-    /// reading one of many separately compressed columns would read the whole stripe. The span is the same as in
-    /// `estimateMarkRangeBytesOneColumn`, which estimated every column before: from the mark of the column to its end in
-    /// the stripe, or to its end in the next stripe if its mark there is in the middle of a compressed block (see
-    /// `getRightOffsetOneColumn`). The latter is not a tight bound, but a smaller buffer makes reading several columns of
-    /// a stripe slower: the reader refills the buffer more often and reads the skipped columns between them again.
-    const size_t last_column = num_columns - 1;
-    size_t max_range_bytes = 0;
+    /// Announce whole stripes and size the buffer from the runs of columns the reader actually needs.
+    /// Otherwise a vertical merge gathering a small column reads ahead by the size of an unrelated
+    /// large column on every seek. Full adjacent columns can share a read, even if they have many
+    /// substream marks. For subcolumns, estimate their independently seekable blocks separately.
+    const size_t buffer_limit = getReadBufferSizeLimit();
+    size_t buffer_size = 0;
     size_t sum_range_bytes = 0;
 
-    /// The first mark after the stripe of `mark` is the first one whose first column starts after the last column of
-    /// `mark`, see `getStartOfNextStripeMark`.
-    auto find_next_stripe = [&](size_t mark)
+    /// For a run just over the buffer limit a full-sized last read mostly fetches skipped columns.
+    /// Divide the run evenly among the reads it needs at the limit. The maximum over the runs is the
+    /// smallest buffer that keeps that number of reads for each of them.
+    auto update_buffer_size = [&](size_t bytes)
     {
-        const auto last_column_mark = marks_getter->getMark(mark, last_column);
-        size_t next_stripe = mark + 1;
-        while (next_stripe < marks_count && marks_getter->getMark(next_stripe, 0) <= last_column_mark)
-            ++next_stripe;
-        return next_stripe;
-    };
-
-    auto get_stripe_offset = [&](size_t stripe_mark) -> size_t
-    {
-        return stripe_mark == marks_count ? file_size : marks_getter->getMark(stripe_mark, 0).offset_in_compressed_file;
+        if (buffer_limit && bytes > buffer_limit)
+        {
+            const size_t reads = (bytes - 1) / buffer_limit + 1;
+            bytes = (bytes - 1) / reads + 1;
+        }
+        buffer_size = std::max(buffer_size, bytes);
     };
 
     for (const auto & mark_range : mark_ranges)
     {
+        /// The last column of one stripe and the first of the next can be contiguous too.
+        size_t run_end = 0;
+        size_t run_bytes = 0;
         size_t mark = mark_range.begin;
-        size_t next_stripe = mark < mark_range.end ? find_next_stripe(mark) : 0;
-
         while (mark < mark_range.end)
         {
-            const size_t begin_offset = marks_getter->getMark(mark, 0).offset_in_compressed_file;
-            const size_t end_offset = get_stripe_offset(next_stripe);
-            sum_range_bytes += end_offset - begin_offset;
+            const size_t next_stripe = findNextStripe(mark);
+            const auto first_mark = marks_getter->getMark(mark, 0);
+            const auto stripe_end = next_stripe == marks_count ? MarkInCompressedFile{file_size, 0} : marks_getter->getMark(next_stripe, 0);
+            sum_range_bytes += stripe_end.offset_in_compressed_file - first_mark.offset_in_compressed_file;
+            auto get_column_mark = [&](size_t column) { return column == num_columns ? stripe_end : marks_getter->getMark(mark, column); };
 
-            /// The stripe after the next one, needed only when a column continues to the next stripe.
-            std::optional<size_t> stripe_after_next;
-            const bool range_continues_to_next_stripe = next_stripe < marks_count && next_stripe <= mark_range.end;
-
-            /// A column of the stripe ends where the next column starts, the last one ends at the start of the next stripe.
-            /// If `mark` is in the middle of the stripe, the next column starts before its mark at `mark`, so this is an
-            /// upper bound of the span.
-            size_t column_begin = begin_offset;
-            for (size_t column = 0; column < num_columns; ++column)
+            /// A skipped column can start inside the last requested block. Include that block once,
+            /// even if several requested ranges share it.
+            size_t column = 0;
+            for (const auto & range : column_ranges)
             {
-                const size_t next_column_offset = column == last_column
-                    ? end_offset
-                    : marks_getter->getMark(mark, column + 1).offset_in_compressed_file;
+                if (column >= range.end)
+                    continue;
+                column = std::max(column, range.begin);
+                size_t begin_offset = (column == 0 ? first_mark : get_column_mark(column)).offset_in_compressed_file;
+                if (range.may_skip_substreams || begin_offset != run_end)
+                    update_buffer_size(std::exchange(run_bytes, 0));
 
-                size_t column_end = next_column_offset;
-                if (range_continues_to_next_stripe
-                    && marks_getter->getMark(next_stripe, column).offset_in_decompressed_block != 0)
+                while (column < range.end)
                 {
-                    if (column == last_column)
+                    column = range.may_skip_substreams ? column + 1 : range.end;
+                    auto end_mark = get_column_mark(column);
+                    while (column < num_columns && end_mark.offset_in_decompressed_block != 0)
+                        end_mark = get_column_mark(++column);
+
+                    const size_t end_offset = end_mark.offset_in_compressed_file;
+                    if (end_offset > begin_offset)
                     {
-                        if (!stripe_after_next)
-                            stripe_after_next = find_next_stripe(next_stripe);
-                        column_end = get_stripe_offset(*stripe_after_next);
+                        const size_t bytes = end_offset - begin_offset;
+                        if (range.may_skip_substreams)
+                            update_buffer_size(bytes);
+                        else
+                            run_bytes += bytes;
+                        run_end = end_offset;
                     }
-                    else
-                    {
-                        column_end = marks_getter->getMark(next_stripe, column + 1).offset_in_compressed_file;
-                    }
+                    begin_offset = end_offset;
                 }
-
-                if (column_end > column_begin)
-                    max_range_bytes = std::max(max_range_bytes, column_end - column_begin);
-
-                column_begin = std::max(column_begin, next_column_offset);
             }
-
             mark = next_stripe;
-            if (mark < mark_range.end)
-                next_stripe = stripe_after_next ? *stripe_after_next : find_next_stripe(mark);
         }
+        update_buffer_size(run_bytes);
     }
 
-    return {max_range_bytes, sum_range_bytes};
+    return {buffer_size, sum_range_bytes};
 }
 
 }
