@@ -107,3 +107,32 @@ TEST(BlockInfo, BucketNumbersAreInRange)
         }
     }
 }
+
+TEST(BlockInfo, UnboundedStreamIsWrittenOnlyWhenSet)
+{
+    auto write = [](const BlockInfo & info, UInt64 revision)
+    {
+        WriteBufferFromOwnString out;
+        info.write(out, revision);
+        return out.str();
+    };
+
+    /// A block that does not set the field is written as before its revision, so an older server reads it.
+    const BlockInfo default_info;
+    const std::string default_wire = write(default_info, DBMS_MIN_REVISION_WITH_UNBOUNDED_STREAM_IN_BLOCK_INFO - 1);
+    EXPECT_EQ(write(default_info, DBMS_TCP_PROTOCOL_VERSION), default_wire);
+
+    BlockInfo unbounded_info;
+    unbounded_info.from_unbounded_stream = true;
+    const std::string unbounded_wire = write(unbounded_info, DBMS_MIN_REVISION_WITH_UNBOUNDED_STREAM_IN_BLOCK_INFO);
+    EXPECT_NE(unbounded_wire, default_wire);
+
+    ReadBufferFromString in(unbounded_wire);
+    BlockInfo received;
+    received.read(in, DBMS_MIN_REVISION_WITH_UNBOUNDED_STREAM_IN_BLOCK_INFO);
+    EXPECT_TRUE(received.from_unbounded_stream);
+    EXPECT_TRUE(in.eof());
+
+    /// Below its revision the field is not written even when it is set.
+    EXPECT_EQ(write(unbounded_info, DBMS_MIN_REVISION_WITH_UNBOUNDED_STREAM_IN_BLOCK_INFO - 1), default_wire);
+}

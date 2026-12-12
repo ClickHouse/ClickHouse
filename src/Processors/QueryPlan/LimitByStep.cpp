@@ -183,7 +183,9 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
     /// which that release keeps by in-memory execution. Such a step stays in memory, since a spill could
     /// lose the order. A spilled `LIMIT BY` returns its remaining rows only at the end of its input, so it
     /// stays in memory over an input that may never end (see `QueryPipelineBuilder::isUnbounded`), where an
-    /// outer `LIMIT` or a streaming consumer needs the rows as they come.
+    /// outer `LIMIT` or a streaming consumer needs the rows as they come. Over a stream that another server
+    /// sends, whose end is known only at run time, the transform is external but starts no spill before that
+    /// stream reports that it ends (see `QueryPipelineBuilder::getRemoteStreams`).
     const UInt64 group_limit_end = computeGroupLimitEnd(group_length, group_offset);
     const size_t external_threshold = getMaxBytesBeforeExternalProcessing(
         settings.max_bytes_before_external_limit_by, settings.max_bytes_ratio_before_external_limit_by,
@@ -222,7 +224,8 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
                 .group_offset = group_offset,
                 .group_limit_end = group_limit_end,
                 .limit_hint = limit_hint,
-                .num_streams = pipeline.getNumStreams()},
+                .num_streams = pipeline.getNumStreams(),
+                .remote_streams = pipeline.getRemoteStreams()},
             external_threshold,
             tmp_data_on_disk,
             settings.min_free_disk_space,

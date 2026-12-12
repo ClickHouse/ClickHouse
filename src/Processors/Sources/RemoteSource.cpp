@@ -96,6 +96,7 @@ ISource::Status RemoteSource::prepare()
 
     if (query_executor->isFinished())
     {
+        stream_boundedness->reportEnd();
         getPort().finish();
         return Status::Finished;
     }
@@ -214,11 +215,16 @@ std::optional<Chunk> RemoteSource::tryGenerate()
 
     if (block.empty())
     {
+        stream_boundedness->reportEnd();
         if (manually_add_rows_before_limit_counter)
             rows_before_limit->add(rows);
         query_executor->finish();
         return {};
     }
+
+    /// The executor returns only blocks of rows, so a header, which with hedged requests can come from a
+    /// replica that never sends rows, does not report.
+    stream_boundedness->report(block.info.from_unbounded_stream);
 
     UInt64 num_rows = block.rows();
     rows += num_rows;
@@ -238,6 +244,8 @@ std::optional<Chunk> RemoteSource::tryGenerate()
 
 void RemoteSource::onCancel() noexcept
 {
+    /// A cancelled source sends no more rows, e.g. an unused parallel replica that never sent any.
+    stream_boundedness->reportEnd();
     try
     {
         query_executor->cancel();

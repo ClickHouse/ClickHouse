@@ -140,9 +140,10 @@ BlockInfo is a sequence of fields, each preceded by a VarUInt field ID, terminat
 | 1        | is_overflows         | UInt8            | 0            | Overflow block from GROUP BY. `0` for non-overflow blocks. |
 | 2        | bucket_number        | Int32            | 0            | Aggregation bucket. `-1` for non-bucketed blocks. |
 | 3        | out_of_order_buckets | List of Int32    | 54480        | Buckets delayed during distributed aggregation. Encoded as a VarUInt count followed by that many `Int32` values. |
+| 4        | from_unbounded_stream | UInt8           | 54500        | The stream of the query may never end. Written only when it is `1` (see the [protocol revision table](/resources/develop-contribute/native-protocol/protocol)). |
 | 0        | (terminator)         | —                | —            | End of BlockInfo. Always required.             |
 
-Fields `1` and `2` have minimum revision `0`, so they are present whenever a `BlockInfo` is written at all. Field `3` is written only at revision `54480` and above. Wire layout for the common case (revision below `54480`):
+Fields `1` and `2` have minimum revision `0`, so they are present whenever a `BlockInfo` is written at all. Field `3` is written only at revision `54480` and above, and field `4` only at revision `54500` and above, and only when it is `1`. Wire layout for the common case (revision below `54480`):
 
 ```text
 [VarUInt: 1] [UInt8: is_overflows]
@@ -360,6 +361,7 @@ Each feature sits behind a `DBMS_MIN_REVISION_WITH_*` threshold. The writer emit
 | 64-bit hash sample in `uniq` state | `DBMS_MIN_REVISION_WITH_UNIQ_STATE_VERSION_1` | `54493` | `AggregateFunction(uniq, ...)` states are written at state version `0`: no leading flags byte and no trailing sample of 64-bit hashes. See the note under [type aliases](#type-aliases). |
 | Versioned `-Merge` states | `DBMS_MIN_REVISION_WITH_MERGE_COMBINATOR_STATE_VERSION` | `54494` | The state of a `-Merge` function itself (not the states it merges) is written at version `0`, and read at version `0` when its type spells no version. For example, for a distributed `quantileDeterministicMerge(state)` a shard sends `AggregateFunction(quantileDeterministicMerge, AggregateFunction(1, quantileDeterministic, UInt64, UInt64))`: the payload follows the version of the outer `AggregateFunction`, which is `0` here, so it has no trailing `skip_degree`. The `1` belongs to the argument type and does not apply to this payload. See the note under [type aliases](#type-aliases). |
 | `out_of_order_buckets` in `BlockInfo` | `DBMS_MIN_REVISION_WITH_OUT_OF_ORDER_BUCKETS_IN_AGGREGATION` | `54480` | `BlockInfo` field ID `3` is not written (see [BlockInfo](#blockinfo)). |
+| `from_unbounded_stream` in `BlockInfo` | `DBMS_MIN_REVISION_WITH_UNBOUNDED_STREAM_IN_BLOCK_INFO` | `54500` | `BlockInfo` field ID `4` is not written (see [BlockInfo](#blockinfo)). |
 | Parallel block marshalling (`DETACHED`) | `DBMS_MIN_REVISON_WITH_PARALLEL_BLOCK_MARSHALLING` | `54478` | Columns are never wrapped in a `ColumnBLOB`; no `DETACHED` / `DETACHED_OVER_SPARSE` kinds appear (see [kind_stack](#kind-stack-and-sparse-encoding)). |
 | `DateTime(tz)` type parameter | `DBMS_MIN_REVISION_WITH_TIME_ZONE_PARAMETER_IN_DATETIME_DATA_TYPE` | `54337` | The timezone parameter is dropped from the `type` string — `DateTime('UTC')` is announced as bare `DateTime`. |
 

@@ -4,6 +4,7 @@
 #include <Processors/ISource.h>
 #include <Processors/RowsBeforeStepCounter.h>
 #include <QueryPipeline/Pipe.h>
+#include <QueryPipeline/RemoteStreamBoundedness.h>
 
 #include <Core/UUID.h>
 
@@ -41,6 +42,10 @@ public:
 
     void setStorageLimits(const std::shared_ptr<const StorageLimitsList> & storage_limits_) override;
 
+    /// Whether the stream that the other server sends ends: its blocks of rows report it, and the end or the
+    /// cancellation of this source reports that it ends in any case.
+    const RemoteStreamBoundednessPtr & getStreamBoundedness() const { return stream_boundedness; }
+
 protected:
     std::optional<Chunk> tryGenerate() override;
     void onCancel() noexcept override;
@@ -50,6 +55,7 @@ private:
     bool need_drain = false;
     bool add_aggregation_info = false;
     RemoteQueryExecutorPtr query_executor;
+    const RemoteStreamBoundednessPtr stream_boundedness = std::make_shared<RemoteStreamBoundedness>();
     RowsBeforeStepCounterPtr rows_before_limit;
     RowsBeforeStepCounterPtr rows_before_aggregation;
 

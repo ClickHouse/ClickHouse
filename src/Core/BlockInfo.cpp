@@ -19,12 +19,31 @@ namespace ErrorCodes
 }
 
 
+namespace
+{
+
+/// Whether `BlockInfo::write` writes a field of `min_protocol_revision` for a peer of
+/// `server_protocol_revision`. A field of a revision from
+/// `DBMS_MIN_REVISION_WITH_UNBOUNDED_STREAM_IN_BLOCK_INFO` on is written only when it differs from its
+/// default, so a block that does not set it stays readable by older servers, also in files and exchanges
+/// written at the current revision.
+template <typename T>
+bool isFieldWritten(
+    UInt64 server_protocol_revision, UInt64 min_protocol_revision, const T & value, const std::type_identity_t<T> & default_value)
+{
+    if (server_protocol_revision < min_protocol_revision)
+        return false;
+    return min_protocol_revision < static_cast<UInt64>(DBMS_MIN_REVISION_WITH_UNBOUNDED_STREAM_IN_BLOCK_INFO) || value != default_value;
+}
+
+}
+
 /// Write values in binary form. NOTE: You could use protobuf, but it would be overkill for this case.
 void BlockInfo::write(WriteBuffer & out, UInt64 server_protocol_revision) const
 {
 /// Set of pairs `FIELD_NUM`, value in binary form. Then 0.
 #define WRITE_FIELD(TYPE, NAME, DEFAULT, FIELD_NUM, MIN_PROTOCOL_REVISION) \
-    if (server_protocol_revision >= (MIN_PROTOCOL_REVISION)) \
+    if (isFieldWritten(server_protocol_revision, (MIN_PROTOCOL_REVISION), NAME, DEFAULT)) \
     { \
         writeVarUInt(FIELD_NUM, out); \
         writeBinary(NAME, out); \
