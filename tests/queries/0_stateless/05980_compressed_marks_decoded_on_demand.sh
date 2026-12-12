@@ -19,9 +19,11 @@ $CLICKHOUSE_LOCAL --query "
 
     -- Marks that compress several times better than they are bit-packed: 6250 marks in 10 compressed blocks per file,
     -- and the blocks of data are small, so the offsets inside them repeat every few marks.
+    -- No implicit min-max index: reading it would decompress blocks that are not marks.
     CREATE TABLE marks_compressed (k UInt64, s String) ENGINE = MergeTree ORDER BY k
     SETTINGS index_granularity = 16, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, prewarm_mark_cache = 0,
-        compress_marks = 1, marks_compress_block_size = 16384, min_compress_block_size = 1024, max_compress_block_size = 1024;
+        compress_marks = 1, marks_compress_block_size = 16384, min_compress_block_size = 1024, max_compress_block_size = 1024,
+        add_minmax_index_for_numeric_columns = 0;
     CREATE TABLE marks_plain AS marks_compressed;
     ALTER TABLE marks_plain MODIFY SETTING compress_marks = 0;
 

@@ -741,13 +741,13 @@ def test_read_in_order(started_cluster, exchange_kind):
 
 
 def test_distributed_order_by_without_distributed_read(started_cluster):
-    """With the table under distributed_plan_max_rows_to_broadcast the read is never made distributed, so
+    """With the table under distributed_plan_max_rows_to_broadcast and no top-K skip index the read is never made distributed, so
     the scatter under the sorting has no gather to cancel it and survives. Nothing may rely on the read's
     order across it, so this shape keeps its full sort - the point of the case is that the rows are right
     anyway, since an ordered read wrongly assumed here returned rows from elsewhere in the table."""
     # Above the 100k rows of `big`, so tryMakeDistributedRead leaves the read alone. Last value wins over
-    # the 0 in DISTRIBUTED_SETTINGS.
-    no_distributed_read = "distributed_plan_max_rows_to_broadcast = 1000000, " + READ_IN_ORDER
+    # the 0 in DISTRIBUTED_SETTINGS. A read selected for the top-K skip index is bucketed whatever its size, so that is off.
+    no_distributed_read = "distributed_plan_max_rows_to_broadcast = 1000000, use_skip_indexes_for_top_k = 0, " + READ_IN_ORDER
 
     # A ScatterExchange (rather than the ShuffleExchange a bucketed read's gather collapses into) is what
     # says the read was left non-distributed, so the case cannot quietly go back to testing the bucketed

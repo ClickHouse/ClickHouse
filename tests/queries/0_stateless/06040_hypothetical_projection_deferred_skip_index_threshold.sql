@@ -8,7 +8,7 @@ SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, optimize_projection
 -- the base table has 200 marks, so the threshold is 100 marks
 CREATE TABLE t_threshold (a UInt64, b UInt64, c UInt64, INDEX idx_c c TYPE minmax GRANULARITY 1)
     ENGINE = MergeTree ORDER BY a
-    SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+    SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
 CREATE TABLE t_threshold_real AS t_threshold;
 ALTER TABLE t_threshold_real ADD PROJECTION p_b (SELECT a, b, c ORDER BY b);
 INSERT INTO t_threshold SELECT number, intHash64(number) % 1000, number FROM numbers(2000);

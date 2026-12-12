@@ -18,5 +18,5 @@ CREATE FUNCTION minmax AS x -> x;
 
 ALTER TABLE t_index_type_udf ADD COLUMN y UInt8;
 SELECT * FROM t_index_type_udf;
-SELECT name, type, expr FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_index_type_udf' ORDER BY name;
+SELECT name, type, expr FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_index_type_udf' AND name NOT LIKE 'auto_minmax_index_%' ORDER BY name;
 "
