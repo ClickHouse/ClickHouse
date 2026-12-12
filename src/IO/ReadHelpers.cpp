@@ -2237,6 +2237,29 @@ void skipToCarriageReturnOrEOF(ReadBuffer & buf)
 }
 
 
+void skipBOMIfExists(ReadBuffer & buf)
+{
+    static constexpr std::string_view bom = "\xEF\xBB\xBF";
+
+    if (buf.eof())
+        return;
+
+    if (buf.available() >= bom.size())
+    {
+        if (std::string_view(buf.position(), bom.size()) == bom)
+            buf.position() += bom.size();
+        return;
+    }
+
+    if (auto * peekable_buf = dynamic_cast<PeekableReadBuffer *>(&buf))
+    {
+        PeekableReadBufferCheckpoint checkpoint(*peekable_buf);
+        if (!checkString(bom.data(), *peekable_buf)) // NOLINT(bugprone-suspicious-stringview-data-usage)
+            peekable_buf->rollbackToCheckpoint();
+    }
+}
+
+
 void skipToNextLineOrEOF(ReadBuffer & buf)
 {
     while (!buf.eof())
