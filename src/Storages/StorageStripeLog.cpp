@@ -806,10 +806,8 @@ void registerStorageStripeLog(StorageFactory & factory)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Engine {} doesn't support any arguments ({} given)",
                 args.engine_name, args.engine_args.size());
 
-        String disk_name = getDiskName(*args.storage_def, args.getContext());
-        /// A custom disk referred to by name is kept registered for as long as the table uses it. The
-        /// registration is taken together with the disk, so the disk cannot appear or be released in between.
-        auto [disk, custom_disk_registration] = args.getDiskWithCustomDiskRegistration(disk_name);
+        /// A custom disk referred to by name is kept registered for as long as the table uses it.
+        auto [disk, custom_disk_registration] = getLogFamilyDiskWithCustomDiskRegistration(args);
 
         auto storage = std::make_shared<StorageStripeLog>(
             disk,

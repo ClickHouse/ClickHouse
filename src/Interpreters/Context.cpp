@@ -9158,6 +9158,19 @@ std::pair<DiskPtr, CustomDiskRegistrationPtr> Context::getDiskWithCustomDiskRegi
     return {disk, shared->custom_disk_registry.tryGet(name)};
 }
 
+std::pair<DiskPtr, CustomDiskRegistrationPtr> Context::getFirstDiskOfStoragePolicyWithCustomDiskRegistration(const String & policy_name) const
+{
+    std::lock_guard lock(shared->storage_policies_mutex);
+
+    /// `releaseCustomDisk` removes the implicit policy of a disk together with the disk and its registration, under
+    /// `storage_policies_mutex`, so the registration found here belongs to the disk of the policy.
+    auto policy = getStoragePolicySelector(lock)->get(policy_name);
+    auto disk = policy->getDisks()[0];
+    if (!disk->isCustomDisk())
+        return {disk, nullptr};
+    return {disk, shared->custom_disk_registry.tryGet(disk->getName())};
+}
+
 std::pair<DiskPtr, CustomDiskRegistrationPtr> Context::tryGetRegisteredCustomDisk(const String & name, UInt128 settings_hash) const
 {
     std::lock_guard lock(shared->storage_policies_mutex);

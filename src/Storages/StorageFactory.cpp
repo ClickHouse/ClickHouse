@@ -194,6 +194,19 @@ std::pair<DiskPtr, CustomDiskRegistrationPtr> StorageFactory::Arguments::getDisk
     return result;
 }
 
+std::pair<DiskPtr, CustomDiskRegistrationPtr> StorageFactory::Arguments::getFirstDiskOfStoragePolicyWithCustomDiskRegistration(const String & policy_name) const
+{
+    auto result = getContext()->getFirstDiskOfStoragePolicyWithCustomDiskRegistration(policy_name);
+    /// The same checks as in `getDiskWithCustomDiskRegistration`.
+    if (!isLoadingFromExistingMetadata(mode))
+    {
+        DiskFromAST::ensureDiskIsAllowed(result.first, getLocalContext(), /* check_remote_hosts */ !query.attach_short_syntax);
+        if (!query.attach_short_syntax)
+            DiskFromAST::checkDiskSourceAccess(result.first, getLocalContext());
+    }
+    return result;
+}
+
 StoragePolicyPtr StorageFactory::Arguments::getStoragePolicy(const String & name) const
 {
     auto storage_policy = getContext()->getStoragePolicy(name);

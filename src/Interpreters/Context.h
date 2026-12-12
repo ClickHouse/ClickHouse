@@ -2177,6 +2177,10 @@ public:
     /// Throws if there is no such disk. The disk and the registration are looked up together, so a custom
     /// disk cannot appear between the lookup of the registration and the lookup of the disk.
     std::pair<DiskPtr, CustomDiskRegistrationPtr> getDiskWithCustomDiskRegistration(const String & name) const;
+    /// The first disk of the storage policy `policy_name` together with a registration for it if it is a custom disk,
+    /// or nullptr otherwise. Throws if there is no such policy. The policy, the disk and the registration are looked up
+    /// together, so the disk cannot be replaced by another custom disk with the same name in between.
+    std::pair<DiskPtr, CustomDiskRegistrationPtr> getFirstDiskOfStoragePolicyWithCustomDiskRegistration(const String & policy_name) const;
     /// The custom disk `name` created from the definition `settings_hash`, together with a registration for it.
     /// Both are nullptr if there is no such disk, or if its last registration is being destroyed: then the disk is
     /// about to be unregistered, and a new registration for it would not own the registrations of its nested disks.
