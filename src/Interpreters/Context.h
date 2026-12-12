@@ -232,6 +232,8 @@ using StoragePolicyPtr = std::shared_ptr<const IStoragePolicy>;
 using StoragePoliciesMap = std::map<String, StoragePolicyPtr>;
 class StoragePolicySelector;
 using StoragePolicySelectorPtr = std::shared_ptr<const StoragePolicySelector>;
+class IObjectStorage;
+using ObjectStoragePtr = std::shared_ptr<IObjectStorage>;
 class ServerType;
 template <class Queue>
 class MergeTreeBackgroundExecutor;
@@ -1024,6 +1026,16 @@ public:
     [[noreturn]]
 #endif
     void setTemporaryStorageInDistributedCache(size_t max_size);
+    /// Spilling to disk throws `NOT_IMPLEMENTED` with `reason`, for a process that has no temporary storage.
+    void setTemporaryStorageDisabled(const String & reason);
+
+    /// The object storage for the temporary files of distributed queries, one for all queries. `creator` makes it
+    /// on the first call and on the first call after a reset.
+    /// The context owns the storage, so it is destroyed together with the context and not by the destructor of
+    /// a global variable at exit: the storage can be S3, and its client must not outlive the AWS SDK.
+    ObjectStoragePtr getOrCreateDistributedQueryTemporaryFilesStorage(const std::function<ObjectStoragePtr()> & creator) const;
+    /// Makes the next `getOrCreateDistributedQueryTemporaryFilesStorage` create the storage again, from the current config.
+    void resetDistributedQueryTemporaryFilesStorage() const;
 
     using ConfigurationPtr = Poco::AutoPtr<Poco::Util::AbstractConfiguration>;
 
