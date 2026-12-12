@@ -19,7 +19,8 @@ function cleanup()
 }
 trap cleanup EXIT
 
-# The queue of r1 is stopped, so only r2 selects entries, and it is r2 that the fail point pauses.
+# The fail point pauses every background task that is about to select an entry, so no entry is selected while it is enabled,
+# whichever task reaches it first. The entry of r2 appears after the fail point was enabled.
 # The fetches of r2 are stopped: if r2 selects the entry, the entry is postponed, and the queue remembers that.
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE r1 (k UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/06158/t', 'r1') ORDER BY k;
@@ -30,10 +31,11 @@ $CLICKHOUSE_CLIENT -q "
     INSERT INTO r1 VALUES (1);
 "
 
-# r2 has checked that its queue is not stopped, and it is about to select an entry. The queue is stopped at this moment.
+# The new entry wakes up the background task of r2: it has checked that the queue is not stopped,
+# and it is paused before selecting the entry. The queue is stopped at this moment.
 $CLICKHOUSE_CLIENT -q "
-    SYSTEM WAIT FAILPOINT $PAUSE PAUSE;
     SYSTEM SYNC REPLICA r2 PULL;
+    SYSTEM WAIT FAILPOINT $PAUSE PAUSE;
     SYSTEM STOP REPLICATION QUEUES r2;
     SYSTEM DISABLE FAILPOINT $PAUSE;
 "
