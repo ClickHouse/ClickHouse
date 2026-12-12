@@ -171,7 +171,7 @@ protected:
     DataTypeObject::TypedPathsMap typed_paths_types;
     std::unordered_map<String, SerializationPtr> typed_paths_serializations;
     std::unordered_set<String> paths_to_skip;
-    std::vector<String> sorted_paths_to_skip;
+    VectorWithMemoryTracking<String> skip_path_prefixes;
     std::list<re2::RE2> path_regexps_to_skip;
     DataTypePtr dynamic_type;
     SerializationPtr dynamic_serialization;

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <Formats/JSONExtractTree.h>
+#include <Formats/JSONUtils.h>
 #include <Formats/SchemaInferenceUtils.h>
 
 #include <Core/AccurateComparison.h>
@@ -2388,10 +2389,9 @@ public:
         : typed_paths_types(typed_paths_types_)
         , typed_path_nodes(std::move(typed_path_nodes_))
         , paths_to_skip(paths_to_skip_.begin(), paths_to_skip_.end())
+        , skip_path_prefixes(JSONUtils::getSkipPathPrefixes(paths_to_skip_))
         , dynamic_node(std::make_unique<DynamicNode<JSONParser>>(type_of_nested_objects))
     {
-        sorted_paths_to_skip.assign(paths_to_skip.begin(), paths_to_skip.end());
-        std::sort(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end());
         for (const auto & regexp : path_regexps_to_skip_)
             path_regexps_to_skip.emplace_back(regexp);
 
@@ -2764,15 +2764,8 @@ private:
 
     [[nodiscard]] bool shouldSkipPath(const String & path, const JSONExtractInsertSettings & insert_settings) const
     {
-        if (paths_to_skip.contains(path))
+        if (paths_to_skip.contains(path) || (!skip_path_prefixes.empty() && JSONUtils::matchesSkipPathPrefix(path, skip_path_prefixes)))
             return true;
-
-        if (!sorted_paths_to_skip.empty())
-        {
-            auto it = std::lower_bound(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end(), path);
-            if (it != sorted_paths_to_skip.begin() && path.starts_with(*std::prev(it) + "."))
-                return true;
-        }
 
         for (const auto & regexp : path_regexps_to_skip)
         {
@@ -3042,7 +3035,7 @@ private:
     UnorderedMapWithMemoryTracking<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes;
     bool all_typed_paths_have_trivial_defaults = true;
     UnorderedSetWithMemoryTracking<String> paths_to_skip;
-    VectorWithMemoryTracking<String> sorted_paths_to_skip;
+    VectorWithMemoryTracking<String> skip_path_prefixes;
     ListWithMemoryTracking<re2::RE2> path_regexps_to_skip;
     std::unique_ptr<DynamicNode<JSONParser>> dynamic_node;
 

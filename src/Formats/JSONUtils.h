@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/FormatSettings.h>
@@ -13,6 +14,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 
 namespace DB
@@ -23,6 +25,13 @@ struct JSONInferenceInfo;
 
 namespace JSONUtils
 {
+    /// A `SKIP` path matches itself and its descendants.
+    bool matchesSkipPath(std::string_view path, std::string_view skip_path);
+
+    /// Build sorted, non-overlapping prefixes for descendant lookups.
+    VectorWithMemoryTracking<String> getSkipPathPrefixes(const std::unordered_set<String> & skipped_paths); /// STYLE_CHECK_ALLOW_STD_CONTAINERS: `DataTypeObject::getPathsToSkip`.
+    bool matchesSkipPathPrefix(std::string_view path, std::span<const String> prefixes);
+
     std::pair<bool, size_t> fileSegmentationEngineJSONEachRow(ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t max_rows, size_t max_row_size = 0);
     std::pair<bool, size_t> fileSegmentationEngineJSONCompactEachRow(ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, size_t max_row_size = 0);
 
