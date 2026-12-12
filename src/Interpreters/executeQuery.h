@@ -41,6 +41,11 @@ struct QueryResultDetails
     /// `framing_output_format`). The HTTP handler uses it to fail closed: once such a response
     /// has started closing, nothing may be appended to it (see `HTTPHandler::trySendExceptionToClient`).
     bool framed = false;
+    /// The content type of the output format of a framed response. There `content_type` is the one of the
+    /// framing format, so it does not tell what the payload of the `data` packets is. The name of the format
+    /// does not tell it either if the content type depends on the settings: the `Chart` format writes
+    /// an image or a text. The HTTP handler sends it in the `X-ClickHouse-Format-Content-Type` header.
+    std::optional<String> format_content_type = {};
     /// The table columns the result columns come from, one per result column. Filled only for `SELECT` queries
     /// executed with `QueryFlags::collect_result_column_origins`, and empty if they are unknown.
     ResultColumnOrigins result_column_origins = {};

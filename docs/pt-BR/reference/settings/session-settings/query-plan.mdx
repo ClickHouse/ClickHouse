@@ -218,9 +218,9 @@ Uma entrada é considerada ordenada por uma chave de junção quando `optimize_r
 
 Executa um JOIN de duas tabelas `MergeTree` partição por partição quando ambas as tabelas são particionadas pela mesma função das chaves de junção, por exemplo, quando ambas usam `PARTITION BY toYYYYMM(date)` e são unidas por `ON l.date = r.date`. Nesse caso, as linhas com chaves de junção iguais ficam nas partições de mesmo ID nas duas tabelas, de modo que cada grupo de partições é unido com sua própria tabela hash pequena, em seu próprio stream, sem distribuir as linhas pelo hash das chaves. As partições que não podem produzir linhas de resultado não são lidas; por exemplo, no caso de `INNER JOIN`, as partições presentes em apenas uma das tabelas.
 
-As partições são divididas em no máximo `max_threads` grupos, e cada grupo é lido e unido por uma única thread. Assim, a junção usa menos threads do que o normal quando as tabelas têm menos partições a serem lidas do que `max_threads`.
+Se houver pelo menos tantas partições a serem lidas quanto `max_threads`, elas são divididas em `max_threads` grupos de tamanho aproximadamente igual, e cada grupo é lido e unido por uma única thread. Se houver menos, cada partição forma um grupo, e as threads são distribuídas entre os grupos proporcionalmente aos seus tamanhos, com pelo menos uma por grupo, da mesma forma que as threads de uma tabela `Merge` são distribuídas entre suas tabelas. Uma junção cujas tabelas tenham apenas uma partição em comum é executada normalmente, mas as demais partições não são lidas.
 
-Uma junção que possa fazer spill para o disco (consulte `max_bytes_before_external_join` e `max_bytes_ratio_before_external_join`) realiza o spill por grupos: o limiar é dividido igualmente entre os grupos, cada grupo passa para a junção externa quando seu próprio lado direito atinge sua cota, e os demais grupos permanecem em memória. A cota de cada grupo é de no mínimo 1 MiB, ou o limiar inteiro, se este for menor.
+Uma junção que possa fazer spill para o disco (consulte `max_bytes_before_external_join` e `max_bytes_ratio_before_external_join`) realiza o spill por grupos: o limiar é dividido entre os grupos proporcionalmente às suas threads, cada grupo passa para a junção externa quando seu próprio lado direito atinge sua cota, e os demais grupos permanecem em memória. A cota de cada grupo é de no mínimo 1 MiB para cada uma de suas threads, ou o limiar inteiro, se este for menor.
 
 Compatível com os algoritmos `hash` e `parallel_hash` e com junções `INNER`, `LEFT`, `RIGHT` e `FULL` com um único disjunto de condições de igualdade. Cada elemento da chave de particionamento deve ser uma função de uma única coluna, que seja uma chave de junção. Não é aplicado se a chave de particionamento depender de uma coluna de ponto flutuante ou de um `DateTime` sem fuso horário explícito, ou se aplicar uma função a uma coluna `Int8` ou `Int16` (a coluna poderia ser um `Enum` quando as partes foram gravadas). Também não é aplicado a uma tabela com uma parte cuja partição não corresponda àquela que a chave de particionamento atual determina para os valores da parte, o que pode acontecer após um `ALTER TABLE ... MODIFY COLUMN` de uma coluna da chave de partição.
 
@@ -677,6 +677,24 @@ Valores possíveis:
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração para remover um `LEFT` ou `RIGHT` `JOIN` cujo outro lado não é lido e que retorna cada linha do lado preservado exatamente uma vez."}]}]} />
 
 Remove um `LEFT` ou `RIGHT` `JOIN` quando nenhuma coluna do outro lado é lida e ele retorna cada linha do lado preservado exatamente uma vez: uma junção `ANY` ou uma junção cujo outro lado é único em relação às chaves de junção, como uma subconsulta com `GROUP BY` ou `DISTINCT` sobre essas chaves, ou uma tabela sem chave de particionamento cuja `UNIQUE KEY` seja coberta por elas. Nesse caso, o outro lado não chega a ser lido.
+
+## query_plan_remove_unused_subcolumns {#query_plan_remove_unused_subcolumns}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração para ler as subcolunas de uma coluna em vez da coluna inteira quando a consulta não usa nada além delas."}]}]} />
+
+Ativa ou desativa uma otimização no nível do plano de consulta que lê as subcolunas de uma coluna em vez da coluna inteira quando a consulta não usa nada além delas. Por exemplo, `SELECT t.a FROM (SELECT * FROM tab)` lê apenas `t.a`.
+Só tem efeito se a configuração [query&#95;plan&#95;enable&#95;optimizations](/pt-BR/reference/settings/session-settings/query-plan#query_plan_enable_optimizations) for 1.
+
+<Note>
+  Esta é uma configuração para especialistas, que deve ser usada apenas por desenvolvedores para depuração. Ela pode mudar no futuro de formas incompatíveis com versões anteriores ou ser removida.
+</Note>
+
+Valores possíveis:
+
+* 0 - Desativar
+* 1 - Habilitar
 
 ## query_plan_replace_always_true_filter {#query_plan_replace_always_true_filter}
 

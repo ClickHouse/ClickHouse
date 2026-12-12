@@ -1355,6 +1355,11 @@ void HTTPHandler::processQuery(
         if (details.format)
             response.add("X-ClickHouse-Format", *details.format);
 
+        /// A framed response has the content type of the framing format,
+        /// so the content type of the output format, which is in the payload, goes separately.
+        if (details.format_content_type)
+            response.add("X-ClickHouse-Format-Content-Type", *details.format_content_type);
+
         if (details.timezone)
             response.add("X-ClickHouse-Timezone", *details.timezone);
 
@@ -1991,7 +1996,7 @@ void HTTPHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse 
         thread_trace_context->root_span.addAttribute("http.method", request.getMethod());
 
         response.setContentType("text/plain; charset=UTF-8");
-        response.add("Access-Control-Expose-Headers", "X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag");
+        response.add("Access-Control-Expose-Headers", "X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag");
         response.set("X-ClickHouse-Server-Display-Name", server_display_name);
 
         if (!request.get("Origin", "").empty())
