@@ -863,6 +863,10 @@ DataPartsLock::DataPartsLock(SharedMutex & data_parts_mutex_, const MergeTreeDat
 
 DataPartsLock::~DataPartsLock()
 {
+    /// After a move, the new owner may already have unlocked and readers may have rebuilt the snapshot.
+    if (!lock.owns_lock())
+        return;
+
     if (data)
     {
         data->shared_parts_list.reset();
