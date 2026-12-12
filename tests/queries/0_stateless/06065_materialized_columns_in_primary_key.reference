@@ -1,0 +1,39 @@
+Condition: (length(name) in (-Inf, 4])
+John
+Condition: and((length(name) in [5, 5]), (name in [\'Alice\', \'Alice\']))
+3
+2
+3
+Condition: (name_len in [6, 6])
+2
+Condition: true
+Condition: (length(name) in (-Inf, 4])
+John
+Condition: and((toDate(ts) in (-Inf, 19727]), (toDate(ts) in [19727, +Inf)))
+4	62
+2
+2
+1
+1
+Condition: (h in (-Inf, 2147483647])
+1
+Condition: (length(name) in (-Inf, 4])
+John
+Condition: (length(name) in (-Inf, 4])
+John
+2
+2
+2
+1
+Condition: (length(name) in (-Inf, 4])
+John
+Condition: (arrayMap(lambda(tuple(x), plus(x, 1)), arr) in [[2], [2]])
+[1]
+Condition: (length(name) in (-Inf, 4])
+John
+Condition: (length(name) in (-Inf, 4])
+John
+Condition: (length(name) in (-Inf, 4])
+John
+1
+1	0	0

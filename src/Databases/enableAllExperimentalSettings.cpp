@@ -35,6 +35,7 @@ void enableAllExperimentalSettings(ContextMutablePtr context)
     context->setSetting("allow_experimental_lateral_join", 1);
     context->setSetting("allow_experimental_unique_key", 1);
     context->setSetting("allow_deprecated_error_prone_window_functions", 1);
+    context->setSetting("allow_nonconst_timezone_arguments", 1);
 
     context->setSetting("enable_xgboost", 1);
     context->setSetting("enable_elasticsearch", 1);
