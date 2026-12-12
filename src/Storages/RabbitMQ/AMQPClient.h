@@ -72,9 +72,16 @@ private:
     String encoded;
 };
 
+/// The fields of an encoded field table (e.g. the headers of a delivery), in their order, with the values as text: a string or
+/// a byte array as it is, a number or a timestamp in decimal, a boolean as `true` or `false`, a void value empty, a table or an
+/// array as JSON. Throws `INCORRECT_DATA` if the table is malformed or has a value of an unknown type.
+VectorWithMemoryTracking<std::pair<String, String>> decodeFieldTable(std::string_view table);
+
 struct Delivery
 {
     String body;
+    /// The encoded field table of the headers of the message, empty if it has none.
+    String headers;
     String message_id;
     UInt64 timestamp = 0;
     UInt64 delivery_tag = 0;
@@ -156,7 +163,7 @@ public:
 
     /// Reads, without waiting, everything that is already there, so that the closing of the connection or the channel
     /// by the broker is noticed even if it comes after many deliveries. Deliveries are buffered, at most `max_deliveries`.
-    /// Reads what has arrived already, until `max_deliveries` deliveries or `max_bytes` bytes of their bodies are buffered.
+    /// Reads what has arrived already, until `max_deliveries` deliveries or `max_bytes` bytes of their bodies and headers are buffered.
     void receiveAvailable(size_t max_deliveries, size_t max_bytes);
 
     /// Puts the channel into the confirm mode.

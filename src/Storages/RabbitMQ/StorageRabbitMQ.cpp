@@ -1,6 +1,7 @@
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -256,7 +257,7 @@ StorageRabbitMQ::StorageRabbitMQ(
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns_);
     storage_metadata.setComment(comment);
-    storage_metadata.setVirtuals(createVirtuals((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_handle_error_mode]));
+    storage_metadata.setVirtuals(createVirtuals((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_handle_error_mode], columns_));
     setInMemoryMetadata(storage_metadata);
 
     rabbitmq_context = addSettings(getContext());
@@ -312,7 +313,7 @@ StorageRabbitMQ::StorageRabbitMQ(
 
 StorageRabbitMQ::~StorageRabbitMQ() = default;
 
-VirtualColumnsDescription StorageRabbitMQ::createVirtuals(StreamingHandleErrorMode handle_error_mode)
+VirtualColumnsDescription StorageRabbitMQ::createVirtuals(StreamingHandleErrorMode handle_error_mode, const ColumnsDescription & columns)
 {
     VirtualColumnsDescription desc;
 
@@ -329,6 +330,10 @@ VirtualColumnsDescription StorageRabbitMQ::createVirtuals(StreamingHandleErrorMo
         desc.addEphemeral("_raw_message", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
         desc.addEphemeral("_error", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
     }
+
+    /// The table's own column `_headers` (also a `Nested` one) shadows this virtual column.
+    if (!columns.hasColumnOrNested(GetColumnsOptions::All, "_headers"))
+        desc.addEphemeral("_headers", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     return desc;
 }
@@ -1472,6 +1477,12 @@ SELECT key, value FROM daily ORDER BY key;
 - `_redelivered` - `redelivered` flag of the message. Data type: `UInt8`.
 - `_message_id` - messageID of the received message; non-empty if was set, when message was published. Data type: `String`.
 - `_timestamp` - timestamp of the received message; non-empty if was set, when message was published. Data type: `UInt64`.
+- `_headers` - headers of the received message, empty if it has none. If the table has its own column `_headers` (also a `Nested` one), that column is used instead. Data type: `Map(String, String)`. Available since version 26.12. The values are text:
+  - a string or a byte array as it is;
+  - a number or a timestamp in decimal;
+  - a boolean as `true` or `false`;
+  - a void value as an empty string;
+  - a nested table or an array as JSON.
 
 Additional virtual columns when `rabbitmq_handle_error_mode='stream'`:
 

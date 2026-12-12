@@ -175,6 +175,7 @@ ReadBufferPtr RabbitMQConsumer::consume()
     current = MessageData{
         .message = std::move(pending->body),
         .message_id = std::move(pending->message_id),
+        .headers = std::move(pending->headers),
         .timestamp = pending->timestamp,
         .redelivered = pending->redelivered,
         .delivery_tag = pending->delivery_tag,
