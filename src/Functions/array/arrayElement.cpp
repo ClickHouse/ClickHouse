@@ -24,6 +24,7 @@
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/Utils.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionLowCardinalityFastPath.h>
@@ -168,6 +169,16 @@ char * resizeColumnOfNumbers(ColumnFixedSizeHelper & column, size_t element_size
     return res;
 }
 
+/// A column with the default of `type`, or nullptr if the default is trivial. The default of an `Enum` is its first value.
+ColumnPtr createColumnWithNonTrivialDefault(const IDataType & type)
+{
+    if (type.isDefaultInsertTrivial())
+        return nullptr;
+    auto column = type.createColumn();
+    type.insertDefaultInto(*column);
+    return column;
+}
+
 
 /** arrayElement(arr, i) - get the array element by index. If index is not constant and out of range - return default value of data type.
   * The index begins with 1. Also, the index can be negative - then it is counted from the end of the array.
@@ -224,6 +235,24 @@ public:
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const;
 
 private:
+    /// `masked_rows`: see `NullMapBuilder::initMask`.
+    [[nodiscard]] ColumnPtr executeMasked(
+        const ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        size_t input_rows_count,
+        const UInt8 * masked_rows) const;
+
+    /// Without a mask, the virtual `executeImpl`, which `FunctionWithLowCardinalityFastPath` overrides.
+    [[nodiscard]] ColumnPtr recurse(
+        const ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        size_t input_rows_count,
+        const UInt8 * masked_rows) const
+    {
+        return masked_rows ? executeMasked(arguments, result_type, input_rows_count, masked_rows)
+                           : executeImpl(arguments, result_type, input_rows_count);
+    }
+
     ColumnPtr perform(
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
@@ -241,6 +270,7 @@ private:
         ColumnArray::OffsetsView offsets,
         const IColumn & data,
         IColumn & result,
+        const IDataType & element_type,
         ArrayImpl::NullMapBuilder<mode> & builder);
 
     static ColumnPtr executeNumberConst(
@@ -327,7 +357,11 @@ private:
      *  Currently implemented just as linear search in array.
      *  However, optimizations are possible.
      */
-    [[nodiscard]] ColumnPtr executeMap(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const;
+    [[nodiscard]] ColumnPtr executeMap(
+        const ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        size_t input_rows_count,
+        const UInt8 * masked_rows) const;
 
     /** For a JSON (Object) column, extract the combined subcolumn for the given key.
       */
@@ -446,8 +480,15 @@ public:
 
     ColumnPtr getNullMapColumnPtr() && { return std::move(sink_null_map_holder); }
 
+    /// Rows the caller makes NULL afterwards (a NULL index): a missing element there keeps the column default.
+    void initMask(const UInt8 * mask_) { mask = mask_; }
+    [[nodiscard]] const UInt8 * getMask() const { return mask; }
+    [[nodiscard]] const UInt8 * getSinkNullMap() const { return sink_null_map; }
+    [[nodiscard]] bool isMasked(size_t row) const { return mask && mask[row]; }
+
 private:
     const UInt8 * src_null_map = nullptr;
+    const UInt8 * mask = nullptr;
     UInt8 * sink_null_map = nullptr;
     MutableColumnPtr sink_null_map_holder;
     size_t index = 0;
@@ -458,9 +499,18 @@ private:
 namespace
 {
 
+void insertTypeDefault(IColumn & column, const IDataType & type, bool trivial_default)
+{
+    if (trivial_default)
+        column.insertDefault();
+    else
+        type.insertDefaultInto(column);
+}
+
 /// The elements are numbers of `element_size` bytes, and `result` has place for one element for every row.
 /// The functions are not inlined and `result` is `__restrict`: the stores of bytes into it are known not to change
 /// anything else that the loops read, the same as the stores of a value of the type of the element would be.
+/// A missing element is `default_value`, or zero if it is nullptr or the row is masked.
 template <size_t element_size, ArrayElementExceptionMode mode>
 struct ArrayElementNumImpl
 {
@@ -474,6 +524,7 @@ struct ArrayElementNumImpl
         ColumnArray::OffsetsView offsets,
         const ColumnArray::Offset index,
         char * __restrict result,
+        const char * default_value,
         ArrayImpl::NullMapBuilder<mode> & builder)
     {
         size_t size = offsets.size();
@@ -495,7 +546,10 @@ struct ArrayElementNumImpl
             }
             else
             {
-                memset(result + i * element_size, 0, element_size);
+                if (default_value && !builder.isMasked(i))
+                    memcpy(result + i * element_size, default_value, element_size);
+                else
+                    memset(result + i * element_size, 0, element_size);
                 builder.update();
             }
 
@@ -511,6 +565,7 @@ struct ArrayElementNumImpl
         ColumnArray::OffsetsView offsets,
         PaddedSpan<const TIndex> indices,
         char * __restrict result,
+        const char * default_value,
         ArrayImpl::NullMapBuilder<mode> & builder)
     {
         size_t size = offsets.size();
@@ -535,7 +590,10 @@ struct ArrayElementNumImpl
             }
             else
             {
-                memset(result + i * element_size, 0, element_size);
+                if (default_value && !builder.isMasked(i))
+                    memcpy(result + i * element_size, default_value, element_size);
+                else
+                    memset(result + i * element_size, 0, element_size);
                 builder.update();
             }
 
@@ -1026,10 +1084,12 @@ struct ArrayElementGenericImpl
         ColumnArray::OffsetsView offsets,
         const ColumnArray::Offset index,
         IColumn & result,
+        const IDataType & type,
         ArrayImpl::NullMapBuilder<mode> & builder)
     {
         size_t size = offsets.size();
         result.reserve(size);
+        const bool trivial_default = (builder && result.canBeInsideNullable()) || type.isDefaultInsertTrivial();
 
         ColumnArray::Offset current_offset = 0;
         for (size_t i = 0; i < size; ++i)
@@ -1044,7 +1104,7 @@ struct ArrayElementGenericImpl
             }
             else
             {
-                result.insertDefault();
+                insertTypeDefault(result, type, trivial_default || builder.isMasked(i));
                 builder.update();
             }
 
@@ -1060,10 +1120,12 @@ struct ArrayElementGenericImpl
         ColumnArray::OffsetsView offsets,
         PaddedSpan<const TIndex> indices,
         IColumn & result,
+        const IDataType & type,
         ArrayImpl::NullMapBuilder<mode> & builder)
     {
         size_t size = offsets.size();
         result.reserve(size);
+        const bool trivial_default = (builder && result.canBeInsideNullable()) || type.isDefaultInsertTrivial();
 
         ColumnArray::Offset current_offset = 0;
         for (size_t i = 0; i < size; ++i)
@@ -1085,7 +1147,7 @@ struct ArrayElementGenericImpl
             }
             else
             {
-                result.insertDefault();
+                insertTypeDefault(result, type, trivial_default || builder.isMasked(i));
                 builder.update();
             }
 
@@ -1119,6 +1181,8 @@ ColumnPtr FunctionArrayElement<mode>::executeNumberConst(
         return nullptr;
 
     const auto & offsets = col_array->getOffsets();
+    const auto default_column = builder ? nullptr : createColumnWithNonTrivialDefault(*result_type);
+    const char * default_value = default_column ? default_column->getRawData().data() : nullptr;
 
     if (index.getType() == Field::Types::UInt64 || (index.getType() == Field::Types::Int64 && index.safeGet<Int64>() >= 0))
     {
@@ -1126,7 +1190,12 @@ ColumnPtr FunctionArrayElement<mode>::executeNumberConst(
         dispatchByElementSize(element_size, [&]<size_t N>()
         {
             ArrayElementNumImpl<N, mode>::template vectorConst<false>(
-                col_nested->getRawDataBegin<N>(), offsets, index_from_beginning, col_res_numbers->resizeRawData<N>(offsets.size()), builder);
+                col_nested->getRawDataBegin<N>(),
+                offsets,
+                index_from_beginning,
+                col_res_numbers->resizeRawData<N>(offsets.size()),
+                default_value,
+                builder);
         });
     }
     else if (index.getType() == Field::Types::Int64)
@@ -1143,7 +1212,12 @@ ColumnPtr FunctionArrayElement<mode>::executeNumberConst(
         dispatchByElementSize(element_size, [&]<size_t N>()
         {
             ArrayElementNumImpl<N, mode>::template vectorConst<true>(
-                col_nested->getRawDataBegin<N>(), offsets, index_from_end, col_res_numbers->resizeRawData<N>(offsets.size()), builder);
+                col_nested->getRawDataBegin<N>(),
+                offsets,
+                index_from_end,
+                col_res_numbers->resizeRawData<N>(offsets.size()),
+                default_value,
+                builder);
         });
     }
     else
@@ -1175,11 +1249,18 @@ ColumnPtr FunctionArrayElement<mode>::executeNumber(
         return nullptr;
 
     const auto & offsets = col_array->getOffsets();
+    const auto default_column = builder ? nullptr : createColumnWithNonTrivialDefault(*result_type);
+    const char * default_value = default_column ? default_column->getRawData().data() : nullptr;
 
     dispatchByElementSize(element_size, [&]<size_t N>()
     {
         ArrayElementNumImpl<N, mode>::template vector<IndexType>(
-            col_nested->getRawDataBegin<N>(), offsets, indices, col_res_numbers->resizeRawData<N>(offsets.size()), builder);
+            col_nested->getRawDataBegin<N>(),
+            offsets,
+            indices,
+            col_res_numbers->resizeRawData<N>(offsets.size()),
+            default_value,
+            builder);
     });
 
     return col_res;
@@ -1611,13 +1692,14 @@ ColumnPtr FunctionArrayElement<mode>::executeGenericConst(
 
     const auto & col_nested = col_array->getData();
     auto col_res = col_nested.cloneEmpty();
+    const auto & nested_type = *assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType();
 
     if (index.getType() == Field::Types::UInt64 || (index.getType() == Field::Types::Int64 && index.safeGet<Int64>() >= 0))
         ArrayElementGenericImpl<mode>::template vectorConst<false>(
-            col_nested, col_array->getOffsets(), index.safeGet<UInt64>() - 1, *col_res, builder);
+            col_nested, col_array->getOffsets(), index.safeGet<UInt64>() - 1, *col_res, nested_type, builder);
     else if (index.getType() == Field::Types::Int64)
         ArrayElementGenericImpl<mode>::template vectorConst<true>(
-            col_nested, col_array->getOffsets(), -(static_cast<UInt64>(index.safeGet<Int64>() + 1)), *col_res, builder);
+            col_nested, col_array->getOffsets(), -(static_cast<UInt64>(index.safeGet<Int64>() + 1)), *col_res, nested_type, builder);
     else
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Illegal type of array index");
 
@@ -1652,8 +1734,10 @@ ColumnPtr FunctionArrayElement<mode>::executeGeneric(
 
     const auto & col_nested = col_array->getData();
     auto col_res = col_nested.cloneEmpty();
+    const auto & nested_type = *assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType();
 
-    ArrayElementGenericImpl<mode>::template vector<IndexType>(col_nested, col_array->getOffsets(), indices, *col_res, builder);
+    ArrayElementGenericImpl<mode>::template vector<IndexType>(
+        col_nested, col_array->getOffsets(), indices, *col_res, nested_type, builder);
 
     return col_res;
 }
@@ -1733,6 +1817,8 @@ ColumnPtr FunctionArrayElement<mode>::executeConst(
     if (rows == 0)
         return result_type->createColumn();
 
+    const bool trivial_default = (builder && result_type->canBeInsideNullable()) || result_type->isDefaultInsertTrivial();
+
     /// Appending a default to a copy of shared aggregate states copies the states, so insert the rows one by one.
     /// The default after all elements needs a position, which an array of the maximum size of empty tuples has not.
     const bool copy_all_elements = array_elements.byteSize() <= rows * sizeof(UInt64) && !hasAggregateStates(array_elements)
@@ -1743,13 +1829,26 @@ ColumnPtr FunctionArrayElement<mode>::executeConst(
     {
         auto positions_column = ColumnVector<Position>::create(rows);
         auto & positions = positions_column->getData();
+        const auto default_marker = static_cast<Position>(array_size);
         const auto filled = fillPositionsInConstArray(index_column.getData().data(), rows, array_size, positions.data());
-        builder.updateFromPositions(positions.data(), rows, static_cast<Position>(array_size));
+        builder.updateFromPositions(positions.data(), rows, default_marker);
 
         if (!filled.has_defaults)
             return array_elements.index(*positions_column, rows);
 
-        if (!filled.has_values)
+        /// A masked row keeps the default of the column, which differs from the default of the type if it is not trivial.
+        if (!trivial_default)
+        {
+            if (const UInt8 * mask = builder.getMask())
+            {
+                const auto masked_marker = static_cast<Position>(array_size + 1);
+                for (size_t i = 0; i < rows; ++i)
+                    if (positions[i] == default_marker && mask[i])
+                        positions[i] = masked_marker;
+            }
+        }
+
+        if (!filled.has_values && trivial_default)
         {
             auto res = result_type->createColumn();
             res->insertManyDefaults(rows);
@@ -1760,7 +1859,9 @@ ColumnPtr FunctionArrayElement<mode>::executeConst(
         {
             auto source = result_type->createColumn();
             source->insertRangeFrom(array_elements, 0, array_size);
-            source->insertDefault();
+            insertTypeDefault(*source, *result_type, trivial_default);
+            if (!trivial_default)
+                source->insertDefault();
             return source->index(*positions_column, rows);
         }
 
@@ -1771,7 +1872,7 @@ ColumnPtr FunctionArrayElement<mode>::executeConst(
             for (const auto position : positions)
             {
                 if (position >= array_size)
-                    insert_default();
+                    insert_default(position);
                 else
                     insert_value(position);
             }
@@ -1807,7 +1908,7 @@ ColumnPtr FunctionArrayElement<mode>::executeConst(
                         result_offsets.push_back(result_offsets.back() + length);
                         copied_data |= length != 0;
                     },
-                    [&]
+                    [&](Position)
                     {
                         const auto offset = result_offsets.back();
                         result_offsets.push_back(offset);
@@ -1816,7 +1917,9 @@ ColumnPtr FunctionArrayElement<mode>::executeConst(
             }
         }
 
-        insert_rows([&](size_t j) { res->insertFrom(array_elements, j); }, [&] { res->insertDefault(); });
+        insert_rows(
+            [&](size_t j) { res->insertFrom(array_elements, j); },
+            [&](Position position) { insertTypeDefault(*res, *result_type, trivial_default || position != default_marker); });
         return res;
     };
 
@@ -2098,6 +2201,9 @@ ColumnPtr FunctionArrayElement<mode>::executeTuple(const ColumnsWithTypeAndName 
     ColumnsWithTypeAndName temporary_results(2);
     temporary_results[1] = arguments[1];
 
+    /// With a sink, every missing element is NULL in the result: its tuple elements keep the column default.
+    const UInt8 * masked_rows = builder.getSinkNullMap() ? builder.getSinkNullMap() : builder.getMask();
+
     /// results of taking elements by index for arrays from each element of the tuples;
     Columns result_tuple_columns(tuple_size);
 
@@ -2109,7 +2215,7 @@ ColumnPtr FunctionArrayElement<mode>::executeTuple(const ColumnsWithTypeAndName 
         temporary_results[0] = array_of_tuple_section;
 
         auto type = getReturnTypeImpl({temporary_results[0].type, temporary_results[1].type});
-        auto col = executeImpl(temporary_results, type, input_rows_count);
+        auto col = recurse(temporary_results, type, input_rows_count, masked_rows);
         result_tuple_columns[i] = removeNullableIfNeeded(col, tuple_types[i]);
     }
 
@@ -2517,7 +2623,7 @@ String FunctionArrayElement<mode>::escapeJSONKeyIfNeeded(const String & key) con
 
 template <ArrayElementExceptionMode mode>
 ColumnPtr FunctionArrayElement<mode>::executeMap(
-    const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+    const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, const UInt8 * masked_rows) const
 {
     const auto * col_map = checkAndGetColumn<ColumnMap>(arguments[0].column.get());
     const auto * col_const_map = checkAndGetColumnConst<ColumnMap>(arguments[0].column.get());
@@ -2574,7 +2680,7 @@ ColumnPtr FunctionArrayElement<mode>::executeMap(
         = {{values_array, make_intrusive<DataTypeArray>(type_map.getValueType()), ""},
            {std::move(indices_column), make_intrusive<DataTypeNumber<UInt64>>(), ""}};
 
-    return executeImpl(new_arguments, result_type, input_rows_count);
+    return recurse(new_arguments, result_type, input_rows_count, masked_rows);
 }
 
 template <ArrayElementExceptionMode mode>
@@ -2689,6 +2795,8 @@ ColumnPtr FunctionArrayElement<mode>::executeWithArrayIndex(
             result_col = ColVecType::create();
         auto & result_vec = result_col->getData();
         result_vec.resize(total_indices);
+        const auto out_of_bounds_value
+            = out_of_bounds_is_null ? DataType() : getTypeDefaultValue<ColVecType>(*removeNullable(result_element_type));
 
         NullMap * result_null_map = nullptr;
         MutableColumnPtr null_map_holder;
@@ -2735,7 +2843,7 @@ ColumnPtr FunctionArrayElement<mode>::executeWithArrayIndex(
                     }
                     else
                     {
-                        result_vec[out] = DataType();
+                        result_vec[out] = out_of_bounds_value;
                         if (result_null_map && out_of_bounds_is_null)
                             (*result_null_map)[out] = UInt8(1);
                     }
@@ -2795,7 +2903,8 @@ ColumnPtr FunctionArrayElement<mode>::executeWithArrayIndex(
     }
 
     /// Generic fallback path using insertFrom (handles String, Array, Tuple, etc.)
-    auto result_nested_col = removeNullable(result_element_type)->createColumn();
+    const auto result_nested_type = removeNullable(result_element_type);
+    auto result_nested_col = result_nested_type->createColumn();
     result_nested_col->reserve(total_indices);
 
     NullMap * result_null_map = nullptr;
@@ -2805,6 +2914,11 @@ ColumnPtr FunctionArrayElement<mode>::executeWithArrayIndex(
         null_map_holder = ColumnUInt8::create(total_indices, UInt8(0));
         result_null_map = &assert_cast<ColumnUInt8 &>(*null_map_holder).getData();
     }
+
+    /// A row under a NULL keeps the column default.
+    const bool trivial_default = result_nested_type->isDefaultInsertTrivial();
+    const bool null_index_trivial_default = trivial_default || result_null_map != nullptr;
+    const bool out_of_bounds_trivial_default = trivial_default || out_of_bounds_is_null;
 
     auto generic_process = [&]<typename IndexType>(PaddedSpan<const IndexType> indices)
     {
@@ -2820,7 +2934,7 @@ ColumnPtr FunctionArrayElement<mode>::executeWithArrayIndex(
             {
                 if (index_null_map && (*index_null_map)[k])
                 {
-                    result_nested_col->insertDefault();
+                    insertTypeDefault(*result_nested_col, *result_nested_type, null_index_trivial_default);
                     if (result_null_map)
                         (*result_null_map)[out] = UInt8(1);
                     continue;
@@ -2843,7 +2957,7 @@ ColumnPtr FunctionArrayElement<mode>::executeWithArrayIndex(
                 }
                 else
                 {
-                    result_nested_col->insertDefault();
+                    insertTypeDefault(*result_nested_col, *result_nested_type, out_of_bounds_trivial_default);
                     if (result_null_map && out_of_bounds_is_null)
                         (*result_null_map)[out] = UInt8(1);
                 }
@@ -3522,12 +3636,19 @@ ColumnPtr FunctionArrayElement<mode>::tryExecuteLowCardinality(
     if (index.getType() != Field::Types::String)
         return nullptr;
 
-    return recursiveRemoveLowCardinality(executeMap(arguments, result_type, input_rows_count));
+    return recursiveRemoveLowCardinality(executeMap(arguments, result_type, input_rows_count, nullptr));
 }
 
 template <ArrayElementExceptionMode mode>
 ColumnPtr FunctionArrayElement<mode>::executeImpl(
     const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+{
+    return executeMasked(arguments, result_type, input_rows_count, nullptr);
+}
+
+template <ArrayElementExceptionMode mode>
+ColumnPtr FunctionArrayElement<mode>::executeMasked(
+    const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, const UInt8 * masked_rows) const
 {
     /// A replicated column can arrive in either position.
     if (typeid_cast<const ColumnReplicated *>(arguments[0].column.get())
@@ -3558,7 +3679,10 @@ ColumnPtr FunctionArrayElement<mode>::executeImpl(
             /// without turning the result into Nullable.
             auto nested_arguments = arguments;
             nested_arguments[1] = columnGetNested(arguments[1]);
-            auto result = executeImpl(nested_arguments, removeNullableOrLowCardinalityNullable(result_type), input_rows_count);
+            const UInt8 * index_null_map = nullptr;
+            if (result_type->isNullable() && !isColumnConst(*arguments[1].column))
+                index_null_map = assert_cast<const ColumnNullable &>(*arguments[1].column).getNullMapData().data();
+            auto result = recurse(nested_arguments, removeNullableOrLowCardinalityNullable(result_type), input_rows_count, index_null_map);
             /// `Nullable` inside `LowCardinality` lives in the dictionary, so the promotion is a dictionary
             /// rewrite, not an added null map. The only source that declares such a result here is a JSON
             /// path, and its key must be a constant `String`, so no NULL index row needs merging.
@@ -3596,7 +3720,7 @@ ColumnPtr FunctionArrayElement<mode>::executeImpl(
     const auto * col_const_map = checkAndGetColumnConst<ColumnMap>(arguments[0].column.get());
 
     if (col_map || col_const_map)
-        return executeMap(arguments, result_type, input_rows_count);
+        return executeMap(arguments, result_type, input_rows_count, masked_rows);
 
     /// Array-of-indices mode: arr1[arr2] where arr2 is Array(Int*)
     if (checkAndGetDataType<DataTypeArray>(arguments[1].type.get()))
@@ -3628,6 +3752,7 @@ ColumnPtr FunctionArrayElement<mode>::executeImpl(
     if (!is_array_of_nullable)
     {
         ArrayImpl::NullMapBuilder<mode> builder;
+        builder.initMask(masked_rows);
         auto res = perform(arguments, removeNullable(result_type), builder, input_rows_count);
 
         if (builder && res->canBeInsideNullable())
@@ -3638,6 +3763,7 @@ ColumnPtr FunctionArrayElement<mode>::executeImpl(
 
     /// Perform initializations.
     ArrayImpl::NullMapBuilder<mode> builder;
+    builder.initMask(masked_rows);
     ColumnsWithTypeAndName source_columns;
 
     const DataTypePtr & input_type
@@ -3770,10 +3896,12 @@ ColumnPtr FunctionArrayElement<mode>::executeReplicated(
 
     const auto & replication_indexes = replicated_array->getIndexes();
     const auto & index_column = *args[1].column;
+    const auto element_type = removeNullable(assert_cast<const DataTypeArray &>(*args[0].type).getNestedType());
     /// Core loop to build result by dispatching based on the index type
     if (!tryEachType(
             IndexTypes{},
-            [&]<typename T>() { return gatherReplicated<T>(index_column, replication_indexes, offsets, *data, *result, builder); }))
+            [&]<typename T>()
+            { return gatherReplicated<T>(index_column, replication_indexes, offsets, *data, *result, *element_type, builder); }))
     {
         /// The index is not a plain numeric column (e.g. Nullable, or an array of indexes):
         /// materialize the array and let the generic path handle it.
@@ -3801,6 +3929,7 @@ bool FunctionArrayElement<mode>::gatherReplicated(
     ColumnArray::OffsetsView offsets,
     const IColumn & data,
     IColumn & result,
+    const IDataType & element_type,
     ArrayImpl::NullMapBuilder<mode> & builder)
 {
     const auto * index_vec = checkAndGetColumn<ColumnVector<IndexType>>(&index_column);
@@ -3809,6 +3938,7 @@ bool FunctionArrayElement<mode>::gatherReplicated(
 
     const auto & indices = index_vec->getData();
     size_t rows = indices.size();
+    const bool trivial_default = (builder && result.canBeInsideNullable()) || element_type.isDefaultInsertTrivial();
     /// Each output element is one insertFrom reading directly from the shared nested data
     for (size_t i = 0; i < rows; ++i)
     {
@@ -3828,7 +3958,7 @@ bool FunctionArrayElement<mode>::gatherReplicated(
         }
         else
         {
-            result.insertDefault();
+            insertTypeDefault(result, element_type, trivial_default);
             builder.update();
         }
     }
