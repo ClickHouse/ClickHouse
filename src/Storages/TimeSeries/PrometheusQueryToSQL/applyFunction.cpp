@@ -1,6 +1,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunction.h>
 
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyClampFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyDateTimeFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionAbsent.h>
@@ -25,11 +26,47 @@
 namespace DB::ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
+    extern const int UNKNOWN_FUNCTION;
 }
 
 
 namespace DB::PrometheusQueryToSQL
 {
+
+namespace
+{
+    /// Prometheus functions which are not implemented here yet.
+    constexpr std::string_view not_implemented_functions[] = {
+        "double_exponential_smoothing", "histogram_avg", "histogram_count", "histogram_fraction", "histogram_quantiles",
+        "histogram_stddev", "histogram_stdvar", "histogram_sum", "info", "integral", "start_timestamp"};
+
+    bool isKnownFunction(std::string_view function_name)
+    {
+        return isFunctionVector(function_name) || isFunctionScalar(function_name) || isFunctionTime(function_name)
+            || isQueryContextFunction(function_name)
+            || isFunctionAbsent(function_name) || isDateTimeFunction(function_name) || isOneArgumentMathFunction(function_name)
+            || isClampFunction(function_name) || isMinMaxOfFunction(function_name) || isRoundFunction(function_name)
+            || isFunctionPi(function_name) || isLabelManipulationFunction(function_name) || isFunctionPredictLinear(function_name)
+            || isFunctionQuantileOverTime(function_name) || isFunctionTimestamp(function_name) || isFunctionOverRange(function_name)
+            || isHistogramQuantile(function_name) || isFunctionSort(function_name)
+            || std::ranges::contains(not_implemented_functions, function_name);
+    }
+}
+
+void checkFunctionNames(const Node * node)
+{
+    checkStackSize();
+
+    for (const auto * child : node->children)
+        checkFunctionNames(child);
+
+    if (node->node_type != NodeType::Function)
+        return;
+
+    const String & function_name = static_cast<const PrometheusQueryTree::Function *>(node)->function_name;
+    if (!isKnownFunction(function_name))
+        throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "unknown function with name \"{}\"", function_name);
+}
 
 SQLQueryPiece applyFunction(
     const PrometheusQueryTree::Function * function_node, std::vector<SQLQueryPiece> && arguments, ConverterContext & context)

@@ -117,9 +117,6 @@ OFFSET: 'offset';
 
 BOOL: 'bool';
 
-START: 'start';
-END: 'end';
-
 AGGREGATION_OPERATOR:
     'sum'
     | 'min'
@@ -137,93 +134,10 @@ AGGREGATION_OPERATOR:
     | 'limit_ratio'
 ;
 
-FUNCTION options {
-    caseInsensitive = false;
-}:
-    'abs'
-    | 'absent'
-    | 'absent_over_time'
-    | 'ceil'
-    | 'changes'
-    | 'clamp'
-    | 'clamp_max'
-    | 'clamp_min'
-    | 'day_of_month'
-    | 'day_of_week'
-    | 'day_of_year'
-    | 'days_in_month'
-    | 'delta'
-    | 'deriv'
-    | 'exp'
-    | 'floor'
-    | 'histogram_count'
-    | 'histogram_sum'
-    | 'histogram_fraction'
-    | 'histogram_quantile'
-    | 'holt_winters'
-    | 'double_exponential_smoothing'
-    | 'hour'
-    | 'idelta'
-    | 'increase'
-    | 'irate'
-    | 'label_join'
-    | 'label_replace'
-    | 'ln'
-    | 'log2'
-    | 'log10'
-    | 'max_of'
-    | 'min_of'
-    | 'minute'
-    | 'month'
-    | 'predict_linear'
-    | 'range'
-    | 'rate'
-    | 'resets'
-    | 'round'
-    | 'scalar'
-    | 'sgn'
-    | 'sort'
-    | 'sort_by_label'
-    | 'sort_by_label_desc'
-    | 'sort_desc'
-    | 'sqrt'
-    | 'step'
-    | 'time'
-    | 'timestamp'
-    | 'vector'
-    | 'year'
-    | 'avg_over_time'
-    | 'min_over_time'
-    | 'max_over_time'
-    | 'sum_over_time'
-    | 'count_over_time'
-    | 'quantile_over_time'
-    | 'stddev_over_time'
-    | 'stdvar_over_time'
-    | 'last_over_time'
-    | 'first_over_time'
-    | 'present_over_time'
-    | 'ts_of_min_over_time'
-    | 'ts_of_max_over_time'
-    | 'ts_of_last_over_time'
-    | 'ts_of_first_over_time'
-    | 'mad_over_time'
-    | 'acos'
-    | 'acosh'
-    | 'asin'
-    | 'asinh'
-    | 'atan'
-    | 'atanh'
-    | 'cos'
-    | 'cosh'
-    | 'sin'
-    | 'sinh'
-    | 'tan'
-    | 'tanh'
-    | 'deg'
-    | 'pi'
-    | 'rad'
-;
+// As in Prometheus, any name without ':' followed by '(' is a function name: the parser makes a function call of it,
+// and the C++ code checks the name. Keywords are defined above and a name with ':' is a longer METRIC_NAME, so any other
+// name is a FUNCTION token, which the parser also accepts as a metric name or a label name.
+FUNCTION: [a-z_] [a-z0-9_]*;
 
 LEFT_BRACE  : '{';
 RIGHT_BRACE : '}';
@@ -243,7 +157,6 @@ SUBQUERY_RANGE: LEFT_BRACKET WS_FRAGMENT? NUMBER WS_FRAGMENT? ':' WS_FRAGMENT? N
 SELECTOR_RANGE: LEFT_BRACKET WS_FRAGMENT? NUMBER WS_FRAGMENT? RIGHT_BRACKET;
 
 METRIC_NAME : [a-z_:] [a-z0-9_:]*;
-LABEL_NAME  : [a-z_] [a-z0-9_]*;
 
 WS         : [\r\t\n ]+   -> channel(WHITESPACE);
 // A line comment ends at the end of the line or at the end of the input.
