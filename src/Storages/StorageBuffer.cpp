@@ -28,6 +28,7 @@
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
@@ -43,6 +44,7 @@
 #include <Storages/ColumnDefault.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageMerge.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageValues.h>
 #include <Storages/checkAndGetLiteralArgument.h>
@@ -394,6 +396,21 @@ private:
 };
 
 
+/// Whether the query names a table that forwards its read here: a materialized view, an `Alias` or another `Buffer`.
+/// A `Merge` table is named while its stage is planned, but it re-targets the query at this table for the read.
+static bool isForwardedRead(const SelectQueryInfo & query_info, const StorageID & storage_id)
+{
+    const auto * table_node = query_info.table_expression ? query_info.table_expression->as<TableNode>() : nullptr;
+    return table_node && table_node->getStorageID() != storage_id
+        && !typeid_cast<const StorageMerge *>(resolveStorageProxy(table_node->getStorage()).get());
+}
+
+/// Whether a `Merge` table reads this table for its own query. At `FetchColumns` it unites the plain columns of its children.
+static bool isReadByMerge(const SelectQueryInfo & query_info)
+{
+    return query_info.initial_storage_snapshot && typeid_cast<const StorageMerge *>(&query_info.initial_storage_snapshot->storage);
+}
+
 QueryProcessingStage::Enum StorageBuffer::getQueryProcessingStage(
     ContextPtr local_context,
     QueryProcessingStage::Enum to_stage,
@@ -403,13 +420,17 @@ QueryProcessingStage::Enum StorageBuffer::getQueryProcessingStage(
     if (auto destination = getDestinationTable())
     {
         /// `read` unites the destination with the buffers, so anything past `FetchColumns` has to be merged above both.
+        /// The buffers are planned from the query, which describes the forwarding table, so a forwarded read stops at `FetchColumns`.
+        const bool forwarded = isForwardedRead(query_info, getStorageID());
         const bool merged_above = to_stage > QueryProcessingStage::FetchColumns;
         if (merged_above)
-            to_stage = QueryProcessingStage::WithMergeableState;
+            to_stage = forwarded ? QueryProcessingStage::FetchColumns : QueryProcessingStage::WithMergeableState;
 
         const auto destination_metadata = destination->getInMemoryMetadataPtr(local_context, false);
         const auto stage = destination->getQueryProcessingStage(
             local_context, to_stage, destination->getStorageSnapshot(destination_metadata, local_context), query_info);
+        if (forwarded)
+            return QueryProcessingStage::FetchColumns;
         return merged_above ? std::min(stage, QueryProcessingStage::WithMergeableState) : stage;
     }
 
@@ -519,7 +540,13 @@ void StorageBuffer::read(
             return our_column && dest_column->type->equals(*our_column->type);
         });
 
-        if (dst_has_same_structure)
+        /// A remote destination plans the query it is given, and that query describes the forwarding table.
+        /// Below a `Merge` at `FetchColumns` it would return analyzer column identifiers, not the plain columns the `Merge` unites.
+        const bool read_destination_by_query = destination->isRemote()
+            && (isForwardedRead(query_info, getStorageID())
+                || (processed_stage == QueryProcessingStage::FetchColumns && isReadByMerge(query_info)));
+
+        if (dst_has_same_structure && !read_destination_by_query)
         {
             /// The destination table has the same structure of the requested columns and we can simply read blocks from there.
             destination->read(
@@ -529,7 +556,8 @@ void StorageBuffer::read(
         else
         {
             /// There is a struct mismatch and we need to convert read blocks from the destination table.
-            Block header = metadata_snapshot->getSampleBlock();
+            /// A destination read by a query of its own converts only the requested columns.
+            Block header = read_destination_by_query ? Block{} : metadata_snapshot->getSampleBlock();
 
             /// Dynamic subcolumns are not present in the sample block of the table - add the requested ones explicitly.
             for (const String & column_name : column_names)
@@ -566,6 +594,13 @@ void StorageBuffer::read(
             else
             {
                 auto src_table_query_info = query_info;
+                /// A destination read by a query of its own does not see these filters, they are applied after the conversion below.
+                if (read_destination_by_query)
+                {
+                    src_table_query_info.prewhere_info = nullptr;
+                    src_table_query_info.row_level_filter = nullptr;
+                }
+
                 ActionsDAG converting_dag;
                 if (src_table_query_info.prewhere_info || src_table_query_info.row_level_filter)
                 {
@@ -677,9 +712,29 @@ void StorageBuffer::read(
                 }
 
                 src_table_query_info.initial_storage_snapshot = storage_snapshot;
-                destination->read(
-                        query_plan, columns_intersection, destination_snapshot, src_table_query_info,
-                        local_context, processed_stage, max_block_size, num_streams);
+                if (read_destination_by_query)
+                {
+                    NamesAndTypes columns_to_read;
+                    for (const String & column_name : columns_intersection)
+                        columns_to_read.push_back(*get_destination_column(column_name));
+
+                    /// The destination applies `FINAL` and `SAMPLE` itself, so its query keeps the modifiers of the table expression.
+                    auto destination_table = std::make_shared<TableNode>(destination, destination_lock, destination_snapshot);
+                    if (query_info.table_expression_modifiers)
+                        destination_table->setTableExpressionModifiers(*query_info.table_expression_modifiers);
+
+                    auto read_query = buildQueryToReadColumnsFromTableExpression(columns_to_read, destination_table, local_context);
+                    InterpreterSelectQueryAnalyzer interpreter(read_query, local_context, SelectQueryOptions().subquery());
+                    if (query_info.storage_limits)
+                        interpreter.addStorageLimits(*query_info.storage_limits);
+                    query_plan = std::move(interpreter).extractQueryPlan();
+                }
+                else
+                {
+                    destination->read(
+                            query_plan, columns_intersection, destination_snapshot, src_table_query_info,
+                            local_context, processed_stage, max_block_size, num_streams);
+                }
 
                 if (query_plan.isInitialized() && processed_stage <= QueryProcessingStage::FetchColumns)
                 {
@@ -710,6 +765,28 @@ void StorageBuffer::read(
 
                     converting->setStepDescription("Convert destination table columns to Buffer table structure");
                     query_plan.addStep(std::move(converting));
+
+                    if (read_destination_by_query && query_info.row_level_filter)
+                    {
+                        auto row_level_filter = std::make_unique<FilterStep>(
+                                query_plan.getCurrentHeader(),
+                                query_info.row_level_filter->actions.clone(),
+                                query_info.row_level_filter->column_name,
+                                query_info.row_level_filter->do_remove_column);
+                        row_level_filter->setStepDescription("Row-level security filter");
+                        query_plan.addStep(std::move(row_level_filter));
+                    }
+
+                    if (read_destination_by_query && query_info.prewhere_info)
+                    {
+                        auto prewhere = std::make_unique<FilterStep>(
+                                query_plan.getCurrentHeader(),
+                                query_info.prewhere_info->prewhere_actions.clone(),
+                                query_info.prewhere_info->prewhere_column_name,
+                                query_info.prewhere_info->remove_prewhere_column);
+                        prewhere->setStepDescription("Prewhere");
+                        query_plan.addStep(std::move(prewhere));
+                    }
                 }
             }
         }
