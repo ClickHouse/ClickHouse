@@ -616,6 +616,7 @@ def clean_test_database_and_topics(instance, cluster):
             raise Exception(f"Failed to delete topics {topics}")
         retries += 1
         time.sleep(0.5)
+        topics = get_topics_to_delete()
 
 
 KAFKA_TOPIC_OLD = "old_t"
