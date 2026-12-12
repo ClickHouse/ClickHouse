@@ -10,12 +10,15 @@
 #include <Common/StringUtils.h>
 #include <Common/setThreadName.h>
 #include <Common/typeid_cast.h>
+#include <Core/Defines.h>
 #include <Core/Protocol.h>
 #include <Core/Settings.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
 #include <Interpreters/Context.h>
 #include <Parsers/Lexer.h>
+#include <Parsers/ParserQuery.h>
+#include <Parsers/parseQuery.h>
 
 
 namespace DB
@@ -85,7 +88,9 @@ constexpr double NEXT_TOKEN_CONFIDENT_PROBABILITY = 0.8;
 /// Only the queries in ClickHouse SQL are selected (the `dialect` setting is unchanged or
 /// `clickhouse`): the model tokenizes the queries with the ClickHouse SQL `Lexer`, which does not
 /// recognize the literals of other dialects (e.g. it takes a double-quoted string of `kusto` for a
-/// quoted identifier), so the model would replay their values as predictions.
+/// quoted identifier), so the model would replay their values as predictions. Without logged
+/// settings, the dialect is unknown, so the client also drops the queries that do not parse as
+/// ClickHouse SQL (see `isClickHouseSQL`).
 ///
 /// The newest queries are selected, but returned oldest-first: the model weights its statistics
 /// by an internal timestamp that grows with every added query, so the newest query must be added
@@ -106,6 +111,32 @@ String getHistoryQuery()
         AI_AGENT_LOG_COMMENT,
         AI_AGENT_QUERY_ID_PREFIX,
         QUERY_HISTORY_LIMIT);
+}
+
+/// Whether a query of the history is in ClickHouse SQL. The filter on the logged `dialect` in the
+/// query of the history is not enough: the settings of a query are not logged with
+/// `log_query_settings = 0`, and then a query of e.g. `kusto` looks like one in ClickHouse SQL.
+/// A query that finished successfully in ClickHouse SQL parses as ClickHouse SQL again, while the
+/// queries of other dialects (e.g. `print "literal"` of `kusto`) generally do not.
+bool isClickHouseSQL(const String & query)
+{
+    const char * begin = query.data();
+    const char * end = query.data() + query.size();
+    ParserQuery parser(end, /*allow_settings_after_format_in_insert_=*/ true);
+    String error_message;
+    return tryParseQuery(
+               parser,
+               begin,
+               end,
+               error_message,
+               /*hilite=*/ false,
+               "query of the history",
+               /*allow_multi_statements=*/ false,
+               /*max_query_size=*/ 0,
+               DBMS_DEFAULT_MAX_PARSER_DEPTH,
+               DBMS_DEFAULT_MAX_PARSER_BACKTRACKS,
+               /*skip_insignificant=*/ true)
+        != nullptr;
 }
 
 /// The history is unavailable for a reason that needs no message: the model stays empty and still
@@ -290,7 +321,11 @@ void Autocomplete::fetch(
                 const size_t rows = block.rows();
                 history.reserve(history.size() + rows);
                 for (size_t i = 0; i < rows; ++i)
-                    history.emplace_back(column.getDataAt(i));
+                {
+                    String query{column.getDataAt(i)};
+                    if (isClickHouseSQL(query))
+                        history.push_back(std::move(query));
+                }
                 continue;
             }
 

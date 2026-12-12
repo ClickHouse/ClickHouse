@@ -1,0 +1,84 @@
+#!/usr/bin/expect -f
+# Tags: no-fasttest
+# Tag no-fasttest: requires the `kusto` dialect
+
+# The predictive autocomplete model (`--autocomplete_model`) is seeded only from the queries of the history that are
+# in ClickHouse SQL. The query of the history filters on the logged `dialect` setting, but with
+# `log_query_settings = 0` no settings are logged, so a query of `kusto` would pass that filter, and the value of its
+# double-quoted string literal (a quoted identifier for the ClickHouse SQL lexer) would be replayed as a hint.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+set user "user_06156_$env(CLICKHOUSE_DATABASE)"
+
+log_user 0
+set timeout 60
+match_max 100000
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+# Runs queries with a client that is not interactive: it sends nothing but these queries.
+proc run_queries {options queries} {
+    global basedir
+    exec bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT $options --query '$queries'" > /dev/null
+}
+
+run_queries "" "DROP USER IF EXISTS $user; CREATE USER $user IDENTIFIED WITH no_password;"
+
+# The history of the user: a query of `kusto` without logged settings, and a query in ClickHouse SQL.
+run_queries "--user $user --dialect kusto --enable_kusto_dialect 1 --log_query_settings 0" {print "review_literal_06156"}
+run_queries "--user $user --dialect kusto --enable_kusto_dialect 1 --log_query_settings 0" {print "review_literal_06156"}
+run_queries "--user $user" "SELECT toTypeName(1) AS seeded_alias"
+run_queries "" "SYSTEM FLUSH LOGS query_log"
+
+exec bash -c "rm -f $history_file"
+spawn bash -c "stty rows 24 columns 200 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT --user $user --progress-table off --progress no --history_file=$history_file --autocomplete_model 1"
+expect ":) "
+
+# The model is built in the background, and it predicts nothing before that, so the line is typed again
+# until its hint from the history is shown: `toTypeName` in the color of the hints, right after the cursor.
+set attempts 0
+while {1} {
+    send -- "SELECT "
+    expect {
+        -timeout 1
+        -re {\e\[0;90mtoTypeName} { break }
+        timeout {
+            incr attempts
+            if {$attempts > 120} { exit 1 }
+            send -- "\003"
+            expect ":) "
+        }
+    }
+}
+send -- "\003"
+expect ":) "
+
+# The model is ready. The query of `kusto` is not learned, so the literal is not predicted after `print`.
+send -- "print "
+expect {
+    -timeout 3
+    -re {review_literal_06156} { exit 1 }
+    timeout {}
+}
+send -- "\003"
+expect ":) "
+
+send -- "\004"
+expect eof
+wait
+
+run_queries "" "DROP USER IF EXISTS $user;"
+
+exec bash -c "rm -f $history_file"
