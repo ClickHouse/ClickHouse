@@ -57,6 +57,7 @@ echo "no grant, nonmatching glob: $(probe "$u0" "SELECT * FROM file('$no_match')
 echo "no grant, array: $(probe "$u0" "SELECT * FROM file(['/etc/pas*'])")"
 echo "no grant, directory: $(probe "$u0" "SELECT * FROM file('/etc')")"
 echo "no grant, url: $(probe "$u0" "SELECT * FROM url('file:///etc/pas*')")"
+echo "no grant, fileCluster: $(probe "$u0" "SELECT * FROM fileCluster('test_shard_localhost', '/etc/pas*')")"
 echo "no grant, describe: $(probe "$u0" "DESCRIBE TABLE file('/etc/pas*')")"
 echo "no grant, insert: $(probe "$u0" "INSERT INTO FUNCTION file('/etc/pas*', 'CSV', 'x UInt8') SELECT 1")"
 echo "filtered grant, matching glob: $(probe "$uf" "SELECT * FROM file('/etc/pas*')")"
