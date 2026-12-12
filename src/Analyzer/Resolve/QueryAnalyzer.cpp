@@ -7814,11 +7814,9 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     /// Get the view's inner query AST.
     const auto & storage_snapshot = table_node->getStorageSnapshot();
 
-    /// Inlining would make a sealed view transparent to all optimizations.
-    if (view->isSealed(*storage_snapshot->metadata, scope.context))
-        return;
-
     /// An inlined `DEFINER` / `NONE` body could be shipped to parallel replicas, and its own query context would have no owner.
+    /// Inlining would also make a sealed view transparent to all optimizations, and only such views can be sealed
+    /// (see `StorageView::isSealed`).
     const auto & view_metadata = *storage_snapshot->metadata;
     if (view_metadata.sql_security_type == SQLSecurityType::DEFINER || view_metadata.sql_security_type == SQLSecurityType::NONE)
         return;

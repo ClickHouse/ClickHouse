@@ -407,7 +407,8 @@ IMPLEMENT_SETTING_ENUM(SQLSecurityType, ErrorCodes::BAD_ARGUMENTS,
 
 IMPLEMENT_SETTING_ENUM(SQLSecurityViewIsolation, ErrorCodes::BAD_ARGUMENTS,
     {{"opaque", SQLSecurityViewIsolation::OPAQUE},
-     {"key_lookup", SQLSecurityViewIsolation::KEY_LOOKUP}})
+     {"key_lookup", SQLSecurityViewIsolation::KEY_LOOKUP},
+     {"transparent", SQLSecurityViewIsolation::TRANSPARENT}})
 
 IMPLEMENT_SETTING_ENUM(
     GroupArrayActionWhenLimitReached,

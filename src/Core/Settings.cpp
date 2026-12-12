@@ -10645,6 +10645,11 @@ Possible values:
 
 - `opaque`: ClickHouse reads the whole view, then applies your query's conditions to the result.
 - `key_lookup`: ClickHouse pushes conditions of the form `column = constant` or `column IN (constants)` into the view, if `column` is in the primary key or partition key of the underlying `MergeTree` table.
+- `transparent`: the view is read as before 26.10: your query's conditions, `ORDER BY ... LIMIT`, and other optimizations reach into the view, and `EXPLAIN` shows its plan. This is the value with `compatibility` set to a version before 26.10, so a server that pins `compatibility` keeps the performance it had before the upgrade.
+
+<Warning>
+With `transparent`, an expression in your query's conditions can be evaluated on the rows the view hides, and reveal them, for example through an exception message. Don't use it for views that hide rows from users who can write their own queries.
+</Warning>
 
 With `opaque`, `max_rows_to_read` and `max_bytes_to_read` count everything the view reads. Expressions in the view are also computed for rows your query would filter out, so a `CAST` of `NULL` to a non-`Nullable` type can fail.
 
@@ -10654,7 +10659,7 @@ With `opaque`, `max_rows_to_read` and `max_bytes_to_read` count everything the v
 `key_lookup` trades isolation for performance. A user can compare how much data their queries read to learn whether hidden rows contain a given key value. Don't use it if your key values are confidential.
 </Warning>
 
-Set this in the definer's settings. For a `SQL SECURITY NONE` view, set it in the default profile, or in the profile named by the `system_profile` server setting if it is set. The reader's value is ignored.
+Set this in the definer's settings. For a `SQL SECURITY NONE` view, set it in the default profile, or in the profile named by the `system_profile` server setting if it is set. The reader's value is ignored, and so is the reader's `compatibility`: only the `compatibility` of the definer's settings (or of the profile for a `SQL SECURITY NONE` view) selects `transparent`. A value set explicitly there wins over `compatibility`: with `compatibility = '26.8'` and `sql_security_view_isolation = 'opaque'`, the views stay sealed.
 
 ### Which views hide rows
 
@@ -10667,8 +10672,11 @@ Since 26.10, ClickHouse treats every normal `DEFINER` or `NONE` view as hiding r
 Since 26.10.5, a `DEFINER` view is also not treated as hiding rows when the definer queries it directly, with exactly their default roles, in an initial query (not one sent from another server), and with no row policy on the view and no authentication-method `GRANTS` limit.
 
 `SQL SECURITY INVOKER` views are never read this way, but the reader needs `SELECT` on the underlying tables.
+
+With `transparent`, no view is treated as hiding rows.
 )", 0, \
-        {"26.12", "opaque", "opaque", "New setting"}) \
+        {"26.12", "opaque", "opaque", "Added the value `transparent`, which reads the views as before 26.10. The setting itself is available since 26.10.26 and 26.11.14."}, \
+        {"26.10", "transparent", "opaque", "Views with `SQL SECURITY DEFINER` or `NONE` that hide rows are sealed since 26.10. With `compatibility` before 26.10 they are read as before, so that existing deployments keep their performance."}) \
     DECLARE(Bool, distributed_index_analysis, false, R"(
 Index analysis will be distributed across replicas.
 Beneficial for shared storage and huge amount of data in cluster.

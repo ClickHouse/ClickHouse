@@ -15,4 +15,5 @@ enum class SQLSecurityViewIsolation : uint8_t
 {
     OPAQUE, /// Nothing: the view is read in full.
     KEY_LOOKUP, /// The conditions `column = constant` and `column IN (constants)` on the key columns of its table.
+    TRANSPARENT, /// Everything, as before 26.10: the view is not sealed, and the query's conditions and optimizations reach into it.
 };
