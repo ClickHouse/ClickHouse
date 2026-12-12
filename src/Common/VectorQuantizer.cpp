@@ -670,11 +670,11 @@ void VectorQuantizer::encode(Encoder & encoder, const float * vec, char * dst)
             /// Scale the rotated vector so each kept coordinate is ~N(0, 1): unit-normalize the rotated vector (each of
             /// its `dimensions` coordinates then has variance 1/dimensions) and multiply by sqrt(dimensions). Lloyd-Max
             /// is the MSE-optimal scalar quantizer for that standard-normal coordinate distribution.
-            const float scale = (rnorm_sq > 0.0)
-                ? static_cast<float>(std::sqrt(static_cast<double>(dimensions) / rnorm_sq))
-                : 0.0f;
+            const double scale = (rnorm_sq > 0.0)
+                ? std::sqrt(static_cast<double>(dimensions) / rnorm_sq)
+                : 0.0;
             for (size_t i = 0; i < dimensions; ++i)
-                dst[i] = static_cast<char>(LloydMax::quantize(encoder.work[i] * scale));
+                dst[i] = static_cast<char>(LloydMax::quantize(static_cast<float>(static_cast<double>(encoder.work[i]) * scale)));
             std::memcpy(dst + dimensions, &norm, sizeof(float));
             return;
         }
@@ -770,10 +770,10 @@ VectorQuantizer::QueryPtr VectorQuantizer::prepareQuery(std::string_view method,
             double rnorm_sq = 0.0;
             for (size_t i = 0; i < dimensions; ++i)
                 rnorm_sq += static_cast<double>(work[i]) * static_cast<double>(work[i]);
-            const float inv_rnorm = (rnorm_sq > 0.0) ? static_cast<float>(1.0 / std::sqrt(rnorm_sq)) : 0.0f;
+            const double inv_rnorm = (rnorm_sq > 0.0) ? 1.0 / std::sqrt(rnorm_sq) : 0.0;
             query->int8.q_dir.resize(dimensions);
             for (size_t i = 0; i < dimensions; ++i)
-                query->int8.q_dir[i] = work[i] * inv_rnorm;
+                query->int8.q_dir[i] = static_cast<float>(static_cast<double>(work[i]) * inv_rnorm);
             query->int8.inv_sqrt_d = (dimensions > 0) ? static_cast<float>(1.0 / std::sqrt(static_cast<double>(dimensions))) : 0.0f;
             query->int8.is_l2 = is_l2;
             query->int8.q_norm = ref_norm;
