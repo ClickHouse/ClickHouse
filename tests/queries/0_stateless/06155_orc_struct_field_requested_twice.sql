@@ -29,3 +29,11 @@ SELECT * FROM file(currentDatabase() || '_06155_n.orc', ORC, 'id UInt64, `d.null
 SELECT * FROM file(currentDatabase() || '_06155_n.orc', ORC, 'id UInt64, `s.t` Tuple(`Null` UInt8), `s.t.null` UInt8') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1;
 SELECT * FROM file(currentDatabase() || '_06155_n.orc', ORC, 'id UInt64, `s.x` Tuple(y Tuple(`Null` UInt8)), `s.x.y.null` UInt8') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1;
 SELECT * FROM file(currentDatabase() || '_06155_n.orc', ORC, 'id UInt64, `s.l` Array(Tuple(`Null` UInt8)), `s.l.null` Array(UInt8)') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+
+-- A whole field that is not a struct, next to its null map.
+INSERT INTO FUNCTION file(currentDatabase() || '_06155_p.orc', ORC) SELECT tuple(toDateTime64('2300-01-01 00:00:00.123', 3, 'UTC'))::Tuple(p DateTime64(3, 'UTC')) AS s;
+SELECT * FROM file(currentDatabase() || '_06155_p.orc', ORC, '`s.p` Nullable(DateTime64(3, \'UTC\')), `s.p.null` UInt8');
+
+-- A field with a dot in its name, next to the field that its name starts with.
+INSERT INTO FUNCTION file(currentDatabase() || '_06155_d.orc', ORC) SELECT tuple(1, tuple(101))::Tuple(`a.b` UInt32, a Tuple(b UInt32)) AS c0;
+SELECT * FROM file(currentDatabase() || '_06155_d.orc', ORC, '`c0.a.b` UInt32, `c0.a` Tuple(b UInt32)');

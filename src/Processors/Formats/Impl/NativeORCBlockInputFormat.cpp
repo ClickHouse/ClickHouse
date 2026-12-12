@@ -3845,8 +3845,8 @@ static std::pair<String, String> splitStructElementName(const String & path, con
 }
 
 /// The ORC type that the hint of the subcolumn `subpath` of the column `path` reaches, through struct fields and list
-/// elements, and whether the subcolumn is the null map of that type. nullptr for a size, a name that is not a field, or
-/// a path below a map or a union.
+/// elements, and whether the subcolumn is the null map of that struct. nullptr for a size, a name that is not a field,
+/// a path that a field with a dot in its name can take, or a path below a map, a union or a primitive.
 static const ORC::Type * findHintedSubcolumnORCType(
     const String & path, const ORC::Type * orc_type, const String & subpath, bool ignore_case, ORCFieldIdsCache & cache,
     bool & null_map)
@@ -3855,6 +3855,17 @@ static const ORC::Type * findHintedSubcolumnORCType(
         return orc_type;
     if (orc_type->getKind() == ORC::LIST)
         return findHintedSubcolumnORCType(path + ".element", orc_type->getSubtype(0), subpath, ignore_case, cache, null_map);
+    if (orc_type->getKind() != ORC::STRUCT)
+        return nullptr;
+    /// A field with a dot in its name can be the one that the subpath selects, which the hint can not name.
+    for (size_t i = 0; i < orc_type->getSubtypeCount(); ++i)
+    {
+        const auto & field_name = orc_type->getFieldName(i);
+        if (field_name.contains('.')
+            && (subpath.size() == field_name.size() || (subpath.size() > field_name.size() && subpath[field_name.size()] == '.'))
+            && (ignore_case ? boost::istarts_with(subpath, field_name) : subpath.starts_with(field_name)))
+            return nullptr;
+    }
     auto [name, rest] = splitStructElementName(path, subpath, nullptr);
     if (name == "null")
     {
