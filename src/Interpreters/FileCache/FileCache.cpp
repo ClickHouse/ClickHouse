@@ -590,7 +590,22 @@ void FileCache::initialize()
 
         if (load_metadata_asynchronously)
         {
-            load_metadata_main_thread = std::make_unique<ThreadFromGlobalPool>([this, need_to_load_metadata] { initializeImpl(need_to_load_metadata); });
+            load_metadata_main_thread = std::make_unique<ThreadFromGlobalPool>([this, need_to_load_metadata]
+            {
+                try
+                {
+                    initializeImpl(need_to_load_metadata);
+                }
+                catch (...)
+                {
+                    std::lock_guard lock(init_mutex);
+                    if (!init_exception)
+                    {
+                        init_exception = std::current_exception();
+                        tryLogCurrentException(__PRETTY_FUNCTION__);
+                    }
+                }
+            });
         }
         else
         {

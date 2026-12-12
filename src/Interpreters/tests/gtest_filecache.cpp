@@ -89,6 +89,7 @@ namespace ProfileEvents
     extern const Event FilesystemCacheEvictionReusedIterator;
     extern const Event FilesystemCacheSkippedBusyPriorityLock;
     extern const Event ExternalProcessingFilesFallbackFromCache;
+    extern const Event FilesystemCacheLoadMetadataMicroseconds;
 }
 
 using namespace std::chrono_literals;
@@ -114,6 +115,7 @@ namespace DB::ErrorCodes
 {
     extern const int FILECACHE_ACCESS_DENIED;
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int CANNOT_SCHEDULE_TASK;
 }
 namespace DB::FileCacheSetting
 {
@@ -6210,6 +6212,63 @@ TEST_F(FileCacheTest, FailedLoadDoesNotLeaveEmptyKeyDirectoriesInCleanupQueue)
     cache.reset();
     for (const auto & directory : empty_key_directories)
         ASSERT_FALSE(fs::exists(directory)) << directory;
+}
+
+TEST_F(FileCacheTest, FailedAsynchronousLoadDoesNotLeakIntoGlobalThreadPool)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    /// A directory which is not empty and not named by a key fails the load.
+    const auto bad_directory = getKeyDirectory(FileCacheKey::fromPath("key")).parent_path() / "not_a_key";
+    fs::create_directories(bad_directory);
+    std::ofstream(bad_directory / "0").close();
+
+    /// Take an error which an earlier test may have left in the global thread pool.
+    {
+        CannotAllocateThreadFaultInjector::setFaultProbability(1.0);
+        SCOPE_EXIT({ CannotAllocateThreadFaultInjector::setFaultProbability(0.0); });
+        try
+        {
+            ThreadFromGlobalPool([] {}).join();
+        }
+        catch (...) // NOLINT(bugprone-empty-catch) Ok: only the error of the failed load below is checked
+        {
+        }
+    }
+
+    auto settings = getSettingsForLoadTests(/* max_size */ 1000);
+    settings[FileCacheSetting::load_metadata_asynchronously] = true;
+    const auto load_metadata_microseconds_before = ProfileEvents::global_counters[ProfileEvents::FilesystemCacheLoadMetadataMicroseconds];
+    {
+        auto cache = DB::FileCache("FailedAsynchronousLoad", settings);
+        cache.initialize();
+
+        /// The cache shutdown stops the load, so it must fail before the cache is destroyed.
+        Stopwatch watch;
+        while (ProfileEvents::global_counters[ProfileEvents::FilesystemCacheLoadMetadataMicroseconds] == load_metadata_microseconds_before)
+        {
+            ASSERT_LT(watch.elapsedSeconds(), 60) << "The metadata load did not finish";
+            sleepForMilliseconds(10);
+        }
+        ASSERT_THROW(cache.getEvictionPolicyType(), DB::Exception);
+    }
+
+    /// The pool worker keeps the error of a finished job only after `join` returns.
+    sleepForMilliseconds(100);
+
+    /// A thread which fails to start must report its own error and not the one of the failed load.
+    CannotAllocateThreadFaultInjector::setFaultProbability(1.0);
+    SCOPE_EXIT({ CannotAllocateThreadFaultInjector::setFaultProbability(0.0); });
+    try
+    {
+        ThreadFromGlobalPool([] {}).join();
+        FAIL() << "Expected CANNOT_SCHEDULE_TASK";
+    }
+    catch (const DB::Exception & e)
+    {
+        ASSERT_EQ(e.code(), DB::ErrorCodes::CANNOT_SCHEDULE_TASK) << e.displayText();
+    }
 }
 
 TEST_F(FileCacheTest, LoadMetadataCountsKeysWithoutFileSegments)
