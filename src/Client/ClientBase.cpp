@@ -2979,7 +2979,16 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
 
     /// Process the query that requires transferring data blocks to the server.
     const auto & parsed_insert_query = parsed_query->as<ASTInsertQuery &>();
-    if ((!parsed_insert_query.data && !parsed_insert_query.infile) && (is_interactive || (!stdin_is_a_tty && !isStdinNotEmptyAndValid(*std_in))))
+    ASTPtr input_function;
+    if (parsed_insert_query.select)
+        parsed_insert_query.tryFindInputFunction(input_function);
+
+    /// In clickhouse-local, `--file` is the data source of the `input` function instead of stdin.
+    const auto table_file = getClientConfiguration().getString("table-file", "-");
+    const bool input_reads_table_file = input_function && table_file != "-" && table_file != "stdin";
+
+    if (!parsed_insert_query.data && !parsed_insert_query.infile && !input_reads_table_file
+        && (is_interactive || (!stdin_is_a_tty && !isStdinNotEmptyAndValid(*std_in))))
     {
         const auto & settings = client_context->getSettingsRef();
         if (settings[Setting::throw_if_no_data_to_insert])
@@ -3029,9 +3038,6 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
 
         /// The server sends its `session_timezone` with the structure of the data it reads through `input`
         /// (also for RETURNING); it must be applied before the data is parsed in other threads.
-        ASTPtr input_function;
-        if (parsed_insert_query.select)
-            parsed_insert_query.tryFindInputFunction(input_function);
         const bool wait_for_timezone_update = (input_function || parsed_insert_query.returning)
             && connection->getConnectionType() != IServerConnection::Type::LOCAL
             && connection->getServerRevision(connection_parameters.timeouts) >= DBMS_MIN_PROTOCOL_VERSION_WITH_TIMEZONE_UPDATES;
