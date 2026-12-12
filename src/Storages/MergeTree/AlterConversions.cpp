@@ -381,7 +381,8 @@ bool AlterConversions::isColumnDropped(const std::string & name, bool share_nest
 
     /// Check if the parent nested column was dropped (e.g. DROP COLUMN `n` should match `n.s`, `n.d`, etc.)
     auto nested_prefix_end = name.find('.');
-    if (nested_prefix_end != std::string::npos && dropped_columns.contains(name.substr(0, nested_prefix_end)))
+    if (nested_prefix_end != std::string::npos && nested_prefix_end + 1 < name.size()
+        && dropped_columns.contains(name.substr(0, nested_prefix_end)))
         return true;
 
     return false;

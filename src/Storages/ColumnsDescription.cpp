@@ -391,6 +391,30 @@ static auto getNameRange(const ColumnsDescription::ColumnsContainer & columns, c
     return std::make_pair(begin, end);
 }
 
+/// The column `name`, or the Nested group `name`: the columns `name.x` of the first run of `name.*` and the arrays
+/// `name.x` declared after it, which share the group's offsets wherever they are (`name.` is never a member).
+static VectorWithMemoryTracking<ColumnsDescription::ColumnsContainer::const_iterator> getColumnOrNestedGroup(
+    const ColumnsDescription::ColumnsContainer & columns, const String & name)
+{
+    auto [begin, end] = getNameRange(columns, name);
+    VectorWithMemoryTracking<ColumnsDescription::ColumnsContainer::const_iterator> group;
+    if (begin != end && begin->name == name)
+    {
+        group.push_back(begin);
+        return group;
+    }
+
+    const String name_with_dot = name + ".";
+    bool in_run = true;
+    for (auto it = begin; it != columns.end(); ++it)
+    {
+        in_run = in_run && it != end;
+        if (it->name.size() > name_with_dot.size() && startsWith(it->name, name_with_dot) && (in_run || isArray(it->type)))
+            group.push_back(it);
+    }
+    return group;
+}
+
 void attachQuantizeSerializationIfNeeded(ColumnDescription & column)
 {
     auto params = tryExtractQuantizedCodecParams(column.codec);
@@ -479,16 +503,14 @@ void ColumnsDescription::addIfNotExists(ColumnDescription column)
 
 void ColumnsDescription::remove(const String & column_name)
 {
-    auto range = getNameRange(columns, column_name);
-    if (range.first == range.second)
-    {
+    auto group = getColumnOrNestedGroup(columns, column_name);
+    if (group.empty())
         throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE, "There is no column {} in table{}", column_name, getHintsMessage(column_name));
-    }
 
-    for (auto list_it = range.first; list_it != range.second;)
+    for (const auto & it : group)
     {
-        removeSubcolumns(list_it->name);
-        list_it = columns.get<0>().erase(list_it);
+        removeSubcolumns(it->name);
+        columns.get<0>().erase(it);
     }
     invalidateGetCache();
 }
@@ -674,9 +696,8 @@ NamesAndTypesList ColumnsDescription::getSubcolumns(const String & name_in_stora
 
 NamesAndTypesList ColumnsDescription::getNested(const String & column_name) const
 {
-    auto range = getNameRange(columns, column_name);
     NamesAndTypesList nested;
-    for (auto & it = range.first; it != range.second; ++it)
+    for (const auto & it : getColumnOrNestedGroup(columns, column_name))
         nested.emplace_back(it->name, it->type);
     return nested;
 }
@@ -824,8 +845,8 @@ bool ColumnsDescription::has(const String & column_name) const
 
 bool ColumnsDescription::hasNested(const String & column_name) const
 {
-    auto range = getNameRange(columns, column_name);
-    return range.first != range.second && range.first->name.length() > column_name.length();
+    auto group = getColumnOrNestedGroup(columns, column_name);
+    return !group.empty() && group.front()->name != column_name;
 }
 
 bool ColumnsDescription::hasSubcolumn(GetColumnsOptions::Kind kind, const String & column_name) const
@@ -1073,9 +1094,8 @@ bool ColumnsDescription::hasColumnOrSubcolumn(GetColumnsOptions::Kind kind, cons
 
 bool ColumnsDescription::hasColumnOrNested(GetColumnsOptions::Kind kind, const String & column_name) const
 {
-    auto range = getNameRange(columns, column_name);
-    return range.first != range.second &&
-        defaultKindToGetKind(range.first->default_desc.kind) & kind;
+    return std::ranges::any_of(getColumnOrNestedGroup(columns, column_name),
+        [&](const auto & it) { return defaultKindToGetKind(it->default_desc.kind) & kind; });
 }
 
 bool ColumnsDescription::hasDefaults() const
