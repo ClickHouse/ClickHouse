@@ -1,7 +1,9 @@
 #pragma once
 
+#include <chrono>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string_view>
 
 #include <Poco/Net/HTTPClientSession.h>
@@ -72,6 +74,9 @@ HTTPSessionPtr makeHTTPSession(
     UInt64 * connect_time = nullptr,
     HTTPConnectionTransport transport = HTTPConnectionTransport::FiberUnaware,
     std::optional<std::chrono::steady_clock::time_point> deadline = {}
+#if USE_SSL
+    , Poco::Net::Context::Ptr client_tls_context = nullptr
+#endif
 );
 
 bool isRedirect(Poco::Net::HTTPResponse::HTTPStatus status);
