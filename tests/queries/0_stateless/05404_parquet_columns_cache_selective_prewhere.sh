@@ -15,10 +15,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet"
 FILE_PATH="${USER_FILES_PATH}/${FILE}"
 
-# One row group with a payload column of about 32 MiB.
+# One row group with a payload column of about 20 MiB: the cache of the tests has room for an entry of 25 MiB.
 $CLICKHOUSE_CLIENT -q "
     INSERT INTO FUNCTION file('${FILE}', Parquet)
-    SELECT number AS id, leftPad(toString(number), 2048, 'x') AS s FROM numbers(16384)
+    SELECT number AS id, leftPad(toString(number), 1280, 'x') AS s FROM numbers(16384)
     SETTINGS output_format_parquet_row_group_size = 16384, engine_file_truncate_on_insert = 1"
 # Only a file that has not been modified for a few seconds is cached.
 touch -d "1 minute ago" "${FILE_PATH}"

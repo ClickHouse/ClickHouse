@@ -678,6 +678,12 @@ ChunkAndProgress MergeTreeSelectProcessor::read()
                         data_part_info->getIndexGranularity().hasFinalMark());
                 }
 
+                /// The granules that the readers copied for the columns cache are written now: the
+                /// readers go away with the task unless the next task reads the same part, and a range
+                /// that later `PREWHERE` steps read only in part is not read to its end.
+                if (task)
+                    task->finishColumnsCacheWrites();
+
                 task = algorithm->getNewTask(*pool, task.get());
             }
 
@@ -715,6 +721,12 @@ ChunkAndProgress MergeTreeSelectProcessor::read()
     }
 
     return {Chunk(), 0, 0, true, {}};
+}
+
+void MergeTreeSelectProcessor::finishColumnsCacheWrites()
+{
+    if (task)
+        task->finishColumnsCacheWrites();
 }
 
 /// Cancels all internal operations for this select processor, including cancelling any ongoing index reads.
