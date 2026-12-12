@@ -31,6 +31,7 @@ namespace ProfileEvents
 {
     extern const Event SelectivityEstimatorInSetNotBuilt;
     extern const Event SelectivityEstimatorInSetEstimatedFromSize;
+    extern const Event SelectivityEstimatorMergedStatistics;
 }
 
 namespace DB
@@ -728,10 +729,12 @@ void ConditionSelectivityEstimatorBuilder::addStatistics(const String & column_n
     {
         column_estimator.stats = column_stats->cloneEmpty();
         column_estimator.stats->merge(column_stats);
+        ProfileEvents::increment(ProfileEvents::SelectivityEstimatorMergedStatistics);
     }
     else if (column_estimator.stats->structureEquals(*column_stats))
     {
         column_estimator.stats->merge(column_stats);
+        ProfileEvents::increment(ProfileEvents::SelectivityEstimatorMergedStatistics);
     }
     /// else: incompatible statistics (e.g. a concurrent ALTER changed the column type,
     /// shifting the aggregate-function state layout). Skip this part's statistics so the
