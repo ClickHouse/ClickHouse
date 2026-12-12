@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/types.h>
 
 #include <Core/Settings.h>
@@ -60,7 +61,7 @@ static bool isMerge(int argc, const char * const * argv)
 
 static std::string getFormatNameFromEnv()
 {
-    if (char * name = std::getenv("FORMAT_NAME"))
+    if (const char * name = clickhouseGetEnv("FORMAT_NAME"))
         return std::string(name);
 
     return "";
