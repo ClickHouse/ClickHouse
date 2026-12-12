@@ -1,0 +1,142 @@
+-- A `Nullable` or `LowCardinality(Nullable)` key whose exact set overflows gets a Bloom filter over its nested values,
+-- or a dense bitset for a (U)Int8 or (U)Int16 key.
+-- The result of every query does not depend on the filter, NULL probe rows never pass it, and NULL build rows add nothing.
+-- The corner cases are in `05857_join_runtime_filter_nullable_key_corner_cases`.
+
+-- `EXPLAIN ANALYZE` rejects distributed plans, and the profile events need the filter in the initial query.
+SET enable_parallel_replicas = 0;
+SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, join_runtime_filter_from_fixed_hash_table = 0;
+SET join_runtime_bloom_filter_bytes = 524288;
+SET join_algorithm = 'hash', query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0;
+SET allow_suspicious_low_cardinality_types = 1;
+
+{#- Every key column is computed from the key `k`; the strings map 0, the nested value of a NULL, to ''. #}
+{% set columns = [
+    ('int64', 'Nullable(Int64)', 'k'),
+    ('int32', 'Nullable(Int32)', 'k'),
+    ('int8', 'Nullable(Int8)', 'k % 100'),
+    ('uint16', 'Nullable(UInt16)', 'k'),
+    ('uint128', 'Nullable(UInt128)', 'k'),
+    ('float64', 'Nullable(Float64)', 'multiIf(k = 0, zero, k = 31, nan, k)'),
+    ('decimal', 'Nullable(Decimal(15, 2))', 'k'),
+    ('decimal76', 'Nullable(Decimal(76, 2))', 'k'),
+    ('string', 'Nullable(String)', "if(k = 0, '', toString(k))"),
+    ('plain_string', 'String', 'toString(assumeNotNull(k))'),
+    ('fixed_string', 'Nullable(FixedString(8))', 'toString(k)'),
+    ('date32', 'Nullable(Date32)', 'k'),
+    ('datetime64', "Nullable(DateTime64(3, 'UTC'))", 'k'),
+    ('uuid', 'Nullable(UUID)', "concat('00000000-0000-0000-0000-', leftPad(toString(k), 12, '0'))"),
+    ('ipv6', 'Nullable(IPv6)', "concat('::', toString(k))"),
+    ('enum8', "Nullable(Enum8('a' = 0, 'b' = 1, 'c' = 2))", 'k % 3'),
+    ('bool', 'Nullable(Bool)', 'k % 2'),
+    ('lc_string', 'LowCardinality(Nullable(String))', "if(k = 0, '', toString(k))"),
+    ('lc_fixed_string', 'LowCardinality(Nullable(FixedString(8)))', 'toString(k)'),
+    ('lc_int32', 'LowCardinality(Nullable(Int32))', 'k'),
+] %}
+{% macro insert(table, rows) -%}
+INSERT INTO {{ table }} SELECT id{% for _, _, value in columns %}, {{ value }}{% endfor %} FROM ({{ rows }});
+{%- endmacro %}
+
+CREATE TABLE probe (id UInt64{% for name, type, _ in columns %}, {{ name }} {{ type }}{% endfor %}) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE probe_only_nulls AS probe;
+CREATE TABLE build AS probe;
+CREATE TABLE results (batch String, query String, variant String, rows UInt64, checksum UInt64) ENGINE = Memory;
+CREATE TABLE events (log_comment String, ProfileEvents Map(String, UInt64)) ENGINE = Memory;
+
+-- The probe side has the keys 0 to 999, a NULL in every tenth row, and the float key -0 and NaN.
+{{ insert('probe', 'SELECT number + 1 AS id, if(number % 10 = 3, NULL, number) AS k, -0. AS zero FROM numbers(1000)') }}
+INSERT INTO probe_only_nulls (id) SELECT number + 1 FROM numbers(1000);
+
+-- The build side has the keys 0, 31, 62, ... in two parts, a NULL in every fifth row, and the float key +0 and NaN.
+SYSTEM STOP MERGES build;
+{{ insert('build', 'SELECT number + 1 AS id, if(number % 5 = 2, NULL, number * 31) AS k, 0. AS zero FROM numbers(20)') }}
+{{ insert('build', 'SELECT number + 1 AS id, if(number % 5 = 2, NULL, number * 31) AS k, 0. AS zero FROM numbers(20, 20)') }}
+
+{#- The joins that build a runtime filter, with the columns of their result that do not depend on the order of rows. #}
+{% set joins = {
+    'INNER JOIN': 'p.id, b.id',
+    'RIGHT JOIN': 'p.id, b.id',
+    'LEFT SEMI JOIN': 'p.id',
+    'RIGHT SEMI JOIN': 'b.id',
+    'LEFT ANTI JOIN': 'p.id',
+    'RIGHT ANTI JOIN': 'b.id',
+} %}
+{#- The (probe column, build column) of a key: the key types, and the mixed types that need a cast. #}
+{% set keys = [('int64', 'int64'), ('decimal', 'decimal'), ('string', 'string'), ('lc_string', 'lc_string'),
+    ('int32', 'int64'), ('lc_string', 'plain_string')] %}
+{% set types = [('int8', 'int8'), ('uint16', 'uint16'), ('uint128', 'uint128'), ('float64', 'float64'),
+    ('decimal76', 'decimal76'), ('fixed_string', 'fixed_string'), ('fixed_string', 'string'), ('date32', 'date32'),
+    ('datetime64', 'datetime64'), ('uuid', 'uuid'), ('ipv6', 'ipv6'), ('enum8', 'enum8'), ('bool', 'bool'),
+    ('lc_fixed_string', 'lc_fixed_string'), ('lc_int32', 'lc_int32')] %}
+{#- A batch is one query with a UNION ALL branch per case: (name, cases). #}
+{% set batches = [
+    ('keys', product(joins, keys) | list),
+    ('types', product(['INNER JOIN'], types) | list),
+] %}
+{% set variants = {
+    'bloom filter': 'join_runtime_filter_exact_values_limit = 1',
+    'exact set': 'join_runtime_filter_exact_values_limit = 10000',
+    'no filter': 'enable_join_runtime_filters = 0',
+} %}
+
+{% for variant, variant_settings in variants.items() %}
+{% for batch, cases in batches %}
+INSERT INTO results
+{% for join, (probe_key, build_key) in cases %}
+{{ 'UNION ALL ' if not loop.first }}SELECT '{{ batch }}', '{{ join }} ON p.{{ probe_key }} = b.{{ build_key }}', '{{ variant }}',
+    count(), sum(cityHash64({{ joins[join] }}))
+FROM probe AS p {{ join }} build AS b ON p.{{ probe_key }} = b.{{ build_key }}
+{% endfor %}
+SETTINGS {{ variant_settings }}, log_comment = 'batch {{ batch }}, {{ variant }}';
+{% endfor %}
+{% endfor %}
+
+-- No result depends on the runtime filter.
+SELECT variant, count() AS cases, countIf(rows > 0) AS cases_with_rows FROM results GROUP BY variant ORDER BY variant;
+SELECT 'depends on the filter', batch, query FROM results GROUP BY batch, query HAVING uniqExact(rows, checksum) > 1 ORDER BY ALL;
+
+-- Every key gets a Bloom filter once its exact set overflows, a (U)Int8 or (U)Int16 key a dense bitset.
+{% for probe_key, build_key in keys + types %}
+SELECT 'p.{{ probe_key }} = b.{{ build_key }}', extract(explain, 'Runtime filter \\(([a-z ]+)')
+FROM (EXPLAIN ANALYZE SELECT count() FROM probe AS p INNER JOIN build AS b ON p.{{ probe_key }} = b.{{ build_key }}
+    SETTINGS join_runtime_filter_exact_values_limit = 1, max_threads = 1)
+WHERE explain LIKE '%Runtime filter (%';
+{% endfor %}
+
+-- `RIGHT ANTI JOIN` builds a positive filter: the exact set up to the limit, the Bloom filter past it.
+{% for limit in [10000, 1] %}
+SELECT 'RIGHT ANTI JOIN, limit {{ limit }}', extract(explain, 'Runtime filter \\(([a-z ]+)')
+FROM (EXPLAIN ANALYZE SELECT count() FROM probe AS p RIGHT ANTI JOIN build AS b ON p.int64 = b.int64
+    SETTINGS join_runtime_filter_exact_values_limit = {{ limit }}, max_threads = 1)
+WHERE explain LIKE '%Runtime filter (%';
+{% endfor %}
+
+-- A probe side of only NULLs: the nested value of a NULL, 0 or '', is a key of the build side, but no row passes.
+SELECT 'null probe, int64', count() FROM probe_only_nulls AS p INNER JOIN build AS b ON p.int64 = b.int64
+SETTINGS join_runtime_filter_exact_values_limit = 1, log_comment = 'null probe, int64';
+SELECT 'null probe, string', count() FROM probe_only_nulls AS p INNER JOIN build AS b ON p.string = b.string
+SETTINGS join_runtime_filter_exact_values_limit = 1, log_comment = 'null probe, string';
+SELECT 'null probe, uint16', count() FROM probe_only_nulls AS p INNER JOIN build AS b ON p.uint16 = b.uint16
+SETTINGS join_runtime_filter_exact_values_limit = 1, log_comment = 'null probe, uint16';
+
+-- The NULL build rows hold nested values that are not keys (62, 217, ...), so the probe rows with these values do not
+-- pass. An integer key drops its NULLs in the exact set, so they reach the Bloom filter or the dense bitset only after
+-- the switch.
+SELECT 'null build, int64', count() FROM probe AS p INNER JOIN build AS b ON p.int64 = b.int64
+SETTINGS join_runtime_filter_exact_values_limit = 1, max_threads = 1, log_comment = 'null build, int64';
+SELECT 'null build, string', count() FROM probe AS p INNER JOIN build AS b ON p.string = b.string
+SETTINGS join_runtime_filter_exact_values_limit = 1, log_comment = 'null build, string';
+SELECT 'null build, uint16', count() FROM probe AS p INNER JOIN build AS b ON p.uint16 = b.uint16
+SETTINGS join_runtime_filter_exact_values_limit = 1, max_threads = 1, log_comment = 'null build, uint16';
+
+SYSTEM FLUSH LOGS query_log;
+INSERT INTO events SELECT log_comment, ProfileEvents FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish';
+
+-- A batch checks rows exactly when its runtime filters are enabled.
+SELECT log_comment, ProfileEvents['RuntimeFilterRowsChecked'] > 0 FROM events WHERE startsWith(log_comment, 'batch ') ORDER BY ALL;
+-- The rows that pass a filter of a NULL probe or build side are the rows of the join.
+SELECT log_comment, ProfileEvents['RuntimeFilterRowsChecked'] > 0, ProfileEvents['RuntimeFilterRowsPassed']
+FROM events WHERE startsWith(log_comment, 'null ') ORDER BY ALL;
+
+DROP TABLE probe, probe_only_nulls, build, results, events;
