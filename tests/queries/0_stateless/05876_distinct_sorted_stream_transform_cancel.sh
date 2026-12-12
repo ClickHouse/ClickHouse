@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest, no-random-merge-tree-settings
+# Tags: no-parallel, no-fasttest, no-random-merge-tree-settings, no-random-detach
 # Tag no-parallel: the test parks a query on a server-global PAUSEABLE failpoint, so a concurrent
 #   instance would consume this one's pause and release the query early.
 # Tag no-fasttest: a fail point is server-global state that fires in every concurrently running
 #   query, so this test must not run in the fast test together with others.
 # Tag no-random-merge-tree-settings: the fixtures pin wide parts on purpose, so that a background
 #   merge cannot change how the data is split into chunks.
+# Tag no-random-detach: `SYSTEM WAIT FAILPOINT` runs while the query is parked at the fail point, and reattaching
+#   the table of the query either waits for the parked query or detaches the table before the query starts.
 
 # `DistinctSortedStreamTransform` must observe a `KILL QUERY` at every poll site instead of
 # finishing the sorted chunk first: inside the hash-table lookups of an equal-key range, while
