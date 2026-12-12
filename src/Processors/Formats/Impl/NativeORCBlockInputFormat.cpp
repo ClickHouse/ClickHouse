@@ -3746,7 +3746,7 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                         pos = hint_positions[i];
                     /// A field that is not an element of the data lake schema (a dropped one, selected only for the rows),
                     /// or of the hint of a read of only the hinted fields.
-                    if (!pos && (file_field_ids || (only_hinted_fields && tuple_type_hint->hasExplicitNames())))
+                    if (!pos && (file_field_ids || only_hinted_fields))
                         continue;
                     if (pos)
                     {
@@ -3853,14 +3853,15 @@ static std::pair<String, String> splitStructElementName(const String & path, con
 /// The ORC type that the hint of the subcolumn `subpath` of the column `path` reaches, through struct fields and list
 /// elements, and whether the subcolumn is the null map of that struct. nullptr for a size, a name that is not a field,
 /// a path that a field with a dot in its name can take, or a path below a map, a union or a primitive.
+/// `fields` gets each struct field on the way, with the name of its element in the hint.
 static const ORC::Type * findHintedSubcolumnORCType(
     const String & path, const ORC::Type * orc_type, const String & subpath, bool ignore_case, ORCFieldIdsCache & cache,
-    bool & null_map)
+    bool & null_map, VectorWithMemoryTracking<std::pair<const ORC::Type *, String>> & fields)
 {
     if (subpath.empty())
         return orc_type;
     if (orc_type->getKind() == ORC::LIST)
-        return findHintedSubcolumnORCType(path + ".element", orc_type->getSubtype(0), subpath, ignore_case, cache, null_map);
+        return findHintedSubcolumnORCType(path + ".element", orc_type->getSubtype(0), subpath, ignore_case, cache, null_map, fields);
     if (orc_type->getKind() != ORC::STRUCT)
         return nullptr;
     /// A field with a dot in its name can be the one that the subpath selects, which the hint can not name. As the selector
@@ -3889,7 +3890,10 @@ static const ORC::Type * findHintedSubcolumnORCType(
         return null_map ? orc_type : nullptr;
     }
     const auto * field = findStructElementORCType(path, name, orc_type, nullptr, ignore_case, cache);
-    return field ? findHintedSubcolumnORCType(path + "." + name, field, rest, ignore_case, cache, null_map) : nullptr;
+    if (!field)
+        return nullptr;
+    fields.emplace_back(field, name);
+    return findHintedSubcolumnORCType(path + "." + name, field, rest, ignore_case, cache, null_map, fields);
 }
 
 /// The type of the column `path` (the file's `orc_type`, if it has one) whose requested subcolumns have the given paths below it
@@ -4065,16 +4069,26 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     if (!column_mapper && (orc_kind == ORC::STRUCT || orc_kind == ORC::LIST))
                     {
                         VectorWithMemoryTracking<std::pair<const ORC::Type *, bool>> leaves;
-                        for (const auto & [subpath, _] : subcolumns)
+                        VectorWithMemoryTracking<VectorWithMemoryTracking<std::pair<const ORC::Type *, String>>> fields(subcolumns.size());
+                        for (size_t i = 0; i < subcolumns.size(); ++i)
                         {
                             bool null_map = false;
                             const auto * leaf = findHintedSubcolumnORCType(
-                                nested_table_name, orc_column_with_type.second, subpath, case_insensitive_matching, field_ids_cache,
-                                null_map);
+                                nested_table_name, orc_column_with_type.second, subcolumns[i].first, case_insensitive_matching,
+                                field_ids_cache, null_map, fields[i]);
                             leaves.emplace_back(leaf, null_map);
                         }
                         auto contains = [](const ORC::Type * outer, const ORC::Type * inner)
                         { return outer->getColumnId() <= inner->getColumnId() && inner->getColumnId() <= outer->getMaximumColumnId(); };
+                        /// Two spellings of one field are two elements of the merged hint, and the read gives the field to one of them.
+                        auto spelled_differently = [&](size_t i, size_t j)
+                        {
+                            for (const auto & [field, name] : fields[i])
+                                for (const auto & [other_field, other_name] : fields[j])
+                                    if (field == other_field && name != other_name)
+                                        return true;
+                            return false;
+                        };
                         for (size_t i = 0; i < subcolumns.size(); ++i)
                         {
                             const auto [leaf, null_map] = leaves[i];
@@ -4082,9 +4096,11 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                             for (size_t j = 0; leaf && j < leaves.size() && !overlaps; ++j)
                             {
                                 const auto [other_leaf, other_null_map] = leaves[j];
-                                if (j == i || !other_leaf || other_null_map)
+                                if (j == i)
                                     continue;
-                                overlaps = contains(other_leaf, leaf) || (!null_map && contains(leaf, other_leaf));
+                                overlaps = spelled_differently(i, j)
+                                    || (other_leaf && !other_null_map
+                                        && (contains(other_leaf, leaf) || (!null_map && contains(leaf, other_leaf))));
                             }
                             if (overlaps)
                                 own_reads.push_back(i);

@@ -59,3 +59,11 @@ SELECT * FROM file(currentDatabase() || '_06155_z.orc', ORC, 'id UInt64, `d.null
 -- One union field under two spellings that name different fields of its struct.
 INSERT INTO FUNCTION file(currentDatabase() || '_06155_v.orc', ORC) SELECT tuple(CAST(CAST(tuple(toDateTime64('2020-01-01 00:00:00', 3, 'UTC'), toDateTime64('2300-01-01 00:00:00', 3, 'UTC')), 'Tuple(a DateTime64(3, \'UTC\'), b DateTime64(3, \'UTC\'))'), 'Variant(Tuple(a DateTime64(3, \'UTC\'), b DateTime64(3, \'UTC\')), String)'))::Tuple(u Variant(Tuple(a DateTime64(3, 'UTC'), b DateTime64(3, 'UTC')), String)) AS s;
 SELECT * FROM file(currentDatabase() || '_06155_v.orc', ORC, '`s.u` Variant(Tuple(a DateTime64(3, \'UTC\')), String), `s.U` Variant(Tuple(b DateTime64(3, \'UTC\')), String)') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+
+-- Two fields of one struct field, requested under two spellings of that field.
+INSERT INTO FUNCTION file(currentDatabase() || '_06155_s.orc', ORC) SELECT tuple(tuple(1, 2))::Tuple(a Tuple(x UInt32, y UInt32)) AS s;
+SELECT * FROM file(currentDatabase() || '_06155_s.orc', ORC, '`s.a.x` UInt32, `s.A.y` UInt32') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+
+-- A whole field requested as an unnamed tuple with fewer elements, next to a field after them.
+INSERT INTO FUNCTION file(currentDatabase() || '_06155_t.orc', ORC) SELECT tuple(tuple(1, 2))::Tuple(x Tuple(a UInt32, b UInt32)) AS s;
+SELECT * FROM file(currentDatabase() || '_06155_t.orc', ORC, '`s.x` Tuple(UInt32), `s.x.b` UInt32');
