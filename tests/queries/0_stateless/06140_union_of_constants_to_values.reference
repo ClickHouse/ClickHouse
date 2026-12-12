@@ -221,14 +221,20 @@ b
 -- Not replaced: the filter of the result is applied to every query of the chain, with the names of its columns
 5	1
 (SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS x FROM system.one AS __table4) UNION ALL SELECT 3 AS x FROM system.one AS __table6 SETTINGS additional_result_filter = \'x != 2\'
--- Not replaced: a chain that exceeds a limit on sorting as a whole. The limit is checked for every stream of data, and every query of a chain is a stream of one row
+-- The limits on sorting are checked for every stream of data, and every query of a chain is a stream of one row. With such a limit, so is every row of a replaced chain
 1
 2
 3
-SELECT __table1.x AS x FROM ((SELECT 3 AS x FROM system.one AS __table3) UNION ALL (SELECT 1 AS `1` FROM system.one AS __table5) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table7)) AS __table1 ORDER BY __table1.x ASC SETTINGS max_rows_to_sort = 2
-SELECT __table1.x AS x FROM ((SELECT 3 AS x FROM system.one AS __table3) UNION ALL (SELECT 1 AS `1` FROM system.one AS __table5) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table7)) AS __table1 ORDER BY __table1.x ASC SETTINGS max_bytes_to_sort = 2
--- A chain within the limits on sorting is replaced
 1
 2
 3
-SELECT __table1.x AS x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2) AS __table1 ORDER BY __table1.x ASC SETTINGS max_rows_to_sort = 3, max_bytes_to_sort = 3
+SELECT __table1.x AS x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2) AS __table1 ORDER BY __table1.x ASC SETTINGS max_rows_to_sort = 2
+-- The limits are checked after what the query around the chain does with a row
+100
+100
+100
+12
+-- A limit of the query around the chain is kept even if the chain itself has none
+1
+2
+3

@@ -52,9 +52,7 @@ namespace Setting
     extern const SettingsMap additional_table_filters;
     extern const SettingsBool enable_scopes_for_with_statement;
     extern const SettingsString implicit_table_at_top_level;
-    extern const SettingsUInt64 max_bytes_to_sort;
     extern const SettingsUInt64 max_columns_to_read;
-    extern const SettingsUInt64 max_rows_to_sort;
     extern const SettingsUInt64 optimize_min_union_of_constants_chain_length;
     extern const SettingsBool use_query_cache;
     extern const SettingsBool use_variant_as_common_type;
@@ -352,14 +350,6 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
     size_t rows = selects.size();
     size_t columns_size = first_select->select()->children.size();
 
-    /// The limits on sorting are checked for every stream of a pipeline on its own (see `PartialSortingTransform`).
-    /// Every query of a chain is a stream of one row, so the rows of a chain are sorted whatever the limit on the rows is.
-    /// The rows of the table function are read in as many streams as there are threads (see `StorageValues::read`),
-    /// several rows in a stream if there are more rows than threads. A chain that exceeds a limit as a whole
-    /// is left as it is: then no stream of the rows of a replaced chain exceeds it. See also the limit on the bytes below.
-    if (settings[Setting::max_rows_to_sort] && rows > settings[Setting::max_rows_to_sort])
-        return {};
-
     /// A query with no `FROM` reads one column, whatever number of constants it selects,
     /// and the single query would read all the columns of the table function.
     if (settings[Setting::max_columns_to_read] && columns_size > settings[Setting::max_columns_to_read])
@@ -425,16 +415,6 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
         if (!column)
             return {};
         columns.push_back(std::move(*column));
-    }
-
-    if (size_t max_bytes_to_sort = settings[Setting::max_bytes_to_sort])
-    {
-        size_t bytes = 0;
-        for (const auto & column : columns)
-            bytes += column.column->byteSize();
-
-        if (bytes > max_bytes_to_sort)
-            return {};
     }
 
     auto column_names = chooseColumnNames(names);

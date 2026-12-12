@@ -1,4 +1,6 @@
 #include <Analyzer/TableFunctionNode.h>
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
 #include <Storages/IStorage.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageValues.h>
@@ -15,6 +17,12 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsUInt64 max_bytes_to_sort;
+    extern const SettingsUInt64 max_rows_to_sort;
+}
 
 namespace ErrorCodes
 {
@@ -158,6 +166,19 @@ Pipe StorageValues::read(
     /// evenly over as many streams as the query reads a table in. The order of the rows was arbitrary, and so it is.
     size_t rows = chunk.getNumRows();
     size_t streams = std::min(num_streams, rows);
+
+    /// The limits on sorting are checked for every stream on its own (see `SortingStep`), after what the query around
+    /// the chain does with the rows: an expression can make a row larger, and `ARRAY JOIN` can make several rows of it.
+    /// Every query of the chain was a stream of one row, so a limit that is set is kept as it was: a row in a stream.
+    /// The limit can be set for the query around the chain and not for the chain itself, so the settings of the query
+    /// as a whole are looked at as well.
+    auto has_limits_on_sorting = [](const Settings & settings)
+    {
+        return settings[Setting::max_rows_to_sort] || settings[Setting::max_bytes_to_sort];
+    };
+    if (has_limits_on_sorting(context->getSettingsRef())
+        || (context->hasQueryContext() && has_limits_on_sorting(context->getQueryContext()->getSettingsRef())))
+        streams = rows;
     if (streams <= 1)
         return Pipe(std::make_shared<UnionOfConstantsSource>(std::move(header), std::move(chunk)));
 
