@@ -239,7 +239,7 @@ private:
     /// It's used to prevent automatic schema inference while table creation on each server startup.
     void addColumnsDescriptionToCreateQueryIfNecessary(ASTCreateQuery & create, const StoragePtr & storage);
 
-    BlockIO executeQueryOnCluster(ASTCreateQuery & create);
+    BlockIO executeQueryOnCluster(ASTCreateQuery & create, const TableProperties * properties = nullptr);
 
     void convertMergeTreeTableIfPossible(ASTCreateQuery & create, DatabasePtr database, bool to_replicated);
 

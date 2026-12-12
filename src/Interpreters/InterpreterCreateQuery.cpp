@@ -8,7 +8,17 @@
 #include <Access/AccessControl.h>
 #include <Access/ContextAccess.h>
 #include <Access/User.h>
+#include <Analyzer/ColumnNode.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
+#include <Analyzer/QueryNode.h>
+#include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/TableNode.h>
+#include <Analyzer/UnionNode.h>
+#include <Analyzer/Utils.h>
 #include <Disks/DiskFromAST.h>
+#include <Planner/Utils.h>
+#include <Storages/StorageSet.h>
 
 #include <Core/Settings.h>
 #include <Interpreters/InterpreterAlterQuery.h>
@@ -3004,7 +3014,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (!create.cluster.empty())
     {
         chassert(!ddl_guard);
-        return executeQueryOnCluster(create);
+        return executeQueryOnCluster(create, &properties);
     }
 
     if (need_add_to_database && !database)
@@ -4595,18 +4605,181 @@ void InterpreterCreateQuery::prepareOnClusterQuery(ASTCreateQuery & create, Cont
                         "Run the CREATE query on each host instead");
 }
 
-BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
+namespace
+{
+
+/// Requires `SELECT` on every read of the resolved `query_tree`, column-aware like the planner, whichever path plans the read.
+void checkAccessToReadsOfQueryTree(const QueryTreeNodePtr & query_tree, const ContextPtr & context)
+{
+    QueryTreeNodes table_expressions;
+    std::unordered_map<const IQueryTreeNode *, NameSet> columns_by_table_expression;
+
+    QueryTreeNodes nodes{query_tree};
+    while (!nodes.empty())
+    {
+        QueryTreeNodePtr node = std::move(nodes.back());
+        nodes.pop_back();
+
+        /// An inlined view is authorized as the view: the analyzer inlines only a view the user may read whole.
+        if (const auto * query_node = node->as<QueryNode>(); query_node && query_node->getContext()->isViewInnerQuery())
+            continue;
+        if (const auto * union_node = node->as<UnionNode>(); union_node && union_node->getContext()->isViewInnerQuery())
+            continue;
+
+        /// The source expression of a constant is not a child, e.g. a scalar subquery replaced by its value.
+        if (const auto * constant_node = node->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
+            nodes.push_back(constant_node->getSourceExpression());
+
+        if (const auto * column_node = node->as<ColumnNode>())
+        {
+            const auto column_source = column_node->getColumnSourceOrNull();
+            if (column_source)
+                columns_by_table_expression[column_source.get()].insert(column_node->getColumnName());
+            /// A grant on an `ALIAS` column suffices.
+            if (column_source && column_source->getNodeType() == QueryTreeNodeType::TABLE)
+                continue;
+        }
+
+        if (const auto * function_node = node->as<FunctionNode>())
+        {
+            /// `x IN table` reads the ordinary columns of the table; a `Set` gets the planner's own check.
+            const auto & function_name = function_node->getFunctionName();
+            const auto & arguments = function_node->getArguments().getNodes();
+            if (isNameOfInFunction(function_name) && !function_name.ends_with("IgnoreSet") && arguments.size() >= 2)
+                if (const auto * table_node = arguments[1]->as<TableNode>())
+                {
+                    if (auto storage_set = castStorage<StorageSet>(table_node->getStorage(), DeferredTable::Load))
+                        storage_set->checkNoRowPolicy(context);
+                    else
+                        for (const auto & column : table_node->getStorageSnapshot()->getColumns(GetColumnsOptions(GetColumnsOptions::Ordinary)))
+                            columns_by_table_expression[table_node].insert(column.name);
+                }
+        }
+
+        if (node->as<TableNode>())
+            table_expressions.push_back(node);
+
+        if (const auto * table_function_node = node->as<TableFunctionNode>())
+        {
+            if (table_function_node->isParameterizedView())
+                table_expressions.push_back(node);
+
+            const auto & unresolved_indexes = table_function_node->getUnresolvedArgumentIndexes();
+            const auto & arguments = table_function_node->getArguments().getNodes();
+            for (size_t i = 0; i < arguments.size(); ++i)
+            {
+                if (std::find(unresolved_indexes.begin(), unresolved_indexes.end(), i) == unresolved_indexes.end())
+                {
+                    nodes.push_back(arguments[i]);
+                    continue;
+                }
+
+                /// The hosts run a query argument too, e.g. of `view` or `viewIfPermitted`, though the analyzer leaves it unresolved.
+                if (!arguments[i]->as<QueryNode>() && !arguments[i]->as<UnionNode>())
+                    continue;
+                ASTPtr argument_ast = arguments[i]->toAST();
+                if (const auto * subquery = argument_ast->as<ASTSubquery>())
+                    argument_ast = subquery->children.at(0);
+                InterpreterSelectQueryAnalyzer argument_interpreter(
+                    argument_ast, context, SelectQueryOptions(QueryProcessingStage::Complete, 1).analyze().allowCompoundTableIdentifierQualification());
+                checkAccessToReadsOfQueryTree(argument_interpreter.getQueryTree(), context);
+                argument_interpreter.getSampleBlock();
+            }
+            for (const auto & child : node->getChildren())
+                if (child && child != table_function_node->getArgumentsNode())
+                    nodes.push_back(child);
+            continue;
+        }
+
+        for (const auto & child : node->getChildren())
+            if (child)
+                nodes.push_back(child);
+    }
+
+    const auto session_tables = context->getExternalTables();
+    for (const auto & table_expression : table_expressions)
+    {
+        StoragePtr storage;
+        StorageID storage_id = StorageID::createEmpty();
+        StorageSnapshotPtr storage_snapshot;
+        if (const auto * table_node = table_expression->as<TableNode>())
+        {
+            storage = table_node->getStorage();
+            storage_id = table_node->getStorageID();
+            storage_snapshot = table_node->getStorageSnapshot();
+        }
+        else
+        {
+            const auto & table_function_node = table_expression->as<TableFunctionNode &>();
+            storage = table_function_node.getStorage();
+            storage_id = table_function_node.getStorageID();
+            storage_snapshot = table_function_node.getStorageSnapshot();
+        }
+
+        for (const auto & [name, session_table] : session_tables)
+            if (session_table == storage)
+                throw Exception(ErrorCodes::UNKNOWN_TABLE,
+                    "Table {} is a temporary table of the session, the hosts of an ON CLUSTER query do not see it",
+                    backQuoteIfNeed(name));
+
+        const auto & column_names = columns_by_table_expression[table_expression.get()];
+        checkAccessRights(storage, storage_id, storage_snapshot, Names(column_names.begin(), column_names.end()), context);
+        if (storage_id.hasDatabase())
+            if (auto row_policy_filter = context->getRowPolicyFilter(
+                    storage_id.getDatabaseName(), storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
+                row_policy_filter && !row_policy_filter->isAlwaysTrue())
+                throw Exception(ErrorCodes::ACCESS_DENIED,
+                    "Cannot populate a table ON CLUSTER from table {} because a row policy applies to it. "
+                    "The hosts read it without the user, so the policy cannot filter its rows",
+                    storage_id.getNameForLogs());
+    }
+}
+
+/// The hosts of `ON CLUSTER` populate the table without the user, in the server's default database and without the
+/// temporary tables of the session: authorize the populating `INSERT SELECT` here, as the user, resolved as there.
+void checkPopulateAccessForHostsWithoutUser(
+    const ASTCreateQuery & create, const std::shared_ptr<ColumnsDescription> & columns, const ContextPtr & context)
+{
+    const StorageID table_id{create.getDatabase(), create.getTable()};
+    context->checkAccess(AccessType::INSERT, table_id, columns->getOrdinary().getNames());
+
+    ASTPtr select = create.select->clone();
+    AddDefaultDatabaseVisitor(context, context->getCurrentDatabase(), /* only_replace_current_database_function = */ true).visitDDL(select);
+
+    auto insert_context = Context::createCopy(context);
+    insert_context->setCurrentDatabaseUnchecked(context->getGlobalContext()->getCurrentDatabase());
+    insert_context->setInsertionTable(table_id, std::nullopt, columns);
+    if (create.is_materialized_view)
+        insert_context->setAllowCompoundTableIdentifierQualification(false);
+
+    InterpreterSelectQueryAnalyzer interpreter(select, insert_context, SelectQueryOptions(QueryProcessingStage::Complete, 1).analyze());
+    checkAccessToReadsOfQueryTree(interpreter.getQueryTree(), insert_context);
+    interpreter.getSampleBlock();
+}
+
+}
+
+BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create, const TableProperties * properties)
 {
     prepareOnClusterQuery(create, getContext(), create.cluster);
     DDLQueryOnClusterParams params;
     params.access_to_check = getRequiredAccess();
-    params.additional_access_check = [captured_query_ptr = query_ptr](const String &, bool throw_if_unresolved)
+
+    std::shared_ptr<ColumnsDescription> populated_columns;
+    if (properties && !internal && create.isCreateQueryWithImmediateInsertSelect())
+        populated_columns = std::make_shared<ColumnsDescription>(properties->columns);
+
+    params.additional_access_check
+        = [captured_query_ptr = query_ptr, populated_columns, context = getContext()](const String &, bool throw_if_unresolved)
     {
         /// `throw_if_unresolved` means the hosts do not run the query as this user.
         if (!throw_if_unresolved)
             return;
 
         const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
+        if (populated_columns)
+            checkPopulateAccessForHostsWithoutUser(captured_create, populated_columns, context);
+
         if (!captured_create.columns_list || !captured_create.columns_list->indices)
             return;
 
