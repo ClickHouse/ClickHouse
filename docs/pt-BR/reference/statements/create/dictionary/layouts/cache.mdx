@@ -39,9 +39,11 @@ Portanto, um dicionário cache foi projetado para ser usado por meio das funçõ
 
 Se as chaves não forem encontradas no dicionário, uma tarefa de atualização do cache será criada e adicionada à fila de atualização. As propriedades da fila de atualização podem ser controladas com as configurações `max_update_queue_size`, `update_queue_push_timeout_milliseconds`, `query_wait_timeout_milliseconds`, `max_threads_for_updates`.
 
-Para dicionários cache, é possível definir o [lifetime](/pt-BR/reference/statements/create/dictionary/lifetime) de expiração dos dados no cache. Se tiver passado mais tempo do que `lifetime` desde o carregamento dos dados em uma célula, o valor da célula não será usado e a chave expirará. A chave será solicitada novamente na próxima vez em que precisar ser usada. Esse comportamento pode ser configurado com a configuração `allow_read_expired_keys`.
+A configuração `max_threads_for_updates` limita quantas atualizações de um mesmo dicionário podem ser executadas simultaneamente. As threads de atualização de todos os dicionários de cache vêm de um único pool, cujo número total é limitado pela configuração do servidor `max_cache_dictionary_update_thread_pool_size`. Um dicionário só ocupa uma thread enquanto tiver chaves a solicitar da fonte de dados. Quando todas as threads do pool estão ocupadas e o dicionário não tem nenhuma atualização em execução, uma consulta que precisa de chaves da fonte de dados falha com `CANNOT_SCHEDULE_TASK` após `update_queue_push_timeout_milliseconds`. Isso também vale para consultas que leem chaves expiradas.
 
-Esta é a menos eficiente de todas as formas de armazenar dicionários. A velocidade do cache depende fortemente da configuração correta e do cenário de uso. Um dicionário do tipo cache tem bom desempenho somente quando as taxas de acerto são altas o suficiente (recomenda-se 99% ou mais). Você pode ver a taxa média de acerto na tabela [system.dictionaries](/pt-BR/reference/system-tables/dictionaries).
+Para dicionários de cache, é possível definir o [ciclo de vida](/pt-BR/reference/statements/create/dictionary/lifetime) de expiração dos dados no cache. Se tiver passado mais tempo do que `lifetime` desde o carregamento dos dados em uma célula, o valor da célula não será usado e a chave ficará expirada. A chave será solicitada novamente na próxima vez em que precisar ser usada. Esse comportamento pode ser ajustado com a configuração `allow_read_expired_keys`.
+
+Esta é a menos eficiente de todas as formas de armazenar dicionários. A velocidade do cache depende muito de configurações corretas e do cenário de uso. Um dicionário do tipo cache só tem bom desempenho quando as taxas de acertos são suficientemente altas (recomenda-se 99% ou mais). Você pode consultar a taxa de acertos média na tabela [system.dictionaries](/pt-BR/reference/system-tables/dictionaries).
 
 Se a configuração `allow_read_expired_keys` estiver definida como 1 (o padrão é 0), o dicionário poderá oferecer suporte a atualizações assíncronas. Se um cliente solicitar chaves e todas estiverem no cache, mas algumas estiverem expiradas, o dicionário retornará as chaves expiradas para o cliente e as solicitará de forma assíncrona à fonte de dados.
 
@@ -72,7 +74,7 @@ Exemplo de configurações:
             <update_queue_push_timeout_milliseconds>10</update_queue_push_timeout_milliseconds>
             <!-- Tempo limite máximo de espera, em milissegundos, para a conclusão da tarefa de atualização. -->
             <query_wait_timeout_milliseconds>60000</query_wait_timeout_milliseconds>
-            <!-- Número máximo de threads para atualização do dicionário cache. -->
+            <!-- Número máximo de atualizações deste dicionário executadas simultaneamente. -->
             <max_threads_for_updates>4</max_threads_for_updates>
         </cache>
     </layout>
