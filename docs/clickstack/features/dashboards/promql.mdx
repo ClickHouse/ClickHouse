@@ -1,0 +1,115 @@
+---
+slug: /use-cases/observability/clickstack/dashboards/promql
+title: 'PromQL charts'
+sidebarTitle: 'PromQL charts'
+description: 'Chart Prometheus metrics with PromQL in ClickStack dashboards and Chart Explorer'
+doc_type: 'guide'
+keywords: ['clickstack', 'promql', 'prometheus', 'dashboards', 'metrics', 'TimeSeries', 'observability']
+---
+
+ClickStack can chart metrics with [PromQL](https://prometheus.io/docs/prometheus/latest/querying/basics/), the Prometheus query language, next to its query builder and raw SQL charts. A PromQL chart reads a PromQL source: a ClickHouse [`TimeSeries`](/reference/engines/table-engines/integrations/time-series) table, or an external Prometheus-compatible API endpoint.
+
+## Enable PromQL {#enable-promql}
+
+PromQL support is in preview and off by default. To turn it on in a self-hosted deployment:
+
+1. Set `ENABLE_PROMQL=true` for the API and `NEXT_PUBLIC_ENABLE_PROMQL=true` for the UI (see [Optional features and deployment modes](/clickstack/managing/config#optional-features-and-deployment-modes)), and enable the PromQL schema in the collector (see [Prometheus-compatible metrics](/clickstack/managing/config#collector-prometheus-metrics)).
+2. Create a PromQL source under **Team Settings → Sources**, with the source type **PromQL**. Point it at the `TimeSeries` table through a ClickHouse connection, or use a connection with **Prometheus compatible** turned on. See [PromQL source settings](/clickstack/managing/config#promql-source-settings).
+
+When a team has a connection but no sources yet, onboarding detects a `TimeSeries` table and creates a PromQL source named `PromQL` for it.
+
+## Create a PromQL chart {#create-promql-chart}
+
+PromQL works with these visualization types: `Time Series` (line, stacked bar, and stacked line), `Table`, `Number`, `Bar`, `Pie`, and `Heatmap`.
+
+1. In Chart Explorer or the dashboard tile editor, choose one of the visualization types above.
+2. Select **PromQL** in the **Builder** / **SQL** / **PromQL** switch.
+3. Under **Data Source**, choose a PromQL source. PromQL charts can only use PromQL sources.
+4. Enter an expression, for example `sum by (service) (rate(http_requests_total[$__rate_interval]))`.
+5. Click **Run** to preview the chart. Open **Generated PromQL** to see the query that is run, with [macros](#macros) and dashboard variables expanded.
+
+### Multiple expressions {#multiple-expressions}
+
+A time series chart can plot several expressions. Click **Add expression** to add one, and give each an **Alias**, which is prefixed to the names of the series it returns. Other visualization types query only the first expression.
+
+### Instant and range queries {#instant-and-range}
+
+`Number`, `Table`, `Bar`, and `Pie` charts can run an **Instant** or a **Range** query, set under the **Settings** link below the expression. Time series charts and heatmaps always run range queries.
+
+`Number`, `Bar`, and `Pie` charts reduce each series to a single value with **Reduced to**: **Last**, **Min**, **Max**, **Mean**, **Sum**, or **Count**. When an expression returns several series, a number chart shows only the first: aggregate the expression, for example with `sum()`, to return a single series.
+
+## Macros {#macros}
+
+PromQL expressions can use these macros, which are expanded before the query runs.
+
+| Macro | Expands to |
+|---|---|
+| `$__interval` | The step between points in the chart, as a duration such as `60s`. For example, `avg_over_time(metric[$__interval])`. |
+| `$__range` | The length of the selected time range, as a duration such as `3600s`. For example, `increase(metric[$__range])`. |
+| `$__rate_interval` | A safe range for `rate()` and `increase()`, based on `$__interval` and the scrape interval. It reads the scrape interval from the source's **Minimum auto granularity**, so set that to your scrape interval. |
+
+## Display settings {#display-settings}
+
+Open **Display Settings** in the editor for the following options.
+
+- **Legend template**: names each series with a [Handlebars](https://handlebarsjs.com/) template over its Prometheus labels, for example `{{namespace}} - {{pod}}`.
+- **Series Limit**: the maximum number of series a time series chart draws, or of values a `Bar` or `Pie` chart shows, keeping the largest. On a time series chart, leave it empty to draw at most 250 series, or set `0` for no limit.
+- **Line interpolation**: see [Stacked lines and line interpolation](/clickstack/features/dashboards/overview#line-interpolation).
+- **Background chart**: see [Number tile background chart](/clickstack/features/dashboards/overview#number-tile-background-chart). For PromQL number charts, available on range queries only.
+
+## Heatmaps {#promql-heatmaps}
+
+A PromQL heatmap has three modes:
+
+- **Distribution**: buckets the samples of every series by value. Color shows how many samples fall in each bucket.
+- **Series**: one row per series. Color shows the sample value.
+- **Histogram**: one row per `le` bucket of a Prometheus histogram, for example `sum by (le) (rate(http_request_duration_seconds_bucket[5m]))`. Prometheus histogram buckets are cumulative, so each cell shows the value for its bucket alone.
+
+## Dashboard filters {#promql-dashboard-filters}
+
+Reference a dashboard variable in a label matcher: `{label="$name"}` for a single-select variable, and `{label=~"$name"}` for a multi-select one. See [Referencing a variable](/clickstack/features/dashboards/overview#referencing-variables).
+
+When PromQL is enabled, dashboards can also use [PromQL label values](/clickstack/features/dashboards/overview#promql-label-filters) filters, and [ad hoc filters](/clickstack/features/dashboards/overview#adhoc-filters) on Prometheus sources add their conditions as label matchers to every selector in PromQL tiles.
+
+## Dashboards API {#promql-api}
+
+Create and update PromQL tiles through the external API (`POST` / `PUT` `/api/v2/dashboards`) with a tile config that sets `configType` to `"promql"`, the `sourceId` of a PromQL source, and a list of `expressions`:
+
+```json
+{
+  "name": "Request rates",
+  "tiles": [
+    {
+      "name": "Requests and errors",
+      "x": 0,
+      "y": 0,
+      "w": 12,
+      "h": 4,
+      "config": {
+        "configType": "promql",
+        "sourceId": "<PROMQL_SOURCE_ID>",
+        "displayType": "line",
+        "expressions": [
+          {
+            "expression": "sum by (job) (rate(http_requests_total[$__rate_interval]))",
+            "alias": "Requests"
+          },
+          {
+            "expression": "sum(rate(http_errors_total[$__rate_interval]))",
+            "alias": "Errors"
+          }
+        ]
+      }
+    }
+  ]
+}
+```
+
+Expressions on `number`, `table`, `pie`, and `bar` tiles also take a [query type](#instant-and-range) and, except on tables, a reducer. See the [ClickStack API reference](/clickstack/api-reference) for the full schema. PromQL tiles in [provisioned dashboards](/clickstack/managing/config#bootstrap-and-provisioning) must set `source`, not `sourceId`, to the PromQL source.
+
+With PromQL enabled, the [MCP server](/clickstack/mcp) returns PromQL tiles when it reads a dashboard, and can run a PromQL expression against a PromQL source.
+
+## Limitations {#limitations}
+
+- Alerts aren't supported on PromQL charts.
+- [Text-to-chart](/clickstack/text-to-chart) doesn't support Prometheus metrics yet.

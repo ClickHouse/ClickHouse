@@ -265,6 +265,12 @@
       "/clickstack/observability/features/dashboards/overview"
     ]
   ],
+  "/clickstack/features/dashboards/promql": [
+    [
+      "Open Source",
+      "/clickstack/features/dashboards/promql"
+    ]
+  ],
   "/clickstack/features/dashboards/release-markers": [
     [
       "Open Source",

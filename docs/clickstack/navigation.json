@@ -465,7 +465,8 @@
                 "clickstack/features/dashboards/dashboard-templates",
                 "clickstack/features/dashboards/sql-visualizations",
                 "clickstack/features/dashboards/row-click-drilldowns",
-                "clickstack/features/dashboards/release-markers"
+                "clickstack/features/dashboards/release-markers",
+                "clickstack/features/dashboards/promql"
               ]
             },
             "clickstack/text-to-chart",

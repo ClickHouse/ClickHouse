@@ -196,7 +196,13 @@ A metric source also stores its timestamp and resource-attribute mappings (norma
 
 #### PromQL {#promql-source-settings}
 
-When PromQL is enabled, you can create a PromQL source. In addition to the common name, connection, database, table, query settings, and enabled fields, it has **Minimum auto granularity**. For a ClickHouse connection, select the `TimeSeries` engine table. The timestamp expression is set automatically. Minimum auto granularity also determines the scrape interval used to calculate `$__rate_interval`; when unset, this assumes a 15-second scrape interval.
+When PromQL is enabled, you can create a PromQL source. In addition to the common name, connection, database, table, query settings, and enabled fields, it has **Minimum auto granularity** and, on a ClickHouse connection, **PromQL backend**. For a ClickHouse connection, select the `TimeSeries` engine table. The timestamp expression is set automatically. Minimum auto granularity also determines the scrape interval used to calculate `$__rate_interval`; when unset, this assumes a 15-second scrape interval.
+
+**PromQL backend** sets how ClickHouse evaluates the source's queries. **Auto (detect from server)**, which is the default, uses ClickHouse's Prometheus HTTP API when the server serves it (ClickHouse 26.6 or later with the [`prometheus_api_v1` handler](/concepts/features/connect-to-clickhouse/prometheus#configure-prometheus-api) configured), and the `prometheusQuery` table functions otherwise. Choose **Prometheus HTTP API** or **Table functions** to skip the detection.
+
+When a team has a connection but no sources yet, onboarding creates one PromQL source, named `PromQL`, for the first `TimeSeries` table it finds: `prometheus.metrics`, then a `metrics_ts` table in the database of the OpenTelemetry tables, then a `metrics_ts` table in any database, and finally the only `TimeSeries` table, if there's exactly one.
+
+See [PromQL charts](/clickstack/features/dashboards/promql) for charting with a PromQL source.
 
 #### Sessions {#settings}
 
