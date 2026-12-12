@@ -702,13 +702,20 @@ private:
         /// both ways: with the views taken before the loop, the row number of a constant array was chosen by a branch
         /// on AArch64 (15% slower), and with the views in an array indexed by the condition, the argument was chosen
         /// by a branch on x86-64 (up to 17% slower). `__builtin_unpredictable` does not prevent it inside a loop.
+        const ColumnString::Offset * then_offsets = then_offsets_column.getData().data();
+        const ColumnString::Offset * else_offsets = else_offsets_column.getData().data();
+        const ColumnString::Offset * then_string_offsets = then_strings.getOffsets().data();
+        const ColumnString::Offset * else_string_offsets = else_strings.getOffsets().data();
+        const UInt8 * then_chars = then_strings.getChars().data();
+        const UInt8 * else_chars = else_strings.getChars().data();
+
         size_t elements = 0;
         size_t chars = 0;
         for (size_t i = 0; i < rows; ++i)
         {
             const bool from_then = cond[i];
-            const auto offsets = (from_then ? then_offsets_column : else_offsets_column).getData();
-            const auto string_offsets = (from_then ? then_strings : else_strings).getOffsets();
+            const ColumnString::Offset * offsets = from_then ? then_offsets : else_offsets;
+            const ColumnString::Offset * string_offsets = from_then ? then_string_offsets : else_string_offsets;
             const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
             elements += offsets[row] - offsets[row - 1];
             chars += string_offsets[ssize_t(offsets[row]) - 1] - string_offsets[ssize_t(offsets[row - 1]) - 1];
@@ -727,9 +734,9 @@ private:
         for (size_t i = 0; i < rows; ++i)
         {
             const bool from_then = cond[i];
-            const auto offsets = (from_then ? then_offsets_column : else_offsets_column).getData();
-            const ColumnString & strings = from_then ? then_strings : else_strings;
-            const auto string_offsets = strings.getOffsets();
+            const ColumnString::Offset * offsets = from_then ? then_offsets : else_offsets;
+            const ColumnString::Offset * string_offsets = from_then ? then_string_offsets : else_string_offsets;
+            const UInt8 * chars_data = from_then ? then_chars : else_chars;
             const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
 
             const ssize_t begin = offsets[row - 1];
@@ -737,7 +744,7 @@ private:
             const size_t chars_begin = string_offsets[begin - 1];
             const size_t chars_size = string_offsets[begin + ssize_t(size) - 1] - chars_begin;
 
-            memcpy(out_chars + out_chars_offset, strings.getChars().data() + chars_begin, chars_size);
+            memcpy(out_chars + out_chars_offset, chars_data + chars_begin, chars_size);
             for (size_t k = 0; k < size; ++k)
                 out_offsets[k] = string_offsets[begin + ssize_t(k)] - chars_begin + out_chars_offset;
             out_offsets += size;
