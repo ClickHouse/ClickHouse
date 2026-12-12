@@ -926,7 +926,7 @@ def test_promqltest_name_label_load(tmp_path):
     table = "promqltest_name_label"
     node.query(f"CREATE TABLE {table} ENGINE=TimeSeries")
     try:
-        _run_promql_ddl(f"INSERT INTO {table} (metric_name, tags, samples) VALUES {values}")
+        _run_promql_ddl(f"INSERT INTO {table} (metric_name, tags, samples, histograms) VALUES {values}")
         tsv, err = _run_promql_sql(promqltest.eval_sql(table, case))
         assert promqltest.compare_eval(case, tsv, err) == ("passed", "")
     finally:
