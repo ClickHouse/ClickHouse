@@ -632,40 +632,6 @@ bool HTTPClientSession::peekResponse(HTTPResponse& response)
 }
 
 
-bool HTTPClientSession::receiveEarlyResponse(HTTPResponse& response)
-{
-	poco_assert (!_responseReceived);
-
-	/// Drops the unsent rest of the request, which rethrows the send error.
-	try
-	{
-		flushRequest();
-	}
-	catch (...)
-	{
-	}
-	clearException();
-
-	try
-	{
-		readFinalResponseHeader(response);
-	}
-	catch (Exception&)
-	{
-		close();
-		return false;
-	}
-	/// No protocol upgrade is requested, so the bytes after a `101` are not a response to use.
-	if (response.getStatus() == HTTPResponse::HTTP_SWITCHING_PROTOCOLS)
-	{
-		close();
-		return false;
-	}
-	_responseReceived = true;
-	return true;
-}
-
-
 void HTTPClientSession::readFinalResponseHeader(HTTPResponse& response)
 {
 	for (int interim = 0;; ++interim)
