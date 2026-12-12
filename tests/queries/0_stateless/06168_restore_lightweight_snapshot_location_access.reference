@@ -9,6 +9,9 @@ allowed
 canary_04_lw
 allowed
 canary_04_lw
+--- ON CLUSTER, a Backup database that opens it through the collection
+allowed
+1
 --- an explicit url, with READ ON S3 filtered to the url
 denied: grant READ ON S3
 0

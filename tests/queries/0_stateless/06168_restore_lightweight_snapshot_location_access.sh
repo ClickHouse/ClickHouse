@@ -109,6 +109,16 @@ ${CLICKHOUSE_CLIENT} --user "${user}" -q "SELECT s FROM ${db}.d3"
 restore "${user}" "RESTORE TABLE ${db}.secret AS ${db}.d3c ON CLUSTER test_shard_localhost FROM S3(${nc}) FORMAT Null"
 ${CLICKHOUSE_CLIENT} --user "${user}" -q "SELECT s FROM ${db}.d3c"
 
+echo '--- ON CLUSTER, a Backup database that opens it through the collection'
+# The database inside is absent, so the Backup database loads no table: only the opening of its backup is checked.
+${CLICKHOUSE_CLIENT} -m -q "
+CREATE DATABASE ${db}_b ENGINE = Backup('${db}_absent', S3(${nc}));
+BACKUP DATABASE ${db}_b TO S3('${s3}/${uniq}/outer', 'test', 'testtest') FORMAT Null;
+DROP DATABASE ${db}_b SYNC;
+"
+restore default "RESTORE DATABASE ${db}_b AS ${db}_br ON CLUSTER test_shard_localhost FROM S3('${s3}/${uniq}/outer', 'test', 'testtest') FORMAT Null"
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.databases WHERE name = '${db}_br'"
+
 echo '--- an explicit url, with READ ON S3 filtered to the url'
 restore "${user2}" "RESTORE TABLE ${db}.secret AS ${db}.d4 FROM S3('${s3}/${uniq}/primary', 'test', 'testtest') FORMAT Null"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = '${db}' AND name = 'd4'"
@@ -118,6 +128,8 @@ restore "${user2}" "RESTORE TABLE ${db}.secret AS ${db}.d4b FROM S3('${s3}/${uni
 ${CLICKHOUSE_CLIENT} --user "${user2}" -q "SELECT s FROM ${db}.d4b"
 
 ${CLICKHOUSE_CLIENT} -m -q "
+DROP DATABASE IF EXISTS ${db}_br SYNC;
+DROP DATABASE IF EXISTS ${db}_b SYNC;
 DROP USER ${user}, ${user2};
 DROP NAMED COLLECTION ${nc};
 "

@@ -279,7 +279,6 @@ void registerBackupEngineAzureBlobStorage(BackupFactory & factory)
             {
                 BackupFactory::checkSourceAccessForMetadataLocation(
                     params.context,
-                    params.is_internal_backup,
                     AccessTypeObjects::Source::AZURE,
                     location.collection,
                     {"connection_string", "container", "blob_path"});

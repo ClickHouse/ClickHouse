@@ -66,13 +66,9 @@ void BackupFactory::checkSourceAccess(const BackupInfo & backup_info, ContextPtr
 }
 
 void BackupFactory::checkSourceAccessForMetadataLocation(
-    const ContextPtr & context,
-    bool is_internal_backup,
-    AccessTypeObjects::Source source,
-    const NamedCollectionPtr & collection,
-    const Strings & location_keys)
+    const ContextPtr & context, AccessTypeObjects::Source source, const NamedCollectionPtr & collection, const Strings & location_keys)
 {
-    if (is_internal_backup)
+    if (!context->getUserID())
         return;
     if (collection)
         for (const auto & key : location_keys)
