@@ -272,6 +272,10 @@ if (CMAKE_CROSSCOMPILING)
         set (ENABLE_LIBURING OFF CACHE INTERNAL "")
         set (ENABLE_NUMACTL OFF CACHE INTERNAL "")
         set (ENABLE_RSEQ OFF CACHE INTERNAL "")
+        # The Kafka table engines are server-side, and the transport of their client
+        # (`src/Storages/Kafka/Clients`) waits with `poll` on a socket together with a pipe,
+        # which Windows cannot do. The client is not compiled there, see `src/CMakeLists.txt`.
+        set (ENABLE_KAFKA OFF CACHE INTERNAL "")
     elseif (OS_SUNOS)
         # The SunOS toolchain supplies the cross compiler and sysroot.
     elseif (OS_WASM)

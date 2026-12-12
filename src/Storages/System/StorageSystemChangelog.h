@@ -19,6 +19,7 @@ struct AutoChangelogEntry
     const char * description;
     const char * pull_requests; /// comma-separated numbers
     const char * authors; /// tab-separated names
+    const char * merged_by; /// tab-separated names
 };
 
 extern const AutoChangelogEntry auto_changelog[];
