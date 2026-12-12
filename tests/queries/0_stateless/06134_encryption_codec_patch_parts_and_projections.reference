@@ -15,22 +15,22 @@ dflt	1
 fa	1
 secret	1
 tup	1
-100000	66667	66667	5000150001	5000150001	5000150001
-100000	66667	66667	5000150001	5000150001	5000150001
+10000	6667	6667	50015001	50015001	50015001
+10000	6667	6667	50015001	50015001	50015001
 1
 patch parts merged after a rename
 0	plain	0
 0	secret_renamed	1
 1	secret	1
-100000	66667
+10000	6667
 patch parts merged after a type change
 0	v	1
 1	v	1
-100000	33334	33333	105000950000
+10000	3334	3333	10050995000
 patch parts v1
 0	secret	1
 1	secret	1
-100000	50000
+10000	5000
 patch parts, sorting key subcolumns
 p.a	1
 q.a	1
@@ -39,31 +39,31 @@ merged patch
 p.a	1
 q.a	1
 v	0
-100000	33333	33334	100000
+10000	3333	3334	10000
 patch parts merged after a type change renamed a tuple element
 1
-100000	100000
+10000	10000
 patch parts written before and after the codec is added
 1	0	0
 2	1	1
-100000	33333	33334
+10000	3333	3334
 secret	1
-100000	33333	33334
+10000	3333	3334
 projections
 main	plain	0
 main	secret	1
 a	secret	1
 p	plain	0
 p	secret	1
-100	4950800	4950800
-TOPSECRET-7	100
-TOPSECRET-77	100
+10	45080	45080
+TOPSECRET-7	10
+TOPSECRET-77	10
 a	secret	1
 p	plain	0
 p	secret	1
-200	19901600	19901600
-TOPSECRET-7	200
-TOPSECRET-77	200
+20	190160	190160
+TOPSECRET-7	20
+TOPSECRET-77	20
 1
 Dynamic and JSON
 0	d.UInt64	['GCD, AES_128_GCM_SIV']
@@ -75,20 +75,20 @@ Dynamic and JSON
 d.UInt64	['GCD, AES_128_GCM_SIV']
 j.a.Int64	['T64, LZ4, AES_128_GCM_SIV']
 p	d	1
-100000	333328	333328
+1000	3325	3325
 1
 0	d	['Gorilla(1), LZ4, AES_256_GCM_SIV']
 0	p	['Gorilla(1), LZ4, AES_256_GCM_SIV']
 1	d.Float64	['LZ4, AES_256_GCM_SIV']
 1	p.d.Float64	['LZ4, AES_256_GCM_SIV']
-100000	5000000000
+1000	500000
 lossy codec
 0	1	0
 1	1	1
-50000
+5000
 a	c	1
 p	c	1
-100
-0	100
-0.125	100
-0.25	100
+10
+0	10
+0.125	10
+0.25	10

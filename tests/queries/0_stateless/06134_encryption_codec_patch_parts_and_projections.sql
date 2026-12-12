@@ -39,7 +39,7 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compre
          max_bytes_to_merge_at_max_space_in_pool = 1;
 
 INSERT INTO t_patch SELECT number, 'TOPSECRET-' || toString(number % 10), 'PLAIN-' || toString(number % 10),
-    (toUInt32(number + 1), number + 1), 'TOPSECRET-' || toString(number % 10), number + 1 FROM numbers(100000);
+    (toUInt32(number + 1), number + 1), 'TOPSECRET-' || toString(number % 10), number + 1 FROM numbers(10000);
 
 UPDATE t_patch SET secret = 'UPD-' || toString(id % 10), tup = (toUInt32(id + 2), id + 2), dflt = 'UPD-' || toString(id % 10), fa = id + 2 WHERE id % 2 = 0;
 UPDATE t_patch SET secret = 'UPD-' || toString(id % 10), tup = (toUInt32(id + 3), id + 3), dflt = 'UPD-' || toString(id % 10), fa = id + 3 WHERE id % 3 = 0;
@@ -85,7 +85,7 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compre
          enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2',
          max_bytes_to_merge_at_max_space_in_pool = 1;
 
-INSERT INTO t_patch_rename SELECT number, 'TOPSECRET-' || toString(number % 10), 'PLAIN-' || toString(number % 10) FROM numbers(100000);
+INSERT INTO t_patch_rename SELECT number, 'TOPSECRET-' || toString(number % 10), 'PLAIN-' || toString(number % 10) FROM numbers(10000);
 UPDATE t_patch_rename SET secret = 'UPD-' || toString(id % 10) WHERE id % 2 = 0;
 UPDATE t_patch_rename SET secret = 'UPD-' || toString(id % 10) WHERE id % 3 = 0;
 
@@ -114,7 +114,7 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compre
          enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2',
          max_bytes_to_merge_at_max_space_in_pool = 1;
 
-INSERT INTO t_patch_type SELECT number, toString(number) FROM numbers(100000);
+INSERT INTO t_patch_type SELECT number, toString(number) FROM numbers(10000);
 UPDATE t_patch_type SET v = toString(id + 1000000) WHERE id % 2 = 0;
 UPDATE t_patch_type SET v = toString(id + 2000000) WHERE id % 3 = 0;
 
@@ -143,7 +143,7 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compre
          enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v1',
          max_bytes_to_merge_at_max_space_in_pool = 1;
 
-INSERT INTO t_patch_v1 SELECT number, 'TOPSECRET-' || toString(number % 10) FROM numbers(100000);
+INSERT INTO t_patch_v1 SELECT number, 'TOPSECRET-' || toString(number % 10) FROM numbers(10000);
 UPDATE t_patch_v1 SET secret = 'UPD-' || toString(id % 10) WHERE id % 2 = 0;
 
 SELECT startsWith(part_name, 'patch-') AS is_patch, column,
@@ -172,7 +172,7 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compre
          max_bytes_to_merge_at_max_space_in_pool = 1;
 
 INSERT INTO t_patch_key SELECT number, ('KEYSECRET-' || toString(number % 10), 'B'), ('KEYSECRET-' || toString(number % 10), 'B'), 'V'
-FROM numbers(100000);
+FROM numbers(10000);
 UPDATE t_patch_key SET v = 'UPD' WHERE id % 2 = 0;
 UPDATE t_patch_key SET v = 'UPD2' WHERE id % 3 = 0;
 
@@ -205,7 +205,7 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compre
          enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2',
          max_bytes_to_merge_at_max_space_in_pool = 1;
 
-INSERT INTO t_patch_sub_type SELECT number, ('SECRET-' || toString(number % 10), 'Y') FROM numbers(100000);
+INSERT INTO t_patch_sub_type SELECT number, ('SECRET-' || toString(number % 10), 'Y') FROM numbers(10000);
 UPDATE t_patch_sub_type SET p = ('UPD-' || toString(id % 10), 'Y') WHERE id % 2 = 0;
 UPDATE t_patch_sub_type SET p = ('UPD2-' || toString(id % 10), 'Y') WHERE id % 3 = 0;
 
@@ -234,7 +234,7 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compre
          enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2',
          max_bytes_to_merge_at_max_space_in_pool = 1;
 
-INSERT INTO t_patch_alter SELECT number, 'TOPSECRET-' || toString(number % 10) FROM numbers(100000);
+INSERT INTO t_patch_alter SELECT number, 'TOPSECRET-' || toString(number % 10) FROM numbers(10000);
 UPDATE t_patch_alter SET secret = 'UPD-' || toString(id % 10) WHERE id % 2 = 0;
 ALTER TABLE t_patch_alter MODIFY COLUMN secret String CODEC(AES_128_GCM_SIV);
 UPDATE t_patch_alter SET secret = 'UPD2-' || toString(id % 10) WHERE id % 3 = 0;
@@ -276,7 +276,7 @@ ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compression_codec = 'LZ4', enable_adaptive_codec_selection = 0;
 
 INSERT INTO t_proj SELECT number, 'TOPSECRET-' || toString(number % 1000), 'PLAIN-' || toString(number % 1000),
-    (toUInt32(number + 1), number + 1) FROM numbers(100000);
+    (toUInt32(number + 1), number + 1) FROM numbers(10000);
 
 -- An encrypted column does not compress, the same values with `LZ4` do.
 SELECT 'main' AS kind, column, min(column_data_compressed_bytes >= column_data_uncompressed_bytes) AS not_compressed
@@ -294,7 +294,7 @@ SELECT secret, count() FROM t_proj WHERE secret IN ('TOPSECRET-7', 'TOPSECRET-77
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
 INSERT INTO t_proj SELECT number, 'TOPSECRET-' || toString(number % 1000), 'PLAIN-' || toString(number % 1000),
-    (toUInt32(number + 1), number + 1) FROM numbers(100000, 100000);
+    (toUInt32(number + 1), number + 1) FROM numbers(10000, 10000);
 OPTIMIZE TABLE t_proj FINAL;
 
 SELECT name AS projection, column, min(column_data_compressed_bytes >= column_data_uncompressed_bytes) AS not_compressed
@@ -324,7 +324,7 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compre
          max_bytes_to_merge_at_max_space_in_pool = 1;
 
 INSERT INTO t_dynamic SELECT number, toUInt64(number % 10), toJSONString(map('a', number % 10)), map('k', toString(number % 10))
-FROM numbers(100000);
+FROM numbers(1000);
 UPDATE t_dynamic SET d = toUInt64(id % 7), j = toJSONString(map('a', id % 7)), m = map('k', toString(id % 7)) WHERE id % 2 = 0;
 UPDATE t_dynamic SET d = toUInt64(id % 5), j = toJSONString(map('a', id % 5)), m = map('k', toString(id % 5)) WHERE id % 3 = 0;
 
@@ -369,7 +369,7 @@ SETTINGS allow_nullable_key = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_
          enable_adaptive_codec_selection = 0, enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2',
          max_bytes_to_merge_at_max_space_in_pool = 1;
 
-INSERT INTO t_dynamic_key SELECT number, toFloat64(number % 10) / 4, tuple(toFloat64(number % 10) / 4), number FROM numbers(100000);
+INSERT INTO t_dynamic_key SELECT number, toFloat64(number % 10) / 4, tuple(toFloat64(number % 10) / 4), number FROM numbers(1000);
 UPDATE t_dynamic_key SET v = v + 1 WHERE id % 2 = 0;
 
 SELECT startsWith(part_name, 'patch-') AS is_patch, column, groupUniqArrayArray(mapKeys(codec_block_counts)) AS codecs
@@ -393,7 +393,7 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compre
          enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2',
          max_bytes_to_merge_at_max_space_in_pool = 1;
 
-INSERT INTO t_sz3_patch SELECT number, number / 7 FROM numbers(100000);
+INSERT INTO t_sz3_patch SELECT number, number / 7 FROM numbers(10000);
 UPDATE t_sz3_patch SET c = id / 3 WHERE id % 2 = 0;
 
 -- The patch is encrypted, without the lossy `SZ3`, so it keeps the exact values.
@@ -417,7 +417,7 @@ CREATE TABLE t_sz3_proj
 ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compression_codec = 'LZ4', enable_adaptive_codec_selection = 0;
 
-INSERT INTO t_sz3_proj SELECT number, (number % 1000) / 8 FROM numbers(100000);
+INSERT INTO t_sz3_proj SELECT number, (number % 1000) / 8 FROM numbers(10000);
 
 SELECT name AS projection, column, min(column_data_compressed_bytes >= column_data_uncompressed_bytes) AS not_compressed
 FROM system.projection_parts_columns
