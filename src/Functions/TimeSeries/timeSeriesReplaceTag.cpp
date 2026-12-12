@@ -51,7 +51,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         checkArgumentTypes(arguments);
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     static void checkArgumentTypes(const ColumnsWithTypeAndName & arguments)
@@ -124,9 +124,9 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('servi
        timeSeriesGroupToTags(result_group)
         )",
         R"(
-┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)────────────────────────────────────┐
-│     1 │            2 │ [('__name__','up'),('foo','a'),('job','api-server'),('service','a:c')] │
-└───────┴──────────────┴────────────────────────────────────────────────────────────────────────┘
+┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)────────────────────────────┐
+│     1 │            2 │ {'__name__':'up','foo':'a','job':'api-server','service':'a:c'} │
+└───────┴──────────────┴────────────────────────────────────────────────────────────────┘
         )"
     }
     };

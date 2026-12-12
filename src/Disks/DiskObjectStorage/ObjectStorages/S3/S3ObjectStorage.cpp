@@ -487,7 +487,10 @@ ObjectStorageListResult S3ObjectStorage::listObjectsSingleLevel(
     S3::ListObjectsV2Request request;
     request.SetBucket(uri.bucket);
     request.SetPrefix(path_prefix);
-    request.SetDelimiter(delimiter);
+    /// A recursive listing is the request without the `delimiter` parameter, the same one `iterate` sends,
+    /// rather than a request with an empty `delimiter`: a bucket policy can depend on the parameter.
+    if (!delimiter.empty())
+        request.SetDelimiter(delimiter);
     if (max_keys)
         request.SetMaxKeys(static_cast<int>(max_keys));
     else
@@ -503,7 +506,13 @@ ObjectStorageListResult S3ObjectStorage::listObjectsSingleLevel(
     ProfileEvents::increment(ProfileEvents::DiskS3ListObjects);
 
     auto outcome = client.get()->ListObjectsV2(request);
-    throwIfError(outcome, "while listing objects in bucket '{}' with prefix '{}' on disk '{}'", uri.bucket, path_prefix, disk_name);
+    /// The message of the serial listing (`S3IteratorAsync`): a failure to list a globbed path reads the
+    /// same whichever way the path is listed.
+    if (!outcome.IsSuccess())
+        throw S3Exception(outcome.GetError().GetErrorType(),
+                          "Could not list objects in bucket {} with prefix {}, S3 exception: {}, message: {}",
+                          quoteString(uri.bucket), quoteString(path_prefix),
+                          backQuote(outcome.GetError().GetExceptionName()), quoteString(outcome.GetError().GetMessage()));
 
     const auto & result = outcome.GetResult();
 
@@ -563,7 +572,8 @@ void S3ObjectStorage::removeObjectsImpl(const StoredObjects & objects, bool if_e
 
     Strings successful_keys;
 
-    SCOPE_EXIT({
+    auto collect_results = [&]()
+    {
         if (successful_objects)
         {
             UnorderedSetWithMemoryTracking<std::string_view> successful_keys_set(successful_keys.begin(), successful_keys.end());
@@ -574,32 +584,42 @@ void S3ObjectStorage::removeObjectsImpl(const StoredObjects & objects, bool if_e
                     successful_objects->emplace_back(object);
             }
         }
-    });
+    };
 
-    for (const auto & [bucket, objects_in_bucket] : groupByBucket(objects))
+    try
     {
-        Strings keys = collectRemotePaths(objects_in_bucket);
-
-        auto blob_storage_log = BlobStorageLogWriter::create(disk_name);
-        Strings local_paths_for_blob_storage_log;
-        VectorWithMemoryTracking<size_t> file_sizes_for_blob_storage_log;
-        if (blob_storage_log)
+        for (const auto & [bucket, objects_in_bucket] : groupByBucket(objects))
         {
-            local_paths_for_blob_storage_log.reserve(objects_in_bucket.size());
-            file_sizes_for_blob_storage_log.reserve(objects_in_bucket.size());
-            for (const auto & object : objects_in_bucket)
-            {
-                local_paths_for_blob_storage_log.push_back(object.local_path);
-                file_sizes_for_blob_storage_log.push_back(object.bytes_size);
-            }
-        }
+            Strings keys = collectRemotePaths(objects_in_bucket);
 
-        deleteFilesFromS3(client.get(), bucket, keys, if_exists,
-                          s3_capabilities, settings_ptr->request_settings, settings_ptr->request_settings[S3RequestSetting::objects_chunk_size_to_delete],
-                          blob_storage_log, local_paths_for_blob_storage_log, file_sizes_for_blob_storage_log,
-                          ProfileEvents::DiskS3DeleteObjects,
-                          &successful_keys);
+            auto blob_storage_log = BlobStorageLogWriter::create(disk_name);
+            Strings local_paths_for_blob_storage_log;
+            VectorWithMemoryTracking<size_t> file_sizes_for_blob_storage_log;
+            if (blob_storage_log)
+            {
+                local_paths_for_blob_storage_log.reserve(objects_in_bucket.size());
+                file_sizes_for_blob_storage_log.reserve(objects_in_bucket.size());
+                for (const auto & object : objects_in_bucket)
+                {
+                    local_paths_for_blob_storage_log.push_back(object.local_path);
+                    file_sizes_for_blob_storage_log.push_back(object.bytes_size);
+                }
+            }
+
+            deleteFilesFromS3(client.get(), bucket, keys, if_exists,
+                              s3_capabilities, settings_ptr->request_settings, settings_ptr->request_settings[S3RequestSetting::objects_chunk_size_to_delete],
+                              blob_storage_log, local_paths_for_blob_storage_log, file_sizes_for_blob_storage_log,
+                              ProfileEvents::DiskS3DeleteObjects,
+                              &successful_keys);
+        }
     }
+    catch (...)
+    {
+        collect_results();
+        throw;
+    }
+
+    collect_results();
 }
 
 void S3ObjectStorage::removeObjectIfExists(const StoredObject & object)

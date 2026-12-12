@@ -18,6 +18,7 @@
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ZstdDeflatingAppendableWriteBuffer.h>
+#include <IO/ZstdInflatingReadBuffer.h>
 #include <base/errnoToString.h>
 #include <base/scope_guard.h>
 #include <boost/algorithm/string/join.hpp>
@@ -98,6 +99,7 @@ namespace FailPoints
     extern const char keeper_changelog_readahead_pre_drain[];
     extern const char keeper_changelog_readahead_fill_exception[];
     extern const char keeper_changelog_preallocate_no_space[];
+    extern const char keeper_changelog_write_thread_before_append[];
 }
 
 namespace
@@ -348,6 +350,9 @@ public:
 
             auto latest_log_disk = getLatestLogDisk();
             chassert(file_description->disk == latest_log_disk);
+            if (!dynamic_cast<const DiskLocal *>(latest_log_disk.get()))
+                initial_file_size = mode == WriteMode::Append && latest_log_disk->existsFile(file_description->path)
+                    ? latest_log_disk->getFileSize(file_description->path) : 0;
             file_buf = latest_log_disk->writeFile(file_description->path, DBMS_DEFAULT_BUFFER_SIZE, mode);
             chassert(file_buf);
             last_index_written.reset();
@@ -473,7 +478,12 @@ public:
                 }
             }
             else
+            {
                 file_buffer->next();
+                /// The buffer of `DiskEncrypted` only encrypts into the buffer of the file it wraps.
+                if (auto * decorator = dynamic_cast<WriteBufferDecorator<WriteBufferFromFileBase> *>(file_buffer))
+                    decorator->getNestedBuffer()->next();
+            }
         }
         entry_storage.addLogLocations(std::move(unflushed_indices_with_log_location));
         unflushed_indices_with_log_location.clear();
@@ -812,7 +822,14 @@ public:
     {
         compression_method = chooseCompressionMethod(changelog_description->path, "");
         auto read_buffer_from_file = changelog_description->disk->readFile(changelog_description->path, getReadSettings());
-        read_buf = wrapReadBufferWithCompressionMethod(std::move(read_buffer_from_file), compression_method);
+        if (compression_method == CompressionMethod::Zstd)
+        {
+            /// `ZstdDeflatingAppendableWriteBuffer` flushes records without closing the frame.
+            read_buf = std::make_unique<ZstdInflatingReadBuffer>(
+                std::move(read_buffer_from_file), DBMS_DEFAULT_BUFFER_SIZE, nullptr, 0, 0, /* throw_on_truncated_input_= */ false);
+        }
+        else
+            read_buf = wrapReadBufferWithCompressionMethod(std::move(read_buffer_from_file), compression_method);
     }
 
     /// start_log_index -- all entries with index < start_log_index will be skipped, but accounted into total_entries_read_from_log
@@ -4345,6 +4362,8 @@ void Changelog::writeThread()
                 if (!batch_append_ok)
                     continue;
 
+                FailPointInjection::pauseFailPoint(FailPoints::keeper_changelog_write_thread_before_append);
+
                 std::lock_guard writer_lock(writer_mutex);
                 chassert(current_writer);
 
@@ -4473,6 +4492,9 @@ void Changelog::compact(uint64_t up_to_log_index)
 {
     if (!initialized)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Changelog must be initialized before compacting records");
+
+    /// wait for all appends to finish before removing the active changelog file
+    flush();
 
     std::lock_guard lock(writer_mutex);
     LOG_INFO(log, "Compact logs up to log index {}, our max log id is {}", up_to_log_index, max_log_id.load(std::memory_order_relaxed));
@@ -4705,9 +4727,8 @@ uint64_t Changelog::size() const
     return entry_storage.size();
 }
 
-void Changelog::shutdown()
+void Changelog::shutdownWriteThreads()
 {
-    LOG_DEBUG(log, "Shutting down Changelog");
     if (!changelog_operation_queue.isFinished())
         changelog_operation_queue.finish();
 
@@ -4719,12 +4740,22 @@ void Changelog::shutdown()
 
     if (write_thread->joinable())
         write_thread->join();
+}
 
+void Changelog::shutdownAppendCompletionThread()
+{
     if (!append_completion_queue.isFinished())
         append_completion_queue.finish();
 
     if (append_completion_thread->joinable())
         append_completion_thread->join();
+}
+
+void Changelog::shutdown()
+{
+    LOG_DEBUG(log, "Shutting down Changelog");
+    shutdownWriteThreads();
+    shutdownAppendCompletionThread();
 
     if (current_writer)
     {

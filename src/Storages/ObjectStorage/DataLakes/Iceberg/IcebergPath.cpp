@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <filesystem>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 
@@ -13,6 +14,7 @@
 namespace DB::ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
+extern const int NOT_IMPLEMENTED;
 }
 
 namespace DB::Iceberg
@@ -142,6 +144,8 @@ String toIcebergURIScheme(const String & storage_type_name)
 {
     if (storage_type_name == "local")
         return "file";
+    if (storage_type_name == "gcs")
+        return "gs";
     return storage_type_name;
 }
 
@@ -160,6 +164,8 @@ BlobStorageDescription BlobStorageDescription::fromConfiguration(const DB::Stora
         .type_name = configuration.getTypeName(),
         .namespace_name = configuration.getNamespace(),
         .allow_foreign_namespaces = configuration.supportsFullyQualifiedPaths(),
+        /// The native GCS object storage reads every key from the bucket it was created for.
+        .reject_foreign_namespaces = configuration.getType() == DB::ObjectStorageType::GCS,
     };
 }
 
@@ -219,15 +225,17 @@ String IcebergPathResolver::parseNamespace(std::string_view path)
 
 bool IcebergPathResolver::isInForeignNamespace(const String & raw_path) const
 {
-    if (!blob_storage.allow_foreign_namespaces || blob_storage.namespace_name.empty())
+    if ((!blob_storage.allow_foreign_namespaces && !blob_storage.reject_foreign_namespaces) || blob_storage.namespace_name.empty())
         return false;
 
     auto qualified = trySplitFullyQualifiedObjectPath(raw_path);
     if (!qualified)
         return false;
 
+    /// The backend's type token is compared as the URI scheme it writes, so that the native `gcs`
+    /// backend is recognized as the storage of `gs://` (and `s3://`) paths.
     auto path_storage_type = DataLake::tryParseStorageTypeFromString(String(qualified->scheme));
-    if (!path_storage_type || path_storage_type != DataLake::tryParseStorageTypeFromString(blob_storage.type_name))
+    if (!path_storage_type || path_storage_type != DataLake::tryParseStorageTypeFromString(toIcebergURIScheme(blob_storage.type_name)))
         return false;
 
     const String path_namespace(qualified->object_namespace);
@@ -282,13 +290,21 @@ std::optional<String> IcebergPathResolver::resolveImpl(const String & raw_path) 
         return joinPath(table_root, remainderAfter(raw_path, path, common));
 
     if (isInForeignNamespace(raw_path))
+    {
+        if (blob_storage.reject_foreign_namespaces)
+            throw ::DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED,
+                "Iceberg path '{}' is outside of the bucket '{}' of the table (location '{}'), "
+                "and the {} backend can only read objects from its own bucket",
+                raw_path, blob_storage.namespace_name, table_location, blob_storage.type_name);
         return raw_path;
+    }
 
     /// A path or `location` with no scheme is relative to the writer's default file system, which may be this storage.
     const bool compatible_space = same_space || !parsed_location.has_scheme || !path.has_scheme;
     if (in_location && compatible_space)
         return joinPath(table_root, remainderAfter(raw_path, path, common));
 
+    std::optional<size_t> last_table_root_pos;
     if (!table_root.empty())
     {
         auto pos = raw_path.find(table_root);
@@ -309,7 +325,9 @@ std::optional<String> IcebergPathResolver::resolveImpl(const String & raw_path) 
                     break;
                 pos = new_pos;
             }
-            return raw_path.substr(good_pos != std::string::npos ? good_pos : pos);
+            if (good_pos != std::string::npos)
+                return raw_path.substr(good_pos);
+            last_table_root_pos = pos;
         }
     }
 
@@ -324,6 +342,9 @@ std::optional<String> IcebergPathResolver::resolveImpl(const String & raw_path) 
         return joinPath(parent, remainderAfter(raw_path, path, common));
     }
 
+    /// The last occurrence of the table path is only a guess, used when the components give no place.
+    if (last_table_root_pos)
+        return raw_path.substr(*last_table_root_pos);
     return std::nullopt;
 }
 

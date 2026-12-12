@@ -115,7 +115,7 @@ MutableColumnPtr DataTypeQBit::createColumn() const
 
 bool DataTypeQBit::equals(const IDataType & rhs) const
 {
-    if (typeid(rhs) != typeid(*this))
+    if (!typeidEquals(typeid(rhs), typeid(*this)))
         return false;
 
     const DataTypeQBit & rhsq = static_cast<const DataTypeQBit &>(rhs);
@@ -128,12 +128,12 @@ DataTypePtr DataTypeQBit::getNestedType() const
 {
     auto fixed_string_type = getNestedTupleElementType();
     DataTypes tuple_element_types(getElementSize() * getNumStrides(), fixed_string_type);
-    return std::make_shared<DataTypeTuple>(tuple_element_types);
+    return make_intrusive<DataTypeTuple>(tuple_element_types);
 }
 
 DataTypePtr DataTypeQBit::getNestedTupleElementType() const
 {
-    return std::make_shared<DataTypeFixedString>(bitsToBytes(stride));
+    return make_intrusive<DataTypeFixedString>(bitsToBytes(stride));
 }
 
 SerializationPtr DataTypeQBit::doGetSerialization(const SerializationInfoSettings &) const
@@ -185,7 +185,7 @@ static DataTypePtr create(const ASTPtr & arguments)
         stride = stride_argument->value.safeGet<UInt64>();
     }
 
-    return std::make_shared<DataTypeQBit>(type, dimension, stride);
+    return make_intrusive<DataTypeQBit>(type, dimension, stride);
 }
 
 
