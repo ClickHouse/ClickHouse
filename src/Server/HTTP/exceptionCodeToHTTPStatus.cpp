@@ -20,6 +20,8 @@ namespace ErrorCodes
     extern const int CANNOT_PARSE_UUID;
     extern const int CANNOT_PARSE_INPUT_ASSERTION_FAILED;
     extern const int CANNOT_SCHEDULE_TASK;
+    extern const int SERVER_OVERLOADED;
+    extern const int TOO_MANY_SIMULTANEOUS_QUERIES;
     extern const int CANNOT_OPEN_FILE;
     extern const int CANNOT_COMPILE_REGEXP;
     extern const int DUPLICATE_COLUMN;
@@ -137,7 +139,8 @@ Poco::Net::HTTPResponse::HTTPStatus exceptionCodeToHTTPStatus(int exception_code
     {
         return HTTPResponse::HTTP_SERVICE_UNAVAILABLE;
     }
-    if (exception_code == ErrorCodes::CANNOT_SCHEDULE_TASK)
+    if (exception_code == ErrorCodes::CANNOT_SCHEDULE_TASK || exception_code == ErrorCodes::SERVER_OVERLOADED
+        || exception_code == ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES)
     {
         return HTTPResponse::HTTP_SERVICE_UNAVAILABLE;
     }
