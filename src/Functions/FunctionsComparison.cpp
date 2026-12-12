@@ -139,9 +139,9 @@ bool isDateLike(const IDataType & type)
 /// rounded twice.
 const IDataType * comparedAs(const IDataType * type, const IDataType * other)
 {
-    static const DataTypePtr float64 = std::make_shared<DataTypeFloat64>();
+    static const DataTypeFloat64 float64;
     const WhichDataType which(*type);
-    return (which.isDecimal32() || which.isDecimal64()) && WhichDataType(*other).isNativeFloat() ? float64.get() : type;
+    return (which.isDecimal32() || which.isDecimal64()) && WhichDataType(*other).isNativeFloat() ? &float64 : type;
 }
 
 /// Returns false if the comparison of the types is not compiled: one of them is not a native number,
