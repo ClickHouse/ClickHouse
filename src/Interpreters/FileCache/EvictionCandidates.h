@@ -2,6 +2,7 @@
 #include <Interpreters/FileCache/IFileCachePriority.h>
 #include <Interpreters/FileCache/CacheUsage.h>
 #include <Interpreters/FileCache/FileCacheOriginInfo.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
 #include <deque>
@@ -211,6 +212,32 @@ private:
         const CacheStateGuard::Lock & state_lock,
         const KeyMetadataPtr & key_metadata,
         const std::vector<FileSegmentMetadataPtr> & key_candidates);
+
+    /// `evict` handles the candidates of a key in chunks: one key lock hold per chunk.
+    struct CheckedCandidate;
+    using CandidatesChunk = VectorWithMemoryTracking<CheckedCandidate>;
+    static constexpr size_t max_candidates_chunk_size = 1000;
+
+    void evictKeyCandidates(KeyCandidates & key_candidates, CandidatesChunk & chunk);
+
+    /// Moves up to `max_candidates_chunk_size` candidates out of `key_candidates`:
+    /// to `chunk`, or to `failed_key_candidates` if the check fails.
+    void takeCandidatesChunk(
+        KeyCandidates & key_candidates,
+        const std::string & key_path,
+        CandidatesChunk & chunk,
+        KeyCandidates & failed_key_candidates);
+    void checkCandidateCanBeEvicted(const FileSegmentMetadata & candidate) const;
+    void addFailedCandidate(
+        KeyCandidates & failed_key_candidates, const FileSegmentMetadataPtr & candidate, const std::string & error_message);
+
+    void removeFilesOfCandidates(const CandidatesChunk & chunk) const;
+
+    /// Returns false, having erased nothing, if the key is not active (a logical error).
+    [[nodiscard]] bool eraseCandidatesFromKeyMetadata(const KeyMetadataPtr & key_metadata, const CandidatesChunk & chunk);
+    void eraseCandidateFromKeyMetadata(const FileSegment & file_segment, LockedKey & locked_key);
+
+    void callOnEvictCallbacks(const CandidatesChunk & chunk, const FileCacheOriginInfo::UserID & user_id) const;
 
     /// Eviction candidates grouped by key.
     absl::flat_hash_map<FileCacheKey, KeyCandidates, std::hash<FileCacheKey>> candidates;
