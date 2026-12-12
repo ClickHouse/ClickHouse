@@ -1,5 +1,6 @@
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <IO/ReadHelpers.h>
 #include <fmt/format.h>
 
@@ -10,6 +11,10 @@
 #include <unistd.h>
 #include <pwd.h>
 #include <grp.h>
+
+#if defined(OS_LINUX)
+#include <sys/syscall.h>
+#endif
 
 
 /// "su" means "set user"
@@ -53,6 +58,75 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int SYSTEM_ERROR;
 }
+
+#if defined(OS_LINUX)
+
+/// Linux keeps the credentials for every thread, and the functions of libc (`setgroups`, `setgid`, `setuid`)
+/// change them in all threads of the process, as POSIX requires. musl does that by sending a real-time signal
+/// to each of the other threads, and it retries without a limit and without a pause while the kernel refuses
+/// to queue the signal, which lasts as long as the number of signals pending for the user is over
+/// `RLIMIT_SIGPENDING`. This process already has other threads (the background threads of `jemalloc`),
+/// so with a low limit it would spin forever instead of starting the program.
+///
+/// The other threads do not have to change: `execvp` keeps only the calling thread, and the new program
+/// runs with its credentials. So the credentials are changed for the calling thread only, with the system
+/// calls themselves. These functions return -1 and set `errno` on error, as their libc counterparts do.
+
+static int clearGroupsOfThread()
+{
+    return static_cast<int>(syscall(SYS_setgroups, 0, nullptr));
+}
+
+static int setGroupOfThread(gid_t gid)
+{
+    return static_cast<int>(syscall(SYS_setgid, gid));
+}
+
+static int setUserOfThread(uid_t uid)
+{
+    return static_cast<int>(syscall(SYS_setuid, uid));
+}
+
+/// The counterpart of `initgroups`.
+static int initGroupsOfThread(const char * user, gid_t group)
+{
+    int count = 32;
+    VectorWithMemoryTracking<gid_t> groups(count);
+
+    while (getgrouplist(user, group, groups.data(), &count) < 0)
+    {
+        /// If the buffer is too small, `count` is set to the number of groups. Otherwise it is an error.
+        if (count <= static_cast<int>(groups.size()))
+            return -1;
+        groups.resize(count);
+    }
+
+    return static_cast<int>(syscall(SYS_setgroups, static_cast<size_t>(count), groups.data()));
+}
+
+#else
+
+static int clearGroupsOfThread()
+{
+    return setgroups(0, nullptr);
+}
+
+static int setGroupOfThread(gid_t gid)
+{
+    return setgid(gid);
+}
+
+static int setUserOfThread(uid_t uid)
+{
+    return setuid(uid);
+}
+
+static int initGroupsOfThread(const char * user, gid_t group)
+{
+    return initgroups(user, group);
+}
+
+#endif
 
 static void setUserAndGroup(std::string arg_uid, std::string arg_gid)
 {
@@ -170,13 +244,13 @@ static void setUserAndGroup(std::string arg_uid, std::string arg_gid)
 
         if (!user_name.empty())
         {
-            if (0 != initgroups(user_name.c_str(), group_for_initgroups))
+            if (0 != initGroupsOfThread(user_name.c_str(), group_for_initgroups))
                 throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot do 'initgroups' for user ({})", user_name);
         }
         else
         {
             /// No passwd entry for this UID; clear supplementary groups entirely.
-            if (0 != setgroups(0, nullptr))
+            if (0 != clearGroupsOfThread())
                 throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot do 'setgroups' to clear supplementary groups");
         }
     }
@@ -184,13 +258,13 @@ static void setUserAndGroup(std::string arg_uid, std::string arg_gid)
     /// Now drop privileges.
     if (has_gid)
     {
-        if (0 != setgid(gid))
+        if (0 != setGroupOfThread(gid))
             throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot do 'setgid' to user ({})", arg_gid);
     }
 
     if (has_uid)
     {
-        if (0 != setuid(uid))
+        if (0 != setUserOfThread(uid))
             throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot do 'setuid' to user ({})", arg_uid);
     }
 }
