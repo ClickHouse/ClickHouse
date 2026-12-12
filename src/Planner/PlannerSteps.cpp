@@ -103,6 +103,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool in_null_as_unknown;
     extern const SettingsBool optimize_constant_columns_after_filter;
     extern const SettingsBool rewrite_in_to_join;
     extern const SettingsBool parallel_replicas_for_queries_with_multiple_tables;
@@ -700,7 +701,8 @@ void addInToJoinStepsIfPossible(
     const auto & settings = planner_context->getQueryContext()->getSettingsRef();
 
     /// The checks below walk the whole plan, so they run only for a step with an `IN` subquery.
-    if (!settings[Setting::rewrite_in_to_join] || !findInnermostUncorrelatedInSubquery(actions, /*skipped=*/ {}))
+    if (!settings[Setting::rewrite_in_to_join] || settings[Setting::in_null_as_unknown]
+        || !findInnermostUncorrelatedInSubquery(actions, /*skipped=*/ {}))
         return;
 
     /// Parallel replicas should have been disabled for a query whose steps may evaluate an `IN` with a join. If they were not,

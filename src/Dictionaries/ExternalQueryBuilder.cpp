@@ -3,13 +3,18 @@
 #include <boost/range/join.hpp>
 
 #include <Columns/IColumn.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/IDataType.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Databases/removeWhereConditionPlaceholder.h>
+
+#include <cmath>
+#include <cstring>
 
 namespace DB
 {
@@ -403,6 +408,9 @@ std::string ExternalQueryBuilder::composeLoadKeysQuery(
 
         composeKeysCondition(key_columns, requested_rows, method, partition_key_prefix, out);
 
+        if (!where.empty() && method != CASSANDRA_SEPARATE_PARTITION_KEY)
+            writeString(")", out);
+
         writeString(";", out);
 
         return out.str();
@@ -427,7 +435,7 @@ std::string ExternalQueryBuilder::composeLoadKeysQuery(
     const auto & condition_value = condition_value_buffer.str();
 
     auto query_copy = query;
-    query_copy.replace(condition_position, CONDITION_PLACEHOLDER_TO_REPLACE_VALUE.size(), condition_value);
+    query_copy.replace(condition_position, CONDITION_PLACEHOLDER_TO_REPLACE_VALUE.size(), "(" + condition_value + ")");
 
     return query_copy;
 }
@@ -436,6 +444,7 @@ std::string ExternalQueryBuilder::composeLoadKeysQuery(
 void ExternalQueryBuilder::composeKeyCondition(const Columns & key_columns, size_t row, LoadKeysMethod method, WriteBuffer & out,
                                                size_t beg, size_t end) const
 {
+    const bool handle_nan = method == CLICKHOUSE_AND_OR_CHAIN;
     auto first = true;
     for (size_t i = beg; i < end; ++i)
     {
@@ -445,6 +454,23 @@ void ExternalQueryBuilder::composeKeyCondition(const Columns & key_columns, size
         first = false;
 
         const auto & key_description = (*dict_struct.key)[i];
+
+        if (handle_nan && key_columns[i]->isNullAt(row))
+        {
+            writeString("isNull(", out);
+            writeQuoted(key_description.name, out);
+            writeChar(')', out);
+            continue;
+        }
+
+        if (handle_nan && isFloat(removeNullable(removeLowCardinality(key_description.type)))
+            && std::isnan(key_columns[i]->getFloat64(row)))
+        {
+            writeString("isNaN(", out);
+            writeQuoted(key_description.name, out);
+            writeChar(')', out);
+            continue;
+        }
 
         /// key_i=value_i
         writeQuoted(key_description.name, out);
@@ -474,7 +500,7 @@ void ExternalQueryBuilder::composeInWithTuples(const Columns & key_columns, cons
 }
 
 
-void ExternalQueryBuilder::composeKeyTupleDefinition(WriteBuffer & out, size_t beg, size_t end) const
+void ExternalQueryBuilder::composeKeyTupleDefinition(WriteBuffer & out, size_t beg, size_t end, bool reinterpret_float_keys) const
 {
     if (!dict_struct.key)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Composite key required for method");
@@ -488,7 +514,35 @@ void ExternalQueryBuilder::composeKeyTupleDefinition(WriteBuffer & out, size_t b
             writeString(", ", out);
 
         first = false;
-        writeQuoted((*dict_struct.key)[i].name, out);
+        const auto & key = (*dict_struct.key)[i];
+        if (reinterpret_float_keys)
+        {
+            const auto type = removeNullable(removeLowCardinality(key.type));
+            switch (type->getTypeId())
+            {
+                case TypeIndex::BFloat16: writeString("reinterpretAsUInt16(", out); break;
+                case TypeIndex::Float32: writeString("reinterpretAsUInt32(", out); break;
+                case TypeIndex::Float64: writeString("reinterpretAsUInt64(", out); break;
+                default: break;
+            }
+            if (isFloat(type))
+            {
+                /// Source columns can have a different floating width from the
+                /// dictionary key. Compare the bits after the same conversion
+                /// that the dictionary applies to values read from the source.
+                writeString("CAST(", out);
+                writeQuoted(key.name, out);
+                writeString(" AS Nullable(", out);
+                writeString(type->getName(), out);
+                writeString("))", out);
+            }
+            else
+                writeQuoted(key.name, out);
+            if (isFloat(type))
+                writeChar(')', out);
+        }
+        else
+            writeQuoted(key.name, out);
     }
 
     writeChar(')', out);
@@ -506,7 +560,51 @@ void ExternalQueryBuilder::composeKeyTuple(const Columns & key_columns, size_t r
             writeString(", ", out);
 
         first = false;
-        writeKeyValue(i, *key_columns[i], row, method, out);
+        const auto & key = (*dict_struct.key)[i];
+        const auto type = removeNullable(removeLowCardinality(key.type));
+        if (method == CLICKHOUSE_NULL_IN_WITH_TUPLES && isFloat(type) && !key_columns[i]->isNullAt(row))
+        {
+            const auto data = key_columns[i]->getDataAt(row);
+            switch (type->getTypeId())
+            {
+                case TypeIndex::BFloat16:
+                {
+                    if (data.size() != sizeof(UInt16))
+                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected BFloat16 dictionary key size: {}", data.size());
+                    UInt16 bits = 0;
+                    std::memcpy(&bits, data.data(), sizeof(bits));
+                    writeIntText(bits, out);
+                    break;
+                }
+                case TypeIndex::Float32:
+                {
+                    if (data.size() != sizeof(UInt32))
+                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected Float32 dictionary key size: {}", data.size());
+                    UInt32 bits = 0;
+                    std::memcpy(&bits, data.data(), sizeof(bits));
+                    writeIntText(bits, out);
+                    break;
+                }
+                case TypeIndex::Float64:
+                {
+                    if (data.size() != sizeof(UInt64))
+                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected Float64 dictionary key size: {}", data.size());
+                    UInt64 bits = 0;
+                    std::memcpy(&bits, data.data(), sizeof(bits));
+                    writeIntText(bits, out);
+                    break;
+                }
+                default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected floating dictionary key type");
+            }
+        }
+        else if (method == CLICKHOUSE_INDEXED_FLOAT_IN_WITH_TUPLES && isFloat(type) && !key_columns[i]->isNullAt(row))
+        {
+            /// Emit the exact binary value as a `Float64` literal, keeping large
+            /// tuple sets compact without a `CAST` expression for every key.
+            writeFloatText(key_columns[i]->getFloat64(row), out, true);
+        }
+        else
+            writeKeyValue(i, *key_columns[i], row, method, out);
     }
 
     writeString(")", out);
@@ -550,9 +648,120 @@ void ExternalQueryBuilder::composeIdsCondition(const VectorWithMemoryTracking<UI
 
 void ExternalQueryBuilder::composeKeysCondition(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows, LoadKeysMethod method, size_t partition_key_prefix, WriteBuffer & out) const
 {
+    if (requested_rows.empty())
+    {
+        writeChar('0', out);
+        return;
+    }
+
     bool first = true;
 
-    if (method == AND_OR_CHAIN)
+    if (method == CLICKHOUSE_NULL_IN_WITH_TUPLES)
+    {
+        VectorWithMemoryTracking<size_t> regular_rows;
+        VectorWithMemoryTracking<size_t> special_float_rows;
+        VectorWithMemoryTracking<size_t> nullable_rows;
+        for (const auto row : requested_rows)
+        {
+            bool has_null = false;
+            bool has_special_float = false;
+            for (size_t i = 0; i < key_columns.size(); ++i)
+            {
+                if (key_columns[i]->isNullAt(row))
+                    has_null = true;
+                else if (isFloat(removeNullable(removeLowCardinality((*dict_struct.key)[i].type))))
+                {
+                    const auto value = key_columns[i]->getFloat64(row);
+                    has_special_float |= !std::isfinite(value) || value == 0;
+                }
+            }
+            if (has_null)
+                nullable_rows.push_back(row);
+            else if (has_special_float)
+                special_float_rows.push_back(row);
+            else
+                regular_rows.push_back(row);
+        }
+
+        if (regular_rows.empty() && special_float_rows.empty() && nullable_rows.empty())
+        {
+            writeChar('0', out);
+            return;
+        }
+
+        auto write_null_in = [&](const VectorWithMemoryTracking<size_t> & rows, bool requires_null_policy, bool allow_indexed_float)
+        {
+            if (rows.empty())
+                return;
+            if (!first)
+                writeString(" OR ", out);
+            if (requires_null_policy)
+                writeString("(getSetting('transform_null_in') AND ", out);
+
+            /// The source type is constant during query analysis. Matching floating
+            /// widths can use the indexed `nullIn` form for finite nonzero keys even
+            /// when source and dictionary nullability differ. Different widths and
+            /// special values keep the bitwise predicate.
+            bool has_float_key = false;
+            if (allow_indexed_float)
+            {
+                for (const auto & key : *dict_struct.key)
+                {
+                    if (!isFloat(removeNullable(removeLowCardinality(key.type))))
+                        continue;
+                    writeString(has_float_key ? " AND " : "if(", out);
+                    writeString("toTypeName(", out);
+                    writeQuoted(key.name, out);
+                    writeString(") IN ('", out);
+                    const auto float_type = removeNullable(removeLowCardinality(key.type));
+                    writeString(float_type->getName(), out);
+                    writeString("', 'Nullable(", out);
+                    writeString(float_type->getName(), out);
+                    writeString(")')", out);
+                    has_float_key = true;
+                }
+                if (has_float_key)
+                    writeString(", ", out);
+            }
+
+            auto write_predicate = [&](bool reinterpret_float_keys)
+            {
+                writeString("nullIn(", out);
+                composeKeyTupleDefinition(out, 0, key_columns.size(), reinterpret_float_keys);
+                writeString(", (", out);
+                for (size_t index = 0; index < rows.size(); ++index)
+                {
+                    if (index)
+                        writeString(", ", out);
+                    composeKeyTuple(
+                        key_columns, rows[index],
+                        reinterpret_float_keys ? CLICKHOUSE_NULL_IN_WITH_TUPLES : CLICKHOUSE_INDEXED_FLOAT_IN_WITH_TUPLES,
+                        out, 0, key_columns.size());
+                }
+                writeString("))", out);
+            };
+
+            if (has_float_key)
+            {
+                write_predicate(false);
+                writeString(", ", out);
+            }
+            write_predicate(true);
+            if (has_float_key)
+                writeChar(')', out);
+            if (requires_null_policy)
+                writeChar(')', out);
+            first = false;
+        };
+
+        write_null_in(regular_rows, false, true);
+        write_null_in(special_float_rows, false, false);
+        write_null_in(nullable_rows, true, false);
+
+        return;
+    }
+
+    if (method == AND_OR_CHAIN || method == CLICKHOUSE_AND_OR_CHAIN)
     {
         first = true;
         for (const auto row : requested_rows)
@@ -587,10 +796,6 @@ void ExternalQueryBuilder::composeKeysCondition(const Columns & key_columns, con
             composeInWithTuples(key_columns, requested_rows, method, out, partition_key_prefix, key_columns.size());
     }
 
-    if (!where.empty() && method != CASSANDRA_SEPARATE_PARTITION_KEY)
-    {
-        writeString(")", out);
-    }
 }
 
 }

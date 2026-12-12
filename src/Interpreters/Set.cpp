@@ -350,27 +350,27 @@ size_t NO_INLINE Set::insertFromBlockImpl(
     ColumnUInt64::Container * out_new_rows,
     size_t max_keys)
 {
-    auto insert = [&]<bool has_null_map>() -> size_t
+    auto insert = [&]<bool has_null_map, bool track_null_rows>() -> size_t
     {
         if (out_filter)
-            return insertFromBlockImplCase<Method, has_null_map, true, false>(
+            return insertFromBlockImplCase<Method, has_null_map, true, false, track_null_rows>(
                 method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys);
         else if (out_new_rows)
-            return insertFromBlockImplCase<Method, has_null_map, false, true>(
+            return insertFromBlockImplCase<Method, has_null_map, false, true, track_null_rows>(
                 method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys);
         else
-            return insertFromBlockImplCase<Method, has_null_map, false, false>(
+            return insertFromBlockImplCase<Method, has_null_map, false, false, track_null_rows>(
                 method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys);
     };
 
+    const bool track_null_rows = transform_null_in && keys_size == 1;
     if (null_map)
-        return insert.template operator()<true>();
-    else
-        return insert.template operator()<false>();
+        return track_null_rows ? insert.template operator()<true, true>() : insert.template operator()<true, false>();
+    return track_null_rows ? insert.template operator()<false, true>() : insert.template operator()<false, false>();
 }
 
 
-template <typename Method, bool has_null_map, bool build_filter, bool collect_new_rows>
+template <typename Method, bool has_null_map, bool build_filter, bool collect_new_rows, bool track_null_rows>
 size_t NO_INLINE Set::insertFromBlockImplCase(
     Method & method,
     const ColumnRawPtrs & key_columns,
@@ -392,6 +392,8 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
         {
             if ((*null_map)[i])
             {
+                if (i == 0)
+                    has_input_rows.store(true);
                 if constexpr (build_filter)
                 {
                     (*out_filter)[i] = false;
@@ -401,6 +403,19 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
         }
 
         auto emplace_result = state.emplaceKey(method.data, i, variants.string_pool);
+
+        if (i == 0)
+            has_input_rows.store(true);
+
+        /// Publish the null marker only after its key was accepted. A later row
+        /// can throw while the already inserted keys remain visible.
+        if constexpr (track_null_rows)
+        {
+            if (key_columns[0]->isNullAt(i))
+                contains_null_row.store(true);
+            else
+                contains_non_null_row.store(true);
+        }
 
         if constexpr (build_filter)
             (*out_filter)[i] = emplace_result.isInserted();
@@ -595,7 +610,22 @@ bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder,
     {
         auto keys = compute_disk_set_keys(holder.key_columns, key_sizes, rows, null_map);
         if (!keys->empty())
+        {
             disk_set_builder->add(std::move(keys));
+            has_input_rows.store(true);
+            if (transform_null_in && keys_size == 1)
+            {
+                for (size_t row = 0; row < rows; ++row)
+                {
+                    if (holder.key_columns[0]->isNullAt(row))
+                        contains_null_row.store(true);
+                    else
+                        contains_non_null_row.store(true);
+                }
+            }
+        }
+        else if (rows != 0)
+            has_input_rows.store(true);
         return true;
     }
 
@@ -868,21 +898,15 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
 
 bool Set::hasNull() const
 {
-    checkIsCreated();
+    /// Observe the marker and inserted keys after the same critical section.
+    std::shared_lock lock(rwlock);
+    return transform_null_in && contains_null_row.load();
+}
 
-    if (!transform_null_in)
-        return false;
-
-    if (data_types.size() != 1)
-        return false;
-
-    if (!data_types[0]->isNullable())
-        return false;
-
-    auto col = data_types[0]->createColumn();
-    col->insert(Field());
-    auto res = execute({ColumnWithTypeAndName(std::move(col), data_types[0], std::string())}, false);
-    return res->getBool(0);
+bool Set::hasOnlyNull() const
+{
+    std::shared_lock lock(rwlock);
+    return transform_null_in && contains_null_row.load() && !contains_non_null_row.load();
 }
 
 bool Set::empty() const
