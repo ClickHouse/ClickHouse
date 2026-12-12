@@ -39,6 +39,7 @@ namespace DB
 
 struct Settings;
 class IAST;
+class EnabledQuota;
 class IExecutor;
 
 struct ProcessListForUser;
@@ -250,6 +251,17 @@ protected:
     /// by the caller (see `Context::setQuotaAccountedByCaller`), which takes them from here to charge them.
     std::atomic<UInt64> written_rows_accounted_by_caller{0};
     std::atomic<UInt64> written_bytes_accounted_by_caller{0};
+
+    /// Whether the quota of the context of this query is accounted by the caller (see `Context::setQuotaAccountedByCaller`).
+    const bool quota_accounted_by_caller;
+    /// Rows and bytes read in this query while its quota is accounted by the caller and `read_quota_of_caller` is not set,
+    /// which the caller takes from here to charge them.
+    std::atomic<UInt64> read_rows_accounted_by_caller{0};
+    std::atomic<UInt64> read_bytes_accounted_by_caller{0};
+    /// The quota the reads are charged to directly, if what the caller runs belongs to a single bucket of a quota.
+    /// Set before the query starts executing.
+    std::shared_ptr<const EnabledQuota> read_quota_of_caller;
+    UInt64 read_quota_of_caller_normalized_query_hash = 0;
 public:
     QueryStatus(
         ContextPtr context_,
@@ -326,6 +338,19 @@ public:
     }
     [[nodiscard]] UInt64 getWrittenRowsAccountedByCaller() const { return written_rows_accounted_by_caller.load(std::memory_order_relaxed); }
     [[nodiscard]] UInt64 getWrittenBytesAccountedByCaller() const { return written_bytes_accounted_by_caller.load(std::memory_order_relaxed); }
+
+    [[nodiscard]] bool isQuotaAccountedByCaller() const { return quota_accounted_by_caller; }
+    /// Must be called before the query starts executing. See `read_quota_of_caller`.
+    void setReadQuotaOfCaller(std::shared_ptr<const EnabledQuota> quota, UInt64 normalized_query_hash_of_quota)
+    {
+        read_quota_of_caller = std::move(quota);
+        read_quota_of_caller_normalized_query_hash = normalized_query_hash_of_quota;
+    }
+    /// Charges what is read to `read_quota_of_caller` (throws `QUOTA_EXCEEDED` if the quota is exceeded),
+    /// or adds it to the counters for the caller if it is not set.
+    void addReadAccountedByCaller(UInt64 rows, UInt64 bytes);
+    [[nodiscard]] UInt64 getReadRowsAccountedByCaller() const { return read_rows_accounted_by_caller.load(std::memory_order_relaxed); }
+    [[nodiscard]] UInt64 getReadBytesAccountedByCaller() const { return read_bytes_accounted_by_caller.load(std::memory_order_relaxed); }
 
     /// See `executed_non_exempt_scalar_subquery`.
     void markNonExemptScalarSubqueryExecuted() { executed_non_exempt_scalar_subquery.store(true, std::memory_order_relaxed); }

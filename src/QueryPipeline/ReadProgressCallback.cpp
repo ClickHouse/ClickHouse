@@ -112,6 +112,9 @@ bool ReadProgressCallback::onProgress(uint64_t read_rows, uint64_t read_bytes, c
 
         if (quota)
             quota->usedForQuery(normalized_query_hash, {{QuotaType::READ_ROWS, value.read_rows}, {QuotaType::READ_BYTES, value.read_bytes}});
+        else if (process_list_elem->isQuotaAccountedByCaller())
+            /// E.g. a scalar subquery of a materialized view in the flush of asynchronous inserts.
+            process_list_elem->addReadAccountedByCaller(value.read_rows, value.read_bytes);
     }
 
     if (update_profile_events)

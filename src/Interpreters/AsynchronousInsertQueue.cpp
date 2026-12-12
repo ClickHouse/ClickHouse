@@ -1502,6 +1502,39 @@ try
         internal);
 
     auto query_status = process_list_entry->getQueryStatus();
+
+    /// What the flush reads (e.g. the scalar subqueries of the materialized views that run as the user who inserts) is
+    /// charged to the quotas of the queries that submitted the inserts. If they all belong to the same bucket of a quota,
+    /// as when the clients do not differ by what the quota is keyed by, the reads are charged to it directly and are
+    /// checked against its limits, as for a synchronous insert. Otherwise they are shared in `chargeFlushToQuotas`.
+    {
+        std::shared_ptr<const EnabledQuota> single_quota;
+        UInt64 single_quota_normalized_query_hash = 0;
+        bool single_bucket = !data->entries.empty();
+        for (const auto & entry : data->entries)
+        {
+            if (!entry->hasQuota())
+            {
+                single_bucket = false;
+                break;
+            }
+            /// The hash only matters to the quotas keyed by it.
+            const UInt64 hash = entry->quota->isKeyedByNormalizedQueryHash() ? entry->quota_normalized_query_hash : 0;
+            if (!single_quota)
+            {
+                single_quota = entry->quota;
+                single_quota_normalized_query_hash = hash;
+            }
+            else if (single_quota != entry->quota || single_quota_normalized_query_hash != hash)
+            {
+                single_bucket = false;
+                break;
+            }
+        }
+        if (single_bucket)
+            query_status->setReadQuotaOfCaller(std::move(single_quota), single_quota_normalized_query_hash);
+    }
+
     insert_context->setProcessListElement(std::move(query_status));
 
     String query_database;
@@ -2071,9 +2104,13 @@ void AsynchronousInsertQueue::chargeFlushToQuotas(
     /// have in the flush, or to the number of the entries if the flush has no rows:
     /// - the rows and bytes written by the materialized views that run as the user who inserts (the views that run
     ///   as their definer charge the quota of the definer);
+    /// - the rows and bytes read by them, e.g. by their scalar subqueries, unless the entries belong to a single bucket
+    ///   of a quota, which is charged with them directly (see `QueryStatus::setReadQuotaOfCaller`);
     /// - the profile events of the flush, and what the remote servers did for an insert into a `Distributed` table.
     const UInt64 views_rows = process_list_elem->getWrittenRowsAccountedByCaller();
     const UInt64 views_bytes = process_list_elem->getWrittenBytesAccountedByCaller();
+    const UInt64 read_rows = process_list_elem->getReadRowsAccountedByCaller();
+    const UInt64 read_bytes = process_list_elem->getReadBytesAccountedByCaller();
 
     VectorWithMemoryTracking<std::pair<ProfileEvents::Event, ProfileEvents::Count>> flush_events;
     if (has_profile_event_limits)
@@ -2093,7 +2130,7 @@ void AsynchronousInsertQueue::chargeFlushToQuotas(
         }
     }
 
-    if (!views_rows && !views_bytes && flush_events.empty())
+    if (!views_rows && !views_bytes && !read_rows && !read_bytes && flush_events.empty())
         return;
 
     const bool share_by_rows = total_rows != 0;
@@ -2122,10 +2159,15 @@ void AsynchronousInsertQueue::chargeFlushToQuotas(
         /// rejects the following inserts of its bucket (see `InsertData::Entry::checkQuota`).
         const UInt64 views_rows_of_share = share_of(views_rows);
         const UInt64 views_bytes_of_share = share_of(views_bytes);
-        if (views_rows_of_share || views_bytes_of_share)
+        const UInt64 read_rows_of_share = share_of(read_rows);
+        const UInt64 read_bytes_of_share = share_of(read_bytes);
+        if (views_rows_of_share || views_bytes_of_share || read_rows_of_share || read_bytes_of_share)
             share.quota->usedForQuery(
                 share.normalized_query_hash,
-                {{QuotaType::WRITTEN_ROWS, views_rows_of_share}, {QuotaType::WRITTEN_BYTES, views_bytes_of_share}},
+                {{QuotaType::WRITTEN_ROWS, views_rows_of_share},
+                 {QuotaType::WRITTEN_BYTES, views_bytes_of_share},
+                 {QuotaType::READ_ROWS, read_rows_of_share},
+                 {QuotaType::READ_BYTES, read_bytes_of_share}},
                 /* check_exceeded = */ false);
 
         if (flush_events.empty() || !share.quota->hasProfileEventLimits())

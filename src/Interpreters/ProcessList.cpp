@@ -1,4 +1,5 @@
 #include <Interpreters/ProcessList.h>
+#include <Access/EnabledQuota.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Settings.h>
@@ -585,6 +586,19 @@ ProcessListEntry::~ProcessListEntry()
 }
 
 
+void QueryStatus::addReadAccountedByCaller(UInt64 rows, UInt64 bytes)
+{
+    if (read_quota_of_caller)
+    {
+        read_quota_of_caller->usedForQuery(
+            read_quota_of_caller_normalized_query_hash, {{QuotaType::READ_ROWS, rows}, {QuotaType::READ_BYTES, bytes}});
+        return;
+    }
+
+    read_rows_accounted_by_caller.fetch_add(rows, std::memory_order_relaxed);
+    read_bytes_accounted_by_caller.fetch_add(bytes, std::memory_order_relaxed);
+}
+
 QueryStatus::QueryStatus(
     ContextPtr context_,
     const String & query_,
@@ -615,6 +629,7 @@ QueryStatus::QueryStatus(
     , num_queries_increment(CurrentMetrics::Query)
     , is_internal(is_internal_)
     , is_ddl_or_on_cluster_internal(context_->isDDLOrOnClusterInternal())
+    , quota_accounted_by_caller(context_->isQuotaAccountedByCaller())
 {
     if (!is_internal)
         num_non_internal_queries_increment.emplace(CurrentMetrics::QueryNonInternal);
