@@ -1,5 +1,6 @@
 #pragma once
 #include <Core/Types.h>
+#include <Storages/ObjectStorageQueue/ObjectStorageQueueServerLockOwner.h>
 #include <Common/logger_useful.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 
@@ -113,6 +114,7 @@ public:
         size_t max_loading_retries_,
         std::atomic<size_t> & metadata_ref_count_,
         bool use_persistent_processing_nodes_,
+        const ObjectStorageQueueServerLockOwner & lock_owner_,
         const std::atomic<size_t> & processing_state_cache_ttl_seconds_,
         LoggerPtr log_);
 
@@ -250,6 +252,8 @@ protected:
     const size_t max_loading_retries;
     const std::atomic<size_t> & metadata_ref_count;
     const bool use_persistent_processing_nodes;
+    /// The owner of the processing node which this object creates.
+    const ObjectStorageQueueServerLockOwner lock_owner;
     const std::atomic<size_t> & processing_state_cache_ttl_seconds;
     const std::string processing_node_path;
     const std::string processed_node_path;
@@ -278,9 +282,15 @@ protected:
 
     bool checkProcessingOwnership(std::shared_ptr<ZooKeeperWithFaultInjection> zk_client);
 
+    /// Add a request to remove the processing node. A node with a lock owner is removed
+    /// only together with a check that the owner still exists: cleanup releases the locks
+    /// of an owner which was considered dead, so such an owner must not touch them.
+    void addProcessingNodeRemovalRequest(Coordination::Requests & requests) const;
+    [[noreturn]] void throwLockOwnerIsDead() const;
+
     static NodeMetadata createNodeMetadata(const std::string & path, const std::string & exception = {}, size_t retries = 0);
 
-    static std::string getProcessorInfo(const std::string & processor_id);
+    static std::string getProcessorInfo(const std::string & processor_id, const std::string & lock_owner_id = {});
 };
 
 }
