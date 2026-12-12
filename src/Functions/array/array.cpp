@@ -434,6 +434,10 @@ private:
         auto & out_nested = out_array->getData();
         out_offsets.reserve(out_offsets.size() + input_rows_count * arrays.size());
 
+        VectorWithMemoryTracking<const ColumnArray::Offset *> arrays_offsets(arrays.size());
+        for (size_t k = 0; k < arrays.size(); ++k)
+            arrays_offsets[k] = arrays[k]->getOffsets().data();
+
         /// When only one argument has elements, the nested column of the result consists of all its elements in order.
         const ColumnArray * only_array_with_elements = nullptr;
         size_t arrays_with_elements = 0;
@@ -450,11 +454,8 @@ private:
         {
             for (size_t i = 0; i < input_rows_count; ++i)
             {
-                for (const auto * array : arrays)
-                {
-                    const auto & offsets = array->getOffsets();
+                for (const auto * offsets : arrays_offsets)
                     out_offsets.push_back(out_offsets.back() + offsets[i] - offsets[ssize_t(i) - 1]);
-                }
             }
             out_array->getDataPtr() = only_array_with_elements->getDataPtr();
             return true;
@@ -485,7 +486,7 @@ private:
             {
                 for (size_t k = 0; k < arrays.size(); ++k)
                 {
-                    const auto & offsets = arrays[k]->getOffsets();
+                    const auto * offsets = arrays_offsets[k];
                     const size_t offset = offsets[ssize_t(i) - 1];
                     const size_t bytes = (offsets[i] - offset) * value_size;
                     memcpy(out, sources[k] + offset * value_size, bytes);
@@ -498,12 +499,12 @@ private:
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            for (const auto * array : arrays)
+            for (size_t k = 0; k < arrays.size(); ++k)
             {
-                const auto & offsets = array->getOffsets();
+                const auto * offsets = arrays_offsets[k];
                 const size_t offset = offsets[ssize_t(i) - 1];
                 const size_t size = offsets[i] - offset;
-                out_nested.insertRangeFrom(array->getData(), offset, size);
+                out_nested.insertRangeFrom(arrays[k]->getData(), offset, size);
                 out_offsets.push_back(out_offsets.back() + size);
             }
         }
