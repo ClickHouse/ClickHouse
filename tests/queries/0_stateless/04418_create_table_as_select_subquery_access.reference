@@ -19,6 +19,61 @@ succeeded
 ACCESS_DENIED
 -- [if not exists, table missing] the denied query must not leave an orphan table:
 0
+-- [on cluster, inferred columns] denied because of missing SELECT on t2 (referenced in a WHERE-IN subquery):
+ACCESS_DENIED
+-- [on cluster, inferred columns] the denied query must not leave an orphan table:
+0
+-- [on cluster, inferred columns] a retry must still be ACCESS_DENIED, not TABLE_ALREADY_EXISTS:
+ACCESS_DENIED
+-- [on cluster, explicit columns] denied because of missing SELECT on t2 (referenced in a WHERE-IN subquery):
+ACCESS_DENIED
+-- [on cluster, explicit columns] the denied query must not leave an orphan table:
+0
+-- [on cluster, explicit columns] a retry must still be ACCESS_DENIED, not TABLE_ALREADY_EXISTS:
+ACCESS_DENIED
+-- [on cluster, IN inside a FROM subquery] denied because of missing SELECT on t2 (referenced in a WHERE-IN subquery):
+ACCESS_DENIED
+-- [on cluster, IN inside a FROM subquery] the denied query must not leave an orphan table:
+0
+-- [on cluster, IN inside a FROM subquery] a retry must still be ACCESS_DENIED, not TABLE_ALREADY_EXISTS:
+ACCESS_DENIED
+-- [on cluster, explicit columns, t2 in FROM] denied because of missing SELECT on t2 (referenced in a WHERE-IN subquery):
+ACCESS_DENIED
+-- [on cluster, explicit columns, t2 in FROM] the denied query must not leave an orphan table:
+0
+-- [on cluster, explicit columns, t2 in FROM] a retry must still be ACCESS_DENIED, not TABLE_ALREADY_EXISTS:
+ACCESS_DENIED
+-- [on cluster, IN inside a SQL UDF] denied because of missing SELECT on t2 (referenced in a WHERE-IN subquery):
+ACCESS_DENIED
+-- [on cluster, IN inside a SQL UDF] the denied query must not leave an orphan table:
+0
+-- [on cluster, IN inside a SQL UDF] a retry must still be ACCESS_DENIED, not TABLE_ALREADY_EXISTS:
+ACCESS_DENIED
+-- [on cluster, correlated EXISTS] denied because of missing SELECT on t2 (referenced in a WHERE-IN subquery):
+ACCESS_DENIED
+-- [on cluster, correlated EXISTS] the denied query must not leave an orphan table:
+0
+-- [on cluster, correlated EXISTS] a retry must still be ACCESS_DENIED, not TABLE_ALREADY_EXISTS:
+ACCESS_DENIED
+-- [on cluster, recursive CTE] denied because of missing SELECT on t2 (referenced in a WHERE-IN subquery):
+ACCESS_DENIED
+-- [on cluster, recursive CTE] the denied query must not leave an orphan table:
+0
+-- [on cluster, recursive CTE] a retry must still be ACCESS_DENIED, not TABLE_ALREADY_EXISTS:
+ACCESS_DENIED
+-- [on cluster] a temporary table of the session is refused, the hosts would read another table:
+temporary table of the session
+0
 -- once column-level SELECT(y) on t2 is granted, both queries succeed and populate the table:
 1
 1
+-- [on cluster] the same, through every shape above:
+dst_oc	[1]
+dst_explicit_oc	[1]
+dst_from_oc	[1]
+dst_src_oc	[1]
+dst_udf_oc	[1]
+dst_corr_oc	[1]
+dst_rec_oc	[1,2,3]
+-- [on cluster] a table function taking its structure from the destination still works:
+7
