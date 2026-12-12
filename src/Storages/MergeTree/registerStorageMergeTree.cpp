@@ -2267,7 +2267,8 @@ DEFINER = alice SQL SECURITY DEFINER;
 - If the definer lacks access, the merge or mutation fails with `ACCESS_DENIED`. `SYSTEM STOP TTL MERGES` lets the other merges proceed. A grant or `ALTER TABLE events MODIFY SQL SECURITY NONE` lets the TTL merges run again.
 - `SQL SECURITY NONE` requires the `ALLOW SQL SECURITY NONE` privilege. Naming another user requires the `SET DEFINER` privilege.
 - `SQL SECURITY INVOKER` is not supported: merges and mutations have no invoker.
-- The definer cannot be dropped while the table exists.
+- The definer cannot be dropped while the table exists in a database whose tables have UUIDs (`Atomic`, `Replicated`). In other databases the definer is not tracked.
+- The clause is stored in the local metadata of each replica. For a `ReplicatedMergeTree` table, set it on every replica, for example with `ON CLUSTER`.
 - To set the definer of an existing table, use `ALTER TABLE events MODIFY DEFINER = alice`. It cannot be combined with other commands.
 - A server older than 26.12 cannot load a table with the clause.
 - Nothing else runs as the definer.
