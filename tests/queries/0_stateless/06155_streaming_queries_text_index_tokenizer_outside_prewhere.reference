@@ -32,10 +32,19 @@ preprocessor
 -- WHERE, PREWHERE enabled
 10
 10
+-- WHERE, PREWHERE enabled: the read round uses the text index
+10
+10
 postprocessor
 -- aggregate argument
 10	10
 10	10
 -- WHERE, PREWHERE disabled
+10
+10
+-- WHERE, PREWHERE enabled
+10
+10
+-- WHERE, PREWHERE enabled: the read round uses the text index
 10
 10

@@ -87,6 +87,10 @@ SELECT '-- WHERE, PREWHERE enabled';
 SELECT count() FROM (SELECT id FROM tab_b WHERE hasAnyTokens(s, 'hello')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
 SELECT count() FROM (SELECT id FROM tab_b STREAM BOUNDED WHERE hasAnyTokens(s, 'hello')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
 
+SELECT '-- WHERE, PREWHERE enabled: the read round uses the text index';
+SELECT count() FROM (SELECT id FROM tab_b WHERE hasAnyTokens(s, 'hello')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'idx_s';
+SELECT count() FROM (SELECT id FROM tab_b STREAM BOUNDED WHERE hasAnyTokens(s, 'hello')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'idx_s';
+
 DROP TABLE tab_b;
 
 SELECT 'postprocessor';
@@ -109,5 +113,13 @@ SELECT countIf(hasToken(s, 'HELLO')), countIf(hasAnyTokens(s, ['HELLO'])) FROM t
 SELECT '-- WHERE, PREWHERE disabled';
 SELECT count() FROM tab_c WHERE hasToken(s, 'HELLO') SETTINGS optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0;
 SELECT count() FROM tab_c STREAM BOUNDED WHERE hasToken(s, 'HELLO') SETTINGS optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0;
+
+SELECT '-- WHERE, PREWHERE enabled';
+SELECT count() FROM (SELECT id FROM tab_c WHERE hasToken(s, 'HELLO')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+SELECT count() FROM (SELECT id FROM tab_c STREAM BOUNDED WHERE hasToken(s, 'HELLO')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+
+SELECT '-- WHERE, PREWHERE enabled: the read round uses the text index';
+SELECT count() FROM (SELECT id FROM tab_c WHERE hasToken(s, 'HELLO')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'idx_s';
+SELECT count() FROM (SELECT id FROM tab_c STREAM BOUNDED WHERE hasToken(s, 'HELLO')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'idx_s';
 
 DROP TABLE tab_c;

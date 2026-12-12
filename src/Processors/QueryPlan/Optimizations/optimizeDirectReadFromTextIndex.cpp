@@ -1227,13 +1227,14 @@ void processAndOptimizeTextIndexFunctions(
     QueryPlan::Nodes & nodes,
     bool direct_read_from_text_index,
     const FindSingleNodeRead & find_single_node_read,
-    const Optimization::ExtraSettings & settings)
+    const Optimization::ExtraSettings & settings,
+    bool stream_reads)
 {
     const auto & frame = stack.back();
-    ReadFromMergeTree * read_from_merge_tree_step = typeid_cast<ReadFromMergeTree *>(frame.node->step.get());
-    /// A stream read evaluates its PREWHERE in the plans of its read rounds, which have their own `ReadFromMergeTree`:
-    /// rewrite only the steps above it, without direct read.
-    const auto * stream_step = typeid_cast<const StreamFromMergeTree *>(frame.node->step.get());
+    /// The read rounds of a stream read analyze the text index on its PREWHERE and rewrite it over their own `ReadFromMergeTree`,
+    /// so the steps above a stream read are rewritten only after PREWHERE optimization, without direct read.
+    ReadFromMergeTree * read_from_merge_tree_step = stream_reads ? nullptr : typeid_cast<ReadFromMergeTree *>(frame.node->step.get());
+    const auto * stream_step = stream_reads ? typeid_cast<const StreamFromMergeTree *>(frame.node->step.get()) : nullptr;
     if (!read_from_merge_tree_step && !stream_step)
         return;
 

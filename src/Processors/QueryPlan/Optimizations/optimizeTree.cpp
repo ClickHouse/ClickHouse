@@ -344,7 +344,8 @@ void optimizeTreeSecondPass(
 
         /// Must be executed after index analysis and before PREWHERE optimization.
         processAndOptimizeTextIndexFunctions(
-            stack, nodes, optimization_settings.direct_read_from_text_index, optimization_settings.find_single_node_read, extra_settings);
+            stack, nodes, optimization_settings.direct_read_from_text_index, optimization_settings.find_single_node_read, extra_settings,
+            /*stream_reads=*/ false);
 
         auto & frame = stack.back();
 
@@ -513,6 +514,14 @@ void optimizeTreeSecondPass(
                     &optimization_settings.find_single_node_read);
             });
     }
+
+    /// After PREWHERE optimization, so the conditions it moves into a stream read reach its read rounds as written.
+    traverseQueryPlan(stack, root, [&](auto &)
+    {
+        processAndOptimizeTextIndexFunctions(
+            stack, nodes, /*direct_read_from_text_index=*/ false, optimization_settings.find_single_node_read, extra_settings,
+            /*stream_reads=*/ true);
+    });
 
     /// Some plans are optimized more than once (e.g. StorageMerge child plans, set subplans). The
     /// tryMakeDistributed* transforms are not idempotent - a second pass would wrap the same steps
