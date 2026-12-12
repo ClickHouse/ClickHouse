@@ -6,8 +6,16 @@
 #include <limits>
 #include <type_traits>
 
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnFixedSizeHelper.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/IColumn.h>
 #include <Core/SortDescription.h>
 #include <Core/SortCursor.h>
 #include <Common/Exception.h>
@@ -39,12 +47,14 @@ ALWAYS_INLINE inline void copyFixedSizeRows(char * __restrict to, const char * _
 
 MergeSorter::MergeSorter(
     SharedHeader header, Chunks chunks_, const SortDescription & description,
-    size_t max_merged_block_size_, UInt64 limit_, Mode mode_, size_t preferred_block_bytes, size_t group_limit_)
+    size_t max_merged_block_size_, UInt64 limit_, Mode mode_, size_t preferred_block_bytes, size_t group_limit_,
+    size_t max_reserved_rows_)
     : chunks(std::move(chunks_))
     , max_merged_block_size(max_merged_block_size_)
     , limit(limit_)
     , mode(mode_)
     , group_limit(group_limit_)
+    , max_reserved_rows(max_reserved_rows_)
     , queue_variants(*header, description)
 {
     chassert(group_limit > 0);
@@ -228,6 +238,212 @@ MergeSorter::GroupLimitedRows MergeSorter::insertRowsWithinGroupLimit(
     return {.consumed_rows = row - first_row, .inserted_rows = inserted_rows};
 }
 
+namespace
+{
+    /// How the bytes of the rows of a column are counted: by offsets, or by one `IColumn::byteSizeAt` per row of a
+    /// `LowCardinality`, `Sparse` or `Replicated` column. Never by `IColumn::byteSizeAt` of an `Array`: it visits
+    /// every element, and an empty `Tuple` takes no bytes, so no byte limit bounds that work.
+    enum class Counting
+    {
+        ByOffsets,
+        ByByteSizeAt,
+        NotAtAll,
+    };
+
+    /// Whether `IColumn::byteSizeAt` of a row of the column visits the elements of an `Array`.
+    bool holdsArray(const IColumn & column)
+    {
+        if (checkAndGetColumn<ColumnArray>(&column) || checkAndGetColumn<ColumnMap>(&column))
+            return true;
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&column))
+            return holdsArray(nullable->getNestedColumn());
+        if (const auto * tuple = checkAndGetColumn<ColumnTuple>(&column))
+            for (const auto & element : tuple->getColumns())
+                if (holdsArray(*element))
+                    return true;
+        return false;
+    }
+
+    Counting countingOf(const IColumn & column);
+
+    /// A `LowCardinality`, `Sparse` or `Replicated` column: one `IColumn::byteSizeAt` per row of the column nested in
+    /// it, which must then hold no `Array`.
+    Counting countingOfWrapped(const IColumn & nested)
+    {
+        const Counting nested_counting = countingOf(nested);
+        if (nested_counting == Counting::NotAtAll || holdsArray(nested))
+            return Counting::NotAtAll;
+        return Counting::ByByteSizeAt;
+    }
+
+    /// Numbers, `Decimal`, `FixedString`, `String`, `Nullable`, `Tuple`, `Array` and `Map` of those are counted by
+    /// offsets; an `Array` only when its elements are.
+    Counting countingOf(const IColumn & column)
+    {
+        if (column.isFixedAndContiguous() || checkAndGetColumn<ColumnString>(&column))
+            return Counting::ByOffsets;
+        if (const auto * array = checkAndGetColumn<ColumnArray>(&column))
+            return countingOf(array->getData()) == Counting::ByOffsets ? Counting::ByOffsets : Counting::NotAtAll;
+        if (const auto * map = checkAndGetColumn<ColumnMap>(&column))
+            return countingOf(map->getNestedColumn());
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&column))
+            return countingOf(nullable->getNestedColumn());
+        if (const auto * tuple = checkAndGetColumn<ColumnTuple>(&column))
+        {
+            Counting res = Counting::ByOffsets;
+            for (const auto & element : tuple->getColumns())
+                res = std::max(res, countingOf(*element));
+            return res;
+        }
+        if (const auto * low_cardinality = checkAndGetColumn<ColumnLowCardinality>(&column))
+            return countingOfWrapped(*low_cardinality->getDictionary().getNestedColumn());
+        if (const auto * sparse = checkAndGetColumn<ColumnSparse>(&column))
+            return countingOfWrapped(*sparse->getValuesPtr());
+        if (const auto * replicated = checkAndGetColumn<ColumnReplicated>(&column))
+            return countingOfWrapped(*replicated->getNestedColumn());
+        return Counting::NotAtAll;
+    }
+
+    /// The bytes `IColumn::byteSizeAt` counts for the rows [begin, end) of a column not counted `NotAtAll`.
+    size_t bytesOfRows(const IColumn & column, size_t begin, size_t end)
+    {
+        if (begin == end)
+            return 0;
+
+        /// Numbers, `Decimal` and `FixedString`: the same bytes for every row.
+        if (column.isFixedAndContiguous())
+            return (end - begin) * column.byteSizeAt(begin);
+
+        if (const auto * strings = checkAndGetColumn<ColumnString>(&column))
+        {
+            const auto & offsets = strings->getOffsets();
+            /// The offset, the bytes and the terminator of each string.
+            return offsets[end - 1] - (begin ? offsets[begin - 1] : 0)
+                + (end - begin) * sizeof(ColumnString::Offset);
+        }
+
+        if (const auto * array = checkAndGetColumn<ColumnArray>(&column))
+        {
+            const auto & offsets = array->getOffsets();
+            /// The offset of each element, and the elements.
+            return (end - begin) * sizeof(ColumnArray::Offset)
+                + bytesOfRows(array->getData(), begin ? offsets[begin - 1] : 0, offsets[end - 1]);
+        }
+
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&column))
+            return (end - begin) * sizeof(UInt8) + bytesOfRows(nullable->getNestedColumn(), begin, end);
+
+        if (const auto * tuple = checkAndGetColumn<ColumnTuple>(&column))
+        {
+            size_t bytes = 0;
+            for (const auto & element : tuple->getColumns())
+                bytes += bytesOfRows(*element, begin, end);
+            return bytes;
+        }
+
+        if (const auto * map = checkAndGetColumn<ColumnMap>(&column))
+            return bytesOfRows(map->getNestedColumn(), begin, end);
+
+        /// Anything else: one `IColumn::byteSizeAt` per row.
+        size_t bytes = 0;
+        for (size_t row = begin; row < end; ++row)
+            bytes += column.byteSizeAt(row);
+        return bytes;
+    }
+
+    /// The bytes of a row of the column, as `IColumn::byteSizeAt` counts them.
+    size_t bytesOfRow(const IColumn & column, size_t row)
+    {
+        return bytesOfRows(column, row, row + 1);
+    }
+
+    /// The bytes of a row if every row takes the same, else 0: numbers, `FixedString`, `Decimal`, `Nullable` of them.
+    size_t bytesOfRowIfFixed(const IColumn & column)
+    {
+        if (column.isFixedAndContiguous())
+            return column.sizeOfValueIfFixed();
+
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&column);
+            nullable && nullable->getNestedColumn().isFixedAndContiguous())
+            return sizeof(UInt8) + nullable->getNestedColumn().sizeOfValueIfFixed();
+
+        return 0;
+    }
+}
+
+bool MergeSorter::canCountRowBytes(const Block & header)
+{
+    for (const auto & column : header)
+        if (countingOf(*column.column) == Counting::NotAtAll)
+            return false;
+    return true;
+}
+
+size_t MergeSorter::byteSizeOfMergedRows(
+    const Block & header,
+    const Chunks & chunks,
+    const SortDescription & description,
+    size_t rows,
+    size_t max_bytes)
+{
+    /// The columns as the chunks hold them, not as the header shows them: a column read from a part may be `Sparse`
+    /// where the header has it plain. A column counted neither way is not counted at all.
+    for (const auto & chunk : chunks)
+        for (const auto & column : chunk.getColumns())
+            if (countingOf(*column) == Counting::NotAtAll)
+                return std::numeric_limits<size_t>::max();
+
+    size_t total_rows = 0;
+    for (const auto & chunk : chunks)
+        total_rows += chunk.getNumRows();
+
+    /// With every column of the same row size, the bytes do not depend on which rows are kept.
+    size_t row_bytes = 0;
+    bool fixed_size_rows = !chunks.empty();
+    for (const auto & column : chunks.front().getColumns())
+    {
+        const size_t bytes = bytesOfRowIfFixed(*column);
+        if (!bytes)
+        {
+            fixed_size_rows = false;
+            break;
+        }
+        row_bytes += bytes;
+    }
+    if (fixed_size_rows)
+        return std::min(rows, total_rows) * row_bytes;
+
+    /// Over copies of the chunks, as the merge converts their columns; the columns are shared.
+    Chunks inputs;
+    inputs.reserve(chunks.size());
+    for (const auto & chunk : chunks)
+        inputs.emplace_back(chunk.getColumns(), chunk.getNumRows());
+
+    MergeSorter sorter(std::make_shared<const Block>(header), std::move(inputs), description, rows, rows);
+
+    return sorter.queue_variants.callOnBatchVariant(
+        [&](auto & queue)
+        {
+            size_t bytes = 0;
+            size_t left = std::min(rows, sorter.total_input_rows);
+            while (left && queue.isValid())
+            {
+                auto [current_ptr, batch_size] = queue.current();
+                const auto & current = *current_ptr;
+                /// In steps, so that the lookup can stop as soon as its question is answered.
+                const size_t batch_rows = std::min({batch_size, left, size_t(64)});
+                const size_t first_row = current->getRow();
+                for (size_t row = first_row; row < first_row + batch_rows; ++row)
+                    for (const auto * column : current->all_columns)
+                        bytes += bytesOfRow(*column, row);
+                if (bytes > max_bytes)
+                    return bytes;
+                left -= batch_rows;
+                queue.next(batch_rows);
+            }
+            return bytes;
+        });
+}
 
 template <MergeSorter::Mode merge_mode, typename TSortingQueue>
 Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
@@ -236,7 +452,7 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
 
     /// Reserve the whole block: `MergeSortingTransform::remerge` keeps merged blocks and judges itself by their allocated bytes.
     /// Reserve at most one output block because reserved capacity counts toward tracked memory.
-    size_t size_to_reserve = std::min(total_input_rows, max_merged_block_size);
+    size_t size_to_reserve = std::min({total_input_rows, max_merged_block_size, max_reserved_rows});
     for (auto & column : merged_columns)
         column->reserve(size_to_reserve);
 
