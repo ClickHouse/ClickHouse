@@ -51,6 +51,7 @@
 #include <Storages/StorageDummy.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
 #include <Common/typeid_cast.h>
@@ -398,7 +399,7 @@ void attachQuantizeSerializationIfNeeded(ColumnDescription & column)
 
     /// Idempotent: do not wrap twice if the column is re-added (e.g. when copying a ColumnsDescription).
     const auto * existing = column.type->getCustomSerialization();
-    if (existing && typeid(*existing) == typeid(SerializationQuantizedVector))
+    if (existing && typeidEquals(typeid(*existing), typeid(SerializationQuantizedVector)))
         return;
 
     const auto * array_type = typeid_cast<const DataTypeArray *>(column.type.get());
@@ -594,7 +595,7 @@ void ColumnsDescription::flattenNested()
             auto nested_column = column;
             /// TODO: what to do with default expressions?
             nested_column.name = Nested::concatenateName(column.name, names[i]);
-            nested_column.type = std::make_shared<DataTypeArray>(elements[i]);
+            nested_column.type = make_intrusive<DataTypeArray>(elements[i]);
             /// The declared statistics were built from the unflattened `Nested(...)` type, while the
             /// physical subcolumn is an `Array(...)` of one element. Retarget them at the type they
             /// will actually be built for, otherwise `checkColumnTypeMatchesStatistics` reports a
@@ -1370,6 +1371,8 @@ namespace
 /// that the previous shallow check on direct children would miss.
 bool hasSubqueryInTree(const ASTPtr & ast)
 {
+    checkStackSize();
+
     if (!ast)
         return false;
     if (ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSubquery>())
@@ -1382,6 +1385,8 @@ bool hasSubqueryInTree(const ASTPtr & ast)
 
 void assertNoMatcherNodes(const QueryTreeNodePtr & node, const String & context_description)
 {
+    checkStackSize();
+
     if (node->getNodeType() == QueryTreeNodeType::MATCHER)
     {
         throw Exception(
@@ -1488,6 +1493,8 @@ void detectRecursiveDefaultCycles(
 
     std::function<void(const String &)> dfs = [&](const String & vertex)
     {
+        checkStackSize();
+
         auto & color = colors[vertex];
         if (color == Color::Black)
             return;
@@ -1591,6 +1598,8 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
     }
 
     auto execution_context = Context::createCopy(context);
+    /// Column defaults are stored SQL: read table names in them as written.
+    execution_context->setAllowCompoundTableIdentifierQualification(false);
 
     NameSet table_column_names;
     table_column_names.reserve(all_columns.size());

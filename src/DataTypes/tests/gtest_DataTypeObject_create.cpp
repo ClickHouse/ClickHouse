@@ -1,11 +1,8 @@
-#include <Columns/ColumnBLOB.h>
 #include <Common/assert_cast.h>
-#include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeCustom.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/Serializations/SerializationDetached.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -225,15 +222,6 @@ TEST(DataTypeObject, CreateJSONWithValidAST)
     ASSERT_NE(type_default, nullptr);
 }
 
-TEST(DataTypeObject, CreateColumnWithDetachedSerialization)
-{
-    auto type = DataTypeFactory::instance().get("JSON(x Nullable(String), max_dynamic_paths=0)");
-    auto serialization = SerializationDetached::create(type->getDefaultSerialization());
-    auto column = type->createColumn(*serialization);
-
-    EXPECT_NE(typeid_cast<const ColumnBLOB *>(column.get()), nullptr);
-}
-
 TEST(DataTypeObject, SubcolumnLookup)
 {
     auto type = DataTypeFactory::instance().get(
@@ -278,6 +266,7 @@ TEST(DataTypeObject, SubcolumnLookupPrefersTypedPath)
 {
     auto & factory = DataTypeFactory::instance();
 
+    /// A declared path answers its own name; the array sizes of the path it hangs off would leave it unreachable.
     auto array_collision = factory.get("JSON(a Array(UInt64), a.size0 String)");
     expectSubcolumnType(*array_collision, "a.size0", "String");
 
@@ -293,7 +282,7 @@ TEST(DataTypeObject, SubcolumnLookupPrefersTypedPath)
     expectSubcolumnType(
         *special_name_collision, DataTypeObject::SPECIAL_SUBCOLUMN_NAME_FOR_DISTINCT_PATHS_CALCULATION, "UInt8");
 
-    auto prefixed_name_collision = std::make_shared<DataTypeObject>(
+    auto prefixed_name_collision = DB::make_intrusive<DataTypeObject>(
         DataTypeObject::SchemaFormat::JSON,
         DataTypeObject::TypedPathsMap{{"^`obj`", factory.get("JSON(x UInt8)")}});
     expectSubcolumnType(*prefixed_name_collision, "^`obj`.x", "UInt8");
@@ -302,7 +291,7 @@ TEST(DataTypeObject, SubcolumnLookupPrefersTypedPath)
 TEST(DataTypeObject, SubcolumnLookupUsesCanonicalPathNames)
 {
     auto nested_type = DataTypeFactory::instance().get("JSON(x UInt8)");
-    auto object = std::make_shared<DataTypeObject>(
+    auto object = DB::make_intrusive<DataTypeObject>(
         DataTypeObject::SchemaFormat::JSON,
         DataTypeObject::TypedPathsMap{
             {"escaped.dot", nested_type},
@@ -323,7 +312,7 @@ TEST(DataTypeObject, SubcolumnLookupUsesCanonicalPathNames)
 
 TEST(DataTypeObject, SubcolumnLookupDefersToCustomSerialization)
 {
-    auto object = std::make_shared<DataTypeObject>(
+    auto object = DB::make_intrusive<DataTypeObject>(
         DataTypeObject::SchemaFormat::JSON,
         DataTypeObject::TypedPathsMap{{"a", DataTypeFactory::instance().get("UInt8")}});
     auto serialization = object->getDefaultSerialization();

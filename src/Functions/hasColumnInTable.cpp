@@ -85,7 +85,7 @@ DataTypePtr FunctionHasColumnInTable::getReturnTypeImpl(const ColumnsWithTypeAnd
         }
     }
 
-    return std::make_shared<DataTypeUInt8>();
+    return make_intrusive<DataTypeUInt8>();
 }
 
 

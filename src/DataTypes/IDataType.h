@@ -9,6 +9,7 @@
 #include <Common/typeid_cast.h>
 #include <base/demangle.h>
 
+#include <atomic>
 #include <memory>
 #include <optional>
 
@@ -59,7 +60,7 @@ struct SerializationInfoSettings;
   *
   * DataType is totally immutable object. You can always share them.
   */
-class IDataType : private boost::noncopyable, public std::enable_shared_from_this<IDataType>
+class IDataType : private boost::noncopyable
 {
 public:
     IDataType();
@@ -76,7 +77,7 @@ public:
 
     String getPrettyName(size_t indent = 0) const;
 
-    DataTypePtr getPtr() const { return shared_from_this(); }
+    DataTypePtr getPtr() const { return DataTypePtr(this); }
 
     /// Returns the normalized form of the current type, currently handling the
     /// conversion of named tuples to unnamed tuples.
@@ -85,7 +86,7 @@ public:
     /// normalized argument types. E.g, `AggregateFunction(uniq, Tuple(a int, b int))`
     /// should be convertible to `AggregateFunction(uniq, Tuple(int, int))`, as both
     /// have same memory layouts for state representation and the same serialization.
-    virtual DataTypePtr getNormalizedType() const { return shared_from_this(); }
+    virtual DataTypePtr getNormalizedType() const { return getPtr(); }
 
     /// Name of data type family (example: FixedString, Array).
     virtual const char * getFamilyName() const = 0;
@@ -107,9 +108,12 @@ public:
     DataTypePtr tryGetSubcolumnType(std::string_view subcolumn_name, const SerializationPtr & serialization) const;
 
     ColumnPtr tryGetSubcolumn(std::string_view subcolumn_name, const ColumnPtr & column) const;
-    ColumnPtr getSubcolumn(std::string_view subcolumn_name, const ColumnPtr & column) const;
 
-    SerializationPtr getSubcolumnSerialization(std::string_view subcolumn_name, const SerializationPtr & serialization) const;
+    /// `initial_array_level` is the number of `Array` wrappers above this type in the column the name was resolved
+    /// against, which is what `sizeN` counts from.
+    ColumnPtr getSubcolumn(std::string_view subcolumn_name, const ColumnPtr & column, size_t initial_array_level = 0) const;
+    SerializationPtr getSubcolumnSerialization(
+        std::string_view subcolumn_name, const SerializationPtr & serialization, size_t initial_array_level = 0) const;
 
     using SubstreamData = SerializationSubstreamData;
     using SubstreamPath = SerializationSubstreamPath;
@@ -133,6 +137,8 @@ public:
         const String &,
         const SubstreamData &)>;
 
+    /// Emits every subcolumn the type exposes, one entry per name. Which substream a name resolves to
+    /// is decided the same way as in getSubcolumnInfo, so a listing cannot contradict a read.
     static void forEachSubcolumn(
         const SubcolumnCallback & callback,
         const SubstreamData & data,
@@ -182,17 +188,12 @@ public:
     /// TODO: support more types.
     virtual bool supportsSparseSerialization() const { return !haveSubtypes(); }
 
-    /// Whether serialization info should be collected for sparsifiable subcolumns
-    /// even though this type itself cannot use sparse serialization.
-    virtual bool hasSparseSerializationSubcolumns(const SerializationInfoSettings &) const { return false; }
-
     virtual bool canBeInsideSparseColumns() const { return supportsSparseSerialization(); }
 
     SerializationPtr getDefaultSerialization() const;
 
     /// Chooses serialization according to collected information about content of column.
     virtual SerializationPtr getSerialization(const SerializationInfo & info) const;
-    virtual SerializationPtr getSerialization(const SerializationInfo & info, bool use_type_serialization_settings) const;
 
     SerializationPtr getSerialization(const SerializationInfoSettings & settings) const;
 
@@ -226,7 +227,7 @@ public:
 
     /** Create empty column for corresponding type and serialization.
      */
-    virtual MutableColumnPtr createColumn(const ISerialization & serialization) const;
+    MutableColumnPtr createColumn(const ISerialization & serialization) const;
 
     /** Create ColumnConst for corresponding type, with specified size and value.
       */
@@ -394,6 +395,23 @@ public:
     /// Checks if column can create dynamic subcolumns data and getDynamicSubcolumnInfo can be called.
     virtual bool hasDynamicSubcolumnsData() const { return false; }
 
+    /// Whether the type would resolve this name from the data as a dynamic subcolumn, answered without building anything.
+    virtual bool canResolveDynamicSubcolumn(std::string_view /*subcolumn_name*/) const { return false; }
+
+    /// Resolves a subcolumn the data provides rather than the type, e.g. a path of a JSON column.
+    virtual std::unique_ptr<SubcolumnInfo> getDynamicSubcolumnInfo(
+        std::string_view subcolumn_name,
+        const SubstreamData & data,
+        size_t initial_array_level,
+        bool throw_if_null) const;
+
+    /// Resolves only the names forEachKnownDynamicSubcolumnName offers, nullptr for any other name.
+    virtual std::unique_ptr<SubcolumnInfo> getKnownDynamicSubcolumnInfo(
+        std::string_view /*subcolumn_name*/, const SubstreamData & /*data*/, size_t /*initial_array_level*/) const
+    {
+        return nullptr;
+    }
+
     /// Checks if this type or any nested type has dynamic internal structure (like JSON or Dynamic).
     virtual bool hasDynamicStructure() const { return false; }
 
@@ -417,26 +435,20 @@ public:
     const ISerialization * getCustomSerialization() const { return custom_serialization.get(); }
 
 protected:
+    /// With `allow_dynamic_subcolumns` false, only the subcolumns the type knows are resolved, none from the data.
     static std::unique_ptr<SubcolumnInfo> getSubcolumnInfo(
         std::string_view subcolumn_name,
         const SubstreamData & data,
         size_t initial_array_level,
-        bool throw_if_null);
+        bool throw_if_null,
+        bool allow_dynamic_subcolumns = true);
 
-    /// "sizeN" counts `Array` wrappers from the root of the column, so the array sizes get a
-    /// different number once the name is resolved against the type of a dynamically typed value
-    /// alone, which is what a serialization keeping the name does later: the inner sizes of an
-    /// element of type `Array(Array(Int64))` are "size2" below one wrapper and "size1" there. No
-    /// other name depends on the level, hence `resolved_path` rather than the name alone.
-    static String getSubcolumnNameForZeroArrayLevel(
-        std::string_view subcolumn_name,
-        const SubstreamPath & resolved_path);
+private:
+    /// Intrusive reference count of `DataTypePtr`.
+    mutable std::atomic<UInt32> ref_counter{0};
 
-    virtual std::unique_ptr<SubcolumnInfo> getDynamicSubcolumnInfo(
-        std::string_view subcolumn_name,
-        const SubstreamData & data,
-        size_t initial_array_level,
-        bool throw_if_null) const;
+    friend void intrusive_ptr_add_ref(const IDataType * p) noexcept;
+    friend void intrusive_ptr_release(const IDataType * p) noexcept;
 };
 
 
@@ -449,7 +461,7 @@ struct WhichDataType
     constexpr WhichDataType(const IDataType & data_type) : idx(data_type.getTypeId()) {} /// NOLINT
     constexpr WhichDataType(const IDataType * data_type) : idx(data_type->getTypeId()) {} /// NOLINT
 
-    // shared ptr -> is non-constexpr in gcc
+    // `shared_ptr::operator->` is not constexpr
     WhichDataType(const DataTypePtr & data_type) : idx(data_type->getTypeId()) {} /// NOLINT
 
     [[nodiscard]] constexpr bool isUInt8() const { return idx == TypeIndex::UInt8; }
@@ -458,8 +470,9 @@ struct WhichDataType
     [[nodiscard]] constexpr bool isUInt64() const { return idx == TypeIndex::UInt64; }
     [[nodiscard]] constexpr bool isUInt128() const { return idx == TypeIndex::UInt128; }
     [[nodiscard]] constexpr bool isUInt256() const { return idx == TypeIndex::UInt256; }
+    [[nodiscard]] constexpr bool isUInt512() const { return idx == TypeIndex::UInt512; }
     [[nodiscard]] constexpr bool isNativeUInt() const { return isUInt8() || isUInt16() || isUInt32() || isUInt64(); }
-    [[nodiscard]] constexpr bool isUInt() const { return isNativeUInt() || isUInt128() || isUInt256(); }
+    [[nodiscard]] constexpr bool isUInt() const { return isNativeUInt() || isUInt128() || isUInt256() || isUInt512(); }
 
     [[nodiscard]] constexpr bool isInt8() const { return idx == TypeIndex::Int8; }
     [[nodiscard]] constexpr bool isInt16() const { return idx == TypeIndex::Int16; }
@@ -467,8 +480,9 @@ struct WhichDataType
     [[nodiscard]] constexpr bool isInt64() const { return idx == TypeIndex::Int64; }
     [[nodiscard]] constexpr bool isInt128() const { return idx == TypeIndex::Int128; }
     [[nodiscard]] constexpr bool isInt256() const { return idx == TypeIndex::Int256; }
+    [[nodiscard]] constexpr bool isInt512() const { return idx == TypeIndex::Int512; }
     [[nodiscard]] constexpr bool isNativeInt() const { return isInt8() || isInt16() || isInt32() || isInt64(); }
-    [[nodiscard]] constexpr bool isInt() const { return isNativeInt() || isInt128() || isInt256(); }
+    [[nodiscard]] constexpr bool isInt() const { return isNativeInt() || isInt128() || isInt256() || isInt512(); }
 
     [[nodiscard]] constexpr bool isNativeInteger() const { return isNativeInt() || isNativeUInt(); }
     [[nodiscard]] constexpr bool isInteger() const { return isInt() || isUInt(); }
@@ -477,7 +491,8 @@ struct WhichDataType
     [[nodiscard]] constexpr bool isDecimal64() const { return idx == TypeIndex::Decimal64; }
     [[nodiscard]] constexpr bool isDecimal128() const { return idx == TypeIndex::Decimal128; }
     [[nodiscard]] constexpr bool isDecimal256() const { return idx == TypeIndex::Decimal256; }
-    [[nodiscard]] constexpr bool isDecimal() const { return isDecimal32() || isDecimal64() || isDecimal128() || isDecimal256(); }
+    [[nodiscard]] constexpr bool isDecimal512() const { return idx == TypeIndex::Decimal512; }
+    [[nodiscard]] constexpr bool isDecimal() const { return isDecimal32() || isDecimal64() || isDecimal128() || isDecimal256() || isDecimal512(); }
 
     [[nodiscard]] constexpr bool isBFloat16() const { return idx == TypeIndex::BFloat16; }
     [[nodiscard]] constexpr bool isFloat32() const { return idx == TypeIndex::Float32; }
@@ -547,6 +562,7 @@ bool isUInt32(TYPE data_type); \
 bool isUInt64(TYPE data_type);\
 bool isUInt128(TYPE data_type);\
 bool isUInt256(TYPE data_type); \
+bool isUInt512(TYPE data_type); \
 bool isNativeUInt(TYPE data_type); \
 bool isUInt(TYPE data_type); \
 \
@@ -556,6 +572,7 @@ bool isInt32(TYPE data_type); \
 bool isInt64(TYPE data_type); \
 bool isInt128(TYPE data_type); \
 bool isInt256(TYPE data_type); \
+bool isInt512(TYPE data_type); \
 bool isNativeInt(TYPE data_type); \
 bool isInt(TYPE data_type); \
 \
@@ -718,12 +735,14 @@ template <typename T> inline constexpr bool IsDataTypeEnum<DataTypeEnum<T>> = tr
     M(UInt64) \
     M(UInt128) \
     M(UInt256) \
+    M(UInt512) \
     M(Int8) \
     M(Int16) \
     M(Int32) \
     M(Int64) \
     M(Int128) \
     M(Int256) \
+    M(Int512) \
     M(BFloat16) \
     M(Float32) \
     M(Float64)

@@ -13,6 +13,7 @@
 #include <Parsers/ParserDataType.h>
 #include <Parsers/ParserSetQuery.h>
 #include <Poco/String.h>
+#include <Common/MapWithMemoryTracking.h>
 
 #include <type_traits>
 
@@ -745,7 +746,7 @@ protected:
 class ParserCreateQuery : public IParserBase
 {
 public:
-    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 
 protected:
     [[nodiscard]] const char * getName() const override { return "CREATE TABLE or ATTACH TABLE query"; }
