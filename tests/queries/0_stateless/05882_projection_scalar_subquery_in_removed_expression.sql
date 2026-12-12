@@ -1,3 +1,7 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: the projections have a scalar subquery over a table that the test drops, and `ATTACH` runs
+--   the subquery again and fails with `UNKNOWN_TABLE`, so the table stays detached (issue #139662)
+
 -- a scalar subquery keeps its value in the projection, also when the analysis removes the expression that holds it
 
 DROP TABLE IF EXISTS t_projection_scalar_removed;

@@ -1,4 +1,5 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
+-- Tag no-random-detach: attaching a `MergeTree` table clears the query condition cache, and the test checks the hits of entries a previous query wrote
 -- Tag no-parallel: messes with the query condition cache
 
 -- The `formatdatetime_*` settings change how `formatDateTime` evaluates without leaving a trace in the

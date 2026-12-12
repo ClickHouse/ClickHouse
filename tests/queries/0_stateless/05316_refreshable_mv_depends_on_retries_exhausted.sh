@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: atomic-database
+# Tags: atomic-database, no-random-detach
+# Tag no-random-detach: a poll from the test detaches `fail` while a background refresh analyzes its `SELECT`, so that
+#   attempt fails with `UNKNOWN_TABLE` and is not among the failed `INSERT`s the test counts in `system.query_log`
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

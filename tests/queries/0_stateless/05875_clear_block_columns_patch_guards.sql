@@ -1,4 +1,6 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-random-detach
+-- Tag no-random-detach: a lightweight `UPDATE` waits for the other replica, which does not sync in time after it was
+--   reattached
 
 -- `CLEAR COLUMN _block_number | _block_offset` changes the values by which patch parts find their rows, so it is
 -- rejected while patches are not applied, and lightweight updates are rejected while it is not finished.

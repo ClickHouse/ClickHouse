@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: race, no-fasttest
+# Tags: race, no-fasttest, no-random-detach
+# Tag no-random-detach: the test runs queries on the same tables from several clients at once, and a query does not
+#   find a table while the query of another client has it detached
 # Concurrently CREATE/DROP a row policy while reading the protected table. The filter
 # rebuild now runs off the cache lock, so this stresses the publish-vs-read path for
 # TSan/ASan. A stable RESTRICTIVE policy (c < 500) keeps the visible count at 500

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: no-fasttest, no-replicated-database, no-random-detach
 # Tag no-fasttest: Depends on S3
 # Tag no-replicated-database: the data can be inserted on a different node
+# Tag no-random-detach: `system.s3queue_metadata_cache` shows the file statuses that the `queue` table keeps in
+#   memory, and a table reattached after the wait loop starts with an empty cache, so the final `SELECT` returns no
+#   rows
 
 # The `Values` format can interpret SQL expressions found in the data. `S3Queue` consumes the files in the
 # background with a context that has no user, so an expression in a file would run with unrestricted access

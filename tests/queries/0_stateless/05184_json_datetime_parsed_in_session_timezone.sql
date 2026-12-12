@@ -1,3 +1,8 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: `t_json_datetime_text_dst` is created under `SET session_timezone = 'UTC'`, and `ATTACH`
+--   under the `session_timezone = 'Asia/Tokyo'` of the `INSERT` changes the zone of its `DateTime` path, which the
+--   conversion uses
+
 -- A date/time written without a zone is parsed in the reading session's zone. `JSON` parsing builds
 -- an extract tree whose nodes are cached by type name and reused by later queries, so a node must
 -- take the zone from the format settings on each use rather than keep the one it was built with.

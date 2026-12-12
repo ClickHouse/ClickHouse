@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Tags: long, no-ordinary-database, no-msan, no-azure-blob-storage
+# Tags: long, no-ordinary-database, no-msan, no-azure-blob-storage, no-random-detach
 # no-msan: it is too slow
+# Tag no-random-detach: `BEGIN TRANSACTION` of each background client runs outside a transaction and detaches `src`,
+#   `dst`, `mv` or `tmp` between the statements of the other clients' transactions, which then fail with
+#   `UNKNOWN_TABLE`
 # shellcheck disable=SC2119
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

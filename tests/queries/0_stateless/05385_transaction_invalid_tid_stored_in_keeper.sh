@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-ordinary-database, no-replicated-database, no-parallel, no-fasttest
+# Tags: zookeeper, no-ordinary-database, no-replicated-database, no-parallel, no-fasttest, no-random-detach
 # Tag zookeeper: the invalidation records are znodes under <transaction_log.zookeeper_path>/invalid_tids.
 # Tag no-ordinary-database: transactions need an Atomic database.
 # Tag no-replicated-database: a Replicated database turns MergeTree into ReplicatedMergeTree, and
@@ -8,6 +8,8 @@
 #   hand into the system-global invalid_tids path.
 # Tag no-fasttest: a test that arms a fail point must be no-parallel, and the fast test keeps the
 #   tests that run alone out (ci/jobs/check_style.py, check_failpoint_tests_are_isolated).
+# Tag no-random-detach: the test pauses a transaction at a failpoint and waits for it, and with a table reattached
+#   before a query of the transaction the failpoint is not reached, so the test times out
 
 # Test: TransactionSession::storePendingInvalidTids writes the TID invalidations that a failed
 # rollback cleanup queued, and keeps going when one record of the batch already exists. Source of

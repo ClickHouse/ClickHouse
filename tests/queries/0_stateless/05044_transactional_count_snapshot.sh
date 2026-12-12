@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-ordinary-database, no-replicated-database, no-async-insert
+# Tags: no-ordinary-database, no-replicated-database, no-async-insert, no-random-detach
 # no-ordinary-database: the test uses transactions
 # no-replicated-database: MergeTree becomes ReplicatedMergeTree there, and a transaction that writes is rejected for it
 # no-async-insert: every INSERT has to produce its own part
+# Tag no-random-detach: the test keeps transactions open in other sessions, and `DETACH` of the table waits for them
+#   until the test times out
 
 # `count()` served from part metadata must respect the transaction snapshot rather than the set of
 # currently active parts. Three concurrent transactions are used:

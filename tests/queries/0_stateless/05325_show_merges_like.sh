@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest
+# Tags: no-parallel, no-fasttest, no-random-detach
+# Tag no-random-detach: `OPTIMIZE TABLE t_show_merges_like FINAL` runs in the background (`&`) and must pause at a
+#   fail point; the reattach of the table by the next client cancels its merge (`ABORTED`), so
+#   `SYSTEM WAIT FAILPOINT ... PAUSE` waits forever
 # - no-parallel: the test toggles the server-global failpoint `merge_task_projection_stage_pause`.
 # - no-fasttest: failpoints are not available in the fast test build.
 

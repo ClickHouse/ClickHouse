@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: long, replica, zookeeper, no-shared-merge-tree, no-replicated-database
+# Tags: long, replica, zookeeper, no-shared-merge-tree, no-replicated-database, no-random-detach
 # no-replicated-database: creates two explicit replicas (r1, r2) sharing one ZooKeeper path,
 #                         and the replica name is rewritten under a Replicated database
+# Tag no-random-detach: the first poll of `system.processes` from another client detaches `r1` while the background
+#   `TRUNCATE` resolves it, so it fails with `UNKNOWN_TABLE` and the poll waits for a `TRUNCATE` that never comes
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

@@ -1,5 +1,6 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-random-detach
 -- Tag no-replicated-database: tables of `Replicated` databases are not reattached.
+-- Tag no-random-detach: the test sets `reattach_tables_before_query_execution_probability` itself.
 
 -- `reattach_tables_before_query_execution_probability` must keep the action locks taken on a materialized view:
 -- `SYSTEM STOP MERGES mv` stops merges of its inner table, which is a separate table of the same database.

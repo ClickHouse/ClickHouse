@@ -1,6 +1,9 @@
--- Tags: long, no-parallel
+-- Tags: long, no-parallel, no-random-detach
 -- Tag no-parallel: Messes with internal cache
 -- Tag long: needs ~1M rows for the QCC to populate.
+-- Tag no-random-detach: `04647_clone_reuse` must hit the query condition cache entry primed by `04647_clone_prime`,
+--   but `ATTACH` of the `MergeTree` table `keys` before every query clears the whole cache (`tab` is skipped after
+--   `SYSTEM STOP MERGES`)
 --
 -- Companion of `04628_query_condition_cache_topk_gate_off`, covering plans whose
 -- `ReadFromMergeTree` step is *cloned* after the TopK marker was attached by `tryOptimizeTopK`.

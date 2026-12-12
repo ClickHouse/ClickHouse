@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # Tag no-fasttest: needs the `encrypted` disk, which requires SSL, and the `s3` disk type.
+# Tag no-random-detach: the internal `ATTACH` of `t_policy` runs without `s3_allow_server_credentials_in_user_queries`, so it is rejected and the table stays detached.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

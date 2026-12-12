@@ -1,3 +1,7 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: `primary_key_bytes_in_memory` in `system.parts` is checked after `INSERT` and after queries
+--   that load the index, and a reattached table has no primary key in memory until a query needs it
+
 DROP TABLE IF EXISTS test;
 DROP TABLE IF EXISTS test2;
 

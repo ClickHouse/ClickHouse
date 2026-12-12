@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database, no-ordinary-database, no-parallel-replicas
+# Tags: no-fasttest, no-replicated-database, no-ordinary-database, no-parallel-replicas, no-random-detach
 # Looks like server does not listen https port in fasttest
 # FIXME Replicated database executes ALTERs in separate context, so transaction info is lost
 # no-parallel-replicas: over a cluster with a `secret`, a replica cannot start the implicit transaction it inherits,
 #     because an interserver connection has no session.
+# no-random-detach: uses transactions, which are incompatible with DETACH/ATTACH
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

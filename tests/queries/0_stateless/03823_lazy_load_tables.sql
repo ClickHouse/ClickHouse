@@ -1,4 +1,6 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-random-detach
+-- Tag no-random-detach: the test checks which tables of a database with `lazy_load_tables` are still `TableProxy`,
+--   and a table reattached before a query shows its real engine
 
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 

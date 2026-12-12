@@ -1,3 +1,5 @@
+-- Tags: no-random-detach
+-- no-random-detach: test checks system.parts
 -- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
 SET force_primary_key_reverse_order = 0;
 

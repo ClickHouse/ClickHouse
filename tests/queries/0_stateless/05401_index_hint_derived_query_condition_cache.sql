@@ -1,5 +1,6 @@
--- Tags: no-parallel, no-parallel-replicas
+-- Tags: no-parallel, no-parallel-replicas, no-random-detach
 -- Tag no-parallel: a sibling test's SYSTEM CLEAR QUERY CONDITION CACHE can evict the entry
+-- Tag no-random-detach: a random `DETACH`/`ATTACH` of the table creates a new storage, so the query condition cache entry is not reused
 -- https://github.com/ClickHouse/ClickHouse/issues/124502: the query condition cache tells apart a derived hint bound to different columns
 
 SET optimize_and_compare_chain = 1;

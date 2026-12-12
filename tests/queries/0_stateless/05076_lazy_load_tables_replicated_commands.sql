@@ -1,7 +1,9 @@
--- Tags: no-parallel, no-replicated-database, no-shared-merge-tree
+-- Tags: no-parallel, no-replicated-database, no-shared-merge-tree, no-random-detach
 -- no-parallel: `SYSTEM DROP REPLICA` reaches server-wide state.
 -- no-replicated-database: the database engine is replaced, which drops the `lazy_load_tables` setting.
 -- no-shared-merge-tree: the table engine is replaced, and these commands take a different path for it.
+-- Tag no-random-detach: after `ATTACH DATABASE` the table `t` must be a `TableProxy` stand-in that is absent from
+--   `system.replicas`, and `ATTACH TABLE` of the reattachment loads it at once as `ReplicatedMergeTree`
 
 -- With `lazy_load_tables` the catalog holds a stand-in for a table until the table is first accessed.
 -- A stand-in is not a `ReplicatedMergeTree`, so a command or a system table that identifies a

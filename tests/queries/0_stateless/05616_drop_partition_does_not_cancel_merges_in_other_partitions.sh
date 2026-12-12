@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# no-random-detach: a random DETACH/ATTACH of a table cancels its running merge or mutation,
+# and a concurrent DETACH makes queries to the table fail with `UNKNOWN_TABLE`
 
 # `DROP PARTITION` and `DETACH PARTITION` of one partition of a `MergeTree` table must not cancel
 # merges and mutations that are running in other partitions.

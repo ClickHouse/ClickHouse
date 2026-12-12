@@ -1,4 +1,6 @@
--- Tags: zookeeper, no-fasttest, no-shared-merge-tree, no-replicated-database, no-msan
+-- Tags: zookeeper, no-fasttest, no-shared-merge-tree, no-replicated-database, no-msan, no-random-detach
+-- Tag no-random-detach: `latest_fail_reason` in `system.mutations` is kept in memory, and after the table is loaded
+--   again it is empty until the background mutation is retried and fails again
 -- zookeeper: the replicated arm needs Keeper.
 -- no-fasttest: waiting for the failed replicated mutation takes about 30 seconds:
 --   https://github.com/ClickHouse/ClickHouse/issues/67936

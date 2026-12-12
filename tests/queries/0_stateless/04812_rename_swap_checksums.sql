@@ -1,4 +1,6 @@
--- Tags: replica, no-shared-merge-tree, no-replicated-database
+-- Tags: replica, no-shared-merge-tree, no-replicated-database, no-random-detach
+-- Tag no-random-detach: the empty part `all_0_0_1` that covers the range of `DETACH PART` exists only locally, and a
+--   reloaded replica moves it to `detached/ignored_all_0_0_1`, which the test sees in `system.detached_parts`
 -- no-shared-merge-tree -- the on-fly alter snapshot differs; ReplicatedMergeTree is required here
 -- no-replicated-database -- profile events for mutations may differ because of additional replicas
 

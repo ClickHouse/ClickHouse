@@ -1,5 +1,8 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
 -- Tag no-parallel: Messes with internal cache
+-- Tag no-random-detach: the second `SELECT count() FROM tab PREWHERE ...` must prune marks by the query condition
+--   cache entry of the first one, and `ATTACH` of a `MergeTree` table (`tab` or `dim`) clears the whole query
+--   condition cache
 
 -- Tests that a join runtime filter sitting in a read step's PREWHERE does not populate the query
 -- condition cache, and that the two filters which legitimately may sit there still do.

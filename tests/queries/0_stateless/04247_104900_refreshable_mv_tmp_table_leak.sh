@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: atomic-database
+# Tags: atomic-database, no-random-detach
+# Tag no-random-detach: a refresh of the materialized view runs in the background and fails when a table it uses is
+#   detached at that moment
 # Regression test for https://github.com/ClickHouse/ClickHouse/issues/104900
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

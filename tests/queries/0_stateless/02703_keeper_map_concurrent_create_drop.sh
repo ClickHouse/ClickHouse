@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-ordinary-database, zookeeper, no-fasttest
+# Tags: no-ordinary-database, zookeeper, no-fasttest, no-random-detach
+# Tag no-random-detach: the test runs queries on the same tables from several clients at once, and a query does not
+#   find a table while the query of another client has it detached
 
 # Suppress server log packets (this test provokes routine ZNOTEMPTY cleanup warnings on the
 # shared KeeperMap path); client exceptions are still printed to stderr.

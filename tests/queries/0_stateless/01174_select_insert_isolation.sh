@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: long, no-ordinary-database
+# Tags: long, no-ordinary-database, no-random-detach
+# Tag no-random-detach: the test runs inserts and selects on the same table from several clients at once, and a query
+#   does not find the table while the query of another client has it detached
 
 # shellcheck disable=SC2015
 # shellcheck disable=SC2119

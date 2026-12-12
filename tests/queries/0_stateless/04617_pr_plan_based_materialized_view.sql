@@ -1,5 +1,7 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-random-detach
 -- Tag no-replicated-database: the test asserts the APPEND/non-APPEND distinction, and a
+-- Tag no-random-detach: a refresh of the materialized view runs in the background and fails when its target table is
+--   detached at that moment
 -- Replicated database refuses to create the non-APPEND refreshable view over a plain
 -- MergeTree target (StorageMaterializedView.cpp, BAD_ARGUMENTS), so that arm cannot exist.
 

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database, no-parallel, no-fasttest
+# Tags: no-replicated-database, no-parallel, no-fasttest, no-random-detach
+# Tag no-random-detach: `SYSTEM WAIT FAILPOINT ... PAUSE` reattaches `t_lwu_cas` while the background `UPDATE` starts,
+#   which fails with `TABLE_IS_READ_ONLY` on the restarting replica, so nothing parks at
+#   `patch_parts_lock_pause_before_cas`
 # no-replicated-database - path in zookeeper differs with replicated database
 # no-parallel: the `completed_pipeline_pause_before_teardown` and `patch_parts_lock_pause_before_cas`
 #   failpoints are server-global, so a concurrent test would clear them while this one waits.

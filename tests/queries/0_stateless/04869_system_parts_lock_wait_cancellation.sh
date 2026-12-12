@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# no-random-detach: a random `DETACH`/`ATTACH` first probes the exclusive lock of the table, and this
+# takes place in the same table-lock queue that the test inspects.
 #
 # Tests that a `system.parts` query honors its time limit even while it is waiting for the table
 # share lock in `tryLockTable`: the lock is acquired in short slices with a cancellation check

@@ -1,5 +1,7 @@
--- Tags: no-ordinary-database, no-replicated-database
+-- Tags: no-ordinary-database, no-replicated-database, no-random-detach
 -- no-replicated-database: a refreshable view with a non-replicated target is refused in a Replicated database.
+-- Tag no-random-detach: a refresh of the materialized view runs in the background and fails when a table it uses is
+--   detached at that moment
 
 -- A refreshable materialized view re-creates its target from the stored definition on every refresh.
 DROP TABLE IF EXISTS rmv;

@@ -1,4 +1,6 @@
--- Tags: atomic-database
+-- Tags: atomic-database, no-random-detach
+-- Tag no-random-detach: `SYSTEM WAIT VIEW` detaches `tgt_rows` while the background refresh started by
+--   `SYSTEM REFRESH VIEW mv_rows` inserts into it, so the refresh fails with `UNKNOWN_TABLE`
 -- `max_rows_to_read` and `max_bytes_to_read` with `read_overflow_mode = 'break'` in the view's SETTINGS limit how much
 -- one refresh of an incremental refreshable materialized view reads; the following refreshes continue from where it stopped.
 

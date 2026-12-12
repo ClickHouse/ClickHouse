@@ -1,4 +1,5 @@
--- Tags: no-parallel, no-ordinary-database, no-replicated-database
+-- Tags: no-parallel, no-ordinary-database, no-replicated-database, no-random-detach
+-- no-random-detach: the reattached table does not find its entries in the mark cache.
 -- Tag no-parallel: checks mark cache hits, which other tests can drop
 -- Tag no-ordinary-database: a non-APPEND refreshable materialized view needs an Atomic database
 -- Tag no-replicated-database: a Replicated database refuses a non-APPEND refreshable materialized view over a plain MergeTree

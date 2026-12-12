@@ -1,5 +1,8 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
 -- ^ creates user defined functions, which are global.
+-- Tag no-random-detach: `p_scalar` must keep the value its scalar subquery had at `ADD PROJECTION` (10), but it is
+--   kept only in memory: `ATTACH` runs the subquery again and gets 100, so the row `p_scalar 20` is lost (issue
+--   #139662)
 
 -- a projection keeps the body of an SQL function, so replacing the function does not change it
 

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: `FileLog` learns that a file renamed in with a reused inode is new from the watcher events of
+#   the running table, and a reattached table finds the inode in its saved metadata and continues from the old offset
 
 # A file renamed into a FileLog directory from elsewhere is a new file and is read from the start, even when it
 # has the inode of a file just deleted from the directory. A hard link outside the directory keeps the inode here;

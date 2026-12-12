@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: the polling queries run while the background query reads `t`, and reattaching `t`
+#   either waits for the running query or detaches `t` before the query starts (`UNKNOWN_TABLE`).
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

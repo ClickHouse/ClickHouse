@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: no-fasttest, no-replicated-database, no-random-detach
 # Tag no-fasttest: Kafka is not available in fast tests
 # Tag no-replicated-database: users are not replicated, so the definers exist on one replica only
+# Tag no-random-detach: the tables reattached before `RESTORE` get its settings, so with
+#   `restore_replace_external_engines_to_null = 1` a `Kafka` table with `SQL SECURITY` is attached as `Null` and fails
 
 # DDL and access control of `SQL SECURITY` on the Kafka engine. No broker is contacted, since no
 # materialized view reads the tables.

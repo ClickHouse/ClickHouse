@@ -1,9 +1,11 @@
--- Tags: no-parallel, no-replicated-database, no-fasttest
+-- Tags: no-parallel, no-replicated-database, no-fasttest, no-random-detach
 -- Tag no-parallel: the test enables a system-global failpoint of the atomic `POPULATE`, which is on by
 --   default, so a concurrent `CREATE MATERIALIZED VIEW ... POPULATE` of another test would hit it too.
 -- Tag no-replicated-database: in a `Replicated` database a `CREATE` is an entry of the replicated DDL log
 --   and a failed atomic population is not rolled back locally, so the view is left behind there.
 -- Tag no-fasttest: the fast test build is compiled without libfiu and has no failpoints.
+-- Tag no-random-detach: reattaching `view_2` after the `RENAME` subscribes it again by the source name in its
+--   SELECT, to the new `src_2`, which changes the published subscriptions.
 
 -- A materialized view is subscribed to the single table its SELECT reads
 -- (docs/reference/statements/create/view.mdx); the views subscribed to a table are published as

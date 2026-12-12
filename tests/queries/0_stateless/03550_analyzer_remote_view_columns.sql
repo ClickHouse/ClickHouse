@@ -1,3 +1,8 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: the subquery that finds the initial query by `log_comment` with `LIMIT 1` gets the `query_id`
+--   of an internal `ATTACH TABLE`, which `system.query_log` has with the same `log_comment`, so the outer filter
+--   finds no row
+
 CREATE TABLE test
 (
     `i1` Int64,

@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: `index_granularity_bytes_in_memory_allocated` is 25 only in the part object written by
+#   `REWRITE PARTS`; with `enable_index_granularity_compression = 0` the part loaded from disk keeps the per-mark
+#   vector (1024)
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

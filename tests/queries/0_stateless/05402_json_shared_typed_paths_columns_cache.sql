@@ -1,4 +1,6 @@
--- Tags: no-parallel, long
+-- Tags: no-parallel, long, no-random-detach
+-- Tag no-random-detach: the test checks that a read is served from the columns cache, and `DETACH` of the table
+--   destroys its parts, which removes their entries from the columns cache
 -- The test drops server-wide caches.
 
 -- The readers of the SHARED paths of one JSON column share the decode of a call: the first of them decodes every

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-msan
+# Tags: no-fasttest, no-msan, no-random-detach
+# Tag no-random-detach: eight concurrent clients run `DESCRIBE TABLE` on one `DeltaLakeLocal` table and each
+#   reattaches it before every query, so the others fail with `UNKNOWN_TABLE` and their streams stop early
 
 # Concurrent readers of the same DeltaLake table while its metadata is republished.
 # A data race is not visible in query output, so a regression shows up as a sanitizer

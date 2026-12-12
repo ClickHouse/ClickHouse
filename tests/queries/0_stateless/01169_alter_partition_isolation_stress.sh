@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: long, no-replicated-database, no-ordinary-database, no-azure-blob-storage, no-s3-storage, no-msan
+# Tags: long, no-replicated-database, no-ordinary-database, no-azure-blob-storage, no-s3-storage, no-msan, no-random-detach
+# Tag no-random-detach: the test runs transactions on the same tables from several clients at once, and a query does
+#   not find a table while the query of another client has it detached
 
 # shellcheck disable=SC2015
 # shellcheck disable=SC2119

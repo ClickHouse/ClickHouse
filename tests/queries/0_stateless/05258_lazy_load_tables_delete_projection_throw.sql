@@ -1,6 +1,8 @@
--- Tags: no-replicated-database, no-shared-merge-tree
+-- Tags: no-replicated-database, no-shared-merge-tree, no-random-detach
 -- no-replicated-database: the database engine is replaced, which drops the `lazy_load_tables` setting.
 -- no-shared-merge-tree: the table engine is replaced.
+-- Tag no-random-detach: the test checks that the tables of a database with `lazy_load_tables` are not loaded yet
+--   (`TableProxy`), and `ATTACH TABLE` loads a table at once
 
 -- With `lazy_load_tables` the catalog holds a stand-in for a table until the table is first accessed.
 -- `DELETE FROM` on an untouched stand-in used to take the metadata snapshot of the stand-in, which has

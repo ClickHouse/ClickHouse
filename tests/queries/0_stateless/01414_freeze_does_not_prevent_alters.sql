@@ -1,3 +1,5 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: flag is_frozen is not persisted.
 -- Disable force_primary_key_reverse_order: tests ALTER FREEZE, output depends on key direction
 SET force_primary_key_reverse_order = 0;
 

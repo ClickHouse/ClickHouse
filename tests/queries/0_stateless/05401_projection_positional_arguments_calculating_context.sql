@@ -1,3 +1,8 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: `ATTACH` analyzes the projection with the server settings, where
+--   `enable_positional_arguments_for_projections` is disabled, so the positional `GROUP BY 1` makes it fail and the
+--   table cannot be attached back (issue #104430)
+
 -- A projection is calculated without resolving its positional arguments again: creating it resolves them in
 -- the stored query, whatever `enable_positional_arguments_for_projections` the inserting query has.
 

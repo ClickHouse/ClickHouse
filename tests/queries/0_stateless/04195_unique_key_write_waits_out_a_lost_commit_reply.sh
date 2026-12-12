@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree
+# Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-random-detach
+# Tag no-random-detach: the `INSERT` queries parked on the fail points in the background hold the tables, and
+#   the reattachment before a query of another client waits for them
 # UNIQUE KEY: a write whose commit reply is lost waits until its transaction resolves.
 #   1. lost reply: an INSERT and a DELETE succeed with their rows visible
 #   2. next writer: an INSERT of the same key waits for the undetermined one, then succeeds

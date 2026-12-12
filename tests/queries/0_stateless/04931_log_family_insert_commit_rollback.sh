@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-random-detach
 # no-fasttest: needs failpoints, which are only available in a full build.
 # no-parallel: fails due to failpoint intersection. The failpoints are server wide, so a
+# Tag no-random-detach: a reattached `StripeLog` or `Log` table has not loaded its index or marks file yet, so
+#   `total_rows` in `system.tables` is NULL ('not counted') until the first read, and the test expects the number of
+#   rows
 # concurrent copy that has one enabled makes this copy's own setup inserts fail.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

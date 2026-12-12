@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # Tag no-fasttest: Iceberg needs Avro.
+# Tag no-random-detach: a table attached anew does not know that its metadata is gzip-compressed, so it cannot resolve
+#   the number in `version-hint.text` and logs a `<Warning>` about falling back to listing, which the client prints to
+#   stderr
 
 # gzip-compressed metadata files are named with the Iceberg extension `.gz.metadata.json`, not the
 # Content-Encoding token `.gzip.metadata.json`, which Spark / Hadoop-catalog readers cannot find.

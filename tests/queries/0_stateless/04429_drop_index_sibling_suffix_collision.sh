@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-random-merge-tree-settings, no-object-storage, no-shared-merge-tree, no-replicated-database, no-msan
+# Tags: no-fasttest, no-random-merge-tree-settings, no-object-storage, no-shared-merge-tree, no-replicated-database, no-msan, no-random-detach
+# Tag no-random-detach: a part of `t_pkw_packedsurvivor` (text index `a` plus packed minmax index `a.pst`,
+#   `escape_index_filenames = 0`) does not load on `ATTACH` and is detached as broken: `skp_idx_a.pst.cmrk2` has
+#   unexpected size (issue #139663)
 #
 # `no-random-merge-tree-settings`: the test pins `escape_index_filenames` and
 # `packed_skip_index_max_bytes`, which are exactly the settings the collision

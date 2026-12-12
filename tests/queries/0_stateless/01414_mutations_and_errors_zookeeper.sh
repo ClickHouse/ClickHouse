@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-fasttest, no-shared-merge-tree
+# Tags: zookeeper, no-parallel, no-fasttest, no-shared-merge-tree, no-random-detach
 # no-fasttest: Waiting for failed mutations is slow: https://github.com/ClickHouse/ClickHouse/issues/67936
 # no-shared-merge-tree: kill mutation looks different, implemented another test
+# Tag no-random-detach: the `ALTER TABLE replicated_mutation_table UPDATE` runs in the background (`&`); the reattach
+#   before the first `curl` check shuts the replica down under it: `ABORTED`, mutation `0000000000` never appears and
+#   the wait loop never ends
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

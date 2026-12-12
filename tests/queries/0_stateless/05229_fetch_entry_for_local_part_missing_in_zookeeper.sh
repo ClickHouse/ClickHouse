@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-random-detach
 # no-shared-merge-tree: the part's node under `replicas/<r>/parts/` that the test removes by hand
 #   is a `ReplicatedMergeTree` structure, and the entry it then watches is a `ReplicatedMergeTree`
 #   queue entry; neither exists when the engine is substituted.
 # no-replicated-database: the nodes are edited by the table's literal ZooKeeper path, which a
 #   `Replicated` database rewrites.
+# Tag no-random-detach: the test removes the Keeper node of a local part by hand, and a replica started in that state
+#   fails the sanity check with `TOO_MANY_UNEXPECTED_DATA_PARTS` and stays read-only without the part
 
 # A part that is active locally while its node under `replicas/<r>/parts/` is gone - a state crash
 # recovery can leave behind - wedged the replication queue: the `GET_PART` entry for it fetched the

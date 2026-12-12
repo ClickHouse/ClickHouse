@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: long, no-msan
+# Tags: long, no-msan, no-random-detach
+# Tag no-random-detach: `FileLog` follows a file renamed away from the glob before it was read only by directory
+#   watcher events kept in memory, so a reattached table never reads `fresh.log.1`, `hop.log.2` and `gate.log.2`
 # A glob in the file name of the FileLog path selects which files of the directory are read.
 # A file that is already read keeps being read after it is renamed to a non-matching name (log rotation),
 # also across DETACH/ATTACH, until it is removed.

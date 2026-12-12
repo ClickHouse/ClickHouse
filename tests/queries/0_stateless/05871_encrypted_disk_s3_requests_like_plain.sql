@@ -1,4 +1,5 @@
--- Tags: no-fasttest, no-distributed-cache
+-- Tags: no-fasttest, no-distributed-cache, no-random-detach
+-- no-random-detach: reattaching the table reloads its parts and changes the number of S3 requests the test compares.
 -- no-fasttest: needs MinIO.
 -- no-distributed-cache: reads through the distributed cache do not make these S3 requests.
 

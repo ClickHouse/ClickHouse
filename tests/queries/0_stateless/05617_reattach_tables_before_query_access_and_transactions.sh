@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database, no-ordinary-database, no-fasttest
+# Tags: no-replicated-database, no-ordinary-database, no-fasttest, no-random-detach
 # Tag no-replicated-database: tables of `Replicated` databases are not reattached.
 # Tag no-ordinary-database: transactions are not supported in `Ordinary` databases.
 # Tag no-fasttest: transactions need Keeper.
+# Tag no-random-detach: the test sets `reattach_tables_before_query_execution_probability` itself.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: atomic-database, memory-engine, long, no-msan
+# Tags: atomic-database, memory-engine, long, no-msan, no-random-detach
+# Tag no-random-detach: a refresh of the materialized view runs in the background and fails when a table it uses is
+#   detached at that moment
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

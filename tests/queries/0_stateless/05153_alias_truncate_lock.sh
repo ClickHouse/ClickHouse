@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, memory-engine, log-engine, no-msan, no-fasttest
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, memory-engine, log-engine, no-msan, no-fasttest, no-random-detach
+# Tag no-random-detach: the test runs queries on the same tables from several clients at once, and a query does not
+#   find a table while the query of another client has it detached
 # no-fasttest: Too slow for fast test (~21s), covered by regular stateless runs.
 # no-replicated-database: there TRUNCATE is enqueued as a DDL entry instead of taking the lock these
 #                         arms measure, so every arm would report blocked=0 regardless of the fix.
