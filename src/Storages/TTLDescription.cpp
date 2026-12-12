@@ -20,6 +20,9 @@
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/TreeOptimizer.h>
 #include <Interpreters/TreeRewriter.h>
@@ -1366,28 +1369,53 @@ static ExpressionAndSets analyzeExpressionAndSets(
 {
     ExpressionAndSets result;
 
+    auto ttl_string = ast_template->formatWithSecretsOneLine();
+
+    /// The scalar subqueries are executed first, and an `if` with a constant condition is replaced with
+    /// its branch after that, as `TreeRewriter` always did for a TTL. A TTL that is already stored must
+    /// keep loading: e.g. `if(toInt8(1), d, d2)` or `if(toInt8((SELECT 1)), d, d2)` is `d` here, while the
+    /// analyzer rejects the condition of type `Int8`. The SQL UDFs are inlined before, as
+    /// `TreeRewriter::normalize` does, so that a scalar subquery in a UDF is executed as well.
+    auto ast = ast_template->clone();
+    if (!UserDefinedSQLFunctionFactory::instance().empty())
+        UserDefinedSQLFunctionVisitor::visit(ast, context);
+    {
+        Scalars scalars;
+        Scalars local_scalars;
+        ExecuteScalarSubqueriesMatcher::Data scalar_subquery_data{
+            WithContext{context},
+            /*subquery_depth=*/ 0,
+            scalars,
+            local_scalars,
+            /*only_analyze=*/ false,
+            /*is_create_parameterized_view=*/ false,
+            /*replace_only_to_literals=*/ false,
+            /*max_literal_size=*/ std::nullopt};
+        ExecuteScalarSubqueriesVisitor(scalar_subquery_data).visit(ast);
+
+        if (context->hasQueryContext())
+        {
+            for (const auto & scalar : scalars)
+                context->getQueryContext()->addScalar(scalar.first, scalar.second);
+        }
+    }
+    {
+        Aliases aliases;
+        TreeOptimizer::optimizeIf(ast, aliases, /*if_chain_to_multiif=*/ false, /*multiif_to_if=*/ false);
+    }
+
     if (required_source_columns)
     {
-        /// `TreeRewriter::analyze` rewrites the AST in place, so it gets a copy. The scalar subqueries are
-        /// left alone: they do not read the columns of the table, and the analysis below executes them.
-        auto ast_for_syntax_analysis = ast_template->clone();
+        /// The columns are taken from the AST with the scalar subqueries executed above, so that an `if`
+        /// with a scalar subquery in the condition keeps the branch that is actually taken. Placeholder
+        /// values of the scalar subqueries could select another branch, which the TTL does not read.
+        /// `TreeRewriter::analyze` rewrites the AST in place, so it gets a copy.
+        auto ast_for_syntax_analysis = ast->clone();
         *required_source_columns = TreeRewriter(context)
             .analyze(
                 ast_for_syntax_analysis, columns, {}, {}, /*allow_aggregations=*/ false, /*allow_self_aliases=*/ true,
                 /*execute_scalar_subqueries=*/ false)
             ->required_source_columns;
-    }
-
-    /// An `if` with a constant condition is replaced with its branch before the analysis, as `TreeRewriter`
-    /// always did for a TTL. A TTL that is already stored must keep loading: e.g. `if(toInt8(1), d, d2)` is
-    /// `d` here, while the analyzer rejects the condition of type `Int8`. The AST of `TreeRewriter::analyze`
-    /// itself cannot be analyzed instead: with `execute_scalar_subqueries = false` it replaces the scalar
-    /// subqueries with placeholder values.
-    auto ast = ast_template->clone();
-    auto ttl_string = ast->formatWithSecretsOneLine();
-    {
-        Aliases aliases;
-        TreeOptimizer::optimizeIf(ast, aliases, /*if_chain_to_multiif=*/ false, /*multiif_to_if=*/ false);
     }
 
     /// The `WHERE` of a TTL supports subqueries (`TTL t WHERE a IN (SELECT ...)`). Their sets are not built

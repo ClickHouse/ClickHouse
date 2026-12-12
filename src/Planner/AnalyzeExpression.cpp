@@ -322,47 +322,77 @@ public:
 
     void rename(QueryTreeNodePtr & expression_list)
     {
-        collect(expression_list);
-
         /// A unique name must not be the name of another column or of an action either, otherwise the
         /// renamed column would be merged with that one.
-        NameSet taken_names = action_names;
-        taken_names.insert(column_names.begin(), column_names.end());
+        NameSet taken_names;
         for (const auto & column : available_columns)
             taken_names.insert(column.name);
 
         size_t next_unique_name_index = 0;
-        for (const auto & column_name : column_names)
+
+        /// Renaming a column changes the action names of the functions over it, so a new action name may
+        /// be the name of another column, which did not collide before: e.g. `modulo(a, 2_UInt8)` renamed to
+        /// `__analyze_expression_column_0` makes `plus(modulo(a, 2_UInt8), 1_UInt8)` the action
+        /// `plus(__analyze_expression_column_0, 1_UInt8)`, which may be a column as well. So the names are
+        /// collected again after every replacement, until no column has the name of an action. Every round
+        /// renames at least one more column of the expression, and a unique name is never an action name
+        /// (the name of a function has parentheses, the name of a constant has the suffix of its type), so
+        /// the loop ends.
+        while (true)
         {
-            if (!action_names.contains(column_name))
-                continue;
+            action_names.clear();
+            column_names.clear();
+            node_to_name.clear();
+            visited.clear();
+            collect(expression_list);
 
-            String unique_name;
-            do
-                unique_name = fmt::format("__analyze_expression_column_{}", next_unique_name_index++);
-            while (taken_names.contains(unique_name));
+            taken_names.insert(action_names.begin(), action_names.end());
+            taken_names.insert(column_names.begin(), column_names.end());
 
-            taken_names.insert(unique_name);
-            renamed_columns.emplace(column_name, std::move(unique_name));
+            UnorderedMapWithMemoryTracking<String, String> new_renamed_columns;
+            for (const auto & column_name : column_names)
+            {
+                if (!action_names.contains(column_name))
+                    continue;
+
+                String unique_name;
+                do
+                    unique_name = fmt::format("__analyze_expression_column_{}", next_unique_name_index++);
+                while (taken_names.contains(unique_name));
+
+                taken_names.insert(unique_name);
+                new_renamed_columns.emplace(column_name, std::move(unique_name));
+            }
+
+            if (new_renamed_columns.empty())
+                break;
+
+            replaced.clear();
+            replace(expression_list, new_renamed_columns);
+
+            for (auto & [current_name, unique_name] : new_renamed_columns)
+            {
+                /// A column that was renamed already keeps its original name.
+                String original_name = current_name;
+                if (auto it = unique_to_original_names.find(current_name); it != unique_to_original_names.end())
+                {
+                    original_name = it->second;
+                    unique_to_original_names.erase(it);
+                }
+                unique_to_original_names.emplace(unique_name, std::move(original_name));
+            }
         }
-
-        if (!renamed_columns.empty())
-            replace(expression_list);
     }
 
     /// Give the inputs of the renamed columns their original names back.
     void restoreRenamedInputs(ActionsDAG & actions) const
     {
-        if (renamed_columns.empty())
+        if (unique_to_original_names.empty())
             return;
-
-        UnorderedMapWithMemoryTracking<String, String> original_names;
-        for (const auto & [original_name, new_name] : renamed_columns)
-            original_names.emplace(new_name, original_name);
 
         for (const auto * input : actions.getInputs())
         {
-            if (auto it = original_names.find(input->result_name); it != original_names.end())
+            if (auto it = unique_to_original_names.find(input->result_name); it != unique_to_original_names.end())
                 const_cast<ActionsDAG::Node *>(input)->result_name = it->second;
         }
     }
@@ -423,7 +453,7 @@ private:
         forEachExpressionChild(node, [this](QueryTreeNodePtr & child) { collect(child); });
     }
 
-    void replace(QueryTreeNodePtr & node)
+    void replace(QueryTreeNodePtr & node, const UnorderedMapWithMemoryTracking<String, String> & renamed_columns)
     {
         checkStackSize();
 
@@ -437,7 +467,7 @@ private:
         if (!replaced.insert(node.get()).second)
             return;
 
-        forEachExpressionChild(node, [this](QueryTreeNodePtr & child) { replace(child); });
+        forEachExpressionChild(node, [&](QueryTreeNodePtr & child) { replace(child, renamed_columns); });
     }
 
     const PlannerContext & planner_context;
@@ -447,8 +477,8 @@ private:
     NameSet column_names;
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited;
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> replaced;
-    /// The original name of a column -> its unique name.
-    UnorderedMapWithMemoryTracking<String, String> renamed_columns;
+    /// The unique name of a renamed column -> its original name.
+    UnorderedMapWithMemoryTracking<String, String> unique_to_original_names;
 };
 
 static CoreAnalysisResult buildExpressionCoreDAG(
