@@ -95,7 +95,6 @@ static DatabasePtr tryGetDatabase(const String & database_name, bool if_exists)
     return if_exists ? DatabaseCatalog::instance().tryGetDatabase(database_name) : DatabaseCatalog::instance().getDatabase(database_name);
 }
 
-/// Whether a stored definition is of a table with an engine, not of a view, a dictionary or a table function.
 static bool isTableWithEngine(const ASTCreateQuery & create)
 {
     return !create.isView() && !create.is_dictionary && !create.as_table_function && create.storage && create.storage->engine;
