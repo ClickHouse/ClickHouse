@@ -1,0 +1,33 @@
+pk UInt128	1
+pk Int128	1
+pk UInt256	1
+pk String	1
+pk String uses key	1
+pk enable_analyzer = 0	1
+pk UUID	1
+pk Decimal	1
+pk Float32	1
+pk Int64	1
+pk Int8 uses key	1
+pk Array(UInt128)	1
+pk Array(String) uses key	1
+pk array literal uses key	333
+set	1
+minmax	1
+set uses index	1
+pk large Array(Dynamic)	1
+pk SimpleAggregateFunction(any, Bool)	1
+pk Bool uses key	1
+pk DateTime in Dynamic, other session_timezone	1
+pk DateTime in JSON, other session_timezone	1
+pk DateTime, other session_timezone	1
+pk DateTime64, other session_timezone	1
+pk DateTime, same session_timezone uses key	1
+pk Float32 NaN payload	1
+pk Float32 same NaN uses key	1
+pk Array(Float64) NaN payload	1
+pk Tuple(Map(String, Float32)) NaN payload	1
+pk LowCardinality(Nullable(Float64)) constant	1
+pk LowCardinality(Nullable(Float64)) NaN	0
+pk SimpleAggregateFunction(any, Float64)	10
+pk SimpleAggregateFunction(any, String)	10

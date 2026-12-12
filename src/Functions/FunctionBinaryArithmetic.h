@@ -2667,6 +2667,12 @@ public:
         return !division_by_nullable && !is_division_or_null;
     }
 
+    /// A `Nullable` divisor is handled by the function itself only to avoid a division by zero in the rows with NULL.
+    [[nodiscard]] bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const override
+    {
+        return (useDefaultImplementationForNulls() || division_by_nullable) && useDefaultImplementationForLowCardinalityColumns();
+    }
+
     [[nodiscard]] FunctionOverloadResolverPtr recreateOverloadResolver() const override;
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
