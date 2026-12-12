@@ -72,9 +72,17 @@ private:
     String encoded;
 };
 
+/// The value of the integer field `name` in an encoded field table (e.g. the headers of a delivery), if there is one.
+/// Throws `INCORRECT_DATA` if the table is malformed or the field is not an integer.
+std::optional<Int64> findIntegerField(std::string_view table, std::string_view name);
+
 struct Delivery
 {
     String body;
+    /// The consumer that the message is delivered to, see `Connection::consume`.
+    String consumer_tag;
+    /// The encoded field table of the headers of the message, empty if it has none.
+    String headers;
     String message_id;
     UInt64 timestamp = 0;
     UInt64 delivery_tag = 0;
@@ -145,8 +153,8 @@ public:
 
     /// Limits the unacknowledged deliveries of the channel (`basic.qos`).
     void qos(UInt16 prefetch_count);
-    /// Subscribes to the queue. Returns the consumer tag.
-    String consume(const String & queue);
+    /// Subscribes to the queue. Returns the consumer tag. The arguments are e.g. `x-stream-offset` for a stream queue.
+    String consume(const String & queue, const FieldTable & arguments = {});
     void ack(UInt64 delivery_tag, bool multiple);
     void nack(UInt64 delivery_tag, bool multiple, bool requeue);
     void reject(UInt64 delivery_tag, bool requeue);

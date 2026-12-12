@@ -73,6 +73,19 @@ namespace Setting
 {
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 log_queries_cut_to_length;
+    extern const SettingsDouble limit;
+    extern const SettingsDouble offset;
+    extern const SettingsOverflowMode distinct_overflow_mode;
+    extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
+    extern const SettingsOverflowMode join_overflow_mode;
+    extern const SettingsOverflowMode read_overflow_mode;
+    extern const SettingsOverflowMode read_overflow_mode_leaf;
+    extern const SettingsOverflowMode result_overflow_mode;
+    extern const SettingsOverflowMode set_overflow_mode;
+    extern const SettingsOverflowMode sort_overflow_mode;
+    extern const SettingsOverflowMode timeout_overflow_mode;
+    extern const SettingsOverflowMode timeout_overflow_mode_leaf;
+    extern const SettingsOverflowMode transfer_overflow_mode;
 }
 
 namespace ServerSetting
@@ -216,12 +229,71 @@ namespace
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Incremental refresh requires exactly one source table, but the query references other tables (in a JOIN or a subquery)");
 
+        /// A streaming read reports the cursor after all the rows of the bounded stream, also when the query does not
+        /// need the rest of them (see `MergeTreeCommitOrderSource::handleShutdown`). A `LIMIT` stops the read while
+        /// the rest of the rows still belongs to the result of the query over the whole source, so these rows would
+        /// never be appended. Operations like `DISTINCT` and `LIMIT BY` stop the read only when the rest of the rows
+        /// cannot change the result, so they are allowed.
+        const auto & select = *select_with_union->as<ASTSelectWithUnionQuery &>().list_of_selects->children[0]->as<ASTSelectQuery>();
+        if (select.limitLength() || select.limitOffset() || select.limitAfter() || select.limitUntil())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "LIMIT and OFFSET are not supported in the query of an incremental refresh");
+        /// The `SETTINGS` clause of the query is not applied to the context when the view is created. Apply it to
+        /// a copy of the context in the same way as the refresh does, so that a `profile` in the clause is resolved
+        /// to the settings of the profile, and a setting that the clause resets with `= DEFAULT` (e.g. after a profile)
+        /// has its default value: the query runs with them, and not with the changes as they are written.
+        auto settings_context = Context::createCopy(context);
+        if (const auto & select_settings = select.settings())
+            InterpreterSetQuery(select_settings, settings_context).executeForCurrentContext(/* ignore_setting_constraints= */ true);
+        const Settings & query_settings = settings_context->getSettingsRef();
+
+        if (query_settings[Setting::limit] != 0 || query_settings[Setting::offset] != 0)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The settings `limit` and `offset` are not supported in the query of an incremental refresh");
+
+        /// With the overflow mode `break` (or `any` of `group_by_overflow_mode`, which stops adding new keys), a query
+        /// that reaches a limit finishes successfully with a partial result, while the read reports the cursor after
+        /// all the rows of the bounded stream: the rows that were not read (or not passed further) would never be
+        /// appended. Only the mode `throw` is allowed: the refresh fails and the cursor stays in place.
+        auto check_overflow_mode = [](const char * name, OverflowMode mode)
+        {
+            if (mode != OverflowMode::THROW)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "The setting `{}` = '{}' is not supported in the query of an incremental refresh, "
+                    "because a partial result would lose the rows of the source",
+                    name, mode == OverflowMode::ANY ? "any" : "break");
+        };
+        check_overflow_mode("group_by_overflow_mode", query_settings[Setting::group_by_overflow_mode]);
+        check_overflow_mode("sort_overflow_mode", query_settings[Setting::sort_overflow_mode]);
+        check_overflow_mode("result_overflow_mode", query_settings[Setting::result_overflow_mode]);
+        check_overflow_mode("timeout_overflow_mode", query_settings[Setting::timeout_overflow_mode]);
+        check_overflow_mode("timeout_overflow_mode_leaf", query_settings[Setting::timeout_overflow_mode_leaf]);
+        check_overflow_mode("set_overflow_mode", query_settings[Setting::set_overflow_mode]);
+        check_overflow_mode("join_overflow_mode", query_settings[Setting::join_overflow_mode]);
+        check_overflow_mode("transfer_overflow_mode", query_settings[Setting::transfer_overflow_mode]);
+        check_overflow_mode("distinct_overflow_mode", query_settings[Setting::distinct_overflow_mode]);
+
+        /// A streaming read of `MergeTree` applies `max_rows_to_read` and `max_bytes_to_read` (also the `_leaf` ones)
+        /// to whole parts before it reads them, and reports the cursor after the parts that it has read, so with
+        /// the mode `break` the refresh appends the rows up to the limit and the next refresh continues from there.
+        /// Other engines would stop the read in the middle and report the cursor after all the rows of the bounded stream.
+        auto check_read_overflow_mode = [&]
+        {
+            check_overflow_mode("read_overflow_mode", query_settings[Setting::read_overflow_mode]);
+            check_overflow_mode("read_overflow_mode_leaf", query_settings[Setting::read_overflow_mode_leaf]);
+        };
+
         const auto * identifier = source_table_expr.database_and_table_name->as<ASTTableIdentifier>();
         if (!identifier)
+        {
+            check_read_overflow_mode();
             return;
+        }
         auto source = DatabaseCatalog::instance().tryGetTable(context->tryResolveStorageID(identifier->getTableId()), context);
         if (!source)
+        {
+            check_read_overflow_mode();
             return;
+        }
 
         /// The source engine must support STREAM, otherwise every refresh would re-scan and re-append the whole source.
         if (!source->supportsStreaming())
@@ -229,16 +301,19 @@ namespace
                 "Incremental refresh source table {} has engine {}, which does not support streaming",
                 source->getStorageID().getNameForLogs(), source->getName());
 
-        /// The refresh resumes from the cursor that the read reports through `Context::getStreamingCursor`, and only
-        /// a `MergeTree` read reports it. A source of another engine that supports STREAM (e.g. a queue) would be
-        /// read from the beginning on every refresh, appending the same rows again.
-        const auto * merge_tree = castStorage<MergeTreeData>(source, DeferredTable::Load).get();
-        if (!merge_tree)
+        /// The refresh resumes from the cursor that the read reports through `Context::getStreamingCursor`. A source
+        /// that supports STREAM but does not report the cursor would be read from the beginning on every refresh,
+        /// appending the same rows again.
+        if (!source->reportsStreamingCursor())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Incremental refresh source table {} has engine {}; only MergeTree tables are supported",
+                "Incremental refresh source table {} has engine {}, which does not report the cursor of a streaming read",
                 source->getStorageID().getNameForLogs(), source->getName());
 
         /// The cursor is expressed in _block_number/_block_offset, stable across merges only when these are persisted.
+        const auto * merge_tree = castStorage<MergeTreeData>(source, DeferredTable::Load).get();
+        if (!merge_tree)
+            check_read_overflow_mode();
+        if (merge_tree)
         {
             if (merge_tree->merging_params.mode != MergeTreeData::MergingParams::Ordinary)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -343,7 +418,12 @@ StorageMaterializedView::StorageMaterializedView(
         if (query.create_or_replace || query.replace_view)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "CREATE OR REPLACE and REPLACE are not supported for incremental refreshable materialized views");
-        validateIncrementalDefinition(select.select_query, mv_db_context);
+
+        /// The refresh runs under the definer of `SQL SECURITY DEFINER` (see `createRefreshContext`), so validate with
+        /// the settings profile of the definer: otherwise e.g. `result_overflow_mode = 'break'` from that profile would be
+        /// noticed only by the first refresh. The settings changed in the session that creates the view are checked as well.
+        auto validation_context = storage_metadata.getSQLSecurityOverriddenContext(mv_db_context);
+        validateIncrementalDefinition(select.select_query, validation_context);
     }
 
     storage_metadata.setSelectQuery(select);
