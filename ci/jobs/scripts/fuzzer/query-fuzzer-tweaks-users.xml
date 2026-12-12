@@ -104,22 +104,28 @@
             <enable_materialized_postgresql_table>1</enable_materialized_postgresql_table>
             <enable_minlz_codec>1</enable_minlz_codec>
             <enable_misa77_codec>1</enable_misa77_codec>
+            <enable_mssql>1</enable_mssql>
             <enable_object_storage_queue_hive_partitioning>1</enable_object_storage_queue_hive_partitioning>
+            <enable_oracle>1</enable_oracle>
             <enable_order_by_all>1</enable_order_by_all>
             <enable_paimon_storage_engine>1</enable_paimon_storage_engine>
             <enable_pco_codec>1</enable_pco_codec>
             <enable_polyglot_dialect>1</enable_polyglot_dialect>
             <enable_positional_arguments>1</enable_positional_arguments>
             <enable_prql_dialect>1</enable_prql_dialect>
+            <enable_pulsar>1</enable_pulsar>
             <enable_quantized_codec>1</enable_quantized_codec>
             <enable_streaming_queries>1</enable_streaming_queries>
             <enable_subcolumn_codecs>1</enable_subcolumn_codecs>
             <enable_sz3_codec>1</enable_sz3_codec>
+            <enable_t64_codec_mask_variants>1</enable_t64_codec_mask_variants>
+            <enable_table_namespaces>1</enable_table_namespaces>
             <enable_time_series_aggregate_functions>1</enable_time_series_aggregate_functions>
             <enable_time_series_table>1</enable_time_series_table>
             <enable_time_time64_type>1</enable_time_time64_type>
             <enable_trino_dialect>1</enable_trino_dialect>
             <enable_unique_key>1</enable_unique_key>
+            <enable_wallaby_codec>1</enable_wallaby_codec>
             <enable_xgboost>1</enable_xgboost>
             <enable_ytsaurus_dictionary_source>1</enable_ytsaurus_dictionary_source>
             <enable_ytsaurus_table_engine>1</enable_ytsaurus_table_engine>

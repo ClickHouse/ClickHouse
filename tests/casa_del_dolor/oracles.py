@@ -3,6 +3,10 @@ from typing import Optional
 from tests.integration.helpers.client import Client
 from tests.integration.helpers.cluster import ClickHouseCluster, ClickHouseInstance
 
+# The server-side AST fuzzer learns from every query it fuzzes: it would plant the health check markers in fuzzed
+# queries, and its fuzzed RENAME, INSERT and ALTER copies would change the tables between the two hashes
+NO_AST_FUZZER = {"ast_fuzzer_runs": 0}
+
 
 class ClickHouseTable:
     FINAL_SUPPORTED_ENGINES = [
@@ -34,7 +38,8 @@ class ClickHouseTable:
     def get_mutations(self, client: Client, rename=None) -> tuple[set[str], int]:
         """Mutation ids of the table and how many of them are unfinished"""
         res = client.query(
-            f"SELECT mutation_id, is_done FROM system.mutations WHERE database = '{self.schema_name}' AND table = '{rename if rename is not None else self.table_name}';"
+            f"SELECT mutation_id, is_done FROM system.mutations WHERE database = '{self.schema_name}' AND table = '{rename if rename is not None else self.table_name}';",
+            settings=NO_AST_FUZZER,
         )
         rows = [line.split("\t") for line in res.split("\n") if line]
         return {r[0] for r in rows}, sum(1 for r in rows if r[1] == "0")
@@ -46,7 +51,7 @@ class ClickHouseTable:
             query = f"SELECT max(max_block_number) FROM system.parts WHERE database = '{self.schema_name}' AND table = '{table}' AND active"
         else:
             query = f"SELECT total_rows FROM system.tables WHERE database = '{self.schema_name}' AND name = '{table}'"
-        res = client.query(query).strip()
+        res = client.query(query, settings=NO_AST_FUZZER).strip()
         return int(res) if res.isdigit() else 0
 
     def get_sql_escaped_full_name(self, rename=None) -> str:
@@ -107,7 +112,9 @@ class ElOraculoDeTablas:
                 AND NOT startsWith(name, '.inner')
                 AND NOT arrayExists(q -> position(q, name) > 0, (SELECT groupArray(create_table_query) FROM system.tables
                     WHERE engine = 'MaterializedView' AND position(create_table_query, ' TO ') > 0));
-                """)
+                """,
+                settings=NO_AST_FUZZER,
+            )
             if not isinstance(tables_str, str) or tables_str == "":
                 logger.warn(f"No tables found to fetch on node {next_node.name}")
                 return None
@@ -123,7 +130,8 @@ class ElOraculoDeTablas:
             # Rename table, so the client generator, won't update it
             self.increment_counter()
             client.query(
-                f"RENAME TABLE {next_tbl.get_sql_escaped_full_name()} TO {next_tbl.get_sql_escaped_full_name(self.get_current_table_name())};"
+                f"RENAME TABLE {next_tbl.get_sql_escaped_full_name()} TO {next_tbl.get_sql_escaped_full_name(self.get_current_table_name())};",
+                settings=NO_AST_FUZZER,
             )
         except Exception as ex:
             logger.warn(
@@ -135,7 +143,8 @@ class ElOraculoDeTablas:
             # Make sure all replicas are in sync
             if next_tbl.is_shared_or_replicated_merge_tree():
                 client.query(
-                    f"SYSTEM SYNC REPLICA {next_tbl.get_sql_escaped_full_name(self.get_current_table_name())};"
+                    f"SYSTEM SYNC REPLICA {next_tbl.get_sql_escaped_full_name(self.get_current_table_name())};",
+                    settings=NO_AST_FUZZER,
                 )
             # A mutation finishing between the two hashes changes the data, and RENAME keeps the queued ones.
             # A mutation or insert submitted before the RENAME may still land later, the second hash checks for it.
@@ -155,7 +164,8 @@ class ElOraculoDeTablas:
                 f"Collecting table {next_tbl.get_sql_escaped_full_name()} hash from node {next_node.name} before shutdown"
             )
             next_hash = client.query(
-                next_tbl.get_hash_query(self.get_current_table_name())
+                next_tbl.get_hash_query(self.get_current_table_name()),
+                settings=NO_AST_FUZZER,
             )
             if isinstance(next_hash, str) and next_hash != "":
                 next_tbl.set_first_hash(next_hash)
@@ -182,7 +192,8 @@ class ElOraculoDeTablas:
                 try:
                     # Fetch table data and hash it
                     second_hash = client.query(
-                        next_tbl.get_hash_query(self.get_current_table_name())
+                        next_tbl.get_hash_query(self.get_current_table_name()),
+                        settings=NO_AST_FUZZER,
                     )
                     new_mutations = (
                         next_tbl.get_mutations(client, self.get_current_table_name())[
@@ -210,7 +221,8 @@ class ElOraculoDeTablas:
             try:
                 # Rename back
                 client.query(
-                    f"RENAME TABLE {next_tbl.get_sql_escaped_full_name(self.get_current_table_name())} TO {next_tbl.get_sql_escaped_full_name()};"
+                    f"RENAME TABLE {next_tbl.get_sql_escaped_full_name(self.get_current_table_name())} TO {next_tbl.get_sql_escaped_full_name()};",
+                    settings=NO_AST_FUZZER,
                 )
             except Exception as ex:
                 logger.warn(f"Error while renaming table after restarting server: {ex}")
@@ -224,9 +236,10 @@ class ElOraculoDeTablas:
 
     # Errors caused by the data, not the server, e.g. a mutation stuck on `MODIFY COLUMN` to a non-Nullable type
     # over NULLs retries forever. `CANNOT_PARSE_*`, `CANNOT_CONVERT_TYPE`, out of range, `CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN`,
-    # and `NO_COMMON_TYPE`, which a comparison of a number with a non-constant `String` throws only when it runs
+    # `CANNOT_READ_ARRAY_FROM_TEXT` (`MODIFY COLUMN` from `String` to `Array`), and `NO_COMMON_TYPE`,
+    # which a comparison of a number with a non-constant `String` throws only when it runs
     DATA_CONVERSION_ERRORS = (
-        "(6, 25, 26, 27, 38, 41, 70, 72, 321, 349, 376, 386, 407, 441, 467, 675, 676)"
+        "(6, 25, 26, 27, 38, 41, 70, 72, 130, 321, 349, 376, 386, 407, 441, 467, 675, 676)"
     )
     # The same errors in a replicated mutation, which records them in its queue entry too. The code is only in the text.
     # `FAULT_INJECTED` (710) comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` (241) with
@@ -235,12 +248,16 @@ class ElOraculoDeTablas:
         "last_exception != '' AND NOT startsWith(last_exception, 'Code: 710.') AND "
         "NOT (startsWith(last_exception, 'Code: 241.') AND last_exception LIKE '%fault injected%') AND NOT (type = 'MUTATE_PART' AND "
         f"toUInt32OrZero(extract(last_exception, '^Code: ([0-9]+)[.]')) IN {DATA_CONVERSION_ERRORS})"
+        # A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
+        # fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
+        " AND NOT (startsWith(last_exception, 'Code: 344.') AND last_exception LIKE '%merges with CLEANUP are not allowed%')"
     )
     # Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart
     UNEXPECTED_PART_ERROR = (
         f"exception != '' AND error != 710 AND error NOT IN {DATA_CONVERSION_ERRORS} "
         "AND NOT (error = 241 AND exception LIKE '%fault injected%') "
-        "AND NOT (error = 900 AND exception LIKE '%no server is available%')"
+        "AND NOT (error = 900 AND exception LIKE '%no server is available%') "
+        "AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')"
     )
 
     HEALTH_CHECKS = [
@@ -249,7 +266,7 @@ class ElOraculoDeTablas:
         "broken data part(s)",
         "shared catalog replica(s) needing recovery",
         "shared catalog drop/detach error(s)",
-        "readonly replica(s)",
+        "replica(s) readonly for over 3 minutes",
         "part(s) with excessive errors",
         "replica(s) with REPLICA_ALREADY_EXISTS errors",
         "replication queue exception(s)",
@@ -266,9 +283,13 @@ class ElOraculoDeTablas:
         "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'POTENTIALLY', '_BROKEN', '_DATA', '_PART', '%') ORDER BY event_time DESC LIMIT 3;",
         "",
         "",
-        "SELECT database, table, last_exception FROM system.replicas WHERE readonly_start_time IS NOT NULL LIMIT 3;",
+        # A table stuck shutting down is readonly without any error recorded
+        "SELECT database, table, readonly_duration, multiIf(is_session_expired, 'Keeper session expired', "
+        "zookeeper_exception != '', zookeeper_exception, last_queue_update_exception != '', last_queue_update_exception, "
+        "'no error recorded, the table may be stuck shutting down') FROM system.replicas "
+        "WHERE readonly_start_time < now() - toIntervalSecond(180) LIMIT 3;",
         f"SELECT database, table, part_name, exception FROM system.part_log WHERE {UNEXPECTED_PART_ERROR} AND event_time > (now() - toIntervalSecond(60)) ORDER BY event_time DESC LIMIT 3;",
-        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'REPLICA', '_ALREADY', '_EXISTS', '%') ORDER BY event_time DESC LIMIT 3;",
+        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'REPLICA', '_ALREADY', '_EXISTS', '%') AND message NOT ILIKE '%/digest%already exists and contains unexpected value%' ORDER BY event_time DESC LIMIT 3;",
         f"SELECT database, table, last_exception FROM system.replication_queue WHERE {UNEXPECTED_QUEUE_ERROR} LIMIT 3;",
         "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'LOGICAL', '_ERROR', '%') ORDER BY event_time DESC LIMIT 3;",
         "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'CORRUPTED', '_DATA', '%') ORDER BY event_time DESC LIMIT 3;",
@@ -297,7 +318,9 @@ class ElOraculoDeTablas:
                     (SELECT t.1 x, t.2 y FROM (
                      SELECT arrayJoin(arrayZip(
                        [countIf(msg ILIKE concat('%','POTENTIALLY','_BROKEN','_DATA','_PART','%')),
-                        countIf(msg ILIKE concat('%','REPLICA','_ALREADY','_EXISTS','%')),
+                        -- `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected
+                        countIf(msg ILIKE concat('%','REPLICA','_ALREADY','_EXISTS','%')
+                                AND msg NOT ILIKE '%/digest%already exists and contains unexpected value%'),
                         countIf(msg ILIKE concat('%','LOGICAL','_ERROR','%')),
                         countIf(msg ILIKE concat('%','CORRUPTED','_DATA','%')),
                         countIf(msg ILIKE concat('%','CHECKSUM','_DOESNT','_MATCH','%')),
@@ -315,7 +338,8 @@ class ElOraculoDeTablas:
                     -- Aggregated like every other check: unaggregated it emits one row per replica and shifts all later checks
                     (SELECT greatest(sum(value), 0)::UInt64 x, 5 y FROM clusterAllReplicas(default, system.metrics) WHERE "name" = 'SharedCatalogDropDetachLocalTablesErrors')
                      UNION ALL
-                    (SELECT count() x, 6 y FROM clusterAllReplicas(default, system.replicas) WHERE readonly_start_time IS NOT NULL)
+                    -- Replicas are readonly during a Keeper outage and retry reconnecting at least every 10 seconds
+                    (SELECT count() x, 6 y FROM clusterAllReplicas(default, system.replicas) WHERE readonly_start_time < now() - toIntervalSecond(180))
                      UNION ALL
                     (SELECT count() x, 7 y FROM (SELECT part_name FROM clusterAllReplicas(default, system.part_log)
                      WHERE {self.UNEXPECTED_PART_ERROR} AND event_time > (now() - toIntervalSecond(60))
@@ -326,7 +350,9 @@ class ElOraculoDeTablas:
                     (SELECT count() x, 14 y FROM system.replication_queue
                      WHERE {self.UNEXPECTED_QUEUE_ERROR} AND num_tries > 5)
                     ) tx ORDER BY y SETTINGS use_query_condition_cache = 0, use_query_cache = 0;
-                    """)
+                    """,
+                    settings=NO_AST_FUZZER,
+                )
             except Exception as ex:
                 logger.warn(
                     f"Error occurred while fetching monitoring information for node {next_node.name}: {ex}"
@@ -347,7 +373,9 @@ class ElOraculoDeTablas:
                     detail_query = ElOraculoDeTablas.DETAIL_QUERIES[idx]
                     if detail_query:
                         try:
-                            detail_str = client.query(detail_query)
+                            detail_str = client.query(
+                                detail_query, settings=NO_AST_FUZZER
+                            )
                             if isinstance(detail_str, str) and detail_str:
                                 details = "\nDetails:\n  " + detail_str.replace(
                                     "\n", "\n  "
@@ -391,7 +419,8 @@ class ElOraculoDeTablas:
         try:
             check_str = client.query(
                 "CHECK ALL TABLES FORMAT TSV SETTINGS check_query_single_value_result = 0, max_execution_time = 10, "
-                "timeout_overflow_mode = 'break';"
+                "timeout_overflow_mode = 'break';",
+                settings=NO_AST_FUZZER,
             )
         except Exception as ex:
             # Memory and network errors are rethrown by the server instead of reported per part. A timeout stops quietly

@@ -203,6 +203,8 @@ possible_properties = {
     "aggregate_function_group_array_max_element_size": threshold_generator(
         0.2, 0.2, 0, 10000
     ),
+    "ai_call_result_cache_size": threshold_generator(0.2, 0.2, 0, 104857600),
+    "ai_call_result_cache_ttl": threshold_generator(0.2, 0.2, 0, 3600),
     "allow_feature_tier": lambda: random.randint(0, 3),
     "allow_use_jemalloc_memory": true_false_lambda,
     "async_insert_queue_flush_on_shutdown": true_false_lambda,
@@ -292,6 +294,7 @@ possible_properties = {
     "database_catalog_shutdown_table_concurrency": threads_lambda,
     "database_replicated_allow_detach_permanently": true_false_lambda,
     "database_replicated_drop_broken_tables": true_false_lambda,
+    "dictionaries_external_source_queries_select_only": true_false_lambda,
     "dictionaries_lazy_load": true_false_lambda,
     "dictionary_background_reconnect_interval": threshold_generator(
         0.2, 0.2, 100, 10000, allow_unlimited=False
@@ -359,6 +362,7 @@ possible_properties = {
         0.2, 0.2, 0, 1000
     ),
     "ignore_empty_sql_security_in_create_view_query": true_false_lambda,
+    "implicit_default_workload": true_false_lambda,
     "index_mark_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "index_mark_cache_prewarm_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
     "index_mark_cache_size": threshold_generator(0.2, 0.2, 0, 5368709120),
@@ -405,6 +409,7 @@ possible_properties = {
     "max_backups_io_thread_pool_free_size": threshold_generator(0.2, 0.2, 0, 1000),
     "max_backups_io_thread_pool_size": threads_lambda,
     "max_build_vector_similarity_index_thread_pool_size": threads_lambda,
+    "max_cache_dictionary_update_thread_pool_size": no_zero_threads_lambda,
     "max_concurrent_insert_queries": threshold_generator(0.2, 0.2, 0, 50),
     "max_concurrent_queries": threshold_generator(0.2, 0.2, 0, 100),
     "max_concurrent_select_queries": threshold_generator(0.2, 0.2, 0, 50),
@@ -472,6 +477,7 @@ possible_properties = {
     # Not lower than a quarter: below that the server spends the whole run answering
     # MEMORY_LIMIT_EXCEEDED. 0 is left out on purpose, it only means "unlimited"
     "max_server_memory_usage_to_ram_ratio": threshold_generator(0.2, 0.2, 0.25, 1.0),
+    "max_shared_merge_tree_cache_hints_thread_pool_size": threads_lambda,
     "max_snapshot_commit_thread_pool_free_size": threshold_generator(0.2, 0.2, 0, 1000),
     "max_snapshot_commit_thread_pool_size": threads_lambda,
     "max_table_num_to_throw": threshold_generator(0.2, 0.2, 0, 10),
@@ -706,6 +712,9 @@ possible_properties = {
     "uncompressed_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "uncompressed_cache_size": threshold_generator(0.2, 0.2, 0, 2097152),
     "uncompressed_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
+    "unique_key_sst_reader_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
+    "unique_key_sst_reader_cache_size_bytes": threshold_generator(0.2, 0.2, 0, 1073741824),
+    "unique_key_sst_reader_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
     "unique_key_bitmap_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "unique_key_bitmap_cache_size_bytes": threshold_generator(0.2, 0.2, 0, 5368709120),
     "unique_key_bitmap_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
@@ -720,6 +729,8 @@ possible_properties = {
     "vector_similarity_index_cache_size": threshold_generator(0.2, 0.2, 0, 5368709120),
     "vector_similarity_index_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
     "wait_dictionaries_load_at_startup": true_false_lambda,
+    "workloads_respect_server_cpu_limit": true_false_lambda,
+    "workloads_respect_server_memory_limit": true_false_lambda,
     "zookeeper": zookeeper_client_properties,
     **rocksdb_properties,
 }

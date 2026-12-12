@@ -118,6 +118,8 @@ private:
 
 public:
     pcg64_fast generator;
+    /// Draw from small domains, so that equal values repeat and `=` filters match some rows
+    const bool limited_values;
 
     RandomGenerator(const uint64_t in_seed, const uint32_t min_string_length, const uint32_t max_string_length, const bool limited)
         : seed(in_seed ? in_seed : randomSeed())
@@ -148,6 +150,7 @@ public:
         , full_range(std::numeric_limits<uint64_t>::min(), std::numeric_limits<uint64_t>::max())
         , zero_one(0, 1)
         , generator(seed)
+        , limited_values(limited)
     {
     }
 

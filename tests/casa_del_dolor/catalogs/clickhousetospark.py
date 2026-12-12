@@ -71,6 +71,11 @@ class ClickHouseTypeMapper:
                 sp.LongType(),
                 it.LongType(),
             ),  # May overflow - consider DECIMAL(20,0)
+            "UInt512": (
+                "BIGINT",
+                sp.LongType(),
+                it.LongType(),
+            ),  # May overflow
             "Int8": ("TINYINT", sp.ByteType(), it.IntegerType()),  # or 'BYTE'
             "Int16": ("SMALLINT", sp.ShortType(), it.IntegerType()),  # or 'SHORT'
             "Int32": ("INT", sp.IntegerType(), it.IntegerType()),  # or 'INTEGER'
@@ -85,6 +90,11 @@ class ClickHouseTypeMapper:
                 sp.LongType(),
                 it.LongType(),
             ),  # May overflow - consider DECIMAL(20,0)
+            "Int512": (
+                "BIGINT",
+                sp.LongType(),
+                it.LongType(),
+            ),  # May overflow
             "Float32": ("FLOAT", sp.FloatType(), it.FloatType()),  # or 'REAL'
             "Float64": (
                 "DOUBLE",
@@ -328,11 +338,11 @@ class ClickHouseTypeMapper:
         decimal_match = re.match(r"Decimal(\d+)?\((\d+)(?:,\s*(\d+))?\)", ch_type)
         if decimal_match:
             if decimal_match.group(1) and decimal_match.group(3) is None:
-                # Sized variant `Decimal32/64/128/256(S)`: the single argument is the
+                # Sized variant `Decimal32/64/128/256/512(S)`: the single argument is the
                 # scale, the precision is implied by the size
                 nprecision = min(
                     38,
-                    {"32": 9, "64": 18, "128": 38, "256": 76}[decimal_match.group(1)],
+                    {"32": 9, "64": 18, "128": 38, "256": 76, "512": 153}[decimal_match.group(1)],
                 )
                 nscale = min(nprecision, int(decimal_match.group(2)))
             else:
@@ -452,9 +462,10 @@ class ClickHouseTypeMapper:
                 return ("BINARY", inside_nullable, module.BinaryType())
 
         # Sometimes map wide integers to DECIMAL instead of always clamping to BIGINT,
-        # so the unsigned/128/256-bit boundary is exercised
+        # so the unsigned/128/256/512-bit boundary is exercised
         if (
-            ch_type in ("UInt64", "UInt128", "UInt256", "Int128", "Int256")
+            ch_type
+            in ("UInt64", "UInt128", "UInt256", "UInt512", "Int128", "Int256", "Int512")
             and self.wide_ints_as_decimal
             and random.randint(1, 3) == 1
         ):

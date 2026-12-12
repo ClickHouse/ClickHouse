@@ -174,10 +174,13 @@ void QueryOracle::finishSettings(SettingValues * svs)
     /// (-1 = latest), where `DEFAULT` works as well.
     /// `engine_file_truncate_on_insert` keeps the `file()` dump idempotent: without it a
     /// re-run appends a second copy of the rows and the digest comparison gets a false mismatch.
+    /// `ast_fuzzer_runs` stops the server-side AST fuzzer from running fuzzed copies of an oracle step, e.g. of a
+    /// re-insert, which would change the data between the compared steps.
     static const std::unordered_map<String, String> toSet
         = {{"alter_sync", "2"},
            {"apply_deleted_mask", "1"},
            {"apply_patch_parts", "1"},
+           {"ast_fuzzer_runs", "0"},
            {"delta_lake_snapshot_end_version", "DEFAULT"},
            {"delta_lake_snapshot_start_version", "DEFAULT"},
            {"delta_lake_snapshot_version", "DEFAULT"},
@@ -1230,6 +1233,8 @@ void QueryOracle::dumpOracleIntermediateSteps(
             /// A block equal to an earlier one is dropped by insert deduplication, and the count would not grow
             StatementGenerator::appendSetting(ins->mutable_setting_values(), "deduplicate_insert", "'disable'");
             StatementGenerator::appendSetting(ins->mutable_setting_values(), "deduplicate_insert_select", "'disable'");
+            /// Fuzzed copies of the insert from the server-side AST fuzzer would add more rows
+            StatementGenerator::appendSetting(ins->mutable_setting_values(), "ast_fuzzer_runs", "0");
             intermediate_queries.emplace_back(next);
             intermediate_queries.emplace_back(next2);
         }
