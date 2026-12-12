@@ -395,10 +395,20 @@ void ColumnReplicated::doInsertRangeFrom(const IColumn & src, size_t start, size
         {
             /// Use insertion_cache to avoid copying of values from source nested column if
             /// we already inserted them earlier and can use indexes of already inserted values.
+            /// Rows replicated by `ARRAY JOIN` come in runs of the same source row: each run is looked up once.
             auto insert_rows = [&]<typename IndexType>(PaddedSpan<const IndexType> src_indexes_data)
             {
-                for (size_t i = src_start; i != src_start + length; ++i)
-                    indexes.insertIndex(getOrInsertSourceRow(*src_replicated, src_indexes_data[i]));
+                const size_t end = src_start + length;
+                size_t i = src_start;
+                while (i != end)
+                {
+                    const IndexType src_row = src_indexes_data[i];
+                    size_t run_end = i + 1;
+                    while (run_end != end && src_indexes_data[run_end] == src_row)
+                        ++run_end;
+                    indexes.insertManyIndexes(getOrInsertSourceRow(*src_replicated, src_row), run_end - i);
+                    i = run_end;
+                }
             };
 
             if (const auto * indexes_uint8 = typeid_cast<const ColumnUInt8 *>(src_indexes))
