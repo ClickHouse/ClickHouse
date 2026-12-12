@@ -89,7 +89,7 @@ ColumnsWithTypeAndName makeKeyColumns(const String & key_column_name, size_t num
         const String & key = get_key(i);
         column->insertData(key.data(), key.size());
     }
-    return {{std::move(column), std::make_shared<DataTypeString>(), key_column_name}};
+    return {{std::move(column), make_intrusive<DataTypeString>(), key_column_name}};
 }
 
 /// A reply with values of the mapped table. It is built in memory and sent only when it is complete,
