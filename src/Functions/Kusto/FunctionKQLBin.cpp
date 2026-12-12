@@ -183,6 +183,8 @@ private:
             if (value_kind == bin_kind)
             {
                 result_kind = value_kind;
+                value_slot = plan.widenToInt128(value_slot);
+                bin_slot = plan.widenToInt128(bin_slot);
             }
             else
             {
@@ -193,15 +195,8 @@ private:
                         getName(),
                         arguments[0].type->getName(),
                         arguments[1].type->getName());
-                const auto in_nanoseconds = [&](size_t slot, const IntervalKind & kind)
-                {
-                    if (kind.toAvgNanoseconds() == 1)
-                        return slot;
-                    const size_t ticks = plan.constant(make_intrusive<DataTypeInt64>(), Field(kind.toAvgNanoseconds()));
-                    return plan.step("multiply", {slot, ticks});
-                };
-                value_slot = in_nanoseconds(value_slot, value_kind);
-                bin_slot = in_nanoseconds(bin_slot, bin_kind);
+                value_slot = plan.toNanoseconds(value_slot, value_kind);
+                bin_slot = plan.toNanoseconds(bin_slot, bin_kind);
             }
         }
 
@@ -247,7 +242,7 @@ private:
         }
 
         if (intervals)
-            plan.step(result_kind.toNameOfFunctionToIntervalDataType(), {rounded});
+            plan.step(result_kind.toNameOfFunctionToIntervalDataType(), {plan.narrowToInt64(rounded)});
 
         return std::move(plan).finish(name, arguments);
     }
