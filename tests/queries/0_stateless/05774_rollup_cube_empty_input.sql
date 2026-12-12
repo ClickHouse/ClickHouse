@@ -163,4 +163,25 @@ SETTINGS enable_analyzer = 0, empty_result_for_aggregation_by_constant_keys_on_e
 SELECT count() FROM (SELECT count() FROM numbers(10) GROUP BY ALL WITH ROLLUP);
 SELECT count() FROM (SELECT count() FROM numbers(10) GROUP BY ALL WITH CUBE);
 
+-- The aggregation overflow row (`max_rows_to_group_by` with `group_by_overflow_mode = 'any'`)
+-- only enables the overflow bucket: no group of an empty input can overflow, so the grand-total
+-- row must not depend on whether the bucket is enabled, and WITH TOTALS adds its totals row as
+-- for the levels of a non-empty input. A non-binding group limit must not change the result
+-- (the GROUPING SETS equivalent cannot be probed here: WITH TOTALS is not supported with it).
+SELECT count() FROM
+(
+    SELECT number, count() FROM numbers(0) GROUP BY ROLLUP(number) WITH TOTALS
+    SETTINGS max_rows_to_group_by = 0, group_by_overflow_mode = 'any', totals_mode = 'before_having'
+);
+SELECT count() FROM
+(
+    SELECT number, count() FROM numbers(0) GROUP BY ROLLUP(number) WITH TOTALS
+    SETTINGS max_rows_to_group_by = 1000, group_by_overflow_mode = 'any', totals_mode = 'before_having'
+);
+SELECT count() FROM
+(
+    SELECT number, count() FROM numbers(0) GROUP BY CUBE(number) WITH TOTALS
+    SETTINGS max_rows_to_group_by = 1000, group_by_overflow_mode = 'any', totals_mode = 'before_having'
+);
+
 
