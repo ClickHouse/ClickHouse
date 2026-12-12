@@ -21,7 +21,7 @@ bool isTimeZoneDependent(FunctionStability stability)
 
 FunctionStability withoutTimeZoneDependencies(FunctionStability stability)
 {
-    return static_cast<FunctionStability>(static_cast<uint8_t>(stability) & ~static_cast<uint8_t>(time_zone_dependencies));
+    return static_cast<FunctionStability>(static_cast<uint8_t>(stability) & ~static_cast<uint8_t>(time_zone_dependencies)); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
 }
 
 std::string_view getFunctionStabilityDependency(FunctionStability stability)

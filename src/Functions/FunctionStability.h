@@ -55,10 +55,11 @@ enum class FunctionStability : uint8_t
     DependsOnUserDefinedObject = 16,
 };
 
-/// The union of the dependencies.
+/// The union of the dependencies. A combination of flags is a valid value of the enum, although it is not one of its
+/// enumerators, which the static analyzer does not know.
 constexpr FunctionStability operator|(FunctionStability lhs, FunctionStability rhs)
 {
-    return static_cast<FunctionStability>(static_cast<uint8_t>(lhs) | static_cast<uint8_t>(rhs));
+    return static_cast<FunctionStability>(static_cast<uint8_t>(lhs) | static_cast<uint8_t>(rhs)); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
 }
 
 constexpr FunctionStability & operator|=(FunctionStability & lhs, FunctionStability rhs)
@@ -70,7 +71,7 @@ constexpr FunctionStability & operator|=(FunctionStability & lhs, FunctionStabil
 /// The intersection of the dependencies.
 constexpr FunctionStability operator&(FunctionStability lhs, FunctionStability rhs)
 {
-    return static_cast<FunctionStability>(static_cast<uint8_t>(lhs) & static_cast<uint8_t>(rhs));
+    return static_cast<FunctionStability>(static_cast<uint8_t>(lhs) & static_cast<uint8_t>(rhs)); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
 }
 
 /// The flags are not ordered: combine them with `operator|` instead of `std::max`.
