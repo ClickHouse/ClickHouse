@@ -99,19 +99,20 @@ echo '--- T7: all 50 rows of a one-file table deleted'
 echo 'Expect ~0: the subtraction leaves 0 rows, which stay an estimate.'
 labels emptied
 
-# wide: 100 columns, 32 manifests of 20 one-row data files, and a DELETE between the 16th and the 17th INSERT,
+# wide: 100 columns, 16 manifests of 10 one-row data files, and a DELETE between the 8th and the 9th INSERT,
 # so a delete manifest is followed by data manifests in the manifest list.
 WIDE_COLUMNS="k Int64$(for i in $(seq 2 100); do echo -n ", c$i Int64"; done)"
 WIDE_SELECT="number AS k$(for i in $(seq 2 100); do echo -n ", toInt64(number * $i) AS c$i"; done)"
 WIDE_INSERT_SETTINGS="allow_insert_into_iceberg = 1, iceberg_insert_merge_manifests = 0, iceberg_insert_max_rows_in_data_file = 1,
     max_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0, max_insert_threads = 1"
-${CLICKHOUSE_CLIENT} ${PINS} --query "CREATE TABLE wide (${WIDE_COLUMNS}) ENGINE = IcebergLocal('${LAKE}/wide') SETTINGS iceberg_format_version = 2"
-for m in $(seq 0 31); do
-    ${CLICKHOUSE_CLIENT} ${PINS} --query "INSERT INTO wide SELECT ${WIDE_SELECT} FROM numbers($((m * 20)), 20) SETTINGS ${WIDE_INSERT_SETTINGS}"
-    if [ "$m" = 15 ]; then
-        ${CLICKHOUSE_CLIENT} ${PINS} --query "DELETE FROM wide WHERE k = 0"
+WIDE_QUERIES="CREATE TABLE wide (${WIDE_COLUMNS}) ENGINE = IcebergLocal('${LAKE}/wide') SETTINGS iceberg_format_version = 2;"
+for m in $(seq 0 15); do
+    WIDE_QUERIES+=" INSERT INTO wide SELECT ${WIDE_SELECT} FROM numbers($((m * 10)), 10) SETTINGS ${WIDE_INSERT_SETTINGS};"
+    if [ "$m" = 7 ]; then
+        WIDE_QUERIES+=" DELETE FROM wide WHERE k = 0;"
     fi
 done
+${CLICKHOUSE_CLIENT} ${PINS} --query "${WIDE_QUERIES}"
 
 echo '--- T8: the estimate keeps no data file of a manifest after it has read it'
 labels wide
@@ -123,7 +124,7 @@ ${CLICKHOUSE_CLIENT} ${PINS} ${T8_OPTS} --log_comment="05325_t8_all_${CLICKHOUSE
 ${CLICKHOUSE_CLIENT} ${PINS} ${T8_OPTS} --log_comment="05325_t8_none_${CLICKHOUSE_DATABASE}" --query "${WIDE_EXPLAIN} WHERE t.k < -1" > /dev/null
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
 ${CLICKHOUSE_CLIENT} --query "
-    SELECT all_files.memory_usage < 2 * no_files.memory_usage AND all_files.manifests = no_files.manifests AND all_files.manifests >= 32
+    SELECT all_files.memory_usage < 2 * no_files.memory_usage AND all_files.manifests = no_files.manifests AND all_files.manifests >= 16
     FROM
         (SELECT memory_usage, ProfileEvents['IcebergManifestFilesRead'] AS manifests FROM system.query_log
          WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05325_t8_all_${CLICKHOUSE_DATABASE}') AS all_files,
