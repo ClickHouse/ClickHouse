@@ -1669,9 +1669,13 @@ protected:
             {
                 if (auto terminal_status = waitForTaskTerminal(task))
                 {
+                    /// A task can finish after the query read all of its output but before `checkStatusFunc`
+                    /// saw it, so its finished reply arrives here and still carries the query condition cache entries.
+                    if (terminal_status->status == "Finished")
+                        mergeQueryConditionCacheEntries(task, *terminal_status);
                     /// Its failure can be the root cause of the teardown: the initiator often sees an
                     /// effect first, e.g. the result reader's socket closing.
-                    if (terminal_status->status != "Finished" && terminal_status->status != "Unknown task")
+                    else if (terminal_status->status != "Unknown task")
                         recordTaskFailureOnce(task, *terminal_status);
                     tryForgetTask(task);
                 }
