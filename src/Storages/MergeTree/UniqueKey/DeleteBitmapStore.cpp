@@ -7,6 +7,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Common/Exception.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
+#include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/logger_useful.h>
@@ -24,6 +25,11 @@ namespace ProfileEvents
 
 namespace DB
 {
+
+namespace FailPoints
+{
+    extern const char unique_key_read_bitmap_pause_before_resolving_part[];
+}
 
 namespace ErrorCodes
 {
@@ -78,6 +84,8 @@ DeleteBitmapStore::readBitmap(const MergeTreePartInfo & part_info, CSN snapshot_
     const auto csns = versionsUpTo(*entry, snapshot_csn);
     if (csns.empty())
         return {std::make_shared<DeleteBitmap>(), 0};
+
+    FailPointInjection::pauseFailPoint(FailPoints::unique_key_read_bitmap_pause_before_resolving_part);
 
     const auto part = findPart(part_info);
     if (!part)
