@@ -26,7 +26,7 @@ void writeValidUTF8(const char * begin, const char * end, WriteBuffer & out)
     const size_t size = static_cast<size_t>(end - begin);
     if (size >= SIMDUTF_MIN_SIZE)
     {
-        const auto validation = simdutf::get_active_implementation()->validate_utf8_with_errors(begin, size);
+        const auto validation = simdutf::validate_utf8_with_errors(begin, size);
         if (validation.error == simdutf::SUCCESS)
         {
             out.write(begin, size);

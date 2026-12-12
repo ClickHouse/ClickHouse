@@ -35,7 +35,7 @@ UInt8 isValidASCII(const UInt8 * data, UInt64 len)
         return 1;
     /// Hand-written SIMD kernels with runtime dispatch. The plain OR-reduction below is vectorized with
     /// 32-bit lanes by clang 23 (the accumulator is promoted to int), which quarters its throughput.
-    return simdutf::get_active_implementation()->validate_ascii(reinterpret_cast<const char *>(data), len);
+    return simdutf::validate_ascii(reinterpret_cast<const char *>(data), len);
 #else
     /// https://lemire.me/blog/2025/12/20/performance-trick-optimistic-vs-pessimistic-checks/
     UInt8 res = 0;

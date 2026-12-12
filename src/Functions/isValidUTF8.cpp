@@ -35,7 +35,7 @@ struct ValidUTF8Impl
             /// code point, i.e. the byte after it is not a continuation byte. Its start is checked as the previous row's end.
             const size_t begin = row_begin(row);
             const size_t valid_end
-                = begin + simdutf::get_active_implementation()->validate_utf8_with_errors(reinterpret_cast<const char *>(data + begin), data_end - begin).count;
+                = begin + simdutf::validate_utf8_with_errors(reinterpret_cast<const char *>(data + begin), data_end - begin).count;
             for (; row < rows; ++row)
             {
                 const size_t end = row_begin(row + 1);
