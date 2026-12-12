@@ -152,11 +152,25 @@ namespace
 
     ServerStats getServerStats(const ShuffleHost & node, const ZooKeeperArgs & args)
     {
-        const String response = Coordination::sendFourLetterWordCommand(
-            node,
-            "srvr",
-            static_cast<Poco::Timespan::TimeDiff>(args.connection_timeout_ms) * 1000,
-            static_cast<Poco::Timespan::TimeDiff>(args.operation_timeout_ms) * 1000);
+        String response;
+        /// As many tries as a session: a failed one drops the host from the DNS cache, so a node at a new address is found.
+        for (UInt64 try_no = 0;; ++try_no)
+        {
+            try
+            {
+                response = Coordination::sendFourLetterWordCommand(
+                    node,
+                    "srvr",
+                    static_cast<Poco::Timespan::TimeDiff>(args.connection_timeout_ms) * 1000,
+                    static_cast<Poco::Timespan::TimeDiff>(args.operation_timeout_ms) * 1000);
+                break;
+            }
+            catch (...)
+            {
+                if (try_no >= args.num_connection_retries)
+                    throw;
+            }
+        }
         const auto tokens = Coordination::parseFourLetterWordResponse(response, ": ");
 
         ServerStats stats;

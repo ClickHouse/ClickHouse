@@ -318,6 +318,31 @@ def test_single_node():
     assert node.contains_in_log("1 of 1 ZooKeeper nodes answered, chose keeper2:9181")
 
 
+def test_stale_address_in_dns_cache():
+    # Like a restarted container: the DNS cache of `node` keeps an old address of keeper2 until its next update.
+    set_zookeeper_config(CLUSTER_A)
+    assert connected_host() == "keeper1"
+    node.append_hosts("keeper2", "127.0.0.1")
+    try:
+        assert_eq_with_retry(
+            node,
+            "SELECT ip_address FROM system.dns_cache WHERE hostname = 'keeper2'",
+            "127.0.0.1",
+            retry_count=300,
+            sleep_time=0.1,
+        )
+    finally:
+        node.exec_in_container(
+            ["bash", "-c", "grep -v ' keeper2$' /etc/hosts > /tmp/hosts; cat /tmp/hosts > /etc/hosts"],
+            privileged=True,
+            user="root",
+        )
+
+    # Nothing listens on 9181 of `node`, so the first try fails and the next one resolves keeper2 again.
+    set_zookeeper_config(["keeper2"])
+    assert connected_host() == "keeper2"
+
+
 def test_connect_to_all_nodes_off():
     # By default the client sees cluster B and refuses: in the reload, or in the next session if the reload deferred it.
     create_znodes("node_b", cluster_a_zxid() + 1000)
