@@ -334,9 +334,9 @@ public:
     /// another: the merged entry is stored only if the cache still holds the entry it was merged
     /// with, and is merged again with the new one otherwise.
     ///
-    /// Returns the total weight of the entries that are in the cache afterwards and were not
-    /// there before, for the per-query write budget; of an entry of several pieces, the weight
-    /// of the pieces that were not there.
+    /// Returns what the write has added to the cache, for the per-query write budget: the weight
+    /// of the entries that are in the cache afterwards and were not there before, and for a stripe
+    /// that the cache had an entry of, the weight that its entry has grown by.
     ///
     /// The expected generation is captured through getInvalidationGeneration
     /// when the reader starts. A mismatch means the table or the whole cache

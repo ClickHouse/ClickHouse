@@ -886,6 +886,8 @@ void IMergeTreeReader::serveRowsFromColumnsCacheEntry(
             /// The structure of the first piece, as if the others were appended to it one by one; a full column
             /// cannot take rows from a `ColumnSparse`, see `serveRowsFromCachedColumn`.
             auto column = (*first)->column->cloneEmpty();
+            /// The copy must own its data, see `MergeTreeReaderWide::accumulateRowsForColumnsCache`.
+            column->ensureOwnership();
             column->reserve(rows);
             const bool to_sparse = column->isSparse();
             for (auto it = first; it != last; ++it)

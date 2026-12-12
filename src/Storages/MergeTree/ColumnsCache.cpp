@@ -1,10 +1,10 @@
 #include <algorithm>
 #include <chrono>
 #include <optional>
-#include <span>
 
 #include "config.h"
 
+#include <base/scope_guard.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Jemalloc.h>
 #include <Common/LockMemoryExceptionInThread.h>
@@ -468,6 +468,10 @@ ColumnsCache::MappedPtr ColumnsCache::mergeEntries(const MappedPtr & existing, c
         piece->row_begin = row_begin;
         piece->rows = rows;
         auto column = entry.column->cloneEmpty();
+        /// The copy must own its data: otherwise `insertRangeFrom` lets a `ColumnAggregateFunction` (also nested
+        /// in a `Tuple`, `Array`, ...) share the states of the column of the reader by keeping a reference to it,
+        /// which would keep that whole column alive in the cache, as memory of the query, outside of its weight.
+        column->ensureOwnership();
         column->insertRangeFrom(*entry.column, row_begin - entry.row_begin, rows);
         column->shrinkToFit();
         piece->column = std::move(column);
@@ -550,14 +554,18 @@ size_t ColumnsCache::setMany(const std::vector<MappedPtr> & entries, UInt64 expe
     /// server's. The columns the query read become the server's once admitted, but taking them off
     /// the query has to wait until the blocker is gone: the memory the thread has not flushed to its
     /// trackers yet would be flushed under the blocker, to the global tracker only.
-    size_t bytes_to_hand_over = 0;
     size_t bytes_admitted = 0;
     {
+        /// Also when the write throws: it is done in several passes if another reader writes the same stripes
+        /// meanwhile, and the entries that the passes before the failed one have stored are the server's by then.
+        size_t bytes_to_hand_over = 0;
+        SCOPE_EXIT({
+            if (bytes_to_hand_over)
+                handOverCurrentQueryMemoryToServer(bytes_to_hand_over);
+        });
         ServerOwnedMemoryScope not_charged_to_query_or_user;
         bytes_admitted = setManyImpl(entries, expected_table_generation, bytes_to_hand_over, entries_resident);
     }
-    if (bytes_to_hand_over)
-        handOverCurrentQueryMemoryToServer(bytes_to_hand_over);
 
     /// The insertion evicts what does not fit, and the columns of entries evicted earlier may be free by now.
     parkedColumns().releaseUnused();
@@ -675,23 +683,16 @@ size_t ColumnsCache::setPendingEntries(
             continue;
         }
 
-        /// What the write brings into the cache, for the budget of the query: the whole entry, or of an entry of
-        /// several pieces, the ones that the entry of the cache does not have. Both lists are in the order of the marks.
-        size_t weight_written = weight;
-        if (existing && !merged->pieces.empty())
-        {
-            weight_written = 0;
-            const std::span<const MappedPtr> held = existing->pieces.empty()
-                ? std::span<const MappedPtr>(&existing, 1) : std::span<const MappedPtr>(existing->pieces);
-            auto held_it = held.begin();
-            for (const auto & piece : merged->pieces)
-            {
-                while (held_it != held.end() && (*held_it)->first_mark < piece->first_mark)
-                    ++held_it;
-                if (held_it == held.end() || *held_it != piece)
-                    weight_written += ColumnsCacheWeightFunction{}(*piece);
-            }
-        }
+        /// What the write adds to the cache, for the budget of the query: the whole entry, or what the entry of
+        /// the stripe grows by. A column that takes the place of pieces with the same rows adds nothing, so that
+        /// a query that is served from the cache does not spend its budget on it, see
+        /// `IMergeTreeReader::serveRowsFromColumnsCacheEntry`.
+        const size_t existing_weight = existing ? ColumnsCacheWeightFunction{}(*existing) : 0;
+        const size_t weight_written = weight > existing_weight ? weight - existing_weight : 0;
+
+        /// The entry of the stripe has been of use if the one it replaces has, see `shouldAdmit`.
+        if (existing && existing->used.load(std::memory_order_relaxed))
+            merged->used.store(true, std::memory_order_relaxed);
 
         for (size_t entry_idx : group)
             stored_at[entry_idx] = keys.size();

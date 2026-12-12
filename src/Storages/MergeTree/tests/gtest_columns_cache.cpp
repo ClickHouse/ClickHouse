@@ -97,6 +97,16 @@ ColumnsCache::MappedPtr makeSparseEntry(const TestColumn & c, size_t stripe, siz
     return entry;
 }
 
+/// Writes entries of one stripe, and checks that the budget of the query is charged with what the write has added
+/// to the cache: a column that takes the place of pieces with the same rows adds nothing.
+void setAndCheckTheCharge(ColumnsCache & cache, const std::vector<ColumnsCache::MappedPtr> & entries, UInt64 generation)
+{
+    const size_t size_before = cache.sizeInBytes();
+    const size_t charged = cache.setMany(entries, generation);
+    const size_t size_after = cache.sizeInBytes();
+    EXPECT_EQ(charged, size_after > size_before ? size_after - size_before : 0);
+}
+
 ColumnsCache::MappedPtr getOne(ColumnsCache & cache, const TestColumn & c, size_t stripe)
 {
     auto entries = cache.getMany(c.identity, stripe, stripe + 1);
@@ -250,9 +260,12 @@ TEST(ColumnsCache, RunsOfStripeAreKeptAsPieces)
     auto second = makeEntry(c, 0, 6, 8);
     EXPECT_GT(cache.setMany({first}, generation), 0u);
     EXPECT_EQ(getOne(cache, c, 0).get(), first.get());
-    /// The budget of the query is charged with what the write brings into the cache, not with the pieces it has.
-    EXPECT_EQ(cache.setMany({second}, generation), ColumnsCacheWeightFunction{}(*second));
+    /// The budget of the query is charged with what the write adds to the entry of the stripe, not with what it had.
+    const size_t added_by_second = cache.setMany({second}, generation);
     auto entry = getOne(cache, c, 0);
+    ASSERT_TRUE(entry);
+    EXPECT_EQ(added_by_second, ColumnsCacheWeightFunction{}(*entry) - ColumnsCacheWeightFunction{}(*first));
+    EXPECT_GT(added_by_second, second->column->allocatedBytes());
     ASSERT_TRUE(entry);
     EXPECT_EQ(cache.count(), 1u);
     EXPECT_FALSE(entry->column);
@@ -307,7 +320,7 @@ TEST(ColumnsCache, RunsOfStripeAreKeptAsPieces)
     /// the granules that the piece it overlaps, [0, 2), does not have. They are a copy: the entry of the reader stays
     /// as it is, and so does the piece [0, 2), which readers can hold.
     auto overlapping = makeEntry(c, 0, 1, 5);
-    EXPECT_GT(cache.setMany({overlapping}, generation), 0u);
+    setAndCheckTheCharge(cache, {overlapping}, generation);
     entry = getOne(cache, c, 0);
     ASSERT_TRUE(entry);
     ASSERT_EQ(entry->numRuns(), 3u);
@@ -334,7 +347,7 @@ TEST(ColumnsCache, RunsOfStripeAreKeptAsPieces)
     /// A reader that has copied the rows of several pieces into one column writes it: it takes the place of these
     /// pieces, though it adds no granule.
     auto three_pieces = makeEntry(c, 0, 0, 6);
-    EXPECT_EQ(cache.setMany({three_pieces}, generation), ColumnsCacheWeightFunction{}(*three_pieces));
+    setAndCheckTheCharge(cache, {three_pieces}, generation);
     entry = getOne(cache, c, 0);
     ASSERT_TRUE(entry);
     ASSERT_EQ(entry->numRuns(), 2u);
@@ -351,7 +364,7 @@ TEST(ColumnsCache, RunsOfStripeAreKeptAsPieces)
 
     /// The granules of the whole stripe in one column.
     auto one_column = makeEntry(c, 0, 0, 8);
-    EXPECT_GT(cache.setMany({one_column}, generation), 0u);
+    setAndCheckTheCharge(cache, {one_column}, generation);
     EXPECT_EQ(getOne(cache, c, 0).get(), one_column.get());
     EXPECT_EQ(cache.count(), 1u);
     EXPECT_EQ(cache.sizeInBytes(), ColumnsCacheWeightFunction{}(*one_column));
@@ -382,7 +395,7 @@ TEST(ColumnsCache, ConcurrentWritesOfStripeKeepTheGranulesOfBoth)
     {
         /// In the first pass of the write of the test: not in the write made here, and not in its next pass.
         if (++staged == 1)
-            EXPECT_GT(cache.setMany({entry_of_another_reader}, generation), 0u);
+            cache.setMany({entry_of_another_reader}, generation);
     };
 
     const auto held_marks = [&]
@@ -431,7 +444,7 @@ TEST(ColumnsCache, ConcurrentWritesOfStripeKeepTheGranulesOfBoth)
     staged = 0;
     entry_of_another_reader = makeEntry(c, 0, 5, 6);
     auto four_pieces = makeEntry(c, 0, 0, 4);
-    EXPECT_GT(cache.setMany({four_pieces}, generation, &resident), 0u);
+    cache.setMany({four_pieces}, generation, &resident);
     EXPECT_EQ(staged, 3u);
     EXPECT_EQ(resident, std::vector<bool>({true}));
     ASSERT_EQ(getOne(cache, c, 0)->numRuns(), 4u);
