@@ -1,0 +1,152 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+inheritance: true
+enable_free_tier: false
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  changed_files_summary: true
+  collapse_walkthrough: true
+  sequence_diagrams: true
+  estimate_code_review_effort: false
+  assess_linked_issues: true
+  related_issues: true
+  related_prs: true
+  review_details: true
+  enable_prompt_for_ai_agents: true
+  poem: false
+  in_progress_fortune: false
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 5
+    base_branches:
+      - ".*"
+  path_filters:
+    - "!contrib/openssl-cmake/asm/crypto/**/!(x86_64cpuid.s|s390xcpuid.S)"
+    - "!contrib/openssl-cmake/{darwin_*,linux_*,windows_*}/**"
+    - "!utils/*/vendor/*.{js,css,LICENSE}"
+    - "!utils/trace-visualizer/js/d3-tip-*.js"
+    - "!utils/list-licenses/*.txt"
+    - "!programs/startup_symbol_order.txt"
+    - "!programs/server/js/{leaflet.js,leaflet.css,uplot.js,lz-string.js,viz-standalone.js}"
+    - "!base/poco/Foundation/src/pcre_ucd.c"
+    - "!utils/merge-selector-lab/solvers/*.json"
+    - "!docs/assets/*-metrics-demo.json"
+    - "!tests/queries/0_stateless/data_*/**/*.{avro,avro_tmp,crc,orc,puffin,arrow,arrows,arrowstream,arrow_file,npy,parq,text,stream,stats,fuzz,native,bson,zstd,hfile,requested,inflight,deltacommit,replacecommit,properties}"
+    - "!tests/queries/0_stateless/data_lake_corpus/**/*.{json,jsonl}"
+    - "!tests/queries/0_stateless/data_delta_lake/{delta_rs,duckdb,kernel_data,kernel_golden,column_mapping_nested}/**/*.{json,jsonl}"
+    - "!tests/queries/0_stateless/data_delta_lake/trino/!(statistics)/**/*.{json,jsonl}"
+    - "!tests/queries/0_stateless/data_iceberg/{doris,dremio,duckdb,ice_lens,impala,sirius,tileverse,trino,dv_puffin_footer,timestamp_ns}/**/*.{json,jsonl}"
+    - "!tests/queries/0_stateless/data_*/**/!(*.*|NOTICE|json_data)"
+    - "!tests/**/*.{crt,key,csr,srl}"
+    - "!docs/{ar,es,fr,ja,ko,pt-BR,ru,zh}/**"
+    - "!docs/snippets/{ar,es,fr,ja,ko,pt-BR,ru,zh}/**"
+    - "!docs/changelogs/**"
+    - "!docs/resources/changelogs/oss/2026.mdx"
+    - "!docs/_includes/content/changelog.md"
+    - "!docs/_specs/cloud-openapi.json"
+    - "!docs/gt-lock.json"
+    - "!**/*.webp"
+    - "!**/*.excalidraw"
+  pre_merge_checks:
+    description:
+      mode: warning
+    issue_assessment:
+      mode: warning
+    custom_checks:
+      - name: "Wire format change updates native protocol spec"
+        mode: warning
+        uses_linked_issues: false
+        instructions: |
+          Source: .claude/CLAUDE.md ("When a change alters the bytes on the wire of the `Native` format or the native TCP protocol - a new packet or handshake field, a protocol revision bump, or a new or changed column encoding - update the matching spec under `docs/reference/interfaces/specs/` in the same change. Refactors and fixes that keep the wire layout do not need a spec update."). That directory does not exist; the specs live at docs/resources/develop-contribute/native-protocol/protocol.mdx and docs/resources/develop-contribute/native-protocol/format.mdx. Treat those as the matching specs.
+
+          1. A wire change is present only if the diff adds or changes:
+             a. a `DBMS_MIN_REVISION_*` or `DBMS_MIN_PROTOCOL_VERSION_*` constant, or the value of `DBMS_TCP_PROTOCOL_VERSION`, in src/Core/ProtocolDefines.h;
+             b. a value of the `Protocol::Client` or `Protocol::Server` packet enums in src/Core/Protocol.h;
+             c. `DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION` (src/Core/ParallelReplicasProtocolDefines.h) or a `DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION*` constant (src/Core/ProtocolDefines.h).
+             A change to `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` or `DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION` alone is not a wire change for this check; mention it in the result without failing.
+          2. Pass if there is no wire change.
+          3. If there is a wire change, fail unless the same PR modifies protocol.mdx or format.mdx under docs/resources/develop-contribute/native-protocol/ and the lines it adds there mention the new or changed constant's name or its numeric value. Name each such constant with its file and line. Ignore translated copies of the specs under docs/<locale>/.
+      - name: "New integration tests follow CI cost rules"
+        mode: warning
+        uses_linked_issues: false
+        instructions: |
+          Source: .claude/CLAUDE.md ("Integration tests (`tests/integration/`) are the most expensive part of CI: about 40% of its cost, and the suite barely fits in its timeout. ... Keep integration tests small: reuse one module-scoped cluster, reuse existing test modules and their clusters where possible, cover a few core cases rather than a matrix of every combination, and never wait with a fixed `time.sleep`. Do not add integration tests of these kinds: ... Tests that are skipped as a whole or never run in CI." and "These categories do not cover tests of interoperability with external systems, such as data lakes (Iceberg, Delta Lake, Paimon), catalogs, and Spark.").
+
+          Scope: only Python lines the PR adds under tests/integration/test_*/. Existing code in touched files is out of scope, even if it breaks these rules. Pass if the PR adds no such lines.
+          Fail for each of the following, naming the file and line:
+          1. An added fixed wait, `time.sleep(<constant>)` or `sleep(<constant>)`, used to wait for something instead of polling. A sleep counts as polling only when it is inside a `while` or `for` loop whose condition or body re-queries the state being waited for (for example a retry loop, `assert_eq_with_retry` or `wait_for_log_line`). Ignore sleeps inside string literals or inside helper scripts that the test runs in containers.
+          2. A cluster fixture added by the PR that is not module-scoped (missing `scope="module"`), or that starts a new ClickHouseCluster per test function.
+          3. A newly added test module that is skipped as a whole (module-level `pytest.skip(..., allow_module_level=True)`, `pytestmark = pytest.mark.skip`, or every test in the module unconditionally marked skip). Conditional skips of individual tests are fine.
+          Exempt: tests of interoperability with external systems, such as data lakes (Iceberg, Delta Lake, Paimon), catalogs and Spark.
+knowledge_base:
+  automatic_linking_mode: auto
+  code_guidelines:
+    filePatterns:
+      - files: "docs/resources/develop-contribute/contribute/style.mdx"
+        applyTo: "src/**/*.{h,cpp,hpp}, programs/**/*.{h,cpp}, base/base/**/*.{h,cpp}, utils/**/*.{h,cpp}"
+      - files: "docs/resources/develop-contribute/introduction/architecture.mdx"
+        applyTo: "src/**/*.{h,cpp}, programs/**/*.{h,cpp}"
+      - files: "docs/resources/develop-contribute/contribute/tests.mdx, .claude/instructions.md"
+        applyTo: "tests/queries/**, tests/integration/**, tests/performance/*.xml, src/**/tests/**"
+      - files: "docs/resources/develop-contribute/contribute/contrib.mdx, docs/resources/develop-contribute/contribute/integrating-rust-libraries.mdx"
+        applyTo: ".gitmodules, contrib/**"
+      - files: ".claude/skills/review/references/access-checks.md"
+        applyTo: "src/{Access,Analyzer,Backups,Databases,Disks,Functions,Interpreters,Planner,Processors,Server,Storages,TableFunctions}/**/*.{h,cpp}, src/AggregateFunctions/**/*.{h,cpp}, src/Common/{NamedCollections,SQLDefinedHandlers,Scheduler}/**/*.{h,cpp}"
+      - files: ".claude/skills/review/references/definition-provenance.md"
+        applyTo: "src/{Backups,Compression,Databases,Dictionaries,Interpreters,Storages,TableFunctions}/**/*.{h,cpp}"
+      - files: ".claude/skills/review/references/memory-addresses.md"
+        applyTo: "src/**/*.{h,cpp}, programs/**/*.{h,cpp}"
+      - files: ".claude/skills/review/references/build-flags.md"
+        applyTo: "CMakeLists.txt, PreLoad.cmake, cmake/**, contrib/*-cmake/**, **/CMakeLists.txt, .gitmodules"
+      - files: ".claude/skills/review/references/hardening-flags.md"
+        applyTo: "CMakeLists.txt, PreLoad.cmake, cmake/**, contrib/*-cmake/**, **/CMakeLists.txt, .gitmodules, src/**/*.{h,cpp}, base/**/*.{h,cpp,s,S}, programs/**/*.S, contrib/*, tests/*_ignorelist.txt"
+      - files: ".claude/learnings.md"
+        applyTo: "src/**/*.cpp, programs/**/*.cpp, contrib/rust-contrib-workspace/**"
+      - files: ".claude/docs/relevant_tests.md"
+        applyTo: "ci/jobs/scripts/{find_tests,coverage_selection}.py, ci/jobs/functional_tests.py, ci/jobs/scripts/functional_tests/export_coverage.py, ci/workflows/nightly_coverage.py, tests/clickhouse-test, base/base/coverage.cpp, src/Common/{CoverageCollection,LLVMCoverageMapping}.cpp"
+      - files: "docs/_templates/template-setup-guide.mdx"
+        applyTo: "docs/guides/**/*.mdx"
+      - files: "docs/resources/develop-contribute/integrations/documenting-your-integration.mdx"
+        applyTo: "docs/integrations/**/*.mdx"
+      - files: "{.claude,.agents}/skills/update-contrib/{SKILL,rust}.md"
+        applyTo: ".gitmodules, contrib/**"
+      - files: "{.claude,.agents}/skills/edit-changelog/SKILL.md"
+        applyTo: "CHANGELOG.md"
+      - files: "{.claude,.agents}/skills/perf-comparison/SKILL.md"
+        applyTo: "tests/performance/scripts/**"
+      - files: "{.claude,.agents}/skills/double-check-perf-tests/SKILL.md"
+        applyTo: "tests/performance/scripts/**"
+      - files: "src/Analyzer/README.md"
+        applyTo: "src/Analyzer/**/*.{h,cpp}"
+      - files: "src/Planner/README.md"
+        applyTo: "src/Planner/**/*.{h,cpp}"
+      - files: "src/Functions/README.md"
+        applyTo: "src/Functions/**/*.{h,cpp,hpp}"
+      - files: "src/Parsers/Prometheus/grammar/README.md"
+        applyTo: "src/Parsers/Prometheus/grammar/**, src/Storages/TimeSeries/PrometheusQueryToSQL/{apply,from}*Function*.{h,cpp}"
+      - files: "ci/praktika/native_jobs.md"
+        applyTo: "ci/praktika/native_jobs.py"
+      - files: "ci/praktika/host_metrics.md"
+        applyTo: "ci/praktika/{host_metrics,runner,cidb,settings}.py, ci/praktika/json.html"
+      - files: "ci/praktika/{downstream-reports,html_page_development}.md"
+        applyTo: "ci/praktika/{praktika,json}.html"
+      - files: "ci/praktika/orchestrator/{README,PROTOCOL,LIFECYCLE,REPORT_OWNERSHIP,EXTERNAL_PR_GATE_FLOW}.md"
+        applyTo: "ci/praktika/orchestrator/*, ci/praktika/infrastructure/native/{lambda_gh_trigger,orchestrator_pool}.py, ci/praktika/{runner,hook_html,_environment,settings}.py"
+      - files: "ci/praktika/orchestrator/ai/{DESIGN,SESSIONS}.md"
+        applyTo: "ci/praktika/orchestrator/ai/**, ci/praktika/orchestrator/__init__.py, ci/praktika/ai_review.py"
+      - files: "ci/praktika/infrastructure/README.md"
+        applyTo: "ci/praktika/infrastructure/**, ci/infrastructure/projects.py"
+      - files: "tests/performance/scripts/README.md"
+        applyTo: "tests/performance/scripts/**, ci/jobs/performance_tests.py"
+      - files: "docs/changelog_entry_guidelines.md"
+        applyTo: "CHANGELOG.md"
+      - files: "tests/clickhouse-test-process-management.md"
+        applyTo: "tests/clickhouse-test, ci/jobs/fast_test.py, ci/jobs/functional_tests.py, ci/jobs/scripts/clickhouse_proc.py, ci/jobs/scripts/functional_tests_results.py, ci/jobs/scripts/job_hooks/clickhouse_test_cleanup_hook.py, tests/queries/0_stateless/05218_clickhouse_test_wrapper_stdio_contract.sh, tests/integration/test_clickhouse_test_abort_reap/**"
+      - files: "ci/jobs/scripts/test_selection.md"
+        applyTo: "ci/jobs/scripts/{find_tests,coverage_selection,test_selection_config,test_selection_manifest,test_selection_smoke}.py, ci/jobs/scripts/job_hooks/select_tests_hook.py, ci/jobs/scripts/functional_tests/export_coverage.py, ci/jobs/{functional_tests,integration_test_job}.py, ci/praktika/cidb.py"
+      - files: "src/Processors/QueryPlan/Optimizations/Cascades/ARCHITECTURE.md"
+        applyTo: "src/Processors/QueryPlan/Optimizations/Cascades/**, src/Processors/QueryPlan/*Exchange*.{h,cpp}, src/Processors/QueryPlan/ShuffleSendStep.{h,cpp}, src/Processors/QueryPlan/Optimizations/makeDistributed.cpp"
+      - files: "tests/performance/README.md"
+        applyTo: "tests/performance/**, ci/jobs/{performance_tests,performance_coverage}.py, ci/jobs/performance_coverage_timings.json, ci/jobs/scripts/perf/**, ci/jobs/scripts/performance_fixed_tests.json"
