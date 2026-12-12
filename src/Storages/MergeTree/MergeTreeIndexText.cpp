@@ -592,15 +592,22 @@ constexpr size_t MIN_DICTIONARY_BYTES_TO_SKIP_PATTERN_SCAN = 1024 * 1024;
 /// to scan. Measured: a token costs 28..35 ns to decode and match, a byte of a `String` column 0.25..0.7 ns.
 constexpr size_t PATTERN_SCAN_TOKEN_COST_IN_COLUMN_BYTES = 100;
 
+/// How many times evaluating one more pattern on a byte, already read, is cheaper than reading and filtering it once.
+/// The same holds for the bytes of the rows and of the dictionary tokens. Measured: on a part of 1M distinct 19-byte
+/// values, each `position` pattern adds about 0.18 of the cost of reading the rows once to the filter, and about 0.2
+/// of the cost of reading the dictionary bytes to the scan.
+constexpr double PATTERN_MATCH_COST_RATIO = 5.0;
+
 /// Whether the dictionary scan over `block_ranges` costs more than reading the rows that are still readable in the
 /// columns the index is built on. The scan decodes and matches every token of the blocks, so its cost has two parts:
 /// the per-token cost, estimated from the number of blocks times the dictionary block size of the index, and the
 /// per-byte cost of the tokens. Each dictionary block starts a new compressed block, so the scanned bytes are the
 /// differences of the blocks' offsets in the dictionary file; compressed bytes are a lower bound of the bytes the
 /// matcher reads. The cost of the rows is their uncompressed bytes, estimated from the sizes of the indexed columns,
-/// which are known only for wide parts. The scan reads and decodes each token once for all `num_pattern_queries`
-/// queries, while the filter evaluates each of these queries on the rows separately, so the cost of the rows is
-/// multiplied by their number. Returns false when the readable rows or a size are unknown.
+/// which are known only for wide parts. The scan decodes each token once for all `num_pattern_queries` queries,
+/// and the filter reads each row once for all of them, but both match the bytes separately for every pattern, so the
+/// per-byte costs of the tokens and of the rows grow with the number of queries by `PATTERN_MATCH_COST_RATIO` each.
+/// Returns false when the readable rows or a size are unknown.
 bool isPatternScanCostlierThanReadableRows(
     const DictionarySparseIndex & sparse_index,
     const DictionaryBlockRanges & block_ranges,
@@ -656,9 +663,10 @@ bool isPatternScanCostlierThanReadableRows(
         readable_rows += index_granularity.getRowsCountInRange(range);
 
     const double readable_bytes = static_cast<double>(indexed_columns_bytes) * static_cast<double>(readable_rows) / static_cast<double>(total_rows);
-    const double filter_cost = readable_bytes * static_cast<double>(std::max<size_t>(num_pattern_queries, 1));
+    const double cost_per_byte = 1.0 + static_cast<double>(std::max<size_t>(num_pattern_queries, 1)) / PATTERN_MATCH_COST_RATIO;
+    const double filter_cost = readable_bytes * cost_per_byte;
     const double scan_cost = static_cast<double>(tokens_to_scan) * PATTERN_SCAN_TOKEN_COST_IN_COLUMN_BYTES
-        + static_cast<double>(dictionary_bytes_to_scan);
+        + static_cast<double>(dictionary_bytes_to_scan) * cost_per_byte;
     return scan_cost > filter_cost;
 }
 
