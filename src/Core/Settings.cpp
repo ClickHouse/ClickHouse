@@ -12478,7 +12478,7 @@ Fuel limit per WebAssembly UDF instance execution. Each WebAssembly instruction 
 )", EXPERIMENTAL, \
         {"26.3", 100'000, 100'000, "New setting to limit CPU instructions (fuel) per WebAssembly UDF instance execution."}) \
     DECLARE(UInt64, webassembly_udf_max_memory, 128_MiB, R"(
-Memory limit in bytes per WebAssembly UDF instance.
+Memory limit in bytes per WebAssembly UDF instance. It bounds each linear memory and, since version 26.12, each table of the instance.
 )", EXPERIMENTAL, \
         {"26.3", 128_MiB, 128_MiB, "New setting to limit memory per WebAssembly UDF instance."}) \
     DECLARE(UInt64, webassembly_udf_max_input_block_size, 0, R"(
