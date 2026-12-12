@@ -151,6 +151,7 @@ namespace
         switch (object_type)
         {
             case UserDefinedSQLObjectType::Function: return "functions";
+            case UserDefinedSQLObjectType::Type: return "types";
         }
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown user-defined SQL object type: {}", static_cast<size_t>(object_type));
     }
@@ -660,9 +661,11 @@ void BackupCoordinationOnCluster::prepareReplicatedSQLObjects() const
             String loader_zk_path = unescapeForFileName(escaped_loader_zk_path);
             String objects_path = path + "/" + escaped_loader_zk_path;
 
-            UserDefinedSQLObjectType object_type = UserDefinedSQLObjectType::Function;
-            if (String functions_path = objects_path + "/" + getZooKeeperNodeName(object_type); zk->exists(functions_path))
-                readDirectoriesOfHosts(zk, functions_path, std::pair{loader_zk_path, object_type}, directories_for_sql_objects);
+            for (auto object_type : {UserDefinedSQLObjectType::Function, UserDefinedSQLObjectType::Type})
+            {
+                if (String type_path = objects_path + "/" + getZooKeeperNodeName(object_type); zk->exists(type_path))
+                    readDirectoriesOfHosts(zk, type_path, std::pair{loader_zk_path, object_type}, directories_for_sql_objects);
+            }
         }
     });
 
