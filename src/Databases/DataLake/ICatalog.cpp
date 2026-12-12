@@ -226,7 +226,7 @@ std::string TableMetadata::getLocation() const
     if (path.empty())
         return location_without_path;
 
-    return appendObjectStorageKeySegment(location_without_path, path);
+    return location_without_path + "/" + path;
 }
 
 std::string TableMetadata::getLocationWithEndpoint(const std::string & endpoint_, DB::S3UriStyle uri_style) const
