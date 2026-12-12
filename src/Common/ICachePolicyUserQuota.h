@@ -22,12 +22,8 @@ public:
     virtual void increaseActual(const UUID & user_id, size_t entry_size_in_bytes) = 0;
     virtual void decreaseActual(const UUID & user_id, size_t entry_size_in_bytes) = 0;
 
-    /// Is the user allowed to write a new entry into the cache, given the current resource usage of the user?
-    [[nodiscard]] virtual bool approveWrite(const UUID & user_id, size_t entry_size_in_bytes) const = 0;
-
-    /// Would the user be allowed to write a new entry into the cache if the user had no entries in the cache?
-    /// If not, the entry can never be written, no matter how many other entries of the user are evicted.
-    [[nodiscard]] virtual bool entryFitsIntoQuota(const UUID & user_id, size_t entry_size_in_bytes) const = 0;
+    /// Is the user allowed to write a new entry into the cache?
+    virtual bool approveWrite(const UUID & user_id, size_t entry_size_in_bytes) const = 0;
 
     /// Clears the policy contents
     virtual void clear() = 0;
@@ -44,8 +40,7 @@ public:
     void setQuotaForUser(const UUID & /*user_id*/, size_t /*max_size_in_bytes*/, size_t /*max_entries*/) override {}
     void increaseActual(const UUID & /*user_id*/, size_t /*entry_size_in_bytes*/) override {}
     void decreaseActual(const UUID & /*user_id*/, size_t /*entry_size_in_bytes*/) override {}
-    [[nodiscard]] bool approveWrite(const UUID & /*user_id*/, size_t /*entry_size_in_bytes*/) const override { return true; }
-    [[nodiscard]] bool entryFitsIntoQuota(const UUID & /*user_id*/, size_t /*entry_size_in_bytes*/) const override { return true; }
+    bool approveWrite(const UUID & /*user_id*/, size_t /*entry_size_in_bytes*/) const override { return true; }
     void clear() override {}
 };
 

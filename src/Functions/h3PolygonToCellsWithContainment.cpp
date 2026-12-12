@@ -8,23 +8,22 @@
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/geometryConverters.h>
-#include <Common/Geometry/Measures.h>
 #include <Functions/h3GeometryToCells.h>
 #include <Functions/IFunction.h>
 
+#include <boost/geometry.hpp>
+#include <boost/geometry/geometries/point_xy.hpp>
 
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
-#include <Interpreters/CancellationBudget.h>
+#include <Functions/CancellationBudget.h>
 #include <Functions/FunctionHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/castColumn.h>
 
 #include <constants.h>
 #include <h3api.h>
-
-#include <optional>
 
 namespace DB
 {
@@ -61,17 +60,17 @@ class Functionh3PolygonToCellsWithContainment : public IFunction
 {
 public:
     static constexpr auto name = "h3PolygonToCellsWithContainment";
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
     static FunctionPtr create(ContextPtr)
     {
         return std::make_shared<Functionh3PolygonToCellsWithContainment>();
     }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    size_t getNumberOfArguments() const override { return 3; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
 
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (!WhichDataType(arguments[2].get()).isNativeInteger())
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -81,7 +80,7 @@ public:
         return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         /// One polygon can expand to hundreds of millions of cells, so the executor's between-blocks check
         /// cannot bound this call. Resolved from the executing thread rather than captured: this instance
@@ -129,20 +128,20 @@ public:
         /// All flag values are validated before geometry conversion.
         auto col_flags_materialized = arguments[2].column->convertToFullColumnIfConst();
 
-        std::optional<ColumnUInt8::ContainerView> flags_data_u8;
-        std::optional<ColumnUInt32::ContainerView> flags_data_u32;
-        std::optional<ColumnInt64::ContainerView> flags_data_i64;
+        const ColumnUInt8::Container * flags_data_u8 = nullptr;
+        const ColumnUInt32::Container * flags_data_u32 = nullptr;
+        const ColumnInt64::Container * flags_data_i64 = nullptr;
         ColumnPtr flags_column_holder;
 
         if (const auto * col_flags_u8 = checkAndGetColumn<ColumnUInt8>(col_flags_materialized.get()))
         {
-            flags_data_u8 = col_flags_u8->getData();
+            flags_data_u8 = &col_flags_u8->getData();
             for (size_t row = 0; row < input_rows_count; ++row)
                 validateContainmentFlag(static_cast<Int64>((*flags_data_u8)[row]), function_name);
         }
         else if (const auto * col_flags_u32 = checkAndGetColumn<ColumnUInt32>(col_flags_materialized.get()))
         {
-            flags_data_u32 = col_flags_u32->getData();
+            flags_data_u32 = &col_flags_u32->getData();
             for (size_t row = 0; row < input_rows_count; ++row)
                 validateContainmentFlag(static_cast<Int64>((*flags_data_u32)[row]), function_name);
         }
@@ -159,7 +158,7 @@ public:
                     arguments[2].column->getName(),
                     function_name);
 
-            flags_data_i64 = col_flags_i64->getData();
+            flags_data_i64 = &col_flags_i64->getData();
             for (size_t row = 0; row < input_rows_count; ++row)
                 validateContainmentFlag((*flags_data_i64)[row], function_name);
         }
@@ -169,21 +168,21 @@ public:
         auto & dst_data = *dst_data_column;
         auto & dst_offsets = dst_offsets_column->getData();
 
-        callOnGeometryDataType(arguments[0].type, [&] (const auto & type)
+        callOnGeometryDataType<SphericalPoint>(arguments[0].type, [&] (const auto & type)
         {
             using TypeConverter = std::decay_t<decltype(type)>;
             using Converter = typename TypeConverter::Type;
 
-            if constexpr (std::is_same_v<ColumnToPointsConverter, Converter>)
+            if constexpr (std::is_same_v<ColumnToPointsConverter<SphericalPoint>, Converter>)
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                     "The first argument of function {} must not be Point", getName());
-            if constexpr (std::is_same_v<ColumnToLineStringsConverter, Converter>)
+            if constexpr (std::is_same_v<ColumnToLineStringsConverter<SphericalPoint>, Converter>)
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                     "The first argument of function {} must not be LineString", getName());
-            if constexpr (std::is_same_v<ColumnToMultiLineStringsConverter, Converter>)
+            if constexpr (std::is_same_v<ColumnToMultiLineStringsConverter<SphericalPoint>, Converter>)
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                     "The first argument of function {} must not be MultiLineString", getName());
-            if constexpr (std::is_same_v<ColumnToMultiPointsConverter, Converter>)
+            if constexpr (std::is_same_v<ColumnToMultiPointsConverter<SphericalPoint>, Converter>)
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                     "The first argument of function {} must not be MultiPoint", getName());
             if (input_rows_count == 0)
@@ -191,21 +190,19 @@ public:
 
             auto geometries = Converter::convert(col_array->getPtr());
 
-            auto to_multi_polygon = [](auto && geom) -> Geo::MultiPolygon
+            auto to_multi_polygon = [](auto && geom) -> SphericalMultiPolygon
             {
-                /// Points and lines were rejected above, but this code is still compiled for them.
-                if constexpr (requires { Geo::correct<Geo::Spherical>(geom); })
-                    Geo::correct<Geo::Spherical>(geom);
-                if constexpr (std::is_same_v<ColumnToMultiPolygonsConverter, Converter>)
+                boost::geometry::correct(geom);
+                if constexpr (std::is_same_v<ColumnToMultiPolygonsConverter<SphericalPoint>, Converter>)
                     return std::forward<decltype(geom)>(geom);
-                else if constexpr (std::is_same_v<ColumnToPolygonsConverter, Converter>)
-                    return Geo::MultiPolygon{std::forward<decltype(geom)>(geom)};
-                else if constexpr (std::is_same_v<ColumnToRingsConverter, Converter>)
-                    return Geo::MultiPolygon{Geo::Polygon{std::forward<decltype(geom)>(geom), {}}};
+                else if constexpr (std::is_same_v<ColumnToPolygonsConverter<SphericalPoint>, Converter>)
+                    return SphericalMultiPolygon({std::forward<decltype(geom)>(geom)});
+                else if constexpr (std::is_same_v<ColumnToRingsConverter<SphericalPoint>, Converter>)
+                    return SphericalMultiPolygon({SphericalPolygon({std::forward<decltype(geom)>(geom)})});
                 return {};
             };
 
-            Geo::MultiPolygon const_multi_polygon;
+            SphericalMultiPolygon const_multi_polygon;
             if (is_const_geometry)
                 const_multi_polygon = to_multi_polygon(std::move(geometries[0]));
 
@@ -218,10 +215,10 @@ public:
                         ? (*flags_data_u32)[row]
                         : static_cast<UInt32>((*flags_data_i64)[row]);
 
-                Geo::MultiPolygon row_multi_polygon;
+                SphericalMultiPolygon row_multi_polygon;
                 if (!is_const_geometry)
                     row_multi_polygon = to_multi_polygon(std::move(geometries[row]));
-                const Geo::MultiPolygon & multi_polygon =
+                const SphericalMultiPolygon & multi_polygon =
                     is_const_geometry ? const_multi_polygon : row_multi_polygon;
 
                 appendH3Cells(multi_polygon, resolution, flags, function_name, budget, dst_data);

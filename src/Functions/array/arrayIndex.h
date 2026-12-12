@@ -1,9 +1,6 @@
 #pragma once
 
-#include <algorithm>
 #include <cstddef>
-#include <cstring>
-#include <optional>
 #include <type_traits>
 
 #include <Functions/IFunction.h>
@@ -11,9 +8,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/LowCardinalityExecutionHelpers.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeMap.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -23,10 +18,8 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnNullable.h>
-#include <Columns/ColumnsCommon.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Core/AccurateComparison.h>
-#include <Core/DecimalComparison.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/memcmpSmall.h>
 #include <Common/assert_cast.h>
@@ -87,118 +80,6 @@ struct CountEqualAction
 /// How to perform the search depending on the arguments data types.
 namespace Impl
 {
-template <typename T>
-concept ArrayIndexNumeric = std::is_integral_v<T> || std::is_floating_point_v<T>;
-
-/// Constant, exactly representable needles in non-nullable numeric arrays.
-template <typename ConcreteAction, ArrayIndexNumeric T>
-    requires (std::is_same_v<ConcreteAction, HasAction> || std::is_same_v<ConcreteAction, IndexOfAction>)
-struct NumericArrayIndex
-{
-private:
-    using ResultType = typename ConcreteAction::ResultType;
-
-    static ALWAYS_INLINE ResultType findScalar(const T * data, size_t size, T value, size_t offset = 0)
-    {
-        ResultType result = 0;
-        for (size_t i = 0; i < size; ++i)
-        {
-            if (data[i] == value)
-            {
-                ConcreteAction::apply(result, offset + i);
-                break;
-            }
-        }
-        return result;
-    }
-
-    static ALWAYS_INLINE ResultType findInBlocks(const T * data, size_t size, T value, size_t offset)
-    {
-        constexpr size_t elements_per_block = 64 / sizeof(T);
-        if (size < elements_per_block)
-            return findScalar(data, size, value, offset);
-
-        if constexpr (sizeof(T) == 1 && std::is_integral_v<T>)
-        {
-            const auto * found = static_cast<const T *>(std::memchr(data, static_cast<unsigned char>(value), size));
-            ResultType result = 0;
-            if (found)
-                ConcreteAction::apply(result, offset + static_cast<size_t>(found - data));
-            return result;
-        }
-
-        size_t i = 0;
-        for (; size - i >= elements_per_block; i += elements_per_block)
-        {
-            unsigned found = 0;
-            for (size_t j = 0; j < elements_per_block; ++j)
-                found |= static_cast<unsigned>(data[i + j] == value);
-
-            if (found)
-            {
-#if defined(__x86_64__)
-                /// On x86 the rescan of a whole block becomes branchless code that reuses the comparisons above.
-                if constexpr (std::is_same_v<ConcreteAction, HasAction>)
-                    return 1;
-                else
-                    return findScalar(data + i, elements_per_block, value, offset + i);
-#else
-                /// Elsewhere it keeps the comparisons above from being vectorized for 4- and 8-byte elements
-                /// (checked on ARM), so only `break` here and rescan after the loop.
-                break;
-#endif
-            }
-        }
-
-        if constexpr (std::is_same_v<ConcreteAction, HasAction>)
-            if (size - i >= elements_per_block)
-                return 1;
-
-        /// The first match, if any, is in the block at `i` or, if no block matched, in the tail.
-        return findScalar(data + i, std::min(size - i, elements_per_block), value, offset + i);
-    }
-
-    static ALWAYS_INLINE ResultType find(const T * data, size_t size, T value)
-    {
-        /// Keep early matches cheap before the branchless block scan.
-        constexpr size_t scalar_prefix_size = 8;
-        const size_t prefix_size = std::min(size, scalar_prefix_size);
-
-        const auto result = findScalar(data, prefix_size, value);
-        if (result || prefix_size == size)
-            return result;
-
-        return findInBlocks(data + prefix_size, size - prefix_size, value, prefix_size);
-    }
-
-public:
-    /// It is called once for a block, from the code for every pair of types of the array and of the needle, so there is
-    /// nothing to gain from inlining it. Yet the search in 1-byte elements is small enough for the compiler to inline:
-    /// `executeIntegral` of `has` then gets 17 copies of it (10 KiB of code), and `has(materialize(range(10)), 5)` takes
-    /// 7% more CPU cycles on x86-64 in such a copy than in the function of its own, with the same instructions per row.
-    static NO_INLINE void vector(
-        PaddedSpan<const T> data,
-        ColumnArray::OffsetsView offsets,
-        T value,
-        PaddedPODArray<ResultType> & result)
-    {
-        const size_t size = offsets.size();
-        result.resize(size);
-
-        const T * __restrict raw_data = data.data();
-        const ColumnArray::Offset * __restrict raw_offsets = offsets.data();
-        ResultType * __restrict raw_result = result.data();
-
-        ColumnArray::Offset current_offset = 0;
-        for (size_t i = 0; i < size; ++i)
-        {
-            const ColumnArray::Offset next_offset = raw_offsets[i];
-            raw_result[i] = find(raw_data + current_offset, next_offset - current_offset, value);
-            current_offset = next_offset;
-        }
-    }
-};
-
 template <
     typename ConcreteAction,
     bool RightArgIsConstant = false,
@@ -214,19 +95,20 @@ private:
     using ResultArr = PaddedPODArray<ResultType>;
 
     using ArrOffset = ColumnArray::Offset;
+    using ArrOffsets = ColumnArray::Offsets;
 
-    static bool compare(const Initial & left, PaddedSpan<const Result> right, size_t, size_t i)
+    static bool compare(const Initial & left, const PaddedPODArray<Result> & right, size_t, size_t i)
     {
         return accurate::equalsOp(left, right[i]);
     }
 
-    static bool compare(PaddedSpan<const Initial> left, const Result & right, size_t i, size_t)
+    static bool compare(const PaddedPODArray<Initial> & left, const Result & right, size_t i, size_t)
     {
         return accurate::equalsOp(left[i], right);
     }
 
     static bool compare(
-            PaddedSpan<const Initial> left, PaddedSpan<const Result> right, size_t i, size_t j)
+            const PaddedPODArray<Initial> & left, const PaddedPODArray<Result> & right, size_t i, size_t j)
     {
         return accurate::equalsOp(left[i], right[j]);
     }
@@ -248,7 +130,7 @@ private:
         return accurateEquals(arr[pos], rhs);
     }
 
-    static bool lessOrEqual(PaddedSpan<const Initial> left, const Result & right, size_t i, size_t)
+    static bool lessOrEqual(const PaddedPODArray<Initial> & left, const Result & right, size_t i, size_t)
     {
         return accurate::greaterOrEqualsOp(left[i], right);
     }
@@ -288,8 +170,8 @@ public:
         const Data & data,
         const Target & target,
         size_t array_size,
-        const UInt8 * null_map_data,
-        const UInt8 * null_map_item,
+        const NullMap * const null_map_data,
+        const NullMap * const null_map_item,
         size_t row_index,
         ArrOffset current_offset)
     {
@@ -349,8 +231,8 @@ private:
         const Data & data,
         const Target & target,
         size_t array_size,
-        const UInt8 * null_map_data,
-        const UInt8 * null_map_item,
+        const NullMap * const null_map_data,
+        const NullMap * const null_map_item,
         size_t row_index,
         ArrOffset current_offset)
     {
@@ -359,7 +241,7 @@ private:
           *   2. Target is not a column or an array.
           */
         if constexpr (
-            std::is_same_v<ConcreteAction, IndexOfAssumeSorted> && !std::is_same_v<Target, PaddedSpan<const Result>>
+            std::is_same_v<ConcreteAction, IndexOfAssumeSorted> && !std::is_same_v<Target, PaddedPODArray<Result>>
             && !std::is_same_v<Target, IColumn> && Case == 1)
         {
             return lowerBound(data, target, array_size, current_offset);
@@ -367,21 +249,21 @@ private:
         return linearSearch<Case>(data, target, array_size, null_map_data, null_map_item, row_index, current_offset);
     }
 
-    static constexpr bool hasNull(const UInt8 * null_map, size_t i) noexcept { return null_map[i]; }
+    static constexpr bool hasNull(const NullMap * const null_map, size_t i) noexcept { return (*null_map)[i]; }
 
     template <size_t Case, typename Data, typename Target>
     static void process(
         const Data & data,
-        ColumnArray::OffsetsView offsets,
+        const ArrOffsets & offsets,
         const Target & target,
         ResultArr & result,
-        [[maybe_unused]] const UInt8 * null_map_data,
-        [[maybe_unused]] const UInt8 * null_map_item)
+        [[maybe_unused]] const NullMap * const null_map_data,
+        [[maybe_unused]] const NullMap * const null_map_item)
     {
         if constexpr (std::is_same_v<Data, IColumn> && std::is_same_v<Target, IColumn>)
         {
             /// Generic variant is using IColumn::compare function that only allows to compare columns of identical types.
-            if (!typeidEquals(typeid(data), typeid(target)))
+            if (typeid(data) != typeid(target))
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Columns {} and {} cannot be compared", data.getName(), target.getName());
         }
 
@@ -402,24 +284,20 @@ public:
     template <typename Data, typename Target>
     static void vector(
         const Data & data,
-        ColumnArray::OffsetsView offsets,
+        const ArrOffsets & offsets,
         const Target & value,
         ResultArr & result,
-        const std::optional<NullMapView> & null_map_data,
-        const std::optional<NullMapView> & null_map_item)
+        const NullMap * const null_map_data,
+        const NullMap * const null_map_item)
     {
-        /// The functions above take a null map as a pointer to its bytes, which is null if there is no map.
-        /// They are instantiated for every pair of types and for each of the four cases, and the search loop reads the map
-        /// for every element. An optional view there is 24 bytes that are passed in memory, with a check of presence
-        /// at every access, and the code of the instantiations was larger by one fifth.
         if (!null_map_data && !null_map_item)
-            process<1>(data, offsets, value, result, nullptr, nullptr);
-        else if (!null_map_data)
-            process<2>(data, offsets, value, result, nullptr, null_map_item->data());
-        else if (!null_map_item)
-            process<3>(data, offsets, value, result, null_map_data->data(), nullptr);
+            process<1>(data, offsets, value, result, null_map_data, null_map_item);
+        else if (!null_map_data && null_map_item)
+            process<2>(data, offsets, value, result, null_map_data, null_map_item);
+        else if (null_map_data && !null_map_item)
+            process<3>(data, offsets, value, result, null_map_data, null_map_item);
         else
-            process<4>(data, offsets, value, result, null_map_data->data(), null_map_item->data());
+            process<4>(data, offsets, value, result, null_map_data, null_map_item);
     }
 };
 
@@ -430,9 +308,9 @@ struct Null
     using ResultType = typename ConcreteAction::ResultType;
 
     static void process(
-        ColumnArray::OffsetsView offsets,
+        const ColumnArray::Offsets & offsets,
         PaddedPODArray<ResultType> & result,
-        [[maybe_unused]] std::optional<NullMapView> null_map_data)
+        [[maybe_unused]] const NullMap * null_map_data)
     {
         const size_t size = offsets.size();
 
@@ -473,20 +351,20 @@ struct String
 {
 private:
     using Offset = ColumnString::Offset;
-    template <bool IsConst> using OffsetT = std::conditional_t<IsConst, Offset, ColumnString::OffsetsView>;
+    template <bool IsConst> using OffsetT = std::conditional_t<IsConst, Offset, const ColumnString::Offsets &>;
     using ArrayOffset = ColumnArray::Offset;
     using ResultType = typename ConcreteAction::ResultType;
 
     template <bool IsConst, bool HasNullMapData, bool HasNullMapItem>
     static void processImpl(
-        ColumnString::CharsView data,
-        ColumnArray::OffsetsView offsets,
-        ColumnString::OffsetsView string_offsets,
-        ColumnString::CharsView item_values,
+        const ColumnString::Chars & data,
+        const ColumnArray::Offsets & offsets,
+        const ColumnString::Offsets & string_offsets,
+        const ColumnString::Chars & item_values,
         OffsetT<IsConst> item_offsets,
         PaddedPODArray<ResultType> & result,
-        [[maybe_unused]] std::optional<NullMapView> data_map,
-        [[maybe_unused]] std::optional<NullMapView> item_map)
+        [[maybe_unused]] const NullMap * data_map,
+        [[maybe_unused]] const NullMap * item_map)
     {
         const size_t size = offsets.size();
         result.resize(size);
@@ -502,29 +380,15 @@ private:
 
             if constexpr (!IsConst) // workaround because ?: ternary operator is not constexpr
             {
-                value_pos = item_offsets[static_cast<ssize_t>(i) - 1];
+                value_pos = item_offsets[i - 1];
                 value_size = item_offsets[i] - value_pos;
             }
 
             ResultType current = 0;
 
-            [[maybe_unused]] bool item_is_null = false;
-            if constexpr (!IsConst && HasNullMapItem)
-                item_is_null = (*item_map)[i];
-
-            if constexpr (!IsConst && HasNullMapItem && !HasNullMapData)
-            {
-                if (item_is_null)
-                {
-                    result[i] = current;
-                    current_offset = offsets[i];
-                    continue;
-                }
-            }
-
             for (size_t j = 0; j < array_size; ++j)
             {
-                const ArrayOffset string_pos = string_offsets[static_cast<ssize_t>(current_offset + j) - 1];
+                const ArrayOffset string_pos = string_offsets[current_offset + j - 1];
                 const ArrayOffset string_size = string_offsets[current_offset + j] - string_pos;
 
                 if constexpr (IsConst)
@@ -543,28 +407,14 @@ private:
                         if constexpr (!HasNullMapItem)
                             continue;
 
-                        if (!item_is_null)
+                        if (!(*item_map)[i])
                             continue;
                     }
-                    else
-                    {
-                        if constexpr (HasNullMapItem)
-                            if (item_is_null)
-                                continue;
-
-                        if (!memequalSmallAllowOverflow15(&item_values[value_pos], value_size, &data[string_pos], string_size))
-                            continue;
-                    }
-                }
-                else
-                {
-                    if constexpr (HasNullMapItem)
-                        if (item_is_null)
-                            continue;
-
-                    if (!memequalSmallAllowOverflow15(&item_values[value_pos], value_size, &data[string_pos], string_size))
+                    else if (!memequalSmallAllowOverflow15(&item_values[value_pos], value_size, &data[string_pos], string_size))
                         continue;
                 }
+                else if (!memequalSmallAllowOverflow15(&item_values[value_pos], value_size, &data[string_pos], string_size))
+                    continue;
 
                 ConcreteAction::apply(current, j);
 
@@ -579,10 +429,10 @@ private:
 
     template <bool IsConst>
     static void invokeCheckNullMaps(
-        ColumnString::CharsView data, ColumnArray::OffsetsView offsets,
-        ColumnString::OffsetsView str_offsets, ColumnString::CharsView values,
+        const ColumnString::Chars & data, const ColumnArray::Offsets & offsets,
+        const ColumnString::Offsets & str_offsets, const ColumnString::Chars & values,
         OffsetT<IsConst> item_offsets,
-        PaddedPODArray<ResultType> & result, std::optional<NullMapView> data_map, std::optional<NullMapView> item_map)
+        PaddedPODArray<ResultType> & result, const NullMap * data_map, const NullMap * item_map)
     {
         if (data_map && item_map)
             processImpl<IsConst, true, true>(data, offsets, str_offsets, values, item_offsets, result, data_map, item_map);
@@ -596,19 +446,19 @@ private:
 
 public:
     static void process(
-        ColumnString::CharsView data, ColumnArray::OffsetsView offsets,
-        ColumnString::OffsetsView string_offsets, ColumnString::CharsView item_values,
+        const ColumnString::Chars & data, const ColumnArray::Offsets & offsets,
+        const ColumnString::Offsets & string_offsets, const ColumnString::Chars & item_values,
         Offset item_offsets, PaddedPODArray<ResultType> & result,
-        std::optional<NullMapView> data_map, std::optional<NullMapView> item_map)
+        const NullMap * data_map, const NullMap * item_map)
     {
         invokeCheckNullMaps<true>(data, offsets, string_offsets, item_values, item_offsets, result, data_map, item_map);
     }
 
     static void process(
-        ColumnString::CharsView data, ColumnArray::OffsetsView offsets,
-        ColumnString::OffsetsView string_offsets, ColumnString::CharsView item_values,
-        ColumnString::OffsetsView item_offsets, PaddedPODArray<ResultType> & result,
-        std::optional<NullMapView> data_map, std::optional<NullMapView> item_map)
+        const ColumnString::Chars & data, const ColumnArray::Offsets & offsets,
+        const ColumnString::Offsets & string_offsets, const ColumnString::Chars & item_values,
+        const ColumnString::Offsets & item_offsets, PaddedPODArray<ResultType> & result,
+        const NullMap * data_map, const NullMap * item_map)
     {
         invokeCheckNullMaps<false>(data, offsets, string_offsets, item_values, item_offsets, result, data_map, item_map);
     }
@@ -630,28 +480,15 @@ public:
     explicit FunctionArrayIndex(bool skip_null_typed_paths_ = false) : skip_null_typed_paths(skip_null_typed_paths_) {}
 
     /// Get function name.
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    /// The setting decides which paths count for the same arguments, see `IFunctionBase::updateHash`.
-    void updateHash(SipHash & hash) const override { hash.update(skip_null_typed_paths); }
+    bool useDefaultImplementationForNulls() const override { return false; }
+    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
-    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    size_t getNumberOfArguments() const override { return 2; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
-
-    [[nodiscard]] String getSignatureString() const override
-    {
-        if constexpr (std::is_same_v<ConcreteAction, HasAction>)
-            return "(Array, Any) -> UInt8"
-                   " OR (Map(Any, Any), Any) -> UInt8"
-                   " OR (JSON, String | FixedString) -> UInt8";
-        else
-            return "(Array, Any) -> UInt64";
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         auto first_argument_type = arguments[0].type;
         auto second_argument_type = arguments[1].type;
@@ -708,7 +545,7 @@ public:
         return std::make_shared<DataTypeNumber<ResultType>>();
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t /*input_rows_count*/) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t /*input_rows_count*/) const override
     {
         if (auto res = executeMap(arguments, result_type))
             return res;
@@ -735,7 +572,7 @@ private:
     using ResultColumnType = ColumnVector<ResultType>;
     using ResultColumnPtr = decltype(ResultColumnType::create());
 
-    using NullMaps = std::pair<std::optional<NullMapView>, std::optional<NullMapView>>;
+    using NullMaps = std::pair<const NullMap *, const NullMap *>;
 
     static bool allowArguments(const DataTypePtr & inner_type, const DataTypePtr & arg)
     {
@@ -744,23 +581,6 @@ private:
 
         return ((isNativeNumber(inner_type_decayed) || isEnum(inner_type_decayed)) && isNativeNumber(arg_decayed))
             || getLeastSupertype(DataTypes{inner_type_decayed, arg_decayed});
-    }
-
-    /// An array of `Enum` values searched for a `String` is compared by the name of the enum value,
-    /// because the common type of `Enum` and `String` is `String`. Returns the type of the elements
-    /// in that case, and `nullptr` otherwise.
-    static const IDataTypeEnum * getEnumToCompareByName(const ColumnsWithTypeAndName & arguments)
-    {
-        const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
-        if (!array_type)
-            return nullptr;
-
-        if (!isStringOrFixedString(removeNullable(removeLowCardinality(arguments[1].type))))
-            return nullptr;
-
-        /// The nested type is owned by the array type, which outlives this call.
-        const auto & nested_type = array_type->getNestedType();
-        return dynamic_cast<const IDataTypeEnum *>(removeNullable(removeLowCardinality(nested_type)).get());
     }
 
     /// What a date or time type counts. Two types that count different things are told apart by a
@@ -792,7 +612,7 @@ private:
     /// and although the `Array(LowCardinality(Date))` encoding of the same haystack, which resolves
     /// the needle by a cast, did find it. Bring the pair to that type first, so that what is compared
     /// here is what `equals` compares, whichever way the haystack is encoded.
-    [[nodiscard]] ColumnPtr executeDifferentDateTimeUnits(
+    ColumnPtr executeDifferentDateTimeUnits(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
     {
         const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
@@ -811,13 +631,7 @@ private:
 
         /// A pair of date or time types always has a common type, which `allowArguments` has already
         /// required of it: neither side is a native number, so it took the `getLeastSupertype` branch.
-        return executeInCommonType(arguments, result_type);
-    }
-
-    [[nodiscard]] ColumnPtr executeInCommonType(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
-    {
-        const auto & element_type = assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType();
-        const auto common_type = getLeastSupertype(DataTypes{element_type, arguments[1].type});
+        const auto common_type = getLeastSupertype(DataTypes{element_type, needle_type});
         const auto common_array_type = std::make_shared<DataTypeArray>(common_type);
 
         ColumnsWithTypeAndName new_arguments = arguments;
@@ -827,23 +641,6 @@ private:
         new_arguments[1].type = common_type;
 
         return executeArrayImpl(new_arguments, result_type);
-    }
-
-    /// A constant array is searched by comparing `Field`s, and the `Field` of an `Enum` value is its number,
-    /// while the non-constant path compares it with a `String` by name, in their common type.
-    /// Cast before `executeArrayImpl` splits a `Nullable` needle: its `NULL` rows hold `0`, maybe not an enum value.
-    [[nodiscard]] ColumnPtr executeEnumNeedleInConstantStrings(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
-    {
-        if (!isColumnConst(*arguments[0].column))
-            return nullptr;
-
-        const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
-        if (!array_type
-            || !isStringOrFixedString(removeLowCardinalityAndNullable(array_type->getNestedType()))
-            || !isEnum(removeLowCardinalityAndNullable(arguments[1].type)))
-            return nullptr;
-
-        return executeInCommonType(arguments, result_type);
     }
 
     /** If one or both arguments passed to this function are nullable,
@@ -859,12 +656,9 @@ private:
       * (they are vectors of Fields, which may represent the NULL value),
       * they do not require any preprocessing.
       */
-    [[nodiscard]] ColumnPtr executeArrayImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
+    ColumnPtr executeArrayImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
     {
         if (auto res = executeDifferentDateTimeUnits(arguments, result_type))
-            return res;
-
-        if (auto res = executeEnumNeedleInConstantStrings(arguments, result_type))
             return res;
 
         const ColumnPtr & ptr = arguments[0].column;
@@ -938,20 +732,14 @@ private:
 
 #define INTEGRAL_PACK UInt8, UInt16, UInt32, UInt64, Int8, Int16, Int32, Int64, Float32, Float64
 
-    [[nodiscard]] ColumnPtr executeOnNonNullable(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
+    ColumnPtr executeOnNonNullable(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
     {
-        ColumnPtr res = executeNothing(arguments);
-        if (!res)
-            res = executeIntegral<INTEGRAL_PACK>(arguments);
-        if (!res)
-            res = executeConst(arguments, result_type);
-        if (!res)
-            res = executeString(arguments);
-        if (!res)
-            res = executeDecimals(arguments);
-        if (!res)
-            res = executeGeneric(arguments);
-        if (!res)
+        ColumnPtr res;
+        if (!((res = executeNothing(arguments))
+              || (res = executeIntegral<INTEGRAL_PACK>(arguments))
+              || (res = executeConst(arguments, result_type))
+              || (res = executeString(arguments))
+              || (res = executeGeneric(arguments))))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal internal type of first argument of function {}", getName());
 
         return res;
@@ -965,54 +753,33 @@ private:
      * for the items). By convention they are passed as the third and the fourth argument, respectively
      * (counting from 1).
      *
-     * @return no null maps if there are less than 3 arguments.
-     * @return only null_map_data if there are three arguments
-     * @return only null_map_item if there are four arguments but the third is missing.
+     * @return {nullptr, nullptr} if there are less than 3 arguments.
+     * @return {null_map_data, nullptr} if there are three arguments
+     * @return {nullptr, null_map_item} if there are four arguments but the third is missing.
      * @return {null_map_data, null_map_item} if there are four arguments.
      */
     static NullMaps getNullMaps(const ColumnsWithTypeAndName & arguments)
     {
         if (arguments.size() < 3)
-            return {};
+            return {nullptr, nullptr};
 
-        std::optional<NullMapView> null_map_data;
-        std::optional<NullMapView> null_map_item;
+        const NullMap * null_map_data = nullptr;
+        const NullMap * null_map_item = nullptr;
 
         if (const auto & data_map = arguments[2].column; data_map)
-            null_map_data = assert_cast<const ColumnUInt8 &>(*data_map).getData();
+            null_map_data = &assert_cast<const ColumnUInt8 &>(*data_map).getData();
 
         if (const auto & item_map = arguments[3].column; item_map)
-            null_map_item = assert_cast<const ColumnUInt8 &>(*item_map).getData();
+            null_map_item = &assert_cast<const ColumnUInt8 &>(*item_map).getData();
 
         return {null_map_data, null_map_item};
     }
 
-    /// Under a NULL, the nested column of a `Nullable` argument holds an unspecified value: for an `Enum` it is usually 0,
-    /// which the enum may not declare, and casting it throws. Put the type's default there; the null map hides it.
-    static ColumnPtr getColumnWithDefaultsUnderNulls(const ColumnPtr & column, std::optional<NullMapView> null_map, const DataTypePtr & type)
-    {
-        if (!null_map || type->isDefaultInsertTrivial() || memoryIsZero(null_map->data(), 0, null_map->size()))
-            return column;
-
-        auto patched = type->createColumn();
-        patched->reserve(column->size());
-        for (size_t row = 0; row < column->size(); ++row)
-        {
-            if ((*null_map)[row])
-                type->insertDefaultInto(*patched);
-            else
-                patched->insertFrom(*column, row);
-        }
-        return patched;
-    }
-
-    /// It is an aggregate with references and a span, so it cannot be created without its members,
-    /// while the check proposes to initialize the span with `{}`.
-    struct ExecutionData /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    struct ExecutionData
     {
         const IColumn & left;
         const IColumn & right;
-        ColumnArray::OffsetsView offsets;
+        const ColumnArray::Offsets & offsets;
         NullMaps null_maps;
     };
 
@@ -1066,38 +833,13 @@ private:
             return false;
 
         if (const auto * item_arg_const = checkAndGetColumnConst<ColumnVector<Resulting>>(&data.right))
-        {
-            if constexpr (
-                Impl::ArrayIndexNumeric<Initial>
-                && (std::is_same_v<ConcreteAction, HasAction> || std::is_same_v<ConcreteAction, IndexOfAction>))
-            {
-                if (!data.null_maps.first && !data.null_maps.second)
-                {
-                    const auto needle = item_arg_const->template getValue<Resulting>();
-                    Initial converted_needle{};
-                    if (isNaN(needle) || !accurate::convertNumeric<Resulting, Initial>(needle, converted_needle))
-                    {
-                        result.getData().resize_fill(data.offsets.size());
-                        return true;
-                    }
-
-                    Impl::NumericArrayIndex<ConcreteAction, Initial>::vector(
-                        left_typed->getData(),
-                        data.offsets,
-                        converted_needle,
-                        result.getData());
-                    return true;
-                }
-            }
-
             Impl::Main<ConcreteAction, true, Initial, Resulting>::vector(
                 left_typed->getData(),
                 data.offsets,
                 item_arg_const->template getValue<Resulting>(),
                 result.getData(),
                 data.null_maps.first,
-                std::nullopt);
-        }
+                nullptr);
         else if (const auto * item_arg_vector = checkAndGetColumn<ColumnVector<Resulting>>(&data.right))
             Impl::Main<ConcreteAction, false, Initial, Resulting>::vector(
                 left_typed->getData(),
@@ -1180,8 +922,8 @@ private:
             col_array->getOffsets(),
             index, /** Assuming LowCardinality has index of NULL always as zero. */
             col_result->getData(),
-            std::nullopt,
-            std::nullopt);
+            nullptr,
+            nullptr);
 
         if (col_array_const)
             return ColumnConst::create(std::move(col_result), left_size);
@@ -1189,7 +931,7 @@ private:
         return col_result;
     }
 
-    [[nodiscard]] ColumnPtr executeMap(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
+    ColumnPtr executeMap(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
     {
         if constexpr (!std::is_same_v<ConcreteAction, HasAction>)
             return nullptr;
@@ -1232,7 +974,7 @@ private:
         const String & path,
         const String & prefix,
         const ColumnString * shared_paths,
-        ColumnVector<UInt64>::ContainerView shared_offsets,
+        const ColumnVector<UInt64>::Container & shared_offsets,
         size_t row)
     {
         if (!shared_paths)
@@ -1267,7 +1009,7 @@ private:
         const String & path,
         const String & prefix,
         const ColumnString * shared_paths,
-        ColumnVector<UInt64>::ContainerView shared_offsets) const
+        const ColumnVector<UInt64>::Container & shared_offsets) const
     {
         /// First, check for the requested path in typed paths.
         /// Typed paths are always considered to be present in each row (even if null),
@@ -1316,7 +1058,7 @@ private:
      * @param arguments - [0] JSON column (or const JSON), [1] path column
      * @return ColumnUInt8 with 1 if path exists, 0 otherwise
     */
-    [[nodiscard]] ColumnPtr executeObject(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/) const
+    ColumnPtr executeObject(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/) const
     {
         if constexpr (!std::is_same_v<ConcreteAction, HasAction>)
             return nullptr;
@@ -1494,41 +1236,13 @@ private:
         Array arr = col_array->getValue<Array>();
         const IColumn * item_arg = arguments[1].column.get();
 
-        /// The elements of a constant array of `Enum` values are the numeric values of the enum, while a
-        /// `String` argument is the name of an enum value, so a direct comparison of the fields never matches.
-        /// The common type of `Enum` and `String` is `String`, hence `equals` (and the non-constant code path
-        /// below, which casts both arguments to the common type) compares them by the name of the enum value.
-        /// Do the same here by replacing the values of the constant array by their names, and by casting the
-        /// searched value to `String` as well: a `FixedString` is padded with zero bytes, which the cast to
-        /// the common type removes, so comparing its raw bytes with a name would disagree with `equals`.
-        ColumnPtr searched_value_holder;
-        const auto * enum_type = getEnumToCompareByName(arguments);
-        if (enum_type)
-        {
-            for (auto & element : arr)
-                if (!element.isNull())
-                    element = enum_type->castToName(element);
-
-            if (!isString(removeNullable(arguments[1].type)))
-            {
-                DataTypePtr string_type = std::make_shared<DataTypeString>();
-                if (arguments[1].type->isNullable())
-                    string_type = std::make_shared<DataTypeNullable>(string_type);
-
-                searched_value_holder = castColumn(arguments[1], string_type);
-                item_arg = searched_value_holder.get();
-            }
-        }
-
         if (isColumnConst(*item_arg))
         {
             ResultType current = 0;
             const auto & value = (*item_arg)[0];
             if constexpr (std::is_same_v<ConcreteAction, IndexOfAssumeSorted>)
             {
-                /// The array is sorted by the numeric values of the enum, which is not the order of the names.
-                if (enum_type
-                    || isColumnNullableOrLowCardinalityNullable(
+                if (isColumnNullableOrLowCardinalityNullable(
                         assert_cast<const ColumnArray &>(col_array->getDataColumn()).getData()))
                     current = Impl::Main<ConcreteAction, true>::linearSearchConst(arr, value);
                 else
@@ -1543,11 +1257,11 @@ private:
         }
 
         /// Null map of the 2nd function argument, if it applies.
-        std::optional<NullMapView> null_map;
+        const NullMap * null_map = nullptr;
 
         if (arguments.size() > 2)
             if (const auto & col = arguments[3].column; col)
-                null_map = assert_cast<const ColumnUInt8 &>(*col).getData();
+                null_map = &assert_cast<const ColumnUInt8 &>(*col).getData();
 
         const size_t size = item_arg->size();
         auto col_res = ResultColumnType::create(size);
@@ -1604,64 +1318,6 @@ private:
         return nullptr;
     }
 
-    /// The cast of two decimals to their common type rescales one side and can overflow: `Decimal(38, 0)` and
-    /// `Decimal(38, 30)` meet in `Decimal(38, 30)`. Compare such a pair as `equals` does instead.
-    static ColumnPtr executeDecimals(const ColumnsWithTypeAndName & arguments)
-    {
-        const auto * col_array = checkAndGetColumn<ColumnArray>(arguments[0].column.get());
-        if (!col_array)
-            return nullptr;
-
-        const DataTypePtr & element_type = assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType();
-        const DataTypePtr needle_type = removeNullable(removeLowCardinality(arguments[1].type));
-        if (!isDecimal(element_type) || !isDecimal(needle_type) || element_type->equals(*needle_type))
-            return nullptr;
-
-        /// `executeArrayImpl` unwraps a non-constant `Nullable` needle, but not a constant one.
-        ColumnPtr needle_column = arguments[1].column->convertToFullColumnIfLowCardinality();
-        ColumnPtr const_needle_null_map;
-        if (const auto * needle_const = checkAndGetColumn<ColumnConst>(needle_column.get()))
-        {
-            if (const auto * needle_nullable = checkAndGetColumn<ColumnNullable>(&needle_const->getDataColumn()))
-            {
-                if (needle_nullable->isNullAt(0))
-                    const_needle_null_map = ColumnUInt8::create(col_array->size(), UInt8(1));
-                needle_column = ColumnConst::create(needle_nullable->getNestedColumnPtr(), needle_column->size());
-            }
-        }
-
-        /// Exact: `Decimal256` holds every narrower decimal at the same scale, and `Decimal512` holds every decimal.
-        const bool is_512_bit = WhichDataType(element_type).isDecimal512() || WhichDataType(needle_type).isDecimal512();
-        auto widen = [is_512_bit](const ColumnPtr & column, const DataTypePtr & type)
-        {
-            DataTypePtr wide_type;
-            if (is_512_bit)
-                wide_type = std::make_shared<DataTypeDecimal512>(DecimalUtils::max_precision<Decimal512>, getDecimalScale(*type));
-            else
-                wide_type = std::make_shared<DataTypeDecimal256>(DecimalUtils::max_precision<Decimal256>, getDecimalScale(*type));
-            return ColumnWithTypeAndName{castColumn({column, type, ""}, wide_type), wide_type, ""};
-        };
-
-        ColumnWithTypeAndName elements = widen(col_array->getDataPtr(), element_type);
-        ColumnWithTypeAndName needle = widen(needle_column, needle_type);
-        if (const auto * needle_const = checkAndGetColumn<ColumnConst>(needle.column.get()))
-            needle.column = ColumnConst::create(needle_const->getDataColumnPtr(), elements.column->size());
-        else
-            needle.column = needle.column->replicate(col_array->getOffsets());
-
-        ColumnPtr found = compareDecimalColumns(decimal_comparison_kernels<EqualsOp>, elements, needle, /* check_overflow */ true)
-                              ->convertToFullColumnIfConst();
-
-        auto [null_map_data, null_map_item] = getNullMaps(arguments);
-        if (const_needle_null_map)
-            null_map_item = assert_cast<const ColumnUInt8 &>(*const_needle_null_map).getData();
-        auto col_res = ResultColumnType::create();
-        auto one = ColumnUInt8::create(1, UInt8(1));
-        const IColumn & found_value = *one;
-        Impl::Main<ConcreteAction, true>::vector(*found, col_array->getOffsets(), found_value, col_res->getData(), null_map_data, null_map_item);
-        return col_res;
-    }
-
     static ColumnPtr executeGeneric(const ColumnsWithTypeAndName & arguments)
     {
         const auto * col_array = checkAndGetColumn<ColumnArray>(arguments[0].column.get());
@@ -1672,11 +1328,12 @@ private:
         const DataTypePtr & index_type = arguments[1].type;
 
         DataTypePtr common_type = getLeastSupertype(DataTypes{array_elements_type, arguments[1].type});
-        auto [null_map_data, null_map_item] = getNullMaps(arguments);
-        ColumnPtr col_nested = castColumn({ getColumnWithDefaultsUnderNulls(col_array->getDataPtr(), null_map_data, array_elements_type), array_elements_type, "" }, common_type);
-        ColumnPtr item_arg = castColumn({ getColumnWithDefaultsUnderNulls(arguments[1].column, null_map_item, index_type), removeLowCardinality(index_type), "" }, common_type);
+        ColumnPtr col_nested = castColumn({ col_array->getDataPtr(), array_elements_type, "" }, common_type);
+        ColumnPtr item_arg = castColumn({ arguments[1].column, removeLowCardinality(index_type), "" }, common_type);
 
         auto col_res = ResultColumnType::create();
+
+        auto [null_map_data, null_map_item] = getNullMaps(arguments);
 
         if (const auto * item_arg_const = checkAndGetColumn<ColumnConst>(item_arg.get()))
         {
@@ -1686,7 +1343,7 @@ private:
                 item_arg_const->getDataColumn(),
                 col_res->getData(), /// TODO This is wrong.
                 null_map_data,
-                std::nullopt);
+                nullptr);
         }
         else
         {

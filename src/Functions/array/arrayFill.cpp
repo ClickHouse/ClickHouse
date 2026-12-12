@@ -20,13 +20,6 @@ namespace ErrorCodes
 template <bool reverse>
 struct ArrayFillImpl
 {
-    /// Declarative signature — fills positions where the lambda returns
-    /// false with the previous (or next, for the reverse variant) element;
-    /// element type of the source array is preserved. Lambda return type
-    /// follows the boolean-predicate convention used by `arrayFilter`.
-    static constexpr auto signature =
-        "(Function((Any, ...), MaybeNullable(UInt8) | NULL | IsNothing), Array(T : Any), ...) -> Array(T)";
-
     static bool needBoolean() { return true; }
     static bool needExpression() { return true; }
     static bool needOneArray() { return false; }
@@ -41,13 +34,13 @@ struct ArrayFillImpl
         const ColumnUInt8 * column_fill = typeid_cast<const ColumnUInt8 *>(&*mapped);
 
         const IColumn & in_data = array.getData();
-        IColumn::OffsetsView in_offsets = array.getOffsets();
+        const IColumn::Offsets & in_offsets = array.getOffsets();
         auto column_data = in_data.cloneEmpty();
         IColumn & out_data = *column_data.get();
 
         if (column_fill)
         {
-            IColumn::FilterView fill = column_fill->getData();
+            const IColumn::Filter & fill = column_fill->getData();
 
             size_t array_begin = 0;
             size_t array_end = 0;

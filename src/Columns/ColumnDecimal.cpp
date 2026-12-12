@@ -15,7 +15,6 @@
 #include <IO/WriteHelpers.h>
 
 #include <Columns/ColumnsCommon.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnCompressed.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
@@ -31,19 +30,15 @@
 
 #include <algorithm>
 
-#if USE_EMBEDDED_COMPILER
-#include <DataTypes/Native.h>
-#endif
-
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
+    extern const int PARAMETER_OUT_OF_BOUND;
     extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
     extern const int NOT_IMPLEMENTED;
-    extern const int LOGICAL_ERROR;
 }
 
 template <is_decimal T>
@@ -107,25 +102,6 @@ Int64 ColumnDecimal<T>::compareTrackAt(size_t n, size_t m, const IColumn & rhs_,
         [&](size_t row) { return decimalLess<T>(lhs_data[row], b, scale, other.scale); },
         [&](size_t row) { return decimalLess<T>(rhs_data[row], a, other.scale, scale); });
 }
-
-#if USE_EMBEDDED_COMPILER
-
-template <is_decimal T>
-bool ColumnDecimal<T>::isComparatorCompilable() const
-{
-    return std::is_integral_v<NativeT>;
-}
-
-template <is_decimal T>
-llvm::Value * ColumnDecimal<T>::compileComparator(llvm::IRBuilderBase & builder, llvm::Value * lhs, llvm::Value * rhs, llvm::Value *) const
-{
-    if constexpr (std::is_integral_v<NativeT>)
-        return compileIntegerComparator(builder, lhs, rhs, std::is_signed_v<NativeT>);
-    else
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Method compileComparator is not supported for type {}", TypeName<T>);
-}
-
-#endif
 
 template <is_decimal T>
 size_t ColumnDecimal<T>::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int) const
@@ -375,7 +351,7 @@ void ColumnDecimal<T>::updatePermutation(IColumn::PermutationSortDirection direc
 }
 
 template <is_decimal T>
-size_t ColumnDecimal<T>::estimateCardinalityInPermutedRange(IColumn::PermutationView permutation, const EqualRange & equal_range) const
+size_t ColumnDecimal<T>::estimateCardinalityInPermutedRange(const IColumn::Permutation & permutation, const EqualRange & equal_range) const
 {
     const size_t range_size = equal_range.size();
     if (range_size <= 1)
@@ -399,7 +375,7 @@ void ColumnDecimal<T>::getValueNameImpl(WriteBufferFromOwnString & name_buf, siz
 }
 
 template <is_decimal T>
-ColumnPtr ColumnDecimal<T>::permute(IColumn::PermutationView perm, size_t limit) const
+ColumnPtr ColumnDecimal<T>::permute(const IColumn::Permutation & perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -432,7 +408,7 @@ template <is_decimal T>
 bool ColumnDecimal<T>::tryInsert(const Field & x)
 {
     DecimalField<T> value;
-    if (!x.tryGet<DecimalField<T>>(value) || value.getScale() != scale)
+    if (!x.tryGet<DecimalField<T>>(value))
         return false;
     data.push_back(value);
     return true;
@@ -455,8 +431,10 @@ void ColumnDecimal<T>::doInsertRangeFrom(const IColumn & src, size_t start, size
 {
     const ColumnDecimal & src_vec = assert_cast<const ColumnDecimal &>(src);
 
-    if (start > src_vec.data.size() || length > src_vec.data.size() - start)
-        throwInsertRangeFromOutOfBound("ColumnDecimal<T>", start, length, src_vec.data.size());
+    if (start + length > src_vec.data.size())
+        throw Exception(ErrorCodes::PARAMETER_OUT_OF_BOUND, "Parameters start = {}, length = {} are out of bound "
+                        "in ColumnDecimal<T>::insertRangeFrom method (data.size() = {}).",
+                        toString(start), toString(length), toString(src_vec.data.size()));
 
     size_t old_size = data.size();
     data.resize(old_size + length);
@@ -465,21 +443,7 @@ void ColumnDecimal<T>::doInsertRangeFrom(const IColumn & src, size_t start, size
 }
 
 template <is_decimal T>
-void ColumnDecimal<T>::insertFromEither(
-    const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, IColumn::FilterView condition)
-{
-    /// The arrays of the sources rather than spans of them: a source can be this column, and it is read after the resize.
-    insertFromEitherFixedSize(
-        data,
-        assert_cast<const Self &>(src_true).data,
-        src_true_is_const,
-        assert_cast<const Self &>(src_false).data,
-        src_false_is_const,
-        condition);
-}
-
-template <is_decimal T>
-ColumnPtr ColumnDecimal<T>::filter(IColumn::FilterView filt, ssize_t result_size_hint) const
+ColumnPtr ColumnDecimal<T>::filter(const IColumn::Filter & filt, ssize_t result_size_hint) const
 {
     size_t size = data.size();
     if (size != filt.size())
@@ -517,7 +481,11 @@ ColumnPtr ColumnDecimal<T>::filter(IColumn::FilterView filt, ssize_t result_size
             {
                 size_t index = std::countr_zero(mask);
                 res_data.push_back(data_pos[index]);
-                mask = mask & (mask - 1);
+            #ifdef __BMI__
+                mask = _blsr_u64(mask);
+            #else
+                mask = mask & (mask-1);
+            #endif
             }
         }
 
@@ -538,7 +506,7 @@ ColumnPtr ColumnDecimal<T>::filter(IColumn::FilterView filt, ssize_t result_size
 }
 
 template <is_decimal T>
-void ColumnDecimal<T>::filter(IColumn::FilterView filt)
+void ColumnDecimal<T>::filter(const IColumn::Filter & filt)
 {
     size_t size = data.size();
     if (size != filt.size())
@@ -573,7 +541,11 @@ void ColumnDecimal<T>::filter(IColumn::FilterView filt)
             {
                 size_t index = std::countr_zero(mask);
                 res_data[res_size++] = data_pos[index];
-                mask = mask & (mask - 1);
+            #ifdef __BMI__
+                mask = _blsr_u64(mask);
+            #else
+                mask = mask & (mask-1);
+            #endif
             }
         }
 
@@ -594,7 +566,7 @@ void ColumnDecimal<T>::filter(IColumn::FilterView filt)
 }
 
 template <is_decimal T>
-void ColumnDecimal<T>::expand(IColumn::FilterView mask, bool inverted)
+void ColumnDecimal<T>::expand(const IColumn::Filter & mask, bool inverted)
 {
     expandDataByMask<T>(data, mask, inverted);
 }
@@ -606,7 +578,7 @@ ColumnPtr ColumnDecimal<T>::index(const IColumn & indexes, size_t limit) const
 }
 
 template <is_decimal T>
-ColumnPtr ColumnDecimal<T>::replicate(IColumn::OffsetsView offsets) const
+ColumnPtr ColumnDecimal<T>::replicate(const IColumn::Offsets & offsets) const
 {
     size_t size = data.size();
     if (size != offsets.size())
@@ -700,30 +672,6 @@ bool ColumnDecimal<T>::hasOnlyTypeDefaults() const
 }
 
 template <is_decimal T>
-ColumnPtr ColumnDecimal<T>::createWithOffsets(IColumn::OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
-{
-    if (offsets.size() + shift != size())
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Incompatible sizes of offsets ({}), shift ({}) and size of column {}", offsets.size(), shift, size());
-
-    auto res = this->create(total_rows, scale);
-    auto & res_data = res->getData();
-
-    T default_value = assert_cast<const Self &>(column_with_default_value.getDataColumn()).getElement(0);
-    std::fill(res_data.begin(), res_data.end(), default_value);
-
-    for (size_t i = 0; i < offsets.size(); ++i)
-    {
-        const size_t position = offsets[i];
-        if (position >= total_rows) [[unlikely]]
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Offset of a non-default value {} is out of range [0, {})", position, total_rows);
-        res_data[position] = data[i + shift];
-    }
-
-    return res;
-}
-
-template <is_decimal T>
 void ColumnDecimal<T>::serializeAsComparable(size_t n, String & out) const
 {
     using Native = T::NativeType;
@@ -757,7 +705,6 @@ template class ColumnDecimal<Decimal32>;
 template class ColumnDecimal<Decimal64>;
 template class ColumnDecimal<Decimal128>;
 template class ColumnDecimal<Decimal256>;
-template class ColumnDecimal<Decimal512>;
 template class ColumnDecimal<DateTime64>;
 template class ColumnDecimal<Time64>;
 
