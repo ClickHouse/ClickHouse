@@ -169,9 +169,13 @@ std::optional<String> findNiladicFunction(const ASTPtr & node, ArgumentPosition 
     {
         NameSet lambda_bound = bound;
         if (const auto * parameters = arguments[0]->as<ASTFunction>(); parameters && parameters->arguments)
+        {
             for (const auto & parameter : parameters->arguments->children)
+            {
                 if (const auto * identifier = parameter->as<ASTIdentifier>())
                     lambda_bound.insert(identifier->name());
+            }
+        }
         return findNiladicFunctionInExpression(arguments[1], lambda_bound, context);
     }
 
