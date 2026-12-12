@@ -940,7 +940,8 @@ public:
         {
             /// Validates the type-name argument, which the `Dynamic` result type does not read.
             if constexpr (functionForcesTheReturnType<Impl>())
-                Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments));
+                Impl<DummyJSONParser>::getReturnType(
+                    Name::name, createBlockWithNestedColumns(removeLowCardinalityFromArguments(arguments)));
             return IFunctionOverloadResolver::build(arguments);
         }
 

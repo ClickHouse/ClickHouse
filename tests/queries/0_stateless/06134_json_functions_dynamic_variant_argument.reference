@@ -32,3 +32,4 @@ JSON	2
 LowCardinality(String)	1	x	1
 Dynamic	String	5
 UInt8	UInt64
+1	Dynamic	1	Nullable(Int64)	1	[('a',1)]	[('a',1)]

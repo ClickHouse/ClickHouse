@@ -230,5 +230,14 @@ SELECT JSONExtractKeysAndValues(CAST(NULL, 'Dynamic'), 'NoSuchType'); -- { serve
 SELECT JSONExtract(d, 'a', 'NoSuchType') FROM (SELECT CAST('{"a":1}', 'Dynamic') AS d WHERE 0); -- { serverError UNKNOWN_TYPE }
 SELECT JSONExtract(CAST(NULL, 'Variant(String, UInt64)'), 'a', 'NoSuchType'); -- { serverError UNKNOWN_TYPE }
 
+-- A `LowCardinality(String)` type-name argument is accepted, as for a `String` document.
+SELECT
+    JSONExtract('{"a":1}'::Dynamic, 'a', 'Int64'::LowCardinality(String)) AS d, toTypeName(d),
+    JSONExtract('{"a":1}'::Variant(String, UInt64), 'a', 'Int64'::LowCardinality(String)) AS v, toTypeName(v),
+    JSONExtractCaseInsensitive('{"A":1}'::Dynamic, 'a', 'Int64'::LowCardinality(String)),
+    JSONExtractKeysAndValues('{"a":1}'::Dynamic, 'Int64'::LowCardinality(String)),
+    JSONExtractKeysAndValues('{"a":1}'::Variant(String, UInt64), 'Int64'::LowCardinality(String));
+SELECT JSONExtract(CAST(NULL, 'Dynamic'), 'a', 'NoSuchType'::LowCardinality(String)); -- { serverError UNKNOWN_TYPE }
+
 -- Only the document goes through the adaptors: a `Dynamic` key is rejected as before.
 SELECT JSONExtractInt('{"a":1}'::Variant(String, UInt64), 'a'::Dynamic); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
