@@ -1,0 +1,109 @@
+-- Tags: no-random-merge-tree-settings
+-- MATERIALIZE COLUMN after changing the expression of a MATERIALIZED column must rebuild the
+-- projections and skip indices that depend on it. https://github.com/ClickHouse/ClickHouse/issues/86742
+
+SET mutations_sync = 2;
+SET enable_parallel_replicas = 0;
+
+DROP TABLE IF EXISTS t_materialize_column_wide;
+DROP TABLE IF EXISTS t_materialize_column_compact;
+
+CREATE TABLE t_materialize_column_wide
+(
+    id UInt32,
+    d String,
+    m UInt8 MATERIALIZED match(d, 'Python'),
+    INDEX idx_m m TYPE minmax GRANULARITY 1,
+    PROJECTION p (SELECT id, d, m ORDER BY d)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 8, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+CREATE TABLE t_materialize_column_compact
+(
+    id UInt32,
+    d String,
+    m UInt8 MATERIALIZED match(d, 'Python'),
+    INDEX idx_m m TYPE minmax GRANULARITY 1,
+    PROJECTION p (SELECT id, d, m ORDER BY d)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 8, min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 0;
+
+INSERT INTO t_materialize_column_wide (id, d) SELECT number, if(number % 10 = 0, 'python', 'other') FROM numbers(1000);
+INSERT INTO t_materialize_column_compact (id, d) SELECT number, if(number % 10 = 0, 'python', 'other') FROM numbers(1000);
+
+ALTER TABLE t_materialize_column_wide MODIFY COLUMN m UInt8 MATERIALIZED match(d, '(?i)Python');
+ALTER TABLE t_materialize_column_wide MATERIALIZE COLUMN m;
+ALTER TABLE t_materialize_column_compact MODIFY COLUMN m UInt8 MATERIALIZED match(d, '(?i)Python');
+ALTER TABLE t_materialize_column_compact MATERIALIZE COLUMN m;
+
+SELECT 'wide';
+SELECT DISTINCT part_type FROM system.parts WHERE database = currentDatabase() AND table = 't_materialize_column_wide' AND active;
+SELECT count() FROM t_materialize_column_wide WHERE d = 'python' AND m = 1 SETTINGS optimize_use_projections = 0, use_skip_indexes = 0;
+SELECT count() FROM t_materialize_column_wide WHERE d = 'python' AND m = 1 SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'p', use_skip_indexes = 0;
+SELECT count() FROM t_materialize_column_wide WHERE m = 1 SETTINGS optimize_use_projections = 0, use_skip_indexes = 0;
+SELECT count() FROM t_materialize_column_wide WHERE m = 1 SETTINGS optimize_use_projections = 0, use_skip_indexes = 1, force_data_skipping_indices = 'idx_m';
+
+SELECT 'compact';
+SELECT DISTINCT part_type FROM system.parts WHERE database = currentDatabase() AND table = 't_materialize_column_compact' AND active;
+SELECT count() FROM t_materialize_column_compact WHERE d = 'python' AND m = 1 SETTINGS optimize_use_projections = 0, use_skip_indexes = 0;
+SELECT count() FROM t_materialize_column_compact WHERE d = 'python' AND m = 1 SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'p', use_skip_indexes = 0;
+SELECT count() FROM t_materialize_column_compact WHERE m = 1 SETTINGS optimize_use_projections = 0, use_skip_indexes = 0;
+SELECT count() FROM t_materialize_column_compact WHERE m = 1 SETTINGS optimize_use_projections = 0, use_skip_indexes = 1, force_data_skipping_indices = 'idx_m';
+
+DROP TABLE t_materialize_column_wide;
+DROP TABLE t_materialize_column_compact;
+
+SELECT 'index over a subcolumn';
+DROP TABLE IF EXISTS t_materialize_column_subcolumn;
+CREATE TABLE t_materialize_column_subcolumn
+(
+    id UInt64,
+    m Tuple(x UInt64) MATERIALIZED tuple(id),
+    INDEX idx_m_x m.x TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO t_materialize_column_subcolumn (id) SELECT number FROM numbers(16);
+ALTER TABLE t_materialize_column_subcolumn MODIFY COLUMN m Tuple(x UInt64) MATERIALIZED tuple(id + 100);
+ALTER TABLE t_materialize_column_subcolumn MATERIALIZE COLUMN m;
+SELECT count() FROM t_materialize_column_subcolumn WHERE m.x >= 100 SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_materialize_column_subcolumn WHERE m.x >= 100 SETTINGS use_skip_indexes = 1, force_data_skipping_indices = 'idx_m_x';
+DROP TABLE t_materialize_column_subcolumn;
+
+-- The TTL rules over the column are not run, as on master, so the mutation keeps every row. The part's TTL
+-- infos are not recalculated from the new values either; that is a separate, pre-existing problem (`UPDATE` has it too).
+SELECT 'rows TTL';
+DROP TABLE IF EXISTS t_materialize_column_rows_ttl;
+CREATE TABLE t_materialize_column_rows_ttl
+(
+    id UInt64,
+    m DateTime MATERIALIZED toDateTime('2000-01-01 00:00:00', 'UTC')
+)
+ENGINE = MergeTree ORDER BY id TTL m
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SYSTEM STOP TTL MERGES t_materialize_column_rows_ttl;
+INSERT INTO t_materialize_column_rows_ttl (id) SELECT number FROM numbers(16);
+ALTER TABLE t_materialize_column_rows_ttl MODIFY COLUMN m DateTime MATERIALIZED toDateTime('2100-01-01 00:00:00', 'UTC');
+ALTER TABLE t_materialize_column_rows_ttl MATERIALIZE COLUMN m;
+SELECT count() FROM t_materialize_column_rows_ttl;
+DROP TABLE t_materialize_column_rows_ttl;
+
+SELECT 'column TTL next to a table TTL';
+DROP TABLE IF EXISTS t_materialize_column_column_ttl;
+CREATE TABLE t_materialize_column_column_ttl
+(
+    id UInt64,
+    d DateTime,
+    m DateTime MATERIALIZED toDateTime('2100-01-01 00:00:00', 'UTC'),
+    x String TTL m
+)
+ENGINE = MergeTree ORDER BY id TTL d + INTERVAL 100 YEAR
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SYSTEM STOP TTL MERGES t_materialize_column_column_ttl;
+INSERT INTO t_materialize_column_column_ttl (id, d, x) SELECT number, toDateTime('2020-01-01 00:00:00', 'UTC'), 'keep' FROM numbers(16);
+ALTER TABLE t_materialize_column_column_ttl MODIFY COLUMN m DateTime MATERIALIZED toDateTime('2101-01-01 00:00:00', 'UTC');
+ALTER TABLE t_materialize_column_column_ttl MATERIALIZE COLUMN m;
+SELECT count(), countIf(x = 'keep'), min(m) = toDateTime('2101-01-01 00:00:00', 'UTC') FROM t_materialize_column_column_ttl;
+DROP TABLE t_materialize_column_column_ttl;
