@@ -1,0 +1,19 @@
+distinct over the right side
+Type: right | Strictness: semi
+0
+1
+2
+3
+4
+5
+6
+group by the left side with max
+Type: left | Strictness: semi
+0	9948	1700
+1	9949	1700
+2	9947	1600
+0	9948	1700
+1	9949	1700
+2	9947	1600
+count depends on duplicates
+Type: inner | Strictness: all

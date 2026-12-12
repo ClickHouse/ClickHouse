@@ -415,6 +415,9 @@ void optimizeTreeSecondPass(
         },
         [&](auto & frame_node)
         {
+            if (optimization_settings.convert_inner_join_to_semi_under_distinct)
+                tryConvertInnerJoinToSemiUnderDistinct(stack);
+
             /// The joins stay logical until after `applyParallelReplicas` below: it needs the final
             /// (reordered, runtime-filtered) join shape and clones a fragment, which only `JoinStepLogical`
             /// supports, and lazy materialization for joins reads the join expressions from it.
