@@ -1,0 +1,17 @@
+in	1	2	1
+in	3	3	2
+two	5
+sub	1
+lambda	-1	[1,2]
+const	1
+order	x = 0, tup = tuple(1), z = 2
+final	10
+final	20
+grouping	0
+dynamic	1
+flag	1
+quoted	1	1	(1)
+func_name	0	100
+ident_name	1	1	[5]
+arg_nullable	5	[1]
+arg_narrow	5	[50]
