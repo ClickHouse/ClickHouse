@@ -59,7 +59,9 @@ struct ActionsDAGOutputLineage
     std::optional<ActionsDAGInputLineage> input;
 };
 
-/// The constant divisor of an unsigned `modulo`, which bounds the number of distinct remainders.
+/// Returns `d` for `modulo(x, d)` if both arguments are native unsigned integers and `d` is a nonzero constant,
+/// otherwise `std::nullopt`. Every remainder lies in `[0, d)`, so the optimizer can cap the estimated number of
+/// distinct values at `d` even without minimum and maximum statistics for `x`.
 std::optional<UInt64> getUnsignedModuloDivisor(const ActionsDAG::Node & node);
 
 /// Classify a single node relative to its first child. This does not recursively

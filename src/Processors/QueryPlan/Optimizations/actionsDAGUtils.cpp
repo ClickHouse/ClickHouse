@@ -783,10 +783,11 @@ std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const Act
 
 std::optional<UInt64> getUnsignedModuloDivisor(const ActionsDAG::Node & node)
 {
-    /// A signed dividend can also produce negative remainders.
     if (node.children.size() != 2 || !node.function_base || node.function_base->getName() != "modulo")
         return {};
+
     const auto & divisor = *node.children[1];
+    /// For signed `x`, `x % 10` can produce 19 distinct remainders from `-9` to `9`, so a bound of 10 would be too small.
     if (!isNativeUInt(node.children[0]->result_type) || !isNativeUInt(divisor.result_type) || !divisor.column)
         return {};
     const UInt64 modulus = divisor.column->getUInt(0);
