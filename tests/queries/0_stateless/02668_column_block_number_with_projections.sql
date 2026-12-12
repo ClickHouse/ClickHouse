@@ -1,5 +1,5 @@
 DROP TABLE IF EXISTS t;
-CREATE TABLE t (x UInt8, PROJECTION p (SELECT x GROUP BY x)) ENGINE = MergeTree ORDER BY ()  SETTINGS enable_block_number_column = 1;
+CREATE TABLE t (x UInt8, PROJECTION p (SELECT x GROUP BY x)) ENGINE = MergeTree ORDER BY ()  SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
 
 INSERT INTO t VALUES (0);
 INSERT INTO t VALUES (1),(1);

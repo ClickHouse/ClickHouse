@@ -26,6 +26,10 @@ struct PartProperties
     const MergeTreePartInfo info;
     const std::set<std::string> projection_names = {};
 
+    /// Whether the part stores the `_block_number` and `_block_offset` columns.
+    const bool has_block_number_column = false;
+    const bool has_block_offset_column = false;
+
     const bool all_ttl_calculated_if_any = false;
     const bool is_in_volume_where_merges_avoid = false;
 

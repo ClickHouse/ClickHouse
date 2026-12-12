@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/Compaction/PartProperties.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 
 namespace DB
 {
@@ -88,6 +89,8 @@ PartProperties buildPartProperties(
         .name = part->name,
         .info = part->info,
         .projection_names = getCalculatedProjectionNames(part),
+        .has_block_number_column = part->getColumns().contains(BlockNumberColumn::name),
+        .has_block_offset_column = part->getColumns().contains(BlockOffsetColumn::name),
         .all_ttl_calculated_if_any = part->checkAllTTLCalculated(metadata_snapshot),
         .is_in_volume_where_merges_avoid = !part->shallParticipateInMerges(storage_policy),
         .size = part->getExistingBytesOnDisk(),
