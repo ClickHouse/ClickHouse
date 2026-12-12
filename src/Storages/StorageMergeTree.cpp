@@ -2032,22 +2032,18 @@ MergeTreeMutationEntry StorageMergeTree::loadMutationEntry(const DiskPtr & disk,
     {
         return MergeTreeMutationEntry(disk, relative_data_path, file_name);
     }
-    catch (const Exception & e)
+    catch (const std::exception & e)
     {
-        /// A readonly table over the directory of a live table (`table_disk` on a shared `plain_rewritable` endpoint)
-        /// does not own the entries: the owner removes one at any moment (`KILL MUTATION`, `clearOldMutations`), also
-        /// between the listing and this read. The table cannot load without the entry - a part below its version
-        /// would miss the commands - so the load fails, but with the reason instead of a missing object: the error
-        /// is transient, and the caller can retry once the metadata of the disk, which still lists the entry, is reloaded.
-        /// Convert the error only when the probe proves that the metadata still lists the entry, but its object is
-        /// gone. If the probe itself fails, the original read failure is the more useful one.
+        /// A readonly table over the directory of a live table does not own the entries: the owner removes one at any moment,
+        /// also between the listing and this read (on Azure the read throws the SDK's own exception, not an `Exception`).
         if (!disk->isReadOnly())
             throw;
 
+        const String path = pathToGenericString(fs::path(relative_data_path) / file_name);
         bool object_exists = true;
         try
         {
-            object_exists = disk->checkUniqueId(disk->getUniqueId(pathToGenericString(fs::path(relative_data_path) / file_name)));
+            object_exists = disk->checkUniqueId(disk->getUniqueId(path));
         }
         catch (...)
         {
@@ -2057,15 +2053,39 @@ MergeTreeMutationEntry StorageMergeTree::loadMutationEntry(const DiskPtr & disk,
         if (object_exists)
             throw;
 
+        /// The owner rewrites the metadata that the disk loads some time after a change (`metadata_snapshot_write_delay_ms`),
+        /// so wait until the reloaded metadata no longer lists the entry: a new construction of the table then loads a newer state.
+        static constexpr UInt64 max_wait_ms = 30000;
+        bool still_listed = true;
+        Stopwatch watch;
+        for (size_t backoff_ms = 100;; backoff_ms = std::min<size_t>(backoff_ms * 2, 1000))
+        {
+            try
+            {
+                disk->refresh(/*not_sooner_than_milliseconds=*/ 0);
+                still_listed = disk->existsFile(path);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format("While reloading the metadata of the disk {}", backQuoteIfNeed(disk->getName())));
+            }
+            if (!still_listed || watch.elapsedMilliseconds() >= max_wait_ms)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
+        }
+
+        if (still_listed)
+            throw Exception(
+                ErrorCodes::TIMEOUT_EXCEEDED,
+                "The mutation entry {} of the readonly table {} was removed by the table that owns the directory while this "
+                "table was loading it, and the metadata of the disk {} still lists it after {} ms. The read failed with: {}",
+                file_name, getStorageID().getNameForLogs(), backQuoteIfNeed(disk->getName()), watch.elapsedMilliseconds(), e.what());
+
         throw Exception(
             ErrorCodes::FILE_DOESNT_EXIST,
             "The mutation entry {} of the readonly table {} was removed by the table that owns the directory while this "
-            "table was loading it. Reload the metadata of the disk (SYSTEM DROP DISK METADATA CACHE {}) and retry the "
-            "attach. The read failed with: {}",
-            file_name,
-            getStorageID().getNameForLogs(),
-            backQuoteIfNeed(disk->getName()),
-            e.message());
+            "table was loading it. The read failed with: {}",
+            file_name, getStorageID().getNameForLogs(), e.what());
     }
 }
 
