@@ -131,3 +131,20 @@ xor key bare	Parts: 1 | Granules: 3
 xor key values	2	14
 dynamic bloom_filter expr bare	Parts: 1 | Granules: 4
 dynamic bloom_filter expr values	4
+nullable join on = 1	1	0
+nullable join on = true	1	0
+nullable join on two keys	1	0
+nullable comma where	1	0
+nullable join values	1	1	3
+nullable join on one table	3
+nullable comma where = 0	1
+nullable join <=> values	1	3
+nullable one-table predicate	2
+nullable one-table predicate direct read	7
+nullable float join values	1	1
+nullable join on or keys	1	0
+nullable stateful key	2
+nullable non-deterministic key	2
+nullable throwing key	3
+nullable no common type	2
+nullable nested dynamic join values	1

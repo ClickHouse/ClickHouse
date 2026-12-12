@@ -18,6 +18,7 @@
 #include <Core/AccurateComparison.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -25,10 +26,12 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/getLeastSupertype.h>
 #include <Functions/ComparisonOrderDomain.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/indexHint.h>
 #include <Formats/FormatFactory.h>
+#include <Interpreters/JoinUtils.h>
 #include <Interpreters/convertFieldToType.h>
 
 #include <algorithm>
@@ -69,6 +72,40 @@ static std::optional<UInt64> tryGetBooleanConstant(const QueryTreeNodePtr & node
     return value;
 }
 
+/// Only a column is a key: a JOIN computes a key expression for every row, without the short-circuit `f` may apply to it.
+static const IQueryTreeNode * getTableOfKeyColumn(const IQueryTreeNode & node)
+{
+    const auto * column = node.as<ColumnNode>();
+    if (!column)
+        return nullptr;
+    const auto source = column->getColumnSourceOrNull();
+    if (!source || !isTableExpressionNodeType(source->getNodeType()))
+        return nullptr;
+    return source.get();
+}
+
+/// `x = y`, or an `and`/`or` of such, over columns of two tables, on types where a JOIN key matches exactly the pairs `equals` matches.
+static bool isJoinKeyCondition(const FunctionNode & function)
+{
+    const auto & arguments = function.getArguments().getNodes();
+    const auto & function_name = function.getFunctionName();
+    if (function_name == "and" || function_name == "or")
+        return std::ranges::all_of(arguments, [](const QueryTreeNodePtr & argument)
+        {
+            const auto * argument_function = argument->as<FunctionNode>();
+            return argument_function && isJoinKeyCondition(*argument_function);
+        });
+    if (function_name != "equals" || arguments.size() != 2)
+        return false;
+    const auto * lhs_table = getTableOfKeyColumn(*arguments[0]);
+    const auto * rhs_table = getTableOfKeyColumn(*arguments[1]);
+    const auto & lhs_type = arguments[0]->getResultType();
+    const auto & rhs_type = arguments[1]->getResultType();
+    return lhs_table && rhs_table && lhs_table != rhs_table && tryGetLeastSupertype(DataTypes{lhs_type, rhs_type})
+        && !hasDynamicType(lhs_type) && !hasDynamicType(rhs_type)
+        && !JoinCommon::keyMatchesValuesEqualsRejects(lhs_type) && !JoinCommon::keyMatchesValuesEqualsRejects(rhs_type);
+}
+
 /// Matches a comparison of `f` with 0 or 1 that returns the same value as `f` or `NOT f`: returns `f` and whether it is negated.
 static std::optional<std::pair<QueryTreeNodePtr, bool>> matchRedundantBooleanComparison(const FunctionNode & function_node)
 {
@@ -92,8 +129,11 @@ static std::optional<std::pair<QueryTreeNodePtr, bool>> matchRedundantBooleanCom
     if (!child)
         return {};
     const auto child_function = child->getFunction();
+    if (!child_function || !child_function->isBooleanValued())
+        return {};
     /// A Nullable `f` keeps its wrapper: `IS TRUE` and `nullIn` turn NULL into 0, and text index direct read drops the NULLs of a bare `f`.
-    if (!child_function || !child_function->isBooleanValued() || isNullableOrLowCardinalityNullable(child->getResultType()))
+    /// `f = 0/1` loses it when `f` is JOIN keys of two tables, which no index answers.
+    if (isNullableOrLowCardinalityNullable(child->getResultType()) && (name != "equals" || !isJoinKeyCondition(*child)))
         return {};
     /// `RPNBuilder` splits `and`/`or`/`not`, which hides an index on the whole expression, and a `Bool` `f` would turn
     /// the UInt8 result into `Bool`: only `f = 0/1` is removed around them.
