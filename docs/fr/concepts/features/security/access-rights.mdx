@@ -53,6 +53,7 @@ Si vous commencez tout juste à utiliser ClickHouse, envisagez le scénario suiv
 * Si une table est supprimée, tous les privilèges correspondants ne sont pas révoqués. Cela signifie que, même si vous créez ensuite une nouvelle table portant le même nom, tous les privilèges restent valides. Pour révoquer les privilèges associés à la table supprimée, vous devez exécuter, par exemple, la requête `REVOKE ALL PRIVILEGES ON db.table FROM ALL`.
 * Il n&#39;existe pas de paramètres de durée de vie pour les privilèges.
 * Les modifications des droits d’accès, telles que les privilèges révoqués et les politiques de ligne nouvelles ou modifiées, ne s&#39;appliquent pas aux résultats de requêtes déjà stockés dans le [cache de requêtes](/fr/concepts/features/performance/caches/query-cache#changes-of-access-rights). Un utilisateur peut recevoir le résultat mis en cache d&#39;une requête après la révocation des privilèges nécessaires à son exécution, jusqu&#39;à ce que l&#39;entrée du cache expire ou soit supprimée.
+* Une écriture que ClickHouse applique de manière différée, comme le vidage d&#39;une table [Buffer](/fr/reference/engines/table-engines/special/buffer) ou d&#39;une [insertion asynchrone](/fr/concepts/features/operations/insert/asyncinserts), est revérifiée au moment de son application, au regard des privilèges alors en vigueur. Si l&#39;utilisateur ayant inséré les données a perdu entre-temps un privilège requis, les données ne sont pas écrites.
 
 ### Compte utilisateur {#user-account-management}
 
