@@ -1,12 +1,15 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 
+#include <Common/ThreadPool.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperArgs.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperIO.h>
 #include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
+
+#include <base/scope_guard.h>
 
 #include <gtest/gtest.h>
 
@@ -533,4 +536,27 @@ TEST(ZooKeeperTest, FaultInjectionAsyncTryGetResponseAfterReturn)
     response.error = Error::ZCONNECTIONLOSS;
     (*callback)(response);
     expectKeeperError(std::move(future), Error::ZCONNECTIONLOSS, path);
+}
+
+/// Callers retry only Keeper hardware errors, so a session whose connection threads cannot start must fail with a lost connection.
+TEST(ZooKeeperTest, ConnectToAllNodesThreadStartFailureIsConnectionLoss)
+{
+    zkutil::ZooKeeperArgs args;
+    args.hosts = {"127.0.0.1:1", "127.0.0.1:2"};
+    args.availability_zones = {"", ""};
+    args.connect_to_all_nodes = true;
+
+    CannotAllocateThreadFaultInjector::setFaultProbability(1.0);
+    SCOPE_EXIT({ CannotAllocateThreadFaultInjector::setFaultProbability(0.0); });
+
+    try
+    {
+        zkutil::ZooKeeper::createWithoutKillingPreviousSessions(args);
+        FAIL() << "The session was created although no connection thread could start";
+    }
+    catch (const Coordination::Exception & e)
+    {
+        EXPECT_EQ(e.code, Error::ZCONNECTIONLOSS);
+        EXPECT_TRUE(e.message().contains("Cannot schedule a task")) << e.message();
+    }
 }

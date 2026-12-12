@@ -54,6 +54,7 @@ namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int CANNOT_SCHEDULE_TASK;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int REPLICA_ALREADY_EXISTS;
@@ -365,7 +366,7 @@ std::unique_ptr<Coordination::IKeeper> ZooKeeper::connectToAllNodes(ShuffleHosts
     for (const auto & node : shuffled_hosts)
     {
         const bool read_availability_zone = args.availability_zone_autodetect && availability_zones[node.original_index].empty();
-        ThreadFromGlobalPool(
+        auto connect =
             [state, node, read_availability_zone, args_ = args, zk_log_ = zk_log, aggregated_zookeeper_log_ = aggregated_zookeeper_log]
             {
                 DB::setThreadName(DB::ThreadName::ZOOKEEPER_CONNECT);
@@ -410,8 +411,21 @@ std::unique_ptr<Coordination::IKeeper> ZooKeeper::connectToAllNodes(ShuffleHosts
                 state->errors[node.original_index] = std::move(error);
                 ++state->num_finished;
                 state->cv.notify_all();
-            })
-            .detach();
+            };
+
+        try
+        {
+            ThreadFromGlobalPool(std::move(connect)).detach();
+        }
+        catch (...)
+        {
+            /// Callers retry only Keeper hardware errors, so a node whose thread cannot start fails like a lost connection.
+            if (DB::getCurrentExceptionCode() != DB::ErrorCodes::CANNOT_SCHEDULE_TASK)
+                throw;
+            std::lock_guard lock(state->mutex);
+            state->errors[node.original_index] = DB::getCurrentExceptionMessage(/*with_stacktrace*/ false);
+            ++state->num_finished;
+        }
     }
 
     std::vector<std::optional<Candidate>> candidates;
