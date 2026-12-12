@@ -86,9 +86,11 @@ for name in d t missing; do
         grep -m1 -o -F "Cannot TRUNCATE dictionary"
 done
 
-# `IF EMPTY` looks the dictionary up first and is queued from a different place.
+# The refusal comes before `IF EMPTY` or `IF EXISTS` looks the name up.
 echo "-- TRUNCATE DICTIONARY IF EMPTY ON CLUSTER"
 ${CLICKHOUSE_CLIENT} --user "${READER}" --distributed_ddl_task_timeout 0 --query "TRUNCATE DICTIONARY IF EMPTY ${DB}.d ON CLUSTER ${CLUSTER}" 2>&1 |
+    grep -m1 -o -F "Cannot TRUNCATE dictionary"
+${CLICKHOUSE_CLIENT} --user "${READER}" --distributed_ddl_task_timeout 0 --query "TRUNCATE DICTIONARY IF EXISTS IF EMPTY ${DB}.missing ON CLUSTER ${CLUSTER}" 2>&1 |
     grep -m1 -o -F "Cannot TRUNCATE dictionary"
 
 echo "-- DROP and DETACH DICTIONARY ON CLUSTER, without DROP DICTIONARY"

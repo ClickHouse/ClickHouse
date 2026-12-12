@@ -15,6 +15,7 @@ Cannot TRUNCATE dictionary
 Cannot TRUNCATE dictionary
 -- TRUNCATE DICTIONARY IF EMPTY ON CLUSTER
 Cannot TRUNCATE dictionary
+Cannot TRUNCATE dictionary
 -- DROP and DETACH DICTIONARY ON CLUSTER, without DROP DICTIONARY
 necessary to have the grant DROP DICTIONARY ON
 necessary to have the grant DROP DICTIONARY ON
