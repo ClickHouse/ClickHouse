@@ -16,6 +16,7 @@
 #include <Functions/Kusto/KQLPlan.h>
 #include <Interpreters/Context.h>
 #include <Common/assert_cast.h>
+#include <base/arithmeticOverflow.h>
 
 #include <algorithm>
 #include <optional>
@@ -70,6 +71,9 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows) const override
     {
+        if (auto result = tryExecuteInTicks(arguments, result_type, rows))
+            return result;
+
         struct Operand
         {
             ColumnPtr full;
@@ -115,11 +119,7 @@ public:
             }
 
             const Int128 fixed = nanosecondsAt(*operands[2].values, fixed_type, row);
-            const Int128 span = nanosecondsAt(*operands[0].values, value_type, row) - fixed;
-            Int128 quotient = span / bin;
-            if (span % bin != 0 && span < 0)
-                --quotient;
-            insertNanoseconds(*nested, result_datetime_type, fixed + quotient * bin);
+            insertNanoseconds(*nested, result_datetime_type, binAt(nanosecondsAt(*operands[0].values, value_type, row), bin, fixed));
             null_map.push_back(UInt8(0));
         }
         return ColumnNullable::create(std::move(nested), std::move(nulls));
@@ -127,6 +127,120 @@ public:
 
 private:
     const FormatSettingsEnums::DateTimeOverflowBehavior overflow_behavior;
+
+    /// The start of the bin of a value, all in nanoseconds: `fixed + floor((value - fixed) / bin) * bin`.
+    static Int128 binAt(Int128 value, Int128 bin, Int128 fixed)
+    {
+        const Int128 span = value - fixed;
+        Int128 quotient = span / bin;
+        if (span % bin != 0 && span < 0)
+            --quotient;
+        return fixed + quotient * bin;
+    }
+
+    /// The least and the greatest number of ticks of a `DateTime64` with the scale.
+    static std::pair<Int64, Int64> rangeOfTicks(UInt32 scale)
+    {
+        const Int64 scale_multiplier = DecimalUtils::scaleMultiplier<Int64>(scale);
+        const Int64 min = (MIN_DATETIME64_TIMESTAMP >= std::numeric_limits<Int64>::min() / scale_multiplier)
+            ? MIN_DATETIME64_TIMESTAMP * scale_multiplier
+            : std::numeric_limits<Int64>::min();
+        const Int64 max = (MAX_DATETIME64_TIMESTAMP <= (std::numeric_limits<Int64>::max() - (scale_multiplier - 1)) / scale_multiplier)
+            ? MAX_DATETIME64_TIMESTAMP * scale_multiplier + scale_multiplier - 1
+            : std::numeric_limits<Int64>::max();
+        return {min, max};
+    }
+
+    /** The usual case, `bin(Timestamp, 1m)`: the bin size and the fixed point are constants.
+      * When both are whole numbers of ticks of the result, the bin of a value is calculated in 64-bit ticks
+      * with one division by a loop invariant, instead of the division of 128-bit nanoseconds.
+      * A row whose calculation does not fit into 64 bits or into the range of the result is calculated
+      * in nanoseconds, like in the general case, so the result is the same.
+      * Returns nullptr if the arguments are not of this form.
+      */
+    [[nodiscard]] ColumnPtr tryExecuteInTicks(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows) const
+    {
+        const auto * bin_const = checkAndGetColumnConst<ColumnInt64>(arguments[1].column.get());
+        const auto * fixed_const = checkAndGetColumnConst<ColumnDecimal<DateTime64>>(arguments[2].column.get());
+        if (!bin_const || !fixed_const)
+            return nullptr;
+
+        const IColumn * values = arguments[0].column.get();
+        std::optional<NullMapView> value_nulls;
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(values))
+        {
+            value_nulls = nullable->getNullMapData();
+            values = &nullable->getNestedColumn();
+        }
+        const auto * value_column = checkAndGetColumn<ColumnDecimal<DateTime64>>(values);
+        if (!value_column)
+            return nullptr;
+
+        const auto & value_type = assert_cast<const DataTypeDateTime64 &>(*removeNullable(arguments[0].type));
+        const auto & fixed_type = *removeNullable(arguments[2].type);
+        const auto & result_datetime_type = assert_cast<const DataTypeDateTime64 &>(*removeNullable(result_type));
+        const auto kind = assert_cast<const DataTypeInterval &>(*removeNullable(arguments[1].type)).getKind();
+
+        const UInt32 result_scale = result_datetime_type.getScale();
+        if (result_scale > 9 || value_type.getScale() > result_scale)
+            return nullptr;
+
+        const Int128 nanoseconds_in_tick = DecimalUtils::scaleMultiplier<Int64>(9 - result_scale);
+        const Int128 bin_nanoseconds = Int128(bin_const->getValue<Int64>()) * kind.toAvgNanoseconds();
+        const Int128 fixed_nanoseconds = nanosecondsAt(fixed_const->getDataColumn(), fixed_type, 0);
+        if (bin_nanoseconds <= 0 || bin_nanoseconds % nanoseconds_in_tick != 0 || fixed_nanoseconds % nanoseconds_in_tick != 0)
+            return nullptr;
+
+        const Int128 bin_ticks = bin_nanoseconds / nanoseconds_in_tick;
+        const Int128 fixed_ticks = fixed_nanoseconds / nanoseconds_in_tick;
+        if (bin_ticks > std::numeric_limits<Int64>::max() || fixed_ticks < std::numeric_limits<Int64>::min()
+            || fixed_ticks > std::numeric_limits<Int64>::max())
+            return nullptr;
+
+        const Int64 bin = static_cast<Int64>(bin_ticks);
+        const Int64 fixed = static_cast<Int64>(fixed_ticks);
+        const Int64 value_multiplier = DecimalUtils::scaleMultiplier<Int64>(result_scale - value_type.getScale());
+        const auto [min, max] = rangeOfTicks(result_scale);
+
+        const auto & value_data = value_column->getData();
+        auto nested = result_datetime_type.createColumn();
+        auto & data = assert_cast<ColumnDecimal<DateTime64> &>(*nested).getData();
+        data.reserve(rows);
+        auto nulls = ColumnUInt8::create();
+        auto & null_map = nulls->getData();
+        null_map.reserve(rows);
+
+        for (size_t row = 0; row < rows; ++row)
+        {
+            if (value_nulls && (*value_nulls)[row])
+            {
+                data.push_back(DateTime64(0));
+                null_map.push_back(UInt8(1));
+                continue;
+            }
+
+            Int64 value = 0;
+            Int64 span = 0;
+            Int64 result = 0;
+            bool fits = !common::mulOverflow(value_data[row].value, value_multiplier, value) && !common::subOverflow(value, fixed, span);
+            if (fits)
+            {
+                /// The remainder has the sign of the span: the division is rounded down, not towards zero.
+                const Int64 remainder = span % bin;
+                Int64 floored = span - remainder;
+                fits = (remainder >= 0 || !common::subOverflow(floored, bin, floored))
+                    && !common::addOverflow(fixed, floored, result)
+                    && result >= min && result <= max;
+            }
+
+            if (fits)
+                data.push_back(DateTime64(result));
+            else
+                insertNanoseconds(*nested, result_datetime_type, binAt(nanosecondsAt(*value_column, value_type, row), bin_nanoseconds, fixed_nanoseconds));
+            null_map.push_back(UInt8(0));
+        }
+        return ColumnNullable::create(std::move(nested), std::move(nulls));
+    }
 
     static Int128 nanosecondsAt(const IColumn & column, const IDataType & type, size_t row)
     {
@@ -150,13 +264,7 @@ private:
                 value /= 10;
             for (UInt32 scale = 9; scale < datetime64->getScale(); ++scale)
                 value *= 10;
-            const Int64 scale_multiplier = DecimalUtils::scaleMultiplier<Int64>(datetime64->getScale());
-            const Int64 min = (MIN_DATETIME64_TIMESTAMP >= std::numeric_limits<Int64>::min() / scale_multiplier)
-                ? MIN_DATETIME64_TIMESTAMP * scale_multiplier
-                : std::numeric_limits<Int64>::min();
-            const Int64 max = (MAX_DATETIME64_TIMESTAMP <= (std::numeric_limits<Int64>::max() - (scale_multiplier - 1)) / scale_multiplier)
-                ? MAX_DATETIME64_TIMESTAMP * scale_multiplier + scale_multiplier - 1
-                : std::numeric_limits<Int64>::max();
+            const auto [min, max] = rangeOfTicks(datetime64->getScale());
 
             if (value < min || value > max)
             {

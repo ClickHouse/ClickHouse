@@ -720,13 +720,13 @@ SELECT intExp2(3);
 
 Добавленный в: v26.5.0
 
-Возвращает `1`, если аргумент — простое число, иначе `0`.
+Возвращает `1`, если аргумент — простое число, иначе `0`. Отрицательные числа не считаются простыми.
 
 Для малых значений использует точный битмап для поиска, а
 для больших — детерминированный [тест Миллера—Рабина](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test).
 Результат точен для всех поддерживаемых входных типов.
 
-Для беззнаковых целочисленных типов большей разрядности (`UInt128`, `UInt256`) используйте [`isProbablePrime`](/ru/reference/functions/regular-functions/math-functions#isProbablePrime).
+Для целочисленных типов большей разрядности (`Int128`, `UInt128`, `Int256`, `UInt256`) используйте [`isProbablePrime`](/ru/reference/functions/regular-functions/math-functions#isProbablePrime).
 
 **Синтаксис**
 
@@ -736,7 +736,7 @@ isPrime(n)
 
 **Аргументы**
 
-* `n` — беззнаковое целое число для проверки на простоту. [`UInt8`](/ru/reference/data-types/int-uint) or [`UInt16`](/ru/reference/data-types/int-uint) or [`UInt32`](/ru/reference/data-types/int-uint) or [`UInt64`](/ru/reference/data-types/int-uint)
+* `n` — целое число для проверки на простоту. [`Int8`](/ru/reference/data-types/int-uint) or [`Int16`](/ru/reference/data-types/int-uint) or [`Int32`](/ru/reference/data-types/int-uint) or [`Int64`](/ru/reference/data-types/int-uint) or [`UInt8`](/ru/reference/data-types/int-uint) or [`UInt16`](/ru/reference/data-types/int-uint) or [`UInt32`](/ru/reference/data-types/int-uint) or [`UInt64`](/ru/reference/data-types/int-uint)
 
 **Возвращаемое значение**
 
@@ -784,16 +784,36 @@ SELECT isPrime(18446744073709551615)
 0
 ```
 
+**Отрицательное число**
+
+```sql title=Query
+SELECT isPrime(-7)
+```
+
+```response title=Response
+0
+```
+
+**Результат вычитания (`Int64`)**
+
+```sql title=Query
+SELECT isPrime(toUInt64(10) - toUInt64(3))
+```
+
+```response title=Response
+1
+```
+
 ## isProbablePrime {#isProbablePrime}
 
 Добавленный в: v26.5.0
 
-Возвращает `1`, если аргумент, вероятно, является простым числом, и `0`, если он заведомо составное.
+Возвращает `1`, если аргумент, вероятно, является простым числом, и `0`, если он заведомо составное. Отрицательные числа не являются простыми.
 
-Для `UInt8`, `UInt16`, `UInt32` и `UInt64` результат точный и совпадает с
+Для целых чисел разрядностью от 8 до 64 бит результат точный и совпадает с
 [`isPrime`](/ru/reference/functions/regular-functions/math-functions#isPrime). Аргумент `rounds` игнорируется.
 
-Для `UInt128` и `UInt256` возвращаемое значение `1` носит вероятностный характер. Необязательный аргумент `rounds` задаёт,
+Для 128- и 256-битных целых чисел возвращаемое значение `1` носит вероятностный характер. Необязательный аргумент `rounds` задаёт,
 сколько раундов [Миллера—Рабина](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test) используется:
 чем больше раундов, тем ниже вероятность ложноположительного результата и тем дольше выполняется проверка. При равномерно случайных
 свидетелях вероятность ложноположительного результата для фиксированного составного числа ограничена величиной `4^(-rounds)`; значение по умолчанию `25`
@@ -812,8 +832,8 @@ isProbablePrime(n[, rounds])
 
 **Аргументы**
 
-* `n` — Беззнаковое целое число для проверки на простоту. [`UInt8`](/ru/reference/data-types/int-uint) или [`UInt16`](/ru/reference/data-types/int-uint) или [`UInt32`](/ru/reference/data-types/int-uint) или [`UInt64`](/ru/reference/data-types/int-uint) или [`UInt128`](/ru/reference/data-types/int-uint) или [`UInt256`](/ru/reference/data-types/int-uint)
-* `rounds` — Необязательная положительная целочисленная константа в диапазоне `[1, 256]`. Количество раундов Миллера—Рабина для `UInt128`/`UInt256` (для более узких типов игнорируется). Значение по умолчанию: `25`. [`UInt8`](/ru/reference/data-types/int-uint) или [`UInt16`](/ru/reference/data-types/int-uint) или [`UInt32`](/ru/reference/data-types/int-uint) или [`UInt64`](/ru/reference/data-types/int-uint)
+* `n` — Целое число для проверки на простоту. [`Int8`](/ru/reference/data-types/int-uint) или [`Int16`](/ru/reference/data-types/int-uint) или [`Int32`](/ru/reference/data-types/int-uint) или [`Int64`](/ru/reference/data-types/int-uint) или [`Int128`](/ru/reference/data-types/int-uint) или [`Int256`](/ru/reference/data-types/int-uint) или [`UInt8`](/ru/reference/data-types/int-uint) или [`UInt16`](/ru/reference/data-types/int-uint) или [`UInt32`](/ru/reference/data-types/int-uint) или [`UInt64`](/ru/reference/data-types/int-uint) или [`UInt128`](/ru/reference/data-types/int-uint) или [`UInt256`](/ru/reference/data-types/int-uint)
+* `rounds` — Необязательная положительная целочисленная константа в диапазоне `[1, 256]`. Количество раундов Миллера—Рабина для 128- и 256-битных целых чисел (для более узких типов игнорируется). Значение по умолчанию: `25`. [`UInt8`](/ru/reference/data-types/int-uint) или [`UInt16`](/ru/reference/data-types/int-uint) или [`UInt32`](/ru/reference/data-types/int-uint) или [`UInt64`](/ru/reference/data-types/int-uint)
 
 **Возвращаемое значение**
 
@@ -879,6 +899,16 @@ SELECT isProbablePrime(toUInt256('5789604461865809771178549250434395392663499233
 
 ```response title=Response
 1
+```
+
+**Отрицательное число**
+
+```sql title=Query
+SELECT isProbablePrime(-7)
+```
+
+```response title=Response
+0
 ```
 
 ## lgamma {#lgamma}
