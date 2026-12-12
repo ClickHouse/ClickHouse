@@ -21,6 +21,23 @@ namespace ErrorCodes
     extern const int TOO_MANY_ARGUMENTS_FOR_FUNCTION;
 }
 
+/// `mortonEncode128` and `hilbertEncode128` take integers of up to 64 bits, `Date`, `Date32`, `DateTime` and
+/// `DateTime64`. They encode each value as a 64-bit coordinate that sorts like the value. An unsigned value is
+/// its own coordinate, and a signed value has its sign bit flipped.
+inline bool isSpaceFillingCurve128Argument(const IDataType & type)
+{
+    WhichDataType which(type);
+    return which.isNativeInteger() || which.isDate() || which.isDate32() || which.isDateTime() || which.isDateTime64();
+}
+
+inline bool isSignedSpaceFillingCurve128Argument(const IDataType & type)
+{
+    WhichDataType which(type);
+    return which.isNativeInt() || which.isDate32() || which.isDateTime64();
+}
+
+inline constexpr UInt64 SPACE_FILLING_CURVE_128_SIGN_BIT = UInt64{1} << 63;
+
 /// A read-only view of a native unsigned integer column.
 /// `width` is loop-invariant, so the switch in `operator[]` is an inlined predicted jump, not a call.
 /// `fallback` is the only correct accessor for a column whose values are not a contiguous

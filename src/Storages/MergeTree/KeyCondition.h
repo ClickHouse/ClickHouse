@@ -1025,9 +1025,17 @@ private:
         String function_name;
         std::vector<SpaceFillingCurveArgument> arguments;
         SpaceFillingCurveType type{};
+        /// Whether the curve is `mortonEncode128` or `hilbertEncode128`, whose value is a `UInt128`.
+        bool is_128_bit = false;
     };
     using SpaceFillingCurveDescriptions = std::vector<SpaceFillingCurveDescription>;
     SpaceFillingCurveDescriptions key_space_filling_curves;
+
+    /// Returns whether the ranges of the curve arguments in `args_hyperrectangle` can and cannot hold for a
+    /// row whose curve value at key column `key_column` is in `key_range`. Returns `std::nullopt` if the
+    /// curve range can't be checked.
+    [[nodiscard]] std::optional<BoolMask> checkCurveInKeyRange(
+        size_t key_column, Range key_range, const Hyperrectangle & args_hyperrectangle) const;
 
     /// If true, this key condition is used only to validate single value
     /// ranges. It permits key_expr and constant of FunctionEquals to be

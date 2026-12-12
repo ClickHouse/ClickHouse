@@ -5,6 +5,7 @@
 #include <base/defines.h>
 #include <array>
 #include <set>
+#include <type_traits>
 
 
 /** Functions to analyze the Morton space-filling curve on ranges.
@@ -30,14 +31,11 @@
 namespace impl
 {
     /// After the most significant bit 1, set all subsequent less significant bits to 1 as well.
-    inline UInt64 toMask(UInt64 n)
+    template <typename T>
+    inline T toMask(T n)
     {
-        n |= n >> 1;
-        n |= n >> 2;
-        n |= n >> 4;
-        n |= n >> 8;
-        n |= n >> 16;
-        n |= n >> 32;
+        for (size_t shift = 1; shift < sizeof(T) * 8; shift <<= 1)
+            n |= n >> shift;
         return n;
     }
 }
@@ -54,9 +52,11 @@ namespace impl
   *
   * It means that if you have a binary space partition by powers of two,
   * every of the resulting intervals will fully occupy one of the levels of this partition.
+  *
+  * `T` isn't deduced, so integer literal arguments are `UInt64`.
   */
-template <typename F>
-void intervalBinaryPartition(UInt64 first, UInt64 last, F && callback)
+template <typename T = UInt64, typename F>
+void intervalBinaryPartition(std::type_identity_t<T> first, std::type_identity_t<T> last, F && callback)
 {
     /// first = 6:    00000110
     /// last = 13:    00001101
@@ -84,8 +84,8 @@ void intervalBinaryPartition(UInt64 first, UInt64 last, F && callback)
     /// mask:         00001111
     /// split = 15:   00001111
 
-    UInt64 diff = first ^ last;
-    UInt64 mask = impl::toMask(diff) >> 1;
+    T diff = first ^ last;
+    T mask = impl::toMask(diff) >> 1;
 
     /// The current interval represents a whole range with fixed prefix.
     if ((first & mask) == 0 && (last & mask) == mask)
@@ -95,14 +95,14 @@ void intervalBinaryPartition(UInt64 first, UInt64 last, F && callback)
         return;
     }
 
-    UInt64 split = first | mask;
+    T split = first | mask;
 
     chassert(split >= first);
     chassert(split <= last);
 
-    intervalBinaryPartition(first, split, callback);
+    intervalBinaryPartition<T>(first, split, callback);
     if (split < last)
-        intervalBinaryPartition(split + 1, last, callback);
+        intervalBinaryPartition<T>(split + 1, last, callback);
 }
 
 
@@ -140,21 +140,32 @@ void hyperrectangleBinaryPartition(
 
 
 /** Unpack an interval of Morton curve to hyperrectangles covered by it across N dimensions.
+  * The curve value `T` is `UInt64` or, for the 128-bit curves, `UInt128`. Each coordinate fits in 64 bits.
+  * `T` isn't deduced, so integer literal arguments are `UInt64`.
   */
-template <size_t N, typename F>
-void mortonIntervalToHyperrectangles(UInt64 first, UInt64 last, F && callback)
+template <size_t N, typename T = UInt64, typename F>
+void mortonIntervalToHyperrectangles(std::type_identity_t<T> first, std::type_identity_t<T> last, F && callback)
 {
-    intervalBinaryPartition(first, last, [&](UInt64 a, UInt64 b)
+    static_assert(sizeof(T) * 8 / N <= 64);
+
+    intervalBinaryPartition<T>(first, last, [&](T a, T b)
     {
         std::array<std::pair<UInt64, UInt64>, N> unpacked{};
 
-        for (size_t bit_idx = 0; bit_idx < 64; ++bit_idx)
+        /// Read the curve value in 64-bit words to avoid shifting a `UInt128` once per bit.
+        for (size_t word = 0; word < sizeof(T) / 8; ++word)
         {
-            size_t source_bit = 63 - bit_idx;
-            size_t result_bit = (63 - bit_idx) / N;
+            const auto a_word = static_cast<UInt64>(a >> (word * 64));
+            const auto b_word = static_cast<UInt64>(b >> (word * 64));
 
-            unpacked[source_bit % N].first |= ((a >> source_bit) & 1) << result_bit;
-            unpacked[source_bit % N].second |= ((b >> source_bit) & 1) << result_bit;
+            for (size_t bit_idx = 0; bit_idx < 64; ++bit_idx)
+            {
+                size_t source_bit = word * 64 + bit_idx;
+                size_t result_bit = source_bit / N;
+
+                unpacked[source_bit % N].first |= ((a_word >> bit_idx) & 1) << result_bit;
+                unpacked[source_bit % N].second |= ((b_word >> bit_idx) & 1) << result_bit;
+            }
         }
 
         callback(unpacked);
