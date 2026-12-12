@@ -25,6 +25,13 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeObject.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
+#include <Interpreters/convertFieldToType.h>
 #include <DataTypes/TypeTree.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDynamic.h>
@@ -566,8 +573,10 @@ private:
     /// are ordered as before `UUID2` was introduced: e.g. the numbers of different types in a `Dynamic` by their values,
     /// `NULL` first and `NaN` last at every level of nesting), except that the `UUID2` values nested in a `Dynamic` or a
     /// `JSON` keep the layout of `UUID2`, which orders them by their canonical bytes. The types of the values are not
-    /// needed: only `ColumnDynamic::get` changes the layout of `UUID2` values.
-    static Field getSortKey(const IColumn & column, size_t row)
+    /// needed outside of a `Dynamic`: only `ColumnDynamic::get` changes the layout of `UUID2` values. Inside a `Dynamic`,
+    /// `type` is the type of the value (null when it is not known), and the leaves are converted to their types, as
+    /// `ColumnDynamic::get` does, so e.g. a `Bool` stays a `Bool` instead of becoming a number.
+    static Field getSortKey(const IColumn & column, size_t row, const IDataType * type = nullptr)
     {
         /// Object, Dynamic and Variant values nest into each other to a depth that comes from the data.
         checkStackSize();
@@ -576,22 +585,28 @@ private:
         {
             if (column_nullable->isNullAt(row))
                 return Null();
-            return getSortKey(column_nullable->getNestedColumn(), row);
+            const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type);
+            return getSortKey(column_nullable->getNestedColumn(), row, nullable_type ? nullable_type->getNestedType().get() : nullptr);
         }
 
         if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
         {
             if (column_low_cardinality->isNullAt(row))
                 return Null();
-            return getSortKey(*column_low_cardinality->getDictionary().getNestedColumn(), column_low_cardinality->getIndexAt(row));
+            const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type);
+            const DataTypePtr dictionary_type = low_cardinality_type ? removeNullable(low_cardinality_type->getDictionaryType()) : nullptr;
+            return getSortKey(*column_low_cardinality->getDictionary().getNestedColumn(), column_low_cardinality->getIndexAt(row), dictionary_type.get());
         }
 
         if (const auto * column_tuple = typeid_cast<const ColumnTuple *>(&column))
         {
+            const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type);
+            if (tuple_type && tuple_type->getElements().size() != column_tuple->tupleSize())
+                tuple_type = nullptr;
             Tuple result;
             result.reserve(column_tuple->tupleSize());
             for (size_t i = 0; i < column_tuple->tupleSize(); ++i)
-                result.push_back(getSortKey(column_tuple->getColumn(i), row));
+                result.push_back(getSortKey(column_tuple->getColumn(i), row, tuple_type ? tuple_type->getElement(i).get() : nullptr));
             return result;
         }
 
@@ -599,16 +614,19 @@ private:
         {
             const size_t begin = column_array->getOffset(row);
             const size_t end = begin + column_array->getSize(row);
+            const auto * array_type = typeid_cast<const DataTypeArray *>(type);
+            const IDataType * nested_type = array_type ? array_type->getNestedType().get() : nullptr;
             Array result;
             result.reserve(end - begin);
             for (size_t i = begin; i < end; ++i)
-                result.push_back(getSortKey(column_array->getData(), i));
+                result.push_back(getSortKey(column_array->getData(), i, nested_type));
             return result;
         }
 
         if (const auto * column_map = typeid_cast<const ColumnMap *>(&column))
         {
-            const auto entries = getSortKey(column_map->getNestedColumn(), row);
+            const auto * map_type = typeid_cast<const DataTypeMap *>(type);
+            const auto entries = getSortKey(column_map->getNestedColumn(), row, map_type ? map_type->getNestedType().get() : nullptr);
             Map result;
             for (const auto & entry : entries.safeGet<Array>())
                 result.push_back(entry);
@@ -620,7 +638,10 @@ private:
             const auto discriminator = column_variant->globalDiscriminatorAt(row);
             if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
                 return Null();
-            return getSortKey(column_variant->getVariantByGlobalDiscriminator(discriminator), column_variant->offsetAt(row));
+            const auto * variant_type = typeid_cast<const DataTypeVariant *>(type);
+            const IDataType * alternative_type
+                = variant_type && discriminator < variant_type->getVariants().size() ? variant_type->getVariant(discriminator).get() : nullptr;
+            return getSortKey(column_variant->getVariantByGlobalDiscriminator(discriminator), column_variant->offsetAt(row), alternative_type);
         }
 
         if (const auto * column_dynamic = typeid_cast<const ColumnDynamic *>(&column))
@@ -632,27 +653,38 @@ private:
 
             if (discriminator != column_dynamic->getSharedVariantDiscriminator())
             {
-                if (!mayHaveUUID2(*column_dynamic->getTypeAt(row)))
+                const auto value_type = column_dynamic->getTypeAt(row);
+                if (!mayHaveUUID2(*value_type))
                     return column[row];
-                return getSortKey(variant_column.getVariantByGlobalDiscriminator(discriminator), variant_column.offsetAt(row));
+                return getSortKey(variant_column.getVariantByGlobalDiscriminator(discriminator), variant_column.offsetAt(row), value_type.get());
             }
 
             /// The value in the shared variant is serialized together with its type.
             ReadBufferFromMemory buf(column_dynamic->getSharedVariant().getDataAt(variant_column.offsetAt(row)));
-            const auto type = decodeDataType(buf);
-            if (!mayHaveUUID2(*type))
+            const auto value_type = decodeDataType(buf);
+            if (!mayHaveUUID2(*value_type))
                 return column[row];
-            auto value = type->createColumn();
-            type->getDefaultSerialization()->deserializeBinary(*value, buf, getDefaultFormatSettings());
-            return getSortKey(*value, 0);
+            auto value = value_type->createColumn();
+            value_type->getDefaultSerialization()->deserializeBinary(*value, buf, getDefaultFormatSettings());
+            return getSortKey(*value, 0, value_type.get());
         }
 
         if (const auto * column_object = typeid_cast<const ColumnObject *>(&column))
         {
             /// The same paths as in `ColumnObject::operator[]`.
+            const auto * object_type = typeid_cast<const DataTypeObject *>(type);
             Object result;
             for (const auto & [path, path_column] : column_object->getTypedPaths())
-                result[path] = getSortKey(*path_column, row);
+            {
+                const IDataType * path_type = nullptr;
+                if (object_type)
+                {
+                    const auto & typed_path_types = object_type->getTypedPaths();
+                    if (const auto it = typed_path_types.find(path); it != typed_path_types.end())
+                        path_type = it->second.get();
+                }
+                result[path] = getSortKey(*path_column, row, path_type);
+            }
             for (const auto & [path, path_column] : column_object->getDynamicPathsPtrs())
             {
                 if (!path_column->isNullAt(row))
@@ -674,7 +706,11 @@ private:
             return result;
         }
 
-        return column[row];
+        Field result = column[row];
+        /// As in `getColumnFieldInUUIDLayout`, except that `UUID2` values keep their layout.
+        if (type && !result.isNull() && !WhichDataType(*type).isUUID2())
+            result = convertFieldToType(result, *type);
+        return result;
     }
 
     /// Returns the number of the first values in ascending order, which are the first in `permutation`.
