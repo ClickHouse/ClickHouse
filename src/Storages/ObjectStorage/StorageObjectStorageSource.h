@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <future>
 #include <mutex>
 #include <optional>
@@ -100,6 +101,17 @@ public:
     class KeysIterator;
     class ArchiveIterator;
 
+    /// What the sources that take the files of one iterator share.
+    struct FileClaims
+    {
+        explicit FileClaims(size_t num_sources_) : num_sources(num_sources_) {}
+
+        const size_t num_sources;
+        /// The number of files that the sources have taken from the iterator.
+        std::atomic<size_t> files_taken{0};
+    };
+    using FileClaimsPtr = std::shared_ptr<FileClaims>;
+
     StorageObjectStorageSource(
         const StorageID & storage_id_,
         String name_,
@@ -119,7 +131,10 @@ public:
         ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_ = nullptr,
         /// When set, the reader pool is shared with the other sources of this read instead of
         /// private to this one. A shared pool must outlive every source using it.
-        std::shared_ptr<ThreadPool> shared_create_reader_pool_ = nullptr);
+        std::shared_ptr<ThreadPool> shared_create_reader_pool_ = nullptr,
+        /// When set, the source leaves the first files of the iterator to the sources that have
+        /// no file yet, see `canCreateNextReaderAhead`.
+        FileClaimsPtr file_claims_ = nullptr);
 
     ~StorageObjectStorageSource() override;
 
@@ -203,6 +218,7 @@ protected:
     const bool owns_create_reader_pool;
 
     std::shared_ptr<IObjectIterator> file_iterator;
+    const FileClaimsPtr file_claims;
     SchemaCache & schema_cache;
     bool initialized = false;
     size_t total_rows_in_file = 0;
@@ -287,6 +303,15 @@ protected:
     void writePendingTopKQueryConditionCacheEntries();
 
     std::future<ReaderHolder> createReaderAsync();
+
+    /// The reader of the next file is created ahead, while the source reads the current file, which
+    /// takes that file from the iterator. A source that does it as soon as it has its first file can
+    /// leave a source that starts a moment later without a file, and then it reads two files while
+    /// the other one reads nothing. So a source creates the next reader ahead only after the sources
+    /// have taken as many files as there are sources: until then a file goes only to a source that
+    /// has nothing to read. A source that never starts delays it by at most that many files.
+    bool canCreateNextReaderAhead() const;
+    void createNextReaderAheadIfAllowed();
 
     void addNumRowsToCache(const ObjectInfo & object_info, size_t num_rows);
     /// Add the number of rows of the object recorded in the table metadata (e.g. `record_count` of an

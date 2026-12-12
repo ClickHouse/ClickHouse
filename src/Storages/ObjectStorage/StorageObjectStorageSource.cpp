@@ -833,7 +833,8 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     bool count_in_one_chunk_,
     LazyObjectStorageFileRegistryPtr lazy_row_index_registry_,
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_,
-    std::shared_ptr<ThreadPool> shared_create_reader_pool_)
+    std::shared_ptr<ThreadPool> shared_create_reader_pool_,
+    FileClaimsPtr file_claims_)
     : ISource(std::make_shared<const Block>(info.source_header), false)
     , storage_id(storage_id_)
     , name(std::move(name_))
@@ -859,6 +860,7 @@ StorageObjectStorageSource::StorageObjectStorageSource(
                   1 /* max_threads */))
     , owns_create_reader_pool(shared_create_reader_pool_ == nullptr)
     , file_iterator(file_iterator_)
+    , file_claims(std::move(file_claims_))
     , schema_cache(StorageObjectStorage::getSchemaCache(context_, configuration->getTypeName()))
     , create_reader_scheduler(threadPoolCallbackRunnerUnsafe<ReaderHolder>(*create_reader_pool, ThreadName::READER_POOL))
     , lazy_row_index_registry(std::move(lazy_row_index_registry_))
@@ -1489,9 +1491,27 @@ void StorageObjectStorageSource::lazyInitialize()
     {
         ++total_files_read;
         addTotalRowsApproxFromMetadata(*reader.getObjectInfo());
-        reader_future = createReaderAsync();
+        createNextReaderAheadIfAllowed();
     }
     initialized = true;
+}
+
+bool StorageObjectStorageSource::canCreateNextReaderAhead() const
+{
+    return !file_claims || file_claims->files_taken.load(std::memory_order_relaxed) >= file_claims->num_sources;
+}
+
+void StorageObjectStorageSource::createNextReaderAheadIfAllowed()
+{
+    if (reader_future.valid() || !canCreateNextReaderAhead())
+        return;
+
+    /// Even if task is finished the thread may be not freed in pool.
+    /// So wait until it will be freed before scheduling a new task.
+    /// Skipped for a shared pool: that would serialize the other sources using it.
+    if (owns_create_reader_pool)
+        create_reader_pool->wait();
+    reader_future = createReaderAsync();
 }
 
 void StorageObjectStorageSource::onFinish()
@@ -1511,6 +1531,8 @@ Chunk StorageObjectStorageSource::generate()
                 reader.cancel();
             break;
         }
+
+        createNextReaderAheadIfAllowed();
 
         Chunk chunk;
         if (reader.pull(chunk))
@@ -1799,10 +1821,15 @@ Chunk StorageObjectStorageSource::generate()
 
         total_rows_in_file = 0;
 
-        chassert(reader_future.valid());
+        if (reader_future.valid())
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ObjectStorageReaderWaitMicroseconds);
             reader = reader_future.get();
+        }
+        else
+        {
+            /// The next reader was not created ahead, see `canCreateNextReaderAhead`.
+            reader = createReader();
         }
         current_file_index.reset();
 
@@ -1811,13 +1838,7 @@ Chunk StorageObjectStorageSource::generate()
 
         ++total_files_read;
         addTotalRowsApproxFromMetadata(*reader.getObjectInfo());
-
-        /// Even if task is finished the thread may be not freed in pool.
-        /// So wait until it will be freed before scheduling a new task.
-        /// Skipped for a shared pool: that would serialize the other sources using it.
-        if (owns_create_reader_pool)
-            create_reader_pool->wait();
-        reader_future = createReaderAsync();
+        createNextReaderAheadIfAllowed();
     }
 
     return {};
@@ -1859,7 +1880,7 @@ void StorageObjectStorageSource::addNumRowsToCache(const ObjectInfo & object_inf
 
 StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReader(bool prefetch_input_format)
 {
-    return createReader(
+    auto result = createReader(
         0,
         storage_id,
         query_condition_cache_table_id,
@@ -1878,6 +1899,10 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         count_in_one_chunk,
         top_k_query_condition_cache_key,
         prefetch_input_format);
+
+    if (result && file_claims)
+        file_claims->files_taken.fetch_add(1, std::memory_order_relaxed);
+    return result;
 }
 
 StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReader(
