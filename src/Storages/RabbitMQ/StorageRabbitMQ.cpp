@@ -459,7 +459,7 @@ void StorageRabbitMQ::initRabbitMQ()
 
     if (use_user_setup)
     {
-        queues.emplace_back(queue_base);
+        queues = {queue_base};
     }
     else
     {
@@ -469,6 +469,9 @@ void StorageRabbitMQ::initRabbitMQ()
         /// Main exchange -> Bridge exchange -> ( Sharding exchange ) -> Queues -> Consumers
 
         bindExchange(setup_connection.get());
+
+        /// A failed attempt is retried and declares every queue again; until then `DROP TABLE` deletes the ones it declared.
+        queues.clear();
         for (const auto i : collections::range(0, num_queues))
             bindQueue(i + 1, setup_connection.get());
 
