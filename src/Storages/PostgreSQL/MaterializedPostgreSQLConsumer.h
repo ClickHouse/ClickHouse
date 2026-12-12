@@ -119,7 +119,14 @@ private:
 
     void updateLsn();
 
-    String advanceLSN(std::shared_ptr<pqxx::nontransaction> ntx);
+    String advanceLSN(std::shared_ptr<pqxx::nontransaction> ntx, const String & target_lsn);
+
+    /// Returns the flushed WAL position if the replication slot can be moved there after an empty batch, otherwise nullopt.
+    /// WAL flush position, read before the peek so it never lies past the decoded WAL.
+    std::optional<String> getWalFlushLSN(std::shared_ptr<pqxx::nontransaction> ntx);
+    /// True when no other session holds a transaction id and no prepared transaction exists, so the slot may
+    /// move up to a flush position read before the peek without skipping their changes.
+    bool canAdvanceSlot(std::shared_ptr<pqxx::nontransaction> ntx);
 
     void processReplicationMessage(const char * replication_message, size_t size);
 
