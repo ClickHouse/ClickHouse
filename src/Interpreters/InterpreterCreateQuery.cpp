@@ -41,6 +41,9 @@
 #include <Core/ServerSettings.h>
 #include <Core/UUID.h>
 
+#include <Disks/IDisk.h>
+#include <Disks/IVolume.h>
+
 #include <IO/WriteHelpers.h>
 
 #include <Parsers/ASTAsterisk.h>
@@ -2784,6 +2787,23 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     {
         chassert(!ddl_guard);
 
+        /// `ATTACH TABLE ... FROM '/path'` resolves `data_path` through `fs::exists`
+        /// and copies the attached data via local-filesystem APIs in the storage
+        /// engine that opens it. With `user_files_policy` configured on a non-local
+        /// disk (e.g. `s3_plain`), those local APIs cannot reach the disk root.
+        /// Reject up front instead of silently producing wrong results.
+        if (auto user_files_volume = getContext()->getUserFilesVolume())
+        {
+            for (const auto & disk : user_files_volume->getDisks())
+            {
+                if (!isPlainLocalDisk(*disk))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                    "ATTACH TABLE ... FROM is not supported "
+                                    "with non-plain-local `user_files_policy` disks (disk `{}` is not a plain local filesystem disk)",
+                                    disk->getName());
+            }
+        }
+
         fs::path user_files = pathFromString(getContext()->getUserFilesPath()).lexically_normal();
         fs::path root_path = pathFromString(getContext()->getPath()).lexically_normal();
         fs::path attach_from_path = pathFromString(create.attach_from_path);
@@ -2794,9 +2814,10 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
             fs::path data_path = attach_from_path.lexically_normal();
             if (data_path.is_relative())
                 data_path = (user_files / data_path).lexically_normal();
-            if (check_user_files && !fileOrSymlinkPathStartsWith(pathToGenericString(data_path), pathToGenericString(user_files)))
+
+            if (check_user_files && !getContext()->isUserFilesPath(pathToGenericString(data_path)))
                 throw Exception(ErrorCodes::PATH_ACCESS_DENIED,
-                                "Data directory {} must be inside {} to attach it", pathToGenericString(data_path), pathToGenericString(user_files));
+                                "Data directory {} must be inside user files path to attach it", pathToGenericString(data_path));
 
             /// Data path must be relative to root_path
             create.attach_from_path = pathToGenericString(fs::relative(data_path, root_path) / "");
@@ -2804,9 +2825,9 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         else
         {
             fs::path data_path = (root_path / attach_from_path).lexically_normal();
-            if (check_user_files && !fileOrSymlinkPathStartsWith(pathToGenericString(data_path), pathToGenericString(user_files)))
+            if (check_user_files && !getContext()->isUserFilesPath(pathToGenericString(data_path)))
                 throw Exception(ErrorCodes::PATH_ACCESS_DENIED,
-                                "Data directory {} must be inside {} to attach it", pathToGenericString(data_path), pathToGenericString(user_files));
+                                "Data directory {} must be inside user files path to attach it", pathToGenericString(data_path));
         }
     }
     else if (create.attach && !create.attach_short_syntax && !getContext()->isDDLOrOnClusterInternal())

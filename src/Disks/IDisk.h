@@ -719,7 +719,6 @@ inline String directoryPath(const String & path)
     return pathToGenericString(pathFromString(path).parent_path() / "");
 }
 
-
 }
 
 template <>

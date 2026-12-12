@@ -37,6 +37,8 @@
 #include <Dictionaries/DictionarySourceHelpers.h>
 #include <Dictionaries/DictionaryStructure.h>
 
+#include <Disks/IDisk.h>
+#include <Disks/IVolume.h>
 #include <Interpreters/Context.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 
@@ -59,6 +61,7 @@ namespace ErrorCodes
     extern const int CANNOT_OPEN_FILE;
     extern const int CANNOT_PARSE_YAML;
     extern const int INVALID_CONFIG_PARAMETER;
+    extern const int PATH_ACCESS_DENIED;
 }
 
 void registerDictionarySourceYAMLRegExpTree(DictionarySourceFactory & factory);
@@ -358,13 +361,53 @@ static Block parseYAMLAsRegExpTree(const YAML::Node & node, const String & key_n
 }
 
 YAMLRegExpTreeDictionarySource::YAMLRegExpTreeDictionarySource(
-    const String & filepath_, const DictionaryStructure & dict_struct, ContextPtr context_, bool created_from_ddl)
-    : filepath(filepath_), structure(dict_struct), context(context_), logger(getLogger(kYAMLRegExpTreeDictionarySource))
+    const String & filepath_, const DictionaryStructure & dict_struct, ContextPtr context_, bool created_from_ddl_)
+    : filepath(filepath_), structure(dict_struct), context(context_), created_from_ddl(created_from_ddl_), logger(getLogger(kYAMLRegExpTreeDictionarySource))
 {
     key_name = (*structure.key)[0].name;
 
-    if (created_from_ddl && context->getApplicationType() != Context::ApplicationType::LOCAL)
-        checkDictionarySourcePathIsInsideUserFiles(filepath_, context->getUserFilesPath());
+    /// DDL-created dictionaries are required to live under `user_files_path`.
+    /// `loadAll` reads them via `YAML::LoadFile`, which only works on the local
+    /// filesystem. With `user_files_policy` on a non-local disk (for example
+    /// `s3_plain`), the configured user-files roots are not reachable through local
+    /// APIs, so a DDL-created dictionary cannot work. Reject up front instead of
+    /// failing later with an opaque local I/O error.
+    ///
+    /// XML-config dictionaries (`created_from_ddl == false`) are not constrained to
+    /// `user_files_path` and may point at arbitrary local files, so they are not
+    /// affected by `user_files_policy` and must not be rejected here.
+    if (created_from_ddl)
+    {
+        if (auto user_files_volume = context->getUserFilesVolume())
+        {
+            for (const auto & disk : user_files_volume->getDisks())
+            {
+                if (!isPlainLocalDisk(*disk))
+                    throw Exception(ErrorCodes::PATH_ACCESS_DENIED,
+                                    "Dictionary source `{}` is not supported "
+                                    "with non-plain-local `user_files_policy` disks (disk `{}` is not a plain local filesystem disk)",
+                                    kYAMLRegExpTree, disk->getName());
+            }
+        }
+
+        checkFilePath();
+    }
+}
+
+void YAMLRegExpTreeDictionarySource::checkFilePath() const
+{
+    /// `clickhouse-local` reads any path, like the `file` table function.
+    if (!created_from_ddl || context->getApplicationType() == Context::ApplicationType::LOCAL)
+        return;
+
+    /// With `user_files_policy` the path is fully canonicalized, which also resolves a `..`.
+    if (context->getUserFilesVolume())
+    {
+        if (!context->isUserFilesPath(filepath))
+            throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "File {} is not inside user files path", filepath);
+    }
+    else
+        checkDictionarySourcePathIsInsideUserFiles(filepath, context->getUserFilesPath());
 }
 
 YAMLRegExpTreeDictionarySource::YAMLRegExpTreeDictionarySource(const YAMLRegExpTreeDictionarySource & other)
@@ -372,6 +415,7 @@ YAMLRegExpTreeDictionarySource::YAMLRegExpTreeDictionarySource(const YAMLRegExpT
     , key_name(other.key_name)
     , structure(other.structure)
     , context(Context::createCopy(other.context))
+    , created_from_ddl(other.created_from_ddl)
     , logger(other.logger)
     , last_modification(other.last_modification)
 {
@@ -380,6 +424,7 @@ YAMLRegExpTreeDictionarySource::YAMLRegExpTreeDictionarySource(const YAMLRegExpT
 BlockIO YAMLRegExpTreeDictionarySource::loadAll()
 {
     LOG_INFO(logger, "Loading regexp tree from yaml '{}'", filepath);
+    /// Also checks the path, see `checkFilePath`.
     last_modification = getLastModification();
 
     const auto node = loadYAML(filepath);
@@ -406,6 +451,7 @@ String YAMLRegExpTreeDictionarySource::toString() const
 
 Poco::Timestamp YAMLRegExpTreeDictionarySource::getLastModification() const
 {
+    checkFilePath();
     return FS::getModificationTimestamp(filepath);
 }
 
