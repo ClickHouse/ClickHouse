@@ -14,7 +14,10 @@
 #include <Columns/validateColumnType.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <unordered_set>
 #include <Functions/IFunction.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
@@ -25,6 +28,8 @@
 #include <base/scope_guard.h>
 #include <base/sort.h>
 #include <Common/JSONBuilder.h>
+#include <Common/Stopwatch.h>
+#include <Common/logger_useful.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Storages/ColumnSize.h>
 
@@ -41,6 +46,7 @@ namespace ProfileEvents
 {
     extern const Event FunctionExecute;
     extern const Event CompiledFunctionExecute;
+    extern const Event AdaptiveShortCircuitEagerExecutions;
 }
 
 namespace DB
@@ -173,7 +179,8 @@ static DataTypesWithConstInfo getDataTypesWithConstInfoFromNodes(const ActionsDA
     for (const auto & child : nodes)
     {
         bool is_const = child->column != nullptr;
-        types.push_back({child->result_type, is_const});
+        /// The value of a constant is needed by `canThrowIfKnown` of some functions, for example to check the pattern of `LIKE`.
+        types.push_back({child->result_type, is_const, typeid_cast<const ColumnConst *>(child->column.get())});
     }
     return types;
 }
@@ -527,6 +534,76 @@ static bool canBeExecutedOnMoreRows(
     return res;
 }
 
+/// Can the short-circuit function be executed on any values of its arguments without an exception? `and` and `or` cannot
+/// throw (`canThrow`). The functions that select one of their arguments (`if`, `multiIf`, `coalesce`, `ifNull`, `CASE`)
+/// do not promise it in general, because they convert the selected arguments to their common type, which can throw
+/// (for example, `Decimal` overflow), but when all the arguments and the result are native numbers, they only compare
+/// and select numbers (or skip `NULL` literals), and widening a native number to another one cannot throw.
+static bool shortCircuitParentAcceptsAnyArgumentValues(const ActionsDAG::Node * parent)
+{
+    if (!parent->function_base->canThrow(getDataTypesWithConstInfoFromNodes(parent->children)))
+        return true;
+
+    static const std::unordered_set<std::string_view> selecting_functions = {"if", "multiIf", "coalesce", "ifNull", "caseWithExpression"};
+    if (!selecting_functions.contains(parent->function_base->getName()))
+        return false;
+
+    /// A `NULL` literal (`Nullable(Nothing)`) is skipped by `coalesce` and has nothing to convert.
+    auto is_native_number = [](const DataTypePtr & type)
+    {
+        const auto nested = removeNullable(recursiveRemoveLowCardinality(type));
+        return isNativeNumber(nested) || isNothing(nested);
+    };
+    return is_native_number(parent->result_type)
+        && std::ranges::all_of(parent->children, [&](const auto * child) { return is_native_number(child->result_type); });
+}
+
+/// Does a short-circuit function that takes the node as an argument (directly or through aliases) forbid switching the
+/// node to eager execution? The short-circuit function then sees all the rows of the argument, so:
+/// - It must not throw for any values of its arguments (see `shortCircuitParentAcceptsAnyArgumentValues`). With the lazy
+///   execution, it sees valid default values instead of the values of the rows that the short circuit excludes; executed
+///   eagerly, the argument provides the real values of these rows, and, for example, the conversion of the branches of
+///   `if` to their common type can throw on them (`Decimal` overflow).
+/// - It executes its eager arguments first, so the lazy arguments preceding the node would be executed only on the rows
+///   that passed the node, although they precede it in the query: a stateful or non-deterministic one would see other
+///   rows, and a throwing one could skip the row it throws on. So all of them must be executable on another set of rows
+///   with no difference but the time (`canBeExecutedOnMoreRows`, the property of the arguments that
+///   `orderArgumentsByStatistics` may move). The arguments that follow the node are executed on the same rows either
+///   way: those passed by all preceding arguments.
+static bool shortCircuitParentForbidsEagerExecution(
+    const ActionsDAG::Node * node,
+    const ActionsDAGReverseInfo & reverse_info,
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes,
+    std::unordered_map<const ActionsDAG::Node *, bool> & can_be_executed_on_more_rows_cache)
+{
+    for (const auto * parent : reverse_info.nodes_info[reverse_info.reverse_index.at(node)].parents)
+    {
+        if (parent->type == ActionsDAG::ActionType::ALIAS)
+        {
+            if (shortCircuitParentForbidsEagerExecution(parent, reverse_info, lazy_executed_nodes, can_be_executed_on_more_rows_cache))
+                return true;
+            continue;
+        }
+
+        IFunctionBase::ShortCircuitSettings short_circuit_settings;
+        if (parent->type != ActionsDAG::ActionType::FUNCTION
+            || !parent->function_base->isShortCircuit(short_circuit_settings, parent->children.size()))
+            continue;
+
+        if (!shortCircuitParentAcceptsAnyArgumentValues(parent))
+            return true;
+
+        for (const auto * argument : parent->children)
+        {
+            if (argument == node)
+                break;
+            if (!canBeExecutedOnMoreRows(argument, lazy_executed_nodes, can_be_executed_on_more_rows_cache))
+                return true;
+        }
+    }
+    return false;
+}
+
 /** Find the lazily executed arguments of short-circuit functions with commutative arguments (`and`, `or`) that can be
   * executed before the arguments that precede them. Such an argument is executed on more rows than in the original
   * order, so it is allowed only if this changes nothing but the time, see `canBeExecutedOnMoreRows`.
@@ -589,6 +666,7 @@ void ExpressionActions::linearizeActions(
         data.push_back({.node = &node});
 
     std::unordered_map<const Node *, bool> has_order_sensitive_functions_cache;
+    std::unordered_map<const Node *, bool> can_be_executed_on_more_rows_cache;
 
     /// There are independent queues for arrayJoin and other actions.
     /// We delay creation of arrayJoin as long as we can, so that they will be executed closer to end.
@@ -604,6 +682,7 @@ void ExpressionActions::linearizeActions(
     /// Every argument will have fixed position in columns list.
     /// If argument is removed, it's position may be reused by other action.
     std::stack<size_t> free_positions;
+    std::unordered_map<const Node *, size_t> node_to_action_pos;
 
     while (!ready_nodes.empty() || !ready_array_joins.empty())
     {
@@ -643,6 +722,7 @@ void ExpressionActions::linearizeActions(
             ExpressionActions::Argument argument;
             argument.pos = arg.position;
             argument.needed_later = arg_info.used_in_result || arg.num_created_parents != arg_info.parents.size();
+            argument.actions_pos = node_to_action_pos.at(arg.node);
 
             if (!argument.needed_later)
                 free_positions.push(argument.pos);
@@ -664,7 +744,14 @@ void ExpressionActions::linearizeActions(
             arguments.emplace_back(argument);
         }
 
-        auto & action = actions.emplace_back(Action{node, arguments, free_position, lazy_executed_nodes.contains(node)});
+        node_to_action_pos[node] = actions.size();
+        auto & action = actions.emplace_back(Action{node, arguments, free_position, lazy_executed_nodes.contains(node), false, {}});
+        /// `can_be_executed_eagerly` is only used by AdaptiveExpressionActions, so do not pay for it when the adaptive mode
+        /// is disabled. The cache is shared by all nodes, so every node is checked once, even if it is shared by many parents.
+        action.can_be_executed_eagerly = settings.enable_adaptive_short_circuit_lazy_execution
+            && canBeExecutedOnMoreRows(node, lazy_executed_nodes, can_be_executed_on_more_rows_cache)
+            && !(action.is_lazy_executed
+                 && shortCircuitParentForbidsEagerExecution(node, reverse_info, lazy_executed_nodes, can_be_executed_on_more_rows_cache));
         if (reorderable_short_circuit_arguments.contains(node))
             action.short_circuit_argument_statistics = std::make_shared<ShortCircuitArgumentStatistics>();
         if (auto it = short_circuit_eager_arguments.find(node); it != short_circuit_eager_arguments.end())
@@ -714,6 +801,19 @@ void ExpressionActions::linearizeActions(
         actions[cur.position].arguments.front().pos = pos;
         required_columns.push_back({input->result_name, input->result_type});
         input_positions[input->result_name].emplace_back(pos);
+    }
+
+    for (size_t i = 0; i < actions.size(); ++i)
+        for (const auto & argument : actions[i].arguments)
+            actions[argument.actions_pos].parents_actions_pos.push_back(i);
+
+    /// An action can be used more than once by the same parent. Keep only one edge here, because adaptive
+    /// profiling propagates an eagerly executed descendant's cost to every ancestor.
+    for (auto & action : actions)
+    {
+        auto & parents = action.parents_actions_pos;
+        std::sort(parents.begin(), parents.end());
+        parents.erase(std::unique(parents.begin(), parents.end()), parents.end());
     }
 }
 
@@ -842,26 +942,6 @@ void ExpressionActions::checkLimits(const ColumnsWithTypeAndName & columns) cons
     }
 }
 
-namespace
-{
-    /// This struct stores context needed to execute actions.
-    ///
-    /// Execution model is following:
-    ///   * execution is performed over list of columns (with fixed size = ExpressionActions::num_columns)
-    ///   * every argument has fixed position in columns list, every action has fixed position for result
-    ///   * if argument is not needed anymore (Argument::needed_later == false), it is removed from list
-    ///   * argument for INPUT is in inputs[inputs_pos[argument.pos]]
-    ///
-    /// Columns on positions `ExpressionActions::result_positions` are inserted back into block.
-    struct ExecutionContext
-    {
-        ColumnsWithTypeAndName & inputs;
-        ColumnsWithTypeAndName columns = {};
-        VectorWithMemoryTracking<ssize_t> inputs_pos = {};
-        size_t num_rows = 0;
-    };
-}
-
 static void replicateColumns(ColumnsWithTypeAndName & columns, IColumn::OffsetsView offsets)
 {
     for (auto & column : columns)
@@ -884,8 +964,21 @@ static void replicateColumnsLazily(ColumnsWithTypeAndName & columns, IColumn::Of
 }
 
 
-static void executeAction(const ExpressionActions::Action & action, ExecutionContext & execution_context, bool dry_run, bool allow_duplicates_in_input, bool enable_lazy_columns_replication)
+ColumnPtr ExpressionActions::executeFunction(
+    size_t action_index,
+    ColumnsWithTypeAndName & arguments,
+    const DataTypePtr & result_type,
+    size_t num_rows,
+    bool dry_run) const
 {
+    return actions[action_index].node->function->execute(arguments, result_type, num_rows, dry_run);
+}
+
+void ExpressionActions::executeAction(
+    size_t action_index, ExecutionContext & execution_context, bool dry_run, bool allow_duplicates_in_input) const
+{
+    const auto & action = actions[action_index];
+    const bool enable_lazy_columns_replication = settings.enable_lazy_columns_replication;
     auto & inputs = execution_context.inputs;
     auto & columns = execution_context.columns;
     auto & num_rows = execution_context.num_rows;
@@ -930,7 +1023,9 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
                     arguments[i] = columns[action.arguments[i].pos];
             }
 
-            if (action.is_lazy_executed)
+            if (shouldExecuteLazily(action_index))
+            {
+                onLazyExecution(action_index, num_rows, dry_run);
                 res_column.column = ColumnFunction::create(
                     num_rows,
                     action.node->function_base,
@@ -942,13 +1037,14 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
                     action.short_circuit_argument_statistics,
                     action.short_circuit_eager_argument,
                     action.is_shared_lazy_executed ? action.node : nullptr);
+            }
             else
             {
                 ProfileEvents::increment(ProfileEvents::FunctionExecute);
                 if (action.node->is_function_compiled)
                     ProfileEvents::increment(ProfileEvents::CompiledFunctionExecute);
 
-                res_column.column = action.node->function->execute(arguments, res_column.type, num_rows, dry_run);
+                res_column.column = executeFunction(action_index, arguments, res_column.type, num_rows, dry_run);
                 if (!columnMatchesType(*res_column.column, *res_column.type))
                 {
                     throw Exception(
@@ -1085,6 +1181,10 @@ void ExpressionActions::execute(
         query_cancellation_check_enabled = true;
     SCOPE_EXIT({ if (reset_query_cancellation_check) query_cancellation_check_enabled = false; });
 
+    /// Row-multiplying actions (`ARRAY JOIN`) change `execution_context.num_rows` in place, so the final
+    /// value is not the size of the block the actions were executed on. Remember the input size for profiling.
+    const size_t input_num_rows = num_rows;
+
     ExecutionContext execution_context
     {
         .inputs = block.data,
@@ -1113,16 +1213,16 @@ void ExpressionActions::execute(
 
     execution_context.columns.resize(num_columns);
 
-    for (const auto & action : actions)
+    for (size_t action_index = 0; action_index < actions.size(); ++action_index)
     {
         try
         {
-            executeAction(action, execution_context, dry_run, allow_duplicates_in_input, settings.enable_lazy_columns_replication);
+            executeAction(action_index, execution_context, dry_run, allow_duplicates_in_input);
             checkLimits(execution_context.columns);
         }
         catch (Exception & e)
         {
-            e.addMessage(fmt::format("while executing '{}'", action.toString()));
+            e.addMessage(fmt::format("while executing '{}'", actions[action_index].toString()));
             throw;
         }
 
@@ -1181,6 +1281,7 @@ void ExpressionActions::execute(
     block.swap(res);
 
     num_rows = execution_context.num_rows;
+    finalizeBlockExecution(input_num_rows, dry_run);
 }
 
 VectorWithMemoryTracking<ssize_t> ExpressionActions::getInputPositions(const Block & header) const
@@ -1233,6 +1334,9 @@ Columns ExpressionActions::executeOnColumns(
         inputs.emplace_back(std::move(columns[i]), structure.type, structure.name);
     }
 
+    /// See the note in the `Block`-based `execute` above: keep the pre-`ARRAY JOIN` size for profiling.
+    const size_t input_num_rows = num_rows;
+
     ExecutionContext execution_context
     {
         .inputs = inputs,
@@ -1242,16 +1346,16 @@ Columns ExpressionActions::executeOnColumns(
     execution_context.inputs_pos = input_positions_for_header;
     execution_context.columns.resize(num_columns);
 
-    for (const auto & action : actions)
+    for (size_t action_index = 0; action_index < actions.size(); ++action_index)
     {
         try
         {
-            executeAction(action, execution_context, dry_run, /*allow_duplicates_in_input=*/false, settings.enable_lazy_columns_replication);
+            executeAction(action_index, execution_context, dry_run, /*allow_duplicates_in_input=*/false);
             checkLimits(execution_context.columns);
         }
         catch (Exception & e)
         {
-            e.addMessage(fmt::format("while executing '{}'", action.toString()));
+            e.addMessage(fmt::format("while executing '{}'", actions[action_index].toString()));
             throw;
         }
 
@@ -1293,6 +1397,7 @@ Columns ExpressionActions::executeOnColumns(
     }
 
     num_rows = execution_context.num_rows;
+    finalizeBlockExecution(input_num_rows, dry_run);
     return res;
 }
 
@@ -1466,6 +1571,432 @@ JSONBuilder::ItemPtr ExpressionActions::toTree() const
     map->add("Positions", std::move(positions_array));
 
     return map;
+}
+
+
+ExpressionActionsPtr ExpressionActions::create(
+    ActionsDAG actions_dag_,
+    const ExpressionActionsSettings & settings_,
+    bool project_inputs_,
+    std::shared_ptr<const ActionsDAG> * uncompiled_actions_dag)
+{
+    ExpressionActions actions(std::move(actions_dag_), settings_, project_inputs_, uncompiled_actions_dag);
+    /// `can_be_executed_eagerly` is computed only when the adaptive mode is enabled, so this is false otherwise. Without such
+    /// an action the adaptive instance can never change the schedule, and profiling the functions would be a pure loss.
+    if (actions.hasSwitchableLazyActions())
+        return std::make_shared<AdaptiveExpressionActions>(std::move(actions));
+
+    return std::make_shared<ExpressionActions>(std::move(actions));
+}
+
+bool ExpressionActions::hasSwitchableLazyActions() const
+{
+    return std::ranges::any_of(actions, [](const Action & action) { return action.is_lazy_executed && action.can_be_executed_eagerly; });
+}
+
+
+ExpressionActionsPool::ExpressionActionsPool(ExpressionActionsPtr prototype_)
+    : prototype(std::move(prototype_))
+    , is_adaptive(prototype && prototype->isAdaptive())
+{
+}
+
+ExpressionActionsPool::Lease ExpressionActionsPool::acquire() const
+{
+    /// A plain instance is stateless, so it can be shared by every caller.
+    if (!is_adaptive)
+        return Lease(nullptr, prototype);
+
+    {
+        std::lock_guard lock(mutex);
+        if (!free_instances.empty())
+        {
+            auto instance = std::move(free_instances.back());
+            free_instances.pop_back();
+            return Lease(this, std::move(instance));
+        }
+    }
+
+    /// All the instances are busy: this execution runs concurrently with them, so it needs its own one.
+    auto instance = prototype->clone();
+
+    {
+        std::lock_guard lock(mutex);
+        /// Reserve the slot the instance will be returned to while an exception can still propagate,
+        /// so that `release` never allocates.
+        free_instances.reserve(num_instances + 1);
+        ++num_instances;
+    }
+
+    return Lease(this, std::move(instance));
+}
+
+void ExpressionActionsPool::release(ExpressionActionsPtr instance) const
+{
+    std::lock_guard lock(mutex);
+    chassert(free_instances.size() < free_instances.capacity());
+    free_instances.push_back(std::move(instance));
+}
+
+void ExpressionActionsPool::Lease::reset()
+{
+    if (pool)
+        pool->release(std::move(instance));
+
+    pool = nullptr;
+    instance = nullptr;
+}
+
+
+AdaptiveExpressionActions::AdaptiveExpressionActions(
+    ActionsDAG actions_dag_,
+    const ExpressionActionsSettings & settings_,
+    bool project_inputs_,
+    std::shared_ptr<const ActionsDAG> * uncompiled_actions_dag)
+    : ExpressionActions(std::move(actions_dag_), settings_, project_inputs_, uncompiled_actions_dag)
+{
+    initActionStates();
+}
+
+AdaptiveExpressionActions::AdaptiveExpressionActions(ExpressionActions && base)
+    : ExpressionActions(std::move(base))
+{
+    initActionStates();
+}
+
+void AdaptiveExpressionActions::initActionStates()
+{
+    action_states.resize(actions.size());
+    for (size_t i = 0; i < actions.size(); ++i)
+    {
+        const auto & action = actions[i];
+        IFunctionBase::ShortCircuitSettings short_circuit_settings;
+        action_states[i].is_short_circuit_function
+            = action.node->type == ActionsDAG::ActionType::FUNCTION && !action.node->children.empty()
+            && action.node->function_base->isShortCircuit(short_circuit_settings, action.node->children.size());
+        /// Start from the static decision: an action which may be executed lazily is executed lazily, and a
+        /// short circuit function itself is always "efficient" - it is never wrapped into a ColumnFunction.
+        action_states[i].is_lazy_execution_efficient = action.is_lazy_executed || action_states[i].is_short_circuit_function;
+    }
+}
+
+ExpressionActionsPtr AdaptiveExpressionActions::clone() const
+{
+    return std::make_shared<AdaptiveExpressionActions>(actions_dag.clone(), settings, project_inputs);
+}
+
+bool AdaptiveExpressionActions::shouldExecuteLazily(size_t action_index) const
+{
+    return actions[action_index].is_lazy_executed && action_states[action_index].is_lazy_execution_efficient;
+}
+
+ColumnPtr AdaptiveExpressionActions::executeFunction(
+    size_t action_index,
+    ColumnsWithTypeAndName & arguments,
+    const DataTypePtr & result_type,
+    size_t num_rows,
+    bool dry_run) const
+{
+    const auto & action = actions[action_index];
+
+    FunctionExecutionProfile profile;
+    size_t lazy_arguments_elapsed = 0;
+    /// An action which could have been executed lazily, but is executed eagerly now, may still have lazily
+    /// executed arguments. Reduce them here to measure how much they cost.
+    if (action.is_lazy_executed)
+    {
+        /// Reaching this point means the adaptive decision replaced the lazy execution of this action with
+        /// an eager one - the static schedule would have wrapped it into a `ColumnFunction` instead.
+        ProfileEvents::increment(ProfileEvents::AdaptiveShortCircuitEagerExecutions);
+
+        auto reduce_argument = [&](size_t i)
+        {
+            auto & argument = arguments[i];
+            if (const auto * column_function = checkAndGetShortCircuitArgument(argument.column))
+            {
+                profile.argument_profiles.emplace_back(i, FunctionExecutionProfile());
+                auto & argument_profile = profile.argument_profiles.back().second;
+                argument.column = column_function->reduce(dry_run, &argument_profile).column;
+                lazy_arguments_elapsed += argument_profile.execution_elapsed;
+            }
+        };
+
+        /// A nested short circuit function (e.g. `if` inside `and`) handles its lazily executed arguments by itself
+        /// and profiles them, the same as `ColumnFunction::reduce` does. Reducing all of them here would execute
+        /// its branches eagerly on all the rows and break their own adaptive decisions.
+        IFunctionBase::ShortCircuitSettings short_circuit_settings;
+        if (action_states[action_index].is_short_circuit_function
+            && action.node->function_base->isShortCircuit(short_circuit_settings, arguments.size()))
+        {
+            for (size_t i : short_circuit_settings.arguments_with_disabled_lazy_execution)
+                reduce_argument(i);
+        }
+        else
+        {
+            for (size_t i = 0; i < arguments.size(); ++i)
+                reduce_argument(i);
+        }
+    }
+
+    /// `IExecutableFunction::execute` profiles only the implementation, while the lazy path profiles the whole call.
+    /// Time the eager call here as well, so the adaptive decision compares the same end-to-end cost.
+    Stopwatch watch;
+    auto res = action.node->function->execute(arguments, result_type, num_rows, dry_run, &profile);
+    profile.execution_elapsed = watch.elapsed();
+    /// Add the time spent reducing lazy arguments afterwards.
+    profile.execution_elapsed += lazy_arguments_elapsed;
+    /// The timings of a dry run do not reflect the real execution, they must not affect the adaptive decisions.
+    if (!dry_run)
+        accumulateProfile(action_index, profile);
+    return res;
+}
+
+void AdaptiveExpressionActions::accumulateProfile(size_t action_index, const FunctionExecutionProfile & profile) const
+{
+    /// We need to eliminate aliases and access the true function node, taking into account the potential
+    /// presence of nested aliases.
+    while (actions[action_index].node->type == ActionsDAG::ActionType::ALIAS)
+        action_index = actions[action_index].arguments.front().actions_pos;
+
+    const auto & action = actions[action_index];
+    if (action.node->type != ActionsDAG::ActionType::FUNCTION)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Function node is expected, but got\n{}. The actions DAG is\n{}",
+            action.toString(),
+            actions_dag.dumpDAG());
+
+    auto accumulate = [](FunctionExecutionProfile & dst, const FunctionExecutionProfile & src)
+    {
+        dst.executed_rows += src.executed_rows;
+        dst.execution_elapsed += src.execution_elapsed;
+        dst.lazy_executed_additional_elapsed += src.lazy_executed_additional_elapsed;
+    };
+
+    auto & state = action_states[action_index];
+    accumulate(state.current_round_profile, profile);
+    accumulate(state.total_profile, profile);
+
+    /// Update the profiles of the lazily executed arguments.
+    for (const auto & [argument_index, argument_profile] : profile.argument_profiles)
+    {
+        if (argument_index >= action.arguments.size())
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Argument index ({}) is out of bounds, the action has {} arguments. Action:\n{}\nThe actions DAG is\n{}",
+                argument_index,
+                action.arguments.size(),
+                action.toString(),
+                actions_dag.dumpDAG());
+
+        accumulateProfile(action.arguments[argument_index].actions_pos, argument_profile);
+    }
+}
+
+void AdaptiveExpressionActions::onLazyExecution(size_t action_index, size_t num_rows, bool dry_run) const
+{
+    if (!dry_run)
+        action_states[action_index].current_round_block_rows += num_rows;
+}
+
+void AdaptiveExpressionActions::finalizeBlockExecution(size_t input_num_rows, bool dry_run) const
+{
+    /// A dry run (e.g. of a lambda body during the analysis) is not a real execution: do not count its rows.
+    if (dry_run)
+        return;
+
+    /// Revisit the decisions only after enough rows were processed, otherwise the measurements are too noisy.
+    static constexpr size_t update_on_every_rows = 20000;
+
+    current_round_input_rows += input_num_rows;
+    if (current_round_input_rows < update_on_every_rows)
+        return;
+
+    updateActionsParentsProfile();
+    identifyNonBeneficialLazyActions();
+
+    for (auto & state : action_states)
+    {
+        state.current_round_profile = FunctionExecutionProfile();
+        state.current_round_block_rows = 0;
+    }
+    current_round_input_rows = 0;
+}
+
+void AdaptiveExpressionActions::updateActionsParentsProfile() const
+{
+    /// The parent should take into account the execution time of the children which it no longer
+    /// executes lazily, otherwise turning the lazy execution off would look free. Take a snapshot of the
+    /// measured costs first: the propagation modifies the profiles of the intermediate actions, and an
+    /// eager intermediate action must propagate only its own measured cost, not the contributions of its
+    /// descendants which were already charged to every ancestor.
+    std::vector<std::pair<size_t, size_t>> eager_actions_elapsed;
+    for (size_t i = 0; i < actions.size(); ++i)
+    {
+        if (actions[i].is_lazy_executed && !shouldExecuteLazily(i))
+            eager_actions_elapsed.emplace_back(i, action_states[i].current_round_profile.execution_elapsed);
+    }
+
+    for (const auto & [action_index, elapsed] : eager_actions_elapsed)
+        updateActionParentProfile(action_index, elapsed);
+}
+
+void AdaptiveExpressionActions::updateActionParentProfile(size_t action_index, size_t extra_elapsed) const
+{
+    if (!extra_elapsed)
+        return;
+
+    /// An action can have several lazy parents that share an ancestor. The action is materialized
+    /// only once, so charge every ancestor only once as well.
+    std::vector<bool> visited(actions.size());
+    visited[action_index] = true;
+
+    auto update_parent_profile = [&] (auto && self, size_t current_action_index) -> void
+    {
+        for (auto parent_action_index : actions[current_action_index].parents_actions_pos)
+        {
+            if (visited[parent_action_index])
+                continue;
+
+            visited[parent_action_index] = true;
+            /// Update the long-term baseline as well: while the descendant was lazy, its cost was a part of
+            /// the parent's own measurements, so the re-enable check must compare the current round against
+            /// a history built on the same cost model.
+            action_states[parent_action_index].current_round_profile.execution_elapsed += extra_elapsed;
+            action_states[parent_action_index].total_profile.execution_elapsed += extra_elapsed;
+            /// `ALIAS` actions and short-circuit functions such as `and`, `or`, `if` and `multiIf` never
+            /// execute lazily themselves, but they are transparent wrappers in the actions DAG: the cost of
+            /// an eager descendant is paid by whoever executes them. Continue through them, otherwise a lazy
+            /// ancestor above such a wrapper keeps comparing against an underestimated eager cost.
+            /// Continue through a statically lazy parent even if it was switched to the eager execution:
+            /// its own cost is propagated from the snapshot, which does not include this descendant.
+            const bool is_transparent_wrapper
+                = actions[parent_action_index].node->type == ActionsDAG::ActionType::ALIAS
+                || action_states[parent_action_index].is_short_circuit_function;
+            if (actions[parent_action_index].is_lazy_executed || is_transparent_wrapper)
+                self(self, parent_action_index);
+        }
+    };
+
+    update_parent_profile(update_parent_profile, action_index);
+}
+
+void AdaptiveExpressionActions::identifyNonBeneficialLazyActions() const
+{
+    /// An eager round executes the action on all rows, so it cannot see that the short circuit would now skip more
+    /// of them: the selectivity of the preceding arguments is measured only by the lazy execution. So the lazy
+    /// execution is probed again after a number of eager rounds, which doubles while the probes keep confirming the
+    /// eager execution, so that the cost of the probes vanishes for a stable workload.
+    static constexpr size_t initial_eager_rounds_before_probe = 4;
+    static constexpr size_t max_eager_rounds_before_probe = 64;
+
+    for (size_t i = 0; i < actions.size(); ++i)
+    {
+        const auto & action = actions[i];
+        if (!action.is_lazy_executed)
+            continue;
+
+        /// We leave the action unchanged if executing it on more rows can change anything but the time, for
+        /// example if it can throw an exception: the rows filtered out by the short circuit may contain exactly such inputs.
+        if (!action.can_be_executed_eagerly)
+            continue;
+
+        auto & state = action_states[i];
+        const auto & round_profile = state.current_round_profile;
+        if (!round_profile.executed_rows)
+            continue;
+
+        /// Only the action's own filtering and expanding disappears when it is executed eagerly. The same
+        /// overhead of its lazily executed descendants is a part of `execution_elapsed` and is kept here:
+        /// they stay lazy under an eager parent (see `executeFunction`) and filter the whole block then.
+        auto round_execution_elapsed = round_profile.execution_elapsed - round_profile.lazy_executed_additional_elapsed;
+        auto round_per_row_elapsed = static_cast<double>(round_execution_elapsed) / static_cast<double>(round_profile.executed_rows);
+
+        if (!state.is_lazy_execution_efficient)
+        {
+            /// Compare against the baseline of the previous rounds only. `total_profile` already includes the
+            /// current round, and an eager round executes the action on many more rows than the preceding lazy
+            /// rounds did, so its own cost would dominate the baseline and hide any increase of the cost.
+            const auto & total_profile = state.total_profile;
+            auto baseline_rows = total_profile.executed_rows - round_profile.executed_rows;
+            if (!baseline_rows)
+                continue;
+
+            auto baseline_execution_elapsed = (total_profile.execution_elapsed - round_profile.execution_elapsed)
+                - (total_profile.lazy_executed_additional_elapsed - round_profile.lazy_executed_additional_elapsed);
+            auto per_row_elapsed = static_cast<double>(baseline_execution_elapsed) / static_cast<double>(baseline_rows);
+            /// If the execution time of this action increases significantly during the current round,
+            /// mark it as eligible for lazy evaluation again.
+            if (round_per_row_elapsed > per_row_elapsed * 1.5)
+            {
+                LOG_TRACE(getLogger("AdaptiveExpressionActions"), "Enable lazy execution again: {}", action.node->result_name);
+                state.is_lazy_execution_efficient = true;
+                state.eager_rounds = 0;
+                state.eager_rounds_before_probe = initial_eager_rounds_before_probe;
+                continue;
+            }
+
+            ++state.eager_rounds;
+            if (state.eager_rounds >= state.eager_rounds_before_probe)
+            {
+                LOG_TRACE(
+                    getLogger("AdaptiveExpressionActions"),
+                    "Probe lazy execution again after {} eager rounds: {}",
+                    state.eager_rounds,
+                    action.node->result_name);
+                state.is_lazy_execution_efficient = true;
+                state.non_beneficial_rounds = 0;
+                state.eager_rounds = 0;
+                state.eager_rounds_before_probe = std::min(state.eager_rounds_before_probe * 2, max_eager_rounds_before_probe);
+            }
+        }
+        else
+        {
+            /// The eager execution runs on the whole block at the position of the action (after any
+            /// `ARRAY JOIN` before it), regardless of the masks of its lazy ancestors, which are applied
+            /// only afterwards. So cost it over the rows of the blocks it was wrapped into `ColumnFunction`s for.
+            auto input_rows = state.current_round_block_rows;
+            auto estimated_full_execution_elapsed = round_per_row_elapsed * static_cast<double>(input_rows);
+            /// Require the eager execution to save a noticeable part of the time. Without a margin, an action whose
+            /// lazy execution skips no rows and has no measurable overhead is estimated to cost the same eagerly,
+            /// and the rounding of the floating point estimate decides the switch at random.
+            static constexpr double min_relative_gain_to_switch = 0.05;
+            if (estimated_full_execution_elapsed
+                >= static_cast<double>(round_profile.execution_elapsed) * (1.0 - min_relative_gain_to_switch))
+            {
+                state.non_beneficial_rounds = 0;
+                /// The lazy execution is beneficial again (the workload has changed), so after a future switch to
+                /// the eager execution, probe the lazy one soon again.
+                state.eager_rounds_before_probe = initial_eager_rounds_before_probe;
+                continue;
+            }
+
+            /// The time is measured by the wall clock and a round may consist of just a few measurements,
+            /// so a single preemption of the thread can make the lazy execution look expensive. A wrong
+            /// switch to the eager execution is hard to undo: the check above compares the per-row costs,
+            /// which do not reflect the rows saved by the short circuit. Require two rounds in a row.
+            static constexpr size_t non_beneficial_rounds_to_switch = 2;
+            ++state.non_beneficial_rounds;
+            if (state.non_beneficial_rounds >= non_beneficial_rounds_to_switch)
+            {
+                state.non_beneficial_rounds = 0;
+                LOG_TRACE(
+                    getLogger("AdaptiveExpressionActions"),
+                    "Lazy execution is not beneficial for {}: round input rows {}, executed rows {}, "
+                    "round execution elapsed {}, additional elapsed {}, estimated full execution elapsed {}",
+                    action.node->result_name,
+                    input_rows,
+                    round_profile.executed_rows,
+                    round_profile.execution_elapsed,
+                    round_profile.lazy_executed_additional_elapsed,
+                    estimated_full_execution_elapsed);
+                state.is_lazy_execution_efficient = false;
+                state.eager_rounds = 0;
+                if (!state.eager_rounds_before_probe)
+                    state.eager_rounds_before_probe = initial_eager_rounds_before_probe;
+            }
+        }
+    }
 }
 
 

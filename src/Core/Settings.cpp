@@ -11672,6 +11672,35 @@ Name of the named collection used by the embedding functions (`aiEmbed`, `aiSimi
 When enabled, an AI function reuses a response that the server already received for the same request of the same user, in this or an earlier query, instead of sending the request to the provider again. Requests with a non-zero `temperature` are always sent. The size of the cache is set by the server setting [`ai_call_result_cache_size`](/reference/settings/server-settings/settings).
 )", BETA, \
         {"26.12", false, true, "New setting"}) \
+    DECLARE(Bool, enable_adaptive_short_circuit_lazy_execution, true, R"(
+Enable dynamic evaluation of whether a short-circuit function's argument should be lazily executed.
+
+Lazy execution is not free: the rows which are not needed are filtered out and the result is expanded back
+to the original size. When the filtered out part is small, or the argument itself is cheap, this overhead is
+larger than the saved work. With this setting enabled, the execution of the arguments is profiled and the
+decision is revisited while the query runs.
+
+Only the lazily executed arguments that can be executed on more rows with no difference but the time can be
+switched to the eager execution: their functions must not throw an exception for the argument types, be stateful,
+have observable side effects, or be non-deterministic in the scope of the query. So the short circuit keeps
+protecting from exceptions such as the division by zero in `x != 0 AND intDiv(1, x) > 0`. With the default
+`short_circuit_function_evaluation = 'enable'`, such arguments are, for example, `LIKE` and `ILIKE` with a constant
+pattern (`URL LIKE '%google%'`), `startsWith` and `endsWith` over strings; with `force_enable`, also the cheap
+logical and comparison functions. `if` and `multiIf` themselves are never switched. An argument is not switched either
+if it would change what its short-circuit function sees on the rows it excludes: the arguments of `if`, `multiIf`,
+`coalesce`, `ifNull` and `CASE` are switched only when all their arguments and result are native numbers, and no
+argument of `and` or `or` is switched ahead of a preceding argument that can throw or is stateful or non-deterministic.
+
+The setting applies to the expressions evaluated by the query pipeline and by the data sources: `SELECT` and
+`WHERE` expressions, `PREWHERE` and row-level filters of `MergeTree` and of the object storage and `Parquet`
+readers, a filter fused into `ARRAY JOIN`, the residual `JOIN ON` expression of a hash join or an `IEJoin`,
+the boundary conditions of `LIMIT ... AFTER` and `LIMIT ... UNTIL`, and the watermark expression of a
+streaming query. It does not apply to the auxiliary expressions evaluated outside of the query pipeline, such as
+`TTL`, `DEFAULT` and `MATERIALIZED` column expressions, table constraints, or partition key calculation:
+those are evaluated by short-lived expression objects with no room for profiling, and they keep the static
+short-circuit behavior controlled by `short_circuit_function_evaluation`.
+)", 0, \
+        {"26.12", false, true, "New setting. Enable dynamic evaluation of whether a short-circuit function's argument should be lazily executed."}) \
     \
     /* ####################################################### */ \
     /* ########### START OF EXPERIMENTAL FEATURES ############ */ \

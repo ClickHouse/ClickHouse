@@ -7192,7 +7192,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     }
 
     /// apply row policy after FINAL if needed (must be applied before prewhere)
-    auto add_deferred_filter = [&pipe, optimize_constant_columns_after_filter](ActionsDAG filter_dag, const String & column_name, bool remove_column)
+    auto add_deferred_filter = [&pipe, context = context, optimize_constant_columns_after_filter](ActionsDAG filter_dag, const String & filter_column_name, bool remove_filter_column)
     {
         NameSet input_names;
         for (const auto * input : filter_dag.getInputs())
@@ -7200,17 +7200,21 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         restoreDAGInputs(filter_dag, input_names);
 
         /// The filter column can be a source column, which the stream must keep for the rest of the query.
-        if (input_names.contains(column_name))
-            remove_column = false;
+        if (input_names.contains(filter_column_name))
+            remove_filter_column = false;
 
-        auto actions = std::make_shared<ExpressionActions>(std::move(filter_dag));
-        pipe.addSimpleTransform([&, actions, remove_column](const SharedHeader & header)
+        ExpressionActionsSettings expression_actions_settings(context);
+        auto actions = ExpressionActions::create(std::move(filter_dag), expression_actions_settings);
+        /// An adaptive instance of ExpressionActions collects the execution statistics and is not thread safe,
+        /// so every stream gets its own clone. A plain instance is shared between all the streams.
+        const bool expression_per_stream = actions->isAdaptive();
+        pipe.addSimpleTransform([actions, expression_per_stream, filter_column_name, remove_filter_column, optimize_constant_columns_after_filter](const SharedHeader & header)
         {
             return std::make_shared<FilterTransform>(
                 header,
-                actions,
-                column_name,
-                remove_column,
+                expression_per_stream ? actions->clone() : actions,
+                filter_column_name,
+                remove_filter_column,
                 /*on_totals_=*/ false,
                 /*rows_filtered_=*/ nullptr,
                 /*condition_=*/ std::nullopt,

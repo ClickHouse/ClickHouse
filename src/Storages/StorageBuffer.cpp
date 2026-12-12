@@ -780,12 +780,19 @@ void StorageBuffer::read(
         if (query_info.row_level_filter)
         {
             ExpressionActionsSettings actions_settings(local_context);
-            auto actions = std::make_shared<ExpressionActions>(query_info.row_level_filter->actions.clone(), actions_settings);
+            auto actions = ExpressionActions::create(query_info.row_level_filter->actions.clone(), actions_settings);
+            /// An adaptive instance is not thread safe, so every stream gets its own clone. A plain one is shared.
+            const bool expression_per_stream = actions->isAdaptive();
+            bool is_first_stream = true;
             pipe_from_buffers.addSimpleTransform([&](const SharedHeader & header)
             {
+                auto stream_actions = actions;
+                if (expression_per_stream && !std::exchange(is_first_stream, false))
+                    stream_actions = actions->clone();
+
                 return std::make_shared<FilterTransform>(
                         header,
-                        actions,
+                        std::move(stream_actions),
                         query_info.row_level_filter->column_name,
                         query_info.row_level_filter->do_remove_column);
             });
@@ -794,12 +801,19 @@ void StorageBuffer::read(
         if (query_info.prewhere_info)
         {
             ExpressionActionsSettings actions_settings(local_context);
-            auto actions = std::make_shared<ExpressionActions>(query_info.prewhere_info->prewhere_actions.clone(), actions_settings);
+            auto actions = ExpressionActions::create(query_info.prewhere_info->prewhere_actions.clone(), actions_settings);
+            /// An adaptive instance is not thread safe, so every stream gets its own clone. A plain one is shared.
+            const bool expression_per_stream = actions->isAdaptive();
+            bool is_first_stream = true;
             pipe_from_buffers.addSimpleTransform([&](const SharedHeader & header)
             {
+                auto stream_actions = actions;
+                if (expression_per_stream && !std::exchange(is_first_stream, false))
+                    stream_actions = actions->clone();
+
                 return std::make_shared<FilterTransform>(
                         header,
-                        actions,
+                        std::move(stream_actions),
                         query_info.prewhere_info->prewhere_column_name,
                         query_info.prewhere_info->remove_prewhere_column);
             });
