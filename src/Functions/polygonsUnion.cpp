@@ -2,6 +2,7 @@
 #include <Functions/geometryConverters.h>
 
 #include <Common/Geometry/Overlay.h>
+#include <Interpreters/CancellationBudget.h>
 
 
 #include <Common/logger_useful.h>
@@ -64,10 +65,13 @@ public:
         ColumnGeometries first(arguments[0].column, left_kind, correction, input_rows_count);
         ColumnGeometries second(arguments[1].column, right_kind, correction, input_rows_count);
 
+        const auto check_cancellation = makeCancellationCheck(getName());
+        CancellationBudget cancellation(check_cancellation);
+
         Geo::FlatMultiPolygon result;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            Geo::unionOf<CoordinateSystem>(first.get(i), second.get(i), result);
+            Geo::unionOf<CoordinateSystem>(first.get(i), second.get(i), result, &cancellation);
             serializer.add(result);
         }
 
