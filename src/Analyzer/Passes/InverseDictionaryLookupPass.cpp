@@ -980,7 +980,8 @@ private:
             ColumnsDescription{StorageDictionary::getNamesAndTypes(dict_structure, /*validate_id_type*/ false)},
             String{},
             StorageDictionary::Location::Custom,
-            getContext());
+            getContext(),
+            /*synthetic_data_source_=*/ true);
 
         dict_table_function->resolve({}, std::move(dict_table_storage), getContext(), {});
 
