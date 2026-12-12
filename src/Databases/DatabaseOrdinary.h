@@ -178,13 +178,20 @@ protected:
     /// `loadLazyTablesDefiningDisks`. Not under `mutex`: a table is loaded while the database holds `mutex`, e.g. by
     /// `RENAME TABLE` of an `Atomic` database, which asks the table for its data paths.
     mutable std::mutex lazy_tables_defining_disks_mutex;
-    std::vector<std::weak_ptr<StorageTableProxy>> lazy_tables_defining_disks TSA_GUARDED_BY(lazy_tables_defining_disks_mutex);
+    struct LazyTableDefiningDisks
+    {
+        std::weak_ptr<StorageTableProxy> table;
+        /// The CREATE query from the metadata, to find the names of the disks the table defines.
+        ASTPtr create_query;
+    };
+    std::vector<LazyTableDefiningDisks> lazy_tables_defining_disks TSA_GUARDED_BY(lazy_tables_defining_disks_mutex);
 
 public:
-    /// With `lazy_load_tables`, loads the tables defining a disk inline with `disk(...)` that are not loaded yet. Called
-    /// before a table referring by name to a disk that does not exist is loaded. Locks neither `mutex` nor a stand-in of a
-    /// table that does not define a disk, so a table loaded while they are held does not wait for them.
-    void loadLazyTablesDefiningDisks() const;
+    /// With `lazy_load_tables`, loads the tables defining the disks `missing_disks` inline with `disk(...)` that are not
+    /// loaded yet, together with the tables defining the disks those refer to by name. Called before a table referring by
+    /// name to disks that do not exist is loaded. Locks neither `mutex` nor a stand-in of a table that does not define a
+    /// disk, so a table loaded while they are held does not wait for them.
+    void loadLazyTablesDefiningDisks(const NameSet & missing_disks) const;
 
 private:
     bool shouldLazyLoad(const ASTCreateQuery & query, const QualifiedTableName & name, LoadingStrictnessLevel mode) const;

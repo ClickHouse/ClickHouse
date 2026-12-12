@@ -205,13 +205,13 @@ bool hasInlineDiskDefinition(const ASTCreateQuery & create_query)
         && isDiskFunction(dynamic_cast<const FieldFromASTImpl &>(custom.getImpl()).ast);
 }
 
-/// Whether the storage settings of the table refer by name to a disk that does not exist now: with the `disk` setting
+/// The disks that the storage settings of the table refer to by name and that do not exist now: with the `disk` setting
 /// or with the implicit storage policy of the disk (`storage_policy = '__<disk>'`). Unlike `collectCustomDiskNames`,
 /// it resolves nothing.
-bool refersToMissingDiskByName(const ASTCreateQuery & create_query, const ContextPtr & context)
+NameSet getMissingDisksReferencedByName(const ASTCreateQuery & create_query, const ContextPtr & context)
 {
     if (!create_query.storage || !create_query.storage->settings)
-        return false;
+        return {};
 
     const auto & changes = create_query.storage->settings->changes;
     NameSet referenced;
@@ -225,18 +225,19 @@ bool refersToMissingDiskByName(const ASTCreateQuery & create_query, const Contex
         referenced.insert(disk_setting->safeGet<String>());
 
     if (referenced.empty())
-        return false;
+        return {};
 
     auto disks = context->getDisksMap();
-    return std::any_of(referenced.begin(), referenced.end(), [&](const String & name) { return !disks.contains(name); });
+    std::erase_if(referenced, [&](const String & name) { return disks.contains(name); });
+    return referenced;
 }
 
 /// With `lazy_load_tables`, a table defining a disk inline with `disk(...)` creates the disk only when it is loaded on first
-/// access, see `DatabaseOrdinary::loadTablesMetadata`. So before a table referring by name to a disk that does not exist is
-/// loaded, the tables of its database defining a disk inline that are not loaded yet are loaded, as without `lazy_load_tables`
-/// a table defining a disk is loaded before the tables referring to it. Such a table does not load other tables itself
-/// (see the caller), so this cannot recurse.
-void loadLazyTablesDefiningDisksOfDatabase(const StorageID & table_id)
+/// access, see `DatabaseOrdinary::loadTablesMetadata`. So before a table referring by name to disks that do not exist is
+/// loaded, the tables of its database defining these disks inline that are not loaded yet are loaded, as without
+/// `lazy_load_tables` a table defining a disk is loaded before the tables referring to it. Such a table does not load other
+/// tables itself (see the caller), so this cannot recurse.
+void loadLazyTablesDefiningDisksOfDatabase(const StorageID & table_id, const NameSet & missing_disks)
 {
     /// Looked up in the catalog, without the mutex of the database.
     DatabasePtr database;
@@ -245,7 +246,7 @@ void loadLazyTablesDefiningDisksOfDatabase(const StorageID & table_id)
     else
         database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
     if (const auto * ordinary = dynamic_cast<const DatabaseOrdinary *>(database.get()))
-        ordinary->loadLazyTablesDefiningDisks();
+        ordinary->loadLazyTablesDefiningDisks(missing_disks);
 }
 
 }
@@ -1026,8 +1027,11 @@ void DatabaseOrdinary::loadTableLazy(
             load_context->getSettingsRef()[Setting::max_parser_backtracks]);
         const auto & create_query = parsed_ast->as<const ASTCreateQuery &>();
         /// A table defining a disk inline does not load other tables: two such tables could wait for each other otherwise.
-        if (!hasInlineDiskDefinition(create_query) && refersToMissingDiskByName(create_query, load_context))
-            loadLazyTablesDefiningDisksOfDatabase(table_id);
+        if (!hasInlineDiskDefinition(create_query))
+        {
+            if (auto missing_disks = getMissingDisksReferencedByName(create_query, load_context); !missing_disks.empty())
+                loadLazyTablesDefiningDisksOfDatabase(table_id, missing_disks);
+        }
         auto [_, table] = createTableFromAST(
             create_query, db_name, table_data_path, load_context, mode);
         return table;
@@ -1039,28 +1043,91 @@ void DatabaseOrdinary::loadTableLazy(
     if (hasInlineDiskDefinition(query))
     {
         std::lock_guard lock(lazy_tables_defining_disks_mutex);
-        std::erase_if(lazy_tables_defining_disks, [](const auto & table) { return table.expired(); });
-        lazy_tables_defining_disks.push_back(proxy);
+        std::erase_if(lazy_tables_defining_disks, [](const auto & entry) { return entry.table.expired(); });
+        lazy_tables_defining_disks.push_back({.table = proxy, .create_query = ast});
     }
 
     attachTable(local_context, query.getTable(), proxy, table_data_path);
 }
 
-void DatabaseOrdinary::loadLazyTablesDefiningDisks() const
+void DatabaseOrdinary::loadLazyTablesDefiningDisks(const NameSet & missing_disks) const
 {
-    std::vector<std::shared_ptr<StorageTableProxy>> tables;
+    struct TableDefiningDisks
+    {
+        std::shared_ptr<StorageTableProxy> table;
+        NameSet defined_disks;
+        NameSet referenced_disks;
+        bool selected = false;
+    };
+
+    std::vector<std::pair<std::shared_ptr<StorageTableProxy>, ASTPtr>> unloaded_tables;
     {
         std::lock_guard lock(lazy_tables_defining_disks_mutex);
-        for (const auto & weak_table : lazy_tables_defining_disks)
+        for (const auto & entry : lazy_tables_defining_disks)
         {
-            if (auto table = weak_table.lock())
-                tables.push_back(std::move(table));
+            auto table = entry.table.lock();
+            if (table && !table->is_dropped && !table->is_detached && !table->getLoadedTable())
+                unloaded_tables.emplace_back(std::move(table), entry.create_query);
         }
     }
 
-    /// The loading of such a table waits for no other table, so waiting for it cannot form a cycle.
-    for (const auto & table : tables)
+    std::vector<TableDefiningDisks> tables;
+    tables.reserve(unloaded_tables.size());
+    for (auto & [table, create_query] : unloaded_tables)
     {
+        TableDefiningDisks table_defining_disks{.table = std::move(table), .defined_disks = {}, .referenced_disks = {}};
+        collectCustomDiskNames(
+            create_query->as<const ASTCreateQuery &>(), getContext(), table_defining_disks.defined_disks, table_defining_disks.referenced_disks);
+        tables.push_back(std::move(table_defining_disks));
+    }
+
+    /// Only the tables defining the missing disks are loaded, and the tables defining the disks those refer to by name
+    /// (e.g. a disk wrapped by a `cache` disk), so that an unrelated table that cannot be loaded does not affect others.
+    auto disks = getContext()->getDisksMap();
+    NameSet needed = missing_disks;
+    bool changed = true;
+    while (changed)
+    {
+        changed = false;
+        for (auto & table : tables)
+        {
+            if (table.selected
+                || !std::any_of(table.defined_disks.begin(), table.defined_disks.end(), [&](const String & name) { return needed.contains(name); }))
+                continue;
+
+            table.selected = true;
+            changed = true;
+            for (const auto & name : table.referenced_disks)
+            {
+                if (!disks.contains(name))
+                    needed.insert(name);
+            }
+        }
+    }
+    std::erase_if(tables, [](const TableDefiningDisks & table) { return !table.selected; });
+
+    /// A table is loaded after the selected tables defining the disks it refers to. The loading of such a table waits for
+    /// no other table, so waiting for it cannot form a cycle.
+    while (!tables.empty())
+    {
+        auto is_defined_by_other_table = [&](const TableDefiningDisks & table, const String & name)
+        {
+            return std::any_of(tables.begin(), tables.end(), [&](const TableDefiningDisks & other)
+            {
+                return &other != &table && other.defined_disks.contains(name);
+            });
+        };
+        auto ready = std::find_if(tables.begin(), tables.end(), [&](const TableDefiningDisks & table)
+        {
+            return std::none_of(table.referenced_disks.begin(), table.referenced_disks.end(),
+                [&](const String & name) { return is_defined_by_other_table(table, name); });
+        });
+        /// With a cycle of references, the loading reports the missing disk.
+        if (ready == tables.end())
+            ready = tables.begin();
+
+        auto table = ready->table;
+        tables.erase(ready);
         if (!table->is_dropped && !table->is_detached && !table->getLoadedTable())
             table->getNested();
     }
