@@ -612,30 +612,6 @@ bool foldsMarkerIntoCondition(const AggregateDescription & aggregate)
     return aggregate.function->getName().ends_with("If") && !aggregate.argument_names.empty();
 }
 
-bool isNothingPlaceholder(const IAggregateFunction & function)
-{
-    const auto & name = function.getName();
-    return name == "nothing" || name == "nothingNull" || name == "nothingUInt64";
-}
-
-/// The `nothing` placeholders of aggregates over only-NULL arguments ignore every row, restored ones included.
-bool ignoresInputRows(const AggregateDescription & aggregate)
-{
-    return isNothingPlaceholder(*aggregate.function);
-}
-
-/// A placeholder keeps the parameters of the aggregate it replaced, which the factory rejects when it rebuilds
-/// a combinator over the placeholder by name.
-bool canBeRebuiltByName(const AggregateDescription & aggregate)
-{
-    for (auto nested = aggregate.function->getNestedFunction(); nested; nested = nested->getNestedFunction())
-    {
-        if (isNothingPlaceholder(*nested) && !nested->getParameters().empty())
-            return false;
-    }
-    return true;
-}
-
 /// The factory builds the -If form with the same handling of Nullable arguments as for a user
 /// query; wrapping an already Null-adapted function by hand breaks on Nullable arguments.
 AggregateFunctionPtr getAggregateFunctionWithMarker(const AggregateDescription & aggregate)
@@ -663,9 +639,8 @@ bool canRestoreEmptyGroups(CorrelatedSubqueryKind kind, const Aggregator::Params
     return kind == CorrelatedSubqueryKind::EXISTS
         && std::ranges::all_of(params.aggregates, [](const AggregateDescription & aggregate)
         {
-            return foldsMarkerIntoCondition(aggregate) || ignoresInputRows(aggregate)
-                || (canBeRebuiltByName(aggregate)
-                    && getAggregateFunctionWithMarker(aggregate)->getResultType()->equals(*aggregate.function->getResultType()));
+            return foldsMarkerIntoCondition(aggregate)
+                || getAggregateFunctionWithMarker(aggregate)->getResultType()->equals(*aggregate.function->getResultType());
         });
 }
 
@@ -1235,9 +1210,6 @@ QueryPlan decorrelateQueryPlan(
             for (size_t aggregate_index = 0; aggregate_index < new_aggregates.size(); ++aggregate_index)
             {
                 auto & aggregate = new_aggregates[aggregate_index];
-                if (ignoresInputRows(aggregate))
-                    continue;
-
                 if (foldsMarkerIntoCondition(aggregate))
                 {
                     const auto & filter_type = aggregate.function->getArgumentTypes().back();
