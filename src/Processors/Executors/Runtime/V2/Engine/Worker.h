@@ -40,7 +40,7 @@ public:
     void run(WorkerSlot & slot, std::atomic_bool * yield_flag);
     [[nodiscard]] const Metrics & getMetrics() const;
 
-    UInt32 steal(std::span<ExecutingProcessor *> out);
+    UInt32 steal(std::span<ExecutingProcessor *> out, UInt32 min_available);
     void handOver();
     void wake();
 

@@ -33,7 +33,7 @@ public:
     UInt32 pushMany(std::span<ExecutingProcessor * const> many);
 
     ExecutingProcessor * pop();
-    UInt32 steal(std::span<ExecutingProcessor *> out);
+    UInt32 steal(std::span<ExecutingProcessor *> out, UInt32 min_available);
 
     [[nodiscard]] UInt32 size() const;
     [[nodiscard]] UInt32 freeSlots() const;

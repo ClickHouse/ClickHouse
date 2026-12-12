@@ -35,13 +35,13 @@ WYRD_TEST(RuntimeV2, OwnerTakesNewestAndThiefTakesOldest, .adversary = {.watchdo
         EXPECT_TRUE(pushOne(ring, record));
 
     std::array<ExecutingProcessor *, 1> stolen{};
-    EXPECT_EQ(ring.steal(stolen), 1u);
+    EXPECT_EQ(ring.steal(stolen, /*min_available=*/ 1), 1u);
     EXPECT_EQ(stolen[0], records.data());
 
     EXPECT_EQ(ring.pop(), &records[2]);
     EXPECT_EQ(ring.pop(), &records[1]);
     EXPECT_EQ(ring.pop(), nullptr);
-    EXPECT_EQ(ring.steal(stolen), 0u);
+    EXPECT_EQ(ring.steal(stolen, /*min_available=*/ 1), 0u);
     EXPECT_EQ(ring.size(), 0u);
 }
 
@@ -100,7 +100,7 @@ WYRD_TEST(RuntimeV2, EveryPushedEntryIsTakenExactlyOnce, .runs = 10000, .simulat
             std::span<ExecutingProcessor *> stolen(buffer.data(), batch);
             while (!owner_done.load())
             {
-                const UInt32 count = ring.steal(stolen);
+                const UInt32 count = ring.steal(stolen, /*min_available=*/ 1);
                 for (UInt32 offset = 0; offset < count; ++offset)
                     take(stolen[offset]);
                 Wyrd::progress();

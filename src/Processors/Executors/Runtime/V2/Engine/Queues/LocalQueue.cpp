@@ -119,7 +119,7 @@ ExecutingProcessor * LocalQueue::pop()
     }
 }
 
-UInt32 LocalQueue::steal(std::span<ExecutingProcessor *> out)
+UInt32 LocalQueue::steal(std::span<ExecutingProcessor *> out, UInt32 min_available)
 {
     /// Try lock steal range.
     Wyrd::SpinWait spin_wait;
@@ -133,7 +133,7 @@ UInt32 LocalQueue::steal(std::span<ExecutingProcessor *> out)
             return 0;
 
         const Int32 available = signedDifference(head.load(), tail);
-        if (available <= 0)
+        if (available <= 0 || static_cast<UInt32>(available) < min_available)
             return 0;
 
         const UInt32 count = std::min<UInt32>(static_cast<UInt32>(out.size()), available - available / 2);

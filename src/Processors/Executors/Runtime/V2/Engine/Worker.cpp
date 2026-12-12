@@ -22,6 +22,7 @@ namespace
 {
 
 constexpr size_t steal_rounds = 4;
+constexpr size_t lone_task_spins = 5;
 constexpr size_t max_take_from_global = LocalQueue::capacity / 2;
 constexpr double shuffle_probability = 0.125;
 constexpr double early_offload_probability = 0.125;
@@ -189,6 +190,14 @@ size_t Worker::trySteal(size_t rounds)
     const size_t workers = pool.workers.size();
     for (size_t round = 0; round < rounds; ++round)
     {
+        const bool is_last_round = round + 1 == rounds;
+        if (is_last_round)
+        {
+            Wyrd::SpinWait spin_wait;
+            for (size_t spin = 0; spin < lone_task_spins; ++spin)
+                spin_wait.spin();
+        }
+
         const size_t start = Wyrd::randomNumber() % workers;
         for (size_t offset = 0; offset < workers; ++offset)
         {
@@ -196,7 +205,7 @@ size_t Worker::trySteal(size_t rounds)
             if (&other == this)
                 continue;
 
-            const UInt32 count = other.steal(tmp_buffer);
+            const UInt32 count = other.steal(tmp_buffer, is_last_round ? 1 : 2);
             if (count == 0)
                 continue;
 
@@ -282,9 +291,9 @@ void Worker::run(WorkerSlot & slot, std::atomic_bool * yield_flag)
     handOver();
 }
 
-UInt32 Worker::steal(std::span<ExecutingProcessor *> out)
+UInt32 Worker::steal(std::span<ExecutingProcessor *> out, UInt32 min_available)
 {
-    return local_tasks.steal(out);
+    return local_tasks.steal(out, min_available);
 }
 
 void Worker::handOver()
@@ -292,7 +301,7 @@ void Worker::handOver()
     size_t moved = 0;
     while (local_tasks.size() > 0)
     {
-        if (const size_t count = local_tasks.steal(tmp_buffer))
+        if (const size_t count = local_tasks.steal(tmp_buffer, /*min_available=*/ 1))
         {
             pool.global_tasks.pushMany(std::span(tmp_buffer).first(count));
             moved += count;
