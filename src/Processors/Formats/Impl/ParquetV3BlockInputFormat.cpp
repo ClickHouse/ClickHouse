@@ -197,7 +197,7 @@ void ParquetV3BlockInputFormat::prefetch()
         {
             if (!prefetched_count)
             {
-                /// Several reads ahead are in flight: read a small tail, as for a local file; a longer footer takes a second request.
+                /// Several footers are read ahead at once, so a small tail; a longer footer takes a second request.
                 size_t footer_read_size = read_options.format.parquet.footer_read_size;
                 prefetched_count = readCount(footer_read_size ? footer_read_size : 64 << 10);
             }
@@ -207,7 +207,7 @@ void ParquetV3BlockInputFormat::prefetch()
     }
     catch (Exception & e)
     {
-        /// Rethrown when the source switches to this file, outside of `IInputFormat::generate`, which names the file otherwise.
+        /// Rethrown outside of `IInputFormat::generate`, which would otherwise name the file.
         auto file_name = getFileNameFromReadBuffer(getReadBuffer());
         if (!file_name.empty())
             e.addMessage(fmt::format("(in file/uri {})", file_name));

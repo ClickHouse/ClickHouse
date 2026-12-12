@@ -1809,8 +1809,7 @@ Chunk StorageObjectStorageSource::generate()
         chassert(!reader_futures.empty());
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ObjectStorageReaderWaitMicroseconds);
-            /// Readers created at the same time take their files in any order: a later one may have a file
-            /// although an earlier one found none.
+            /// Concurrent readers take files in any order: an earlier one may find none while a later one has a file.
             do
             {
                 reader = reader_futures.front().get();
@@ -1827,8 +1826,7 @@ Chunk StorageObjectStorageSource::generate()
 
         /// Even if task is finished the thread may be not freed in pool.
         /// So wait until it will be freed before scheduling a new task.
-        /// Skipped for a shared pool: that would serialize the other sources using it, and with several
-        /// readers ahead: that would wait for all of them.
+        /// Skipped for a shared pool (would serialize other sources) and with several readers ahead (would wait for all).
         if (owns_create_reader_pool && count_read_ahead_depth <= 1)
             create_reader_pool->wait();
         scheduleReaders();
@@ -2815,7 +2813,6 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         if (schema_transform)
             input_format->setBytesPerRowAddedAfterReading(bytesPerRowOfMaterializedConstants(*schema_transform));
 
-        /// A count-only reader reads its row count in `prefetch`, which only a source reading counts ahead wants.
         if (prefetch_input_format && (!need_only_count || prefetch_row_count))
             input_format->prefetch();
 
@@ -3023,8 +3020,7 @@ void StorageObjectStorageSource::scheduleReaders()
 namespace
 {
 
-/// Whether the configuration proves that every file it reads has random access: a key matched by a path that
-/// ends with `.parquet` gets its compression method from that suffix, or from the hint, as every other key.
+/// A key matched by a path ending with `.parquet` gets its compression method from that suffix or the hint, as the path does.
 bool allFilesHaveRandomAccess(
     const StorageObjectStorageConfiguration & configuration, const ContextPtr & context, const std::optional<FormatSettings> & format_settings)
 {
@@ -3039,7 +3035,7 @@ bool allFilesHaveRandomAccess(
     return is_uncompressed_parquet(configuration.getPathForRead()) && std::ranges::all_of(configuration.getPaths(), is_uncompressed_parquet);
 }
 
-/// The object storages whose requests take connections of the `STORAGE` group, on which the depth is budgeted.
+/// The object storages whose requests take connections of the `STORAGE` group.
 bool usesStorageConnections(const IObjectStorage & object_storage)
 {
     const auto type = object_storage.getType();
@@ -3050,13 +3046,11 @@ bool usesStorageConnections(const IObjectStorage & object_storage)
 
 size_t StorageObjectStorageSource::countReadAheadDepth(bool shared_create_reader_pool) const
 {
-    /// A count-only Parquet reader reads only its footer in `prefetch`, so with one reader ahead a source waits one round trip per file.
     if (!count_in_one_chunk || shared_create_reader_pool || !usesStorageConnections(*object_storage) || configuration->isDataLakeConfiguration()
         || Poco::toLower(configuration->format) != "parquet" || !allFilesHaveRandomAccess(*configuration, read_context, format_settings))
         return 0;
 
-    /// The reads in flight of all streams stay within half of the storage connections' soft limit, above which the pool
-    /// drops idle connections early, and of the hard limit, above which it refuses new ones.
+    /// All streams' reads in flight stay within half of the soft limit (idle connections expire early above it) or of a lower hard limit.
     const auto limits = HTTPConnectionPools::instance().getLimits(HTTPConnectionGroupType::STORAGE);
     const size_t connections = limits.hard_limit ? std::min(limits.soft_limit, limits.hard_limit) : limits.soft_limit;
     const size_t requests_per_stream = connections / 2 / std::max<size_t>(parser_shared_resources->num_streams.load(), 1);

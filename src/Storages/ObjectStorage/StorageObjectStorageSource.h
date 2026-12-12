@@ -198,8 +198,7 @@ protected:
     std::vector<PendingTopKQueryConditionCacheEntry> pending_top_k_query_condition_cache_entries;
 
     ReadFromFormatInfo read_from_format_info;
-    /// Up to how many readers of the next files read their row counts ahead, see `countReadAheadDepth`.
-    /// With 0, one reader is created ahead and reads no row count.
+    /// How many readers of the next files read their row counts ahead; with 0, one reader is created ahead, reading no count.
     const size_t count_read_ahead_depth;
     const std::shared_ptr<ThreadPool> create_reader_pool;
     /// A shared pool is owned elsewhere, so this source must not wait on it in its destructor.
@@ -292,7 +291,6 @@ protected:
     void writePendingTopKQueryConditionCacheEntries();
 
     std::future<ReaderHolder> createReaderAsync(bool read_count_ahead);
-    /// Starts creating readers of the next files until `count_read_ahead_depth` (at least one) are being created or ready.
     void scheduleReaders();
     size_t countReadAheadDepth(bool shared_create_reader_pool) const;
 
