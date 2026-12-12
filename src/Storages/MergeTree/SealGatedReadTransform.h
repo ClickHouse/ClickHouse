@@ -39,6 +39,9 @@ public:
     void addTotalRowsApprox(size_t value);
     void setStorageLimits(const std::shared_ptr<const StorageLimitsList> & storage_limits_) override;
 
+    void cancel(CancelReason reason) noexcept override;
+    using IProcessor::cancel;
+
 protected:
     void onCancel() noexcept override;
 
