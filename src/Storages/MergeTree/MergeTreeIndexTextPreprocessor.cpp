@@ -224,7 +224,7 @@ std::optional<String> MergeTreeIndexTextPreprocessor::processConstantOrNull(cons
     if (actions_for_constant.getActions().empty())
         return input;
 
-    auto input_type = std::make_shared<DataTypeString>();
+    auto input_type = make_intrusive<DataTypeString>();
     ColumnPtr input_column = input_type->createColumnConst(1, Field(input));
     ColumnPtr output_column = executeUnaryExpressionActions(actions_for_constant, input_column, input_type, preprocessor_column_name, 1);
     if (output_column->isNullAt(0))

@@ -1365,7 +1365,7 @@ std::optional<BloomSlicedHintDAG> buildBloomSlicedHintDAG(
         /// an expression over the source column.
         IndexReadTask::Column virtual_column;
         virtual_column.name = virtual_column_name;
-        virtual_column.type = std::make_shared<DataTypeUInt8>();
+        virtual_column.type = make_intrusive<DataTypeUInt8>();
         virtual_column.default_expression = make_intrusive<ASTLiteral>(Field(1));
 
         const auto & input = result.actions.addInput(virtual_column_name, virtual_column.type);
