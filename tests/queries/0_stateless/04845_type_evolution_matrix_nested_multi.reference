@@ -27,7 +27,7 @@ Array(String)	1
 -- multi wide: diverged subcolumn, missing member
 [0,0]	['','']
 -- multi wide: missing subcolumn, diverged member, untouched member
-0	['a','b']	[10,20]
+2	['a','b']	[10,20]
 -- multi wide: diverged member, missing member, untouched subcolumn
 ['a','b']	['','']	2
 -- multi2 compact first member: part column types

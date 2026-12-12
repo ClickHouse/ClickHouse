@@ -1083,7 +1083,10 @@ void MergeTreeReaderWide::addStreams(
         /// (an array inside a tuple or an array) belong to the dropped leaf and must not be read.
         if (offsets_only)
         {
-            bool is_outer_sizes = !substream_path.empty() && substream_path.back().type == ISerialization::Substream::ArraySizes
+            bool is_sizes_stream = !substream_path.empty()
+                && (substream_path.back().type == ISerialization::Substream::ArraySizes
+                    || (substream_path.size() == 2 && substream_path[0].type == ISerialization::Substream::NamedOffsets));
+            bool is_outer_sizes = is_sizes_stream
                 && std::none_of(substream_path.begin(), substream_path.end(),
                     [](const auto & elem) { return elem.type == ISerialization::Substream::ArrayElements; });
             if (!is_outer_sizes)

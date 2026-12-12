@@ -16,3 +16,10 @@ all leaves, after it materialized	[]	[]
 scalar sibling, while the drop is pending	[]
 scalar sibling, length to subcolumn	0
 scalar sibling, after it materialized	[]
+size, optimize_functions_to_subcolumns = 0	2
+size, optimize_functions_to_subcolumns = 1	2
+empty	0
+size first	2	['a','b']
+size last	['a','b']	2
+converted sibling, while the mutations are pending	[]
+converted sibling, after they materialized	[]
