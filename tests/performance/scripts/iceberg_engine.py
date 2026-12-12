@@ -23,6 +23,9 @@ support, becomes the mutation `ALTER TABLE t UPDATE ... WHERE ...`, which they d
 A column that an Iceberg table cannot store even widened (`AggregateFunction`,
 `JSON`, a MATERIALIZED column) raises `IcebergRewriteError`: such a test
 belongs in `tests/performance/iceberg_skip_list.txt`.
+
+The setup statements run in one thread (`SETUP_SETTINGS`), so that the servers
+of a comparison, which fill their tables separately, get the same data files.
 """
 
 import re
@@ -40,6 +43,27 @@ SETTINGS = {
     "allow_insert_into_iceberg": "1",
     "allow_experimental_iceberg_compaction": "1",
     "iceberg_delete_data_on_drop": "1",
+}
+
+# Settings for the setup statements (`create_query`, `fill_query`) of a test in
+# this configuration, on top of `SETTINGS`. Every server of a comparison fills
+# its own tables, and what a fill writes depends on the order in which the
+# blocks reach the table:
+#   * each insert thread writes data files of its own, and with several of them
+#     the share of the rows that each one gets depends on the timing; their
+#     number also depends on the free memory of the server at that moment
+#     (`max_insert_threads_min_free_memory_per_thread`);
+#   * a source that several threads read (`numbers_mt`, another table) gives
+#     its blocks in an order that depends on the timing as well.
+# So the servers got tables with a different number of data files and with the
+# rows in different files, row groups and pages. Queries then read a different
+# number of files and prune a different number of pages on each server, and the
+# comparison reported differences that did not come from the code under test.
+# With one thread a fill writes the same data files on every server. Parquet
+# row groups are encoded in the writing thread then, so a fill takes longer.
+SETUP_SETTINGS = {
+    "max_threads": "1",
+    "max_insert_threads": "1",
 }
 
 # The engines of the tables that are rewritten.
@@ -311,9 +335,62 @@ def rewrite_update(query, binary, rewritten_tables):
     return f"ALTER TABLE {m.group(1)} UPDATE {m.group(2)}"
 
 
+def _setting_value_end(s, start):
+    """The end of the value of a setting that starts at `s[start]`: the index of the first comma,
+    space or closing bracket outside of the brackets and the literals of the value."""
+    depth = 0
+    for i, c, _ in _scan(s, start):
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                return i
+            depth -= 1
+        elif c in ", " and depth == 0:
+            return i
+    return len(s)
+
+
+SETTING_NAME = re.compile(r"\w+")
+
+
+def rewrite_setup_settings(query, binary):
+    """`query` with the values of `SETUP_SETTINGS` in its own `SETTINGS` clauses.
+
+    A clause of a statement overrides the settings that the statement is run with,
+    so a fill with `SETTINGS max_insert_threads = 8` would keep its eight threads.
+    A statement that does not set them to other values is returned as it is."""
+    if not any(name in query for name in SETUP_SETTINGS):
+        return query
+    # `clickhouse format` prints a clause as `SETTINGS name = value, name = value`,
+    # at any depth of the statement, and the clause of an `INSERT ... SELECT` twice.
+    canonical = format_one_line(binary, query)
+    result, last = [], 0
+    for i, _, _ in _scan(canonical):
+        before = canonical[i - 1] if i else " "
+        if before.isalnum() or before == "_" or not canonical.startswith("SETTINGS ", i):
+            continue
+        position = i + len("SETTINGS ")
+        while name := SETTING_NAME.match(canonical, position):
+            position = name.end()
+            if not canonical.startswith(" = ", position):
+                break
+            value = position + len(" = ")
+            position = _setting_value_end(canonical, value)
+            if name.group() in SETUP_SETTINGS:
+                result.append(canonical[last:value] + SETUP_SETTINGS[name.group()])
+                last = position
+            if not canonical.startswith(", ", position):
+                break
+            position += len(", ")
+    rewritten = "".join(result) + canonical[last:]
+    return query if rewritten == canonical else rewritten
+
+
 def rewrite_setup_queries(queries, table_engine, test_name, binary):
     """Rewrite the `CREATE TABLE` statements among the setup queries of a test,
-    and the lightweight updates of the rewritten tables.
+    the lightweight updates of the rewritten tables, and the `SETUP_SETTINGS`
+    that a statement sets itself.
 
     `queries` are substituted setup queries; the others are returned as they are.
     Returns (queries, the set of rewritten tables)."""
@@ -330,4 +407,4 @@ def rewrite_setup_queries(queries, table_engine, test_name, binary):
         else:
             result.append(new_query)
             rewritten_tables.add(_unquoted(re.match(r"CREATE (?:OR REPLACE )?TABLE (?:IF NOT EXISTS )?(\S+)", canonical).group(1)))
-    return result, rewritten_tables
+    return [rewrite_setup_settings(query, binary) for query in result], rewritten_tables
