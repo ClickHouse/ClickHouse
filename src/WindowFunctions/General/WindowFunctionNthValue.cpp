@@ -70,7 +70,7 @@ void registerWindowFunctionNthValue(WindowFunctionFactory & factory)
         {
             return std::make_shared<WindowFunctionNthValue>(name, argument_types, parameters);
         }, {.description = R"DOCS_MD(
-Returns the first non-NULL value evaluated against the nth row (offset) in its ordered frame.
+Returns the value evaluated at the nth row (offset) of its ordered frame.
 
 **Syntax**
 
@@ -91,7 +91,7 @@ For more detail on window function syntax see: [Window Functions - Syntax](/refe
 
 **Returned value**
 
-- The first non-NULL value evaluated against the nth row (offset) in its ordered frame.
+- The value evaluated at the nth row (offset) of its ordered frame, or the default value of its type if the frame has fewer rows.
 
 **Example**
 
@@ -133,7 +133,7 @@ SELECT player, salary, nth_value(player,3) OVER(ORDER BY salary DESC) AS third_h
 7. │ Michael Stanley │ 100000 │ Charles Juarez       │
    └─────────────────┴────────┴──────────────────────┘
 ```
-)DOCS_MD", .category = FunctionDocumentation::Category::WindowFunction}}, WindowFunctionFactory::Case::Insensitive);
+)DOCS_MD", .category = FunctionDocumentation::Category::WindowFunction}, {}, /*returns_argument_values=*/ true}, WindowFunctionFactory::Case::Insensitive);
 }
 
 }
