@@ -25,6 +25,7 @@
 #include <Parsers/ParserAttachAccessEntity.h>
 #include <Parsers/QueryParameterVisitor.h>
 #include <Parsers/parseQuery.h>
+#include <Common/logger_useful.h>
 #include <boost/range/algorithm_ext/push_back.hpp>
 #include <fmt/ranges.h>
 
@@ -128,6 +129,13 @@ static AccessEntityPtr deserializeAccessEntityImpl(const String & definition)
         {
             if (!user && !role)
                 throw Exception(ErrorCodes::INCORRECT_ACCESS_ENTITY_DEFINITION, "A user or role should be attached before grant");
+            if (!grant_query->unknown_access_types.empty())
+            {
+                const IAccessEntity & entity = user ? static_cast<const IAccessEntity &>(*user) : *role;
+                LOG_WARNING(getLogger("AccessEntityIO"), "The stored definition of {} has a {} with unknown access types: {}. {}",
+                    entity.formatTypeWithName(), grant_query->is_revoke ? "REVOKE" : "GRANT", fmt::join(grant_query->unknown_access_types, ", "),
+                    grant_query->is_revoke ? "Every privilege on the same target is revoked instead" : "They are skipped");
+            }
             if (user)
                 InterpreterGrantQuery::updateUserFromQuery(*user, *grant_query);
             else
