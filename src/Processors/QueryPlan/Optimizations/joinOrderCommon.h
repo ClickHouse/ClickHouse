@@ -275,6 +275,12 @@ struct MergeJoinInput
     double sort_groups = 0;
 };
 
+/// The class a sort-merge join on `left_class` sorts its result by: the key of its left input, none for a `FULL` join.
+inline Int32 mergeResultClass(JoinKind kind, Int32 left_class)
+{
+    return isFull(kind) ? -1 : left_class;
+}
+
 /// The work of a hash join: building the table from the smaller input, and probing it with the `probe_fraction` of the
 /// larger one that its runtime filter lets it read. DPsub adds it to the cost of a hash join when merge joins compete.
 inline double computeHashJoinWork(UInt64 left_rows, UInt64 right_rows, double probe_fraction)
