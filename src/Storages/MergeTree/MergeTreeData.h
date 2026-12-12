@@ -1273,6 +1273,10 @@ public:
     /// With `old_metadata`, only a function that the same key or index of it does not use already is refused.
     static void checkStabilityOfKeyExpressions(
         const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata, const ContextPtr & local_context);
+    /// Throws if a table or column TTL rule has a part with the name of a stored column, so that evaluating it would use
+    /// one in place of the other (`TTLDescription::columns_named_like_expressions`). With `old_metadata`, only a pair that
+    /// it does not have already is refused.
+    static void checkTTLExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
 
     /// The expressions stored in the metadata (keys, TTL, skip indices, projections) are built with the global context,
     /// which has full access, and are executed in the background. Builds them again with a copy of the query context,
