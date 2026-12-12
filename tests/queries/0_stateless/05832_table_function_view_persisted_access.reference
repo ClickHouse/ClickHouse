@@ -1,0 +1,26 @@
+-- dictGet directly
+ACCESS_DENIED
+-- view with columns
+ACCESS_DENIED
+ACCESS_DENIED
+-- view with columns converted from the query
+0	String
+1	String
+2	String
+-- view with a Nullable result of a join converted to the declared column, also after the table is loaded again
+0
+0
+-- the virtual columns: a column of the query of the same name, or the name of the table
+1	body
+1	v_virtual_declared
+1	v_virtual_none	1
+-- viewExplain
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+OK
+1
+-- the secret in the output:
+0
