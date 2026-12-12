@@ -1472,7 +1472,7 @@ TEST(Statistics, DeserializeV3SkipsRevertedNullCount)
 /// and the known statistics next to it are still read.
 TEST(Statistics, DeserializeV4SkipsUnknownType)
 {
-    auto data_type = std::make_shared<DataTypeInt32>();
+    auto data_type = make_intrusive<DataTypeInt32>();
 
     auto lengthPrefixed = [](WriteBuffer & out, const String & stat_payload)
     {
