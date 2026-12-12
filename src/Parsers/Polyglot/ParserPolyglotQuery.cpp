@@ -23,7 +23,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int NOT_IMPLEMENTED;
     extern const int SYNTAX_ERROR;
     extern const int SUPPORT_IS_DISABLED;
 }
@@ -258,11 +257,6 @@ bool ParserPolyglotQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
         insert->inline_data_owned_by_transpiled_query = true;
         return true;
     }
-
-    /// The transpiled text is freed on return, so an AST that keeps raw pointers into it (`INSERT` or
-    /// `EXPLAIN INSERT` with inline data) must not escape.
-    if (getInsertData(node))
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "INSERT with inline data is not supported in the polyglot dialect");
 
     /// Reject multi-statement input: if the transpiled SQL contains more
     /// than one statement, `tryParseQuery` only parses the first one and
