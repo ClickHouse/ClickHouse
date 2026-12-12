@@ -1311,8 +1311,8 @@ TEST(TransformQueryForExternalDatabase, SubqueryColumnProjectionQuotesForTheDial
     /// `quoteExternalIdentifier`, a separate if-chain whose fallback is ClickHouse backticks.
     EXPECT_EQ(
         buildQueryForExternalDatabaseSubquery("SELECT 1", {R"(a"b)"}, IdentifierQuotingStyle::DoubleQuotesPostgreSQL),
-        R"(SELECT "a""b" FROM (SELECT 1) AS __subquery)");
+        R"(SELECT "a""b" FROM (SELECT 1)" "\n) AS __subquery");
     EXPECT_EQ(
         buildQueryForExternalDatabaseSubquery("SELECT 1", {R"(a"b)"}, IdentifierQuotingStyle::DoubleQuotes),
-        R"(SELECT "a\"b" FROM (SELECT 1) AS __subquery)");
+        R"(SELECT "a\"b" FROM (SELECT 1)" "\n) AS __subquery");
 }

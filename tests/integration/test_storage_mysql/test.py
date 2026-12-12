@@ -2112,6 +2112,11 @@ def test_query_passing_table_function(started_cluster):
     assert node1.query(f"SELECT count() FROM {q_func}").rstrip() == "50"
     assert node1.query(f"SELECT sum(money) FROM {q_func}").rstrip() == "150"
 
+    # A query that ends with a comment.
+    for comment in ["-- the first rows", "# the first rows"]:
+        q_comment = f"mysql('mysql80:3306', 'clickhouse', query('SELECT id FROM {table_name} WHERE id < 3 {comment}'), 'root', '{mysql_pass}')"
+        assert node1.query(f"SELECT id FROM {q_comment} ORDER BY id").rstrip() == "0\n1\n2"
+
     # subquery form.
     q_subq = f"mysql('mysql80:3306', 'clickhouse', (SELECT id, name FROM {table_name} WHERE id < 10), 'root', '{mysql_pass}')"
     assert node1.query(f"SELECT count() FROM {q_subq}").rstrip() == "10"

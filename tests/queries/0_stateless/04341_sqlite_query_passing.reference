@@ -53,3 +53,8 @@ val	Nullable(Float64)
 -- subquery form: special-character string literals are escaped for SQLite
 1
 2
+-- a query that ends with a comment
+1
+2
+id	Nullable(Int64)					
+name	Nullable(String)					
