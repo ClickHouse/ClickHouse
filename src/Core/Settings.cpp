@@ -5659,6 +5659,8 @@ Allow functions that use Hyperscan library. Disable to avoid potentially long co
     DECLARE(UInt64, max_hyperscan_regexp_length, 0, R"(
 Defines the maximum length for each regular expression in the [hyperscan multi-match functions](/reference/functions/regular-functions/string-search-functions#multiMatchAny).
 
+The limit also applies to the patterns of a `regexp_tree` dictionary that are compiled with Vectorscan (see `regexp_dict_allow_hyperscan`), with the settings of the dictionary loading context, which include the `SETTINGS` clause of the dictionary.
+
 Possible values:
 
 - Positive integer.
@@ -5698,6 +5700,8 @@ Exception: Regexp length too large.
 )", 0) \
     DECLARE(UInt64, max_hyperscan_regexp_total_length, 0, R"(
 Sets the maximum length total of all regular expressions in each [hyperscan multi-match function](/reference/functions/regular-functions/string-search-functions#multiMatchAny).
+
+The limit also applies to the patterns of a `regexp_tree` dictionary that are compiled with Vectorscan (see `regexp_dict_allow_hyperscan`), with the settings of the dictionary loading context, which include the `SETTINGS` clause of the dictionary.
 
 Possible values:
 
