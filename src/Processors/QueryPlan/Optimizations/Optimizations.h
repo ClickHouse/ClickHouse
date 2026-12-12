@@ -439,7 +439,14 @@ bool optimizeVectorSearchWithQuantizedCodes(QueryPlan::Node & root, Stack & stac
 void materializeQueryPlanReferences(
     QueryPlan::Node & node, QueryPlan::Nodes & nodes, std::vector<FutureSetFromSubqueryPtr> & extracted_sets); // STYLE_CHECK_ALLOW_STD_CONTAINERS -- this is `PreparedSets::Subqueries`; naming it here would need the full PreparedSets header
 void optimizeUnusedCommonSubplans(QueryPlan::Node & node);
+/// Where the results of the common subplans of the plan are kept: the form that the settings ask for, if the planner
+/// made every common subplan for it, otherwise copies. A plan made for the memory buffer also fits files. The settings
+/// can change after the planner has run, e.g. when a distributed plan falls back to local execution.
+CommonSubplanResult chooseCommonSubplanResult(const QueryPlan::Node & root, const QueryPlanOptimizationSettings & settings);
 void useMemoryBufferForCommonSubplanResult(QueryPlan::Node & node, const QueryPlanOptimizationSettings & settings);
+/// The same for a distributed plan: the writer and the readers of the result of the common subplan are
+/// `SaveSubqueryResultToFilesStep` and `ReadFromSubqueryResultFilesStep`, which share a result id.
+void useFilesForCommonSubplanResult(QueryPlan::Node & node, QueryPlan::Nodes & nodes, size_t & next_result_id);
 void optimizeJoinLazyIndexing(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 
 // Should be called once the query plan tree structure is finalized, i.e. no nodes addition, deletion or pushing down should happen after that call.

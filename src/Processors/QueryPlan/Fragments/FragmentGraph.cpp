@@ -78,6 +78,9 @@ FragmentExchange::Kind getExchangeKind(const ExchangeDescription & description)
         return FragmentExchange::Kind::Broadcast;
     if (description.exchange_step_name == "GatherExchange")
         return FragmentExchange::Kind::Gather;
+    /// The result of a common subplan, written once to files: each reader task reads some of the file buckets.
+    if (description.exchange_step_name == "SaveSubqueryResultToFiles")
+        return FragmentExchange::Kind::Any;
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected exchange step '{}' of exchange {}",
         description.exchange_step_name, description.name);
 }
@@ -147,14 +150,23 @@ TopologicalOrder sortTopologically(const FragmentGraph & graph)
     const size_t num_fragments = graph.fragments.size();
 
     /// Strictly ascending ids: unique, and sorted as the binary searches of `getFragment` and `getExchange` need.
+    /// An exchange read by several fragments has one edge per reader, so the edges are unique by id and reader.
     for (size_t i = 1; i < num_fragments; ++i)
         if (graph.fragments[i - 1].id >= graph.fragments[i].id)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Fragments {} (id {}) and {} (id {}) are not in strictly ascending order of ids",
                 graph.fragments[i - 1].stage_name, graph.fragments[i - 1].id, graph.fragments[i].stage_name, graph.fragments[i].id);
     for (size_t i = 1; i < graph.exchanges.size(); ++i)
-        if (graph.exchanges[i - 1].id >= graph.exchanges[i].id)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Exchanges {} (id {}) and {} (id {}) are not in strictly ascending order of ids",
-                graph.exchanges[i - 1].name, graph.exchanges[i - 1].id, graph.exchanges[i].name, graph.exchanges[i].id);
+    {
+        const auto & previous = graph.exchanges[i - 1];
+        const auto & current = graph.exchanges[i];
+        if (std::tie(previous.id, previous.to) >= std::tie(current.id, current.to))
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Exchanges {} (id {}, to {}) and {} (id {}, to {}) are not in strictly ascending order of ids and readers",
+                previous.name, previous.id, previous.to, current.name, current.id, current.to);
+        if (previous.id == current.id && (previous.name != current.name || previous.from != current.from))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Exchanges {} and {} from fragments {} and {} have the same id {}",
+                previous.name, current.name, previous.from, current.from, current.id);
+    }
 
     TopologicalOrder result;
     result.producers.resize(num_fragments);
@@ -279,7 +291,8 @@ FragmentGraph buildFragmentGraph(const DistributedQueryPlan & distributed_plan)
         }
     }
 
-    std::sort(graph.exchanges.begin(), graph.exchanges.end(), [](const auto & lhs, const auto & rhs) { return lhs.id < rhs.id; });
+    std::sort(graph.exchanges.begin(), graph.exchanges.end(),
+        [](const auto & lhs, const auto & rhs) { return std::tie(lhs.id, lhs.to) < std::tie(rhs.id, rhs.to); });
 
     validateFragmentGraph(graph);
     return graph;

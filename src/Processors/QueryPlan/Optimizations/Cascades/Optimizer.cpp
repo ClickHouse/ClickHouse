@@ -2,6 +2,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Optimizer.h>
+#include <Processors/QueryPlan/SubqueryResultFilesSteps.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/OptimizerContext.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Task.h>
@@ -169,6 +170,7 @@ CascadesOptimizer::CascadesOptimizer(QueryPlan & query_plan_, const QueryPlanOpt
     addRule(createDistinctImplementation());
     addRule(createMergingAggregationImplementation());
     addRule(createLocalReadImplementation());
+    addRule(createSubqueryResultFilesImplementation());
     addRule(createParallelReadImplementation());
     addRule(createReplicatedReadImplementation());
     addRule(createReplicatedSubplanImplementation());
@@ -231,6 +233,8 @@ std::pair<GroupId, ExpressionProperties> CascadesOptimizer::addGroup(QueryPlan::
 
     auto group_expression = std::make_shared<GroupExpression>(std::move(node.step));
     auto group_id = memo.addGroup(group_expression);
+    if (const auto * writer = typeid_cast<const SaveSubqueryResultToFilesStep *>(group_expression->getQueryPlanStep()))
+        memo.setSubqueryResultWriterGroup(writer->getResultId(), group_id);
     for (auto * child_node : node.children)
     {
         auto [input_group_id, pending_props] = addGroup(*child_node);

@@ -5,6 +5,7 @@
 #include <GPU/QueryPlan/GPUOptimizations.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/CommonSubplanStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -360,7 +361,9 @@ void optimizeTreeSecondPass(
         stack.pop_back();
     }
 
-    if (!optimization_settings.correlated_subqueries_use_in_memory_buffer)
+    /// A memory buffer needs a reader that runs after its writer, which only the planner can arrange.
+    const auto common_subplan_result = chooseCommonSubplanResult(root, optimization_settings);
+    if (common_subplan_result == CommonSubplanResult::Copies)
     {
         /// Sets taken out of the referenced subplans before they are cloned; re-attached below.
         PreparedSets::Subqueries materialized_sets;
@@ -405,12 +408,16 @@ void optimizeTreeSecondPass(
     /// Join runtime filters are registered and found in the lookup of the thread's query context, so they need a query.
     const bool add_join_runtime_filters = optimization_settings.enable_join_runtime_filters && CurrentThread::tryGetQueryContext();
     bool join_runtime_filters_were_added = false;
+    size_t next_common_subplan_result_id = 0;
     traverseQueryPlan(stack, root,
         [&](auto & frame_node)
         {
             optimizeJoinLogical(frame_node, nodes, optimization_settings);
             optimizeJoinLegacy(frame_node, nodes, optimization_settings);
-            useMemoryBufferForCommonSubplanResult(frame_node, optimization_settings);
+            if (common_subplan_result == CommonSubplanResult::Files)
+                useFilesForCommonSubplanResult(frame_node, nodes, next_common_subplan_result_id);
+            else if (common_subplan_result == CommonSubplanResult::MemoryBuffer)
+                useMemoryBufferForCommonSubplanResult(frame_node, optimization_settings);
             markJoinInputsSortedByKey(frame_node);
         },
         [&](auto & frame_node)
@@ -424,7 +431,7 @@ void optimizeTreeSecondPass(
 
     /// Only a reference turns a `CommonSubplanStep` into a step that can be executed, so one whose references
     /// were all removed by an optimization, such as an unused join with a decorrelated subquery, is still here.
-    if (optimization_settings.correlated_subqueries_use_in_memory_buffer)
+    if (common_subplan_result != CommonSubplanResult::Copies)
         traverseQueryPlan(stack, root, [&](auto & frame_node) { optimizeUnusedCommonSubplans(frame_node); });
 
     /// `JoinStepLogical::preCalculateKeys` computes an expression key below the join, after which the join no longer

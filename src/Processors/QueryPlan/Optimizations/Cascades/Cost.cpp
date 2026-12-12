@@ -12,6 +12,7 @@
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/SubqueryResultFilesSteps.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
@@ -354,6 +355,25 @@ static Cost sortCost(const CostInputs & inputs, const SortingStep & sorting_step
     return cost;
 }
 
+/// The writer of the result of a common subplan sends the whole result to files, split among the nodes of its
+/// input, and its parent reads the whole result back, split among the output nodes. Each other reader receives the
+/// whole result, split among its tasks. The subplan below the writer is priced once, because the readers are leaves.
+static Cost subqueryResultFilesCost(const CostInputs & inputs, const IQueryPlanStep & step)
+{
+    const Float64 bytes = inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row;
+    const Float64 read_nodes = std::max(1.0, Float64(inputs.node_count));
+    Cost cost;
+    cost.network += bytes / read_nodes;
+    cost.sequential += inputs.config.exchange_fixed_overhead;
+    if (typeid_cast<const SaveSubqueryResultToFilesStep *>(&step))
+    {
+        const Float64 write_nodes = inputs.first_input_properties ? Float64(inputs.first_input_properties->distribution.node_count) : 1.0;
+        cost.network += bytes / std::max(1.0, write_nodes);
+        cost.sequential += inputs.config.exchange_fixed_overhead;
+    }
+    return cost;
+}
+
 /// Steps with a physical strategy price themselves; the rest are matched here - exchanges by
 /// `dynamic_cast` (they form a hierarchy under `LogicalExchangeStep`), other steps by
 /// `typeid_cast` (exact types).
@@ -413,6 +433,9 @@ Cost estimateOperatorCost(const CostInputs & inputs, const IImplementationStrate
 
     if (const auto * sorting_step = typeid_cast<const SortingStep *>(step))
         return sortCost(inputs, *sorting_step);
+
+    if (typeid_cast<const SaveSubqueryResultToFilesStep *>(step) || typeid_cast<const ReadFromSubqueryResultFilesStep *>(step))
+        return subqueryResultFilesCost(inputs, *step);
 
     if (inputs.input_stats.empty())
         return Cost{.work = inputs.config.unknown_leaf_cost};
