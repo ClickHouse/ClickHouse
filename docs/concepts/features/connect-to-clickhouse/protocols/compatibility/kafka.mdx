@@ -179,6 +179,8 @@ ENGINE = ReplacingMergeTree(commit_time)
 ORDER BY (group_id, topic, partition);
 ```
 
+The latest commit of a partition is the row with the largest `commit_time`. A server makes the `commit_time` of a new commit greater than the ones of the group it already sees in the table, so a group can move to another server sharing a replicated table, even if the clocks of the servers differ. If the group moves before the new server has received the latest commits by replication, a commit through the new server may be ordered before them, and the consumers may resume from an older offset. To avoid this, set `insert_quorum` to the number of replicas in the settings profile of the users of the Kafka protocol: the commits are inserted with the settings of the user, so a commit is acknowledged only when all the replicas have it.
+
 Static membership (the `group.instance.id` setting of a consumer) is supported. A consumer that restarts with the same instance id takes the place of its previous incarnation: it keeps the assignment, and a stable group does not rebalance. The requests of the previous incarnation are rejected with the `FENCED_INSTANCE_ID` error, so only one consumer with an instance id is a member of the group. A static member does not leave the group when it stops; it is removed when its session times out.
 
 ## Producers {#producers}
