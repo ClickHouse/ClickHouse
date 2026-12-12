@@ -4,6 +4,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/convertFieldToType.h>
+#include <cstring>
 
 #if USE_DATASKETCHES
 
@@ -128,23 +129,29 @@ void StatisticsCountMinSketch::deserialize(ReadBuffer & buf, StatisticsFileVersi
     bytes.resize(size); /// To avoid 'container-overflow' in AddressSanitizer checking
     buf.readStrict(reinterpret_cast<char *>(bytes.data()), size);
 
+    /// Check the dimensions before `datasketches` reads them: it allocates `num_hashes` x `num_buckets` counters
+    /// even for an empty sketch, so a damaged 16-byte sketch could request gigabytes. Other dimensions cannot be
+    /// merged with the sketches of other parts anyway, and some of them parse into a sketch with fewer counters
+    /// than `num_hashes` x `num_buckets` (their product overflows 32 bits).
+    /// The second preamble long holds the number of buckets at [8, 12) and the number of hashes at 12.
+    UInt32 serialized_num_buckets = 0;
+    UInt8 serialized_num_hashes = 0;
+    static_assert(serialized_size_empty >= 13);
+    memcpy(&serialized_num_buckets, bytes.data() + 8, sizeof(serialized_num_buckets));
+    memcpy(&serialized_num_hashes, bytes.data() + 12, sizeof(serialized_num_hashes));
+    if (serialized_num_hashes != num_hashes || serialized_num_buckets != num_buckets)
+        throw Exception(
+            ErrorCodes::ILLEGAL_STATISTICS,
+            "Statistics 'countmin' has {} hashes and {} buckets, expected {} and {}; "
+            "rebuild with ALTER TABLE ... MATERIALIZE STATISTICS.",
+            static_cast<UInt32>(serialized_num_hashes),
+            serialized_num_buckets,
+            num_hashes,
+            num_buckets);
+
     try
     {
-        Sketch loaded = Sketch::deserialize(bytes.data(), size);
-
-        /// Other dimensions cannot be merged with the sketches of other parts, and some of them parse into a sketch
-        /// with fewer counters than `num_hashes` x `num_buckets` (their product overflows 32 bits).
-        if (loaded.get_num_hashes() != num_hashes || loaded.get_num_buckets() != num_buckets)
-            throw Exception(
-                ErrorCodes::ILLEGAL_STATISTICS,
-                "Statistics 'countmin' has {} hashes and {} buckets, expected {} and {}; "
-                "rebuild with ALTER TABLE ... MATERIALIZE STATISTICS.",
-                static_cast<UInt32>(loaded.get_num_hashes()),
-                loaded.get_num_buckets(),
-                num_hashes,
-                num_buckets);
-
-        sketch = std::move(loaded);
+        sketch = Sketch::deserialize(bytes.data(), size);
     }
     catch (const Exception &)
     {
