@@ -1,0 +1,14 @@
+-- output_format_parquet_string_as_string = 0
+3c01000000ff
+3c01000000fe
+Int64	31
+Int64	32
+String	FE
+String	FF
+-- output_format_parquet_string_as_string = 1
+05ff
+05fe
+Int64	31
+Int64	32
+String	FE
+String	FF

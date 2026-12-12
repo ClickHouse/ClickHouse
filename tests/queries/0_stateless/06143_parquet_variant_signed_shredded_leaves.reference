@@ -1,0 +1,18 @@
+-- Inferred unsigned leaves of Dynamic
+u16.typed_value	INT32	1
+u32.typed_value	INT64	1
+u64.typed_value	INT64	1
+u8.typed_value	INT32	1
+200	Int16	60000	Int32	4000000000	Int64	9000000000000000000	Int64
+201	Int16	60001	Int32	4000000001	Int64	9000000000000000001	Int64
+-- A UInt64 above the Int64 range stays in the residual value
+d.typed_value	INT64	1
+1	Int64
+18446744073709551615	Decimal(38, 0)
+2	Int64
+-- Declared unsigned typed paths of JSON
+j.typed_value.a.typed_value	INT32	1
+j.typed_value.a.value	BYTE_ARRAY	1
+j.typed_value.b.typed_value	INT64	1
+j.typed_value.b.value	BYTE_ARRAY	1
+200	42

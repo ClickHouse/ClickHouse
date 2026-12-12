@@ -915,30 +915,23 @@ void ReadManager::scheduleTasksIfNeeded(ReadStage stage_idx)
 
     if (!tasks.empty())
     {
-        LOG_TEST(getLog(), "scheduleTasksIfNeeded: stage={} scheduling {} tasks in {} batches",
-                  magic_enum::enum_name(stage_idx), tasks.size(), std::min(tasks.size(), limits.parsing_threads) + 1);
-
-        /// Group tiny tasks into batches to reduce scheduling overhead.
+        /// Group tasks into batches to reduce scheduling overhead while preserving
+        /// parallelism for small row-group workloads.
         /// Batching also caps the number of jobs per stage and sets the ColumnData read-ahead depth.
         /// Removing it was faster on big local reads but slower with many tiny tasks and on object storage.
+        const size_t task_count = tasks.size();
+        const size_t total_estimated_bytes = size_t(diff.by_stage[size_t(stage_idx)]);
+        const size_t target_batches = std::max<size_t>(1, std::min(task_count, limits.parsing_threads));
+
+        LOG_TEST(getLog(), "scheduleTasksIfNeeded: stage={} scheduling {} tasks in {} batches",
+                  magic_enum::enum_name(stage_idx), task_count, target_batches);
+
         VectorWithMemoryTracking<std::function<void()>> funcs;
-        funcs.reserve(std::min(tasks.size(), limits.parsing_threads) + 1);
-        size_t bytes_per_batch = size_t(diff.by_stage[size_t(stage_idx)]) / limits.parsing_threads;
-        size_t tasks_per_batch = tasks.size() / limits.parsing_threads;
-        size_t i = 0;
-        while (i < tasks.size())
+        funcs.reserve(target_batches);
+
+        auto make_batch_task = [this, _shutdown = shutdown](VectorWithMemoryTracking<Task> batch)
         {
-            size_t bytes = 0;
-            size_t n = 0;
-            VectorWithMemoryTracking<Task> batch;
-            while (i < tasks.size() && bytes <= bytes_per_batch && n <= tasks_per_batch)
-            {
-                batch.push_back(tasks[i]);
-                bytes += tasks[i].cost_estimate_bytes;
-                n += 1;
-                ++i;
-            }
-            funcs.push_back([this, _batch = std::move(batch), _shutdown = shutdown]
+            return [this, _batch = std::move(batch), _shutdown]
             {
                 std::shared_lock shutdown_lock(*_shutdown, std::try_to_lock);
                 if (!shutdown_lock.owns_lock())
@@ -951,12 +944,32 @@ void ReadManager::scheduleTasksIfNeeded(ReadStage stage_idx)
                     /// - In abnormal destruction (~ReadManager), nobody checks the counter.
                     return;
                 runBatchOfTasks(_batch);
-            });
+            };
+        };
+
+        const size_t bytes_per_batch = std::max<size_t>(1, (total_estimated_bytes + target_batches - 1) / target_batches);
+        const size_t tasks_per_batch = std::max<size_t>(1, (task_count + target_batches - 1) / target_batches);
+
+        size_t i = 0;
+        while (i < tasks.size())
+        {
+            size_t bytes = 0;
+            size_t n = 0;
+            VectorWithMemoryTracking<Task> batch;
+            batch.reserve(tasks_per_batch);
+            while (i < tasks.size() && n < tasks_per_batch && (bytes < bytes_per_batch || batch.empty()))
+            {
+                batch.push_back(tasks[i]);
+                bytes += tasks[i].cost_estimate_bytes;
+                n += 1;
+                ++i;
+            }
+            funcs.push_back(make_batch_task(std::move(batch)));
         }
         stage.batches_in_progress.fetch_add(funcs.size(), std::memory_order_relaxed);
         if (prefetch_lock)
             prefetch_lock.unlock();
-        ProfileEvents::increment(ProfileEvents::ParquetDecodingTasks, tasks.size());
+        ProfileEvents::increment(ProfileEvents::ParquetDecodingTasks, task_count);
         ProfileEvents::increment(ProfileEvents::ParquetDecodingTaskBatches, funcs.size());
         parser_shared_resources->parsing_runner.bulkSchedule(std::move(funcs));
     }
