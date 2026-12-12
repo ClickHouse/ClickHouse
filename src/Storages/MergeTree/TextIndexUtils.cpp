@@ -778,7 +778,7 @@ void MergeTextIndexesTask::adjustPartOffsets(PostingsMergeCursor & cursor)
     size_t first_rank = cursor.num_decoded;
     cursor.num_decoded += row_ids.size();
 
-    if (!merged_part_offsets)
+    if (!merged_part_offsets || row_ids.empty())
         return;
 
     size_t part_index = segments[cursor.source->source_num].part_index;
@@ -788,8 +788,9 @@ void MergeTextIndexesTask::adjustPartOffsets(PostingsMergeCursor & cursor)
     if (!offsets_with_drops)
     {
         const auto & offsets = assert_cast<const MergedPartOffsets &>(*merged_part_offsets);
-        for (UInt32 & row_id : row_ids)
-            row_id = adjustPartOffset(offsets, part_index, row_id);
+        /// A merge keeps the order of the rows of a part, so the last row id is remapped to the largest row id.
+        adjustPartOffset(offsets, part_index, row_ids.back());
+        offsets.mapOffsets(part_index, row_ids);
         return;
     }
 
