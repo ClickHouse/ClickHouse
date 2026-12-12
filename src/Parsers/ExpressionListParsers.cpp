@@ -4312,7 +4312,6 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
 
     while (layers.back()->previousPriority() >= op.priority)
     {
-        /// Folding it would build a function with an empty name: e.g. a nested `?:` needs parentheses.
         if (isStartingPartOfOperator(layers.back()->previousType()))
             return Action::NONE;
 
