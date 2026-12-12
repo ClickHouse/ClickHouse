@@ -739,7 +739,6 @@ static bool evaluateRPNElement(const Field & field, const KeyCondition::RPNEleme
     }
 }
 
-/// The type of `orc_type` as schema inference infers it, or nullptr if it has an unsupported type.
 static DataTypePtr inferORCType(const ORC::Type & orc_type, const FormatSettings & format_settings)
 {
     bool skipped = false;
@@ -749,7 +748,6 @@ static DataTypePtr inferORCType(const ORC::Type & orc_type, const FormatSettings
     return makeNullableRecursively(type, format_settings);
 }
 
-/// Whether `subpath` is a subcolumn of `orc_type` as schema inference infers it.
 static bool isORCSubcolumn(const ORC::Type & orc_type, const String & subpath, const FormatSettings & format_settings)
 {
     const auto type = inferORCType(orc_type, format_settings);
@@ -4004,11 +4002,9 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     /// The read type of the file lacks the unselected fields, so the hint is the one the fields were selected with.
                     if (auto it = nested_table_type_hints.find(nested_table_name); column_mapper && it != nested_table_type_hints.end())
                         nested_table_type = it->second;
-                    /// Read only for subcolumns that are not struct fields, a column is read as schema inference types it, which has them all.
-                    /// A map's hint below is its requested key and value types by position.
+                    /// No request is a struct field: read as the inferred type, which has every subcolumn. A map keeps its positional hint.
                     else if (!column_mapper && orc_kind != ORC::MAP && std::ranges::none_of(nested_columns, [&](const NameAndTypePair & request)
                              {
-                                 /// A request that a file column of the same name answers is read as that column.
                                  auto request_type = request.type;
                                  return find_orc_column(request.name) == name_to_column_ptr.end()
                                      && traverseDownORCTypeByName(request.name, &file_schema, request_type, case_insensitive_matching);
