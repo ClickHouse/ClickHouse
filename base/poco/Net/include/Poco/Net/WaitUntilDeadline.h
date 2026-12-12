@@ -13,11 +13,9 @@
 namespace Poco {
 namespace Net {
 
-/// Calls `wait(timeoutMs)`, a `poll` or `epoll_wait`, until it reports a ready descriptor or fails with an error other
-/// than `EINTR`, or `remainingTime` has passed, and returns its last result (`errno` is that of a failure). A positive
-/// wait ends only at its deadline on the monotonic clock, because the call can return 0 before it; the time that is
-/// left is written back to `remainingTime` after every call. Zero is a single readiness probe, a negative time waits
-/// indefinitely.
+/// Calls `wait(timeoutMs)` (`poll` or `epoll_wait`) until a descriptor is ready, it fails with an error other than
+/// `EINTR`, or `remainingTime` has passed on the monotonic clock (the call can return 0 early). Returns the last result
+/// and writes the time left to `remainingTime`. Zero is a single readiness probe, a negative time waits indefinitely.
 template <typename Wait>
 int waitUntilDeadline(Poco::Timespan & remainingTime, Wait && wait)
 {
@@ -25,7 +23,6 @@ int waitUntilDeadline(Poco::Timespan & remainingTime, Wait && wait)
 	const Poco::Timespan::TimeDiff timeoutUs = remainingTime.totalMicroseconds();
 	const bool hasDeadline = timeoutUs > 0;
 	const Clock::time_point start = Clock::now();
-	/// A timeout beyond what the clock can represent waits without a deadline of its own.
 	const Poco::Timespan::TimeDiff maxUs = std::chrono::duration_cast<std::chrono::microseconds>(Clock::time_point::max() - start).count();
 	const Clock::time_point deadline = hasDeadline && timeoutUs < maxUs ? start + std::chrono::microseconds(timeoutUs) : Clock::time_point::max();
 
@@ -51,7 +48,6 @@ int waitUntilDeadline(Poco::Timespan & remainingTime, Wait && wait)
 			errno = err;
 			return rc;
 		}
-		/// Nothing ready, or interrupted: wait again for the rest, unless this was a probe or the time is up.
 		if (rc == 0 && !hasDeadline)
 			return 0;
 		if (hasDeadline && remainingTime.totalMicroseconds() == 0)
