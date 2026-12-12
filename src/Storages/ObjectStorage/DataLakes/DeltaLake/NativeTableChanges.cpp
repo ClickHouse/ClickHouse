@@ -405,7 +405,7 @@ private:
         const bool is_cdc = change_type.empty();
         if (is_cdc)
             object_metadata.additional_file_columns = std::make_shared<const DB::NamesAndTypesList>(
-                DB::NamesAndTypesList{{TableChanges::CHANGE_TYPE_COLUMN, std::make_shared<DB::DataTypeString>()}});
+                DB::NamesAndTypesList{{TableChanges::CHANGE_TYPE_COLUMN, DB::make_intrusive<DB::DataTypeString>()}});
         else
             constants.emplace(TableChanges::CHANGE_TYPE_COLUMN, DB::Field(String(change_type)));
 
@@ -482,9 +482,9 @@ NativeTableChanges::NativeTableChanges(
             start_snapshot->getVersion(), end_snapshot->getVersion());
 
     schema = end_snapshot->getTableSchema();
-    schema.emplace_back(TableChanges::CHANGE_TYPE_COLUMN, std::make_shared<DB::DataTypeString>());
-    schema.emplace_back(COMMIT_VERSION_COLUMN, std::make_shared<DB::DataTypeInt64>());
-    schema.emplace_back(COMMIT_TIMESTAMP_COLUMN, std::make_shared<DB::DataTypeDateTime64>(6));
+    schema.emplace_back(TableChanges::CHANGE_TYPE_COLUMN, DB::make_intrusive<DB::DataTypeString>());
+    schema.emplace_back(COMMIT_VERSION_COLUMN, DB::make_intrusive<DB::DataTypeInt64>());
+    schema.emplace_back(COMMIT_TIMESTAMP_COLUMN, DB::make_intrusive<DB::DataTypeDateTime64>(6));
 
     LOG_TRACE(log, "Change data feed schema: {}", schema.toString());
 }

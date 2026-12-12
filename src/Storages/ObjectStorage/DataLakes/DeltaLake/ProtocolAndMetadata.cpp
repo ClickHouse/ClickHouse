@@ -186,7 +186,7 @@ private:
             {
                 auto children
                     = parseStructFields(type_object->getArray("fields"), field_logical_path, field_physical_path, field_writer_path);
-                type = std::make_shared<DB::DataTypeTuple>(children.getTypes(), children.getNames());
+                type = DB::make_intrusive<DB::DataTypeTuple>(children.getTypes(), children.getNames());
             }
             else if (kind == "array")
             {
@@ -195,7 +195,7 @@ private:
                 element.type_holder = type_object;
                 element.type_key = "elementType";
                 element.nullable = !type_object->has("containsNull") || type_object->getValue<bool>("containsNull");
-                type = std::make_shared<DB::DataTypeArray>(
+                type = DB::make_intrusive<DB::DataTypeArray>(
                     parseField(element, field_logical_path, field_physical_path, field_writer_path, "element"));
             }
             else if (kind == "map")
@@ -214,7 +214,7 @@ private:
 
                 auto key_type = parseField(key, field_logical_path, field_physical_path, field_writer_path, "key");
                 auto value_type = parseField(value, field_logical_path, field_physical_path, field_writer_path, "value");
-                type = std::make_shared<DB::DataTypeMap>(key_type, value_type);
+                type = DB::make_intrusive<DB::DataTypeMap>(key_type, value_type);
             }
             else
             {
@@ -226,7 +226,7 @@ private:
         {
             type = parsePrimitiveType(field.type_holder->getValue<std::string>(field.type_key), field.name, is_timestamp, is_timestamp_ntz);
             if (field.nullable)
-                type = std::make_shared<DB::DataTypeNullable>(type);
+                type = DB::make_intrusive<DB::DataTypeNullable>(type);
         }
 
         /// A partition column is top-level and never written to a data file, so it takes no writer path.
@@ -251,32 +251,32 @@ private:
         boost::algorithm::trim(type_name);
 
         if (type_name == "string" || type_name == "binary")
-            return std::make_shared<DB::DataTypeString>();
+            return DB::make_intrusive<DB::DataTypeString>();
         if (type_name == "long")
-            return std::make_shared<DB::DataTypeInt64>();
+            return DB::make_intrusive<DB::DataTypeInt64>();
         if (type_name == "integer")
-            return std::make_shared<DB::DataTypeInt32>();
+            return DB::make_intrusive<DB::DataTypeInt32>();
         if (type_name == "short")
-            return std::make_shared<DB::DataTypeInt16>();
+            return DB::make_intrusive<DB::DataTypeInt16>();
         if (type_name == "byte")
-            return std::make_shared<DB::DataTypeInt8>();
+            return DB::make_intrusive<DB::DataTypeInt8>();
         if (type_name == "float")
-            return std::make_shared<DB::DataTypeFloat32>();
+            return DB::make_intrusive<DB::DataTypeFloat32>();
         if (type_name == "double")
-            return std::make_shared<DB::DataTypeFloat64>();
+            return DB::make_intrusive<DB::DataTypeFloat64>();
         if (type_name == "boolean")
             return DB::DataTypeFactory::instance().get("Bool");
         if (type_name == "date")
-            return std::make_shared<DB::DataTypeDate32>();
+            return DB::make_intrusive<DB::DataTypeDate32>();
         if (type_name == "timestamp")
         {
             is_timestamp = true;
-            return std::make_shared<DB::DataTypeDateTime64>(6);
+            return DB::make_intrusive<DB::DataTypeDateTime64>(6);
         }
         if (type_name == "timestamp_ntz")
         {
             is_timestamp_ntz = true;
-            return std::make_shared<DB::DataTypeDateTime64>(6);
+            return DB::make_intrusive<DB::DataTypeDateTime64>(6);
         }
         if (type_name == "variant")
             throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "Unsupported Variant data type: {}", field_name);
