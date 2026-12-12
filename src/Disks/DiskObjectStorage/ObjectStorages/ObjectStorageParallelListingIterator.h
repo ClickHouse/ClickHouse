@@ -231,7 +231,6 @@ public:
     RelativePathsWithMetadata currentBatch() override;
     std::optional<RelativePathsWithMetadata> getCurrentBatchAndScheduleNext() override;
     size_t getAccumulatedSize() const override;
-    bool isKnownToBeFinished() override;
 
     /// For tests/observability: the high-water mark of the number of pending (created but not yet fully
     /// listed) ranges. Depth-first walking keeps this bounded by the active parallelism and the tree depth

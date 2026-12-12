@@ -4,7 +4,7 @@
 #include <future>
 #include <mutex>
 #include <optional>
-#include <Common/SetWithMemoryTracking.h>
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/re2.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -102,33 +102,9 @@ public:
     class KeysIterator;
     class ArchiveIterator;
 
-    /// What the sources that take the files of one iterator share.
-    struct FileClaims
-    {
-        FileClaims(size_t num_sources_, size_t estimated_files_, bool may_learn_files_count_)
-            : num_sources(num_sources_)
-            , estimated_files(estimated_files_)
-            , may_learn_files_count(may_learn_files_count_)
-            , sources_without_first_file(num_sources_)
-        {
-        }
-
-        const size_t num_sources;
-        /// The number of files that the sources have taken from the iterator or are let to take ahead.
-        std::atomic<size_t> files_taken{0};
-
-        std::mutex mutex;
-        /// The number of files that the iterator is going to return, 0 if it is not known.
-        size_t estimated_files TSA_GUARDED_BY(mutex);
-        /// The number of files is not known yet, but the iterator may tell it later: a glob is listed while
-        /// it is read, and the count is known once the listing has ended, see `IObjectIterator::knownKeysCount`.
-        bool may_learn_files_count TSA_GUARDED_BY(mutex);
-        /// The number of sources that have not got an answer to their request for the first file.
-        size_t sources_without_first_file TSA_GUARDED_BY(mutex);
-        /// The sources that read their first file and have not taken the next one, by the size of the first file.
-        SetWithMemoryTracking<std::pair<size_t, const StorageObjectStorageSource *>> sources_on_first_file TSA_GUARDED_BY(mutex);
-    };
-    using FileClaimsPtr = std::shared_ptr<FileClaims>;
+    /// The readers that the sources of one iterator create ahead, see `createReaderAhead`.
+    struct ReadersAhead;
+    using ReadersAheadPtr = std::shared_ptr<ReadersAhead>;
 
     StorageObjectStorageSource(
         const StorageID & storage_id_,
@@ -150,9 +126,9 @@ public:
         /// When set, the reader pool is shared with the other sources of this read instead of
         /// private to this one. A shared pool must outlive every source using it.
         std::shared_ptr<ThreadPool> shared_create_reader_pool_ = nullptr,
-        /// When set, the source leaves the first files of the iterator to the sources that have
-        /// no file yet, see `canCreateNextReaderAhead`.
-        FileClaimsPtr file_claims_ = nullptr);
+        /// When set, the source shares the readers that it creates ahead with the other sources
+        /// that have it, which take the files of the same iterator, see `createReaderAhead`.
+        ReadersAheadPtr readers_ahead_ = nullptr);
 
     ~StorageObjectStorageSource() override;
 
@@ -236,11 +212,6 @@ protected:
     const bool owns_create_reader_pool;
 
     std::shared_ptr<IObjectIterator> file_iterator;
-    const FileClaimsPtr file_claims;
-    /// Whether the source is no longer counted in `FileClaims::sources_without_first_file`.
-    bool first_file_requested = false;
-    /// The size of the first file, while the source is in `FileClaims::sources_on_first_file`.
-    std::optional<size_t> first_file_size;
     SchemaCache & schema_cache;
     bool initialized = false;
     size_t total_rows_in_file = 0;
@@ -287,9 +258,37 @@ protected:
         NamesAndTypesList columns_to_extract;
     };
 
+public:
+    struct ReadersAhead
+    {
+        struct Entry
+        {
+            std::future<ReaderHolder> reader;
+            const StorageObjectStorageSource * creator = nullptr;
+        };
+
+        std::mutex mutex;
+        /// In the order of creation.
+        DequeWithMemoryTracking<Entry> readers TSA_GUARDED_BY(mutex);
+        /// The size of `readers`: changed under `mutex`, read without it.
+        std::atomic<size_t> num_readers{0};
+        /// The number of sources that have a reader: changed under `mutex`, read without it.
+        std::atomic<size_t> sources_reading{0};
+        /// The iterator has no more files.
+        std::atomic<bool> no_more_files{false};
+    };
+
+protected:
     ReaderHolder reader;
     ThreadPoolCallbackRunnerUnsafe<ReaderHolder> create_reader_scheduler;
-    std::future<ReaderHolder> reader_future;
+    /// Private to the source if none was given to it.
+    const ReadersAheadPtr readers_ahead;
+    /// Whether the source is counted in `ReadersAhead::sources_reading`.
+    bool is_counted_as_reading = false;
+    /// A task of this source is creating a reader ahead. Set by the source, unset by the task.
+    std::atomic<bool> is_creating_reader_ahead{false};
+    /// A reader may be created ahead by a task of the source while the source creates another one itself.
+    std::mutex create_reader_mutex;
 
     /// Lazy materialization: when set, a `__global_row_index` column is appended to every chunk
     /// (the header must contain it), and every file is registered in the registry so that the
@@ -319,37 +318,37 @@ protected:
         ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key = nullptr,
         bool prefetch_input_format = false);
 
-    /// `count_file` is unset if the file is already counted in `FileClaims::files_taken`.
-    ReaderHolder createReader(bool prefetch_input_format = false, bool count_file = true);
+    ReaderHolder createReader(bool prefetch_input_format = false);
 
     /// Writes `pending_top_k_query_condition_cache_entries` to the query condition cache.
     void writePendingTopKQueryConditionCacheEntries();
 
-    std::future<ReaderHolder> createReaderAsync(bool count_file);
+    std::future<ReaderHolder> createReaderAsync();
 
-    /// The reader of the next file is created ahead, while the source reads the current file, which
-    /// takes that file from the iterator. A source that does it as soon as it has its first file can
-    /// leave a source that starts a moment later without a file, and then it reads two files while
-    /// the other one reads nothing. So a source creates the next reader ahead only after the sources
-    /// have taken as many files as there are sources: until then a file goes only to a source that
-    /// has nothing to read. A source that never starts delays it by at most that many files.
+    /// While the sources read their files, the readers of the next files are created ahead: such a reader
+    /// takes its file from the iterator, opens it and starts to read it. It does not belong to the source
+    /// that created it: the sources of one iterator share these readers, and the source that needs a reader
+    /// first takes the one that was created first. So a file that was taken from the iterator ahead is read
+    /// by the source that is free first, which may be one that started late and found no file in the
+    /// iterator, and not by the source that took it, after its own file. Otherwise, if the files are fewer
+    /// than twice the sources, the sources that start first read two files each while the others read
+    /// nothing, and the longest of these pairs sets the time of the query.
     ///
-    /// When the files that are left are fewer than the sources that read their first file, a source
-    /// that takes one of them ahead reads two files while the others read one, and the longest of these
-    /// pairs sets the time of the query. So such a file is left to the sources that are going to be free
-    /// first: the ones that have no file yet, then the ones with the smallest first files. The others
-    /// take a file when they have read theirs, if one is still there. This needs the number of files,
-    /// and it is about the second file of a source only: a source that is past its first file creates
-    /// the next reader ahead as before.
-    ///
-    /// Sets `file_is_counted` if the file that the reader is going to take is counted in
-    /// `FileClaims::files_taken` already.
-    bool canCreateNextReaderAhead(bool & file_is_counted);
-    void createNextReaderAheadIfAllowed();
-    /// The source has an answer to its request for the first file, which is in `reader` if there is one.
-    void onFirstFileRequested();
-    /// The source is not reading its first file anymore.
-    void leaveFirstFile();
+    /// There are at most as many of these readers as there are sources with a reader, as if every source
+    /// had the reader of its own next file, and a source creates one at a time.
+    void createReaderAhead();
+    /// Takes the first of the readers created ahead that has a file. Waits for it to be created.
+    /// Returns an empty holder if there is none.
+    ReaderHolder takeReaderCreatedAhead();
+    /// The reader of the next file for this source: one of the readers created ahead, or a new one.
+    /// A source that starts creates a new one first, so that the readers created ahead are left to
+    /// the sources that have read their files. Returns an empty holder if there are no more files.
+    ReaderHolder takeNextReader(bool created_ahead_first);
+    /// Takes away the readers that this source created ahead and nobody took. Waits for them to be created.
+    void removeReadersCreatedAhead();
+    /// The source has a reader / is not going to read anymore, see `ReadersAhead::sources_reading`.
+    void startReading();
+    void stopReading();
 
     void addNumRowsToCache(const ObjectInfo & object_info, size_t num_rows);
     /// Add the number of rows of the object recorded in the table metadata (e.g. `record_count` of an
@@ -414,7 +413,6 @@ public:
     ObjectInfoPtr next(size_t processor) override;
 
     size_t estimatedKeysCount() override;
-    std::optional<size_t> knownKeysCount() override;
 
 private:
     ObjectInfoPtr nextUnlocked(size_t processor);
@@ -439,8 +437,6 @@ private:
     size_t index = 0;
 
     ObjectInfos object_infos;
-    /// The number of objects in the batches before `object_infos`.
-    size_t keys_in_previous_batches = 0;
     ObjectInfos * read_keys;
     ExpressionActionsPtr filter_expr;
     ObjectStorageIteratorPtr object_storage_iterator;

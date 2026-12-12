@@ -392,12 +392,8 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
 
     const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
 
-    /// The number of files of the tasks of a distributed read and of the members of archives is not known.
-    const bool files_are_counted = estimated_keys_count != std::numeric_limits<size_t>::max() && !distributed_processing && !configuration->isArchive();
-    /// A glob is listed while it is read, and tells the number of its files once the listing has ended.
-    const bool may_learn_files_count = !files_are_counted && !distributed_processing && !configuration->isArchive();
-    auto file_claims = std::make_shared<StorageObjectStorageSource::FileClaims>(
-        num_streams, files_are_counted ? estimated_keys_count : 0, may_learn_files_count);
+    /// The sources take the files of one iterator.
+    auto readers_ahead = std::make_shared<StorageObjectStorageSource::ReadersAhead>();
 
     for (size_t i = 0; i < num_streams; ++i)
     {
@@ -419,7 +415,7 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             lazy_row_index_registry,
             top_k_query_condition_cache_key,
             /*shared_create_reader_pool_=*/ nullptr,
-            file_claims);
+            readers_ahead);
 
         pipes.emplace_back(std::move(source));
     }

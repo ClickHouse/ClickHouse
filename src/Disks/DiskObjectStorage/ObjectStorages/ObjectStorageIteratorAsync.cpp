@@ -125,12 +125,6 @@ std::future<IObjectStorageIteratorAsync::BatchAndHasNext> IObjectStorageIterator
     }, Priority{});
 }
 
-bool IObjectStorageIteratorAsync::isKnownToBeFinished()
-{
-    std::lock_guard lock(mutex);
-    return is_initialized && is_finished;
-}
-
 bool IObjectStorageIteratorAsync::isValid()
 {
     std::lock_guard lock(mutex);

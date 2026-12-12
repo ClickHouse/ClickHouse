@@ -24,9 +24,6 @@ public:
     /// Returns the number of elements in the batches that were fetched so far.
     [[nodiscard]] virtual size_t getAccumulatedSize() const = 0;
 
-    /// Whether it is known, without waiting for the listing, that no elements follow those returned so far.
-    virtual bool isKnownToBeFinished() { return false; }
-
     virtual ~IObjectStorageIterator() = default;
 
 private:
