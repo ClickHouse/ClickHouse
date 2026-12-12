@@ -1,0 +1,14 @@
+column-level, key column: the grant SELECT(secret)
+column-level, expression: the grant SELECT(secret)
+column-level, qualified name: the grant SELECT
+column-level, subcolumn: OK
+column-level, granted column: OK
+column-level, remove: OK
+revoked column: the grant SELECT(secret)
+table-level: OK
+secret
+on cluster, key column: the grant SELECT(secret)
+on cluster, granted column: OK
+on cluster, no local table: the grant SELECT
+alias, modify: NOT_IMPLEMENTED
+alias, remove: OK
