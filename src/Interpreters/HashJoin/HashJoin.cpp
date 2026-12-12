@@ -441,7 +441,8 @@ struct HashJoin::DelayedBuild
     /// A round runs only while this many rows wait, and the rows are at least `min_rows_per_key_for_round` times the keys.
     static constexpr size_t min_waiting_rows_for_round = 1 << 20;
     static constexpr size_t min_rows_per_key_for_round = 4;
-    /// The stores stop sketching once the rows are this many times the keys, if only the last round reads the estimate.
+    /// The stores stop sketching once the rows are this many times the keys, if only the last round reads the estimate and no
+    /// round has run yet.
     static constexpr size_t rows_per_key_to_stop_sketching = 64;
 
     struct alignas(CH_CACHE_LINE_SIZE) Stream
@@ -3223,8 +3224,12 @@ void HashJoin::refreshEstimate()
 
     /// The keys of all the rounds, in the tables and waiting. A row dropped before it was stored brings no key that the tables lack.
     const size_t keys = std::min(static_cast<size_t>(std::llround(distinct_keys)), sketched_rows);
-    state.estimated_keys.store(keys, std::memory_order_relaxed);
-    if (keys && sketched_rows / keys >= DelayedBuild::rows_per_key_to_stop_sketching && onlyLastRoundReadsEstimate())
+    const size_t keys_before = state.estimated_keys.exchange(keys, std::memory_order_relaxed);
+    /// The keys must have stopped growing since the last refresh too, so that neither a first block nor an input ordered by the
+    /// key stops the sketch.
+    if (keys && keys <= keys_before + keys_before / DelayedBuild::rows_per_key_to_stop_sketching
+        && sketched_rows / keys >= DelayedBuild::rows_per_key_to_stop_sketching && !state.rounds_closed.load(std::memory_order_relaxed)
+        && onlyLastRoundReadsEstimate())
         state.sketching_stopped.store(true, std::memory_order_relaxed);
     if (data->tables.front()->holds<MapsAll>())
         state.repeated_key_share.store(JoinKeySketch::repeatedKeyShare(sketches), std::memory_order_relaxed);
