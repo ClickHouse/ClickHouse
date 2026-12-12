@@ -33,5 +33,6 @@ std::shared_ptr<Processors> hashJoin(ContextPtr context, size_t streams, Load lo
 std::shared_ptr<Processors> fullSort(ContextPtr context, size_t streams, Load load);
 std::shared_ptr<Processors> unevenStreams(ContextPtr context, size_t streams, Load load);
 std::shared_ptr<Processors> repartition(ContextPtr context, size_t streams, Load load);
+std::shared_ptr<Processors> externalLimitBy(ContextPtr context, size_t streams, Load load);
 
 }

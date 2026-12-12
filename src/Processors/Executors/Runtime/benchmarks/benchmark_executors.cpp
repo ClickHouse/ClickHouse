@@ -10,6 +10,8 @@
 
 #include <benchmark/benchmark.h>
 
+#include <Poco/Util/MapConfiguration.h>
+
 #include <fmt/format.h>
 
 #include <memory>
@@ -168,6 +170,8 @@ const VectorWithMemoryTracking<Shape> shapes
     {"FullSort", [](ContextPtr context, size_t threads) { return fullSort(context, threads, Load{.chunks = 10 * threads}); }},
     {"UnevenStreams", [](ContextPtr context, size_t threads) { return unevenStreams(context, threads, Load{.chunks = 40 * threads}); }},
     {"Repartition", [](ContextPtr context, size_t threads) { return repartition(context, threads, Load{.chunks = 40 * threads}); }},
+    {"SmallBlocks", [](ContextPtr context, size_t threads) { return aggregate(context, threads, Load{.chunks = 20000 * threads, .rows_per_chunk = 16}); }},
+    {"ExternalLimitBy", [](ContextPtr context, size_t threads) { return externalLimitBy(context, threads, Load{.chunks = 2000, .rows_per_chunk = 256}); }},
 };
 
 const VectorWithMemoryTracking<std::pair<std::string, ExecutorVersion>> executors
@@ -198,6 +202,8 @@ int main(int argc, char ** argv)
     global_context = Context::createGlobal(shared_context.get());
     global_context->makeGlobalContext();
     global_context->setPath("./");
+    global_context->setConfig(new Poco::Util::MapConfiguration);
+    global_context->setTemporaryStoragePath("./tmp/", 0);
     registerFunctions();
     GlobalThreadPool::initialize();
 
