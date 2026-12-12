@@ -3290,7 +3290,13 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                     orc_type->toString(), column_name);
 
             auto branch = readColumnFromORCColumn(
-                orc_union_column->children[i], orc_type->getSubtype(i), column_name, /*inside_nullable=*/true, branch_hints[i]);
+                orc_union_column->children[i],
+                orc_type->getSubtype(i),
+                column_name,
+                /*inside_nullable=*/true,
+                branch_hints[i],
+                /*mapper_path=*/{},
+                only_hinted_fields);
 
             if (orc_union_column->children[i]->hasNulls)
             {

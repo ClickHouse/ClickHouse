@@ -41,3 +41,7 @@ SELECT * FROM file(currentDatabase() || '_06155_d.orc', ORC, '`c0.a.b` UInt32, `
 -- A field with a dot in its name that matches only case-insensitively, next to the field that matches exactly.
 INSERT INTO FUNCTION file(currentDatabase() || '_06155_f.orc', ORC) SELECT tuple(toDate32('2100-01-01'), tuple(toDate32('2020-01-01')))::Tuple(`A.b` Date32, a Tuple(b Date32)) AS c0;
 SELECT * FROM file(currentDatabase() || '_06155_f.orc', ORC, '`c0.A.b` Date32, `c0.a` Tuple(b Int32), `c0.a.b` DateTime(\'UTC\')') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+
+-- A whole field that holds a union of structs, next to the union requested with fewer fields of the struct.
+INSERT INTO FUNCTION file(currentDatabase() || '_06155_u.orc', ORC) SELECT tuple(tuple(CAST(CAST(tuple(toDateTime64('2020-01-01 00:00:00', 3, 'UTC'), toDateTime64('2300-01-01 00:00:00', 3, 'UTC')), 'Tuple(a DateTime64(3, \'UTC\'), b DateTime64(3, \'UTC\'))'), 'Variant(Tuple(a DateTime64(3, \'UTC\'), b DateTime64(3, \'UTC\')), String)')))::Tuple(x Tuple(u Variant(Tuple(a DateTime64(3, 'UTC'), b DateTime64(3, 'UTC')), String))) AS s;
+SELECT * FROM file(currentDatabase() || '_06155_u.orc', ORC, '`s.x` Tuple(u Variant(Tuple(a DateTime64(3, \'UTC\'), b DateTime64(3, \'UTC\')), String)), `s.x.u` Variant(Tuple(a DateTime64(3, \'UTC\')), String)');
