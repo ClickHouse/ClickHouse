@@ -32,6 +32,7 @@
 #include <Processors/Transforms/getSourceFromASTInsertQuery.h>
 
 #include <algorithm>
+#include <fstream>
 
 #if USE_BUZZHOUSE
 #include <Client/BuzzHouse/AST/SQLProtoStr.h>
@@ -595,6 +596,24 @@ bool Client::fuzzLoopReconnect()
 {
     connection->disconnect();
     return tryToReconnect(fuzz_config->max_reconnection_attempts, fuzz_config->time_to_sleep_between_reconnects);
+}
+
+/// The rows of a result file in TabSeparated, in sorted order, so that results in other orders compare equal
+static Strings readSortedLines(const std::filesystem::path & path)
+{
+    std::ifstream in(path);
+    if (!in)
+    {
+        throw Exception(ErrorCodes::BUZZHOUSE, "Cannot open the result file {}", path.generic_string());
+    }
+    Strings res;
+    String line;
+    while (std::getline(in, line))
+    {
+        res.emplace_back(std::move(line));
+    }
+    std::ranges::sort(res);
+    return res;
 }
 
 static void runExternalCommand(
@@ -1267,6 +1286,54 @@ bool Client::buzzHouse()
                          fuzz_config->outf << health_check_cmd << std::endl;
                          fuzz_config->validateClickHouseHealth();
                      }},
+                    /// Queries over `MergeTree` tables in the shapes that run differently on parallel replicas
+                    /// Not in a transaction, explicit or implicit, which does not support creating, optimizing or deleting from the tables
+                    {50 * static_cast<uint32_t>(!fuzz_config->parallel_replicas_clusters.empty() && !gen.isInTransaction()),
+                     [&]()
+                     {
+                         const DB::Strings setup = gen.generateShapeSetup(rg);
+                         bool setup_success = true;
+
+                         for (const auto & statement : setup)
+                         {
+                             fuzz_config->outf << statement << std::endl;
+                             server_up &= processBuzzHouseQuery(statement);
+                             setup_success &= server_up && !have_error;
+                         }
+                         if (!setup.empty())
+                         {
+                             /// A failed statement may leave a write unfinished, such as a mutation queued by a `DELETE` that timed out,
+                             /// so the tables are dropped and created again on the next shaped query, and no runs are compared until then
+                             gen.setShapeTablesCreated(setup_success);
+                         }
+                         const String query = gen.generateShapedQuery(rg);
+                         const bool compare = gen.takeCompareShapeRuns() && setup_success;
+
+                         fuzz_config->outf << query << std::endl;
+                         server_up &= processBuzzHouseQuery(query);
+                         if (gen.takeRepeatStatement() && server_up && !have_error)
+                         {
+                             /// The first run collected the statistics automatic parallel replicas decides on
+                             const DB::Strings first_rows = compare ? readSortedLines(gen.shapeResultFile()) : DB::Strings{};
+
+                             fuzz_config->outf << query << std::endl;
+                             server_up &= processBuzzHouseQuery(query);
+                             if (compare && server_up && !have_error)
+                             {
+                                 const DB::Strings second_rows = readSortedLines(gen.shapeResultFile());
+
+                                 if (first_rows != second_rows)
+                                 {
+                                     throw Exception(
+                                         ErrorCodes::BUZZHOUSE_ORACLE,
+                                         "Distributed shapes: the run that automatic parallel replicas decided on returned other rows "
+                                         "than the run that collected the statistics ({} rows and {} rows)",
+                                         second_rows.size(),
+                                         first_rows.size());
+                                 }
+                             }
+                         }
+                     }},
                     {910,
                      [&]()
                      {
@@ -1275,6 +1342,15 @@ bool Client::buzzHouse()
                          fuzz_config->outf << full_query << std::endl;
                          server_up &= processBuzzHouseQuery(full_query);
                          gen.updateGenerator(sq1, *external_integrations, !have_error);
+                         const bool is_select = sq1.parallel_queries_size() == 0 && sq1.single_query().has_explain()
+                             && sq1.single_query().explain().inner_query().has_select();
+
+                         if (gen.takeRepeatStatement() && is_select && server_up && !have_error)
+                         {
+                             /// The first run collected the statistics automatic parallel replicas decides on
+                             fuzz_config->outf << full_query << std::endl;
+                             server_up &= processBuzzHouseQuery(full_query);
+                         }
                      }},
                 });
             }

@@ -210,6 +210,9 @@ private:
     PeerQuery peer_query = PeerQuery::None;
 
     bool in_transaction = false;
+    /// Set by a `SET implicit_transaction`, which runs every statement of the session in a transaction of its own.
+    /// The client keeps the settings of `SET` across reconnects, so a reconnect does not clear it
+    bool implicit_transaction = false;
     bool inside_projection = false;
     bool allow_not_deterministic = true;
     bool allow_in_expression_alias = true;
@@ -217,6 +220,16 @@ private:
     bool enforce_final = false;
     bool allow_engine_udf = true;
     bool chain_views = false; ///< When set, next joinedTableOrFunction call picks a view (for MV chaining)
+    /// The top query being generated gets the shapes that make a distributed plan diverge from the local one
+    bool distributed_shapes = false;
+    /// The last statement must run twice, so that automatic parallel replicas can decide on collected statistics
+    bool repeat_statement = false;
+    /// Tables read by the query being generated with distributed shapes, to read them again for self-joins
+    std::vector<const SQLTable *> distributed_shape_tables;
+    /// Set once the tables of the shapes are created and filled, unset after any of their setup statements fails
+    bool shape_tables_created = false;
+    /// The shaped query generated last writes its rows to `shapeResultFile`, and its two runs must return the same rows
+    bool compare_shape_runs = false;
 
     uint32_t depth = 0;
     uint32_t width = 0;
@@ -829,6 +842,10 @@ private:
     void generateExprIn(RandomGenerator & rg, bool allow_empty, ExprInType * expr);
 
     void generateTopSelect(RandomGenerator & rg, bool force_global_agg, uint32_t allowed_clauses, TopSelect * ts);
+    /// Rules that target the differences between local and distributed execution, see DistributedShapes.cpp
+    void injectDistributedShapes(RandomGenerator & rg, google::protobuf::Message & message, bool in_subquery);
+    void addParallelReplicasSettings(RandomGenerator & rg, SettingValues * svs);
+    std::vector<std::pair<String, String>> parallelReplicasSettings(RandomGenerator & rg);
     void generateNextExplain(RandomGenerator & rg, bool in_parallel, ExplainQuery * eq);
     void generateNextQuery(RandomGenerator & rg, bool in_parallel, SQLQueryInner * sq);
 
@@ -1123,9 +1140,23 @@ public:
     void generateNextCreateTable(RandomGenerator & rg, bool in_parallel, CreateTable * ct);
     void generateNextCreateDatabase(RandomGenerator & rg, CreateDatabase * cd);
     void generateNextStatement(RandomGenerator & rg, SQLQuery & sq);
+    /// Whether the statement generated last must run twice, resets the request
+    bool takeRepeatStatement() { return std::exchange(repeat_statement, false); }
+    /// The statements that create and fill the tables of the shapes when needed, or change their parts now and then.
+    /// They create the tables from scratch until `setShapeTablesCreated` reports that all statements succeeded
+    DB::Strings generateShapeSetup(RandomGenerator & rg) const;
+    void setShapeTablesCreated(const bool success) { shape_tables_created = success; }
+    /// A small valid query over `MergeTree` tables in one of the shapes that run differently on parallel replicas
+    String generateShapedQuery(RandomGenerator & rg);
+    /// Whether the two runs of the shaped query generated last must return the same rows, resets the request
+    bool takeCompareShapeRuns() { return std::exchange(compare_shape_runs, false); }
+    [[nodiscard]] std::filesystem::path shapeResultFile() const { return fc.client_file_path / "shape.data"; }
+    /// The tables `generateShapedQuery` reads
+    std::vector<const SQLTable *> shapeTables();
 
     void updateGenerator(const SQLQuery & sq, ExternalIntegrations & ei, bool success);
     void setInTransaction(const bool value) { in_transaction = value; }
+    [[nodiscard]] bool isInTransaction() const { return in_transaction || implicit_transaction; }
     bool getAllowNotDetermistic() const { return allow_not_deterministic; }
 
     friend class QueryOracle;
