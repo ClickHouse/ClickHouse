@@ -198,6 +198,8 @@ protected:
     std::vector<PendingTopKQueryConditionCacheEntry> pending_top_k_query_condition_cache_entries;
 
     ReadFromFormatInfo read_from_format_info;
+    /// How many readers of the next files read their row counts ahead; with 0, one reader is created ahead, reading no count.
+    const size_t count_read_ahead_depth;
     const std::shared_ptr<ThreadPool> create_reader_pool;
     /// A shared pool is owned elsewhere, so this source must not wait on it in its destructor.
     const bool owns_create_reader_pool;
@@ -251,7 +253,8 @@ protected:
 
     ReaderHolder reader;
     ThreadPoolCallbackRunnerUnsafe<ReaderHolder> create_reader_scheduler;
-    std::future<ReaderHolder> reader_future;
+    /// The readers of the next files, in the order they were scheduled. The capacity is reserved, so adding one does not throw.
+    VectorWithMemoryTracking<std::future<ReaderHolder>> reader_futures;
 
     /// Lazy materialization: when set, a `__global_row_index` column is appended to every chunk
     /// (the header must contain it), and every file is registered in the registry so that the
@@ -268,7 +271,7 @@ protected:
         const std::shared_ptr<IObjectIterator> & file_iterator,
         const StorageObjectStorageConfigurationPtr & configuration,
         const ObjectStoragePtr & object_storage,
-        ReadFromFormatInfo & read_from_format_info,
+        const ReadFromFormatInfo & read_from_format_info,
         const std::optional<FormatSettings> & format_settings,
         const ContextPtr & context_,
         SchemaCache * schema_cache,
@@ -279,14 +282,17 @@ protected:
         bool need_only_count,
         bool count_in_one_chunk = false,
         ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key = nullptr,
-        bool prefetch_input_format = false);
+        bool prefetch_input_format = false,
+        bool prefetch_row_count = false);
 
-    ReaderHolder createReader(bool prefetch_input_format = false);
+    ReaderHolder createReader(bool prefetch_input_format = false, bool prefetch_row_count = false);
 
     /// Writes `pending_top_k_query_condition_cache_entries` to the query condition cache.
     void writePendingTopKQueryConditionCacheEntries();
 
-    std::future<ReaderHolder> createReaderAsync();
+    std::future<ReaderHolder> createReaderAsync(bool read_count_ahead);
+    void scheduleReaders();
+    size_t countReadAheadDepth(bool shared_create_reader_pool) const;
 
     void addNumRowsToCache(const ObjectInfo & object_info, size_t num_rows);
     /// Add the number of rows of the object recorded in the table metadata (e.g. `record_count` of an
