@@ -235,7 +235,7 @@ Position Connection::getPosition(const ServerInfo & info)
     Position position;
 
     if (info.gtid_mode)
-        position.gtid_set = GTIDSet::parse(getValueOrEmpty(queryValue("SELECT @@GLOBAL.gtid_executed")));
+        position.gtid_set = getExecutedGTIDs();
 
     /// The statement was renamed in MySQL 8.2 and the old name was removed in 8.4.
     const bool new_statement = !info.is_mariadb && parseVersion(info.version) >= 80200;
@@ -248,6 +248,11 @@ Position Connection::getPosition(const ServerInfo & info)
     position.file = *rows.front()[0];
     position.offset = parse<UInt64>(*rows.front()[1]);
     return position;
+}
+
+GTIDSet Connection::getExecutedGTIDs()
+{
+    return GTIDSet::parse(getValueOrEmpty(queryValue("SELECT @@GLOBAL.gtid_executed")));
 }
 
 std::optional<Position> Connection::tryGetSnapshotPosition()

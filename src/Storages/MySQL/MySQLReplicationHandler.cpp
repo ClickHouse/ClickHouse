@@ -382,12 +382,29 @@ void MySQLReplicationHandler::runAttempt()
 
         if (!has_state)
             initializeState(connection);
-    }
 
-    if (state.use_gtid && !server_info.gtid_mode)
-        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
-            "The position of the replication is a set of GTIDs, but the MySQL server {}:{} does not have GTIDs enabled anymore. "
-            "The database has to be created again", connection_parameters.host, connection_parameters.port);
+        if (state.use_gtid && !server_info.gtid_mode)
+            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+                "The position of the replication is a set of GTIDs, but the MySQL server {}:{} does not have GTIDs enabled anymore. "
+                "The database has to be created again", connection_parameters.host, connection_parameters.port);
+
+        /// A set of GTIDs is valid for any server of the same replication topology, but not for an unrelated server
+        /// (e.g. the host in the named collection is changed to another server): its binary log would be applied
+        /// on top of the data which was read from the first one. Every server of the topology has executed all the
+        /// transactions which were read from any of them, unless it lags behind: then the replication is started
+        /// again later, when it catches up.
+        if (state.use_gtid)
+        {
+            GTIDSet missing = state.position.gtid_set;
+            missing.subtract(connection.getExecutedGTIDs());
+            if (!missing.empty())
+                throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+                    "The position of the replication has the transactions {} which the MySQL server {}:{} has not executed. "
+                    "Either the server lags behind the server from which the position was read (then the replication continues "
+                    "when it catches up), or it is not of the same replication topology (then the database has to be created again)",
+                    missing.toString(), connection_parameters.host, connection_parameters.port);
+        }
+    }
 
     if (!state.use_gtid && state.server_identity != server_info.identity)
         throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,

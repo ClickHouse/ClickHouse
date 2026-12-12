@@ -110,6 +110,9 @@ public:
     /// The current position of the binary log of the server.
     Position getPosition(const ServerInfo & info);
 
+    /// The transactions which the server has executed (`@@GLOBAL.gtid_executed`). Only for a server with GTIDs.
+    GTIDSet getExecutedGTIDs();
+
     /// The position of the binary log which corresponds to the snapshot of the current transaction,
     /// if the server tells it (MariaDB and Percona Server do).
     std::optional<Position> tryGetSnapshotPosition();
