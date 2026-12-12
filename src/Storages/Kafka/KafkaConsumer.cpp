@@ -9,6 +9,7 @@
 #include <Storages/Kafka/Clients/Error.h>
 #include <Storages/Kafka/Clients/Net/Transport.h>
 #include <Storages/Kafka/StorageKafkaUtils.h>
+#include <Storages/Kafka/KafkaStatisticsWriter.h>
 #include <base/defines.h>
 #include <boost/algorithm/string/join.hpp>
 #include <fmt/ranges.h>
@@ -718,67 +719,14 @@ void KafkaConsumer::updateStatistics()
     }
 
     const auto statistics = consumer->getStatistics();
-    const auto wall_now = std::chrono::system_clock::now();
-
     WriteBufferFromOwnString out;
-    out << R"({"name":)";
-    writeJSONString(client_id + "#consumer", out, {});
-    out << R"(,"client_id":)";
-    writeJSONString(client_id, out, {});
-    out << R"(,"type":"consumer")";
-    out << R"(,"ts":)" << timeInMicroseconds(wall_now);
-    out << R"(,"time":)" << timeInSeconds(wall_now);
-    out << R"(,"rxmsgs":)" << statistics.records_consumed;
-    out << R"(,"rxmsg_bytes":)" << statistics.bytes_consumed;
-    out << R"(,"fetch_requests":)" << statistics.fetch_requests;
-    out << R"(,"fetch_errors":)" << statistics.fetch_errors;
+    writeKafkaStatisticsHeader(
+        out, client_id, statistics.records_consumed, statistics.bytes_consumed, statistics.fetch_requests, statistics.fetch_errors);
 
-    out << R"(,"topics":{)";
-    std::string_view current_topic;
-    bool first_topic = true;
-    bool first_partition = true;
-    /// The partitions are ordered by the topic.
+    KafkaStatisticsTopicsWriter topics_writer(out);
     for (const auto & partition : statistics.partitions)
-    {
-        if (first_topic || partition.partition.topic != current_topic)
-        {
-            if (!first_topic)
-                out << "}},";
-            first_topic = false;
-            first_partition = true;
-            current_topic = partition.partition.topic;
-            writeJSONString(partition.partition.topic, out, {});
-            out << R"(:{"topic":)";
-            writeJSONString(partition.partition.topic, out, {});
-            out << R"(,"partitions":{)";
-        }
-        if (!first_partition)
-            out << ",";
-        first_partition = false;
-
-        const Int64 consumed_up_to = std::max(partition.position, partition.committed_offset);
-        const Int64 consumer_lag = partition.high_watermark >= 0 && consumed_up_to >= 0
-            ? std::max<Int64>(0, partition.high_watermark - consumed_up_to)
-            : -1;
-        out << R"(")" << partition.partition.partition << R"(":{)";
-        out << R"("partition":)" << partition.partition.partition;
-        out << R"(,"leader":)" << partition.leader;
-        out << R"(,"fetch_state":")" << (partition.fetch_offset >= 0 ? "active" : "offset-query") << R"(")";
-        out << R"(,"next_offset":)" << partition.fetch_offset;
-        out << R"(,"app_offset":)" << partition.position;
-        out << R"(,"committed_offset":)" << partition.committed_offset;
-        out << R"(,"lo_offset":)" << partition.log_start_offset;
-        out << R"(,"hi_offset":)" << partition.high_watermark;
-        out << R"(,"ls_offset":)" << partition.last_stable_offset;
-        out << R"(,"consumer_lag":)" << consumer_lag;
-        out << R"(,"fetchq_cnt":)" << partition.records_buffered;
-        out << R"(,"rxmsgs":)" << partition.records_consumed;
-        out << R"(,"rxbytes":)" << partition.bytes_consumed;
-        out << "}";
-    }
-    if (!first_topic)
-        out << "}}";
-    out << "}";
+        topics_writer.writePartition(partition);
+    topics_writer.finish();
 
     out << R"(,"cgrp":{"state":)";
     writeJSONString(statistics.state, out, {});

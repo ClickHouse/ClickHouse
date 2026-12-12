@@ -1340,10 +1340,17 @@ TEST(KafkaClientCluster, PartitionReaderFollowsThePreferredReadReplica)
     const std::chrono::milliseconds max_wait{100};
 
     /// One poll: the leader names the replica, and the records come from the replica.
-    auto records = reader.poll(max_wait);
-    ASSERT_EQ(records.size(), 2);
+    auto records = reader.poll(max_wait, 1);
+    ASSERT_EQ(records.size(), 1);
     EXPECT_EQ(records[0].value, RecordBytes{"a"});
-    EXPECT_EQ(records[1].value, RecordBytes{"b"});
+    EXPECT_EQ(reader.getStatistics().leader, 1);
+    EXPECT_EQ(reader.getStatistics().records_buffered, 1);
+    EXPECT_EQ(reader.getStatistics().position, 1);
+    EXPECT_EQ(reader.getStatistics().fetch_offset, 2);
+    records = reader.poll(max_wait);
+    ASSERT_EQ(records.size(), 1);
+    EXPECT_EQ(records[0].value, RecordBytes{"b"});
+    EXPECT_EQ(reader.getStatistics().records_buffered, 0);
     EXPECT_EQ(reader.position(), 2);
     EXPECT_EQ(rig.transports[1]->connected_host, "host-one");
     EXPECT_EQ(rig.transports[2]->connected_host, "host-two");
@@ -1363,6 +1370,10 @@ TEST(KafkaClientCluster, PartitionReaderFollowsThePreferredReadReplica)
     const auto to_replica = fetchRequests(*rig.transports[2]);
     ASSERT_EQ(to_leader.size(), 2);
     ASSERT_EQ(to_replica.size(), 2);
+    EXPECT_EQ(reader.fetchRequests(), to_leader.size() + to_replica.size());
+    EXPECT_EQ(reader.fetchErrors(), 1);
+    EXPECT_EQ(reader.getStatistics().records_consumed, 3);
+    EXPECT_EQ(reader.getStatistics().bytes_consumed, 3);
     for (const auto & request : {to_leader[0], to_leader[1], to_replica[0], to_replica[1]})
     {
         EXPECT_EQ(request.rack_id, "rack-2");

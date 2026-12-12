@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Storages/Kafka/Clients/Client.h>
+#include <Storages/Kafka/Clients/PartitionStatistics.h>
 
 #include <chrono>
 #include <optional>
@@ -30,12 +31,16 @@ public:
     std::vector<Record> poll(std::chrono::milliseconds max_wait, size_t max_records = SIZE_MAX);
 
     /// Next offset the caller has not seen yet.
-    [[nodiscard]] Int64 position() const { return pos; }
+    [[nodiscard]] Int64 position() const { return statistics.position; }
     void seek(Int64 offset);
 
-    [[nodiscard]] const TopicPartition & topicPartition() const { return tp; }
+    [[nodiscard]] const TopicPartition & topicPartition() const { return statistics.partition; }
     /// High watermark observed by the most recent fetch, -1 before the first.
-    [[nodiscard]] Int64 highWatermark() const { return high_watermark; }
+    [[nodiscard]] Int64 highWatermark() const { return statistics.high_watermark; }
+    [[nodiscard]] const PartitionStatistics & getStatistics() const { return statistics; }
+    void setCommittedOffset(Int64 offset) { statistics.committed_offset = offset; }
+    [[nodiscard]] UInt64 fetchRequests() const { return fetch_requests; }
+    [[nodiscard]] UInt64 fetchErrors() const { return fetch_errors; }
     /// The partition has records after the position that a poll gets without waiting for them: the ones
     /// that are fetched already, or, as far as the most recent fetch saw, the ones that the next fetch
     /// brings at once. It is a hint: the end of the partition that it compares the position with is
@@ -65,12 +70,9 @@ private:
     bool fetchIntoBuffer(std::chrono::milliseconds wait);
 
     Client & client;
-    TopicPartition tp;
-    Int64 pos = 0;
-    Int64 high_watermark = -1;
-    /// Of the most recent fetch, -1 when the broker did not tell it: where the records that a fetch
-    /// returns end when only the committed ones are read.
-    Int64 last_stable_offset = -1;
+    PartitionStatistics statistics;
+    UInt64 fetch_requests = 0;
+    UInt64 fetch_errors = 0;
     Int32 fetch_max_bytes = 1 << 20;
     Int32 fetch_min_bytes = 1;
     std::chrono::milliseconds fetch_max_wait{500};
@@ -78,7 +80,6 @@ private:
     /// (which can be past the last record: trailing control batches).
     VectorWithMemoryTracking<Record> buffer;
     size_t buffer_pos = 0;
-    Int64 fetched_next_offset = -1;
     /// Where the fetches go instead of the leader, until the replica fails or the choice gets old.
     std::optional<ReadReplica> read_replica;
 };
