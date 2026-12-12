@@ -1,6 +1,5 @@
 -- Tags: no-parallel-replicas
--- Tag no-parallel-replicas: the replicas execute the `timeSeriesSamples` table function without coordinating
--- with the initiator, so every row is returned once per replica, see https://github.com/ClickHouse/ClickHouse/issues/118130.
+-- Tag no-parallel-replicas: each replica returns the rows of `timeSeriesSamples` again, see https://github.com/ClickHouse/ClickHouse/issues/118130.
 
 -- The samples tables of a table with buckets of samples are written without `optimize_on_insert`: the rows of a series sent twice
 -- in one insert stay separate rows (like the rows written by different inserts) until a merge, and the samples are the same.

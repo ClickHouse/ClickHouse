@@ -1114,9 +1114,8 @@ std::unique_ptr<TimeSeriesSink::TargetPipeline> TimeSeriesSink::createTargetPipe
     pipeline->context = Context::createCopy(getContext());
     pipeline->context->setCurrentQueryId(fmt::format("{}:{}", getContext()->getCurrentQueryId(), kind));
 
-    /// The sink sorts and deduplicates the samples of each row of a table with buckets of samples, and the rows of a series
-    /// and a bucket written by different inserts are combined by merges anyway. Merging the block on insert would only combine
-    /// the rows of a series sent twice in one insert, at the cost of an aggregate state for every row.
+    /// The samples of each row are sorted and deduplicated here, and merges combine the rows of a series and a bucket anyway,
+    /// so merging the block on insert would only cost an aggregate state per row.
     if (((kind == ViewTarget::Samples) || (kind == ViewTarget::RecentSamples)) && time_series_settings->hasBucketedSamples())
         pipeline->context->setSetting("optimize_on_insert", false);
 
