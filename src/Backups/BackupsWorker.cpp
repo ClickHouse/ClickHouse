@@ -509,6 +509,8 @@ struct BackupsWorker::BackupStarter
     {
         backup_settings = BackupSettings::fromBackupQuery(*backup_query);
         backup_context->makeQueryContext();
+        /// `readonly` does not restrict BACKUP, which also writes to its destination (`WRITE` on its source).
+        backup_context->setSetting("readonly", Field(0u));
 
         /// `BACKUP ... ASYNC` works after the request has ended.
         backup_context->resetClientRequestCallbacks();

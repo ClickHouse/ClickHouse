@@ -164,7 +164,6 @@ namespace ErrorCodes
     extern const int CANNOT_TRUNCATE_FILE;
     extern const int DATABASE_ACCESS_DENIED;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
-    extern const int READONLY;
     extern const int UNKNOWN_IDENTIFIER;
     extern const int INCORRECT_FILE_NAME;
     extern const int FILE_DOESNT_EXIST;
@@ -3603,19 +3602,7 @@ std::unique_ptr<LazilyReadFromFile> ReadFromFile::keepOnlyRequiredColumnsAndCrea
 
 void StorageFile::checkAccessForRenamingFiles(const ContextPtr & context)
 {
-    const auto access = context->getAccess();
-    access->checkAccessWithFilter(AccessType::WRITE, toStringSource(AccessTypeObjects::Source::FILE), /* filter */ "");
-
-    /// The readonly gate does not refuse `WRITE` on a source, which also authorizes `BACKUP` destinations.
-    const auto & params = access->getParams();
-    if (!params.readonly || params.full_access)
-        return;
-    if (params.interface == ClientInfo::Interface::HTTP && params.http_method == ClientInfo::HTTPMethod::GET)
-        throw Exception(ErrorCodes::READONLY,
-            "{}: Cannot execute query in readonly mode. "
-            "For queries over HTTP, method GET implies readonly. "
-            "You should use method POST for modifying queries", access->getUserName());
-    throw Exception(ErrorCodes::READONLY, "{}: Cannot execute query in readonly mode", access->getUserName());
+    context->getAccess()->checkAccessWithFilter(AccessType::WRITE, toStringSource(AccessTypeObjects::Source::FILE), /* filter */ "");
 }
 
 void StorageFile::read(
