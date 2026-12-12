@@ -1,0 +1,54 @@
+2	630000
+(ReadFromTextIndexCount)
+TextIndexCount × 6 0 → 1
+(ReadFromTextIndexCount)
+TextIndexCount × 4 0 → 1
+max_threads = 1
+all	103000
+all edge	714
+any	128572
+max_threads = 4
+all	103000
+all leapfrog	103000
+all bruteforce	103000
+all edge	714
+all edge leapfrog	714
+all tail	16666
+any	128572
+any edge	55000
+max_threads = 8
+all	103000
+all edge	714
+all tail	16666
+any	128572
+any edge	55000
+single token	206000
+normal read
+all	103000
+all edge	714
+all tail	16666
+any	128572
+any edge	55000
+single token	206000
+selected ranges
+11000
+11000
+630000
+1	2
+materialize
+all	103000
+all edge	714
+any	128572
+codec none
+(ReadFromTextIndexCount)
+TextIndexCount × 4 0 → 1
+all rare	50
+all	100000
+any rare	200066
+single token	300000
+phrase
+(ReadFromTextIndexCount)
+TextIndexCount × 4 0 → 1
+two tokens	200000
+one token	600000
+normal read	200000
