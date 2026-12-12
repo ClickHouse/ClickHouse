@@ -1,0 +1,42 @@
+1	Float64	1e100
+2	Float64	-1e100
+3	Float64	3.5e38
+4	Float32	1e30
+5	Float32	inf
+6	Float32	-inf
+7	Float32	0
+8	Float64	inf
+1e100	String
+1e100	String
+-1e100	String
+1e30	Float32
+inf	Float32
+1e100	String
+9.953038e29	BFloat16
+-inf	BFloat16
+1e100	Float64
+1e30	LowCardinality(Float32)
+['1e100',1e30]	['String','Float32']
+1e100	String
+1e30	Float32
+[1e100]	Array(Float64)
+[1e100]	Array(Float64)
+[1e100]	Array(Float64)
+1e100	Float64
+1e100	Float64
+1e100	String
+1e30	Float32
+[1e100]	Array(Float64)
+(1e100)	Tuple(Float64)
+(1e100,'info')	Tuple(Float64, String)
+(nan,1)	Tuple(Float32, UInt8)	(nan,1)
+(nan,1)	Tuple(Float32, UInt8)	(nan,1)
+(1e100,inf)	Tuple(Float64, Float32)	(1e100,inf)
+(inf,1)	Tuple(Float32, UInt8)	(inf,1)
+(1e100,'inf')	Tuple(Float64, String)	(1e100,\'inf\')
+1e100	Float64	1e100
+{"x":1e100}	JSON(x Float64)
+{"x":1e30}	JSON(x Float32)
+['{"x":1e100}']	Array(JSON(x Float64))
+(1e100,1)	Tuple(Float64, UInt8)
+{"x":1e100}	JSON(x Float64)
