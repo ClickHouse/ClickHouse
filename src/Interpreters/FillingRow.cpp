@@ -201,7 +201,8 @@ Field FillingRow::doLongJump(const FillColumnDescription & descr, size_t column_
         int direction = getDirection(column_ind);
         bool overflowed = less(next_value, shifted_value, direction);
         logDebug("doLongJump: shifted_value: {}, next_value: {}, to: {}, step_no: {}, step_len: {}", shifted_value, next_value, to, step_no, step_len);
-        if (overflowed || less(to, next_value, direction))
+        Field narrowed;
+        if (overflowed || less(to, storedValue(next_value, column_ind, narrowed), direction))
         {
             step_len /= 2;
         }
@@ -214,6 +215,51 @@ Field FillingRow::doLongJump(const FillColumnDescription & descr, size_t column_
 
     logDebug("doLongJump: {} (step_no: {}, step_len: {})", shifted_value, step_no, step_len);
     return shifted_value;
+}
+
+void FillingRow::initNarrowingTypes() const
+{
+    narrowing_types.resize(size(), TypeIndex::Nothing);
+    for (size_t i = 0; i < size(); ++i)
+    {
+        const auto & type = getFillDescription(i).fill_column_type;
+        if (type && (type->getTypeId() == TypeIndex::Float32 || type->getTypeId() == TypeIndex::BFloat16))
+            narrowing_types[i] = type->getTypeId();
+    }
+}
+
+const Field & FillingRow::storedValue(const Field & value, size_t column_ind, Field & narrowed) const
+{
+    if (value.getType() != Field::Types::Float64)
+        return value;
+
+    switch (narrowingType(column_ind))
+    {
+        case TypeIndex::Float32:
+            narrowed = static_cast<Float64>(static_cast<Float32>(value.safeGet<Float64>()));
+            return narrowed;
+        case TypeIndex::BFloat16:
+            narrowed = static_cast<Float64>(static_cast<BFloat16>(value.safeGet<Float64>()));
+            return narrowed;
+        default:
+            return value;
+    }
+}
+
+void FillingRow::skipStepsNotChangingStoredValue(Field & next_value, size_t column_ind)
+{
+    Field narrowed;
+    const Field stored_value = storedValue(row[column_ind], column_ind, narrowed);
+    if (equals(next_value, row[column_ind]) || !equals(storedValue(next_value, column_ind, narrowed), stored_value))
+        return;
+
+    const auto & descr = getFillDescription(column_ind);
+    next_value = doLongJump(descr, column_ind, stored_value);
+    descr.step_func(next_value, 1);
+
+    /// Near zero the search may end before the stored value changes: the cursor does not move, which stops the filling.
+    if (equals(storedValue(next_value, column_ind, narrowed), stored_value))
+        next_value = row[column_ind];
 }
 
 bool FillingRow::hasSomeConstraints(size_t pos) const
@@ -396,13 +442,18 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
 
         Field next_value = row[i];
         fill_column_desc.step_func(next_value, 1);
+        const bool narrows = narrowingType(i) != TypeIndex::Nothing;
+        if (narrows)
+            skipStepsNotChangingStoredValue(next_value, i);
 
         /// A step below the precision of the value leaves it unchanged (`1e17 + 0.25 == 1e17` for
         /// `Float64`), so this column cannot advance any further.
         if (equals(next_value, row[i]))
             continue;
 
-        if (!less(next_value, constraints[i], getDirection(i)))
+        Field narrowed;
+        const Field & stored_next_value = narrows ? storedValue(next_value, i, narrowed) : next_value;
+        if (!less(stored_next_value, constraints[i], getDirection(i)))
             continue;
 
         /// A step that turns back overflowed the arithmetic of the fill (the `Int64` carrier of the integer types,
@@ -410,6 +461,10 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
         /// filling of this column has passed its constraint and stops here, like it does at any other overshoot.
         if (!less(row[i], next_value, getDirection(i)))
             continue;
+
+        /// The next calls compare the cursor with the constraint: a step stored before it, but not before it itself, moves there.
+        if (narrows && !less(next_value, constraints[i], getDirection(i)))
+            next_value = stored_next_value;
 
         /// The column is walked towards its constraint one step at a time, independently of the data, so a
         /// constraint past the range of the column type is checked once when the walk starts - otherwise it
@@ -442,6 +497,9 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
 
     auto next_value = row[pos];
     getFillDescription(pos).step_func(next_value, 1);
+    const bool narrows = narrowingType(pos) != TypeIndex::Nothing;
+    if (narrows)
+        skipStepsNotChangingStoredValue(next_value, pos);
 
     /// A step below the precision of the cursor leaves it unchanged (`1e17 + 0.25 == 1e17` for
     /// `Float64`), so the fill cannot make progress and must stop here. Without this the same row
@@ -449,10 +507,13 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
     if (equals(next_value, row[pos]))
         return false;
 
-    if (!next_original_row[pos].isNull() && less(next_original_row[pos], next_value, getDirection(pos)))
+    Field narrowed;
+    const Field & stored_next_value = narrows ? storedValue(next_value, pos, narrowed) : next_value;
+
+    if (!next_original_row[pos].isNull() && less(next_original_row[pos], stored_next_value, getDirection(pos)))
         return false;
 
-    if (!constraints[pos].isNull() && !less(next_value, constraints[pos], getDirection(pos)))
+    if (!constraints[pos].isNull() && !less(stored_next_value, constraints[pos], getDirection(pos)))
         return false;
 
     /// A step that turns back overflowed the arithmetic of the fill (see the same check above): the filling has
@@ -463,8 +524,13 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
     /// A step that merely reaches the next input value does not introduce a new value: the row is the original
     /// one, which is copied as is (or prefixes the rows filled in the following columns), so only values that are
     /// not present in the input are checked.
-    if (!equals(next_value, next_original_row[pos]))
+    if (!equals(stored_next_value, next_original_row[pos]))
         checkGeneratedValueFitsColumnType(next_value, pos);
+
+    if (narrows && equals(stored_next_value, next_original_row[pos]))
+        next_value = next_original_row[pos];
+    else if (narrows && !constraints[pos].isNull() && !less(next_value, constraints[pos], getDirection(pos)))
+        next_value = stored_next_value; /// See the same step above.
 
     row[pos] = next_value;
     if (equals(row[pos], next_original_row[pos]))
@@ -505,6 +571,10 @@ bool FillingRow::shift(const FillingRow & next_original_row, bool& value_changed
         }
 
         Field next_value = doLongJump(getFillDescription(pos), pos, next_original_row[pos]);
+
+        Field narrowed;
+        if (narrowingType(pos) != TypeIndex::Nothing && equals(storedValue(next_value, pos, narrowed), next_original_row[pos]))
+            next_value = next_original_row[pos];
 
         row[pos] = std::move(next_value);
 
