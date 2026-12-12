@@ -441,8 +441,8 @@ bool ColumnLazy::isFinalized() const
 SerializationPtr ColumnLazy::getDefaultSerialization() const
 {
     DataTypes types;
-    types.push_back(std::make_shared<DataTypeUInt64>());
-    types.push_back(std::make_shared<DataTypeUInt64>());
+    types.push_back(make_intrusive<DataTypeUInt64>());
+    types.push_back(make_intrusive<DataTypeUInt64>());
 
     return DataTypeTuple(types).getDefaultSerialization();
 }

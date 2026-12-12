@@ -22,10 +22,10 @@
 #include <Common/ThreadPool.h>
 #include <Common/ThreadStatus.h>
 #include <Common/WakeupFd.h>
-#include <Common/Scheduler/CPUSlotsAllocation.h>
 #include <Common/Scheduler/CPULeaseAllocation.h>
 #include <Common/Scheduler/ISpaceSharedNode.h>
 #include <Common/Scheduler/MemoryReservation.h>
+#include <Common/Scheduler/Nodes/SpaceShared/AllocationLimit.h>
 #include <Common/Scheduler/Nodes/SpaceShared/AllocationQueue.h>
 #include <Common/Scheduler/ResourceAllocation.h>
 #include <Common/Scheduler/Nodes/tests/ResourceTest.h>
@@ -70,6 +70,7 @@
 
 namespace DB::ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int SERVER_OVERLOADED;
     extern const int RESOURCE_LIMIT_EXCEEDED;
@@ -1214,7 +1215,6 @@ struct TestQuery {
     bool park_requested = false;
     size_t parked_threads = 0;
 
-    // Only used if preemption is enabled
     struct ThreadStatus
     {
         bool is_active = false;
@@ -1261,10 +1261,7 @@ struct TestQuery {
         }
 
         // preemption and downscaling
-        if (cpu_lease)
-            return cpu_lease->renew();
-        else
-            return true;
+        return cpu_lease->renew();
     }
 
     void finish()
@@ -1337,7 +1334,7 @@ struct TestQuery {
     // park is released, then unpark. Master thread (0) is noncompeting and never parks here.
     void maybePark(ISlotLease * cpu_lease, size_t thread_num)
     {
-        if (!cpu_lease || thread_num == 0)
+        if (thread_num == 0)
             return;
         {
             std::unique_lock lock{mutex};
@@ -1358,7 +1355,7 @@ struct TestQuery {
     }
 
     // Returns unique thread number
-    size_t onThreadStart(ISlotLease * cpu_lease)
+    size_t onThreadStart()
     {
         std::unique_lock lock{mutex};
 
@@ -1369,39 +1366,24 @@ struct TestQuery {
         started_threads++;
         cv.notify_all();
 
-        // We could reuse thread numbers if preemption (and downscaling) are enabled, otherwise do not reuse
-        if (cpu_lease)
-        {
-            // Iterate through all thread and find the first free thread number
-            size_t thread_num = 0;
-            while (thread_num < max_threads && threads[thread_num].is_active)
-                thread_num++;
-            chassert(thread_num < max_threads);
-            threads[thread_num].is_active = true;
-            return thread_num;
-        }
-        else
-        {
-            return started_threads - 1;
-        }
+        // Thread numbers are reused after downscaling: take the first free one
+        size_t thread_num = 0;
+        while (thread_num < max_threads && threads[thread_num].is_active)
+            thread_num++;
+        chassert(thread_num < max_threads);
+        threads[thread_num].is_active = true;
+        return thread_num;
     }
 
-    void onThreadStop(ISlotLease * cpu_lease, size_t thread_num)
+    void onThreadStop(size_t thread_num)
     {
         std::scoped_lock lock{mutex};
         active_threads--;
         cv.notify_all();
-        if (cpu_lease)
-        {
-            chassert(thread_num < max_threads);
-            chassert(threads[thread_num].is_active);
-            threads[thread_num].is_active = false;
-            DBG_PRINT("Thread {} finished", thread_num);
-        }
-        else
-        {
-            DBG_PRINT("Thread {} finished (no preemption)", thread_num);
-        }
+        chassert(thread_num < max_threads);
+        chassert(threads[thread_num].is_active);
+        threads[thread_num].is_active = false;
+        DBG_PRINT("Thread {} finished", thread_num);
     }
 
     // Returns true iff query should continue execution
@@ -1441,12 +1423,12 @@ struct TestQuery {
         chassert(self_slot);
 
         ISlotLease * cpu_lease = dynamic_cast<ISlotLease *>(self_slot.get());
-        const size_t thread_num = onThreadStart(cpu_lease);
-        SCOPE_EXIT({ onThreadStop(cpu_lease, thread_num); });
+        chassert(cpu_lease);
+        const size_t thread_num = onThreadStart();
+        SCOPE_EXIT({ onThreadStop(thread_num); });
 
         // Start consumption and metrics for this thread
-        if (cpu_lease)
-            cpu_lease->startConsumption();
+        cpu_lease->startConsumption();
         metrics.start(thread_num);
 
         DB::setThreadName(DB::ThreadName::TEST_SCHEDULER);
@@ -1462,7 +1444,6 @@ struct TestQuery {
 
     enum AllocationType
     {
-        AllocateSlots, // CPUSlotsAllocation (slot count fairness, no preemption)
         AllocateLease, // CPULeaseAllocation (cpu time fairness + preemption)
         AllocateLeaseNoDownscale, // CPULeaseAllocation (cpu time fairness + preemption w/o timeout)
         AllocateLeaseQuantumX3, // CPULeaseAllocation (cpu time fairness, preemption, x3 larger resource request cost)
@@ -1474,8 +1455,6 @@ struct TestQuery {
         settings.workload = workload;
         settings.preemption_timeout = std::chrono::milliseconds(12); // We use smaller timeout to make tests faster
         switch (type) {
-            case AllocateSlots:
-                return std::make_shared<CPUSlotsAllocation>(1, max_threads - 1, master_link, worker_link);
             case AllocateLease:
                 return std::make_shared<CPULeaseAllocation>(max_threads, master_link, worker_link, settings);
             case AllocateLeaseNoDownscale:
@@ -1485,11 +1464,6 @@ struct TestQuery {
                 settings.quantum_ns = CPULeaseSettings::default_quantum_ns * 3;
                 return std::make_shared<CPULeaseAllocation>(max_threads, master_link, worker_link, settings);
         }
-    }
-
-    void start(String workload, SlotCount max_threads_, UInt64 runtime_us = UInt64(-1))
-    {
-        start(AllocateSlots, workload, max_threads_, runtime_us);
     }
 
     void start(AllocationType type, String workload, SlotCount max_threads_, UInt64 runtime_us = UInt64(-1))
@@ -1534,62 +1508,6 @@ struct TestQuery {
 
 using TestQueryPtr = std::shared_ptr<TestQuery>;
 
-TEST(SchedulerWorkloadResourceManager, CPUSchedulingRoundRobin)
-{
-    ResourceTest t;
-
-    t.query("CREATE RESOURCE cpu (WORKER THREAD)");
-    t.query("CREATE WORKLOAD all SETTINGS max_concurrent_threads = 4");
-
-    // Do multiple iterations to check that:
-    // (a) scheduling is memoryless
-    // (b) resource request canceling works as expected
-    for (int iteration = 0; iteration < 4; ++iteration)
-    {
-        std::vector<TestQueryPtr> queries;
-        for (int query = 0; query < 2; query++)
-            queries.push_back(std::make_shared<TestQuery>(t));
-
-        auto ensure = [&] (size_t q0_threads, size_t q1_threads)
-        {
-            if (q0_threads > 0)
-                queries[0]->waitStartedThreads(q0_threads);
-            if (q1_threads > 0)
-                queries[1]->waitStartedThreads(q1_threads);
-        };
-
-        auto finish = [&] (size_t q0_threads, size_t q1_threads)
-        {
-            if (q0_threads > 0)
-                queries[0]->finishThread(q0_threads);
-            if (q1_threads > 0)
-                queries[1]->finishThread(q1_threads);
-        };
-
-        // Note that:
-        // * thread with number 0 is noncompeting (i.e. does not enqueue resource request)
-        // * every query enqueues at most 1 resource request to the scheduler queue
-        // * round-robin is emulated using FIFO queue: the query that enqueued it's request first is the next to receive the slot
-        queries[0]->start("all", 7);
-        ensure(5, 0); // Q0: 0 1 2 3 4; Q1: -
-        queries[1]->start("all", 8);
-        ensure(5, 1); // Q0: 0 1 2 3 4; Q1: 0
-        finish(2, 0); // Q0: 2 3 4; Q1: 0
-        ensure(6, 1); // Q0: 2 3 4 5; Q2: 0
-        finish(1, 0); // Q0: 3 4 5; Q1: 0
-        ensure(6, 2); // Q0: 3 4 5; Q1: 0 1
-        finish(1, 1); // Q0: 4 5; Q1: 1
-        ensure(7, 1); // Q0: 4 5 6; Q1: 1
-        finish(1, 0); // Q0: 5 6; Q1: 1
-        ensure(7, 3); // Q0: 5 6; Q1: 1 2
-
-        // Q0 - is done, Q1 still have pending resource requests, but we cancel it
-        queries.clear();
-    }
-
-    t.wait();
-}
-
 TEST(SchedulerWorkloadResourceManager, CPULeaseParkDoesNotOverAcquireOwnSlots)
 {
     // Regression: a single query occupies all its slots and parks its workers all at once (a long
@@ -1619,7 +1537,7 @@ TEST(SchedulerWorkloadResourceManager, CPULeaseParkDoesNotOverAcquireOwnSlots)
 
 /// The wait for a CPU slot is accounted to the query even when the allocation outlives the thread that created it
 /// (here: destroyed on another thread while its request is still queued, like a `KILL QUERY` of a waiting query).
-TEST(SchedulerWorkloadResourceManager, CPUSlotsWaitTimerOutlivesCreatingThread)
+TEST(SchedulerWorkloadResourceManager, CPULeaseWaitTimerOutlivesCreatingThread)
 {
     ResourceTest t;
     t.query("CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)");
@@ -1628,7 +1546,7 @@ TEST(SchedulerWorkloadResourceManager, CPUSlotsWaitTimerOutlivesCreatingThread)
     ResourceLink link = c->get("cpu");
 
     /// Takes the only slot, so the next allocation keeps its request queued.
-    auto blocker = std::make_shared<CPUSlotsAllocation>(1, 0, link, link);
+    auto blocker = std::make_shared<CPULeaseAllocation>(1, link, link);
     auto blocker_slot = blocker->acquire();
 
     std::weak_ptr<ThreadGroup> weak_group;
@@ -1639,7 +1557,7 @@ TEST(SchedulerWorkloadResourceManager, CPUSlotsWaitTimerOutlivesCreatingThread)
         auto group = std::make_shared<ThreadGroup>(Context::getGlobalContextInstance(), 0);
         weak_group = group;
         CurrentThread::attachToGroupIfDetached(group);
-        allocation = std::make_shared<CPUSlotsAllocation>(1, 0, link, link);
+        allocation = std::make_shared<CPULeaseAllocation>(1, link, link);
         CurrentThread::detachFromGroupIfNotDetached();
     }).join();
 
@@ -1650,212 +1568,6 @@ TEST(SchedulerWorkloadResourceManager, CPUSlotsWaitTimerOutlivesCreatingThread)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     allocation.reset();
     EXPECT_GE(group->performance_counters[ProfileEvents::ConcurrencyControlWaitMicroseconds], 10'000);
-}
-
-TEST(SchedulerWorkloadResourceManager, CPUSchedulingFairness)
-{
-    ResourceTest t;
-
-    t.query("CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)");
-    t.query("CREATE WORKLOAD all SETTINGS max_concurrent_threads = 4");
-    t.query("CREATE WORKLOAD A IN all");
-    t.query("CREATE WORKLOAD B IN all");
-    t.query("CREATE WORKLOAD leader IN all");
-
-    auto leader = std::make_shared<TestQuery>(t);
-    std::vector<TestQueryPtr> queries;
-    for (int query = 0; query < 2; query++)
-        queries.push_back(std::make_shared<TestQuery>(t));
-
-    // Acquire all slots to create overloaded state
-    leader->start("leader", 4);
-    leader->waitStartedThreads(4);
-
-    // One of queries will be the first, but we do not case which one
-    queries[0]->start("A", 10);
-    queries[1]->start("B", 10);
-
-    // Make sure requests are enqueued and release all the slots
-    queries[0]->waitEnqueued();
-    queries[1]->waitEnqueued();
-    leader.reset();
-
-    for (int i = 2; i < 10; i++)
-    {
-        // Acquire two slots
-        queries[0]->waitStartedThreads(i);
-        queries[1]->waitStartedThreads(i);
-
-        // Release two slots
-        queries[0]->finishThread(1);
-        queries[1]->finishThread(1);
-    }
-
-    queries.clear();
-
-    t.wait();
-}
-
-TEST(SchedulerWorkloadResourceManager, CPUSchedulingWeights)
-{
-    ResourceTest t;
-
-    t.query("CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)");
-    t.query("CREATE WORKLOAD all SETTINGS max_concurrent_threads = 8");
-    t.query("CREATE WORKLOAD A IN all");
-    t.query("CREATE WORKLOAD B IN all SETTINGS weight = 3");
-    t.query("CREATE WORKLOAD leader IN all");
-
-    auto leader = std::make_shared<TestQuery>(t);
-    std::vector<TestQueryPtr> queries;
-    for (int query = 0; query < 2; query++)
-        queries.push_back(std::make_shared<TestQuery>(t));
-
-    // Acquire all slots to create overloaded state
-    leader->start("leader", 8);
-    leader->waitStartedThreads(8);
-
-    // One of queries will be the first, but we do not case which one
-    queries[0]->start("A", 10);
-    queries[1]->start("B", 30);
-
-    // Make sure requests are enqueued and release all the slots
-    queries[0]->waitEnqueued();
-    queries[1]->waitEnqueued();
-    leader.reset();
-
-    for (int i = 2; i < 10; i++)
-    {
-        // Acquire slots
-        queries[0]->waitStartedThreads(i);
-        queries[1]->waitStartedThreads(i * 3);
-
-        // Release slots
-        queries[0]->finishThread(1);
-        queries[1]->finishThread(3);
-    }
-
-    queries.clear();
-
-    t.wait();
-}
-
-TEST(SchedulerWorkloadResourceManager, CPUSchedulingPriorities)
-{
-    ResourceTest t;
-
-    t.query("CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)");
-    t.query("CREATE WORKLOAD all SETTINGS max_concurrent_threads = 4");
-    t.query("CREATE WORKLOAD A IN all");
-    t.query("CREATE WORKLOAD B IN all SETTINGS priority = 1"); // lower priority
-    t.query("CREATE WORKLOAD leader IN all");
-
-    auto leader = std::make_shared<TestQuery>(t);
-    std::vector<TestQueryPtr> queries;
-    for (int query = 0; query < 2; query++)
-        queries.push_back(std::make_shared<TestQuery>(t));
-
-    // Acquire all slots to create overloaded state
-    leader->start("leader", 4);
-    leader->waitStartedThreads(4);
-
-    // One of queries will be the first, but we do not case which one
-    queries[0]->start("A", 10);
-    queries[1]->start("B", 10);
-
-    // Make sure requests are enqueued and release all the slots
-    queries[0]->waitEnqueued();
-    queries[1]->waitEnqueued();
-    leader.reset();
-
-    queries[0]->waitStartedThreads(4);
-    queries[0]->finishThread(3);
-    queries[0]->waitStartedThreads(7);
-    queries[0]->finishThread(3);
-    queries[0]->waitStartedThreads(10);
-    queries[0]->finishThread(3);
-    queries[1]->waitStartedThreads(3);
-    queries[0]->finishThread(1);
-    queries[1]->waitStartedThreads(4);
-    queries[1]->finishThread(3);
-    queries[1]->waitStartedThreads(7);
-    queries[1]->finishThread(3);
-    queries[1]->waitStartedThreads(10);
-
-    queries.clear();
-
-    t.wait();
-}
-
-TEST(SchedulerWorkloadResourceManager, CPUSchedulingIndependentPools)
-{
-    std::barrier<std::__empty_completion> sync_start(2);
-
-    ResourceTest t;
-
-    t.query("CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)");
-    t.query("CREATE WORKLOAD all");
-    t.query("CREATE WORKLOAD pool1 IN all SETTINGS max_concurrent_threads = 4");
-    t.query("CREATE WORKLOAD pool2 IN all SETTINGS max_concurrent_threads = 4");
-    t.query("CREATE WORKLOAD A1 IN pool1");
-    t.query("CREATE WORKLOAD B1 IN pool1");
-    t.query("CREATE WORKLOAD leader1 IN pool1");
-    t.query("CREATE WORKLOAD A2 IN pool2");
-    t.query("CREATE WORKLOAD B2 IN pool2");
-    t.query("CREATE WORKLOAD leader2 IN pool2");
-
-    for (int pool = 1; pool <= 2; pool++)
-    {
-        t.async([&, pool]
-        {
-            auto leader = std::make_shared<TestQuery>(t);
-            std::vector<TestQueryPtr> queries;
-            for (int query = 0; query < 2; query++)
-                queries.push_back(std::make_shared<TestQuery>(t));
-
-            auto ensure = [&] (size_t q0_threads, size_t q1_threads)
-            {
-                if (q0_threads > 0)
-                    queries[0]->waitStartedThreads(q0_threads);
-                if (q1_threads > 0)
-                    queries[1]->waitStartedThreads(q1_threads);
-            };
-
-            auto finish = [&] (size_t q0_threads, size_t q1_threads)
-            {
-                if (q0_threads > 0)
-                    queries[0]->finishThread(q0_threads);
-                if (q1_threads > 0)
-                    queries[1]->finishThread(q1_threads);
-            };
-
-            // Acquire all slots to create overloaded state
-            leader->start(fmt::format("leader{}", pool), 4);
-            leader->waitStartedThreads(4);
-
-            // Ensure both pools have started and used all their threads simultaneously
-            sync_start.arrive_and_wait();
-
-            // One of queries will be the first, but we do not case which one
-            queries[0]->start(fmt::format("A{}", pool), 10);
-            queries[1]->start(fmt::format("B{}", pool), 10);
-
-            // Make sure requests are enqueued and release all the slots
-            queries[0]->waitEnqueued();
-            queries[1]->waitEnqueued();
-            leader.reset();
-
-            for (int i = 2; i < 10; i++)
-            {
-                ensure(i, i); // acquire two slots
-                finish(1, 1); // release two slots
-            }
-
-            queries.clear();
-        });
-    }
-
-    t.wait();
 }
 
 TEST(SchedulerWorkloadResourceManager, MaxCPUsDerivedFromShare)
@@ -3348,6 +3060,100 @@ TEST(SchedulerWorkloadResourceManager, ServerMemoryLimitAggregateCap)
     b.waitSync();
 }
 
+/// Soft limit of the `allocation_limit` node at `path`, as shown in `system.scheduler`
+static std::optional<ResourceCost> getSoftLimit(ResourceTest & t, const String & resource, const String & path)
+{
+    std::optional<ResourceCost> result;
+    t.manager->forEachNode([&](const String & r, const String & p, ISchedulerNode * node)
+    {
+        if (r == resource && p == path)
+            if (auto * limit = dynamic_cast<AllocationLimit *>(node))
+                result = limit->getSoftLimit();
+    });
+    return result;
+}
+
+// The spill ratio puts a soft limit on the root workload only together with a finite server memory limit,
+// and a change of the ratio applies at runtime.
+TEST(SchedulerWorkloadResourceManager, ServerMemorySpillRatio)
+{
+    ResourceTest t;
+    const String memory(IMPLICIT_MEMORY_RESOURCE_NAME);
+
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = 0.8});
+    EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(),
+        "CREATE WORKLOAD `` SETTINGS max_memory = 1000, max_memory_to_spill_ratio = 0.8");
+    EXPECT_EQ(getSoftLimit(t, memory, "/limit"), 800);
+
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = 0.5});
+    EXPECT_EQ(getSoftLimit(t, memory, "/limit"), 500);
+
+    // Ratio 0: no soft limit
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = 0});
+    EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(), "CREATE WORKLOAD `` SETTINGS max_memory = 1000");
+    auto disabled = getSoftLimit(t, memory, "/limit");
+    ASSERT_TRUE(disabled.has_value());
+    EXPECT_GE(*disabled, 1000);
+
+    // Unlimited server memory: no hard limit to scale
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_to_spill_ratio = 0.8});
+    EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(), "CREATE WORKLOAD ``");
+    EXPECT_FALSE(hasSchedulerNode(t, memory, "/limit"));
+
+    // Without `workloads_respect_server_memory_limit` the ratio changes nothing
+    t.setImplicitEntities({.memory_bytes = 1000, .memory_to_spill_ratio = 0.8});
+    EXPECT_FALSE(t.manager->hasResource(memory));
+    EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(), "CREATE WORKLOAD ``");
+}
+
+// A ratio outside [0, 1] is rejected and the implicit entities and their configuration stay as they were.
+TEST(SchedulerWorkloadResourceManager, ServerMemorySpillRatioOutOfRange)
+{
+    ResourceTest t;
+
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = 0.8});
+    for (Float64 ratio : {1.5, -0.1, std::numeric_limits<Float64>::quiet_NaN()})
+    {
+        try
+        {
+            t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = ratio});
+            FAIL() << "ratio " << ratio << " was accepted";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::BAD_ARGUMENTS);
+        }
+    }
+    EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(),
+        "CREATE WORKLOAD `` SETTINGS max_memory = 1000, max_memory_to_spill_ratio = 0.8");
+    EXPECT_EQ(getSoftLimit(t, String(IMPLICIT_MEMORY_RESOURCE_NAME), "/limit"), 800);
+    EXPECT_EQ(t.storage.getImplicitEntitiesConfig().memory_to_spill_ratio, 0.8);
+}
+
+// The root soft limit asks queries of any workload to spill once their aggregate reservation exceeds it.
+TEST(SchedulerWorkloadResourceManager, ServerMemorySpillRatioSpills)
+{
+    ResourceTest t;
+
+    t.query("CREATE WORKLOAD A");
+    t.query("CREATE WORKLOAD B");
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = 0.8});
+
+    ClassifierPtr c_a = t.manager->acquire("A");
+    ClassifierPtr c_b = t.manager->acquire("B");
+
+    TestAllocation a(c_a->get(String(IMPLICIT_MEMORY_RESOURCE_NAME)), "A", 500);
+    a.waitSync();
+    a.reportReclaimable(400);
+
+    // 500 + 400 > 800: the soft limit is crossed, below the hard limit 1000
+    TestAllocation b(c_b->get(String(IMPLICIT_MEMORY_RESOURCE_NAME)), "B", 400);
+    b.waitSync();
+    a.waitSpilled();
+    EXPECT_EQ(a.spillCount(), 1);
+    EXPECT_EQ(a.lastSpillAtLeast(), 100); // need = allocated(900) - soft(800)
+}
+
 // The root limit caps the aggregate number of concurrent threads of all workloads.
 TEST(SchedulerWorkloadResourceManager, ServerCPULimitAggregateCap)
 {
@@ -3359,12 +3165,12 @@ TEST(SchedulerWorkloadResourceManager, ServerCPULimitAggregateCap)
 
     // A query in workload A saturates the shared budget of 4 slots.
     auto query_a = std::make_shared<TestQuery>(t);
-    query_a->start("A", 8);
+    query_a->start(TestQuery::AllocateLease, "A", 8);
     query_a->waitStartedThreads(4);
 
     // A query in workload B cannot start any thread while A holds the whole budget.
     auto query_b = std::make_shared<TestQuery>(t);
-    query_b->start("B", 4);
+    query_b->start(TestQuery::AllocateLease, "B", 4);
     query_b->waitEnqueued();
 
     // Releasing A frees the shared slots so B proceeds under the same aggregate budget.
@@ -5259,9 +5065,8 @@ TEST(SchedulerWorkloadResourceManager, WorkloadSettingsPerResourceScheduler)
 
 TEST(SchedulerWorkloadResourceManager, CpuLeafUsesConfiguredSchedulerLikeIO)
 {
-    // The `scheduler` setting applies to a CPU leaf exactly as to an IO leaf: it is NOT gated on
-    // `cpu_slot_preemption`, which is a runtime-only server property affecting slot cost, no longer
-    // captured in the node. Other time-shared leaves (e.g. QuerySlot admission) always run fifo.
+    // The `scheduler` setting applies to a CPU leaf exactly as to an IO leaf.
+    // Other time-shared leaves (e.g. QuerySlot admission) always run fifo.
     using Traits = WorkloadNodeTraits<ITimeSharedNode>;
 
     WorkloadSettings ws;

@@ -847,13 +847,11 @@ Ce processus peut être adapté si d’autres modifications des clés primaires 
   Si des politiques TTL sont en place, ce qui est recommandé, les tables avec d’anciennes clés primaires qui ne reçoivent plus d’écritures se videront progressivement à mesure que les données expireront. Elles doivent être surveillées et nettoyées périodiquement une fois qu’elles ne contiennent plus de données. À l’heure actuelle, ce processus de nettoyage est manuel.
 </Info>
 
-<div id="row-lookup-block-columns">
-  ### Accélération de la recherche de lignes avec les colonnes de bloc {#row-lookup-block-columns}
-</div>
+### Accélération de la recherche de lignes avec les colonnes de bloc {#row-lookup-block-columns}
 
 Le schéma de logs ClickStack par défaut active deux paramètres MergeTree qui n&#39;affectent pas
 directement les performances des requêtes, mais accélèrent sensiblement les
-consultations du détail des lignes dans l&#39;UI de ClickStack :
+consultations du détail des lignes dans l&#39;interface utilisateur de ClickStack :
 
 ```sql
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1
@@ -861,7 +859,7 @@ SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1
 
 Avec ces paramètres, chaque ligne de la table comporte une paire implicite
 `(_block_number, _block_offset)` qui l’identifie de manière unique au sein d’une
-part. Lorsque vous cliquez sur une ligne de log dans la ClickStack UI pour ouvrir le panneau de détail, ClickStack
+part. Lorsque vous cliquez sur une ligne de log dans l’interface utilisateur de ClickStack pour ouvrir le panneau de détail, ClickStack
 exécute une requête complémentaire pour récupérer cette seule ligne. Sans colonnes de bloc, la
 clause `WHERE` de la ligne doit inclure suffisamment de colonnes — généralement la clé primaire
 ainsi que `Body` et `SeverityText` — pour lever toute ambiguïté. Avec les colonnes de bloc,
@@ -872,15 +870,13 @@ ClickStack détecte ce réglage à partir de l’instruction `CREATE` de la tabl
 automatiquement une clause `WHERE` plus légère lorsque les deux colonnes sont activées. Aucune
 modification de la configuration de l’application n’est nécessaire.
 
-Pour activer cette optimisation sur une table de logs ou de traces existante :
-
-```sql
-ALTER TABLE otel_logs
-MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1
-```
-
-Les paramètres s’appliquent aux données écrites après l’`ALTER`. Les parts existantes continuent
-d’utiliser l’ancien mécanisme de recherche ligne par ligne jusqu’à ce qu’une fusion les réécrive.
+Ces deux paramètres ne peuvent être définis qu’à la création de la table. Il est impossible de les
+modifier sur une table existante avec `ALTER TABLE ... MODIFY SETTING` : les parts
+existantes conservent les colonnes avec lesquelles elles ont été écrites, si bien que les paires
+`(_block_number, _block_offset)` qu’elles contiennent ne seraient pas uniques. Pour activer
+cette optimisation sur une table de logs ou de traces existante, créez une nouvelle table avec
+les deux paramètres activés, puis copiez-y les données avec `INSERT ... SELECT`.
+La seule modification autorisée sur une table existante consiste à désactiver les deux paramètres simultanément.
 
 <div id="exploiting-materialized-views">
   ## Optimization 5. Tirer parti des vues matérialisées {#exploiting-materialized-views}

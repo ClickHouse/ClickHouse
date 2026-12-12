@@ -183,7 +183,7 @@ Two ways: the ClickHouse Cloud API backup endpoints, and the backup metrics (ini
 </Accordion>
 
 <Accordion title="How do we meet disaster recovery requirements (RPO/RTO)?">
-BYOC deploys across three availability zones, and writes are acknowledged only after object storage confirms them. Cross-region replication is not available today, so regional disaster recovery is backup-based and the achievable RPO is bounded by your backup frequency. Backup frequency and destination can be configured to match your targets, including backing up to a bucket in another region — contact support to set this up.
+BYOC deploys across three availability zones, and writes are acknowledged only after object storage confirms them. Cross-region replication is not available for BYOC today, so regional disaster recovery is backup-based and the achievable RPO is bounded by your backup frequency. Backup frequency and destination can be configured to match your targets, including backing up to a bucket in another region — contact support to set this up.
 </Accordion>
 
 ### Observability {#observability}

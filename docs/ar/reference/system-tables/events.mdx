@@ -39,6 +39,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد وحدات الدمج في التجميع التكيّفي التي أحصت مجموعاتها أولاً، ثم لم تبنِ حالات التجميع الأخرى إلا للمجموعات الأعلى عددًا، لأن نتيجة التجميع تُمرَّر إلى `ORDER BY count() LIMIT n` ولا يحتفظ تحويلها النهائي إلا بتلك المجموعات.
 
+### AdaptiveAggregationDirectlyStagedBlocks {#adaptiveaggregationdirectlystagedblocks}
+
+عدد الكتل التي جهّزها خيط تنفيذ التجميع التكيّفي ضمن حلقة خاصة به دون البحث عن صفوفها، وذلك حين يكون خيط التنفيذ قد توقف عن فحص جدوله المحلي المجمّد وتوقف عن البحث عن صفوفه غير المطابقة في آخر سجلات أقسامها، ويكون الاستعلام يجمّع حسب مفاتيح ثابتة العرض، ما عدا حالة المفتاح الواحد من نوع `Nullable` أو `LowCardinality`، دون أي دالة تجميعية أو مع دالة `count` وحيدة.
+
 ### AdaptiveAggregationDrainedRecords {#adaptiveaggregationdrainedrecords}
 
 عدد السجلات المرحلية التي صرّفها التجميع التكيفي (adaptive aggregation) في جداول عملية الدمج.
@@ -222,6 +226,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### AICacheWriteTokens {#aicachewritetokens}
 
 رموز الموجّه المكتوبة في ذاكرة التخزين المؤقت لدى المزوّد، وفقًا لما يُبلغ عنه مزوّدو خدمات دردشة الذكاء الاصطناعي. وهي مُضمَّنة في AIInputTokens.
+
+### AICallResultCacheEvictions {#aicallresultcacheevictions}
+
+عدد الاستجابات التي أُزيلت من ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي إما بسبب امتلائها أو لأنها تجاوزت المدة المحددة في `ai_call_result_cache_ttl`.
+
+### AICallResultCacheHits {#aicallresultcachehits}
+
+عدد طلبات دوال الذكاء الاصطناعي التي جرت الإجابة عنها من ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي.
+
+### AICallResultCacheMisses {#aicallresultcachemisses}
+
+عدد طلبات دوال الذكاء الاصطناعي التي لم يُعثر عليها في ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي.
 
 ### AIInputTokens {#aiinputtokens}
 
@@ -630,6 +646,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### BackupLockFileReads {#backuplockfilereads}
 
 عدد المرات التي تمت فيها قراءة ملف &#39;.lock&#39; أثناء إنشاء النسخة الاحتياطية
+
+### BackupPackDownloadBytes {#backuppackdownloadbytes}
+
+عدد بايتات كائنات الحزم في نسخة احتياطية محزَّمة، والتي تُنزَّل إلى القرص المؤقت أثناء الاستعادة من التخزين الكائني
+
+### BackupPackDownloads {#backuppackdownloads}
+
+عدد كائنات الحزم التابعة لنسخة احتياطية محزَّمة، والتي نُزِّلت كاملةً إلى القرص المؤقت أثناء الاستعادة من التخزين الكائني
 
 ### BackupPreparingFileInfosMicroseconds {#backuppreparingfileinfosmicroseconds}
 
@@ -2470,13 +2494,29 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد المرات التي نُقلت فيها البيانات المخزَّنة مؤقتًا لجزء بيانات محزَّم قيد الكتابة إلى ملفه المؤقت بهدف تحرير الذاكرة.
 
+### ExternalProcessingCompressedBytesFallbackFromCache {#externalprocessingcompressedbytesfallbackfromcache}
+
+عدد البايتات المضغوطة التي كتبتها المعالجة الخارجية إلى وحدة التخزين التابعة لـ `tmp_policy` بسبب عدم توفر مساحة لها في ذاكرة التخزين المؤقت لنظام الملفات
+
 ### ExternalProcessingCompressedBytesTotal {#externalprocessingcompressedbytestotal}
 
 عدد البايتات المضغوطة التي كتبتها عمليات المعالجة الخارجية (الفرز/التجميع/الربط)
 
+### ExternalProcessingFilesFallbackFromCache {#externalprocessingfilesfallbackfromcache}
+
+عدد الملفات المستخدمة في المعالجة الخارجية التي لم تتوفر لها مساحة كافية في ذاكرة التخزين المؤقت لنظام الملفات، فكُتب الجزء المتبقي من الملف في وحدة التخزين التابعة لـ `tmp_policy`
+
 ### إجمالي ملفات المعالجة الخارجية {#externalprocessingfilestotal}
 
 عدد الملفات المستخدمة في المعالجة الخارجية (الفرز/التجميع/الربط)
+
+### ExternalProcessingIntermediateMerge {#externalprocessingintermediatemerge}
+
+عدد عمليات الدمج الوسيطة التي تُجريها عمليات الفرز الخارجي، وDISTINCT الخارجي، وLIMIT BY، والربط بالدمج الجزئي (JOIN). تجمع عملية الدمج الوسيطة عدة ملفات مؤقتة في ملف مؤقت واحد جديد عندما يتبقى من الملفات عدد يتجاوز ما تقبله عملية الدمج النهائية (`max_external_merge_fan_in` أو `join_on_disk_max_files_to_merge`). ولا تُحتسب عملية الدمج النهائية.
+
+### ExternalProcessingIntermediateMergeInputs {#externalprocessingintermediatemergeinputs}
+
+العدد الإجمالي للملفات المؤقتة التي تقرؤها عمليات الدمج الوسيطة، محسوبًا على مستوى جميع عمليات الدمج الوسيطة. ويُحتسب الملف الناتج عن عملية دمج وسيطة مرة أخرى إذا قرأته عملية دمج وسيطة لاحقة. وبطرح قيمة ExternalProcessingIntermediateMerge منه، نحصل على عدد الملفات التي أزالتها عمليات الدمج الوسيطة.
 
 ### ExternalProcessingUncompressedBytesTotal {#externalprocessinguncompressedbytestotal}
 
@@ -2706,6 +2746,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد مقاطع الملف التي أُزيلت من ذاكرة التخزين المؤقت لنظام الملفات
 
+### FilesystemCacheEvictedNoHitBytes {#filesystemcacheevictednohitbytes}
+
+عدد البايتات التي تم إخلاؤها من ذاكرة التخزين المؤقت لنظام الملفات من مقاطع الملفات التي لم تخدمها ذاكرة التخزين المؤقت بعد تخزينها مؤقتًا أو تحميلها. ويُعدّ مقطع الملف المحمّل عند بدء التشغيل غير مخدوم إلى أن تحدث أول إصابة له في ذاكرة التخزين المؤقت. يتطلب أن تكون قيمة `efficiency_window_sec` &gt; 0
+
+### FilesystemCacheEvictionCollectCandidatesMicroseconds {#filesystemcacheevictioncollectcandidatesmicroseconds}
+
+الوقت المستغرق في جمع العناصر المرشحة للإخلاء من ذاكرة التخزين المؤقت لنظام الملفات أثناء حيازة قفل القراءة الخاص بالأولوية
+
 ### FilesystemCacheEvictionReusedIterator {#filesystemcacheevictionreusediterator}
 
 عدد مرات إعادة استخدام مكرِّر ذاكرة التخزين المؤقت لنظام الملفات
@@ -2717,6 +2765,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### FilesystemCacheEvictionSkippedFileSegments {#filesystemcacheevictionskippedfilesegments}
 
 عدد مقاطع الملف التي تم تجاوز إخلائها لأنها في حالة يتعذر تحريرها
+
+### FilesystemCacheEvictionSkippedLockedKeyFileSegments {#filesystemcacheevictionskippedlockedkeyfilesegments}
+
+عدد مقاطع الملفات التي تم تجاهلها عند الإخلاء لأن مفتاح ذاكرة التخزين المؤقت الخاص بها كان مقفلًا بواسطة خيط تنفيذ آخر
 
 ### FilesystemCacheEvictionSkippedMovingFileSegments {#filesystemcacheevictionskippedmovingfilesegments}
 
@@ -2746,13 +2798,37 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد المرات التي جرى فيها تخطي حجز المساحة بسبب ارتفاع التنازع على قفل ذاكرة التخزين المؤقت
 
+### FilesystemCacheFreeSpaceKeepingThreadCollectedBatches {#filesystemcachefreespacekeepingthreadcollectedbatches}
+
+عدد دفعات مقاطع الملفات التي سلّمتها مهمة الحفاظ على المساحة الحرة العاملة في الخلفية إلى خيوط تنفيذ الإخلاء
+
 ### FilesystemCacheFreeSpaceKeepingThreadErrors {#filesystemcachefreespacekeepingthreaderrors}
 
 عدد الاستثناءات التي التقطتها مهمة الحفاظ على المساحة الحرة التي تعمل في الخلفية (أثناء التجميع أو الإزالة أو الإنهاء)
 
+### FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments {#filesystemcachefreespacekeepingthreadfailedfilesegments}
+
+عدد مقاطع الملفات التي أخفقت خيوط تنفيذ الإخلاء في الخلفية في إزالتها
+
+### FilesystemCacheFreeSpaceKeepingThreadNoCandidates {#filesystemcachefreespacekeepingthreadnocandidates}
+
+عدد المرات التي توقفت فيها مهمة الحفاظ على المساحة الحرة العاملة في الخلفية لأن ذاكرة التخزين المؤقت تجاوزت الهدف المحدد للمساحة المتاحة، دون أن يكون بالإمكان إخلاء أي file segment
+
+### FilesystemCacheFreeSpaceKeepingThreadNothingToEvict {#filesystemcachefreespacekeepingthreadnothingtoevict}
+
+عدد المرات التي وجدت فيها مهمة الحفاظ على المساحة الحرة العاملة في الخلفية أن ذاكرة التخزين المؤقت ضمن الحد المستهدف للمساحة المتاحة، ولم يكن ثمة ما يستدعي الإخلاء
+
+### FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts {#filesystemcachefreespacekeepingthreadqueuepushtimeouts}
+
+عدد المرات التي توقفت فيها مهمة الحفاظ على المساحة الحرة العاملة في الخلفية بسبب عدم تسلُّم خيوط تنفيذ الإخلاء لدفعة مُجمَّعة في الوقت المحدد
+
 ### FilesystemCacheFreeSpaceKeepingThreadRun {#filesystemcachefreespacekeepingthreadrun}
 
 عدد المرات التي نفّذ فيها الخيط الخلفي مهمة الحفاظ على المساحة الخالية
+
+### FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts {#filesystemcachefreespacekeepingthreadstatelocktimeouts}
+
+عدد المرات التي توقفت فيها مهمة الحفاظ على المساحة الحرة العاملة في الخلفية عن المحاولة لتعذّر حصولها على قفل حالة ذاكرة التخزين المؤقت ضمن المهلة `keep_free_space_state_lock_timeout_ms`
 
 ### FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds {#filesystemcachefreespacekeepingthreadworkmilliseconds}
 
@@ -2813,6 +2889,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### FilesystemCachePromotedFileSegments {#filesystemcachepromotedfilesegments}
 
 عدد مقاطع الملفات التي تمت ترقيتها (نقلها) من قائمة الانتظار التجريبية إلى قائمة الانتظار المحمية ضمن سياسة التخزين المؤقت SLRU.
+
+### FilesystemCacheRemoveFileMicroseconds {#filesystemcacheremovefilemicroseconds}
+
+الوقت المستغرق في حذف ملفات مقاطع ملفات ذاكرة التخزين المؤقت لنظام الملفات من الـ filesystem
 
 ### FilesystemCacheReserveAheadRetries {#filesystemcachereserveaheadretries}
 
@@ -3066,6 +3146,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد اللقطات غير المحدّثة التي أبقت عليها عملية تنظيف جدول Iceberg حتى تتابع تشغيل لاحق، لأن استعلامًا على هذه النسخة المتماثلة أو على نسخة متماثلة أخرى كان لا يزال يقرأها.
 
+### IcebergCompactionRejectedByMemoryLimit {#icebergcompactionrejectedbymemorylimit}
+
+عدد جولات الدمج في الخلفية لجداول Iceberg التي لم تبدأ أي عمليات دمج، لأن استخدام الذاكرة من قِبل المهام الخلفية تجاوز قيمة `merges_mutations_memory_usage_soft_limit`.
+
 ### IcebergGetTableStateMicroseconds {#iceberggettablestatemicroseconds}
 
 إجمالي الوقت المستغرق في تحديد الحالة الحالية لجداول Iceberg، ويشمل ذلك العثور على ملف البيانات الوصفية الحالي (عبر استدلال الإصدار أو السرد)، ثم قراءته وتحليله نحويًا.
@@ -3161,6 +3245,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### IcebergMinMaxNonPrunedDeleteFiles {#icebergminmaxnonpruneddeletefiles}
 
 إجمالي عدد أزواج ملفات البيانات وملفات الحذف بالموضع التي قُبلت عبر تحليل MinMax من بين الأزواج الملائمة بحسب التقسيم ورقم التسلسل.
+
+### IcebergMinMaxOptimizationApplied {#icebergminmaxoptimizationapplied}
+
+دوال التجميع `min` و`max` و`count` لجدول Iceberg التي حُسبت نتائجها من إحصاءات الأعمدة الموجودة في ملفات البيان، دون قراءة ملفات البيانات
 
 ### IcebergMinMaxPrunedDeleteFiles {#icebergminmaxpruneddeletefiles}
 
@@ -3420,7 +3508,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### KafkaConsumerErrors {#kafkaconsumererrors}
 
-عدد الأخطاء التي سجّلتها librdkafka أثناء عمليات poll
+عدد الأخطاء التي سجّلها عميل Kafka أثناء عمليات poll
 
 ### KafkaDirectReads {#kafkadirectreads}
 
@@ -3432,7 +3520,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### KafkaMessagesPolled {#kafkamessagespolled}
 
-عدد رسائل Kafka التي جرى جلبها من librdkafka إلى ClickHouse
+عدد رسائل Kafka التي جرى جلبها من الوسطاء إلى ClickHouse
 
 ### KafkaMessagesProduced {#kafkamessagesproduced}
 
@@ -4970,6 +5058,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 الوقت المستغرَق في جمع المقاطع المخصّصة بحسب `hash`
 
+### ParallelReplicasExcludedReplicaWithChangedTableSchema {#parallelreplicasexcludedreplicawithchangedtableschema}
+
+عدد المرات التي استُبعدت فيها نسخة متماثلة من النسخ المتماثلة المتوازية القائمة على الخطة من استعلام، لأن مخطط الجدول لديها يختلف عن المخطط الوارد في الخطة المُرسَلة.
+
 ### ParallelReplicasHandleAnnouncementMicroseconds {#parallelreplicashandleannouncementmicroseconds}
 
 الوقت المستغرَق في معالجة إشعارات النسخ المتماثلة
@@ -5133,6 +5225,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### ParquetReadRowGroups {#parquetreadrowgroups}
 
 إجمالي عدد مجموعات الصفوف التي تمت قراءتها من بيانات Parquet
+
+### ParquetRowGroupsFullyMatchingPrewhere {#parquetrowgroupsfullymatchingprewhere}
+
+عدد مجموعات الصفوف في Parquet التي قُرئت دون تقييم PREWHERE، لأن إحصاءات القيم الدنيا/القصوى أظهرت أن جميع صفوفها تستوفي الشرط (انظر `input_format_parquet_skip_prewhere_for_matching_row_groups`).
 
 ### ParquetRowsDecodedAsDictionaryIndexes {#parquetrowsdecodedasdictionaryindexes}
 
@@ -5734,6 +5830,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد المرات التي نفّذت فيها عملية SELECT من العرض المادي القابل للتحديث عملية SYNC REPLICA بشكل ضمني
 
+### RegexpBitstreamRows {#regexpbitstreamrows}
+
+عدد الصفوف التي بحثت فيها الدالة `match` باستخدام تعبير نمطي مُصرَّف إلى تدفقات بتات (الإعداد `compile_regular_expressions_to_bitstreams`).
+
 ### RegexpLocalCacheHit {#regexplocalcachehit}
 
 عدد مرات جلب تعبير نمطي مُجمَّع من ذاكرة تخزين مؤقت محلية.
@@ -5909,6 +6009,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### RowsSkippedByPrewhereReaders {#rowsskippedbyprewherereaders}
 
 عدد الصفوف التي رفضها PREWHERE، أي الصفوف التي كانت نتيجة تقييم شرط PREWHERE الخاص بها false. يمثّل هذا العدد حصيلة عامل تصفية منطقي، ولا يعني أن القارئ الأساسي تجنّب قراءة هذه الصفوف.
+
+### RuntimeDataflowStatisticsCountedRanges {#runtimedataflowstatisticscountedranges}
+
+عدد خانات التنفيذ التي خصصتها النسخ المتماثلة المتوازية التلقائية لنطاقات الكتل المضغوطة بهدف قياس البايتات التي قرأها الاستعلام. تتراكم هذه القيمة على مدار تنفيذ الاستعلام، في حين لا يقيّد `automatic_parallel_replicas_max_counted_ranges` إلا عدد خانات التنفيذ المحتفظ بها في آنٍ واحد
+
+### RuntimeDataflowStatisticsCountedRangesLimitReached {#runtimedataflowstatisticscountedrangeslimitreached}
+
+عدد المرات التي بلغ فيها عددُ النطاقات التي تحتفظ بها النسخ المتماثلة المتوازية التلقائية لقياس حجم البايتات المقروءة بواسطة الاستعلام الحدَّ المحدد في `automatic_parallel_replicas_max_counted_ranges`
 
 ### RuntimeDataflowStatisticsInputBytes {#runtimedataflowstatisticsinputbytes}
 
@@ -6666,6 +6774,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد طلبات `create_lease` المُرسلة إلى خدمة اكتشاف العاملين عديمي الحالة (stateless worker discovery) لتخصيص العاملين.
 
+### StatelessWorkerDiscoveryCallDeadlineExceeded {#statelessworkerdiscoverycalldeadlineexceeded}
+
+عدد الطلبات المرسلة إلى خدمة اكتشاف عامل عديم الحالة التي لم تكتمل قبل انقضاء موعدها النهائي.
+
 ### StatelessWorkerDiscoveryCreateLeaseErrors {#statelessworkerdiscoverycreateleaseerrors}
 
 عدد طلبات `create_lease` التي ردّت عليها خدمة اكتشاف العاملين عديمي الحالة (stateless worker discovery) بخطأ.
@@ -6826,6 +6938,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 إجمالي الوقت الذي قضته الاستعلامات في انتظار تجهيز العمال عديمي الحالة (stateless workers).
 
+### StatelessWorkerProvisioningTimeouts {#statelessworkerprovisioningtimeouts}
+
+عدد المرات التي بلغ فيها استعلامٌ المهلة `distributed_plan_workers_provisioning_timeout_ms` قبل أن يحصل على جميع عمليات stateless worker التي طلبها.
+
 ### StatelessWorkerProvisioningWaits {#statelessworkerprovisioningwaits}
 
 عدد المرات التي اضطر فيها استعلام إلى الانتظار ريثما توفّر خدمة اكتشاف العمّال عديمي الحالة (stateless worker discovery) العمّال المطلوبين.
@@ -6980,7 +7096,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-حزم البيانات (Data packets) التي تُكتب بالكامل إلى مقابس (sockets) عمليات التبادل التدفقية، حزمة لكل مقطع (مقطع) إضافة إلى حزمة نهاية دفق واحدة لكل دفق. تُحتسب الحزمة عند كتابتها كاملة؛ أما الحزمة التي تُقطع لأن المستقبِل (receiver) لم يعد بحاجة إلى مزيد من البيانات فلا تُحتسب.
+حزم البيانات (Data packets) التي تُكتب بالكامل إلى مقابس (sockets) عمليات التبادل التدفقية، حزمة لكل مقطع (مقطع) إضافة إلى حزمة نهاية دفق واحدة لكل دفق. تُحتسب الحزم التي تُرسل ضمن ذاكرة مؤقتة واحدة عند اكتمال كتابة آخرها؛ أما حزم الذاكرة المؤقتة التي لا تُكتب كاملة لأن المستقبِل (receiver) لم يعد بحاجة إلى مزيد من البيانات، فلا تُحتسب.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -6993,6 +7109,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### StreamingExchangeSendBytes {#streamingexchangesendbytes}
 
 عدد البايتات المكتوبة إلى الـ sockets الخاصة بعمليات التبادل التدفقية في distributed query plan. ولا يحتسبها `NetworkSendBytes`.
+
+### StreamingExchangeSendCalls {#streamingexchangesendcalls}
+
+الاستدعاءات التي كتبت بايتات إلى مقابس (sockets) عمليات التبادل التدفقية. وقد يكتب الاستدعاء الواحد العديد من الحزم الصغيرة.
 
 ### StreamingExchangeSendQueueFullMicroseconds {#streamingexchangesendqueuefullmicroseconds}
 
@@ -7049,6 +7169,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### TableFunctionExecute {#tablefunctionexecute}
 
 عدد مرات استدعاء table function.
+
+### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
+
+عدد حاويات المصفوفات المُنشأة في خرائط البتات الخاصة بقوائم مواضع الظهور في الفهرس النصي من نوع `bitpacking` أو `pfor`، التي جرى فك ترميزها من القرص.
+
+### TextIndexDecodedBitsetContainers {#textindexdecodedbitsetcontainers}
+
+عدد حاويات مجموعات البتات (bitset) المُنشأة في خرائط البتات لقوائم مواضع الظهور في الفهرس النصي من نوع `bitpacking` أو `pfor`، التي جرى فك ترميزها من القرص.
+
+### TextIndexDecodedRunContainers {#textindexdecodedruncontainers}
+
+عدد حاويات التتابع (run containers) المُنشأة في خرائط البتات الخاصة بقوائم مواضع الظهور في الفهرس النصي من النوع `bitpacking` أو `pfor` بعد فك ترميزها من القرص. تخزّن حاوية التتابع ما يصل إلى 65536 معرّف صف متتالٍ في صورة نطاق واحد.
 
 ### TextIndexDictionaryDFABuilds {#textindexdictionarydfabuilds}
 
@@ -7498,6 +7630,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 إجمالي زمن الساعة الفعلي الذي ظلّ فيه mutex الخاص بـ UNIQUE KEY لكل تقسيم محجوزًا، عبر جميع مرات الحصول عليه على هذا الخادم (مجموع مدد الاحتجاز بالميكروثانية).
 
+### UniqueKeyProbeKeysOutOfRange {#uniquekeyprobekeysoutofrange}
+
+عدد المفاتيح التي تخطّاها فحص UNIQUE KEY في جزء بيانات ما لوقوعها خارج نطاق مفاتيح ملف SST الخاص به.
+
 ### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
 
 عدد المرات التي عُثر فيها على قارئ SST مفتوح خاص بـ UNIQUE KEY في ذاكرة التخزين المؤقت للقارئ، مما أغنى عن إعادة فتح ملف SST.
@@ -7578,6 +7714,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد البايتات التي قرأتها عملية فحص Vortex عبر مخزن القراءة المؤقت في ClickHouse
 
+### VortexReadMinMaxFromStatistics {#vortexreadminmaxfromstatistics}
+
+عدد ملفات Vortex التي حُسبت قيم `min` / `max` الخاصة بها من إحصاءات الملف بدلاً من قراءة البيانات (راجع `optimize_min_max_from_files`).
+
 ### VortexReadRequests {#vortexreadrequests}
 
 عدد طلبات القراءة التي أرسلتها عملية فحص Vortex عبر مخزن القراءة المؤقت في ClickHouse
@@ -7593,6 +7733,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### VortexScanSplits {#vortexscansplits}
 
 عدد التقسيمات التي توفّرها عمليات الفحص في Vortex
+
+### VortexTopKFilterPushdown {#vortextopkfilterpushdown}
+
+عدد عمليات الفحص في Vortex التي تُجري مقارنة مع العتبة المتغيرة لـ `ORDER BY ... LIMIT`، مع تخطي مناطق التوافر والصفوف التي تتجاوزها
 
 ### WaitMarksLoadMicroseconds {#waitmarksloadmicroseconds}
 

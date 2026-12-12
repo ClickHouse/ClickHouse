@@ -134,7 +134,7 @@ def test_projection_read_in_order_with_warm_query_condition_cache(start_cluster)
             (k Int64, a Int64, b Int64, PROJECTION p (SELECT a, b ORDER BY a))
         ENGINE = ReplicatedMergeTree('/test_parallel_replicas/shard/{table}', '{{replica}}')
         ORDER BY k
-        SETTINGS lightweight_mutation_projection_mode = 'rebuild',
+        SETTINGS lightweight_mutation_projection_mode = 'drop',
             add_minmax_index_for_numeric_columns = 0
         """
     )

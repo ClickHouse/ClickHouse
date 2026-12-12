@@ -77,6 +77,7 @@ class ComparisonTupleEliminationPassVisitor : public InDepthQueryTreeVisitorWith
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<ComparisonTupleEliminationPassVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     static bool needChildVisit(QueryTreeNodePtr & parent, QueryTreeNodePtr & child)
@@ -115,7 +116,11 @@ public:
         if (!isTuple(rhs_argument_result_type))
             return;
 
-        if (function_node->getResultType()->equals(DataTypeNullable(std::make_shared<DataTypeNothing>())))
+        /// a tuple that reads a key stays too: splitting it would leave a comparison of the key itself
+        if (readsGroupByKey(node) || readsGroupByKey(lhs_argument) || readsGroupByKey(rhs_argument))
+            return;
+
+        if (function_node->getResultType()->equals(DataTypeNullable(make_intrusive<DataTypeNothing>())))
             /** The function `equals` can return Nullable(Nothing), e.g., in the case of (a, b) == (NULL, 1).
               * On the other hand, `AND` returns Nullable(UInt8), so we would need to convert types.
               * It's better to just skip this trivial case.
