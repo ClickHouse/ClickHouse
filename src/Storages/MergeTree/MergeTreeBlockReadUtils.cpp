@@ -20,6 +20,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 
 #include <algorithm>
 #include <unordered_set>
@@ -155,6 +156,28 @@ bool injectRequiredColumnsRecursively(
             else
                 add_column(column_name);
         }
+
+        /// A column the part does not store is materialized on read from its `DEFAULT` expression, but a
+        /// patch part (a lightweight `UPDATE`) may supply its value. Read it, so that the patch is applied
+        /// to it, instead of substituting its own default into the expression of the column that reads it.
+        /// The column is not physical in this part, so this does not count as a column to read the row
+        /// count from.
+        /// A column without a `DEFAULT` of its own is read too: it is patched before the `DEFAULT` columns reading it
+        /// are evaluated, or, if a missing sort-key column reads it, after their first evaluation, so that the sort-key
+        /// column keeps the value its `DEFAULT` gave (see `MergeTreeReadersChain::executeActionsBeforePrewhere`).
+        if (alter_conversions && alter_conversions->getColumnsUpdatedInPatches().contains(column_in_storage->getNameInStorage()))
+            add_column(column_name);
+
+        /// A sort-key column the part does not store keeps the value its `DEFAULT` gave before patches, as the rows
+        /// of the part are sorted by it (see `IMergeTreeReader::getDefaultsDependingOn`). When a patch overwrites
+        /// a column its expression reads, the `DEFAULT` columns reading it are evaluated again, and they must read
+        /// that kept value, not one evaluated anew from the patched column. Read it, so that it is filled once,
+        /// before the patches, exactly as if it was requested, whatever other columns are selected.
+        else if (alter_conversions && alter_conversions->hasPatches())
+        {
+            if (getSortingKeyColumnsInStorage(*storage_snapshot->metadata).contains(column_in_storage->getNameInStorage()))
+                add_column(column_name);
+        }
     }
 
     /// Column doesn't have default value and don't exist in part
@@ -177,9 +200,11 @@ bool injectRequiredColumnsRecursively(
         return false;
     }
 
-    /// collect identifiers required for evaluation
-    IdentifierNameSet identifiers;
-    default_expression->collectIdentifierNames(identifiers);
+    /// Collect the source columns required for evaluation: not the formals of its lambdas or its aliases, which may
+    /// share a name with a table column the expression never reads (e.g. `x` in `arrayMap(x -> x + 1, [1])`).
+    RequiredSourceColumnsVisitor::Data columns_context;
+    RequiredSourceColumnsVisitor(columns_context).visit(default_expression);
+    const NameSet identifiers = columns_context.requiredColumns();
 
     bool result = false;
     for (const auto & identifier : identifiers)
@@ -190,6 +215,20 @@ bool injectRequiredColumnsRecursively(
     return result;
 }
 
+}
+
+NameSet getSortingKeyColumnsInStorage(const StorageInMemoryMetadata & metadata)
+{
+    NameSet result;
+    const auto & columns = metadata.getColumns();
+    for (const auto & name : metadata.getColumnsRequiredForSortingKey())
+    {
+        if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+            result.insert(column->getNameInStorage());
+        else
+            result.insert(name);
+    }
+    return result;
 }
 
 bool canReadTextIndexInPart(const IMergeTreeIndex & index, const IMergeTreeDataPartInfoForReader & part_info)
@@ -625,7 +664,18 @@ MergeTreeReadTaskColumns getReadTaskColumns(
         }
 
         /// Add results of the step to the list of already "known" columns so that we don't read or compute them again.
-        if (step.actions)
+        if (step.actions && step.project_inputs)
+        {
+            /// A step that projects its inputs (an on-fly mutation step) keeps in the block only the outputs of its
+            /// actions. Every other column, read in this step or in an earlier one, is gone after it, e.g. a subcolumn
+            /// `b.x` read to evaluate `z DEFAULT b.x + 1` while the mutation outputs only its parent `b`. Such a column
+            /// is not "known" to the later steps: the ones that need it, including the last one when the query selects
+            /// it, read it again.
+            columns_from_previous_steps.clear();
+            for (const auto * output : step.actions->getActionsDAG().getOutputs())
+                columns_from_previous_steps.insert(output->result_name);
+        }
+        else if (step.actions)
         {
             for (const auto & name : step.actions->getActionsDAG().getNames())
                 columns_from_previous_steps.insert(name);
