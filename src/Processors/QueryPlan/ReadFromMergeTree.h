@@ -418,12 +418,17 @@ public:
     bool canReadInReverseOrder() const;
     /// Whether `requestReadingInOrder` accepts `prefix_size`: it must not exceed the sorting key of this table.
     bool canReadInOrderWithPrefix(size_t prefix_size) const;
-    bool setVirtualRowConversions(ActionsDAG virtual_row_conversion_);
+    bool setVirtualRowConversions(ActionsDAG virtual_row_conversion_, size_t key_prefix_size);
     void copyVirtualRowConversions(const ReadFromMergeTree & other)
     {
         virtual_row_conversion = other.virtual_row_conversion;
+        virtual_row_key_prefix_size = other.virtual_row_key_prefix_size;
     }
-    void resetVirtualRowConversions() { virtual_row_conversion = nullptr; }
+    void resetVirtualRowConversions()
+    {
+        virtual_row_conversion = nullptr;
+        virtual_row_key_prefix_size = 0;
+    }
 
     /// Whether every part surviving pruning has the value of its virtual row in the index.
     /// Loads only those parts' primary indexes; returns false if part filters are unavailable.
@@ -995,8 +1000,9 @@ private:
     /// Whether the `FINAL` merges of this read can be followed by a virtual row (see `spreadMarkRangesAmongStreamsFinal`).
     bool canUseVirtualRowWithFinal() const;
 
-    /// The columns of a virtual row: the leading primary key columns the conversions read.
-    Block makeVirtualRowHeader() const;
+    /// The columns of a virtual row: the leading primary key columns the conversions read,
+    /// widened to the whole used key prefix if `include_used_key_prefix`.
+    Block makeVirtualRowHeader(bool include_used_key_prefix) const;
 
     Pipe spreadMarkRanges(
         RangesInDataParts && parts_with_ranges,
@@ -1094,6 +1100,8 @@ private:
     Names columns_read_lazily;
 
     ExpressionActionsPtr virtual_row_conversion;
+    /// The sorting key prefix size the virtual row conversion was built for.
+    size_t virtual_row_key_prefix_size = 0;
 
     std::optional<size_t> number_of_current_replica;
     std::optional<size_t> replicas_count_for_parallel_reading;
