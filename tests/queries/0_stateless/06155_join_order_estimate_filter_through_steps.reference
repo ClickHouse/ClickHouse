@@ -1,0 +1,15 @@
+-- a filter stacked on another filter is estimated as the merged filter
+1
+-- filters with a stateful function are not merged, and the stacked ones keep at most the rows of the outer one
+1
+-- filters with a stateful function are not merged, and the stacked ones keep at most the rows of the inner one
+1
+-- a filter above an expression is estimated as the filter the expression is merged into
+1
+-- a filter above an expression that computes the filtered column is estimated as the filter the expression is merged into
+1
+-- a filter above an expression that compares two names of one column passes every row, as when merged
+1
+-- the filtered input builds the hash table: stacked filters, and a filter above an expression
+1
+1
