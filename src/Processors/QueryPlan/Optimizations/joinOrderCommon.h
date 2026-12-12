@@ -44,24 +44,27 @@ struct ColumnDistinctValues
 /// About three standard errors of `uniq_v2` statistics (`uniqCombined64` with 2^12 cells, 1.6% each).
 constexpr double DISTINCT_COUNT_SKETCH_ERROR = 0.05;
 
-/// Treat a measured count within the sketch error of the row count as unique.
-/// A computed key can have a tighter upper bound, e.g. `id % 96` on 100 rows.
+/// A measured key count within the sketch error of the row count, or above it, is the row count: the key is unique.
 inline UInt64 joinKeyDistinctValues(const ColumnStats & stats, std::optional<UInt64> rows)
 {
-    if (stats.ndv_provenance.origin != ColumnStatsOrigin::MeasuredStatistics || !rows || !*rows)
-        return stats.num_distinct_values;
-    if (stats.ndv_provenance.has(NDVBoundExpression))
-        return std::min(stats.num_distinct_values, *rows);
-    if (static_cast<double>(stats.num_distinct_values) >= (1.0 - DISTINCT_COUNT_SKETCH_ERROR) * static_cast<double>(*rows))
+    if (stats.ndv_provenance.origin == ColumnStatsOrigin::MeasuredStatistics && rows && *rows > 0
+        && static_cast<double>(stats.num_distinct_values) >= (1.0 - DISTINCT_COUNT_SKETCH_ERROR) * static_cast<double>(*rows))
+    {
+        /// A computed bound such as `id % 96` on 100 rows must not round up to 100.
+        if (stats.ndv_provenance.has(NDVBoundExpression))
+            return std::min(stats.num_distinct_values, *rows);
         return *rows;
+    }
     return stats.num_distinct_values;
 }
 
 /// Number of distinct values of a join-key column.
-inline ColumnDistinctValues
-getColumnStats(const QueryGraph & query_graph, const PlanMemo & dp_table, const BitSet & rels, const ActionsDAG::Node & key)
+inline ColumnDistinctValues getColumnStats(
+    const QueryGraph & query_graph,
+    const PlanMemo & dp_table,
+    const BitSet & rels,
+    const String & column_name)
 {
-    const auto & column_name = key.result_name;
     const auto & relation_stats = query_graph.relation_stats;
     auto rel_id = rels.getSingleBit();
     if (!rel_id.has_value())
@@ -86,13 +89,25 @@ getColumnStats(const QueryGraph & query_graph, const PlanMemo & dp_table, const 
         const UInt64 ndv = joinKeyDistinctValues(it->second, relation_stat.estimated_rows);
         return {ndv, ndv};
     }
-    /// An expression in `ON` has no projection step to propagate its statistics.
-    if (key.type != ActionsDAG::ActionType::INPUT && !relation_stat.column_stats.empty())
+    return {{}, relation_stat.estimated_rows.value_or(0)};
+}
+
+/// An expression written directly in `JOIN ON` has no projection to propagate its statistics.
+inline ColumnDistinctValues getJoinKeyStats(const QueryGraph & query_graph, const PlanMemo & dp_table, const JoinActionRef & key)
+{
+    const auto & rels = key.getSourceRelations();
+    const auto & node = *key.getNode();
+    const auto stats = getColumnStats(query_graph, dp_table, rels, node.result_name);
+    if (stats.ndv || node.type == ActionsDAG::ActionType::INPUT)
+        return stats;
+
+    if (const auto id = rels.getSingleBit())
     {
-        if (const auto ndv = QueryPlanOptimizations::estimateExpressionDistinctValues(key, relation_stat.column_stats))
+        const auto & inputs = query_graph.relation_stats.at(*id).column_stats;
+        if (const auto ndv = QueryPlanOptimizations::estimateExpressionDistinctValues(node, inputs))
             return {*ndv, *ndv};
     }
-    return {{}, relation_stat.estimated_rows.value_or(0)};
+    return stats;
 }
 
 /// Accounts for an equality between key columns with the largest NDV `max_ndv` (0 if unknown)
@@ -125,8 +140,8 @@ inline SelectivityEstimate computeSelectivity(
     if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
         return estimate;
 
-    auto lhs_ndv = getColumnStats(query_graph, dp_table, lhs.getSourceRelations(), *lhs.getNode());
-    auto rhs_ndv = getColumnStats(query_graph, dp_table, rhs.getSourceRelations(), *rhs.getNode());
+    auto lhs_ndv = getJoinKeyStats(query_graph, dp_table, lhs);
+    auto rhs_ndv = getJoinKeyStats(query_graph, dp_table, rhs);
     applyEquiKeyDistinctValues(
         estimate,
         std::max(lhs_ndv.ndv.value_or(0), rhs_ndv.ndv.value_or(0)),

@@ -61,8 +61,10 @@ void keepOnlyEnclosingValueRanges(UnorderedMapWithMemoryTracking<String, ColumnS
 
 /// Estimate the non-NULL distinct count of a computed key from its input count and the size of its output range.
 /// Used both for projected columns and for expressions written directly in `JOIN ON`.
-std::optional<UInt64>
-estimateExpressionDistinctValues(const ActionsDAG::Node & expression, const UnorderedMapWithMemoryTracking<String, ColumnStats> & inputs);
+std::optional<UInt64> estimateExpressionDistinctValues(
+    const ActionsDAG::Node & expression,
+    const UnorderedMapWithMemoryTracking<String, ColumnStats> & inputs,
+    const ColumnStats * input_stats = nullptr);
 
 /// Propagate per-column statistics through `actions`, rekeying the map in place by output name.
 /// An output inherits an input's stats through aliases, deterministic unary functions and unsigned

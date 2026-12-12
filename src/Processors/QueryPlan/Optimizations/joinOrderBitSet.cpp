@@ -130,8 +130,7 @@ SelectivityEstimate computeSelectivity(
         bool has_right = false;
         for (const auto & equiv_member : *equiv_class)
         {
-            const auto & sources = equiv_member.getSourceRelations();
-            auto relation = sources.getSingleBit();
+            auto relation = equiv_member.getSourceRelations().getSingleBit();
             if (!relation)
                 continue;
             if (left.test(*relation))
@@ -140,7 +139,7 @@ SelectivityEstimate computeSelectivity(
                 has_right = true;
             else
                 continue;
-            auto ndv = getColumnStats(query_graph, dp_table, sources, *equiv_member.getNode());
+            auto ndv = getColumnStats(query_graph, dp_table, equiv_member.getSourceRelations(), equiv_member.getColumnName());
             max_ndv = std::max(max_ndv, ndv.ndv.value_or(0));
             max_ndv_upper_bound = std::max(max_ndv_upper_bound, ndv.upper_bound);
         }

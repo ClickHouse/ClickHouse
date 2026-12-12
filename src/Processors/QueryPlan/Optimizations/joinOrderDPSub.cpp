@@ -463,7 +463,7 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
                 auto relation = sources.getSingleBit();
                 if (!relation || *relation >= num_relations)
                     continue;
-                auto ndv = getColumnStats(query_graph, dp_table, sources, *equiv_member.getNode());
+                auto ndv = getColumnStats(query_graph, dp_table, sources, equiv_member.getColumnName());
                 members.push_back({static_cast<UInt32>(1) << *relation, ndv.ndv, ndv.upper_bound});
                 relations |= members.back().relation_bit;
                 columns.push_back(equiv_member);
