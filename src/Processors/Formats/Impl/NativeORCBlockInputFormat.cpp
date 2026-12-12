@@ -3995,6 +3995,7 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                             nested_columns.push_back(name_and_type);
                     }
                     DataTypePtr nested_table_type;
+                    bool read_as_inferred = false;
 
                     const auto & orc_column_with_type = orc_nested_column_it->second;
                     /// Under the data lake schema the fields of a struct are matched by field id and get their defaults, which
@@ -4012,7 +4013,10 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                                  return find_orc_column(request.name) == name_to_column_ptr.end()
                                      && traverseDownORCTypeByName(request.name, &file_schema, request_type, case_insensitive_matching);
                              }))
+                    {
                         nested_table_type = inferORCType(*orc_column_with_type.second, format_settings);
+                        read_as_inferred = true;
+                    }
                     /// Without it, an element of a struct is requested by name: the hint carries its requested type down to the
                     /// field, e.g. for an Iceberg `uuid` field, which is read as `UUID` or as raw bytes depending on the hint.
                     else if (orc_kind == ORC::STRUCT || (column_mapper && orc_kind == ORC::LIST))
@@ -4031,13 +4035,20 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     }
                     else
                         nested_table_type = Nested::collect(nested_columns).front().type;
-                    ColumnsWithTypeAndName cols = {readColumnFromORCColumn(
+                    auto nested_table_column = readColumnFromORCColumn(
                         orc_column_with_type.first,
                         orc_column_with_type.second,
                         nested_table_name,
                         false,
                         nested_table_type,
-                        column_mapper ? nested_table_name : String{})};
+                        column_mapper ? nested_table_name : String{});
+                    /// A dictionary-encoded string is decoded as `LowCardinality`, which has no subcolumns such as `size` or `null`.
+                    if (read_as_inferred)
+                    {
+                        nested_table_column.column = recursiveRemoveLowCardinality(nested_table_column.column);
+                        nested_table_column.type = recursiveRemoveLowCardinality(nested_table_column.type);
+                    }
+                    ColumnsWithTypeAndName cols = {std::move(nested_table_column)};
                     BlockPtr block_ptr = std::make_shared<Block>(cols);
                     auto column_extractor = std::make_shared<NestedColumnExtractHelper>(*block_ptr, case_insensitive_matching);
                     nested_tables[resolved_nested_table_name] = {block_ptr, column_extractor};

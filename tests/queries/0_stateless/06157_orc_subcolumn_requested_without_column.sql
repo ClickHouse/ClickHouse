@@ -37,7 +37,7 @@ SELECT * FROM file(currentDatabase() || '_a.orc', ORC, 'id UInt64, `l.q` UInt8, 
 INSERT INTO FUNCTION file(currentDatabase() || '_n.orc', ORC)
 SELECT number AS id, toNullable(number) AS x, [toNullable(1), toNullable(2)] AS ln, tuple([toNullable(3)])::Tuple(n Array(Nullable(Int32))) AS s
 FROM numbers(2);
-SELECT * FROM file(currentDatabase() || '_n.orc', ORC, 'id UInt64, `x.null` UInt8, `ln.null` Array(UInt8), `s.n.null` Array(UInt8)') ORDER BY id;
+SELECT * FROM file(currentDatabase() || '_n.orc', ORC, 'id UInt64, `x.null` UInt8, `ln.null` Array(UInt8), `s.n.null` Array(UInt8)') ORDER BY id SETTINGS input_format_orc_allow_missing_columns = 0;
 
 -- The null maps of nested structs (issue #137505).
 SET allow_experimental_nullable_tuple_type = 1;
@@ -73,3 +73,13 @@ SELECT * FROM file(currentDatabase() || '_d.orc', ORC, 'id UInt64, `ln.null` Arr
 -- The keys and values of a top-level map next to the map keep their requested types.
 INSERT INTO FUNCTION file(currentDatabase() || '_m.orc', ORC) SELECT map('k', toDateTime64('2300-01-01 00:00:00.123', 3, 'UTC')) AS m;
 SELECT * FROM file(currentDatabase() || '_m.orc', ORC, 'm Map(String, DateTime64(3, \'UTC\')), `m.keys` Array(String), `m.values` Array(DateTime64(3, \'UTC\'))');
+
+-- Dictionary-encoded strings, which are decoded as LowCardinality.
+INSERT INTO FUNCTION file(currentDatabase() || '_dict.orc', ORC)
+SELECT number AS id, ['ab', NULL, 'ab', 'cde'][number + 1]::Nullable(String) AS p,
+    [['x', NULL], ['x'], [], ['x', 'x']][number + 1]::Array(Nullable(String)) AS ls,
+    tuple(['xyz', 'xyz', 'q', 'xyz'][number + 1])::Tuple(p String) AS s
+FROM numbers(4) SETTINGS output_format_orc_dictionary_key_size_threshold = 1;
+DESCRIBE file(currentDatabase() || '_dict.orc') SETTINGS input_format_orc_dictionary_as_low_cardinality = 1;
+SELECT * FROM file(currentDatabase() || '_dict.orc', ORC, 'id UInt64, `p.size` UInt64, `p.null` UInt8, `ls.null` Array(UInt8), `s.p.size` UInt64')
+ORDER BY id SETTINGS input_format_orc_dictionary_as_low_cardinality = 1;
