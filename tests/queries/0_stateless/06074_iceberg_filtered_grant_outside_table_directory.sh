@@ -29,6 +29,9 @@ run()
     fi
 }
 
+# Prints the file that the source grant refused, relative to the test directory.
+denied_file() { $CLICKHOUSE_CLIENT "$@" 2>&1 | grep -m1 -oE "for the file '[^']*'" | sed "s#'.*$DIR/#'#"; }
+
 latest_metadata()
 {
     $CLICKHOUSE_CLIENT -q "SELECT _file FROM s3(s3_conn, filename = '$DIR/$1/metadata/*.metadata.json', format = One)
@@ -60,6 +63,7 @@ create_table secret secret
 create_table own mine/own
 create_table wpath mine/wpath
 create_table def mine/def
+create_table vip mine/vip
 $CLICKHOUSE_CLIENT -q "CREATE TABLE t_empty (s String, n Int64) ENGINE = IcebergS3(s3_conn, filename = '$DIR/mine/empty/')"
 # Copies of `secret` inside the user's directory, which keep the files of `secret`.
 edit_metadata secret mine/escape v1.metadata.json "m['location'] = m['location'].replace('/$DIR/secret', '/$DIR/mine/escape')"
@@ -96,9 +100,10 @@ for v in 1 2; do
     edit_metadata mine/empty mine/vh "v$v.metadata.json" "m['location'] = m['location'].replace('/$DIR/mine/empty', '/$DIR/mine/vh')"
 done
 echo 2 | write_object mine/vh/metadata/version-hint.text
+echo 2 | write_object mine/vhgone/metadata/version-hint.text
 empty_uuid=$(read_object "mine/empty/metadata/$(latest_metadata mine/empty)" | python3 -c "import json, sys; print(json.load(sys.stdin)['table-uuid'])")
 
-$CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r, ${user}_vh"
+$CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r, ${user}_vh, ${user}_hint"
 $CLICKHOUSE_CLIENT -q "
     CREATE USER $user;
     GRANT CREATE TEMPORARY TABLE ON *.* TO $user;
@@ -114,14 +119,20 @@ $CLICKHOUSE_CLIENT -q "
     GRANT READ ON S3('$URL/mine/empty/[^/]*') TO ${user}_top;
     CREATE USER ${user}_vh;
     GRANT CREATE TEMPORARY TABLE ON *.* TO ${user}_vh;
-    GRANT READ ON S3('$URL/mine/vh/(metadata/(v2[.]metadata[.]json)?)?') TO ${user}_vh;"
+    GRANT READ ON S3('$URL/mine/vh/(metadata/(v2[.]metadata[.]json)?)?') TO ${user}_vh;
+    CREATE USER ${user}_hint;
+    GRANT CREATE TEMPORARY TABLE ON *.* TO ${user}_hint;
+    GRANT READ ON S3('$URL/mine/(vh|vhgone)/(metadata/version-hint[.]text)?') TO ${user}_hint;"
 as_user() { run --user "$user" "$@"; }
 f() { echo "icebergS3('$URL/mine/$1/', 'test', 'testtest')"; }
 
 echo '-- an unfiltered grant reads the table, and the metadata cache holds its manifest list and manifests'
 run -q "SELECT s FROM icebergS3(s3_conn, filename = '$DIR/secret/')"
-echo '-- a filtered grant reads its own table'
+echo '-- a filtered grant reads its own table, also with a JOIN and through viewIfPermitted'
 as_user -q "SELECT s FROM $(f own)"
+# A JOIN keeps the function from its cluster variant, so the analyzer passes it a copy of the query context.
+as_user -q "SET parallel_replicas_for_cluster_engines = 1; SELECT s FROM $(f own) JOIN (SELECT 'own' AS s) USING s"
+as_user -q "SELECT s FROM viewIfPermitted(SELECT * FROM system.users ELSE $(f own))"
 echo '-- the manifest list is in another directory'
 as_user -q "SELECT s FROM $(f escape)"
 run -q "SELECT s FROM icebergS3(s3_conn, filename = '$DIR/mine/escape/')"
@@ -140,6 +151,10 @@ echo '-- the grant covers the latest metadata file, but not the version hint or 
 run --user "${user}_vh" -q "DESCRIBE $(f vh)"
 run --user "${user}_vh" -q "DESCRIBE icebergS3('$URL/mine/vh/', 'test', 'testtest', SETTINGS iceberg_use_version_hint = 1)"
 run --user "${user}_vh" -q "DESCRIBE icebergS3('$URL/mine/vh/', 'test', 'testtest', SETTINGS iceberg_metadata_table_uuid = '$empty_uuid')"
+echo '-- the grant covers only the version hint, whose metadata file exists in one directory and not in the other'
+for t in vh vhgone; do
+    denied_file --user "${user}_hint" -q "DESCRIBE icebergS3('$URL/mine/$t/', 'test', 'testtest', SETTINGS iceberg_use_version_hint = 1)"
+done
 echo '-- the manifest list is in another bucket'
 as_user -q "SELECT s FROM $(f foreign)"
 echo '-- the structure, with the manifest list in the cache'
@@ -181,6 +196,9 @@ $CLICKHOUSE_CLIENT -q "
     GRANT WRITE ON S3('$URL/mine/.*') TO ${user}_w;"
 run --user "${user}_w" --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION viewIfPermitted(SELECT * FROM system.users ELSE $(f wpath)) VALUES ('x', 1)"
 run -q "SELECT count() FROM s3(s3_conn, filename = '$DIR/outside/**', format = One)"
+echo '-- the same insert into a table whose files are all in the directory'
+run --user "${user}_w" --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION viewIfPermitted(SELECT * FROM system.users ELSE $(f vip)) VALUES ('x', 1)"
+run -q "SELECT count() FROM icebergS3(s3_conn, filename = '$DIR/mine/vip/')"
 echo '-- an insert with a structure, by a user whose WRITE grant has no filter, into a table whose manifest list is elsewhere'
 $CLICKHOUSE_CLIENT -q "
     CREATE USER ${user}_r;
@@ -214,6 +232,6 @@ for s in m['snapshots']:
     s['manifest-list'] = s['manifest-list'].replace('/$DIR/mine/def/', '/$DIR/secret/').rsplit('/', 1)[0] + '/$manifest_list'"
 run -q "SELECT s FROM ${CLICKHOUSE_DATABASE}.t_def_copy"
 
-$CLICKHOUSE_CLIENT -q "DROP USER $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r, ${user}_vh"
-$CLICKHOUSE_CLIENT -q "DROP TABLE t_secret, t_own, t_wpath, t_def, t_empty, t_local, t_def_copy, t_escape_copy"
+$CLICKHOUSE_CLIENT -q "DROP USER $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r, ${user}_vh, ${user}_hint"
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_secret, t_own, t_wpath, t_def, t_vip, t_empty, t_local, t_def_copy, t_escape_copy"
 rm -rf "$USER_DIR"

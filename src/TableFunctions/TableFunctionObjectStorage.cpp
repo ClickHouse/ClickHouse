@@ -187,8 +187,12 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::checkP
             || !(configuration->isIcebergConfiguration() || configuration->isDeltaLakeConfiguration()))
             return;
 
+        /// A copy of the query context, e.g. of `viewIfPermitted` or a `JOIN`, can be gone before the files are read. It has the user
+        /// of the query context, and the body of a `DEFINER` view has a query context of its own.
+        const auto access_context = context->hasQueryContext() ? ContextPtr(context->getQueryContext()) : context;
+
         /// An insert reads the files of the current snapshot and writes new ones.
-        const auto access = context->getAccess();
+        const auto access = access_context->getAccess();
         const bool check_read = !access->isGranted(AccessType::READ, toStringSource(*source));
         const bool check_write = is_insert_query && !access->isGranted(AccessType::WRITE, toStringSource(*source));
         if (!check_read && !check_write)
@@ -196,7 +200,7 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::checkP
 
         /// The context can hold the storage of this function, which holds the configuration.
         configuration->setSourceAccessCheck(
-            [weak_context = ContextWeakPtr(context),
+            [weak_context = ContextWeakPtr(access_context),
              weak_configuration = StorageObjectStorageConfigurationWeakPtr(configuration),
              checked_source = *source,
              check_read,

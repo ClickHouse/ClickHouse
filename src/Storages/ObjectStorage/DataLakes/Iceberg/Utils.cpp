@@ -290,8 +290,16 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
     const String & table_path,
     const ObjectStoragePtr & object_storage,
     CompressionMethod known_compression_method,
-    const ContextPtr & local_context)
+    const ContextPtr & local_context,
+    const std::function<void(const String & path)> & check_access = {})
 {
+    auto exists = [&](const String & path)
+    {
+        if (check_access)
+            check_access(path);
+        return object_storage->exists(StoredObject(path));
+    };
+
     String metadata_file = version_hint_content;
     if (metadata_file.ends_with(".metadata.json"))
         return metadata_file;
@@ -305,7 +313,7 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
     /// First try without compression.
     String candidate = "v" + version_number + ".metadata.json";
     auto candidate_path = std::filesystem::path(table_path) / "metadata" / candidate;
-    if (object_storage->exists(StoredObject(candidate_path)))
+    if (exists(candidate_path))
         return candidate;
 
     /// Try with known compression method.
@@ -323,7 +331,7 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
         {
             String compressed_candidate = "v" + version_number + "." + suffix + ".metadata.json";
             auto compressed_path = std::filesystem::path(table_path) / "metadata" / compressed_candidate;
-            if (object_storage->exists(StoredObject(compressed_path)))
+            if (exists(compressed_path))
                 return compressed_candidate;
         }
     }
@@ -2566,8 +2574,8 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergVersionHintReadMicroseconds);
             const String metadata_file = readVersionHint(object_storage, table_path, check_access);
-            auto resolved
-                = resolveMetadataFilenameFromVersionHint(metadata_file, table_path, object_storage, known_compression_method, local_context);
+            auto resolved = resolveMetadataFilenameFromVersionHint(
+                metadata_file, table_path, object_storage, known_compression_method, local_context, check_access);
             if (resolved.has_value())
             {
                 LOG_TEST(log, "Version hint file points to {}, will read from this metadata file", *resolved);

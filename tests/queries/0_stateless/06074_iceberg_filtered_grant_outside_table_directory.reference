@@ -1,6 +1,8 @@
 -- an unfiltered grant reads the table, and the metadata cache holds its manifest list and manifests
 secret
--- a filtered grant reads its own table
+-- a filtered grant reads its own table, also with a JOIN and through viewIfPermitted
+own
+own
 own
 -- the manifest list is in another directory
 ACCESS_DENIED
@@ -20,6 +22,9 @@ s	String
 n	Int64					
 ACCESS_DENIED
 ACCESS_DENIED
+-- the grant covers only the version hint, whose metadata file exists in one directory and not in the other
+for the file 'mine/vh/metadata/v2.metadata.json'
+for the file 'mine/vhgone/metadata/v2.metadata.json'
 -- the manifest list is in another bucket
 ACCESS_DENIED
 -- the structure, with the manifest list in the cache
@@ -50,6 +55,8 @@ ACCESS_DENIED
 -- the same insert through viewIfPermitted, by a user whose READ grant has no filter
 ACCESS_DENIED
 0
+-- the same insert into a table whose files are all in the directory
+2
 -- an insert with a structure, by a user whose WRITE grant has no filter, into a table whose manifest list is elsewhere
 ACCESS_DENIED
 1
