@@ -1209,6 +1209,9 @@ bool SSOCredentialsProvider::writeSessionTokenFile(const String & session_name, 
     }
     catch (...)
     {
+        /// The descriptor is still ours if the constructor of `WriteBufferFromFile` threw before taking it.
+        if (fd >= 0)
+            ::close(fd);
         /// Not to leave the secrets in a file that nobody reads.
         ::unlink(temporary_path.c_str());
         throw;

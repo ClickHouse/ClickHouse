@@ -405,10 +405,19 @@ std::optional<Error> checkRoot(const AWS::HTTPResponse & response, const AWS::XM
 
 size_t parseSize(const String & text)
 {
+    /// XML text may be surrounded by whitespace, which the AWS SDK used to ignore.
+    const std::string_view trimmed = trimWhitespace(text);
     UInt64 res = 0;
-    if (!text.empty() && !tryParse(res, text))
+    if (!trimmed.empty() && !tryParse(res, trimmed))
         return 0;
     return res;
+}
+
+/// The XML Schema `boolean` type: `true` or `1` (the AWS SDK also ignored the case and surrounding whitespace).
+bool parseBool(const String & text)
+{
+    const std::string_view trimmed = trimWhitespace(text);
+    return trimmed == "1" || Poco::icompare(String(trimmed), "true") == 0;
 }
 
 AWS::TimePoint parseTime(const String & text)
@@ -430,7 +439,7 @@ Object parseObject(const AWS::XML::Node * node)
 template <typename Result>
 void parseListing(const AWS::XML::Node * root, Result & result)
 {
-    result.is_truncated = AWS::XML::getChildText(root, "IsTruncated") == "true";
+    result.is_truncated = parseBool(AWS::XML::getChildText(root, "IsTruncated"));
 
     auto contents = AWS::XML::getChildren(root, "Contents");
     result.contents.reserve(contents.size());
