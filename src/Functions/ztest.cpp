@@ -136,7 +136,7 @@ public:
             /// The sums are in `Float64`, because the sums of `UInt64` counts can overflow.
             const Float64 trials_total = static_cast<Float64>(trials_x) + static_cast<Float64>(trials_y);
 
-            if (successes_x == 0 || successes_y == 0 || successes_x > trials_x || successes_y > trials_y || trials_total == 0
+            if (successes_x > trials_x || successes_y > trials_y || trials_total == 0
                 || !std::isfinite(confidence_level) || confidence_level < 0.0 || confidence_level > 1.0)
             {
                 insert_values_into_result(nan, nan, nan, nan);
