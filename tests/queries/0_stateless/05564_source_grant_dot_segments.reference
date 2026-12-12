@@ -35,4 +35,14 @@ file empty segment: denied READ ON FILE
 azure empty segment: denied WRITE ON AZURE
 url raw character against an escaped filter: denied READ ON URL
 url raw comma against an escaped filter: denied READ ON URL
+expanded URLs, enable_analyzer = 0
+Ok.
+Ok.
+2
+Ok.
+expanded URLs, enable_analyzer = 1
+Ok.
+Ok.
+2
+Ok.
 s3 dot segment with the whole-source grant: not denied
