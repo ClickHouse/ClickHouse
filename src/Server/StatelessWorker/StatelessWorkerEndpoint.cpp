@@ -285,6 +285,7 @@ void StatelessWorkerEndpoint::processQuery(const String &, const HTMLForm & para
         DistributedQueryTaskStatus task_status;
         task_status.progress = std::move(status.progress);
         task_status.logs = std::move(status.logs);
+        task_status.query_condition_cache_entries = std::move(status.query_condition_cache_entries);
 
         switch (status.result)
         {
