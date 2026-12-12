@@ -116,6 +116,9 @@ public:
     /// The message `consume` returned last yielded no rows: it no longer holds back a resubscribe.
     void markLastConsumedSkipped();
 
+    /// The message `consume` returned last is not consumed: the next `consume` returns it again. Does not allocate.
+    void putBackLastConsumed();
+
     /// True while a consumed message may still turn into rows that nothing has acknowledged yet.
     [[nodiscard]] bool hasConsumedMessages() const { return !consumed_messages.empty(); }
 
@@ -203,6 +206,8 @@ private:
     bool dropping_messages = false;
 
     DequeWithMemoryTracking<MessageData> buffered;
+    /// A message that `consume` returned and that was put back: it is read before `buffered`.
+    std::optional<MessageData> put_back;
     MessageData current;
     /// The reply subjects of the consumed JetStream messages.
     std::vector<String> consumed_messages;

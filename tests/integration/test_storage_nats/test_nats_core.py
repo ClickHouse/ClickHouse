@@ -11,6 +11,7 @@ from google.protobuf.internal.encoder import _VarintBytes
 
 from helpers.cluster import ClickHouseCluster, nats_connect_ssl
 from helpers.config_cluster import nats_user, nats_pass
+from helpers.kafka.common import row_binary_message
 from helpers.test_tools import TSV
 
 from . import common as nats_helpers
@@ -36,7 +37,7 @@ async def publish_messages(cluster_inst, subject, messages=(), bytes=None):
     logging.debug("NATS connection status: " + str(nc.is_connected))
 
     for message in messages:
-        await nc.publish(subject, message.encode())
+        await nc.publish(subject, message.encode() if isinstance(message, str) else message)
     if bytes is not None:
         await nc.publish(subject, bytes)
     await nc.flush()
@@ -1887,3 +1888,63 @@ def test_nats_wait_for_flush_interval_reads_all_consumers(nats_cluster):
         sleep_time=1,
     )
     assert result.strip() == f"{messages_count}\t{messages_count}\t0\t{messages_count - 1}"
+
+
+def test_nats_memory_limit_after_other_messages_ends_the_block(nats_cluster):
+    # As the JetStream test of the same name, for core NATS, which cannot deliver a message again: the message put
+    # back after a memory limit is read again from the consumer.
+    server_memory_limit = int(
+        instance.query("SELECT value FROM system.server_settings WHERE name = 'max_server_memory_usage'")
+    )
+    if server_memory_limit >= 15 * 1024**3:
+        pytest.skip("the server memory limit fits the unreadable message")
+
+    def memory_limit_errors():
+        return int(
+            instance.query("SELECT sum(value) FROM system.errors WHERE name = 'MEMORY_LIMIT_EXCEEDED' AND NOT remote")
+        )
+
+    good = [row_binary_message(key, b"v") for key in range(1, 15)]
+    unreadable = row_binary_message(0, b"", declared_size=15 * 1024**3)
+    memory_errors_before = memory_limit_errors()
+    instance.query(
+        """
+        CREATE TABLE test.view (key UInt64, value String, error Nullable(String))
+            ENGINE = MergeTree
+            ORDER BY key;
+        SYSTEM STOP MERGES test.view;
+        CREATE TABLE test.consume (key UInt64, value String)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_subjects = 'memory_limit',
+                     nats_format = 'RowBinary',
+                     nats_max_block_size = 4,
+                     nats_handle_error_mode = 'stream',
+                     nats_flush_interval_ms = 3000,
+                     nats_wait_for_flush_interval = 1,
+                     format_binary_max_string_size = 0;
+        CREATE MATERIALIZED VIEW test.consumer TO test.view AS
+            SELECT key, value, _error AS error FROM test.consume;
+        """
+    )
+    nats_helpers.wait_for_mv_attached_to_table(instance, "test.consume")
+    asyncio.run(publish_messages(nats_cluster, "memory_limit", good[:2] + [unreadable] + good[2:]))
+
+    result = instance.query_with_retry(
+        "SELECT count() FROM test.view WHERE value = 'v'",
+        retry_count=120,
+        sleep_time=1,
+        check_callback=lambda res: int(res) == 14,
+    )
+    assert int(result) == 14
+    assert instance.query("SELECT key FROM test.view WHERE value = 'v' ORDER BY key") == "".join(
+        f"{key}\n" for key in range(1, 15)
+    )
+
+    errors = instance.query("SELECT error FROM test.view WHERE error IS NOT NULL").strip().splitlines()
+    assert len(errors) == 1 and "memory limit exceeded" in errors[0], errors
+
+    # The block of g2, the message before H, ends before H.
+    g2_part = "SELECT countIf(error IS NOT NULL) FROM test.view WHERE _part = (SELECT _part FROM test.view WHERE key = 2)"
+    assert int(instance.query(g2_part)) == 0
+    assert memory_limit_errors() - memory_errors_before >= 2
