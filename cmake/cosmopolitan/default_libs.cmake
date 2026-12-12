@@ -19,7 +19,18 @@ set(CMAKE_C_STANDARD_LIBRARIES ${DEFAULT_LIBS})
 # toolchain): a static executable at a fixed address, laid out by the linker script of
 # Cosmopolitan, with its startup object first on the link line.
 # -z norelro: the loader of Actually Portable Executables does not apply it.
-set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${COSMO_CRT} -static -no-pie -Wl,-T,${COSMO_LINKER_SCRIPT}")
+set (COSMO_LINKER_SCRIPT_FLAGS "-Wl,-T,${COSMO_LINKER_SCRIPT}")
+if (COSMO_ARCH STREQUAL "x86_64")
+    # The index of the unwind tables in an output section of its own, see the comment in the file.
+    # The file goes before the linker script of the libc, because its `INSERT` moves every statement
+    # that precedes it. The two symbols that libunwind takes the index by go after the linker
+    # script, because it assigns them as well, and the last assignment wins.
+    set (COSMO_LINKER_SCRIPT_FLAGS "-Wl,-T,${CMAKE_CURRENT_LIST_DIR}/x86_64-eh-frame-hdr.lds ${COSMO_LINKER_SCRIPT_FLAGS}")
+    set (COSMO_LINKER_SCRIPT_FLAGS "${COSMO_LINKER_SCRIPT_FLAGS} -Wl,--defsym=__eh_frame_hdr_start=__clickhouse_eh_frame_hdr_start")
+    set (COSMO_LINKER_SCRIPT_FLAGS "${COSMO_LINKER_SCRIPT_FLAGS} -Wl,--defsym=__eh_frame_hdr_end=__clickhouse_eh_frame_hdr_end")
+endif ()
+
+set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${COSMO_CRT} -static -no-pie ${COSMO_LINKER_SCRIPT_FLAGS}")
 set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,common-page-size=${COSMO_PAGE_SIZE} -Wl,-z,max-page-size=16384")
 set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,norelro -Wl,-z,noexecstack -Wl,--gc-sections")
 

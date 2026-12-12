@@ -107,8 +107,10 @@ extern "C" int dl_iterate_phdr(int (*)(DynamicLinkingProgramHeaderInfo *, size_t
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wreserved-identifier"
-/// The first byte of the image of the executable: a symbol of the linker script of Cosmopolitan Libc.
+/// Symbols of the linker scripts of Cosmopolitan Libc: the first byte of the image of the executable,
+/// and the one after its last byte.
 extern "C" unsigned char __executable_start[];
+extern "C" unsigned char _end[];
 #pragma clang diagnostic pop
 
 /// The path of the executable. There is no `/proc/self/exe` on most of the operating systems where the program runs.
@@ -1143,18 +1145,13 @@ const SymbolIndex::Object * find(const void * address, const std::vector<SymbolI
 namespace
 {
 
-bool startsWithELFMagic(const void * bytes)
-{
-    return 0 == memcmp(bytes, "\x7F""ELF", 4);
-}
-
 bool isELFFile(const char * path)
 {
     int fd = ::open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return false;
     char magic[4];
-    const bool res = ::read(fd, magic, sizeof(magic)) == sizeof(magic) && startsWithELFMagic(magic);
+    const bool res = ::read(fd, magic, sizeof(magic)) == sizeof(magic) && 0 == memcmp(magic, "\x7F""ELF", sizeof(magic));
     [[maybe_unused]] int err = ::close(fd);
     return res;
 }
@@ -1166,20 +1163,24 @@ bool isELFFile(const char * path)
 void SymbolIndex::load()
 {
 #if defined(OS_COSMOPOLITAN)
-    /// With Cosmopolitan Libc there is one object: the executable, linked statically at a fixed address. What its
-    /// `dl_iterate_phdr` gives are not the program headers of the executable (on aarch64 it is a null pointer).
-    /// When the program is started as an ELF executable, its headers are at the start of its image, and the
-    /// symbols are in its file. An Actually Portable Executable has other headers there, and another file format:
-    /// then there are no symbols, and a stack trace has only addresses.
-    if (startsWithELFMagic(__executable_start) && isELFFile(GetProgramExecutableName()))
+    /// With Cosmopolitan Libc there is one object: the executable, linked statically at a fixed address.
+    /// Its ELF program headers are not always in memory (what `dl_iterate_phdr` gives on aarch64 is a null pointer,
+    /// and on x86_64 the image starts with the headers of other executable formats), so it is described here
+    /// as one segment between the symbols that the linker script puts at the ends of the image.
+    ///
+    /// The symbols are read from the file of the program, which has them only when it is an ELF executable.
+    /// An Actually Portable Executable is of another format: then a stack trace has only addresses.
+    if (isELFFile(GetProgramExecutableName()))
     {
-        ElfHeader header;
-        memcpy(&header, __executable_start, sizeof(header));
+        ElfProgramHeader segment{};
+        segment.type = ProgramHeaderType::LOAD;
+        segment.vaddr = reinterpret_cast<uintptr_t>(__executable_start);
+        segment.memsz = static_cast<uint64_t>(_end - __executable_start);
 
         DynamicLinkingProgramHeaderInfo info{};
         info.name = "";
-        info.phdr = reinterpret_cast<const ElfProgramHeader *>(__executable_start + header.phoff);
-        info.phnum = header.phnum;
+        info.phdr = &segment;
+        info.phnum = 1;
 
         CollectSymbolsContext context{data, {}};
         collectSymbols(&info, sizeof(info), &context);

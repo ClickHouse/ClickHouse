@@ -505,7 +505,24 @@ struct MainObjectBounds
 }
 #endif
 
-#if defined(__ELF__) && !defined(OS_FREEBSD)
+#if defined(OS_COSMOPOLITAN)
+/// Symbols of the linker scripts of Cosmopolitan Libc: the first byte of the image of the executable,
+/// and the one after its last byte. The ELF header is not always in the image there.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wreserved-identifier"
+extern "C" unsigned char __executable_start[];
+extern "C" unsigned char _end[];
+#pragma clang diagnostic pop
+
+namespace
+{
+/// The executable is linked at a fixed address: its addresses in memory are the ones in its file.
+MainObjectBounds getMainObjectBounds()
+{
+    return {.bias = 0, .begin = reinterpret_cast<uintptr_t>(__executable_start), .end = reinterpret_cast<uintptr_t>(_end)};
+}
+}
+#elif defined(__ELF__) && !defined(OS_FREEBSD)
 /// Defined by the linker at the runtime address of the executable's ELF header.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wreserved-identifier"

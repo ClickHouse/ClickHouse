@@ -340,16 +340,19 @@ if (OS_COSMOPOLITAN)
     # architectures: run it by hand over the `clickhouse` of an x86_64 and of an aarch64 build
     # directory to get one file for both.
     #
+    # The loader for macOS on Apple Silicon is a C source that the file carries and compiles on the
+    # first run there. `apelink` takes it only along with an aarch64 executable.
+    #
     # The tools of the toolchain are Actually Portable Executables themselves, which the kernel runs
     # only through a shell (or with `binfmt_misc` set up).
+    set (COSMO_APELINK_LOADERS -l "${COSMO_BIN_DIR}/ape-x86_64.elf" -l "${COSMO_BIN_DIR}/ape-aarch64.elf")
+    if (ARCH_AARCH64)
+        list (APPEND COSMO_APELINK_LOADERS -M "${COSMO_BIN_DIR}/ape-m1.c")
+    endif ()
+
     add_custom_command (TARGET clickhouse POST_BUILD
         COMMAND /bin/sh "${COSMO_BIN_DIR}/fixupobj" clickhouse
-        COMMAND /bin/sh "${COSMO_BIN_DIR}/apelink"
-            -l "${COSMO_BIN_DIR}/ape-x86_64.elf"
-            -l "${COSMO_BIN_DIR}/ape-aarch64.elf"
-            -M "${COSMO_BIN_DIR}/ape-m1.c"
-            -o clickhouse.com
-            clickhouse
+        COMMAND /bin/sh "${COSMO_BIN_DIR}/apelink" ${COSMO_APELINK_LOADERS} -o clickhouse.com clickhouse
         COMMENT "Making the Actually Portable Executable clickhouse.com" VERBATIM)
 endif ()
 
