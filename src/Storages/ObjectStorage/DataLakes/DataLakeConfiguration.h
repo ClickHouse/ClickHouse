@@ -61,6 +61,7 @@ namespace ErrorCodes
 namespace DataLakeStorageSetting
 {
     extern const DataLakeStorageSettingsDatabaseDataLakeCatalogType storage_catalog_type;
+    extern const DataLakeStorageSettingsString iceberg_metadata_file_path;
     extern const DataLakeStorageSettingsString object_storage_endpoint;
     extern const DataLakeStorageSettingsString storage_aws_access_key_id;
     extern const DataLakeStorageSettingsSecretString storage_aws_secret_access_key;
@@ -150,8 +151,18 @@ public:
 
     void setExplicitMetadataFilePath(const String & path) override
     {
-        if (auto metadata = tryGetMetadata())
-            metadata->setExplicitMetadataFilePath(path);
+        /// Store the path in the settings (copy-on-write, readers hold their own snapshot), so that
+        /// metadata recreated later by `update` or lazy initialization reads the catalog pointer
+        /// from the start instead of the original, possibly deleted, metadata file.
+        {
+            std::lock_guard lock(settings_mutex);
+            auto updated = std::make_shared<DataLakeStorageSettings>(*settings);
+            (*updated)[DataLakeStorageSetting::iceberg_metadata_file_path] = path;
+            settings = std::move(updated);
+        }
+        std::lock_guard lock(metadata_mutex);
+        if (current_metadata)
+            current_metadata->setExplicitMetadataFilePath(path);
     }
 
     std::string getEngineName() const override { return DataLakeMetadata::name + BaseStorageConfiguration::getEngineName(); }
@@ -169,18 +180,23 @@ public:
     {
         BaseStorageConfiguration::update(object_storage, local_context);
         assertLocalPathCorrect(object_storage, local_context);
-        if (auto metadata = tryGetMetadata(); metadata && metadata->supportsUpdate())
-        {
-            metadata->update(local_context);
+        const auto previous = tryGetMetadata();
+        if (previous && previous->supportsUpdate() && previous->update(local_context))
             return;
-        }
         auto fresh = DataLakeMetadata::create(object_storage, weak_from_this(), local_context);
         /// Destroyed after the lock is released: ~IcebergMetadata waits for its background
         /// prefetch task, so it must never run while metadata_mutex is held.
         std::shared_ptr<IDataLakeMetadata> displaced;
         {
             std::lock_guard lock(metadata_mutex);
-            displaced = std::exchange(current_metadata, std::move(fresh));
+            /// Compare-and-set: publish only over the object this update started from. If a concurrent update has already
+            /// replaced it, that object is newer than the one this update found stale, and queries may already have
+            /// registered their schemas in it, so it stays and the fresh one is dropped. Replacing it would make a query
+            /// that took its state from one object read the schema from another, which has not registered it.
+            if (current_metadata == previous)
+                displaced = std::exchange(current_metadata, std::move(fresh));
+            else
+                displaced = std::move(fresh);
         }
     }
 

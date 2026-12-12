@@ -159,7 +159,10 @@ Poco::JSON::Object::Ptr getMetadataJSONObject(
     const ContextPtr & local_context,
     LoggerPtr log,
     CompressionMethod compression_method,
-    const std::optional<String> & table_uuid);
+    const std::optional<String> & table_uuid,
+    /// The strong `etag` the file has now, if known: the cached content is used only if it was read with
+    /// the same one. An empty value means the storage has none, so the file is read again.
+    const std::optional<String> & current_etag = std::nullopt);
 
 /// The same, in the cell of the metadata cache that holds it, or in a new cell if the cache is not used.
 IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(

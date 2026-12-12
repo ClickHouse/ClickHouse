@@ -116,7 +116,7 @@ public:
 
     bool supportsUpdate() const override { return true; }
 
-    void update(const ContextPtr & context) override;
+    bool update(const ContextPtr & context) override;
 
     void setExplicitMetadataFilePath(const String & path) override;
 
@@ -285,7 +285,12 @@ private:
     ObjectIterator prepared_iterator;
 
     mutable std::mutex cached_latest_metadata_mutex;
+    /// The latest metadata file found by `update` (or by the constructor), so that the query which called `update` does
+    /// not list the table directory again in `getRelevantState`. Several queries share this object and update it
+    /// concurrently, so a value stored by one query may be older than what another query has already seen. That is why
+    /// the value is used only by the query that stored it, identified by `cached_latest_metadata_query_id`.
     mutable std::optional<Iceberg::MetadataFileWithInfo> cached_latest_metadata TSA_GUARDED_BY(cached_latest_metadata_mutex);
+    mutable String cached_latest_metadata_query_id TSA_GUARDED_BY(cached_latest_metadata_mutex);
 
     Iceberg::MetadataFileWithInfo fetchLatestMetadata(
         const ContextPtr & context, bool force_fetch_latest_metadata, bool ignore_metadata_pointer_overrides) const;

@@ -728,7 +728,7 @@ ExpireSnapshotsResult expireSnapshots(
             CompressionMethod::None,
             write_format);
         auto log = getLogger("IcebergExpireSnapshots");
-        auto [last_version, metadata_path, compression_method, base_catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
+        auto [last_version, metadata_path, compression_method, base_catalog_metadata_location, metadata_file_etag] = getLatestMetadataFileAndVersionWithCatalog(
             object_storage,
             catalog,
             table_name,

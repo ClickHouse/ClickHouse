@@ -279,7 +279,7 @@ std::optional<size_t> DeltaLakeMetadataDeltaKernel::totalBytes(ContextPtr contex
     }
 }
 
-void DeltaLakeMetadataDeltaKernel::update(const ContextPtr & context)
+bool DeltaLakeMetadataDeltaKernel::update(const ContextPtr & context)
 {
     /// The kernel takes the server's identity from the shared connection parameters, whose restriction flag concurrent
     /// sessions overwrite, so every entrypoint checks the session itself.
@@ -303,6 +303,7 @@ void DeltaLakeMetadataDeltaKernel::update(const ContextPtr & context)
 
         latest_snapshot_version = version;
     }
+    return true;
 }
 
 DeltaLake::TableChangesPtr DeltaLakeMetadataDeltaKernel::getTableChanges(const DeltaLake::TableChangesVersionRange & version_range) const
