@@ -150,7 +150,7 @@ TEST(RuntimeFilterSerialization, GarbageFailsLoudly)
     EXPECT_THROW(deserializeFromString(bad_version.str()), Exception);
 
     WriteBufferFromOwnString bad_phase;
-    writeVarUInt(1, bad_phase);
+    writeVarUInt(2, bad_phase);
     writeBinary(UInt8(0), bad_phase); /// no key range
     writeBinary(UInt8(7), bad_phase);
     EXPECT_THROW(deserializeFromString(bad_phase.str()), Exception);
@@ -162,7 +162,7 @@ TEST(RuntimeFilterSerialization, GarbageFailsLoudly)
     const String tracked_state = serializeToString(*tracked);
     EXPECT_NO_THROW(deserializeFromString(tracked_state));
     WriteBufferFromOwnString range_prefix;
-    writeVarUInt(1, range_prefix);
+    writeVarUInt(2, range_prefix);
     writeBinary(UInt8(2), range_prefix);
     WriteBufferFromOwnString swapped_range;
     writeFieldBinary(Field(UInt64(10)), swapped_range);
@@ -190,7 +190,7 @@ TEST(RuntimeFilterSerialization, GarbageFailsLoudly)
 
     /// A row count above the exact-values limit is rejected before any column is allocated.
     WriteBufferFromOwnString oversized;
-    writeVarUInt(1, oversized);
+    writeVarUInt(2, oversized);
     writeBinary(UInt8(0), oversized); /// no key range
     writeBinary(UInt8(0), oversized);
     writeVarUInt(1000 * 1000 * 1000, oversized);
@@ -468,7 +468,7 @@ TEST(RuntimeFilterSerialization, LongStringKeysStillDegradeAtTheByteCap)
 
     const String state = serializeToString(filter);
     EXPECT_TRUE(isBloomState(state));
-    /// Bloom parameters, seed, and words; framing is a few varints.
+    /// Bloom size, seed, and blocks; framing is a few varints.
     EXPECT_LE(state.size(), geometry.bloom_filter_bytes + 64);
 }
 

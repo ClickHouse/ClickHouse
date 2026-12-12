@@ -434,7 +434,7 @@ TEST(RuntimeFilterLookup, ReplacementFiltersTakeTheRowsFromFirstRow)
     bitset_filter.insert(keys, /*first_row=*/2);
     expectMask(bitset_filter.find(probe, rows_passed), {0, 0, 1, 1});
 
-    ApproximateSetRuntimeFilter bloom_filter(1_MiB, 3);
+    ApproximateSetRuntimeFilter bloom_filter(1_MiB);
     bloom_filter.insert(keys, /*first_row=*/2);
     expectMask(bloom_filter.find(probe, rows_passed), {0, 0, 1, 1});
 }
@@ -1053,7 +1053,7 @@ TEST(RuntimeFilterLookup, SplitBlockBloomFilterFindsEveryInsertedKey)
         make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())};
     for (const auto & type : types)
     {
-        ApproximateSetRuntimeFilter filter(64_KiB, 3);
+        ApproximateSetRuntimeFilter filter(64_KiB);
         for (UInt64 from = 0; from < 3000; from += 1000)
             filter.insert(makeKeysOfType(type, from, 1000));
         for (UInt64 from = 0; from < 3000; from += 1500)
@@ -1085,7 +1085,7 @@ TEST(RuntimeFilterLookup, SplitBlockBloomFilterFalsePositiveRate)
 
         for (const auto & [bytes, max_false_positive_rate] : {std::pair<UInt64, double>{200_KiB, 0.005}, std::pair<UInt64, double>{52'500, 0.4}})
         {
-            ApproximateSetRuntimeFilter filter(bytes, 3);
+            ApproximateSetRuntimeFilter filter(bytes);
             filter.insert(build_column);
             std::optional<size_t> rows_passed;
             filter.find(probe_column, rows_passed);
@@ -1095,23 +1095,19 @@ TEST(RuntimeFilterLookup, SplitBlockBloomFilterFalsePositiveRate)
     }
 }
 
-#ifdef DEBUG_OR_SANITIZER_BUILD
-TEST(RuntimeFilterLookupDeathTest, SplitBlockBloomFilterMerge)
-#else
 TEST(RuntimeFilterLookup, SplitBlockBloomFilterMerge)
-#endif
 {
     const auto type = makeUInt64Type();
-    ApproximateSetRuntimeFilter destination(64_KiB, 3);
+    ApproximateSetRuntimeFilter destination(64_KiB);
     destination.insert(makeKeysOfType(type, 0, 1000));
-    ApproximateSetRuntimeFilter source(64_KiB, 3);
+    ApproximateSetRuntimeFilter source(64_KiB);
     source.insert(makeKeysOfType(type, 1000, 1000));
     destination.mergeFrom(source);
     std::optional<size_t> rows_passed;
     destination.find(ColumnWithTypeAndName(makeKeysOfType(type, 0, 2000), type, "k"), rows_passed);
     EXPECT_EQ(rows_passed, 2000);
 
-    ApproximateSetRuntimeFilter smaller(32_KiB, 3);
+    ApproximateSetRuntimeFilter smaller(32_KiB);
     try
     {
         destination.mergeFrom(smaller);
@@ -1121,28 +1117,11 @@ TEST(RuntimeFilterLookup, SplitBlockBloomFilterMerge)
     {
         EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA);
     }
-
-    const ApproximateSetRuntimeFilter classic(64_KiB, 3, ApproximateSetRuntimeFilter::Layout::Classic);
-#ifdef DEBUG_OR_SANITIZER_BUILD
-    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
-    EXPECT_DEATH(destination.mergeFrom(classic), "Cannot merge runtime Bloom filters of different layouts");
-#else
-    try
-    {
-        destination.mergeFrom(classic);
-        FAIL() << "Expected LOGICAL_ERROR when merging Bloom filters of different layouts";
-    }
-    catch (Exception & e)
-    {
-        e.markAsLogged();
-        EXPECT_EQ(e.code(), ErrorCodes::LOGICAL_ERROR);
-    }
-#endif
 }
 
-TEST(RuntimeFilterLookup, OnlyAFilterThatIsNotTransportedUsesTheSplitBlockLayout)
+TEST(RuntimeFilterLookup, TransportedFilterUsesTheSplitBlockLayout)
 {
-    /// The split block layout rounds the size down to whole 32-byte blocks, the classic one keeps it.
+    /// The split block layout rounds the size down to whole 32-byte blocks.
     const auto type = makeUInt64Type();
     const auto make = [&](bool transported)
     {
@@ -1160,7 +1139,7 @@ TEST(RuntimeFilterLookup, OnlyAFilterThatIsNotTransportedUsesTheSplitBlockLayout
     auto transported = make(/*transported=*/true);
     const auto transported_description = transported.describe();
     EXPECT_EQ(transported_description.kind, RuntimeFilterKind::BloomFilter);
-    EXPECT_EQ(transported_description.bytes, 1000);
+    EXPECT_EQ(transported_description.bytes, 992);
     WriteBufferFromOwnString out;
     EXPECT_NO_THROW(transported.serialize(out));
 }

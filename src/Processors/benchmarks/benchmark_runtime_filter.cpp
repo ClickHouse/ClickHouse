@@ -372,7 +372,7 @@ static void BM_ApproximateSetRuntimeFilterFindUInt64(benchmark::State & state)
 
     auto build_column = makeUInt64Column(key_count, key_count, HitRatio::All, ValuePattern::Sequential);
     auto probe_column = makeUInt64Column(rows, key_count, hit_ratio, ValuePattern::Mixed);
-    ApproximateSetRuntimeFilter filter(BLOOM_FILTER_BYTES, BLOOM_FILTER_HASH_FUNCTIONS);
+    ApproximateSetRuntimeFilter filter(BLOOM_FILTER_BYTES);
     filter.insert(build_column);
     benchmarkFind(state, filter, type, probe_column);
 }
@@ -387,7 +387,7 @@ static void BM_ApproximateSetRuntimeFilterFindNullableUInt64(benchmark::State & 
 
     auto build_column = makeNullableUInt64Column(key_count, key_count, HitRatio::All, ValuePattern::Sequential, 0);
     auto probe_column = makeNullableUInt64Column(rows, key_count, HitRatio::Half, ValuePattern::Mixed, null_percent);
-    ApproximateSetRuntimeFilter filter(BLOOM_FILTER_BYTES, BLOOM_FILTER_HASH_FUNCTIONS);
+    ApproximateSetRuntimeFilter filter(BLOOM_FILTER_BYTES);
     filter.insert(build_column);
     benchmarkFind(state, filter, type, probe_column);
 }
@@ -401,7 +401,7 @@ static void BM_ApproximateSetRuntimeFilterFindString(benchmark::State & state)
 
     auto build_column = makeStringColumn(key_count, key_count, HitRatio::All, ValuePattern::Sequential);
     auto probe_column = makeStringColumn(rows, key_count, hit_ratio, ValuePattern::Mixed);
-    ApproximateSetRuntimeFilter filter(BLOOM_FILTER_BYTES, BLOOM_FILTER_HASH_FUNCTIONS);
+    ApproximateSetRuntimeFilter filter(BLOOM_FILTER_BYTES);
     filter.insert(build_column);
     benchmarkFind(state, filter, type, probe_column);
 }
@@ -415,7 +415,7 @@ static void BM_ApproximateSetRuntimeFilterFindLowCardinalityString(benchmark::St
 
     auto build_column = makeLowCardinalityStringColumn(key_count, key_count, HitRatio::All, ValuePattern::Sequential);
     auto probe_column = makeLowCardinalityStringColumn(rows, key_count, hit_ratio, ValuePattern::Mixed);
-    ApproximateSetRuntimeFilter filter(BLOOM_FILTER_BYTES, BLOOM_FILTER_HASH_FUNCTIONS);
+    ApproximateSetRuntimeFilter filter(BLOOM_FILTER_BYTES);
     filter.insert(build_column);
     benchmarkFind(state, filter, type, probe_column);
 }
@@ -428,7 +428,7 @@ static void BM_ApproximateSetRuntimeFilterBuildUInt64(benchmark::State & state)
     for (auto _ [[maybe_unused]] : state)
     {
         std::optional<ApproximateSetRuntimeFilter> filter;
-        filter.emplace(BLOOM_FILTER_BYTES, BLOOM_FILTER_HASH_FUNCTIONS);
+        filter.emplace(BLOOM_FILTER_BYTES);
         filter->insert(build_column);
         benchmark::DoNotOptimize(&*filter);
 
@@ -448,7 +448,7 @@ static void BM_ApproximateSetRuntimeFilterBuildString(benchmark::State & state)
     for (auto _ [[maybe_unused]] : state)
     {
         std::optional<ApproximateSetRuntimeFilter> filter;
-        filter.emplace(BLOOM_FILTER_BYTES, BLOOM_FILTER_HASH_FUNCTIONS);
+        filter.emplace(BLOOM_FILTER_BYTES);
         filter->insert(build_column);
         benchmark::DoNotOptimize(&*filter);
 
@@ -508,7 +508,7 @@ static void BM_ApproximateSetRuntimeFilterMergeUInt64(benchmark::State & state)
     for (size_t filter_index = 0; filter_index < filters_to_merge; ++filter_index)
     {
         auto column = makeShuffledUInt64Column(keys_per_filter, static_cast<UInt64>(filter_index) * static_cast<UInt64>(keys_per_filter));
-        auto source = std::make_unique<ApproximateSetRuntimeFilter>(BLOOM_FILTER_BYTES, BLOOM_FILTER_HASH_FUNCTIONS);
+        auto source = std::make_unique<ApproximateSetRuntimeFilter>(BLOOM_FILTER_BYTES);
         source->insert(column);
         sources.push_back(std::move(source));
     }
@@ -516,7 +516,7 @@ static void BM_ApproximateSetRuntimeFilterMergeUInt64(benchmark::State & state)
     for (auto _ [[maybe_unused]] : state)
     {
         std::optional<ApproximateSetRuntimeFilter> destination;
-        destination.emplace(BLOOM_FILTER_BYTES, BLOOM_FILTER_HASH_FUNCTIONS);
+        destination.emplace(BLOOM_FILTER_BYTES);
         for (const auto & source : sources)
             destination->mergeFrom(*source);
         benchmark::DoNotOptimize(&*destination);
@@ -569,7 +569,7 @@ static void BM_ApproximateSetRuntimeFilterWorthinessUInt64(benchmark::State & st
 {
     const auto rows = static_cast<size_t>(state.range(0));
     auto build_column = makeShuffledUInt64Column(rows);
-    ApproximateSetRuntimeFilter filter(BLOOM_FILTER_BYTES, BLOOM_FILTER_HASH_FUNCTIONS);
+    ApproximateSetRuntimeFilter filter(BLOOM_FILTER_BYTES);
     filter.insert(build_column);
 
     for (auto _ [[maybe_unused]] : state)
@@ -795,7 +795,7 @@ static void BM_ApproximateSetRuntimeFilterGridFind(benchmark::State & state)
     const auto hit_ratio = static_cast<HitRatio>(state.range(3));
     const auto type = gridType(key_type);
 
-    ApproximateSetRuntimeFilter filter(bytes, BLOOM_FILTER_HASH_FUNCTIONS);
+    ApproximateSetRuntimeFilter filter(bytes);
     filter.insert(gridBuildColumn(key_type, key_count));
     auto probe_column = makeGridColumn(key_type, GRID_PROBE_ROWS, key_count, hit_ratio, ValuePattern::Mixed);
 
@@ -818,7 +818,7 @@ static void BM_ApproximateSetRuntimeFilterGridBuild(benchmark::State & state)
     {
         state.PauseTiming();
         std::optional<ApproximateSetRuntimeFilter> filter;
-        filter.emplace(bytes, BLOOM_FILTER_HASH_FUNCTIONS);
+        filter.emplace(bytes);
         state.ResumeTiming();
 
         filter->insert(build_column);
