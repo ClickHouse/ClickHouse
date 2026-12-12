@@ -155,7 +155,7 @@ DataTypePtr DataTypeTuple::getNormalizedType() const
     normalized_elems.reserve(elems.size());
     for (const auto & elem : elems)
         normalized_elems.emplace_back(elem->getNormalizedType());
-    return std::make_shared<DataTypeTuple>(normalized_elems);
+    return make_intrusive<DataTypeTuple>(normalized_elems);
 }
 
 static inline IColumn & extractElementColumn(IColumn & column, size_t idx)
@@ -504,8 +504,8 @@ SerializationInfoMutablePtr DataTypeTuple::getSerializationInfoImpl(const IColum
 DataTypePtr DataTypeTuple::doCloneWithChildren(const DataTypes & new_children) const
 {
     if (has_explicit_names)
-        return std::make_shared<DataTypeTuple>(new_children, names);
-    return std::make_shared<DataTypeTuple>(new_children);
+        return make_intrusive<DataTypeTuple>(new_children, names);
+    return make_intrusive<DataTypeTuple>(new_children);
 }
 
 void DataTypeTuple::updateHashImpl(SipHash & hash) const
@@ -527,7 +527,7 @@ void DataTypeTuple::updateHashImpl(SipHash & hash) const
 static DataTypePtr create(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeTuple>(DataTypes{});
+        return make_intrusive<DataTypeTuple>(DataTypes{});
 
     DataTypes nested_types;
     nested_types.reserve(arguments->children.size());
@@ -547,10 +547,10 @@ static DataTypePtr create(const ASTPtr & arguments)
     }
 
     if (names.empty())
-        return std::make_shared<DataTypeTuple>(nested_types);
+        return make_intrusive<DataTypeTuple>(nested_types);
     if (names.size() != nested_types.size())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Names are specified not for all elements of Tuple type");
-    return std::make_shared<DataTypeTuple>(nested_types, names);
+    return make_intrusive<DataTypeTuple>(nested_types, names);
 }
 
 
@@ -783,7 +783,7 @@ DataTypePtr recursiveRemoveTupleElementNames(const DataTypePtr & type)
 
         if (!changed)
             return type;
-        return std::make_shared<DataTypeTuple>(new_elements);
+        return make_intrusive<DataTypeTuple>(new_elements);
     }
 
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
@@ -791,7 +791,7 @@ DataTypePtr recursiveRemoveTupleElementNames(const DataTypePtr & type)
         auto new_nested = recursiveRemoveTupleElementNames(array_type->getNestedType());
         if (new_nested.get() == array_type->getNestedType().get())
             return type;
-        return std::make_shared<DataTypeArray>(std::move(new_nested));
+        return make_intrusive<DataTypeArray>(std::move(new_nested));
     }
 
     if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
@@ -800,7 +800,7 @@ DataTypePtr recursiveRemoveTupleElementNames(const DataTypePtr & type)
         auto new_value = recursiveRemoveTupleElementNames(map_type->getValueType());
         if (new_key.get() == map_type->getKeyType().get() && new_value.get() == map_type->getValueType().get())
             return type;
-        return std::make_shared<DataTypeMap>(std::move(new_key), std::move(new_value));
+        return make_intrusive<DataTypeMap>(std::move(new_key), std::move(new_value));
     }
 
     if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
@@ -808,7 +808,7 @@ DataTypePtr recursiveRemoveTupleElementNames(const DataTypePtr & type)
         auto new_nested = recursiveRemoveTupleElementNames(nullable_type->getNestedType());
         if (new_nested.get() == nullable_type->getNestedType().get())
             return type;
-        return std::make_shared<DataTypeNullable>(std::move(new_nested));
+        return make_intrusive<DataTypeNullable>(std::move(new_nested));
     }
 
     if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type.get()))
@@ -816,7 +816,7 @@ DataTypePtr recursiveRemoveTupleElementNames(const DataTypePtr & type)
         auto new_nested = recursiveRemoveTupleElementNames(low_cardinality_type->getDictionaryType());
         if (new_nested.get() == low_cardinality_type->getDictionaryType().get())
             return type;
-        return std::make_shared<DataTypeLowCardinality>(std::move(new_nested));
+        return make_intrusive<DataTypeLowCardinality>(std::move(new_nested));
     }
 
     return type;

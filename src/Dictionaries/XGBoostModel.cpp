@@ -24,6 +24,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <limits>
+#include <optional>
 #include <string_view>
 #include <unordered_set>
 
@@ -181,7 +182,7 @@ void XGBoostModel::addTrainingData(const Block & batch)
     ingested_rows += batch.rows();
 }
 
-void XGBoostModel::finalizeTraining()
+void XGBoostModel::finalizeTraining(const std::function<void()> & check_cancellation)
 {
     if (ingested_rows == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "No training data was provided");
@@ -211,6 +212,7 @@ void XGBoostModel::finalizeTraining()
     // Train the model
     for (int i = 0; i < num_iterations; ++i)
     {
+        check_cancellation();
         throwOnError(XGBoosterUpdateOneIter(booster, i, dmatrix), "XGBoosterUpdateOneIter");
     }
 
@@ -238,7 +240,7 @@ ColumnPtr XGBoostModel::predict(const Block & batch, const PredictParameters & p
     /// A `Nullable` feature is read through its nested column, and a NULL becomes NaN, the missing-value
     /// marker the matrix is created with below.
     VectorWithMemoryTracking<const IColumn *> feature_cols;
-    VectorWithMemoryTracking<const NullMap *> null_maps;
+    VectorWithMemoryTracking<std::optional<NullMapView>> null_maps;
     feature_cols.reserve(n_features);
     null_maps.reserve(n_features);
     for (const auto & name : feature_columns)
@@ -247,12 +249,12 @@ ColumnPtr XGBoostModel::predict(const Block & batch, const PredictParameters & p
         if (const auto * nullable = typeid_cast<const ColumnNullable *>(column))
         {
             feature_cols.push_back(&nullable->getNestedColumn());
-            null_maps.push_back(&nullable->getNullMapData());
+            null_maps.push_back(nullable->getNullMapData());
         }
         else
         {
             feature_cols.push_back(column);
-            null_maps.push_back(nullptr);
+            null_maps.push_back(std::nullopt);
         }
     }
 

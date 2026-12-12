@@ -6,6 +6,7 @@
 #include <Storages/StorageInput.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
@@ -35,6 +36,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/InsertDependenciesBuilder.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -84,6 +86,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_archive_path_syntax;
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool async_insert;
     extern const SettingsBool async_insert_select_as_async_insert;
@@ -241,6 +244,71 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
 
     /// The insert path reads engine facts the proxy of an unloaded table cannot answer.
     return resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(query.table_id, current_context));
+}
+
+bool InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(
+    const ASTInsertQuery & query,
+    const StoragePtr & table,
+    const StorageMetadataPtr & metadata_snapshot,
+    ContextPtr context_,
+    bool check_insert_grant,
+    bool allow_materialized)
+{
+    /// For table functions the access is checked in `getTable` -> `ITableFunction::execute`.
+    if (query.table_function || !query.table_id)
+        return false;
+
+    /// The storage check may name what the storage guards (e.g. the target of an `Alias` table), and an error of the
+    /// column expansion may name the columns. So a user who cannot insert into any column of the table is denied here,
+    /// on the table itself, before either is reached. A grant on an `ALIAS` column, or on a `MATERIALIZED` column without
+    /// `insert_allow_materialized_columns`, does not count, because such a column cannot be inserted into.
+    /// With a grant on the whole table, the storage check is done here, before the expansion. With a grant only on
+    /// some of the columns, it is left to the caller to do after the exact columns of the insert are checked: otherwise
+    /// an insert into columns without the grant would be denied by the storage check, naming what the storage guards,
+    /// instead of on the table itself.
+    if (check_insert_grant)
+    {
+        const auto access = context_->getAccess();
+        const auto & database = query.table_id.getDatabaseName();
+        const auto & table_name = query.table_id.getTableName();
+        if (!access->isGranted(AccessType::INSERT, database, table_name))
+        {
+            /// With a grant only on some of the columns, the exact columns of the insert are checked after the expansion.
+            /// For an `Alias` table, that is safe only for a plain list of column names: an error of the expansion names only
+            /// what the user wrote. A matcher or a transformer (e.g. `COLUMNS('^secret$') APPLY toString`) is expanded over the
+            /// columns of the hidden target, and its error would name a column the user has no grant on, so it requires the
+            /// grant on the whole table. Other storages do not hide anything behind their columns, so a matcher is allowed there,
+            /// as before.
+            bool only_column_names = true;
+            if (query.columns && table->as<StorageAlias>())
+            {
+                for (const auto & column_ast : query.columns->children)
+                {
+                    if (!column_ast->as<ASTIdentifier>())
+                    {
+                        only_column_names = false;
+                        break;
+                    }
+                }
+            }
+
+            if (only_column_names)
+            {
+                for (const auto & column : metadata_snapshot->getColumns())
+                {
+                    const auto kind = column.default_desc.kind;
+                    if (kind == ColumnDefaultKind::Alias || (kind == ColumnDefaultKind::Materialized && !allow_materialized))
+                        continue;
+                    if (access->isGranted(AccessType::INSERT, database, table_name, column.name))
+                        return false;
+                }
+            }
+            context_->checkAccess(AccessType::INSERT, query.table_id);
+        }
+    }
+
+    table->checkInsertIsAllowed(context_);
+    return true;
 }
 
 Block InterpreterInsertQuery::getSampleBlock(
@@ -920,6 +988,8 @@ static bool isInsertSelectTrivialEnoughForDistributedExecution(const ASTInsertQu
 /// Whether the analyzed query reads a subquery, including one the analysis folded into a constant or `__getScalar`.
 static bool hasSubqueryAfterAnalysis(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     if (isQueryOrUnionNode(node))
         return true;
     if (const auto * function = node->as<FunctionNode>())
@@ -1485,6 +1555,8 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     ContextMutablePtr query_context = Context::createCopy(local_context);
     query_context->increaseDistributedDepth();
     query_context->setSetting("skip_unavailable_shards", true);
+    /// The replicas parse the path argument again, so they must read the archive syntax as the initiator did.
+    query_context->setSetting("allow_archive_path_syntax", settings[Setting::allow_archive_path_syntax].value);
     /// Same contract as the other remote paths: the inter-server settings packet must not carry the
     /// initiator-only settings either.
     {
@@ -1658,6 +1730,17 @@ BlockIO InterpreterInsertQuery::execute()
 
     table->updateExternalDynamicMetadataIfExists(context);
     auto metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
+
+    /// Access the storage itself guards the write with (e.g. the source access of a table of a
+    /// `URL` database, or the grant on the target of an `Alias` table). It is also checked when the
+    /// sink is created, but that happens in a background flush for asynchronous inserts, so the check
+    /// has to be repeated here. It is done before the columns are expanded: the column list of an
+    /// `Alias` table is the one of its target, and an error of the expansion (e.g. of a column
+    /// transformer) would otherwise show it to a user without access to the target.
+    bool storage_insert_access_checked
+        = checkStorageInsertAccessBeforeColumnExpansion(
+            query, table, metadata_snapshot, context, !skip_target_insert_access_check, allow_materialized);
+
     auto query_sample_block = getSampleBlock(query, table, metadata_snapshot, context, no_destination, allow_materialized);
     /// For table functions we check access while executing
     /// getTable() -> ITableFunction::execute().
@@ -1668,10 +1751,15 @@ BlockIO InterpreterInsertQuery::execute()
     if (!query.table_function && !skip_target_insert_access_check)
         context->checkAccess(AccessType::INSERT, query.table_id, query_sample_block.getNames());
 
+    /// Record the inserted table and its columns in the query log. The tables written by materialized views are
+    /// recorded by `InsertDependenciesBuilder`.
+    if (context->hasQueryContext())
+        context->getQueryContext()->addQueryAccessInfo(table->getStorageID(), query_sample_block.getNames());
+
     /// Access the storage itself guards the write with (e.g. the source access of a table of a
     /// `URL` database). It is also checked when the sink is created, but that happens in a
     /// background flush for asynchronous inserts, so the check has to be repeated here.
-    if (!query.table_function)
+    if (!query.table_function && !storage_insert_access_checked)
         table->checkInsertIsAllowed(context);
 
     /// The RETURNING query reads the inserted data instead of the table, so the access checks and the row policies

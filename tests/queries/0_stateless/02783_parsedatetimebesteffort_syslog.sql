@@ -35,8 +35,9 @@ SELECT '────────────────────────
 WITH
     toDateTime('2023-06-30 23:59:30') AS dt_ref,
     now() AS dt_now,
-    date_add(DAY, 1, dt_now) as dt_after,
-    dateDiff(SECOND, dt_ref, dt_now) AS time_shift,
+    -- An argument after today is parsed into the previous year, so the argument and the shift are taken a year back
+    date_add(DAY, 1, dt_now - INTERVAL 1 YEAR) as dt_after,
+    dateDiff(SECOND, dt_ref - INTERVAL 1 YEAR, dt_now - INTERVAL 1 YEAR) AS time_shift,
     formatDateTime(dt_after, '%b %e %T') AS syslog_after
 SELECT
     formatDateTime(dt_after - time_shift, '%b %e %T') AS syslog_arg,

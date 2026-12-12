@@ -72,7 +72,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (parameters.empty())
-            return std::make_shared<DataTypeTuple>(arguments);
+            return make_intrusive<DataTypeTuple>(arguments);
 
         /// Named tuple: tuple(name1, name2, ...)(value1, value2, ...)
         /// Validate that we have the correct number of names
@@ -122,7 +122,7 @@ public:
             param_names.push_back(param_name);
         }
 
-        return std::make_shared<DataTypeTuple>(arguments, param_names);
+        return make_intrusive<DataTypeTuple>(arguments, param_names);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

@@ -28,6 +28,7 @@
 #include <Parsers/CommonParsers.h>
 #include <Parsers/FunctionSecretArgumentsFinderAST.h>
 #include <Poco/String.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 using namespace std::literals;
@@ -78,7 +79,7 @@ void ASTFunction::appendColumnNameImpl(WriteBuffer & ostr) const
     checkStackSize();
 
     /// These functions contain some unexpected ASTs in arguments (e.g. SETTINGS or even a SELECT query)
-    if (name == "view" || name == "viewIfPermitted" || name == "mysql" || name == "postgresql" || name == "mongodb" || name == "s3"
+    if (name == "view" || name == "viewIfPermitted" || name == "mysql" || name == "postgresql" || name == "oracle" || name == "mongodb" || name == "s3"
         || name == "obfuscate")
         throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Table function '{}' cannot be used as an expression", name);
 
@@ -157,8 +158,6 @@ void ASTFunction::writeJSON(WriteBuffer & out) const
         w.writeBool("is_operator", true);
     if (isWindowFunction())
         w.writeBool("is_window_function", true);
-    if (computeAfterWindowFunctions())
-        w.writeBool("compute_after_window_functions", true);
     if (isLambdaFunction())
         w.writeBool("is_lambda_function", true);
     if (preferSubqueryToFunctionFormatting())
@@ -221,7 +220,6 @@ void ASTFunction::readJSON(const Poco::JSON::Object & json)
 
     setIsOperator(r.getBool("is_operator"));
     setIsWindowFunction(r.getBool("is_window_function"));
-    setComputeAfterWindowFunctions(r.getBool("compute_after_window_functions"));
     setIsLambdaFunction(r.getBool("is_lambda_function"));
     setPreferSubqueryToFunctionFormatting(r.getBool("prefer_subquery_to_function_formatting"));
     setNoEmptyArgs(r.getBool("no_empty_args"));
@@ -470,7 +468,7 @@ ASTSelectWithUnionQuery * ASTFunction::tryGetQueryArgument() const
 
 /// Whether a nested secret map child is a `key = value` argument whose value stays visible when the
 /// map is masked: its key is one of `visible_keys`.
-static bool isNonSecretMapChild(const std::vector<std::string> & visible_keys, const IAST * arg)
+static bool isNonSecretMapChild(const VectorWithMemoryTracking<std::string> & visible_keys, const IAST * arg)
 {
     const auto * equals_func = arg->as<ASTFunction>();
     if (!equals_func || equals_func->name != "equals" || !equals_func->arguments || equals_func->arguments->children.size() != 2)
