@@ -783,7 +783,8 @@ static bool addJoiningTransforms(
         }
 
         auto joining = std::make_shared<JoiningTransform>(
-            left_header, output_header, join, max_block_size, false, default_totals, joining_finish_counter, joining_right_rows_match_counter, emit_non_joined);
+            left_header, output_header, join, JoinProbeContext::forStream(i, num_streams), max_block_size, false, default_totals,
+            joining_finish_counter, joining_right_rows_match_counter, emit_non_joined);
 
         connect(*left_port, joining->getInputs().front());
         connect(*build_ports[i], joining->getInputs().back());
@@ -1025,7 +1026,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
 
     if (left->hasTotals())
     {
-        auto joining = std::make_shared<JoiningTransform>(left_header, output_header, join, max_block_size, true, default_totals);
+        auto joining = std::make_shared<JoiningTransform>(left_header, output_header, join, JoinProbeContext::none(), max_block_size, true, default_totals);
         connect(*left->pipe.totals_port, joining->getInputs().front());
         connect(*right->pipe.output_ports[num_streams], joining->getInputs().back());
         left->pipe.totals_port = &joining->getOutputs().front();

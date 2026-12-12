@@ -121,6 +121,30 @@ KeyGetter createJoinKeyGetter(const ColumnRawPtrs & key_columns, const Sizes & k
     return getter;
 }
 
+/// The key of `row` for `findKeyWithHash`. A direct-addressed map takes keys relative to its minimum key, so a key below the
+/// minimum wraps around to one past the range.
+template <typename KeyGetter>
+ALWAYS_INLINE auto getKeyHolderForFind(KeyGetter & key_getter, size_t row, Arena & pool)
+{
+    if constexpr (ColumnsHashing::IsHashMethodInRange<KeyGetter>::value)
+        return key_getter.getKeyHolderInRange(row, pool).first;
+    else
+        return key_getter.getKeyHolder(row, pool);
+}
+
+/// Finds a key that `getKeyHolderForFind` gave, with its hash. A direct-addressed map has cells only for the keys in its range.
+template <typename KeyGetter, typename Map>
+ALWAYS_INLINE auto findKeyWithHash(const KeyGetter & key_getter, Map & map, const typename Map::key_type & key, size_t hash)
+    -> decltype(map.find(key, hash))
+{
+    if constexpr (ColumnsHashing::IsHashMethodInRange<KeyGetter>::value)
+    {
+        if (key >= key_getter.range_size)
+            return nullptr;
+    }
+    return map.find(key, hash);
+}
+
 template <HashJoin::Type TYPE, typename Maps>
 using JoinMapOf = typename std::remove_cvref_t<decltype(std::declval<Maps &>().template mapOf<TYPE>())>::element_type;
 

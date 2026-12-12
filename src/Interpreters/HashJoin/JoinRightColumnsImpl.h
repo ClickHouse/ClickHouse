@@ -4,6 +4,7 @@
 #include <Columns/IColumn.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/HashJoin/AddedColumns.h>
+#include <Interpreters/HashJoin/CountMapLookup.h>
 #include <Interpreters/HashJoin/FindKeys.h>
 #include <Interpreters/HashJoin/JoinFeatures.h>
 #include <Interpreters/HashJoin/JoinRightColumns.h>
@@ -245,7 +246,7 @@ enum class OnMatch : uint8_t
     FirstRowOfKey,
     /// The row that `findAsof` picks, or no match if there is none.
     AsofRow,
-    /// A match on a set map can keep the left row without reading a right row.
+    /// A match on a set map or a count map can keep the left row without reading a right row.
     LeftRowOnly,
     /// ANTI, and FULL ANY, which the probe does not implement.
     NoOutput,
@@ -281,7 +282,7 @@ struct MatchRules
 
     static constexpr OnMatch on_match = []
     {
-        if constexpr (SetJoinMaps<Maps>)
+        if constexpr (SetJoinMaps<Maps> || CountJoinMaps<Maps>)
             return Features::is_anti_join ? OnMatch::NoOutput : OnMatch::LeftRowOnly;
         else if constexpr (Features::is_asof_join)
             return OnMatch::AsofRow;
@@ -880,6 +881,66 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
     return adder.finish();
 }
 
+/// The pass of a count map, for `INTERSECT ALL` and `EXCEPT ALL`. It probes the whole block at once.
+template <HashJoin::Type TYPE, typename Handling, bool fast_path>
+NO_INLINE size_t findKeysAndAddCountedMatches(JoinRightColumnsData & data)
+{
+    using Maps = typename Handling::Maps;
+    static_assert(!Handling::adds_row_ref, "The probe of a count map outputs no right row");
+    static_assert(Handling::filters_always, "Every join kind with count maps filters its probe rows");
+
+    /// A `Nullable` NULL-safe key is split into its value and `isNull`, or wrapped in a tuple, and there is no ON-section
+    /// condition, so the probe of a count map always takes the fast path.
+    if constexpr (!fast_path)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The probe of a count map got a NULL key map or an ON-section condition");
+
+    AddedColumns & added_columns = data.added_columns;
+    const size_t rows = data.batch_rows;
+
+    constexpr bool keeps_rows_with_match = Handling::on_match == OnMatch::LeftRowOnly;
+    constexpr bool outputs_probe_rows = keeps_rows_with_match || Handling::keeps_rows_without_match;
+    if (outputs_probe_rows && !added_columns.columns.empty())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "The probe of a count map adds {} right-side columns, expected none", added_columns.columns.size());
+
+    /// The kept rows get no right-side columns, so there are no row refs.
+    added_columns.lazy_output.row_refs.clear();
+    added_columns.filter.resize_fill(rows, 0);
+    if constexpr (outputs_probe_rows)
+        added_columns.matched_rows.resize(rows);
+    UInt8 * filter = added_columns.filter.data();
+    UInt64 * result_rows = added_columns.matched_rows.data();
+    size_t num_result_rows = 0;
+    bool has_repeats = false;
+    lookupWithCounting<TYPE, Maps>(
+        *data.tables[0],
+        data.left_block_state.disjuncts[0].columns,
+        ScatteredBlock::Selector::Range{data.batch_first_row, data.batch_first_row + rows},
+        added_columns.set_operation_probe_state,
+        *added_columns.set_operation_pre_aggregation_skip_budget,
+        added_columns.set_operation_bucket_locks,
+        [&]([[maybe_unused]] UInt32 row, [[maybe_unused]] UInt32 group_rows, [[maybe_unused]] UInt32 matches) ALWAYS_INLINE
+        {
+            /// The first row stands for the whole group. The result rows stay in ascending order.
+            if constexpr (outputs_probe_rows)
+            {
+                const UInt32 copies = keeps_rows_with_match ? matches : group_rows - matches;
+                filter[row] = copies != 0;
+                has_repeats |= copies > 1;
+                for (UInt32 c = 0; c < copies; ++c)
+                    result_rows[num_result_rows++] = row;
+            }
+        });
+
+    if constexpr (outputs_probe_rows)
+    {
+        added_columns.matched_rows.resize(num_result_rows);
+        added_columns.matched_rows_have_repeats = has_repeats;
+    }
+
+    return rows;
+}
+
 template <typename Handling, bool fast_path>
 AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type)
 {
@@ -887,7 +948,10 @@ AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type)
     {
 #define M(TYPE) \
     case HashJoin::Type::TYPE: \
-        return &findKeysAndAddMatches<HashJoin::Type::TYPE, fast_path, Handling, PrefetchingLookup>;
+        if constexpr (CountJoinMaps<typename Handling::Maps>) \
+            return &findKeysAndAddCountedMatches<HashJoin::Type::TYPE, Handling, fast_path>; \
+        else \
+            return &findKeysAndAddMatches<HashJoin::Type::TYPE, fast_path, Handling, PrefetchingLookup>;
         APPLY_FOR_JOIN_VARIANTS(M)
 #undef M
     }

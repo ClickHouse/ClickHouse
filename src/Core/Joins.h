@@ -86,9 +86,17 @@ enum class JoinSetOperation : uint8_t
     None = 0,
     IntersectDistinct,
     ExceptDistinct,
+    IntersectAll,
+    ExceptAll,
 };
 
-constexpr uint8_t JoinSetOperationMax = static_cast<uint8_t>(JoinSetOperation::ExceptDistinct);
+constexpr uint8_t JoinSetOperationMax = static_cast<uint8_t>(JoinSetOperation::ExceptAll);
+
+/// `INTERSECT ALL` and `EXCEPT ALL` count the rows of each key.
+constexpr bool isSetOperationAll(JoinSetOperation set_operation)
+{
+    return set_operation == JoinSetOperation::IntersectAll || set_operation == JoinSetOperation::ExceptAll;
+}
 
 void serializeJoinSetOperation(JoinSetOperation set_operation, WriteBuffer & out);
 JoinSetOperation deserializeJoinSetOperation(ReadBuffer & in);

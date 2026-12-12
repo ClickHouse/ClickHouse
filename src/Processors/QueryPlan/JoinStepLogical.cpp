@@ -2195,7 +2195,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
         planning_context.actions_after_join_map[node->result_name] = node->children.at(0);
     }
 
-    if (join_operator.set_operation == JoinSetOperation::IntersectDistinct)
+    if (join_operator.set_operation == JoinSetOperation::IntersectDistinct || join_operator.set_operation == JoinSetOperation::IntersectAll)
     {
         /// The outputs are columns of the first arm, or only a constant when nothing of the result is used.
         const bool first_arm_is_left = std::ranges::none_of(

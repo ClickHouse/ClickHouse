@@ -475,6 +475,11 @@ HashJoin::HashJoin(
         strictness,
         right_sample_block.dumpStructure());
 
+    /// A count map without a `RowRef` serves `INTERSECT ALL` only when it outputs no right column.
+    if (kind == JoinKind::Inner && sample_block_with_columns_to_add.columns() != 0
+        && table_join->setOperation() == JoinSetOperation::IntersectAll)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The join that executes `INTERSECT ALL` outputs right columns");
+
     if (use_set_maps)
         LOG_TRACE(log, "Using key-only hash tables: the join never reads a right row");
 
@@ -686,6 +691,9 @@ bool HashJoin::canUseSetMaps() const
     if (table_join->isSpecialStorage())
         return false;
 
+    if (isSetOperationAll(table_join->setOperation()))
+        return false;
+
     /// INNER ANY emits one left row per key, so it needs only the keys when no right column is selected. With several
     /// disjuncts two left rows can reach the same right row through different keys, so the join marks the row itself.
     if (kind == JoinKind::Inner && strictness == JoinStrictness::Any)
@@ -719,7 +727,7 @@ bool HashJoin::mustKeepRightBlocks() const
 /// settled on this join, they are dead weight for the whole probe phase, so it says so and they go.
 void HashJoin::dropRightBlocksKeptForAnotherAlgorithm()
 {
-    if (!data || getMapsKind() != JoinMapsKind::Set)
+    if (!data || (getMapsKind() != JoinMapsKind::Set && getMapsKind() != JoinMapsKind::Count))
         return;
 
     /// A nullmap holds a raw pointer into a stored block, and the non-joined stream reads the block
@@ -742,6 +750,9 @@ void HashJoin::dropRightBlocksKeptForAnotherAlgorithm()
 
 JoinMapsKind HashJoin::getMapsKind() const
 {
+    /// Only RIGHT ANTI emits right rows, the ones that are not used up.
+    if (isSetOperationAll(table_join->setOperation()))
+        return kind == JoinKind::Right ? JoinMapsKind::CountWithRef : JoinMapsKind::Count;
     if (preferUseMapsAll())
         return JoinMapsKind::All;
     if (use_set_maps)
@@ -1245,10 +1256,10 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
             }
 
             /// Whether anything that outlives the build phase still points into the block. Per-row used
-            /// flags are keyed by the stored block, so they keep it alive - except on a set map, which is
-            /// never `flagged` (see `MapGetter`), so there are no such flags to begin with.
-            const bool block_is_referenced
-                = is_inserted || nullmap_stored_for_block || (flag_per_row && maps_kind != JoinMapsKind::Set);
+            /// flags are keyed by the stored block, so they keep it alive - except on a set or count map,
+            /// which is never `flagged` (see `MapGetter`), so there are no such flags to begin with.
+            const bool block_is_referenced = is_inserted || nullmap_stored_for_block
+                || (flag_per_row && maps_kind != JoinMapsKind::Set && maps_kind != JoinMapsKind::Count);
             /// Every clause reads its keys out of the block before it goes. Only a set map gets here with
             /// more than one clause: several clauses always mean `flag_per_row`.
             const bool last_clause = onexpr_idx + 1 == onexprs.size();
@@ -1258,9 +1269,9 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
                 doDebugAsserts();
                 LOG_TRACE(log, "Skipping inserting block with {} rows", rows);
                 data->subBytes(data->allocated_size, data_allocated_bytes);
-                /// A set map references no block at all, so every block is dropped here even though its
-                /// rows did take part in the join and must stay counted.
-                if (maps_kind != JoinMapsKind::Set)
+                /// A set map references no block at all, and a count map only the blocks with a row it outputs, so
+                /// blocks are dropped here even though their rows did take part in the join and must stay counted.
+                if (maps_kind != JoinMapsKind::Set && maps_kind != JoinMapsKind::Count && maps_kind != JoinMapsKind::CountWithRef)
                     data->rows_to_join.fetch_sub(rows, std::memory_order_relaxed);
                 data->growth_budget.removeStoredBlock(maps_kind != JoinMapsKind::Set ? rows : 0, data_allocated_bytes);
                 /// Nothing was inserted, so no refs to this block exist; null the index entry so
@@ -1499,8 +1510,9 @@ void HashJoin::checkTypesOfKeys(const Block & block) const
 class HashJoin::ContinuationResult final : public IJoinResult
 {
 public:
-    ContinuationResult(HashJoin & join_, ScatteredBlock block)
+    ContinuationResult(HashJoin & join_, ScatteredBlock block, SetOperationProbeState * probe_state_)
         : join(join_)
+        , probe_state(probe_state_)
     {
         current_result = probe(std::move(block));
     }
@@ -1538,7 +1550,7 @@ private:
             [&]<JoinKind kind_, JoinStrictness strictness_, typename Maps>()
             {
                 res = HashJoinMethods<kind_, strictness_, Maps>::joinBlockImpl(
-                    join, std::move(block), join.sample_block_with_columns_to_add, left_block_state);
+                    join, std::move(block), join.sample_block_with_columns_to_add, left_block_state, /*is_join_get=*/false, probe_state);
             });
 
         if (!joined)
@@ -1550,10 +1562,26 @@ private:
     HashJoin & join;
     JoinProbe::LeftBlockState left_block_state;
     JoinResultPtr current_result;
+    SetOperationProbeState * probe_state;
     std::optional<size_t> matched_right_rows = 0;
 };
 
-JoinResultPtr HashJoin::joinBlock(Block block)
+SetOperationProbeState * HashJoin::getProbeState(JoinProbeContext context)
+{
+    if (!context.hasStream())
+        return nullptr;
+
+    std::call_once(init_probe_states_once, [&] { probe_states.resize(context.getNumStreams()); });
+    if (context.getNumStreams() != probe_states.size())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "HashJoin probe streams: {}, but the join was probed by {} streams",
+            context.getNumStreams(),
+            probe_states.size());
+    return &probe_states[context.getStream()];
+}
+
+JoinResultPtr HashJoin::joinBlock(Block block, JoinProbeContext context)
 {
     if (!data)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot join after data has been released");
@@ -1569,7 +1597,7 @@ JoinResultPtr HashJoin::joinBlock(Block block)
 
     materializeColumnsFromLeftBlock(block);
 
-    return std::make_unique<ContinuationResult>(*this, ScatteredBlock(std::move(block)));
+    return std::make_unique<ContinuationResult>(*this, ScatteredBlock(std::move(block)), getProbeState(context));
 }
 
 void HashJoin::countProbeBlock(size_t rows)
@@ -1801,9 +1829,9 @@ public:
         size_t rows_added = 0;
         auto fill_callback = [&]<JoinKind, JoinStrictness, typename Maps>()
         {
-            /// Only RIGHT and FULL joins have non-joined rows, and those never run on a set map.
-            if constexpr (SetJoinMaps<Maps>)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Non-joined right rows cannot be produced from a set map");
+            /// Only RIGHT and FULL joins have non-joined rows, and those never run on a set map or on a count map without a `RowRef`.
+            if constexpr (SetJoinMaps<Maps> || std::is_same_v<Maps, HashJoin::MapsCount>)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Non-joined right rows cannot be produced from a set or count map");
             else
                 rows_added = fillColumns<Maps>(columns_right);
         };
@@ -2012,7 +2040,7 @@ BlocksList HashJoin::releaseJoinedBlocks(bool restructure [[maybe_unused]])
     /// A set map stores the right blocks only for the algorithm that says it may take them. Asking
     /// for them without having said so would hand back an empty list and silently lose the right
     /// side, so say plainly that the join was built for a different contract.
-    if (getMapsKind() == JoinMapsKind::Set && !right_blocks_may_be_taken)
+    if ((getMapsKind() == JoinMapsKind::Set || getMapsKind() == JoinMapsKind::Count) && !right_blocks_may_be_taken)
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "Right blocks of a key-only join were asked for, but no algorithm said it would take them");

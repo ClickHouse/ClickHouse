@@ -21,7 +21,8 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     ScatteredBlock block,
     const Block & block_with_columns_to_add,
     JoinProbe::LeftBlockState & left_block_state,
-    bool is_join_get)
+    bool is_join_get,
+    SetOperationProbeState * probe_state)
 {
     constexpr JoinFeatures<KIND, STRICTNESS, MapsTemplate> join_features;
 
@@ -65,6 +66,7 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
 
     if (join.matched_rows_stats && join.matched_rows_stats->hasRightFlags())
         added_columns.match_stats = join.matched_rows_stats.get();
+    added_columns.set_operation_probe_state = probe_state;
 
     bool has_required_right_keys = (join.required_right_keys.columns() != 0);
     added_columns.need_filter = join_features.need_filter || has_required_right_keys;
@@ -125,7 +127,8 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
             is_join_get,
             join.joined_block_split_single_row,
             join.enable_lazy_columns_replication,
-            join.enable_lazy_columns_indexing
+            join.enable_lazy_columns_indexing,
+            added_columns.matched_rows_have_repeats
         });
 
     if (next_scattered_block)

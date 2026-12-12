@@ -95,21 +95,52 @@ size_t HashJoinTable::scanNotJoinedTyped(
     using Map = JoinMapOf<TYPE, Maps>;
     using Mapped = typename Map::mapped_type;
     using Iterator = typename Map::const_iterator;
+    /// A count map emits a row once per right row its key did not use up, so its walk can stop inside a cell. Its cursor
+    /// also keeps how many rows of the cell at the iterator were emitted.
+    constexpr bool is_count = std::is_same_v<Mapped, RowRefWithCount>;
+    using Position = std::conditional_t<is_count, std::pair<Iterator, size_t>, Iterator>;
 
     const Map & map = typedMap<TYPE, Maps>(*this);
     auto is_bucket_in_share = [&](size_t bucket) { return num_shares <= 1 || (bucket % num_shares) == share; };
 
     if (!cursor.has_value())
     {
-        const bool all_keys_used = detail::allKeysUsed(map, used_flags, share, num_shares);
+        const bool all_keys_used = !is_count && detail::allKeysUsed(map, used_flags, share, num_shares);
         ProfileEvents::increment(
             all_keys_used ? ProfileEvents::JoinNonJoinedHashTableScansSkipped : ProfileEvents::JoinNonJoinedHashTableScans);
-        cursor = std::make_any<Iterator>(all_keys_used ? map.end() : map.begin());
+        if constexpr (is_count)
+            cursor = std::make_any<Position>(map.begin(), 0);
+        else
+            cursor = std::make_any<Position>(all_keys_used ? map.end() : map.begin());
     }
 
-    Iterator & it = std::any_cast<Iterator &>(cursor);
+    Position & position = std::any_cast<Position &>(cursor);
+    Iterator * it_ptr = nullptr;
+    [[maybe_unused]] size_t * copies_emitted = nullptr;
+    if constexpr (is_count)
+    {
+        it_ptr = &position.first;
+        copies_emitted = &position.second;
+    }
+    else
+        it_ptr = &position;
+    Iterator & it = *it_ptr;
     auto end = map.end();
     size_t rows_added = 0;
+
+    /// Returns whether all the rows of the cell fit.
+    [[maybe_unused]] auto take_remaining_copies = [&](const auto & mapped) -> bool
+    {
+        const auto remaining = static_cast<size_t>(std::max<Int64>(mapped.remaining, 0));
+        const size_t take = std::min<size_t>(remaining - *copies_emitted, max_rows - rows_added);
+        words.resize_fill(words.size() + take, mapped.ref.encode());
+        rows_added += take;
+        *copies_emitted += take;
+        if (*copies_emitted < remaining)
+            return false;
+        *copies_emitted = 0;
+        return true;
+    };
 
     /// case: two-level hash tables with parallel iteration
     if constexpr (requires { map.iteratorAt(0); })
@@ -134,9 +165,17 @@ size_t HashJoinTable::scanNotJoinedTyped(
 
         while (it != end && rows_added < max_rows)
         {
-            size_t offset = map.offsetInternal(it.getPtr());
-            if (!used_flags.getUsedSafe(offset))
-                rows_added += detail::collectNonJoinedRefWords<Mapped>(it->getMapped(), words);
+            if constexpr (is_count)
+            {
+                if (!take_remaining_copies(it->getMapped()))
+                    break;
+            }
+            else
+            {
+                size_t offset = map.offsetInternal(it.getPtr());
+                if (!used_flags.getUsedSafe(offset))
+                    rows_added += detail::collectNonJoinedRefWords<Mapped>(it->getMapped(), words);
+            }
 
             ++it;
 
@@ -153,11 +192,19 @@ size_t HashJoinTable::scanNotJoinedTyped(
             if (!is_bucket_in_share(it.getBucket()))
                 continue;
 
-            size_t offset = map.offsetInternal(it.getPtr());
-            if (used_flags.getUsedSafe(offset))
-                continue;
+            if constexpr (is_count)
+            {
+                if (!take_remaining_copies(it->getMapped()))
+                    break;
+            }
+            else
+            {
+                size_t offset = map.offsetInternal(it.getPtr());
+                if (used_flags.getUsedSafe(offset))
+                    continue;
 
-            rows_added += detail::collectNonJoinedRefWords<Mapped>(it->getMapped(), words);
+                rows_added += detail::collectNonJoinedRefWords<Mapped>(it->getMapped(), words);
+            }
 
             if (rows_added >= max_rows)
             {
@@ -175,6 +222,8 @@ template size_t HashJoinTable::scanNotJoined<HashJoin::MapsOne>(
 template size_t HashJoinTable::scanNotJoined<HashJoin::MapsAll>(
     Cursor &, size_t, size_t, const JoinStuff::JoinUsedFlags &, size_t, PaddedPODArray<UInt64> &) const;
 template size_t HashJoinTable::scanNotJoined<HashJoin::MapsAsof>(
+    Cursor &, size_t, size_t, const JoinStuff::JoinUsedFlags &, size_t, PaddedPODArray<UInt64> &) const;
+template size_t HashJoinTable::scanNotJoined<HashJoin::MapsCountWithRef>(
     Cursor &, size_t, size_t, const JoinStuff::JoinUsedFlags &, size_t, PaddedPODArray<UInt64> &) const;
 
 }
