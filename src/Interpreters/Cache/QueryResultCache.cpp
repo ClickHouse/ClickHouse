@@ -1099,6 +1099,21 @@ static bool astHasPossiblyNonDeterministicAggregateFunction(const IAST & ast, co
     return false;
 }
 
+/// Does the filter read a table with `STREAM` (in a subquery: `x IN (SELECT x FROM t STREAM BOUNDED)`)? Such a
+/// read covers only the safe streaming prefix, which can grow without any change of the active parts that
+/// the modification hash covers, the same as a `STREAM` read of the query itself (see `Planner`).
+static bool astHasStreamRead(const IAST & ast)
+{
+    if (const auto * table_expression = ast.as<ASTTableExpression>(); table_expression && table_expression->stream_settings)
+        return true;
+
+    for (const auto & child : ast.children)
+        if (astHasStreamRead(*child))
+            return true;
+
+    return false;
+}
+
 /// Hashes the dependencies of the given filters, applying the same rules as to the query itself (fail
 /// closed on non-deterministic functions, `dictGet`-like calls, SQL UDFs, ...). Their hashes are sorted
 /// (keeping multiplicity) the same way as the per-table hashes: they only capture the state of the tables
@@ -1116,6 +1131,9 @@ static std::optional<std::vector<UInt128>> computeFiltersModificationHashes(cons
             return {};
 
         if (astHasPossiblyNonDeterministicAggregateFunction(*filter_ast, context))
+            return {};
+
+        if (astHasStreamRead(*filter_ast))
             return {};
 
         auto filter_hash = computeReferencedTablesModificationHashImpl(filter_ast->clone(), context);

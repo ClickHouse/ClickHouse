@@ -794,8 +794,9 @@ QueryTreeNodePtr buildFilterQueryTree(ASTPtr filter_expression,
     /// The filter is resolved into its own tree, which the check of the main query tree in `Planner` does not see.
     /// As there, the determinism of some functions is known only after they are resolved, e.g.
     /// `arrayReduce('groupArraySample(1)', ...)` without a seed, so the check of the filter text is not enough.
+    /// A `STREAM` read in a subquery of the filter reads only the safe streaming prefix, see `Planner`.
     if (auto consumed_object_sets = query_context->getQueryConsumedObjectSets();
-        consumed_object_sets && queryTreeHasNonDeterministicFunction(filter_query_tree))
+        consumed_object_sets && (queryTreeHasNonDeterministicFunction(filter_query_tree) || queryTreeHasStreamRead(filter_query_tree)))
         consumed_object_sets->markNonDeterministic();
 
     /// The inner query of an ordinary view reads the table itself, not the inserted block.
