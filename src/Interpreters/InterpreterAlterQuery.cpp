@@ -30,6 +30,7 @@
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryMetadataCache.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
@@ -195,6 +196,40 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     removeImplicitStatistics(metadata_copy.columns);
     commands.apply(metadata_copy, context, share_nested);
 
+}
+
+/// `SAMPLE ... OFFSET` filters rows by the sampling key, so the key needs `SELECT` on what it reads; an unbound name may read anything.
+void addRequiredSelectForSamplingKey(
+    AccessRightsElements & required_access,
+    const ASTAlterCommand & command,
+    const String & database,
+    const String & table,
+    const StoragePtr & storage,
+    const ContextPtr & context)
+{
+    RequiredSourceColumnsVisitor::Data data;
+    RequiredSourceColumnsVisitor(data).visit(command.sample_by->ptr());
+    const NameSet names = data.requiredColumns();
+    if (names.empty())
+        return;
+
+    StorageMetadataHandle metadata;
+    if (storage)
+        metadata = storage->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+
+    Names columns(names.begin(), names.end());
+    const bool bound = metadata && std::ranges::all_of(columns, [&](const String & name)
+        { return metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name).has_value(); });
+    if (!bound)
+    {
+        required_access.emplace_back(AccessType::SELECT, database, table);
+        return;
+    }
+
+    std::ranges::sort(columns);
+    required_access.emplace_back(
+        AccessType::SELECT, database, table,
+        metadata->getColumns().getColumnNamesForSelectAccessCheck(columns, context, StorageID(database, table)));
 }
 
 void normalizeLegacyToTimeInAlterMetadataDefinitions(ASTAlterQuery & alter)
@@ -766,6 +801,11 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                 /// The hosts would validate an added `CHECK` constraint with full access, revealing whether
                 /// a table the user cannot see exists and is a `Set` table, so it is validated here as the user.
                 checkAddedConstraintPermissions(captured_alter, default_database, context);
+
+                /// The hosts apply a new sampling key without the user, so `SELECT` is required on the whole table here.
+                if (std::ranges::any_of(captured_alter.command_list->children,
+                        [](const auto & child) { return child->template as<ASTAlterCommand &>().type == ASTAlterCommand::MODIFY_SAMPLE_BY; }))
+                    context->checkAccess(AccessType::SELECT, default_database, captured_alter.getTable());
             }
         };
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
@@ -793,6 +833,8 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         else if (command.type == ASTAlterCommand::MODIFY_SETTING && command.settings_changes
             && (DiskFromAST::usesCustomDisk(command.settings_changes->ptr(), getContext())
                 || !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes->as<ASTSetQuery &>().changes).empty()))
+            run_as_submitting_user = true;
+        else if (command.type == ASTAlterCommand::MODIFY_SAMPLE_BY)
             run_as_submitting_user = true;
     }
 
@@ -1062,6 +1104,9 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
 
         if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
+
+        if (command.type == ASTAlterCommand::MODIFY_SAMPLE_BY)
+            addRequiredSelectForSamplingKey(required_access, command, alter.getDatabase(), alter.getTable(), storage, getContext());
     }
 
     if (!alter.cluster.empty() && DiskFromAST::usesCustomDisk(alter.command_list->ptr(), getContext()))
