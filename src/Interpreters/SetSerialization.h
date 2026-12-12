@@ -7,6 +7,7 @@ namespace DB
 {
 
 class FutureSet;
+class QueryFoldedConstantsCache;
 using FutureSetPtr = std::shared_ptr<FutureSet>;
 
 struct SerializedSetsRegistry
@@ -23,6 +24,9 @@ struct SerializedSetsRegistry
     /// `ActionsDAG::serialize` (skips large constant values), that one drives the step's own
     /// `serialize`. Set both or neither.
     bool for_cache_key = false;
+    /// With `for_cache_key`: identify a constant the query folded from a non-deterministic expression by that
+    /// expression (see the `folded_constants` of `ActionsDAG::updateHash`).
+    const QueryFoldedConstantsCache * folded_constants = nullptr;
     /// With `for_cache_key`: the key matches the two plans of automatic parallel replicas, see `for_autopr_plan_matching`
     /// of `ActionsDAG::updateHash`.
     bool for_autopr_plan_matching = false;

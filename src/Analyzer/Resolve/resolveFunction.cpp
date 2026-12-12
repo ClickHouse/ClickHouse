@@ -13,6 +13,7 @@
 #include <Analyzer/MatcherNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/WindowNode.h>
@@ -3297,6 +3298,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     }
 
     FunctionBasePtr * function_base_cache = nullptr;
+    std::optional<std::pair<IQueryTreeNode::Hash, bool>> function_cache_key;
 
     if (!function)
     {
@@ -3335,9 +3337,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         if (function && !function->isDeterministic() && !function->isStateful()
             && function->isDeterministicInScopeOfQuery())
         {
-            auto hash = function_node_ptr->getTreeHash({ .compare_aliases = false });
             bool distributed = function->isServerConstant() && scope.context->isDistributed();
-            function_base_cache = &functions_cache[{hash, distributed}];
+            function_cache_key.emplace(function_node_ptr->getTreeHash({ .compare_aliases = false }), distributed);
+            function_base_cache = &functions_cache[*function_cache_key];
         }
     }
 
@@ -3705,8 +3707,24 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 /// Sanity check: do not convert large columns to constants
                 column->byteSize() < 1_MiB)
             {
+                ColumnConstPtr value = column_const->getPtr();
+                /// Null unless automatic parallel replicas consider the query.
+                if (const auto & folded_constants = scope.context->getQueryFoldedConstantsCache())
+                {
+                    /// A call shared within an analysis (see `functions_cache`) is shared with the analysis of the
+                    /// plan with parallel replicas as well, by its value: each analysis builds its own function.
+                    if (function_cache_key && !has_lambda_arguments)
+                        value = folded_constants->shareValue(*function_cache_key, std::move(value));
+
+                    /// The call itself is the expression: the plan has only the outermost constant of
+                    /// `now() - INTERVAL 1 DAY`, and its arguments are resolved to values by now.
+                    const auto has_source = [&](const auto & argument) { return argument.column && folded_constants->tryGetSource(*argument.column); };
+                    if (node->hasOriginalAST() && (!is_deterministic || std::ranges::any_of(argument_columns, has_source)))
+                        folded_constants->recordSource(*value, *node->getOriginalAST(), *node);
+                }
+
                 /// Replace function node with result constant node
-                constant_node = std::make_shared<ConstantNode>(ConstantValue{ column_const->getPtr(), std::move(result_type) }, node, is_deterministic);
+                constant_node = std::make_shared<ConstantNode>(ConstantValue{ std::move(value), std::move(result_type) }, node, is_deterministic);
             }
         }
 
