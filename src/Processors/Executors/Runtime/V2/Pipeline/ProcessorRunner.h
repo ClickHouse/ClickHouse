@@ -41,6 +41,7 @@ public:
 
 private:
     ExecutingPipeline & pipeline;
+    PipelineAccessor & accessor;
     ProcessorsProfiler & profiler;
     ProcessorsSpiller & spiller;
     const ExecutionOptions & options;

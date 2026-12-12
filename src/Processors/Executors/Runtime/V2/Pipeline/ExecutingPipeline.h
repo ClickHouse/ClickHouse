@@ -1,16 +1,14 @@
 #pragma once
 
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingProcessor.h>
+#include <Processors/Executors/Runtime/V2/Pipeline/PipelineWarden.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/ProcessorsLifecycle.h>
 #include <Processors/IProcessor.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/Wyrd/Facade/Atomic.h>
-#include <Common/Wyrd/Facade/SharedMutex.h>
 
 #include <memory>
-#include <mutex>
-#include <shared_mutex>
 
 namespace DB
 {
@@ -41,11 +39,11 @@ public:
     [[nodiscard]] size_t size() const;
     [[nodiscard]] String dump() const;
 
-    [[nodiscard]] std::shared_lock<Wyrd::SharedMutex> lockShared() const;
-    [[nodiscard]] std::unique_lock<Wyrd::SharedMutex> lockUnique();
+    PipelineAccessor & getAccessor();
 
 private:
-    mutable Wyrd::SharedMutex mutex;
+    PipelineWarden warden;
+    PipelineAccessor & accessor;
 
     /// Alive processors.
     std::shared_ptr<Processors> processors;

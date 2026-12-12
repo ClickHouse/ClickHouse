@@ -4,6 +4,8 @@
 #include <Common/Wyrd/Facade/Invariants.h>
 #include <base/scope_guard.h>
 
+#include <mutex>
+#include <shared_mutex>
 #include <utility>
 
 namespace DB
@@ -46,7 +48,7 @@ bool canNameProcessor(const Exception & exception)
 
 void ProcessorRunner::runPrepare(ExecutingProcessor & picked)
 {
-    const auto pipeline_lock = pipeline.lockShared();
+    const std::shared_lock lock(accessor);
 
     pending_inputs.clear();
     pending_outputs.clear();
@@ -122,7 +124,7 @@ void ProcessorRunner::runAsyncReady(ExecutingProcessor & picked)
 
 void ProcessorRunner::runUpdatePipeline(ExecutingProcessor & picked)
 {
-    const auto pipeline_lock = pipeline.lockUnique();
+    const std::unique_lock lock(accessor);
 
     IProcessor & processor = *picked.processor;
     processor.updatePipeline(update);
@@ -254,6 +256,7 @@ bool ProcessorRunner::prepareRound(ExecutingProcessor & owner, std::unique_lock<
 
 ProcessorRunner::ProcessorRunner(ExecutingPipeline & pipeline_, ProcessorsProfiler & profiler_, ProcessorsSpiller & spiller_, const ExecutionOptions & options_, size_t worker_id_)
     : pipeline(pipeline_)
+    , accessor(pipeline.getAccessor())
     , profiler(profiler_)
     , spiller(spiller_)
     , options(options_)

@@ -10,6 +10,7 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <mutex>
 
 namespace DB
 {
@@ -118,9 +119,9 @@ void disconnectPorts(IProcessor & processor)
 }
 
 ExecutingPipeline::ExecutingPipeline(std::shared_ptr<Processors> processors_)
-    : processors(std::move(processors_))
+    : accessor(warden.getAccessor())
+    , processors(std::move(processors_))
 {
-    Wyrd::setName(mutex, "pipeline.mutex");
     Wyrd::setName(cancel_reason, "pipeline.cancel_reason");
 
     for (auto position = processors->begin(); position != processors->end(); ++position)
@@ -132,7 +133,7 @@ ExecutingPipeline::ExecutingPipeline(std::shared_ptr<Processors> processors_)
 
 VectorWithMemoryTracking<ExecutingProcessor *> ExecutingPipeline::sinks()
 {
-    const auto lock = lockShared();
+    const std::unique_lock lock(accessor);
 
     VectorWithMemoryTracking<ExecutingProcessor *> result;
     for (const auto & processor : *processors)
@@ -185,7 +186,7 @@ bool ExecutingPipeline::hasReadyForRemoval() const
 
 Processors ExecutingPipeline::removeReady()
 {
-    const auto lock = lockUnique();
+    const std::unique_lock lock(accessor);
 
     Processors ready = processors_lifecycle.takeReadyForRemoval();
     checkConnectedOnlyInsideGroup(ready);
@@ -219,7 +220,7 @@ void ExecutingPipeline::cancel(IProcessor::CancelReason reason)
         spin_wait.spin();
     }
 
-    const auto lock = lockUnique();
+    const std::unique_lock lock(accessor);
     for (const auto & processor : *processors)
         processor->cancel(cancel_reason.load());
 }
@@ -237,26 +238,26 @@ IProcessor::CancelReason ExecutingPipeline::cancelReason() const
 
 void ExecutingPipeline::finish()
 {
-    const auto lock = lockShared();
+    const std::unique_lock lock(accessor);
     for (const auto & processor : *processors)
         processor->onPipelineFinished();
 }
 
 bool ExecutingPipeline::allProcessorsFinished() const
 {
-    const auto lock = lockShared();
+    const std::unique_lock lock(accessor);
     return processors_lifecycle.finishedCount() == processors->size();
 }
 
 size_t ExecutingPipeline::size() const
 {
-    const auto lock = lockShared();
+    const std::unique_lock lock(accessor);
     return processors->size();
 }
 
 String ExecutingPipeline::dump() const
 {
-    const auto lock = lockShared();
+    const std::unique_lock lock(accessor);
 
     VectorWithMemoryTracking<std::optional<IProcessor::Status>> statuses;
     statuses.reserve(processors->size());
@@ -271,14 +272,9 @@ String ExecutingPipeline::dump() const
     return out.str();
 }
 
-std::shared_lock<Wyrd::SharedMutex> ExecutingPipeline::lockShared() const
+PipelineAccessor & ExecutingPipeline::getAccessor()
 {
-    return std::shared_lock(mutex);
-}
-
-std::unique_lock<Wyrd::SharedMutex> ExecutingPipeline::lockUnique()
-{
-    return std::unique_lock(mutex);
+    return warden.getAccessor();
 }
 
 }
