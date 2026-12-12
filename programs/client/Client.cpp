@@ -1402,6 +1402,10 @@ void Client::processOptions(
         config().setString("ignore_drop_queries_probability", "1");
     if (options.contains("inline-insert-data"))
         config().setBool("inline-insert-data", true);
+    /// A `bool_switch` is always present in `options`, so check its value. It is not left to `argsToConfig`,
+    /// which loses the last argument of the command line when it is a switch without a value.
+    if (options["server-side-formatting"].as<bool>())
+        config().setBool("server-side-formatting", true);
     if (options.contains("jwt"))
     {
         if (!options["user"].defaulted())
