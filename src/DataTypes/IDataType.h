@@ -9,6 +9,7 @@
 #include <Common/typeid_cast.h>
 #include <base/demangle.h>
 
+#include <atomic>
 #include <memory>
 #include <optional>
 
@@ -59,7 +60,7 @@ struct SerializationInfoSettings;
   *
   * DataType is totally immutable object. You can always share them.
   */
-class IDataType : private boost::noncopyable, public std::enable_shared_from_this<IDataType>
+class IDataType : private boost::noncopyable
 {
 public:
     IDataType();
@@ -76,7 +77,7 @@ public:
 
     String getPrettyName(size_t indent = 0) const;
 
-    DataTypePtr getPtr() const { return shared_from_this(); }
+    DataTypePtr getPtr() const { return DataTypePtr(this); }
 
     /// Returns the normalized form of the current type, currently handling the
     /// conversion of named tuples to unnamed tuples.
@@ -85,7 +86,7 @@ public:
     /// normalized argument types. E.g, `AggregateFunction(uniq, Tuple(a int, b int))`
     /// should be convertible to `AggregateFunction(uniq, Tuple(int, int))`, as both
     /// have same memory layouts for state representation and the same serialization.
-    virtual DataTypePtr getNormalizedType() const { return shared_from_this(); }
+    virtual DataTypePtr getNormalizedType() const { return getPtr(); }
 
     /// Name of data type family (example: FixedString, Array).
     virtual const char * getFamilyName() const = 0;
@@ -107,9 +108,12 @@ public:
     DataTypePtr tryGetSubcolumnType(std::string_view subcolumn_name, const SerializationPtr & serialization) const;
 
     ColumnPtr tryGetSubcolumn(std::string_view subcolumn_name, const ColumnPtr & column) const;
-    ColumnPtr getSubcolumn(std::string_view subcolumn_name, const ColumnPtr & column) const;
 
-    SerializationPtr getSubcolumnSerialization(std::string_view subcolumn_name, const SerializationPtr & serialization) const;
+    /// `initial_array_level` is the number of `Array` wrappers above this type in the column the name was resolved
+    /// against, which is what `sizeN` counts from.
+    ColumnPtr getSubcolumn(std::string_view subcolumn_name, const ColumnPtr & column, size_t initial_array_level = 0) const;
+    SerializationPtr getSubcolumnSerialization(
+        std::string_view subcolumn_name, const SerializationPtr & serialization, size_t initial_array_level = 0) const;
 
     using SubstreamData = SerializationSubstreamData;
     using SubstreamPath = SerializationSubstreamPath;
@@ -133,6 +137,8 @@ public:
         const String &,
         const SubstreamData &)>;
 
+    /// Emits every subcolumn the type exposes, one entry per name. Which substream a name resolves to
+    /// is decided the same way as in getSubcolumnInfo, so a listing cannot contradict a read.
     static void forEachSubcolumn(
         const SubcolumnCallback & callback,
         const SubstreamData & data,
@@ -389,6 +395,23 @@ public:
     /// Checks if column can create dynamic subcolumns data and getDynamicSubcolumnInfo can be called.
     virtual bool hasDynamicSubcolumnsData() const { return false; }
 
+    /// Whether the type would resolve this name from the data as a dynamic subcolumn, answered without building anything.
+    virtual bool canResolveDynamicSubcolumn(std::string_view /*subcolumn_name*/) const { return false; }
+
+    /// Resolves a subcolumn the data provides rather than the type, e.g. a path of a JSON column.
+    virtual std::unique_ptr<SubcolumnInfo> getDynamicSubcolumnInfo(
+        std::string_view subcolumn_name,
+        const SubstreamData & data,
+        size_t initial_array_level,
+        bool throw_if_null) const;
+
+    /// Resolves only the names forEachKnownDynamicSubcolumnName offers, nullptr for any other name.
+    virtual std::unique_ptr<SubcolumnInfo> getKnownDynamicSubcolumnInfo(
+        std::string_view /*subcolumn_name*/, const SubstreamData & /*data*/, size_t /*initial_array_level*/) const
+    {
+        return nullptr;
+    }
+
     /// Checks if this type or any nested type has dynamic internal structure (like JSON or Dynamic).
     virtual bool hasDynamicStructure() const { return false; }
 
@@ -412,26 +435,20 @@ public:
     const ISerialization * getCustomSerialization() const { return custom_serialization.get(); }
 
 protected:
+    /// With `allow_dynamic_subcolumns` false, only the subcolumns the type knows are resolved, none from the data.
     static std::unique_ptr<SubcolumnInfo> getSubcolumnInfo(
         std::string_view subcolumn_name,
         const SubstreamData & data,
         size_t initial_array_level,
-        bool throw_if_null);
+        bool throw_if_null,
+        bool allow_dynamic_subcolumns = true);
 
-    /// "sizeN" counts `Array` wrappers from the root of the column, so the array sizes get a
-    /// different number once the name is resolved against the type of a dynamically typed value
-    /// alone, which is what a serialization keeping the name does later: the inner sizes of an
-    /// element of type `Array(Array(Int64))` are "size2" below one wrapper and "size1" there. No
-    /// other name depends on the level, hence `resolved_path` rather than the name alone.
-    static String getSubcolumnNameForZeroArrayLevel(
-        std::string_view subcolumn_name,
-        const SubstreamPath & resolved_path);
+private:
+    /// Intrusive reference count of `DataTypePtr`.
+    mutable std::atomic<UInt32> ref_counter{0};
 
-    virtual std::unique_ptr<SubcolumnInfo> getDynamicSubcolumnInfo(
-        std::string_view subcolumn_name,
-        const SubstreamData & data,
-        size_t initial_array_level,
-        bool throw_if_null) const;
+    friend void intrusive_ptr_add_ref(const IDataType * p) noexcept;
+    friend void intrusive_ptr_release(const IDataType * p) noexcept;
 };
 
 
