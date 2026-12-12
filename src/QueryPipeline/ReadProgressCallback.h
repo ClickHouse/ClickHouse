@@ -12,6 +12,7 @@ namespace DB
 class QueryStatus;
 using QueryStatusPtr = std::shared_ptr<QueryStatus>;
 class EnabledQuota;
+class QuotaQueryTargets;
 
 struct StorageLimits;
 using StorageLimitsList = ListWithMemoryTracking<StorageLimits>;
@@ -20,8 +21,7 @@ using StorageLimitsList = ListWithMemoryTracking<StorageLimits>;
 class ReadProgressCallback
 {
 public:
-    void setQuota(const std::shared_ptr<const EnabledQuota> & quota_) { quota = quota_; }
-    void setNormalizedQueryHash(UInt64 normalized_query_hash_) { normalized_query_hash = normalized_query_hash_; }
+    void setQuota(const std::shared_ptr<const EnabledQuota> & quota_, UInt64 normalized_query_hash);
     void setProcessListElement(QueryStatusPtr elem);
     QueryStatusPtr getProcessListElement() const { return process_list_elem; }
     void setProgressCallback(const ProgressCallback & callback) { progress_callback = callback; }
@@ -36,7 +36,7 @@ public:
 
 private:
     std::shared_ptr<const EnabledQuota> quota;
-    UInt64 normalized_query_hash = 0;
+    std::shared_ptr<const QuotaQueryTargets> quota_targets;
     ProgressCallback progress_callback;
     QueryStatusPtr process_list_elem;
 
