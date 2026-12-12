@@ -1,4 +1,10 @@
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnDynamic.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVariant.h>
 #include <Core/ConstantValue.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -30,6 +36,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <IO/ReadBufferFromString.h>
 
 namespace DB
@@ -670,6 +677,137 @@ static bool containsTypeKnownAtRunTime(const IDataType & type)
     return false;
 }
 
+/// With `input_format_null_as_default`, the interpreted `VALUES` path replaces the `NULL` values nested in
+/// tuples, arrays and maps by the defaults of the destination elements that cannot contain `NULL`
+/// (`tryToReplaceNullFieldsInComplexTypesWithDefaultValues`). Do the same for a value evaluated as a column
+/// (a value with a type known at run time, see `containsTypeKnownAtRunTime`), so that the `CAST` to the
+/// destination type does not throw on such `NULL` values: remove `Nullable` where the destination element
+/// cannot contain `NULL` (the nested column of `ColumnNullable` holds the default value in a row with `NULL`),
+/// and unwrap `Dynamic` and `Variant` to the actual type of the value. The value has a single row.
+static ColumnWithTypeAndName replaceNestedNullsWithDefaults(const ColumnWithTypeAndName & src, const DataTypePtr & dst_type)
+{
+    checkStackSize();
+
+    /// Such a destination holds a value of any type, including `NULL`, as is.
+    if (isDynamic(*dst_type) || isVariant(*dst_type) || isObject(*dst_type))
+        return src;
+
+    ColumnPtr src_column = src.column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
+    DataTypePtr src_type = removeLowCardinality(src.type);
+    const DataTypePtr dst_type_not_lc = removeLowCardinality(dst_type);
+    const DataTypePtr dst_type_base = removeNullable(dst_type_not_lc);
+
+    if (isDynamic(*src_type) || isVariant(*src_type))
+    {
+        chassert(src_column->size() == 1);
+
+        DataTypePtr actual_type;
+        if (const auto * dynamic_column = typeid_cast<const ColumnDynamic *>(src_column.get()))
+        {
+            actual_type = dynamic_column->getTypeAt(0);
+        }
+        else
+        {
+            const auto & variant_column = assert_cast<const ColumnVariant &>(*src_column);
+            const auto discriminator = variant_column.globalDiscriminatorAt(0);
+            if (discriminator != ColumnVariant::NULL_DISCRIMINATOR)
+                actual_type = assert_cast<const DataTypeVariant &>(*src_type).getVariant(discriminator);
+        }
+
+        if (!actual_type)
+        {
+            if (canContainNull(*dst_type))
+                return {src_column, src_type, src.name};
+            return {dst_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst(), dst_type, src.name};
+        }
+
+        ColumnPtr actual_column = castColumn({src_column, src_type, src.name}, actual_type);
+        return replaceNestedNullsWithDefaults({actual_column, actual_type, src.name}, dst_type);
+    }
+
+    if (const auto * src_nullable_type = typeid_cast<const DataTypeNullable *>(src_type.get()))
+    {
+        const auto & nullable_column = assert_cast<const ColumnNullable &>(*src_column);
+        const DataTypePtr & src_nested_type = src_nullable_type->getNestedType();
+        auto nested = replaceNestedNullsWithDefaults({nullable_column.getNestedColumnPtr(), src_nested_type, src.name}, dst_type_base);
+
+        if (!dst_type_not_lc->isNullable())
+            return nested;
+        if (nested.type->equals(*src_nested_type))
+            return {src_column, src_type, src.name};
+        return {ColumnNullable::create(nested.column, nullable_column.getNullMapColumnPtr()), makeNullable(nested.type), src.name};
+    }
+
+    const auto * src_tuple_type = typeid_cast<const DataTypeTuple *>(src_type.get());
+    const auto * dst_tuple_type = typeid_cast<const DataTypeTuple *>(dst_type_base.get());
+    if (src_tuple_type && dst_tuple_type)
+    {
+        /// Without a mapping, the `CAST` throws anyway.
+        const auto source_positions = tryGetTupleCastElementPositions(*src_tuple_type, *dst_tuple_type);
+        if (!source_positions)
+            return {src_column, src_type, src.name};
+
+        Columns element_columns = assert_cast<const ColumnTuple &>(*src_column).getColumnsCopy();
+        DataTypes element_types = src_tuple_type->getElements();
+        const auto & dst_element_types = dst_tuple_type->getElements();
+
+        bool changed = false;
+        for (size_t i = 0; i < dst_element_types.size(); ++i)
+        {
+            const auto & source_position = (*source_positions)[i];
+            if (!source_position)
+                continue;
+
+            auto element = replaceNestedNullsWithDefaults(
+                {element_columns[*source_position], element_types[*source_position], ""}, dst_element_types[i]);
+            if (!element.type->equals(*element_types[*source_position]))
+            {
+                element_columns[*source_position] = element.column;
+                element_types[*source_position] = element.type;
+                changed = true;
+            }
+        }
+
+        if (!changed)
+            return {src_column, src_type, src.name};
+
+        DataTypePtr result_type = src_tuple_type->hasExplicitNames()
+            ? make_intrusive<DataTypeTuple>(element_types, src_tuple_type->getElementNames())
+            : make_intrusive<DataTypeTuple>(element_types);
+        return {ColumnTuple::create(element_columns), result_type, src.name};
+    }
+
+    const auto * src_array_type = typeid_cast<const DataTypeArray *>(src_type.get());
+    const auto * dst_array_type = typeid_cast<const DataTypeArray *>(dst_type_base.get());
+    if (src_array_type && dst_array_type)
+    {
+        const auto & array_column = assert_cast<const ColumnArray &>(*src_column);
+        auto nested = replaceNestedNullsWithDefaults(
+            {array_column.getDataPtr(), src_array_type->getNestedType(), ""}, dst_array_type->getNestedType());
+        if (nested.type->equals(*src_array_type->getNestedType()))
+            return {src_column, src_type, src.name};
+        return {ColumnArray::create(nested.column, array_column.getOffsetsPtr()), make_intrusive<DataTypeArray>(nested.type), src.name};
+    }
+
+    const auto * src_map_type = typeid_cast<const DataTypeMap *>(src_type.get());
+    const auto * dst_map_type = typeid_cast<const DataTypeMap *>(dst_type_base.get());
+    if (src_map_type && dst_map_type)
+    {
+        const auto & map_column = assert_cast<const ColumnMap &>(*src_column);
+        const auto & key_value_columns = map_column.getNestedData().getColumns();
+        auto key = replaceNestedNullsWithDefaults({key_value_columns[0], src_map_type->getKeyType(), ""}, dst_map_type->getKeyType());
+        auto value = replaceNestedNullsWithDefaults({key_value_columns[1], src_map_type->getValueType(), ""}, dst_map_type->getValueType());
+        if (key.type->equals(*src_map_type->getKeyType()) && value.type->equals(*src_map_type->getValueType()))
+            return {src_column, src_type, src.name};
+        return {
+            ColumnMap::create(key.column, value.column, map_column.getNestedColumn().getOffsetsPtr()),
+            make_intrusive<DataTypeMap>(key.type, value.type),
+            src.name};
+    }
+
+    return {src_column, src_type, src.name};
+}
+
 /// `convertFieldToType` cannot reject a conversion that drops source fields. Mirror the guard of
 /// `createTupleWrapper` (used by `INSERT ... SELECT` and by the expression template path) for the
 /// interpreted `VALUES` path: when the elements of two named tuples are matched by name and a source
@@ -997,7 +1135,11 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
             throw_cannot_insert_null();
         }
 
-        insert_cast_value(ColumnWithTypeAndName(column_value.getColumn(), column_value.getType(), ""));
+        ColumnWithTypeAndName value_column(column_value.getColumn(), column_value.getType(), "");
+        if (format_settings.null_as_default)
+            value_column = replaceNestedNullsWithDefaults(value_column, type.getPtr());
+
+        insert_cast_value(value_column);
         return true;
     }
 
