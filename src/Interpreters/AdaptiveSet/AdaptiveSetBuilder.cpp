@@ -147,16 +147,16 @@ public:
             return nullptr;
 
         /// The streams dropped the repeats of few keys, however much input came: these fill a small set,
-        /// which fits them, rather than a table of regions, which takes its smallest size for every region.
+        /// which fits them, rather than a partitioned set, which takes its smallest size for every bucket.
         if (buffered.count * sizeof(Key) <= small_set_max_key_bytes)
-            return createSmallSetBuildFromBuffers(std::move(buffered.streams));
-        const FormPlan plan = planForm(buffered);
+            return createSmallSetBuildFromBuffers(std::move(buffered));
+        const FormPlan plan = planForm<Key, Hashes>(buffered.stats);
         LOG_TRACE(
             log,
             "The streams computed {} fingerprints and buffer {}, of which about {} are distinct",
             buffered.input_count,
             buffered.count,
-            buffered.estimated_distinct);
+            buffered.stats.estimated_distinct);
 
         /// The form is the largest allocation of the build, and nothing of the build can spill once it
         /// exists. So the fingerprints go to disk when the form would take query memory past the spill
@@ -308,8 +308,8 @@ private:
 
         /// With bounds, the range starts empty and the streams widen it. Without, every fingerprint lies
         /// between 0 and the largest `Key`.
-        buffered.min = tracks_bounds<Key, Hashes> ? std::numeric_limits<Key>::max() : Key{};
-        buffered.max = tracks_bounds<Key, Hashes> ? Key{} : std::numeric_limits<Key>::max();
+        buffered.stats.min = tracks_bounds<Key, Hashes> ? std::numeric_limits<Key>::max() : Key{};
+        buffered.stats.max = tracks_bounds<Key, Hashes> ? Key{} : std::numeric_limits<Key>::max();
         for (auto & stream : streams)
         {
             buffered.input_count += stream.input_fingerprints;
@@ -320,16 +320,16 @@ private:
             buffered.count += keys->getKeyCount();
             if constexpr (tracks_bounds<Key, Hashes>)
             {
-                buffered.min = std::min(buffered.min, keys->getMinKey());
-                buffered.max = std::max(buffered.max, keys->getMaxKey());
+                buffered.stats.min = std::min(buffered.stats.min, keys->getMinKey());
+                buffered.stats.max = std::max(buffered.stats.max, keys->getMaxKey());
             }
             buffered.streams.push_back(keys.get());
         }
 
         /// The buffered fingerprints are an upper bound of the distinct ones. The estimate gets no reserve,
-        /// because a region of the hash table expects to fill well below the share at which it grows: an
-        /// estimate a few percent low only makes it a little fuller.
-        buffered.estimated_distinct = std::min(estimator.getEstimate(), buffered.count);
+        /// because the hash table expects to fill well below the share at which it moves to a larger array:
+        /// an estimate a few percent low only makes it a little fuller.
+        buffered.stats.estimated_distinct = std::min(estimator.getEstimate(), buffered.count);
         buffered.bytes = buffered_bytes.load(std::memory_order_relaxed);
         return buffered;
     }
@@ -354,40 +354,46 @@ private:
     }
 
     /// Returns the build of a small set from the fingerprints that the streams buffer (phase `Routed`), which
-    /// it frees bucket by bucket.
-    std::unique_ptr<IFormBuild> createSmallSetBuildFromBuffers(VectorWithMemoryTracking<BufferedKeys<Key, Hashes> *> buffers)
+    /// it frees bucket by bucket. The streams tracked their bounds and their distinct ones, so the build
+    /// knows before its fill whether they are dense.
+    std::unique_ptr<IFormBuild> createSmallSetBuildFromBuffers(BufferedFingerprintsWithStats<Key, Hashes> buffered)
     {
-        return createSmallSetBuild([stream_buffers = std::move(buffers)](auto && consume_column)
-        {
-            for (auto * keys : stream_buffers)
-                keys->drain(DEFAULT_BLOCK_SIZE, consume_column);
-        });
+        return createSmallSetBuild(
+            [stream_buffers = std::move(buffered.streams)](auto && consume_column)
+            {
+                for (auto * keys : stream_buffers)
+                    keys->drain(DEFAULT_BLOCK_SIZE, consume_column);
+            },
+            buffered.stats);
     }
 
     /// Returns the build of a small set from the fingerprints that `for_each_column` passes (see
-    /// `SmallSetBuild`).
+    /// `SmallSetBuild`), with `stats` when the streams have routed them.
     template <typename ForEachColumn>
-    std::unique_ptr<IFormBuild> createSmallSetBuild(ForEachColumn for_each_column) const
+    std::unique_ptr<IFormBuild> createSmallSetBuild(ForEachColumn for_each_column, std::optional<FingerprintStats<Key>> stats = {}) const
     {
         return std::make_unique<SmallSetBuild<Key, Hashes, ForEachColumn>>(
-            std::move(for_each_column), set->limits.max_bytes ? set->limits.max_bytes : std::numeric_limits<size_t>::max());
+            std::move(for_each_column),
+            set->limits.max_bytes ? set->limits.max_bytes : std::numeric_limits<size_t>::max(),
+            std::move(stats));
     }
 
     /// Returns the build of the form that `plan` chose for the fingerprints of `buffered`.
-    [[nodiscard]] std::unique_ptr<IFormBuild> createFormBuild(BufferedFingerprintsWithStats<Key, Hashes> buffered, const FormPlan & plan) const
+    [[nodiscard]] std::unique_ptr<IFormBuild>
+    createFormBuild(BufferedFingerprintsWithStats<Key, Hashes> buffered, const FormPlan & plan) const
     {
         if constexpr (tracks_bounds<Key, Hashes>)
         {
             if (plan.kind == FormPlan::Kind::Bitmap)
                 return std::make_unique<BitmapSetBuild<Key, Hashes>>(
-                    std::move(buffered.streams), buffered.min, buffered.max, buffered.bytes);
+                    std::move(buffered.streams), buffered.stats.min, buffered.stats.max, buffered.bytes);
         }
         std::unique_ptr<IFormBuild> build;
         withCell<Key, Hashes>(plan.narrow, [&]<typename Cell>()
         {
             LOG_TRACE(log, "The hash table has {} regions of {} cells", plan.layout.num_regions, plan.layout.region_cells);
-            build = std::make_unique<RegionHashSetBuild<Key, Cell, Hashes>>(
-                std::move(buffered.streams), plan.layout, plan.hash_filter, buffered.min, buffered.max, buffered.bytes);
+            build = std::make_unique<PartitionedHashSetBuild<Key, Cell, Hashes>>(
+                std::move(buffered.streams), plan.layout, plan.hash_filter, buffered.stats.min, buffered.stats.max, buffered.bytes);
         });
         return build;
     }

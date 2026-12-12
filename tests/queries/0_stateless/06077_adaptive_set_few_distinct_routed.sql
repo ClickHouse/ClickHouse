@@ -1,5 +1,5 @@
 -- Few distinct keys repeated over more input than a small set holds still fill a small set once the streams drop the
--- repeats, instead of a table of regions, which takes its smallest size for every region. So both sets fit
+-- repeats, instead of a partitioned set, which takes its smallest size for every bucket. So both sets fit
 -- `max_bytes_in_set`: two sparse numbers, and a thousand keys of 32 bytes.
 
 SET enable_adaptive_set = 1, max_threads = 1;

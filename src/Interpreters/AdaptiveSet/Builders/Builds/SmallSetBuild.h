@@ -23,75 +23,31 @@
 namespace DB
 {
 
-/// The table of a small set gets this many cells per key once it is filled, as far as its cells fit half of
-/// the L2 cache. At most an eighth full, the table settles most absent keys at their home cell, with a
-/// predictable branch. Measurements showed that absent keys cost several times more in a half-full table,
-/// and that a table beyond the cache of a core probes slower under many threads.
-inline constexpr size_t small_set_cells_per_key = 8;
-
-/// Grows `table`, a `HashSet`, to `small_set_cells_per_key` cells per key, rounded up to a power of two, as
-/// far as its cells fit half of the L2 cache and `max_bytes`.
-template <typename Table>
-void growSmallSet(Table & table, size_t max_bytes)
-{
-    const size_t cells = table.getBufferSizeInCells();
-    const size_t cell_bytes = table.getBufferSizeInBytes() / cells;
-    const size_t wanted = std::min({
-        std::bit_ceil(small_set_cells_per_key * std::max<size_t>(1, table.size())),
-        std::bit_floor(getL2CacheSize() / 2 / cell_bytes),
-        std::bit_floor(max_bytes / cell_bytes)});
-    if (wanted > cells)
-        table.reserveCells(wanted);
-}
-
-/// Returns the form of the filter of hashes in front of `table`, a `HashSet` (see `HashFilter::choose`). A
-/// table of `small_set_cells_per_key` cells per key needs none, because absent keys mostly find their home
-/// cell empty. A table that could not grow so far gets one.
-template <typename Table>
-HashFilter::Plan chooseSmallSetFilter(const Table & table)
-{
-    const size_t cells = table.getBufferSizeInCells();
-    if (cells >= small_set_cells_per_key * table.size())
-        return {};
-    return HashFilter::choose(table.size(), cells, /*bucket_bits=*/0);
-}
-
-/// Returns the filter of hashes of the form `plan` of the keys of `table`, a `HashSet`, that have no tag,
-/// filled on this thread.
-template <typename Hashes, typename Table>
-std::unique_ptr<HashFilter> fillHashFilter(const Table & table, HashFilter::Plan plan)
-{
-    using Keys = FilteredKeys<Table, Hashes>;
-    auto hash_filter = std::make_unique<HashFilter>(plan);
-    HashFilter::Batch batch;
-    table.forEachValue([&](typename Table::key_type key)
-    {
-        if (!Keys::hasTag(key))
-            Keys::addToHashFilter(*hash_filter, batch, key);
-    });
-    hash_filter->flush(batch);
-    return hash_filter;
-}
-
 /// Builds a small set in one stage with one thread, because a table that fits the cache of one thread takes
 /// so few keys faster than routing them to buckets for several threads (see `AdaptiveSetBuilder`, phase
 /// `Held`). The stage fills the keys from the fingerprints that `for_each_column(consume)` passes as
 /// `consume(std::span<const Key>)`, with their repeats:
-/// - dense fingerprints take a bitmap, as `planForm` decides for a large set;
-/// - otherwise one `HashSet` of the stored fingerprints (see `FingerprintEncoding`), which grows to
-///   `small_set_cells_per_key` cells per key, as far as its cells fit half of the L2 cache and `max_bytes`,
+/// - dense fingerprints take a bitmap, as `planForm` decides for a large set. The exact number of distinct
+///   fingerprints decides it. Without `stats`, the table counts them, and its keys fill the bitmap. With
+///   `stats` that say dense, the fingerprints set their bits without a table, and the bitmap counts them:
+///   for example, 100,000 keys between 0 and 99,999 take 100,000 stores into 12.5 KiB instead of the fill
+///   of a table of 2 MiB and a pass over it;
+/// - otherwise one `HashSet` of the fingerprints (see `FingerprintEncoding`), which grows to
+///   `cells_per_key` cells per key, as far as its cells fit half of the L2 cache and `max_bytes`,
 ///   the size limit of the set. Keys with tags also get the filter of their tags, which the fill notes as it
 ///   inserts their keys. When some keys have no tag, a table that could not grow so far gets a filter of
-///   their hashes, filled with the table (see `chooseSmallSetFilter`). The filters do not count toward the
+///   their hashes, filled with the table (see `chooseHashFilter`). The filters do not count toward the
 ///   limit (see `AdaptiveSet::getTotalByteCount`).
 /// When no row gave a key, `finish` returns null.
 template <typename Key, typename Hashes, typename ForEachColumn>
 class SmallSetBuild final : public IFormBuild
 {
 public:
-    SmallSetBuild(ForEachColumn for_each_column_, size_t max_bytes_)
+    /// `stats_` describes the fingerprints when the streams routed them before the fill.
+    SmallSetBuild(ForEachColumn for_each_column_, size_t max_bytes_, std::optional<FingerprintStats<Key>> stats_ = {})
         : for_each_column(std::move(for_each_column_))
         , max_bytes(max_bytes_)
+        , stats(std::move(stats_))
     {
     }
 
@@ -121,13 +77,111 @@ private:
     /// The table of the keys, placed by the hash of whole fingerprints.
     using Table = HashSet<Key, typename Hashes::KeyHash>;
 
+    /// The table gets this many cells per key once it is filled, as far as its cells fit half of the L2
+    /// cache. At most an eighth full, the table settles most absent keys at their home cell, with a
+    /// predictable branch. Measurements showed that absent keys cost several times more in a half-full
+    /// table, and that a table beyond the cache of a core probes slower under many threads.
+    static constexpr size_t cells_per_key = 8;
+
+    /// Grows `table` to `cells_per_key` cells per key, rounded up to a power of two, as far as its cells fit
+    /// half of the L2 cache and `max_bytes`.
+    static void growTable(Table & table, size_t max_bytes)
+    {
+        const size_t cells = table.getBufferSizeInCells();
+        const size_t cell_bytes = sizeof(typename Table::cell_type);
+        const size_t wanted = std::min({
+            std::bit_ceil(cells_per_key * table.size()),
+            std::bit_floor(getL2CacheSize() / 2 / cell_bytes),
+            std::bit_floor(max_bytes / cell_bytes)});
+        if (wanted > cells)
+            table.reserveCells(wanted);
+    }
+
+    /// Returns the form of the filter of hashes in front of `table` (see `HashFilter::choose`). A table of
+    /// `cells_per_key` cells per key needs none, because absent keys mostly find their home cell empty. A
+    /// table that could not grow so far gets one.
+    static HashFilter::Plan chooseHashFilter(const Table & table)
+    {
+        const size_t cells = table.getBufferSizeInCells();
+        if (cells >= cells_per_key * table.size())
+            return {};
+        return HashFilter::choose(table.size(), cells, /*bucket_bits=*/0);
+    }
+
+    /// Returns the filter of hashes of the form `plan` of the keys of `table` that have no tag, filled on
+    /// this thread.
+    static std::unique_ptr<HashFilter> fillHashFilter(const Table & table, HashFilter::Plan plan)
+    {
+        using Keys = FilteredKeys<Table, Hashes>;
+        auto hash_filter = std::make_unique<HashFilter>(plan);
+        HashFilter::Batch batch;
+        table.forEachValue([&](Key key)
+        {
+            if (!Keys::hasTag(key))
+                Keys::addToHashFilter(*hash_filter, batch, key);
+        });
+        hash_filter->flush(batch);
+        return hash_filter;
+    }
+
     void fill()
     {
+        if constexpr (tracks_bounds<Key, Hashes>)
+        {
+            if (stats && bitmapPaysFor(stats->min, stats->max, stats->estimated_distinct))
+            {
+                fillBitmapFirst(*stats);
+                return;
+            }
+        }
+        fillTableFirst();
+    }
+
+    /// Sets the bits of the fingerprints, which `dense_stats` calls dense, in a bitmap of their bounds. The
+    /// bitmap counts them exactly: when the estimate was too high and they are not dense after all, the bitmap
+    /// gives its keys, each once, to a table.
+    void fillBitmapFirst(const FingerprintStats<Key> & dense_stats)
+    {
+        auto bitmap = BitmapSet<Key>::createFromKeys(dense_stats.min, dense_stats.max, [&](auto && add)
+        {
+            for_each_column([&](std::span<const Key> fingerprints)
+            {
+                for (const Key fingerprint : fingerprints)
+                    add(fingerprint);
+            });
+        });
+        if (bitmapPaysFor(dense_stats.min, dense_stats.max, bitmap->size()))
+        {
+            keys = std::move(bitmap);
+            form_name = "a small set in a bitmap";
+            return;
+        }
+
         auto table = std::make_unique<Table>();
+        table->reserve(bitmap->size());
+        typename Table::LookupResult it;
+        bool inserted = false;
+        bitmap->forEachValue([&](Key key) { table->emplace(key, it, inserted); });
+
+        /// Fingerprints with bounds are fixed-size keys, which carry no tags.
+        static_assert(!Hashes::has_tags);
+        finishTable(std::move(table), /*tags=*/{});
+    }
+
+    /// Inserts the fingerprints into a table, which counts them exactly. With bounds, dense fingerprints then
+    /// go to a bitmap.
+    void fillTableFirst()
+    {
+        auto table = std::make_unique<Table>();
+
+        /// The table takes its cells once, so it does not copy its keys every time it grows.
+        if (stats)
+            table->reserve(stats->estimated_distinct);
 
         /// With bounds, the range starts empty and the columns widen it.
         [[maybe_unused]] Key min_fingerprint = std::numeric_limits<Key>::max();
         [[maybe_unused]] Key max_fingerprint{};
+
         /// The tags of the new keys that have one, for the filter of tags, which takes its size from the
         /// table once it is filled.
         [[maybe_unused]] PODArray<UInt32> tags;
@@ -168,18 +222,25 @@ private:
             }
         }
 
-        growSmallSet(*table, max_bytes);
+        finishTable(std::move(table), {tags.data(), tags.size()});
+    }
+
+    /// Gives `table`, which holds the keys, its final size and its filters. `tags` are the tags of its keys
+    /// that have one.
+    void finishTable(std::unique_ptr<Table> table, [[maybe_unused]] std::span<const UInt32> tags)
+    {
+        growTable(*table, max_bytes);
 
         std::unique_ptr<TagFilter> tag_filter;
         if constexpr (Hashes::has_tags)
-            tag_filter = TagFilter::createFilled(table->getBufferSizeInCells(), {tags.data(), tags.size()});
+            tag_filter = TagFilter::createFilled(table->getBufferSizeInCells(), tags);
 
         std::unique_ptr<HashFilter> hash_filter;
         if constexpr (Hashes::has_untagged_keys)
         {
-            if (const HashFilter::Plan filter_plan = chooseSmallSetFilter(*table))
+            if (const HashFilter::Plan filter_plan = chooseHashFilter(*table))
             {
-                hash_filter = fillHashFilter<Hashes>(*table, filter_plan);
+                hash_filter = fillHashFilter(*table, filter_plan);
                 form_name = "a small set behind a filter";
             }
         }
@@ -188,6 +249,7 @@ private:
 
     ForEachColumn for_each_column;
     const size_t max_bytes;
+    const std::optional<FingerprintStats<Key>> stats;
     bool filled = false;
 
     /// The keys once the stage has filled them, and the name of their form. No keys when no row gave one.
