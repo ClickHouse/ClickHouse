@@ -362,7 +362,7 @@ bool IcebergPathResolver::isInsideTableRoot(std::string_view storage_path) const
     const auto components = splitComponents(storage_path, table_root_is_absolute ? 1 : 0, /* is_filesystem */ false);
     if (components.size() <= table_root_components.size())
         return false;
-    /// Dot and empty components may be resolved on access, as for the source access check of a typed URI.
+    /// Dot and empty components may be resolved on access.
     for (const auto & component : components)
         if (auto name = componentOf(storage_path, component); name.empty() || name == "." || name == "..")
             return false;

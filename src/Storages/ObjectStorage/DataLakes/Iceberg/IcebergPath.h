@@ -84,8 +84,7 @@ struct BlobStorageDescription
     /// only address its own namespace, and stripping the namespace from the path would read an
     /// object with the same key in the wrong bucket.
     bool reject_foreign_namespaces = false;
-    /// A path that resolves outside the table root is refused: the source grant of the call was matched against the
-    /// table's URI only, through a filter.
+    /// A filtered source grant was matched against the table's URI only, so a path outside the table root is refused.
     bool reject_paths_outside_table_root = false;
 
     static BlobStorageDescription fromConfiguration(const DB::StorageObjectStorageConfiguration & configuration);
