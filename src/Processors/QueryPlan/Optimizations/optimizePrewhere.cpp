@@ -472,7 +472,7 @@ void optimizePrewhere(
 
         /// The estimator exists only with statistics, and its default estimates order the conditions that read none.
         /// So if the parts have no statistics of these columns, the statistics of the read columns are requested:
-        /// here if none of them declares statistics, below if none has them materialized.
+        /// here if none of them declares statistics, below if the parts have none of them.
         if (std::ranges::none_of(statistics_columns, declares_statistics))
             statistics_columns = queried_columns;
     }
@@ -540,14 +540,20 @@ void optimizePrewhere(
         selectivity_estimator = get_estimator(statistics_columns);
 
         /// A read too small to load the statistics of these columns is too small for the read columns as well.
-        const NameSet requested_columns(statistics_columns.begin(), statistics_columns.end());
-        if (!selectivity_estimator && (!use_pruned_parts || prewhere_parts.use_statistics)
-            && std::ranges::any_of(queried_columns, [&](const String & column)
-                { return !requested_columns.contains(column) && declares_statistics(column); }))
+        if (!selectivity_estimator && (!use_pruned_parts || prewhere_parts.use_statistics))
         {
-            if (use_pruned_parts)
-                prewhere_parts = read_from_merge_tree_step->getPartsForPrewhere(&queried_columns);
-            selectivity_estimator = get_estimator(queried_columns);
+            NameSet other_columns(queried_columns.begin(), queried_columns.end());
+            for (const auto & column : statistics_columns)
+                other_columns.erase(column);
+
+            /// A part can have statistics the table does not declare, e.g. one attached from another table.
+            if (std::ranges::any_of(use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts(),
+                    [&](const RangesInDataPart & part) { return part.data_part->mayHaveStatistics(other_columns); }))
+            {
+                if (use_pruned_parts)
+                    prewhere_parts = read_from_merge_tree_step->getPartsForPrewhere(&queried_columns);
+                selectivity_estimator = get_estimator(queried_columns);
+            }
         }
     }
 

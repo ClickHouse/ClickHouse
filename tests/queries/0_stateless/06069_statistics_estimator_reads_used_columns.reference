@@ -41,3 +41,6 @@ Condition group (Condition(exp:equals(z, 1_UInt8) -> 500
 --- q11_statistics_not_materialized
 Condition group (Condition(exp:equals(modulo(b, 100_UInt8), 0_UInt8) -> 10
 Condition group (Condition(exp:notEquals(a, 1_UInt8) -> 990
+--- q13_statistics_not_declared
+Condition group (Condition(exp:equals(modulo(b, 100_UInt8), 0_UInt8) -> 10
+Condition group (Condition(exp:notEquals(a, 1_UInt8) -> 990

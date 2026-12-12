@@ -4,8 +4,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# Order the PREWHERE conditions by statistics, regardless of the size of the read.
-CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --use_statistics 1 --min_marks_per_part_to_load_statistics 0 --optimize_move_to_prewhere 1 --allow_reorder_prewhere_conditions 1"
+# Order the PREWHERE conditions by statistics, regardless of the size of the read. The probe plan of automatic parallel
+# replicas estimates the conditions again with the estimator of the single-node read, which the counts below do not expect.
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --use_statistics 1 --min_marks_per_part_to_load_statistics 0 --optimize_move_to_prewhere 1 --allow_reorder_prewhere_conditions 1 --automatic_parallel_replicas_mode 0"
 
 # The estimator that orders the PREWHERE conditions merges the statistics of the columns its estimates of the
 # conditions read, not of every column the query reads. Every column has statistics, so the merges per loaded part
@@ -160,3 +161,22 @@ $CLICKHOUSE_CLIENT --query "ALTER TABLE t4 ADD STATISTICS a TYPE basic"
 run q11_statistics_not_materialized "SELECT sum(c) FROM t4 WHERE a != 1 AND b % 100 = 0"
 
 $CLICKHOUSE_CLIENT --query "DROP TABLE t4"
+
+# The parts are attached from a table with the statistics of `c`, which this table does not declare: the estimator
+# is built from them, and its default estimates order the conditions.
+$CLICKHOUSE_CLIENT -m --query "
+DROP TABLE IF EXISTS t5_src;
+DROP TABLE IF EXISTS t5;
+CREATE TABLE t5_src (a UInt64, b UInt64, c UInt64 STATISTICS(basic)) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS auto_statistics_types = '';
+CREATE TABLE t5 (a UInt64 STATISTICS(basic), b UInt64, c UInt64) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS auto_statistics_types = '';
+"
+$CLICKHOUSE_CLIENT --materialize_statistics_on_insert 1 --max_insert_threads 1 --query "
+INSERT INTO t5_src SELECT number, number, number FROM numbers(1000)"
+$CLICKHOUSE_CLIENT --query "ALTER TABLE t5 ATTACH PARTITION ALL FROM t5_src"
+
+run q13_statistics_not_declared "SELECT sum(c) FROM t5 WHERE a != 1 AND b % 100 = 0"
+
+$CLICKHOUSE_CLIENT --query "DROP TABLE t5"
+$CLICKHOUSE_CLIENT --query "DROP TABLE t5_src"
