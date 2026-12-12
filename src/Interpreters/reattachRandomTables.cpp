@@ -27,6 +27,7 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
+#include <Storages/tryGetOwnerTable.h>
 
 #include <random>
 #include <unordered_set>
@@ -325,6 +326,9 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
         /// The action locks added to the table after the check above, e.g. by a concurrent `SYSTEM STOP MERGES`
         /// which found the table before it was detached. They are carried over to the reattached table.
         VectorWithMemoryTracking<StorageActionBlockType> late_action_types;
+        /// The same for an inner table: the locks taken through its materialized view are kept under the view.
+        std::weak_ptr<IStorage> late_owner;
+        VectorWithMemoryTracking<StorageActionBlockType> late_owner_action_types;
 
         FailPointInjection::pauseFailPoint(FailPoints::reattach_tables_pause_before_detach);
 
@@ -334,11 +338,15 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
         /// and must be attached back: `ATTACH` waits until the old instance is released by whoever still holds it.
         try
         {
+            /// Renaming an `Ordinary` view does not rename its detached inner table, so the view is looked up before the `DETACH`.
+            late_owner = tryGetOwnerStorage(database, table_name, context);
             const UUID uuid = detachLocked(database, table_name, context, query_context);
             ddl_guard.reset();
 
             /// The detached table cannot be found by name anymore, so only a query which already holds it can add a lock.
             late_action_types = action_locks_manager->getActionTypes(table);
+            if (auto owner = late_owner.lock())
+                late_owner_action_types = action_locks_manager->getActionTypes(owner);
             /// Otherwise the wait below would never finish.
             table.reset();
 
@@ -391,6 +399,14 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
                 for (const auto action_type : late_action_types)
                     action_locks_manager->add(reattached_table, action_type);
             }
+        }
+
+        /// A lock taken through the view applies to its current inner table, i.e. the reattached one.
+        if (auto owner = late_owner.lock(); owner && !late_owner_action_types.empty()
+            && DatabaseCatalog::instance().tryGetTable(owner->getStorageID(), context) == owner)
+        {
+            for (const auto action_type : late_owner_action_types)
+                action_locks_manager->add(owner, action_type);
         }
 
         LOG_TEST(log, "Reattached table {}", quoted_name);
