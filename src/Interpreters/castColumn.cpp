@@ -22,7 +22,7 @@ static ColumnPtr castColumn(
     const ColumnWithTypeAndName & arg,
     const DataTypePtr & type,
     InternalCastFunctionCache * cache = nullptr,
-    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default)
+    const InternalCastSettings & internal_settings = {})
 {
     if (arg.type->equals(*type) && cast_type != CastType::accurateOrNull)
     {
@@ -46,9 +46,9 @@ static ColumnPtr castColumn(
             ""
         }
     };
-    auto get_cast_func = [from = arg, to = type, cast_type, tuple_elements_matching]
+    auto get_cast_func = [from = arg, to = type, cast_type, internal_settings]
     {
-        return createInternalCast(from, to, cast_type, {}, nullptr, tuple_elements_matching);
+        return createInternalCast(from, to, cast_type, {}, nullptr, internal_settings);
     };
 
     FunctionBasePtr func_cast = cache ? cache->getOrSet(cast_type, from_name, to_name, std::move(get_cast_func)) : get_cast_func();
@@ -63,15 +63,19 @@ ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type
     return castColumn(CastType::nonAccurate, arg, type, cache);
 }
 
-ColumnPtr castColumnMatchingTupleElementsByName(const ColumnWithTypeAndName & arg, const DataTypePtr & type, bool case_insensitive)
+ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type, const InternalCastSettings & internal_settings)
 {
-    const auto matching = case_insensitive ? TupleElementsMatching::ByNameCaseInsensitive : TupleElementsMatching::ByName;
-    return castColumn(CastType::nonAccurate, arg, type, nullptr, matching);
+    return castColumn(CastType::nonAccurate, arg, type, nullptr, internal_settings);
 }
 
 ColumnPtr castColumnAccurate(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache)
 {
     return castColumn(CastType::accurate, arg, type, cache);
+}
+
+ColumnPtr castColumnAccurate(const ColumnWithTypeAndName & arg, const DataTypePtr & type, const InternalCastSettings & internal_settings)
+{
+    return castColumn(CastType::accurate, arg, type, nullptr, internal_settings);
 }
 
 ColumnPtr castColumnAccurateOrNull(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache)
@@ -142,8 +146,9 @@ ColumnPtr castColumnAccurateOrNullSkipNulls(
     return result;
 }
 
-CastColumnToType::CastColumnToType(DataTypePtr type_)
+CastColumnToType::CastColumnToType(DataTypePtr type_, const InternalCastSettings & internal_settings_)
     : type(std::move(type_))
+    , internal_settings(internal_settings_)
 {
 }
 
@@ -160,7 +165,7 @@ ColumnPtr CastColumnToType::operator()(const ColumnWithTypeAndName & arg)
     PreparedCast & cast = casts[arg.type->getName()];
     if (!cast.executable)
     {
-        cast.function = createInternalCast(arg, type, CastType::nonAccurate, {}, nullptr);
+        cast.function = createInternalCast(arg, type, CastType::nonAccurate, {}, nullptr, internal_settings);
         cast.executable = cast.function->prepare(arguments);
     }
     return cast.executable->execute(arguments, type, rows, /* dry_run = */ false);

@@ -3038,7 +3038,7 @@ ActionsDAG ActionsDAG::makeConvertingActions(
                 CastType::nonAccurate,
                 std::move(diagnostic),
                 context,
-                TupleElementsMatching::Default,
+                /*internal_settings=*/ {},
                 nulls_from_source_only && (*nulls_from_source_only)[result_col_num]);
 
             NodeRawConstPtrs children = { left_arg, right_arg };
