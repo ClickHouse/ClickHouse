@@ -2,7 +2,7 @@
 
 #include <Common/ThreadStackSize.h>
 
-#if defined(OS_DARWIN)
+#if defined(OS_DARWIN) || defined(OS_COSMOPOLITAN)
 
 #include <cerrno>
 #include <exception>
@@ -21,7 +21,7 @@ namespace DB
 /// A minimal drop-in replacement for `std::thread` that creates the underlying thread with an
 /// explicit stack size (`DEFAULT_THREAD_STACK_SIZE`). It exists only because `std::thread` offers
 /// no way to set the stack size, and macOS' 512 KiB default is too small for us (see
-/// `ThreadStackSize.h`).
+/// `ThreadStackSize.h`). It is used with Cosmopolitan Libc as well, for the same reason.
 ///
 /// The behavior is meant to match `std::thread` exactly (so it can stand in for it in
 /// `ThreadPoolImpl`); each member below mirrors libc++'s implementation, referenced inline. See
@@ -30,8 +30,9 @@ namespace DB
 /// `pthread_attr_setstacksize` call in the constructor.
 ///
 /// As in libc++, the joinable state is tracked by the thread handle itself (null vs non-null), not
-/// a separate flag; on Darwin `pthread_t` is a pointer, so a value-initialized handle is null,
-/// matching `__libcpp_thread_isnull` (`get_id() == 0`).
+/// a separate flag; on Darwin `pthread_t` is a pointer (and with Cosmopolitan Libc an integer of the
+/// same size), so a value-initialized handle is null, matching `__libcpp_thread_isnull`
+/// (`get_id() == 0`).
 class ThreadWithStackSize
 {
 public:

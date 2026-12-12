@@ -532,7 +532,12 @@ void SignalListener::run()
     }
 
     static_assert(PIPE_BUF >= 512);
+#if !defined(OS_COSMOPOLITAN)
+    /// Cosmopolitan Libc has the `siginfo_t` of Linux and declares the `PIPE_BUF` of the BSDs (512),
+    /// because one program runs on all of them. On Linux and Windows it is in fact 4096; on the others two
+    /// signals at the same moment can interleave in the pipe.
     static_assert(signal_pipe_buf_size <= PIPE_BUF, "Only write of PIPE_BUF to pipe is atomic and the minimal known PIPE_BUF across supported platforms is 512");
+#endif
     /// Do not read past one signal ID. In particular, `StopThread` is only a request
     /// to stop this listener: a handled signal written after it must remain in the
     /// pipe for a listener started later.

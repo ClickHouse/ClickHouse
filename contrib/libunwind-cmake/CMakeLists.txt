@@ -57,6 +57,14 @@ endif ()
 # Example: DwarfInstructions.hpp: register unsigned long long x16 __asm("x16") = cfa;
 target_compile_options(unwind PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wno-register>")
 
+if (OS_COSMOPOLITAN)
+    # Find the unwind tables by the symbols that the linker script of Cosmopolitan Libc defines
+    # (`__eh_frame_hdr_start` and others) instead of by `dl_iterate_phdr`: an Actually Portable
+    # Executable has no ELF program headers in memory on most operating systems. The libunwind of
+    # Cosmopolitan itself is built the same way.
+    target_compile_definitions(unwind PRIVATE -D_LIBUNWIND_IS_BAREMETAL=1)
+endif ()
+
 if (USE_MUSL)
     add_dependencies(unwind musl-headers)
     # The arch dirs are not in the toolchain flags to avoid include order issues in musl's own build.

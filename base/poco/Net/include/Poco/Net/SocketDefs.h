@@ -274,7 +274,8 @@ extern "C" {
 #define poco_hton_32(x) poco_ntoh_32(x)
 
 
-#if !defined(s6_addr16)
+/// In Cosmopolitan Libc `s6_addr16` and `s6_addr32` are members of `in6_addr`, not macros.
+#if !defined(s6_addr16) && !defined(__COSMOPOLITAN__)
 #    if defined(POCO_OS_FAMILY_WINDOWS)
 // mingw-w64 spells the 16-bit view of `in6_addr` `u.Word` and only defines `s6_addr16`
 // itself when building for Cygwin, so define it here; the BSD spelling below does not exist.
@@ -285,7 +286,7 @@ extern "C" {
 #endif
 
 
-#if !defined(s6_addr32)
+#if !defined(s6_addr32) && !defined(__COSMOPOLITAN__)
 #    if defined(POCO_OS_FAMILY_UNIX)
 #        if (POCO_OS == POCO_OS_SOLARIS)
 #            define s6_addr32 _S6_un._S6_u32

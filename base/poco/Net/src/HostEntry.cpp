@@ -67,17 +67,13 @@ HostEntry::HostEntry(struct addrinfo* ainfo)
 		}
 		if (ai->ai_addrlen && ai->ai_addr)
 		{
-			switch (ai->ai_addr->sa_family)
-			{
-			case AF_INET:
+			// Not a `switch`: in Cosmopolitan Libc the value of `AF_INET6` depends on the operating system.
+			if (ai->ai_addr->sa_family == AF_INET)
 				_addresses.push_back(IPAddress(&reinterpret_cast<struct sockaddr_in*>(ai->ai_addr)->sin_addr, sizeof(in_addr)));
-				break;
 #if defined(POCO_HAVE_IPv6)
-			case AF_INET6:
+			else if (ai->ai_addr->sa_family == AF_INET6)
 				_addresses.push_back(IPAddress(&reinterpret_cast<struct sockaddr_in6*>(ai->ai_addr)->sin6_addr, sizeof(in6_addr), reinterpret_cast<struct sockaddr_in6*>(ai->ai_addr)->sin6_scope_id));
-				break;
 #endif
-			}
 		}
 	}
 }

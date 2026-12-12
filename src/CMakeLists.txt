@@ -170,6 +170,11 @@ add_headers_and_sources(clickhouse_common_io IO/AzureBlobStorage)
 add_headers_and_sources(clickhouse_common_io Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage)
 list (REMOVE_ITEM clickhouse_common_io_sources Common/malloc.cpp Common/AllocationInterceptors.cpp)
 list (REMOVE_ITEM clickhouse_common_io_sources Common/ExceptionExt.cpp)
+if (OS_COSMOPOLITAN)
+    # c-ares has `AF_INET6` as a label of `switch`, and in Cosmopolitan Libc it is not a compile-time constant.
+    # See Common/DNSPTRResolverProvider.cpp for what is used instead.
+    list (REMOVE_ITEM clickhouse_common_io_sources Common/CaresPTRResolver.cpp)
+endif ()
 
 
 add_headers_and_sources(clickhouse_compression Compression)
@@ -872,8 +877,10 @@ if (TARGET ch_rust::dwarf)
     )
 endif ()
 
-set_source_files_properties(Common/CaresPTRResolver.cpp PROPERTIES COMPILE_FLAGS -Wno-reserved-identifier)
-target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::c-ares)
+if (NOT OS_COSMOPOLITAN)
+    set_source_files_properties(Common/CaresPTRResolver.cpp PROPERTIES COMPILE_FLAGS -Wno-reserved-identifier)
+    target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::c-ares)
+endif ()
 
 if (TARGET OpenSSL::Crypto)
     target_link_libraries(dbms PRIVATE OpenSSL::Crypto)

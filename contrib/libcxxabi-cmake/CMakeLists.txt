@@ -21,6 +21,11 @@ set(SRCS
 "${LIBCXXABI_SOURCE_DIR}/src/stdlib_typeinfo.cpp"
 )
 
+if (OS_COSMOPOLITAN)
+    # Cosmopolitan Libc has its own `__cxa_thread_atexit`, which its thread exit code calls into.
+    list (REMOVE_ITEM SRCS "${LIBCXXABI_SOURCE_DIR}/src/cxa_thread_atexit.cpp")
+endif ()
+
 add_library(cxxabi ${SRCS})
 set_target_properties(cxxabi PROPERTIES FOLDER "contrib/libcxxabi-cmake")
 
@@ -54,6 +59,12 @@ if (OS_WINDOWS)
     set_source_files_properties("${LIBCXXABI_SOURCE_DIR}/src/cxa_thread_atexit.cpp" PROPERTIES
         COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/getentropy_windows.h")
     target_link_libraries(cxxabi PRIVATE advapi32)
+endif ()
+
+if (OS_COSMOPOLITAN)
+    # Must match `contrib/libcxx-cmake`, where the reasons are.
+    target_compile_definitions(cxxabi PRIVATE -D_LIBCPP_HAS_THREAD_API_PTHREAD=1 -D_LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE)
+    target_include_directories(cxxabi SYSTEM BEFORE PRIVATE "${ClickHouse_SOURCE_DIR}/contrib/libcxx-cmake/cosmopolitan")
 endif ()
 
 target_compile_definitions(cxxabi PUBLIC -DSTD_EXCEPTION_HAS_STACK_TRACE=1)

@@ -50,6 +50,29 @@ unsigned maskBits(T val, unsigned size)
 }
 
 
+#if defined(__COSMOPOLITAN__)
+// Cosmopolitan Libc does not know the names of the network interfaces:
+// there the scope of an address is the number of the interface.
+unsigned if_nametoindex(const char* name)
+{
+	unsigned index = 0;
+	if (!*name) return 0;
+	for (; *name; ++name)
+	{
+		if (*name < '0' || *name > '9' || index > 100000000) return 0;
+		index = index * 10 + static_cast<unsigned>(*name - '0');
+	}
+	return index;
+}
+
+
+char* if_indextoname(unsigned, char*)
+{
+	return nullptr;
+}
+#endif
+
+
 } // namespace
 
 

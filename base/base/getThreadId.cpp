@@ -12,6 +12,8 @@
     #include <Poco/UnWindows.h>
 #elif defined(OS_WASM)
     #include <pthread.h>
+#elif defined(OS_COSMOPOLITAN)
+    #include <unistd.h>
 #else
     #include <pthread.h>
     #include <stdexcept>
@@ -39,6 +41,8 @@ static void setCurrentThreadId()
 #elif defined(OS_WASM)
     // No `gettid` under Emscripten. The pthread handle is a stable per-thread identifier.
     current_tid = static_cast<uint64_t>(pthread_self());
+#elif defined(OS_COSMOPOLITAN)
+    current_tid = gettid();
 #else
     if (0 != pthread_threadid_np(nullptr, &current_tid))
         throw std::logic_error("pthread_threadid_np returned error");

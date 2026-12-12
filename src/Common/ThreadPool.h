@@ -293,11 +293,12 @@ private:
     void onDestroy();
 };
 
-/// The OS-thread type backing the global pool. On macOS we use a wrapper that requests a larger
-/// stack than the small 512 KiB default (see ThreadStackSize.h); elsewhere plain std::thread, whose
-/// default stack already follows RLIMIT_STACK. `std::is_same_v<Thread, GlobalThreadType>` is used
-/// across ThreadPoolImpl to tell the global pool apart from local (ThreadFromGlobalPool) pools.
-#if defined(OS_DARWIN)
+/// The OS-thread type backing the global pool. On macOS and with Cosmopolitan Libc we use a wrapper
+/// that requests a larger stack than the small default (see ThreadStackSize.h); elsewhere plain
+/// std::thread, whose default stack already follows RLIMIT_STACK.
+/// `std::is_same_v<Thread, GlobalThreadType>` is used across ThreadPoolImpl to tell the global pool
+/// apart from local (ThreadFromGlobalPool) pools.
+#if defined(OS_DARWIN) || defined(OS_COSMOPOLITAN)
 using GlobalThreadType = DB::ThreadWithStackSize;
 #else
 using GlobalThreadType = std::thread;

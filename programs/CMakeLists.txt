@@ -328,6 +328,31 @@ endif ()
 
 add_custom_target (clickhouse-bundle ALL DEPENDS ${CLICKHOUSE_BUNDLE})
 
+if (OS_COSMOPOLITAN)
+    # What the `cosmocc` compiler wrapper does after the link (see cmake/cosmopolitan/toolchain-common.cmake).
+    #
+    # `fixupobj` patches the linked executable in place: on aarch64 it makes the code take the thread
+    # pointer from the register that Cosmopolitan Libc keeps it in. The result, `clickhouse`, is an
+    # ELF executable that runs on Linux.
+    #
+    # `apelink` makes the Actually Portable Executable out of it, `clickhouse.com`: one file for
+    # Linux, macOS, Windows, FreeBSD, OpenBSD and NetBSD. It takes the executables of several
+    # architectures: run it by hand over the `clickhouse` of an x86_64 and of an aarch64 build
+    # directory to get one file for both.
+    #
+    # The tools of the toolchain are Actually Portable Executables themselves, which the kernel runs
+    # only through a shell (or with `binfmt_misc` set up).
+    add_custom_command (TARGET clickhouse POST_BUILD
+        COMMAND /bin/sh "${COSMO_BIN_DIR}/fixupobj" clickhouse
+        COMMAND /bin/sh "${COSMO_BIN_DIR}/apelink"
+            -l "${COSMO_BIN_DIR}/ape-x86_64.elf"
+            -l "${COSMO_BIN_DIR}/ape-aarch64.elf"
+            -M "${COSMO_BIN_DIR}/ape-m1.c"
+            -o clickhouse.com
+            clickhouse
+        COMMENT "Making the Actually Portable Executable clickhouse.com" VERBATIM)
+endif ()
+
 if (USE_BINARY_HASH)
     add_dependencies(clickhouse hash-binary)
     # The section for the hash is reserved at link time and filled in place by `hash-binary --write-section`.

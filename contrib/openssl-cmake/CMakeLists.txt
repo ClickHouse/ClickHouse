@@ -99,6 +99,13 @@ elseif(ARCH_LOONGARCH64)
     add_definitions(-DOPENSSL_CPUID_OBJ -DL_ENDIAN)
 endif()
 
+if(OS_COSMOPOLITAN)
+    # In Cosmopolitan Libc `AF_INET6` is not a compile-time constant: its value depends on the operating system
+    # the executable has been started on. The socket `BIO`s of OpenSSL use it as a label of a `switch`.
+    # ClickHouse does not need them for IPv6: it hands OpenSSL the sockets it has connected by itself.
+    add_definitions(-DOPENSSL_USE_IPV6=0)
+endif()
+
 # `SHA256` (src/Functions/FunctionSHA256.cpp) calls `sha256_block_data_order`, and `sha256_multi_block` on x86_64, directly.
 # They have external linkage only where OpenSSL is built from its assembly; the C sources define them `static`.
 set(OPENSSL_SHA256_ASM_IS_EXTERNAL ${sha256_asm_is_external} CACHE INTERNAL "")

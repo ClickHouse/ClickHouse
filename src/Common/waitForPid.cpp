@@ -235,6 +235,22 @@ static PollPidResult pollPid(pid_t pid, int timeout_in_ms)
     Pfree(hdl);
     return result;
 }
+#elif defined(OS_COSMOPOLITAN)
+
+#include <algorithm>
+#include <unistd.h>
+
+namespace DB
+{
+
+/// The same program runs on every operating system, and there is no way to wait for the exit of a
+/// process with a timeout that all of them have (no `pidfd_open`, no `kqueue`). So `waitForPid`
+/// polls: it looks every 10 milliseconds whether the process has exited.
+static PollPidResult pollPid(pid_t /*pid*/, int timeout_in_ms)
+{
+    usleep(static_cast<useconds_t>(std::clamp(timeout_in_ms, 0, 10)) * 1000);
+    return PollPidResult::RESTART;
+}
 #elif defined(OS_WASM)
 
 namespace DB

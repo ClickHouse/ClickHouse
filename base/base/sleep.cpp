@@ -57,7 +57,8 @@ void sleepForNanoseconds(uint64_t nanoseconds)
     req.tv_nsec = static_cast<long>(nanoseconds % resolution);
     while (nanosleep(&req, &req) == -1 && errno == EINTR);
 #else
-    constexpr auto clock_type = CLOCK_MONOTONIC;
+    /// Not `constexpr`: in Cosmopolitan Libc it is a variable, its value depends on the operating system.
+    const auto clock_type = CLOCK_MONOTONIC;
 
     struct timespec current_time{};
     if (0 != clock_gettime(clock_type, &current_time))
