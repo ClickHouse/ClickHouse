@@ -1309,6 +1309,18 @@ void resolveAggregateFunctionNodeByName(FunctionNode & function_node, const Stri
     function_node.resolveAsAggregateFunction(resolveAggregateFunction(function_node, function_name));
 }
 
+void collectFlattenedLogicalArguments(const FunctionNode & node, const String & function_name, QueryTreeNodes & result)
+{
+    for (const auto & argument : node.getArguments().getNodes())
+    {
+        auto * maybe_function = argument->as<FunctionNode>();
+        if (maybe_function && maybe_function->getFunctionName() == function_name)
+            collectFlattenedLogicalArguments(*maybe_function, function_name, result);
+        else
+            result.push_back(argument);
+    }
+}
+
 std::pair<TableExpressionNodePtr, bool> getExpressionSource(const QueryTreeNodePtr & node)
 {
     if (const auto * column = node->as<ColumnNode>())

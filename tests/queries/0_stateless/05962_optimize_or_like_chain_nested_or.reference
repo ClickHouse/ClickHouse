@@ -1,0 +1,79 @@
+balanced
+1
+1
+function form
+1
+left-deep
+1
+ilike
+1
+two columns
+0
+mixed
+1
+results
+64
+64
+92
+92
+group by keys
+0	36
+1	8
+1	28
+1	28
+0	36
+1	2
+1	2
+1	2
+1	2
+1	2
+1	2
+1	13
+1	13
+1	13
+1	13
+0	36
+1	8
+1	28
+1	28
+1	36
+\N	64
+\N	100
+1
+result type
+0	0
+1	1
+2	1
+3	1
+4	1
+5	1
+0	0
+1	1
+2	1
+3	1
+4	1
+5	1
+may throw
+1
+1
+more than 255 substrings
+2
+rewritten by itself
+2
+1
+92
+92
+own arguments
+1
+repeated branch
+0
+empty needle
+1	1
+multiMatchAny
+1
+4
+4
+Kelvin sign
+0
+long pattern
+0

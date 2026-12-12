@@ -1,5 +1,6 @@
 #include <Analyzer/Passes/ConvertOrLikeChainPass.h>
 
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <unordered_map>
@@ -10,6 +11,7 @@
 
 #include <Common/likePatternToRegexp.h>
 #include <Common/isValidUTF8.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/Field.h>
@@ -28,8 +30,13 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
+#include <Analyzer/QueryNode.h>
+#include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
+
+#include <boost/container_hash/hash.hpp>
 
 
 namespace DB
@@ -79,6 +86,37 @@ bool isExpressionNonDeterministic(const QueryTreeNodePtr & node)
             return true;
 
     return false;
+}
+
+bool isOrFunction(const QueryTreeNodePtr & node)
+{
+    const auto * function_node = node->as<FunctionNode>();
+    return function_node && function_node->getFunctionName() == "or";
+}
+
+/// A `like`/`ilike`/`match` call with a constant `String` pattern: a branch the pass groups by its first argument.
+bool isPatternBranch(const QueryTreeNodePtr & node)
+{
+    const auto * function_node = node->as<FunctionNode>();
+    if (!function_node)
+        return false;
+
+    const auto & function_name = function_node->getFunctionName();
+    if (function_name != "like" && function_name != "ilike" && function_name != "match")
+        return false;
+
+    const auto & arguments = function_node->getArguments().getNodes();
+    if (arguments.size() != 2)
+        return false;
+
+    const auto * pattern = arguments[1]->as<ConstantNode>();
+    if (!pattern || !isString(pattern->getResultType()))
+        return false;
+
+    /// Don't merge `f(x) LIKE 'a%' OR f(x) LIKE 'b%'` when `f` is non-deterministic
+    /// (e.g. `rand`). The structural hash treats both branches as equal, but at runtime
+    /// they evaluate independently, so collapsing them would change query results.
+    return !isExpressionNonDeterministic(arguments[0]);
 }
 
 /// Stores information about a single LIKE/ILIKE/match pattern
@@ -262,7 +300,9 @@ public:
         : Base(std::move(context))
         , or_function_resolver(std::move(or_function_resolver_))
         , and_function_resolver(std::move(and_function_resolver_))
-    {}
+    {
+        group_by_keys_stack.emplace_back();
+    }
 
     bool needChildVisit(VisitQueryTreeNodeType & parent, VisitQueryTreeNodeType &)
     {
@@ -280,8 +320,24 @@ public:
         return true;
     }
 
+    void enterImpl(QueryTreeNodePtr & node)
+    {
+        visit_stack.push_back(node.get());
+
+        if (const auto * query_node = node->as<QueryNode>())
+            group_by_keys_stack.push_back(getGroupByKeys(*query_node));
+    }
+
     void leaveImpl(QueryTreeNodePtr & node)
     {
+        visit_stack.pop_back();
+
+        if (node->getNodeType() == QueryTreeNodeType::QUERY)
+        {
+            group_by_keys_stack.pop_back();
+            return;
+        }
+
         auto * function_node = node->as<FunctionNode>();
         if (!function_node || function_node->getFunctionName() != "or")
             return;
@@ -294,6 +350,19 @@ public:
             return;
         processed_nodes.insert(function_node);
 
+        /// When grouping the whole nested tree rewrites nothing, each of its `or`s groups only its own arguments.
+        if (!isArgumentOfOr() && canFlattenChain(node))
+        {
+            QueryTreeNodes branches;
+            collectFlattenedLogicalArguments(*function_node, "or", branches);
+            if (tryAddRewrite(node, branches, /*groups_nested_tree=*/ true))
+                return;
+        }
+        tryAddRewrite(node, function_node->getArguments().getNodes(), /*groups_nested_tree=*/ false);
+    }
+
+    bool tryAddRewrite(const QueryTreeNodePtr & node, const QueryTreeNodes & arguments, bool groups_nested_tree)
+    {
         /// One slot per argument of the OR, in order; a rewritten group's function takes its first branch's slot.
         std::vector<QueryTreeNodes> slots;
 
@@ -309,51 +378,19 @@ public:
         QueryTreeNodePtrWithHashMap<size_t> key_to_index;
         size_t num_pattern_branches = 0;
 
-        for (auto & argument : function_node->getArguments())
+        for (const auto & argument : arguments)
         {
-            auto * argument_function = argument->as<FunctionNode>();
-            if (!argument_function)
+            if (!isPatternBranch(argument))
             {
                 slots.push_back({argument});
                 continue;
             }
 
-            const bool is_like  = argument_function->getFunctionName() == "like";
-            const bool is_ilike = argument_function->getFunctionName() == "ilike";
-            const bool is_match = argument_function->getFunctionName() == "match";
-
-            /// Not {i}like or match -> keep as-is.
-            if (!is_like && !is_ilike && !is_match)
-            {
-                slots.push_back({argument});
-                continue;
-            }
-
-            const auto & like_arguments = argument_function->getArguments().getNodes();
-            if (like_arguments.size() != 2)
-            {
-                slots.push_back({argument});
-                continue;
-            }
-
-            const auto & like_first_argument = like_arguments[0];
-            const auto * pattern = like_arguments[1]->as<ConstantNode>();
-            if (!pattern || !isString(pattern->getResultType()))
-            {
-                slots.push_back({argument});
-                continue;
-            }
-
-            /// Don't merge `f(x) LIKE 'a%' OR f(x) LIKE 'b%'` when `f` is non-deterministic
-            /// (e.g. `rand`). The structural hash treats both branches as equal, but at runtime
-            /// they evaluate independently — collapsing would change query results.
-            if (isExpressionNonDeterministic(like_first_argument))
-            {
-                slots.push_back({argument});
-                continue;
-            }
-
-            const String & pattern_str = pattern->getValue().safeGet<String>();
+            const auto & argument_function = argument->as<FunctionNode &>();
+            const bool is_ilike = argument_function.getFunctionName() == "ilike";
+            const bool is_match = argument_function.getFunctionName() == "match";
+            const auto & like_first_argument = argument_function.getArguments().getNodes()[0];
+            const String & pattern_str = argument_function.getArguments().getNodes()[1]->as<ConstantNode &>().getValue().safeGet<String>();
 
             PatternData data;
             data.is_case_insensitive = is_ilike;
@@ -424,7 +461,7 @@ public:
 
         /// If no LIKE/ILIKE/match patterns were collected, nothing to do
         if (per_key_data.empty())
-            return;
+            return false;
 
         /// Cache context for later use
         auto context = getContext();
@@ -492,6 +529,12 @@ public:
             /// is preserved instead of failing eagerly during optimization.
             const bool eligible = enough_patterns && !key_data.keep_originals;
 
+            /// Vectorscan's caseless mode matches the Kelvin sign as `k`, where `ilike` may not, and Vectorscan rejects
+            /// a pattern longer than 16000 bytes whatever `max_hyperscan_regexp_length` is.
+            static constexpr size_t vectorscan_max_pattern_length = 16000;
+            const bool keeps_off_vectorscan = groups_nested_tree
+                && (info.needsCaseInsensitive() || !info.fitsHyperscanLimits(vectorscan_max_pattern_length, 0));
+
             if (eligible && can_use_multi_search)
             {
                 /// Use `multiSearchAny` or `multiSearchAnyCaseInsensitiveUTF8` for pure substring patterns.
@@ -504,7 +547,7 @@ public:
                 auto resolver = FunctionFactory::instance().get(func_name, context);
                 match_function->resolveAsFunction(resolver);
             }
-            else if (eligible && !can_use_multi_search && allow_hyperscan && haystack_is_string
+            else if (eligible && !can_use_multi_search && !keeps_off_vectorscan && allow_hyperscan && haystack_is_string
                 && info.fitsHyperscanLimits(max_hyperscan_regexp_length, max_hyperscan_regexp_total_length)
                 && !info.hasRawRegexp() && info.allRegexpsValidUTF8() && info.allRegexpsHaveNoEmbeddedNul()
                 && info.allRegexpsHaveNoEndAnchor()
@@ -554,7 +597,7 @@ public:
         }
 
         if (!any_rewrite)
-            return;
+            return false;
 
         QueryTreeNodePtr index_hint_node;
         if (is_pure_like_chain && !index_hint_originals.empty())
@@ -590,6 +633,7 @@ public:
             flattened.push_back(std::make_shared<ConstantNode>(static_cast<UInt8>(0)));
 
         rewrites.push_back({node, std::move(flattened), std::move(index_hint_node)});
+        return true;
     }
 
     /// `rewrites` is in post-order, so each chain is copied after the chains inside it are final.
@@ -613,6 +657,66 @@ public:
         }
     }
 private:
+    /// The node being entered/left is an argument of an `or`: the top of `visit_stack` is that `or`'s argument list.
+    [[nodiscard]] bool isArgumentOfOr() const
+    {
+        if (visit_stack.size() < 2)
+            return false;
+        const auto * parent = visit_stack[visit_stack.size() - 2]->as<FunctionNode>();
+        return parent && parent->getFunctionName() == "or" && parent->getArgumentsNode().get() == visit_stack.back();
+    }
+
+    /// A nested `or` tree is grouped as one chain only when its branches are distinct patterns of one left-hand side: a repeated
+    /// branch is computed once, and the group keeps their order.
+    [[nodiscard]] bool canFlattenChain(const QueryTreeNodePtr & or_node) const
+    {
+        const auto & or_function = or_node->as<FunctionNode &>();
+        if (!std::ranges::any_of(or_function.getArguments().getNodes(), isOrFunction))
+            return false;
+
+        QueryTreeNodes branches;
+        collectFlattenedLogicalArguments(or_function, "or", branches);
+        const IQueryTreeNode * left_hand_side = nullptr;
+        using Pattern = std::pair<std::string_view, std::string_view>;
+        UnorderedSetWithMemoryTracking<Pattern, boost::hash<Pattern>> patterns;
+        for (const auto & branch : branches)
+        {
+            /// A chain with another branch gets no `indexHint`.
+            if (!isPatternBranch(branch))
+                return false;
+
+            const auto & branch_function = branch->as<FunctionNode &>();
+            const auto & arguments = branch_function.getArguments().getNodes();
+            if (!left_hand_side)
+                left_hand_side = arguments[0].get();
+            else if (!arguments[0]->isEqual(*left_hand_side))
+                return false;
+
+            /// `LIKE '%%'` matches an empty string, its empty `multiSearchAny` needle does not.
+            const auto & function_name = branch_function.getFunctionName();
+            const auto pattern = arguments[1]->as<ConstantNode &>().getDataAt();
+            if ((function_name != "match" && pattern == "%%") || !patterns.emplace(function_name, pattern).second)
+                return false;
+        }
+
+        /// After `GROUP BY` a key is read from the aggregation result, so a tree that is or contains a key keeps its shape.
+        const auto & keys = group_by_keys_stack.back();
+        if (keys.empty())
+            return true;
+        VectorWithMemoryTracking<QueryTreeNodePtr> nodes{or_node};
+        while (!nodes.empty())
+        {
+            auto current = std::move(nodes.back());
+            nodes.pop_back();
+            if (isGroupByKeyAfterAggregation(current, keys))
+                return false;
+            if (isOrFunction(current))
+                for (const auto & argument : current->as<FunctionNode &>().getArguments())
+                    nodes.push_back(argument);
+        }
+        return true;
+    }
+
     struct Rewrite
     {
         QueryTreeNodePtr node;
@@ -624,6 +728,8 @@ private:
     const FunctionOverloadResolverPtr and_function_resolver;
     std::unordered_set<const FunctionNode *> processed_nodes;
     std::vector<Rewrite> rewrites;
+    VectorWithMemoryTracking<const IQueryTreeNode *> visit_stack;
+    VectorWithMemoryTracking<QueryTreeNodes> group_by_keys_stack;
 };
 
 }
