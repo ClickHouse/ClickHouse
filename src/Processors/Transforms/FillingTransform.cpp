@@ -1266,7 +1266,7 @@ void FillingTransform::transformRange(
             {
                 filling_row.initUsingFrom(i);
                 filling_row_inserted = false;
-                if (less(fill_from, current_value, filling_row.getDirection(i)))
+                if (less(fill_from, current_value, filling_row.getDirection(i), filling_row.getNullsDirection(i)))
                 {
                     interpolate(result_columns, interpolate_block);
                     insertFromFillingRow(res_fill_columns, res_interpolate_columns, res_other_columns, interpolate_block);

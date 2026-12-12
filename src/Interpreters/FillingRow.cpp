@@ -31,8 +31,11 @@ inline static void logDebug(const char * fmt_str, Args&&... args)
         LOG_DEBUG(getLogger("FillingRow"), "{}", fmt::format(fmt::runtime(fmt_str), std::forward<Args>(args)...));
 }
 
-bool less(const Field & lhs, const Field & rhs, int direction)
+bool less(const Field & lhs, const Field & rhs, int direction, int nulls_direction)
 {
+    if (nulls_direction != 1 && (lhs.isNaN() || rhs.isNaN()))
+        return lhs.isNaN() != rhs.isNaN() && lhs.isNaN() == (direction == 1);
+
     if (direction == -1)
         return accurateLess(rhs, lhs);
 
@@ -160,7 +163,7 @@ bool FillingRow::operator<(const FillingRow & other) const
     {
         if ((*this)[i].isNull() || other.row[i].isNull() || equals(row[i], other.row[i]))
             continue;
-        return less(row[i], other.row[i], getDirection(i));
+        return less(row[i], other.row[i], getDirection(i), getNullsDirection(i));
     }
     return false;
 }
@@ -229,10 +232,10 @@ bool FillingRow::isConstraintsSatisfied(size_t pos) const
     int direction = getDirection(pos);
     logDebug("constraint: {}, row: {}, direction: {}", constraints[pos], row[pos], direction);
 
-    return less(row[pos], constraints[pos], direction);
+    return less(row[pos], constraints[pos], direction, getNullsDirection(pos));
 }
 
-static const Field & findBorder(const Field & constraint, const Field & next_original, int direction)
+static const Field & findBorder(const Field & constraint, const Field & next_original, int direction, int nulls_direction)
 {
     if (constraint.isNull())
         return next_original; /// NOLINT(bugprone-return-const-ref-from-parameter)
@@ -240,7 +243,7 @@ static const Field & findBorder(const Field & constraint, const Field & next_ori
     if (next_original.isNull())
         return constraint; /// NOLINT(bugprone-return-const-ref-from-parameter)
 
-    if (less(constraint, next_original, direction))
+    if (less(constraint, next_original, direction, nulls_direction))
         return constraint; /// NOLINT(bugprone-return-const-ref-from-parameter)
 
     return next_original; /// NOLINT(bugprone-return-const-ref-from-parameter)
@@ -318,21 +321,21 @@ bool FillingRow::resetKeysAfter(size_t pos, const FillingRow & next_original_row
             row[i] = next_original_row[i];
 
         is_less |= (
-            (next_original_row[i].isNull() || less(row[i], next_original_row[i], getDirection(i))) &&
+            (next_original_row[i].isNull() || less(row[i], next_original_row[i], getDirection(i), getNullsDirection(i))) &&
             (constraints[i].isNull() || less(row[i], constraints[i], getDirection(i)))
         );
     }
 
-    /// The first differing later key decides, except for NULL and NaN: `less` does not order them as the sort does.
+    /// The first differing later key decides, except for NULL: `less` does not order it as the sort does.
     for (size_t i = 0; i < size(); ++i)
     {
         if (equals(row[i], next_original_row[i]))
             continue;
 
-        if (i < pos || row[i].isNaN() || next_original_row[i].isNull() || next_original_row[i].isNaN())
+        if (i < pos || next_original_row[i].isNull())
             return is_less;
 
-        return is_less && less(row[i], next_original_row[i], getDirection(i));
+        return is_less && less(row[i], next_original_row[i], getDirection(i), getNullsDirection(i));
     }
 
     return false;
@@ -350,7 +353,7 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
         if (row[pos].isNull())
             continue;
 
-        const Field & border = findBorder(constraints[pos], next_original_row[pos], getDirection(pos));
+        const Field & border = findBorder(constraints[pos], next_original_row[pos], getDirection(pos), getNullsDirection(pos));
         logDebug("border: {}", border);
 
         if (!border.isNull() && !equals(row[pos], border))
@@ -362,19 +365,15 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
     if (pos == row_size)
         return false;
 
-    /// `less` orders NaN above every value, which is its sort position only for `nulls_direction == 1`.
-    if (next_original_row[pos].isNaN() && sort_description[pos].nulls_direction != 1)
+    if (!next_original_row[pos].isNull() && less(next_original_row[pos], row[pos], getDirection(pos), getNullsDirection(pos)))
         return false;
 
-    if (!next_original_row[pos].isNull() && less(next_original_row[pos], row[pos], getDirection(pos)))
+    if (!constraints[pos].isNull() && !less(row[pos], constraints[pos], getDirection(pos), getNullsDirection(pos)))
         return false;
 
-    if (!constraints[pos].isNull() && !less(row[pos], constraints[pos], getDirection(pos)))
-        return false;
-
-    /// A NaN border (a NaN `fill_to` or a staleness border derived from a NaN row) generates nothing: `accurateLess`
-    /// orders NaN greatest, so the comparison above cannot stop an ascending fill towards it, and the sequence would
-    /// run until the step stagnates in the float precision.
+    /// A NaN border (a NaN `fill_to` or a staleness border derived from a NaN row) generates nothing: when NaN sorts
+    /// last, the comparison above cannot stop the fill towards it, and the sequence would run until the step
+    /// stagnates in the float precision.
     if (constraints[pos].isNaN())
         return false;
 
@@ -437,7 +436,7 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
         return false;
 
     if ((next_original_row[pos].isNaN() || next_original_row[pos].isInf())
-        && (constraints[pos].isNull() || !less(constraints[pos], next_original_row[pos], getDirection(pos))))
+        && (constraints[pos].isNull() || !less(constraints[pos], next_original_row[pos], getDirection(pos), getNullsDirection(pos))))
         return false;
 
     auto next_value = row[pos];
@@ -449,7 +448,7 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
     if (equals(next_value, row[pos]))
         return false;
 
-    if (!next_original_row[pos].isNull() && less(next_original_row[pos], next_value, getDirection(pos)))
+    if (!next_original_row[pos].isNull() && less(next_original_row[pos], next_value, getDirection(pos), getNullsDirection(pos)))
         return false;
 
     if (!constraints[pos].isNull() && !less(next_value, constraints[pos], getDirection(pos)))
@@ -490,7 +489,7 @@ bool FillingRow::shift(const FillingRow & next_original_row, bool& value_changed
         if (row[pos].isNull() || next_original_row[pos].isNull() || equals(row[pos], next_original_row[pos]))
             continue;
 
-        if (less(next_original_row[pos], row[pos], getDirection(pos)))
+        if (less(next_original_row[pos], row[pos], getDirection(pos), getNullsDirection(pos)))
             return false;
 
         /// No step reaches a non-finite value: put the cursor on it, `next` never steps from there. The later keys are
@@ -642,7 +641,7 @@ void FillingRow::updateConstraintsWithStalenessRow(const Columns& base_row, size
                     staleness_border = std::move(exact_border);
             }
 
-            constraints[i] = findBorder(descr.fill_to, staleness_border, direction);
+            constraints[i] = findBorder(descr.fill_to, staleness_border, direction, getNullsDirection(i));
         }
     }
 }
