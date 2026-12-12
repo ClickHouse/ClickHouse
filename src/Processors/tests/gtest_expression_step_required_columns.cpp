@@ -30,7 +30,7 @@ VectorWithMemoryTracking<size_t> complementPositions(size_t count, const VectorW
 
 ColumnWithTypeAndName column(const String & name)
 {
-    auto type = DB::make_intrusive<DataTypeUInt64>();
+    auto type = std::make_shared<DataTypeUInt64>();
     return {type->createColumn(), type, name};
 }
 

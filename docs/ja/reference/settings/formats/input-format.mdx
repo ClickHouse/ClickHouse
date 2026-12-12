@@ -294,34 +294,6 @@ CustomSeparated フォーマットの末尾にある空行をスキップしま�
 * 0 — 無効。
 * 1 — 有効。
 
-## input_format_excel_header {#input_format_excel_header}
-
-<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "`XLSX` および `XLS` 入力形式向けの新しい設定: 最初の行がヘッダーかどうかを指定します。"}]}]} />
-
-`XLSX` および `XLS` 入力において、範囲の最初の行がカラム名を含むヘッダーかどうかを指定します。設定可能な値: `1`、`0`、または `auto` (最初の行の空でないセルがすべて文字列であれば、その行をヘッダーとして扱います) 。
-
-## input_format_excel_range {#input_format_excel_range}
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "`XLSX` および `XLS` 入力形式向けの新しい設定: 読み取るセルの範囲。"}]}]} />
-
-`XLSX` および `XLS` 入力から読み取るセルの範囲を指定します (例: `B2:D10`)。範囲は端を省略して指定することもできます。たとえば `B2:D` (2 行目からデータの末尾まで)、`A:C` (カラム全体)、`3:10` (行全体)、または `B2` のように左上のセルのみを指定できます。空の場合は、シート内で使用されている範囲が読み取られます。終了カラムを指定した範囲には、末尾のカラムが空であっても、指定したすべてのカラムが含まれます。
-
-## input_format_excel_sheet {#input_format_excel_sheet}
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "`XLSX` および `XLS` 入力形式向けの新しい設定: 読み込むシート。"}]}]} />
-
-`XLSX` および `XLS` 入力から読み込むシートを指定します。シート名で指定するか、その名前のシートが存在しない場合は 1 始まりのインデックスで指定します。空の場合は、表示されている最初のワークシートが読み込まれます。
-
-## input_format_excel_skip_empty_rows {#input_format_excel_skip_empty_rows}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "`XLSX` および `XLS` 入力形式向けの新しい設定: 空の行をスキップします。"}]}]} />
-
-`XLSX` および `XLS` 入力で、データ内の空の行をスキップします。無効の場合、空の行はすべての値が空 (`NULL` またはデフォルト値) の行として読み込まれます。データの前後にある空の行はスキップされます。ただし、`input_format_excel_range` で範囲が指定されている場合は、その範囲の最初の行から最後の行までにある空の行も読み込まれます。
-
 ## input_format_force_null_for_omitted_fields {#input_format_force_null_for_omitted_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -883,7 +855,7 @@ ORC フォーマットのスキーマ推論時に、サポートされていな�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.5"},{"label": "1"},{"label": "Parquetファイルでgeoカラムを使用するための新しい設定"}]}]} />
 
-Parquetファイルの読み込み時に、ジオメトリ列を ClickHouse の幾何データ型 (`Point`、`MultiPoint`、`LineString`、`Polygon`、`MultiLineString`、`MultiPolygon`、`Geometry` のいずれか) としてデコードします。この設定は、GeoParquet の `geo` メタデータで記述されたカラムと、Parquet の `GEOMETRY` または `GEOGRAPHY` 論理型が付与されたカラムに適用されます。無効にした場合、Geo 型を明示的に指定しない限り、これらのカラムは未加工の WKB (または WKT) バイト列を格納した `String` として読み込まれます。また、この場合、GeoParquet 1.1 のネイティブ (GeoArrow) エンコーディングを使用するカラムは、基になるネストされた `Array` 型および `Tuple` 型として読み込まれます。
+Parquetファイルの読み込み時に、ジオメトリ列を ClickHouse の幾何データ型 (`Point`、`MultiPoint`、`LineString`、`Polygon`、`MultiLineString`、`MultiPolygon`、`Geometry` のいずれか) としてデコードします。この設定は、GeoParquet の `geo` メタデータで記述されたカラムと、Parquet の `GEOMETRY` または `GEOGRAPHY` 論理型が付与されたカラムに適用されます。無効にした場合、Geo 型を明示的に指定しない限り、これらのカラムは未加工の WKB (または WKT) バイト列を格納した `String` として読み込まれます。
 
 ## input_format_parquet_allow_missing_columns {#input_format_parquet_allow_missing_columns}
 
@@ -919,11 +891,9 @@ Parquet のカラムを CH のカラムと照合する際に、大文字と小�
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "辞書ページの内容に基づく Parquet 行グループのプルーニングを有効にする新しい設定（リーダー v3）。この値は、この最適化が適用される辞書ページの最大サイズ（バイト単位）です。0（従来の動作）を指定すると無効になります。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "辞書ページの内容に基づく Parquet 行グループのプルーニングを有効にする新しい設定（reader v3）。この値は、この最適化が適用される辞書ページの最大サイズ（バイト単位）です。0（従来の動作）を指定すると無効になります。"}]}]} />
 
-Parquet ファイルを読み取る際 (リーダー v3) 、カラムチャンクのすべてのデータページが辞書エンコードされている場合、WHERE/PREWHERE 式と辞書ページの内容に基づいて行グループ全体をスキップします。この値は、この最適化が適用される辞書ページの最大サイズ (バイト単位) です。無効にするには 0 を設定します。
-
-バージョン 26.10 以降では、ブルームフィルタも併用している場合 (`input_format_parquet_bloom_filter_push_down` を参照) 、まずブルームフィルタがチェックされ、辞書フィルタはブルームフィルタで除外されなかった行グループに対してのみ実行されます。
+Parquet ファイルを読み取る際 (reader v3) 、カラム chunk のすべてのデータページが辞書エンコードされている場合、WHERE/PREWHERE 式と辞書ページの内容に基づいて行グループ全体をスキップします。この値は、この最適化が適用される辞書ページの最大サイズ (バイト単位) です。無効にするには 0 を設定します。ブルームフィルタ と両方を利用できる場合は、こちらが優先されます。
 
 ## input_format_parquet_enable_json_parsing {#input_format_parquet_enable_json_parsing}
 
@@ -941,22 +911,6 @@ Parquet ファイルを読み取る際、JSON カラムを ClickHouse の JSON �
 
 Parquet のパース時に行グループのプリフェッチを有効にします。現在、プリフェッチに対応しているのはシングルスレッドのパースのみです。
 
-## input_format_parquet_filesystem_cache_min_bytes_for_seek {#input_format_parquet_filesystem_cache_min_bytes_for_seek}
-
-<SettingsInfoBlock type="UInt64" default_value="8192" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8192"},{"label": "新しい設定: すべての範囲がファイルシステムキャッシュ内にある Parquet ファイルに対する seek のしきい値です。`remote_read_min_bytes_for_seek` の値（デフォルトは 4 MiB）を指定すると、このようなファイルは従来どおりに読み取られます。"}]}]} />
-
-オブジェクトストレージ上のファイルを Parquet 入力形式 (リーダー v3) で読み取る際、このしきい値に基づいてリーダーが読み取るデータがすべてファイルシステムキャッシュに既に存在する場合に、読み飛ばし (読み取って破棄) ではなく seek を行うために必要な最小バイト数です。キャッシュからの読み取りには毎回固定のコストがかかるため、必要な範囲間のギャップが短い場合は、スキップせずにキャッシュから読み取ります。`remote_read_min_bytes_for_seek` 以上の値を指定すると、このようなファイルのギャップは、キャッシュされていない場合と同様にスキップされます。カラムチャンクは `input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read` に従ってページに分割されます。
-
-## input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read {#input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read}
-
-<SettingsInfoBlock type="UInt64" default_value="4194304" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "4194304"},{"label": "新しい設定: 読み取り対象の範囲がすべてファイルシステムキャッシュにある Parquet ファイルについて、カラムチャンクをページ単位で読み取る長さの下限。デフォルト値は `remote_read_min_bytes_for_seek` のデフォルト値と同じであるため、このようなファイルは従来どおりに分割されます。"}]}]} />
-
-オブジェクトストレージ上のファイルで、読み取り対象の範囲がすべてファイルシステムキャッシュにある場合 (`input_format_parquet_filesystem_cache_min_bytes_for_seek` を参照) に、Parquet 入力形式 (リーダー v3) が一括ではなくページ単位 (ブロック単位) で読み取るカラムチャンク (またはブルームフィルタ) の最小長です。キャッシュからの読み取りには 1 回ごとに固定のコストがかかるため、これより短いチャンクは行サブグループごとに読み取るのではなく、1 回の読み取りでまとめて読み取られます。`remote_read_min_bytes_for_seek` 以上の値を指定すると、このようなファイルはキャッシュされていない場合と同様に分割されます。
-
 ## input_format_parquet_filter_push_down {#input_format_parquet_filter_push_down}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -969,7 +923,7 @@ Parquetファイルの読み込み時に、Parquetメタデータ内のWHERE/PRE
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Parquet フッターの初回読み取りサイズを指定するための新しい設定です。0 の場合、ローカルファイルでは 64 KiB を読み取り、その他のソースでは読み取りサイズをアダプティブに決定します。"}]}]} />
 
-リーダー v3 でファイルを開く際に、Parquet フッター (`FileMetaData`) をフェッチするためにファイル末尾から最初に読み取るサイズ (バイト単位) です。`0` (デフォルト) の場合、ファイルをローカルファイルシステムから直接読み取るとき、またはアダプティブに決定される末尾部分がすでにファイルシステムキャッシュに存在するときは末尾 64 KiB を読み取り、それ以外の場合 (オブジェクトストレージ、URL、HDFS) は読み取りサイズをアダプティブに決定します。具体的には、ファイルサイズの 1% を `[128 KiB, 2 MiB]` の範囲に収めた値が使用されるため、数百のカラムを持つ wide なファイルであっても、通常は 1 回の読み取りでフッター全体を取得できます。アダプティブなサイズではなく固定の初回読み取りサイズを使用したい場合は、0 以外の値を設定してください。レイテンシが非常に高いオブジェクトストレージでは、最初に末尾をより大きく読み取っておくことで 2 回目のラウンドトリップを回避できるため有用です。なお、この値はファイルサイズを超えないように制限されます。
+リーダー v3 でファイルを開く際に、Parquet フッター (`FileMetaData`) をフェッチするためにファイル末尾から最初に読み取るサイズ (バイト単位) です。`0` (デフォルト) の場合、ファイルをローカルファイルシステムから直接読み取るときは末尾 64 KiB を読み取り、その他のソース (オブジェクトストレージ、URL、HDFS) では読み取りサイズをアダプティブに決定します。具体的には、ファイルサイズの 1% を `[128 KiB, 2 MiB]` の範囲に収めた値が使用されるため、数百のカラムを持つ wide なファイルであっても、通常は 1 回の読み取りでフッター全体を取得できます。アダプティブなサイズではなく固定の初回読み取りサイズを使用したい場合は、0 以外の値を設定してください。レイテンシが非常に高いオブジェクトストレージでは、最初に末尾をより大きく読み取っておくことで 2 回目のラウンドトリップを回避できるため有用です。なお、この値はファイルサイズを超えないように制限されます。
 
 ## input_format_parquet_local_file_min_bytes_for_seek {#input_format_parquet_local_file_min_bytes_for_seek}
 
@@ -1038,14 +992,6 @@ Parquet ファイルの読み取り時に行を並べ替えないようにしま
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 Parquetフォーマットのスキーマ推論時に、サポートされていない型のカラムをスキップします
-
-## input_format_parquet_skip_prewhere_for_matching_row_groups {#input_format_parquet_skip_prewhere_for_matching_row_groups}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新しい設定"}]}]} />
-
-Parquetファイルの読み取り時に、Parquet メタデータの min/max 統計情報からすべての行が PREWHERE の条件を満たすと判断できる行グループについては、PREWHERE の評価を省略し、PREWHERE でのみ使用されるカラムの読み取りも行いません。クエリに行ポリシーが適用される場合は使用されません。`input_format_parquet_filter_push_down` を有効にする必要があります。
 
 ## input_format_parquet_spatial_filter_push_down {#input_format_parquet_spatial_filter_push_down}
 
@@ -1119,23 +1065,6 @@ Protobufフォーマットのスキーマ推論時に、サポートされてい
 ## input_format_record_errors_file_path {#input_format_record_errors_file_path}
 
 テキストフォーマット (CSV、TSV) の読み取り中に発生したエラーを記録するために使用するファイルのパス。
-
-## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "入力データの1行内で同じフィールドが繰り返し出現した場合に、例外をスローせずに2回目以降の出現をスキップするための新しい設定。"}]}]} />
-
-入力データの1行内で同じフィールドが繰り返し出現した場合に、2回目以降の出現箇所をスキップするかどうかを有効または無効にします。
-
-有効にすると、1行内に複数回出現するフィールドは最初の値が保持され、`Duplicate field found` 例外をスローする代わりに、それ以降の出現箇所はスキップされます。この場合、スキーマ推論ではそのフィールドの型が最初の値から推論されます。
-
-対応フォーマット:
-
-* `JSONEachRow` および同じ方法で JSON オブジェクトを読み取るフォーマット (`JSONStringsEachRow`、`JSONObjectEachRow`、`JSON` の行) 。`input_format_import_nested_json` で読み取られるネストされたフィールドも対象です
-* `BSONEachRow`
-* `TSKV`
-* `Form`
 
 ## input_format_skip_unknown_fields {#input_format_skip_unknown_fields}
 
@@ -1289,30 +1218,6 @@ Values フォーマットでは、フィールドをストリーミングパー�
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 Valuesフォーマットでは、フィールドをストリーミングパーサーで解析できない場合、SQLパーサーを実行し、SQL式として解釈を試みます。
-
-## input_format_vortex_filter_push_down {#input_format_vortex_filter_push_down}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "top-level の整数、floating-point、文字列\/バイナリ、`Bool`、`Date`、`Date32`、`DateTime64` カラムに対する WHERE 条件のうち変換可能な部分を Vortex フォーマットのスキャンにプッシュダウンする新しい設定です。これにより、デコードされる行数を削減できる場合があります。一部しか変換できない条件は、一致する行をすべて確実に保持する条件へと緩和され、ClickHouse はスキャン後にフィルタ全体を再適用します。"}]}]} />
-
-Vortex ファイルの読み取り時に、top-level の整数、floating-point、文字列/バイナリ、`Bool`、`Date`、`Date32`、`DateTime64` カラムに対する WHERE 条件のうち変換可能な部分をスキャンにプッシュダウンします。これにより、選択性の高いクエリで読み取りおよびデコードされるデータ量が削減されます。スキャン内で適用されるのは、条件のうち変換された部分のみです。一部しか変換できない条件は、一致する行をすべて確実に保持する条件へと緩和されるため、一致しない行も読み取られてデコードされる場合があります。ClickHouse はスキャン後にフィルタ全体を再適用します。
-
-## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
-
-<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "Vortex リーダーが返すブロック内の最大行数を指定する新しい設定。"}]}]} />
-
-Vortex リーダーが返すブロック内の最大行数です。リーダーは、ファイルの各分割を、この行数以下のブロックに変換します。クエリが読み取るカラムの型が `IPv6`、`Int128`、`UInt128`、`Int256`、`UInt256` のいずれかである場合 (別の型の内部に含まれる場合も含む) 、各分割は 1 つのブロックになります。これは、文字列がこれらの型の raw bytes であるかテキストであるかを、リーダーがブロック内のすべての値をもとに判断するためです。
-
-## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Vortex ファイルの行をファイル内の順序で返すための新しい設定です。デフォルトではファイルは並列にデコードされるため、行の順序は保証されません。"}]}]} />
-
-Vortex ファイルの行をファイル内の順序で返します。デフォルトでは、ファイルの行の分割単位は並列にデコードされ (`max_parsing_threads` を参照) 、準備ができたものから順に返されるため、行の順序は保証されません。この設定を有効にすると、処理の遅い分割単位があった場合、それ以降の分割単位はその完了を待ってから返されます。一般に行の順序は保証されておらず、クエリパイプラインの他の部分で順序が崩れる可能性もあるため、この設定の使用は推奨されません。
 
 ## input_format_with_names_use_header {#input_format_with_names_use_header}
 

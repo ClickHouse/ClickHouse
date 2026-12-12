@@ -63,7 +63,7 @@ struct ComparisonCase
 
 DataTypePtr dateTimeUTC()
 {
-    return DB::make_intrusive<DataTypeDateTime>("UTC");
+    return std::make_shared<DataTypeDateTime>("UTC");
 }
 
 }
@@ -131,7 +131,7 @@ TEST(QueryConditionCacheTimeConditions, DateConstantIsIdentityRounded)
 {
     /// Date values are whole days, and every grid step divides a day, so both directions agree,
     /// and the derivation does not even depend on the current time (only the value does).
-    auto date = DB::make_intrusive<DataTypeDate>();
+    auto date = std::make_shared<DataTypeDate>();
     ActionsDAG dag;
     const auto & input = dag.addInput("d", date);
     const auto & constant = addNonDeterministicConstant(dag, date, Field(static_cast<UInt64>(20664))); /// today() - 10
@@ -194,7 +194,7 @@ TEST(QueryConditionCacheTimeConditions, ConjunctionWithDeterministicPart)
     Int64 noon = day_start + day / 2;
     ActionsDAG dag;
     const auto & time_input = dag.addInput("time", dateTimeUTC());
-    const auto & flag_input = dag.addInput("flag", DB::make_intrusive<DataTypeUInt8>());
+    const auto & flag_input = dag.addInput("flag", std::make_shared<DataTypeUInt8>());
     const auto & constant = addNonDeterministicConstant(dag, dateTimeUTC(), Field(static_cast<UInt64>(noon)));
     const auto & comparison = addFunction(dag, "greaterOrEquals", {&time_input, &constant});
     const auto & condition = addFunction(dag, "and", {&comparison, &flag_input});
@@ -219,9 +219,9 @@ TEST(QueryConditionCacheTimeConditions, GridStepFollowsTheInterval)
 TEST(QueryConditionCacheTimeConditions, DateTime64IsRoundedInTicks)
 {
     Int64 noon = day_start + day / 2;
-    auto type = DB::make_intrusive<DataTypeDateTime64>(3, "UTC");
+    auto type = std::make_shared<DataTypeDateTime64>(3, "UTC");
     Field constant = DecimalField<DateTime64>(DateTime64(noon * 1000 + 123), 3);
-    ComparisonCase test("greaterOrEquals", boost::static_pointer_cast<const IDataType>(type), constant);
+    ComparisonCase test("greaterOrEquals", std::static_pointer_cast<const IDataType>(type), constant);
 
     auto weakened = deriveDeterministicTimeCondition(test.condition, TimeConditionRounding::Weaken, 1.0, noon + 10 * day);
     auto strengthened = deriveDeterministicTimeCondition(test.condition, TimeConditionRounding::Strengthen, 1.0, noon + 10 * day);
@@ -243,14 +243,14 @@ TEST(QueryConditionCacheTimeConditions, UnsupportedShapesAreNotDerived)
     }
     {
         /// A non-deterministic constant of a non-temporal type cannot be rounded.
-        ComparisonCase test("greaterOrEquals", DB::make_intrusive<DataTypeUInt64>(), Field(static_cast<UInt64>(noon)));
+        ComparisonCase test("greaterOrEquals", std::make_shared<DataTypeUInt64>(), Field(static_cast<UInt64>(noon)));
         EXPECT_FALSE(deriveDeterministicTimeCondition(test.condition, TimeConditionRounding::Weaken, 1.0, now));
     }
     {
         /// A roundable comparison under a function of unknown monotonicity cannot be used.
         ActionsDAG dag;
         const auto & time_input = dag.addInput("time", dateTimeUTC());
-        const auto & flag_input = dag.addInput("flag", DB::make_intrusive<DataTypeUInt8>());
+        const auto & flag_input = dag.addInput("flag", std::make_shared<DataTypeUInt8>());
         const auto & constant = addNonDeterministicConstant(dag, dateTimeUTC(), Field(static_cast<UInt64>(noon)));
         const auto & comparison = addFunction(dag, "greaterOrEquals", {&time_input, &constant});
         const auto & condition = addFunction(dag, "xor", {&comparison, &flag_input});

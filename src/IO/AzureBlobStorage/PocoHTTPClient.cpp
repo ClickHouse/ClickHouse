@@ -499,9 +499,6 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
             while (true)
             {
                 request_body->nextIfAtEnd();
-                /// The server has answered with an error: the rest of the body is not sent.
-                if (request_body->stoppedByResponse())
-                    break;
 
                 const size_t read = body_stream->Read(reinterpret_cast<uint8_t *>(request_body->position()), request_body->available());
                 if (!read)

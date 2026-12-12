@@ -77,10 +77,10 @@ public:
         {
             DataTypes types
             {
-                make_intrusive<DataTypeNumber<Float64>>(),
-                make_intrusive<DataTypeNumber<Float64>>(),
-                make_intrusive<DataTypeNumber<Float64>>(),
-                make_intrusive<DataTypeNumber<Float64>>(),
+                std::make_shared<DataTypeNumber<Float64>>(),
+                std::make_shared<DataTypeNumber<Float64>>(),
+                std::make_shared<DataTypeNumber<Float64>>(),
+                std::make_shared<DataTypeNumber<Float64>>(),
             };
 
             Strings names
@@ -91,15 +91,15 @@ public:
                 "confidence_interval_high",
             };
 
-            return make_intrusive<DataTypeTuple>(
+            return std::make_shared<DataTypeTuple>(
                 std::move(types),
                 std::move(names)
             );
         }
 
         DataTypes types{
-            make_intrusive<DataTypeNumber<Float64>>(),
-            make_intrusive<DataTypeNumber<Float64>>(),
+            std::make_shared<DataTypeNumber<Float64>>(),
+            std::make_shared<DataTypeNumber<Float64>>(),
         };
 
         Strings names{
@@ -107,7 +107,7 @@ public:
             "p_value",
         };
 
-        return make_intrusive<DataTypeTuple>(std::move(types), std::move(names));
+        return std::make_shared<DataTypeTuple>(std::move(types), std::move(names));
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
@@ -175,9 +175,7 @@ public:
 
         if (need_confidence_interval)
         {
-            auto [ci_low, ci_high] = isNaN(t_statistic)
-                ? std::pair{std::numeric_limits<Float64>::quiet_NaN(), std::numeric_limits<Float64>::quiet_NaN()}
-                : data.getConfidenceIntervals(confidence_level, data.getDegreesOfFreedom(), data.getStandardError());
+            auto [ci_low, ci_high] = data.getConfidenceIntervals(confidence_level, data.getDegreesOfFreedom());
             auto & column_ci_low = assert_cast<ColumnVector<Float64> &>(column_tuple.getColumn(2));
             auto & column_ci_high = assert_cast<ColumnVector<Float64> &>(column_tuple.getColumn(3));
             column_ci_low.getData().push_back(ci_low);

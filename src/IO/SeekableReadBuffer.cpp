@@ -38,8 +38,6 @@ namespace
                 return false;
             }
             setWorkingBuffer(in.buffer(), in.offset());
-            /// `next` sets the position from it after `nextImpl`: without it, the position is at the beginning of the working buffer.
-            nextimpl_working_buffer_offset = in.offset();
             return true;
         }
 

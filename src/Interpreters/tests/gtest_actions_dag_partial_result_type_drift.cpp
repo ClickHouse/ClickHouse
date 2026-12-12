@@ -67,10 +67,10 @@ TEST(ActionsDAGPartialResultTypeDrift, BaseTypeDriftDoesNotAbortHeaderComputatio
     tryRegisterFunctions();
 
     /// Resolved for `Float64` (as `03915_exchange_tables_race` does), header arrives as `Int256`.
-    auto dag = makeDagOverInput("n", make_intrusive<DataTypeFloat64>(), "negate");
+    auto dag = makeDagOverInput("n", std::make_shared<DataTypeFloat64>(), "negate");
     const auto expected_result_type = dag.getOutputs().front()->result_type->getName();
 
-    Block drifted_header = headerWith("n", make_intrusive<DataTypeInt256>());
+    Block drifted_header = headerWith("n", std::make_shared<DataTypeInt256>());
 
     Block result;
     ASSERT_NO_THROW(result = dag.updateHeader(drifted_header));
@@ -98,10 +98,10 @@ TEST(ActionsDAGPartialResultTypeDrift, WrapperOnlyDriftDoesNotAbortHeaderComputa
 {
     tryRegisterFunctions();
 
-    auto dag = makeDagOverInput("s", make_intrusive<DataTypeString>(), "materialize");
+    auto dag = makeDagOverInput("s", std::make_shared<DataTypeString>(), "materialize");
     const auto expected_result_type = dag.getOutputs().front()->result_type->getName();
 
-    Block drifted_header = headerWith("s", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
+    Block drifted_header = headerWith("s", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
 
     Block result;
     ASSERT_NO_THROW(result = dag.updateHeader(drifted_header));
@@ -120,7 +120,7 @@ TEST(ActionsDAGPartialResultTypeDrift, DriftBehindAliasDoesNotAbortHeaderComputa
     tryRegisterFunctions();
 
     ActionsDAG dag;
-    const auto & input = dag.addInput("n", make_intrusive<DataTypeFloat64>());
+    const auto & input = dag.addInput("n", std::make_shared<DataTypeFloat64>());
     const auto & alias = dag.addAlias(input, "n_alias");
     auto function = FunctionFactory::instance().get("negate", getContext().context);
     const auto & function_node = dag.addFunction(function, {&alias}, "negate_result");
@@ -129,7 +129,7 @@ TEST(ActionsDAGPartialResultTypeDrift, DriftBehindAliasDoesNotAbortHeaderComputa
 
     const auto expected_result_type = function_node.result_type->getName();
 
-    Block drifted_header = headerWith("n", make_intrusive<DataTypeInt256>());
+    Block drifted_header = headerWith("n", std::make_shared<DataTypeInt256>());
 
     Block result;
     ASSERT_NO_THROW(result = dag.updateHeader(drifted_header));
@@ -146,7 +146,7 @@ TEST(ActionsDAGPartialResultTypeDrift, DriftBehindArrayJoinDoesNotAbortHeaderCom
     tryRegisterFunctions();
 
     ActionsDAG dag;
-    const auto & input = dag.addInput("a", make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>()));
+    const auto & input = dag.addInput("a", std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>()));
     const auto & array_join = dag.addArrayJoin(input, "a_array_join");
     auto function = FunctionFactory::instance().get("negate", getContext().context);
     const auto & function_node = dag.addFunction(function, {&array_join}, "negate_result");
@@ -155,7 +155,7 @@ TEST(ActionsDAGPartialResultTypeDrift, DriftBehindArrayJoinDoesNotAbortHeaderCom
 
     const auto expected_result_type = function_node.result_type->getName();
 
-    auto drifted_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt256>());
+    auto drifted_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt256>());
     Block drifted_header = headerWith("a", drifted_type);
 
     Block result;
@@ -178,9 +178,9 @@ TEST(ActionsDAGPartialResultTypeDrift, WrapperOnlyDriftFoldsNoValueForOneRowCall
 {
     tryRegisterFunctions();
 
-    auto dag = makeDagOverInput("s", make_intrusive<DataTypeString>(), "isNullable");
+    auto dag = makeDagOverInput("s", std::make_shared<DataTypeString>(), "isNullable");
 
-    auto drifted_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
+    auto drifted_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
     ActionsDAG::IntermediateExecutionResult node_to_column;
     node_to_column[dag.getInputs().front()]
         = ColumnWithTypeAndName{drifted_type->createColumnConstWithDefaultValue(1), drifted_type, "s"};
@@ -207,7 +207,7 @@ TEST(ActionsDAGPartialResultTypeDrift, DriftOnNonInstantiableResultTypeIsSkipped
 
     /// The lambda body is `c`, i.e. it just returns its captured argument.
     ActionsDAG lambda_dag;
-    const auto & captured = lambda_dag.addInput("c", make_intrusive<DataTypeFloat64>());
+    const auto & captured = lambda_dag.addInput("c", std::make_shared<DataTypeFloat64>());
     lambda_dag.getOutputs().clear();
     lambda_dag.getOutputs().push_back(&captured);
 
@@ -216,12 +216,12 @@ TEST(ActionsDAGPartialResultTypeDrift, DriftOnNonInstantiableResultTypeIsSkipped
         ExpressionActionsSettings(getContext().context),
         Names{"c"},
         NamesAndTypesList{},
-        make_intrusive<DataTypeFloat64>(),
+        std::make_shared<DataTypeFloat64>(),
         "c",
         /* allow_constant_folding= */ true);
 
     ActionsDAG dag;
-    const auto & input = dag.addInput("c", make_intrusive<DataTypeFloat64>());
+    const auto & input = dag.addInput("c", std::make_shared<DataTypeFloat64>());
     const auto & capture_node = dag.addFunction(capture, {&input}, "lambda_result");
     dag.getOutputs().clear();
     dag.getOutputs().push_back(&capture_node);
@@ -229,7 +229,7 @@ TEST(ActionsDAGPartialResultTypeDrift, DriftOnNonInstantiableResultTypeIsSkipped
     ASSERT_TRUE(typeid_cast<const DataTypeFunction *>(capture_node.result_type.get()))
         << "this case is only meaningful while a captured lambda's result type is DataTypeFunction";
 
-    Block drifted_header = headerWith("c", make_intrusive<DataTypeInt256>());
+    Block drifted_header = headerWith("c", std::make_shared<DataTypeInt256>());
 
     Block result;
     ASSERT_NO_THROW(result = dag.updateHeader(drifted_header));
@@ -249,8 +249,8 @@ TEST(ActionsDAGPartialResultTypeDrift, DriftInCapturedLambdaUnderArrayMapIsRecov
 
     /// Lambda `x -> x + c`, capturing `c`.
     ActionsDAG lambda_dag;
-    const auto & captured = lambda_dag.addInput("c", make_intrusive<DataTypeFloat64>());
-    const auto & lambda_argument = lambda_dag.addInput("x", make_intrusive<DataTypeFloat64>());
+    const auto & captured = lambda_dag.addInput("c", std::make_shared<DataTypeFloat64>());
+    const auto & lambda_argument = lambda_dag.addInput("x", std::make_shared<DataTypeFloat64>());
     auto plus = FunctionFactory::instance().get("plus", getContext().context);
     const auto & body = lambda_dag.addFunction(plus, {&lambda_argument, &captured}, "body");
     lambda_dag.getOutputs().clear();
@@ -260,23 +260,23 @@ TEST(ActionsDAGPartialResultTypeDrift, DriftInCapturedLambdaUnderArrayMapIsRecov
         std::move(lambda_dag),
         ExpressionActionsSettings(getContext().context),
         Names{"c"},
-        NamesAndTypesList{{"x", make_intrusive<DataTypeFloat64>()}},
-        make_intrusive<DataTypeFloat64>(),
+        NamesAndTypesList{{"x", std::make_shared<DataTypeFloat64>()}},
+        std::make_shared<DataTypeFloat64>(),
         "body",
         /* allow_constant_folding= */ true);
 
-    auto array_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
+    auto array_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
 
     ActionsDAG dag;
     const auto & array_input = dag.addInput("arr", array_type);
-    const auto & captured_input = dag.addInput("c", make_intrusive<DataTypeFloat64>());
+    const auto & captured_input = dag.addInput("c", std::make_shared<DataTypeFloat64>());
     const auto & capture_node = dag.addFunction(capture, {&captured_input}, "lambda");
     auto array_map = FunctionFactory::instance().get("arrayMap", getContext().context);
     const auto & mapped = dag.addFunction(array_map, {&capture_node, &array_input}, "mapped");
     dag.getOutputs().clear();
     dag.getOutputs().push_back(&mapped);
 
-    auto drifted_type = make_intrusive<DataTypeInt256>();
+    auto drifted_type = std::make_shared<DataTypeInt256>();
     Block drifted_header{
         ColumnWithTypeAndName{array_type->createColumn(), array_type, "arr"},
         ColumnWithTypeAndName{drifted_type->createColumn(), drifted_type, "c"}};
@@ -304,14 +304,14 @@ TEST(ActionsDAGPartialResultTypeDrift, DriftBehindArrayJoinFoldsNoValueForOneRow
     tryRegisterFunctions();
 
     ActionsDAG dag;
-    const auto & input = dag.addInput("a", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()));
+    const auto & input = dag.addInput("a", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()));
     const auto & array_join = dag.addArrayJoin(input, "a_array_join");
     auto function = FunctionFactory::instance().get("isNullable", getContext().context);
     const auto & function_node = dag.addFunction(function, {&array_join}, "isNullable_result");
     dag.getOutputs().clear();
     dag.getOutputs().push_back(&function_node);
 
-    auto drifted_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
+    auto drifted_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
     ActionsDAG::IntermediateExecutionResult node_to_column;
     node_to_column[dag.getInputs().front()]
         = ColumnWithTypeAndName{drifted_type->createColumnConstWithDefaultValue(1), drifted_type, "a"};
@@ -341,7 +341,7 @@ TEST(ActionsDAGPartialResultTypeDrift, MatchingTypeStillFoldsConstant)
     ActionsDAG dag;
     const auto & constant = dag.addColumn(
         ColumnConst::create(ColumnVector<Int64>::create(1, 42), 1),
-        make_intrusive<DataTypeInt64>(),
+        std::make_shared<DataTypeInt64>(),
         "c");
     auto function = FunctionFactory::instance().get("negate", getContext().context);
     const auto & function_node = dag.addFunction(function, {&constant}, "negate_result");

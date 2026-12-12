@@ -1,6 +1,5 @@
 #pragma once
 
-#include <DataTypes/DataTypePtr_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/Documentation.h>
 #include <Common/IFactoryWithAliases.h>
@@ -16,6 +15,7 @@ namespace DB
 {
 
 class IDataType;
+using DataTypePtr = std::shared_ptr<const IDataType>;
 
 
 /** Creates a data type by name of data type family and parameters.

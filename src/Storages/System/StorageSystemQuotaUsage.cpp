@@ -56,26 +56,26 @@ ColumnsDescription StorageSystemQuotaUsage::getColumnsDescriptionImpl(bool add_c
 {
     ColumnsDescription description
     {
-        {"quota_name", make_intrusive<DataTypeString>(), "Quota name."},
-        {"quota_key", make_intrusive<DataTypeString>(), "Key value."}
+        {"quota_name", std::make_shared<DataTypeString>(), "Quota name."},
+        {"quota_key", std::make_shared<DataTypeString>(), "Key value."}
     };
 
     if (add_column_is_current)
-        description.add({"is_current", make_intrusive<DataTypeUInt8>(), "Quota usage for current user."});
+        description.add({"is_current", std::make_shared<DataTypeUInt8>(), "Quota usage for current user."});
 
     description.add({
         "start_time",
-        make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()),
+        std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()),
         "Start time for calculating resource consumption."
     });
     description.add({
         "end_time",
-        make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()),
+        std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()),
         "End time for calculating resource consumption."
     });
     description.add({
         "duration",
-        make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt32>()),
+        std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt32>()),
         "Length of the time interval for calculating resource consumption, in seconds."
     });
 
@@ -85,16 +85,16 @@ ColumnsDescription StorageSystemQuotaUsage::getColumnsDescriptionImpl(bool add_c
         String column_name = type_info.name;
         DataTypePtr data_type;
         if (type_info.output_as_float)
-            data_type = make_intrusive<DataTypeFloat64>();
+            data_type = std::make_shared<DataTypeFloat64>();
         else
-            data_type = make_intrusive<DataTypeUInt64>();
-        description.add({column_name, make_intrusive<DataTypeNullable>(data_type), type_info.current_usage_description});
-        description.add({String("max_") + column_name, make_intrusive<DataTypeNullable>(data_type), type_info.max_allowed_usage_description});
+            data_type = std::make_shared<DataTypeUInt64>();
+        description.add({column_name, std::make_shared<DataTypeNullable>(data_type), type_info.current_usage_description});
+        description.add({String("max_") + column_name, std::make_shared<DataTypeNullable>(data_type), type_info.max_allowed_usage_description});
     }
 
-    description.add({"profile_events", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeUInt64>()),
+    description.add({"profile_events", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeUInt64>()),
         "The current consumption of each profile event the quota defines a limit over."});
-    description.add({"max_profile_events", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeUInt64>()),
+    description.add({"max_profile_events", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeUInt64>()),
         "Maximum allowed consumption of each profile event the quota defines a limit over. A value of 0 means the event is only tracked, without a limit."});
 
     return description;

@@ -7,14 +7,7 @@ namespace
 {
 
 struct SqrtName { static constexpr auto name = "sqrt"; };
-
-/// With CFI, the address of the libm `sqrt` is its jump table entry, and a call through it is not recognized as the builtin.
-Float64 sqrtBuiltin(Float64 x)
-{
-    return __builtin_sqrt(x);
-}
-
-using FunctionSqrt = FunctionMathUnary<UnaryFunctionVectorized<SqrtName, sqrtBuiltin, true>>;
+using FunctionSqrt = FunctionMathUnary<UnaryFunctionVectorized<SqrtName, sqrt, true>>;
 
 }
 

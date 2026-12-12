@@ -4,7 +4,6 @@
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTDatabaseOrNone.h>
 #include <Access/Common/AllowedClientHosts.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -57,7 +56,7 @@ public:
     boost::intrusive_ptr<ASTUserNameWithHost> new_name;
     String storage_name;
 
-    VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> authentication_methods;
+    std::vector<boost::intrusive_ptr<ASTAuthenticationData>> authentication_methods;
 
     std::optional<AllowedClientHosts> hosts;
     std::optional<AllowedClientHosts> add_hosts;

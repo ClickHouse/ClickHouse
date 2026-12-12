@@ -6,22 +6,24 @@ tags: ['Seguridad y autenticación']
 keywords: ['SSL', 'Let/`s Encrypt']
 ---
 
-## Pasos a seguir {#steps-to-follow}
+<div id="steps-to-follow">
+  ## Pasos a seguir
+</div>
 
-Los siguientes pasos permiten habilitar SSL en un único servidor de ClickHouse mediante [Let&#39;s Encrypt](https://letsencrypt.org/), una autoridad de certificación (CA) gratuita, automatizada y abierta, diseñada para que cualquiera pueda proteger fácilmente sus sitios web con HTTPS. Al automatizar el proceso de emisión y renovación de certificados, Let&#39;s Encrypt garantiza que los sitios web sigan siendo seguros sin necesidad de intervención manual.
+Los siguientes pasos pueden usarse para habilitar SSL en un único servidor de ClickHouse mediante [Let&#39;s Encrypt](https://letsencrypt.org/), una autoridad de certificación (CA) gratuita, automatizada y abierta, diseñada para facilitar que cualquier persona proteja sus sitios web con HTTPS. Al automatizar el proceso de emisión y renovación de certificados, Let&#39;s Encrypt garantiza que los sitios web sigan siendo seguros sin necesidad de intervención manual.
 
 <Note>
-  En la siguiente guía, se asume que ClickHouse se ha instalado en las ubicaciones estándar del paquete. En todos los ejemplos se utiliza el dominio `clickhouse.example.com`. Sustitúyalo por su propio dominio según corresponda.
+  En esta guía, asumimos que ClickHouse se ha instalado en las ubicaciones de paquetes estándar. Usamos el dominio `product-test-server.clickhouse-dev.com` en todos los ejemplos. Sustituya ese dominio por el suyo según corresponda.
 </Note>
 
-1. Compruebe que dispone de un registro DNS `A` o `AAAA` que apunte a su servidor. Puede verificarlo con la herramienta de Linux `dig.` Por ejemplo, esta es la respuesta para `clickhouse.example.com` si se usa el servidor DNS de Cloudflare `1.1.1.1`:
+1. Verifique que tenga un registro DNS `A` o `AAAA` que apunte a su servidor. Esto puede hacerse con la herramienta de Linux `dig.` Por ejemplo, la respuesta para `product-test-server.clickhouse-dev.com` al usar el servidor DNS de Cloudflare `1.1.1.1`:
 
 <br />
 
 ```bash
-dig @1.1.1.1 clickhouse.example.com
+dig @1.1.1.1 product-test-server.clickhouse-dev.com
 
-; <<>> DiG 9.18.28-0ubuntu0.22.04.1-Ubuntu <<>> @1.1.1.1 clickhouse.example.com
+; <<>> DiG 9.18.28-0ubuntu0.22.04.1-Ubuntu <<>> @1.1.1.1 product-test-server.clickhouse-dev.com
 ; (1 server found)
 ;; global options: +cmd
 ;; Got answer:
@@ -31,10 +33,10 @@ dig @1.1.1.1 clickhouse.example.com
 ;; OPT PSEUDOSECTION:
 ; EDNS: version: 0, flags:; udp: 1232
 ;; QUESTION SECTION:
-;clickhouse.example.com.    IN A
+;product-test-server.clickhouse-dev.com.    IN A
 
 ;; ANSWER SECTION:
-clickhouse.example.com. 300 IN A 203.0.113.9
+product-test-server.clickhouse-dev.com. 300 IN A 34.248.59.9
 
 ;; Query time: 52 msec
 ;; SERVER: 1.1.1.1#53(1.1.1.1) (UDP)
@@ -42,24 +44,28 @@ clickhouse.example.com. 300 IN A 203.0.113.9
 ;; MSG SIZE  rcvd: 83
 ```
 
-Observe la siguiente sección, que confirma la existencia de un registro A.
+Observa la sección siguiente, que confirma la presencia de un registro A.
 
 ```bash
 ;; ANSWER SECTION:
-clickhouse.example.com. 300 IN A 203.0.113.9
+product-test-server.clickhouse-dev.com. 300 IN A 34.248.59.9
 ```
 
-2. Abra el puerto 80 en su servidor. Este puerto se utilizará para la renovación automática de certificados mediante el protocolo ACME con certbot. En AWS, puede hacerlo [modificando el Grupo de Seguridad asociado a la instancia](https://repost.aws/knowledge-center/connect-http-https-ec2).
+2. Abre el puerto 80 en tu servidor. Este puerto se utilizará para la renovación automática de certificados mediante el protocolo ACME con certbot. En AWS, esto se puede lograr [modificando el grupo de seguridad asociado a la instancia](https://repost.aws/knowledge-center/connect-http-https-ec2).
 
 <br />
 
 <div className="ch-image-md">
-  <Frame>
-    ![Configuración del Grupo de Seguridad de AWS con el puerto 80 abierto](/images/knowledgebase/lets-encrypt-ssl/port_80_security_group.webp)
-  </Frame>
+
+<Frame>
+
+![Configuración del grupo de seguridad de AWS que muestra el puerto 80 abierto](/images/knowledgebase/lets-encrypt-ssl/port_80_security_group.webp)
+
+</Frame>
+
 </div>
 
-3. Instale [`certbot`](https://certbot.eff.org/instructions), por ejemplo, con `apt`
+3. Instala [`certbot`](https://certbot.eff.org/instructions), por ejemplo, con `apt`
 
 <br />
 
@@ -82,12 +88,12 @@ How would you like to authenticate with the ACME CA?
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 Select the appropriate number [1-2] then [enter] (press 'c' to cancel): 1
 Please enter the domain name(s) you would like on your certificate (comma and/or
-space separated) (Enter 'c' to cancel): clickhouse.example.com
-Requesting a certificate for clickhouse.example.com
+space separated) (Enter 'c' to cancel): product-test-server.clickhouse-dev.com
+Requesting a certificate for product-test-server.clickhouse-dev.com
 
 Successfully received certificate.
-Certificate is saved at: /etc/letsencrypt/live/clickhouse.example.com/fullchain.pem
-Key is saved at:         /etc/letsencrypt/live/clickhouse.example.com/privkey.pem
+Certificate is saved at: /etc/letsencrypt/live/product-test-server.clickhouse-dev.com/fullchain.pem
+Key is saved at:         /etc/letsencrypt/live/product-test-server.clickhouse-dev.com/privkey.pem
 This certificate expires on 2025-03-12.
 These files will be updated when the certificate renews.
 Certbot has set up a scheduled task to automatically renew this certificate in the background.
@@ -102,10 +108,10 @@ If you like Certbot, please consider supporting our work by:
   No tenemos un servidor web en ejecución en nuestro servidor, así que usa la opción (1), que permite a Certbot usar un servidor web temporal independiente.
 </Note>
 
-Introduce el nombre de dominio completo de tu servidor, por ejemplo `clickhouse.example.com`, cuando se te solicite.
+Introduce el nombre de dominio completo de tu servidor, por ejemplo `product-test-server.clickhouse-dev.com`, cuando se te solicite.
 
 <Note>
-  Let&#39;s Encrypt tiene la política de no emitir certificados para ciertos tipos de dominios, como los dominios generados por proveedores de nube pública (por ejemplo, los dominios de AWS &#42;.compute.amazonaws.com). Estos dominios se consideran infraestructura compartida y se bloquean por motivos de seguridad y prevención de abusos.
+  Let&#39;s Encrypt tiene la política de no emitir certificados para ciertos tipos de dominios, como los dominios generados por proveedores de nube pública (por ejemplo, los dominios de AWS *.compute.amazonaws.com). Estos dominios se consideran infraestructura compartida y se bloquean por motivos de seguridad y prevención de abusos.
 </Note>
 
 5. Copia los certificados al directorio de ClickHouse.
@@ -113,10 +119,10 @@ Introduce el nombre de dominio completo de tu servidor, por ejemplo `clickhouse.
 <br />
 
 ```bash
-echo '* * * * * root cp -u /etc/letsencrypt/live/clickhouse.example.com/*.pem /etc/clickhouse-server/ && chown clickhouse:clickhouse /etc/clickhouse-server/*.pem && chmod 400 /etc/clickhouse-server/*.pem' | sudo tee /etc/cron.d/copy-certificates
+echo '* * * * * root cp -u /etc/letsencrypt/live/product-test-server.clickhouse-dev.com/*.pem /etc/clickhouse-server/ && chown clickhouse:clickhouse /etc/clickhouse-server/*.pem && chmod 400 /etc/clickhouse-server/*.pem' | sudo tee /etc/cron.d/copy-certificates
 ```
 
-Este comando configura una tarea cron para automatizar la gestión de los certificados SSL de Let&#39;s Encrypt para un servidor de ClickHouse. Se ejecuta cada minuto como usuario root y copia los archivos .pem del directorio de Let&#39;s Encrypt al directorio de configuración del servidor de ClickHouse, pero solo si se han actualizado. Después de copiarlos, el script cambia la propiedad de los archivos al usuario y grupo clickhouse, lo que garantiza que el servidor tenga el acceso necesario. También establece permisos seguros de solo lectura (`chmod 400`) en los archivos copiados para mantener una seguridad estricta de los archivos. Esto garantiza que el servidor de ClickHouse siempre tenga acceso a los certificados SSL más recientes sin necesidad de intervención manual, manteniendo la seguridad y minimizando la sobrecarga operativa.
+Este comando configura una tarea cron para automatizar la gestión de los certificados SSL de Let&#39;s Encrypt para un servidor ClickHouse. Se ejecuta cada minuto como usuario root y copia los archivos .pem del directorio de Let&#39;s Encrypt al directorio de configuración del servidor ClickHouse, pero solo si se han actualizado. Después de copiarlos, el script cambia la propiedad de los archivos al usuario y grupo clickhouse, lo que garantiza que el servidor tenga el acceso necesario. También establece permisos seguros de solo lectura (`chmod 400`) en los archivos copiados para mantener una seguridad estricta de los archivos. Esto garantiza que el servidor ClickHouse siempre tenga acceso a los certificados SSL más recientes sin necesidad de intervención manual, manteniendo la seguridad y minimizando la sobrecarga operativa.
 
 6. Configure el uso de estos certificados en clickhouse-server.
 
@@ -145,7 +151,7 @@ sudo clickhouse restart
 <br />
 
 ```bash
-curl https://clickhouse.example.com:8443/
+curl https://product-test-server.clickhouse-dev.com:8443/
 
 Ok.
 ```
@@ -153,23 +159,23 @@ Ok.
 Para que este último paso funcione, es posible que tengas que asegurarte de que el puerto 8443 sea accesible; por ejemplo, incluyéndolo en tu grupo de seguridad de AWS. Como alternativa, si solo quieres acceder a ClickHouse desde el servidor, modifica tu archivo hosts; es decir:
 
 ```bash
-echo "127.0.0.1 clickhouse.example.com" | sudo tee -a /etc/hosts
+echo "127.0.0.1 product-test-server.clickhouse-dev.com" | sudo tee -a /etc/hosts
 ```
 
 <Warning>
-  Si abres conexiones desde direcciones comodín, asegúrate de aplicar al menos una de las siguientes medidas:
+  Si abre conexiones desde direcciones comodín, asegúrese de que se aplique al menos una de las siguientes medidas:
 
-  * el servidor está protegido por un cortafuegos y no es accesible desde redes no confiables;
-  * todos los usuarios están restringidos a un subconjunto de direcciones de red (véase users.xml);
-  * todos los usuarios tienen contraseñas seguras, solo son accesibles las interfaces seguras (TLS) o las conexiones solo se realizan a través de interfaces TLS;
+  * el servidor está protegido por un firewall y no es accesible desde redes no confiables;
+  * todos los usuarios están restringidos a un subconjunto de direcciones de red (consulte users.xml);
+  * todos los usuarios tienen contraseñas seguras, solo son accesibles las interfaces seguras (TLS), o las conexiones se realizan únicamente a través de interfaces TLS.
   * los usuarios sin contraseña tienen acceso de solo lectura.
 
-  Véase también: https://www.shodan.io/search?query=clickhouse
+  Consulte también: https://www.shodan.io/search?query=clickhouse
 
-  El artículo del blog [Building single page applications with ClickHouse](https://clickhouse.com/blog/building-single-page-applications-with-clickhouse-and-http) puede servir de guía para proteger instancias públicas.
+  El blog [Building single page applications with ClickHouse](https://clickhouse.com/blog/building-single-page-applications-with-clickhouse-and-http) puede utilizarse como guía para proteger instancias públicas.
 </Warning>
 
-Lo siguiente también debería funcionar si te conectas desde la máquina local en la que se ejecuta ClickHouse. Para conectarte a través de `clickhouse.example.com`, abre el puerto 9440 en tu:
+Lo siguiente también debería funcionar si se conecta desde la máquina local en la que se está ejecutando ClickHouse. Para conectarse a través de `product-test-server.clickhouse-dev.com`, abra el puerto 9440 en su:
 
 ```bash
 clickhouse client --secure --user default --password <password>

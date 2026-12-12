@@ -99,7 +99,7 @@ public:
             return;
 
         auto * function_node = node->as<FunctionNode>();
-        if (!function_node || !function_node->isAggregationCall() || !names_to_collect.contains(function_node->getFunctionName()))
+        if (!function_node || !function_node->isAggregateFunction() || !names_to_collect.contains(function_node->getFunctionName()))
             return;
 
         if (function_node->getResultType()->isNullable())
@@ -173,7 +173,7 @@ QueryTreeNodePtr createArrayElementFunction(const ContextPtr & context, QueryTre
 
 void replaceWithSumCount(QueryTreeNodePtr & node, const FunctionNodePtr & sum_count_node, ContextPtr context)
 {
-    auto sum_count_result_type = boost::dynamic_pointer_cast<const DataTypeTuple>(sum_count_node->getResultType());
+    auto sum_count_result_type = std::dynamic_pointer_cast<const DataTypeTuple>(sum_count_node->getResultType());
     if (!sum_count_result_type || sum_count_result_type->getElements().size() != 2)
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -377,7 +377,7 @@ void tryFuseQuantiles(QueryTreeNodePtr query_tree_node, ContextPtr context)
             continue;
 
         auto quantiles_node = createResolvedAggregateFunction("quantiles", argument.first.node, mapping.unique_levels);
-        auto result_array_type = boost::dynamic_pointer_cast<const DataTypeArray>(quantiles_node->getResultType());
+        auto result_array_type = std::dynamic_pointer_cast<const DataTypeArray>(quantiles_node->getResultType());
         if (!result_array_type)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Unexpected return type '{}' of function '{}', should be array",

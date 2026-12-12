@@ -37,10 +37,10 @@ public:
 protected:
     DataTypePtr getDataType() const override
     {
-        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
     }
 
-    ColumnPtr getResultColumn(typename ColumnVector<UInt64>::ContainerView data, size_t input_rows_count) const override
+    ColumnPtr getResultColumn(const typename ColumnVector<UInt64>::Container & data, size_t input_rows_count) const override
     {
         auto result_strings_column = ColumnString::create();
         auto result_offsets_column = ColumnArray::ColumnOffsets::create();

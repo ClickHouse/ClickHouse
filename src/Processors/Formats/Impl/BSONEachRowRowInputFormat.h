@@ -40,7 +40,7 @@ namespace DB
  * Other BSON types are not supported.
  * Also, we perform conversion between different integer types
  * (for example, you can insert BSON int32 value into ClickHouse UInt8)
- * Big integers and decimals Int128/UInt128/Int256/UInt256/Int512/UInt512/Decimal128/Decimal256/Decimal512
+ * Big integers and decimals Int128/UInt128/Int256/UInt256/Decimal128/Decimal256
  * can be parsed from BSON Binary value with \x00 binary subtype. In this case
  * we validate that the size of binary data equals the size of expected value.
  *
@@ -75,10 +75,6 @@ private:
     void readTuple(IColumn & column, const DataTypePtr & data_type, BSONType bson_type);
     void readArray(IColumn & column, const DataTypePtr & data_type, BSONType bson_type);
     void readMap(IColumn & column, const DataTypePtr & data_type, BSONType bson_type);
-
-    /// The maximum size of a field name, including its terminator, in a nested document
-    /// that starts at `document_start` and has size `document_size`.
-    size_t nestedNameMaxSize(size_t document_start, size_t document_size) const;
 
     const FormatSettings format_settings;
 

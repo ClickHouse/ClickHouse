@@ -23,9 +23,7 @@ clickhouse_binaries_with_tags = with_long_retention_tags(
 )
 
 # Reports and CIDB are public; only a build in the public repository may write to them.
-is_public_repository = (
-    os.getenv("GITHUB_REPOSITORY", "ClickHouse/ClickHouse") == "ClickHouse/ClickHouse"
-)
+is_public_repository = os.getenv("GITHUB_REPOSITORY") == "ClickHouse/ClickHouse"
 
 workflow = Workflow.Config(
     name="ReleaseBranchCI",

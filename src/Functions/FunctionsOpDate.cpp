@@ -30,18 +30,7 @@ public:
 
     [[nodiscard]] String getName() const override { return name; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
-    {
-        if (arguments.size() != 2)
-            return false;
-
-        ColumnsWithTypeAndName columns;
-        columns.reserve(arguments.size());
-        for (const auto & argument : arguments)
-            columns.emplace_back(nullptr, argument.type, String{});
-        return op->build(columns)->isSuitableForShortCircuitArgumentsExecution(arguments);
-    }
-
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
     /// A String date is parsed by `plus`/`minus`, and its default value, the empty string, is not a valid date.

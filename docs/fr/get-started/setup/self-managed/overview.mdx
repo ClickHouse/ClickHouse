@@ -3,14 +3,10 @@ title: 'Installation autogérée'
 sidebarTitle: 'Vue d''ensemble'
 description: 'Installer ClickHouse sur votre propre infrastructure.'
 doc_type: 'landing-page'
-keywords: ['installation', 'autogéré', 'Linux', 'MacOS', 'Windows', 'Docker', 'Kubernetes']
+keywords: ['installation', 'autogéré', 'Linux', 'MacOS', 'Windows', 'Docker']
 ---
 
 Installez ClickHouse sur l’infrastructure que vous gérez.
-
-<Note>
-  Les binaires Linux pour `amd64` et `aarch64` sont liés statiquement à la bibliothèque C `musl`. Les noms d’hôte sont résolus uniquement à partir de `/etc/hosts` et des serveurs DNS indiqués dans `/etc/resolv.conf` : le Name Service Switch (`/etc/nsswitch.conf`) n’est pas utilisé. Les noms d’hôte fournis uniquement par des modules NSS tels que `sss`, `mdns` ou `ldap` ne peuvent donc pas être résolus.
-</Note>
 
 ## Développement local {#local-development}
 
@@ -53,27 +49,5 @@ Installez ClickHouse Server à partir de paquets ou de binaires pour un déploie
 
   <Card title="Autres distributions Linux" href="/fr/get-started/setup/self-managed/other-linux" icon="linux">
     Installation générique sur Linux via une archive tar.
-  </Card>
-</CardGroup>
-
-## Kubernetes {#kubernetes}
-
-Exécutez des clusters ClickHouse et ClickHouse Keeper sur Kubernetes avec le ClickHouse Operator officiel.
-
-<CardGroup cols={2}>
-  <Card title="ClickHouse Operator" href="/fr/products/kubernetes-operator/overview" icon="/images/kubernetes-logo.svg">
-    Rôle de l’opérateur et façon dont il gère les ressources `ClickHouseCluster` et `KeeperCluster`.
-  </Card>
-
-  <Card title="Helm" href="/fr/products/kubernetes-operator/install/helm" icon="box-archive">
-    Installez l’opérateur à partir du chart Helm officiel.
-  </Card>
-
-  <Card title="kubectl" href="/fr/products/kubernetes-operator/install/kubectl" icon="terminal">
-    Installez l’opérateur à partir des manifestes publiés avec chaque version.
-  </Card>
-
-  <Card title="OLM" href="/fr/products/kubernetes-operator/install/olm" icon="layer-group">
-    Installez l’opérateur avec Operator Lifecycle Manager.
   </Card>
 </CardGroup>

@@ -13,7 +13,7 @@ doc_type: 'reference'
 
 ## 参数 {#parameters}
 
-* P - precision。有效范围：[ 1 : 153 ]。决定该数值可具有的十进制位数 (包括小数部分) 。默认情况下，precision 为 10。
+* P - precision。有效范围：[ 1 : 76 ]。决定该数值可具有的十进制位数 (包括小数部分) 。默认情况下，precision 为 10。
 * S - 标度。有效范围：[ 0 : P ]。决定小数部分可具有的十进制位数。
 
 Decimal(P) 等价于 Decimal(P, 0)。同样，语法 Decimal 等价于 Decimal(10, 0)。
@@ -24,7 +24,6 @@ Decimal(P) 等价于 Decimal(P, 0)。同样，语法 Decimal 等价于 Decimal(1
 * P 在 [ 10 : 18 ] 范围内 - 对应 Decimal64(S)
 * P 在 [ 19 : 38 ] 范围内 - 对应 Decimal128(S)
 * P 在 [ 39 : 76 ] 范围内 - 对应 Decimal256(S)
-* P 在 [ 77 : 153 ] 范围内 - 对应 Decimal512(S)
 
 ## Decimal 值范围 {#decimal-value-ranges}
 
@@ -33,7 +32,6 @@ Decimal(P) 等价于 Decimal(P, 0)。同样，语法 Decimal 等价于 Decimal(1
 * Decimal64(S) - (-1 * 10^(18 - S), 1 * 10^(18 - S))
 * Decimal128(S) - (-1 * 10^(38 - S), 1 * 10^(38 - S))
 * Decimal256(S) - (-1 * 10^(76 - S), 1 * 10^(76 - S))
-* Decimal512(S) - (-1 * 10^(153 - S), 1 * 10^(153 - S))
 
 例如，Decimal32(4) 可表示从 -99999.9999 到 99999.9999 的数值，步长为 0.0001。
 
@@ -41,7 +39,7 @@ Decimal(P) 等价于 Decimal(P, 0)。同样，语法 Decimal 等价于 Decimal(1
 
 在内部，数据以具有相应位宽的普通有符号整数表示。内存中可存储的实际取值范围比上文所述略大一些，只有在从字符串转换时才会检查这些范围。
 
-现代 CPU 不支持 256 位和 512 位整数的算术运算，因此 `Decimal256` 和 `Decimal512` 上的运算是通过模拟实现的，这些类型的运行速度明显慢于 `Decimal32` 和 `Decimal64`。128 位算术运算通常只得到部分支持 (带进位的加法、结果为 128 位的 64 位数乘法) ，因此 `Decimal128` 虽然比 `Decimal64` 慢，但差距并不大。
+由于现代 CPU 不原生支持 128 位和 256 位整数，因此 Decimal128 和 Decimal256 上的运算是通过模拟实现的。因此，Decimal128 和 Decimal256 的运行速度明显慢于 Decimal32/Decimal64。
 
 ## 运算与结果类型 {#operations-and-result-type}
 
@@ -51,7 +49,6 @@ Decimal 上的二元运算会得到更宽的结果类型 (与参数顺序无关)
 * `Decimal128(S1) <op> Decimal32(S2) -> Decimal128(S)`
 * `Decimal128(S1) <op> Decimal64(S2) -> Decimal128(S)`
 * `Decimal256(S1) <op> Decimal<32|64|128>(S2) -> Decimal256(S)`
-* `Decimal512(S1) <op> Decimal<32|64|128|256>(S2) -> Decimal512(S)`
 
 标度规则：
 
@@ -61,7 +58,7 @@ Decimal 上的二元运算会得到更宽的结果类型 (与参数顺序无关)
 
 对于 Decimal 与整数之间的类似运算，结果为与 Decimal 参数大小相同的 Decimal。
 
-Decimal 与 Float32/Float64 之间的运算未定义。如果需要进行这类运算，可以使用 toDecimal32、toDecimal64、toDecimal128、toDecimal256、toDecimal512 或 toFloat32、toFloat64 内置函数，显式地将其中一个参数转换类型。请注意，结果会损失precision，而且类型转换的计算开销较高。
+Decimal 与 Float32/Float64 之间的运算未定义。如果需要进行这类运算，可以使用 toDecimal32、toDecimal64、toDecimal128 或 toFloat32、toFloat64 内置函数，显式地将其中一个参数转换类型。请注意，结果会损失精度，而且类型转换的计算开销较高。
 
 某些针对 Decimal 的函数会返回 Float64 类型的结果 (例如 var 或 stddev) 。中间计算仍可能在 Decimal 中进行，这可能导致对于相同的值，Float64 输入与 Decimal 输入得到不同的结果。
 
@@ -70,7 +67,7 @@ Decimal 与 Float32/Float64 之间的运算未定义。如果需要进行这类�
 在 Decimal 计算过程中，可能会发生整数溢出。小数部分超出的位数会被直接截去 (不做四舍五入) 。整数部分位数超出则会导致异常。
 
 <Warning>
-  对于 Decimal128、Decimal256 和 Decimal512，乘法和除法运算，以及为将加法或减法的操作数统一到公共标度而进行的乘法运算，均不会进行溢出检查：此时会返回错误结果，且不会抛出异常。相同标度的操作数之间的加法和减法则会进行溢出检查。
+  Decimal128 和 Decimal256 尚未实现溢出检查。发生溢出时会返回错误结果，不会抛出异常。
 </Warning>
 
 ```sql

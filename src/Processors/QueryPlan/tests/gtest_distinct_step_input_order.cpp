@@ -27,7 +27,7 @@ namespace
 
 SharedHeader makeHeader()
 {
-    auto type = DB::make_intrusive<DataTypeUInt64>();
+    auto type = std::make_shared<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, "k")}));
 }
 

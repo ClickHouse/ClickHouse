@@ -70,11 +70,9 @@ Os motores de tabela experimentais `PaimonS3` e `PaimonAzure` podem ser habilita
 
 O ClickHouse Cloud oferece suporte a HTTPS, interfaces nativas e ao [MySQL wire protocol](/pt-BR/concepts/features/interfaces/mysql). Em breve, haverá suporte a mais interfaces, como Postgres.
 
-### Dicionários {#dictionaries}
+### Dictionaries {#dictionaries}
 
-Dicionários são uma forma popular de acelerar buscas no ClickHouse. Atualmente, o ClickHouse Cloud oferece suporte a dicionários do PostgreSQL, MySQL, servidores ClickHouse remotos e locais, Redis, MongoDB e fontes HTTP.
-
-Ao criar um dicionário que lê dados de uma tabela do ClickHouse, inclua o nome de usuário e a senha de um usuário dedicado na cláusula `SOURCE`. Esse usuário precisa ter permissão `SELECT` na tabela de origem. Consulte o [exemplo de fonte de dicionário do ClickHouse](/pt-BR/reference/statements/create/dictionary/sources/clickhouse).
+Dictionaries são uma forma popular de acelerar buscas no ClickHouse. Atualmente, o ClickHouse Cloud oferece suporte a Dictionaries do PostgreSQL, MySQL, servidores ClickHouse remotos e locais, Redis, MongoDB e fontes HTTP.
 
 ### Consultas federadas {#federated-queries}
 
@@ -117,9 +115,7 @@ Os recursos experimentais são desativados nos serviços do ClickHouse Cloud par
 
 ### Coleções nomeadas {#named-collections}
 
-[Coleções nomeadas](/pt-BR/concepts/features/configuration/server-config/named-collections) criadas por DDL estão em prévia privada no ClickHouse Cloud. Entre em contato com o Suporte para habilitá-las no seu serviço. Coleções nomeadas definidas em arquivos de configuração não estão disponíveis porque os usuários não podem modificar os arquivos de configuração do servidor no ClickHouse Cloud.
-
-Os backups ainda não oferecem suporte a coleções nomeadas; por isso, a restauração de um backup com tabelas ou dicionários que as utilizem falhará. Para verificar se o seu serviço usa coleções nomeadas, execute `SELECT name FROM system.named_collections` com um usuário que consiga ver todas as coleções nomeadas (por exemplo, um administrador). Se a consulta retornar alguma linha, entre em contato com o Suporte antes de restaurar um backup. Um resultado vazio não é conclusivo se privilégios `SHOW NAMED COLLECTIONS` com escopo restrito ocultarem uma ou mais coleções. Isso será resolvido no ClickHouse 26.12.
+[Coleções nomeadas](/pt-BR/concepts/features/configuration/server-config/named-collections) criadas por DDL podem ser habilitadas em determinados serviços do ClickHouse Cloud. Entre em contato com o Suporte para confirmar a disponibilidade. Coleções nomeadas definidas em arquivos de configuração não estão disponíveis porque os usuários não podem modificar os arquivos de configuração do servidor no ClickHouse Cloud.
 
 ## Padrões operacionais e considerações {#operational-defaults-and-considerations}
 

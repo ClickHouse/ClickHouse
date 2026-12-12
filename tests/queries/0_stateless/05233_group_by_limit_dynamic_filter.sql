@@ -2,9 +2,6 @@
 -- no-parallel-replicas: the top-K heap needs `LimitStep` directly above `AggregatingStep` in a
 -- single-stage plan, and the dynamic filter links the aggregation to the local reading step.
 
--- Disable force_primary_key_reverse_order: the reference pins granule skipping by the primary key, which depends on the sorting key direction
-SET force_primary_key_reverse_order = 0;
-
 -- `GROUP BY key [ORDER BY key] LIMIT n` publishes the boundary of the aggregation's top-K heap to
 -- the `MergeTree` reading step (`enable_group_by_top_k_dynamic_filtering`): rows whose key lies
 -- beyond the boundary are dropped by a PREWHERE before the other columns are read, and granules
@@ -38,10 +35,8 @@ DROP TABLE IF EXISTS ref_b;
 DROP TABLE IF EXISTS ref_ab;
 DROP TABLE IF EXISTS ref_n;
 
--- The implicit minmax index on `b` would make `ORDER BY b, a LIMIT` take the skip-index top-K path
--- instead of skipping granules by the primary key.
 CREATE TABLE t_gb_dyn (a UInt32, b UInt32, s String, n Nullable(UInt32))
-ENGINE = MergeTree ORDER BY (a, b) SETTINGS index_granularity = 128, add_minmax_index_for_numeric_columns = 0;
+ENGINE = MergeTree ORDER BY (a, b) SETTINGS index_granularity = 128;
 
 -- One part: 100 values of `a` with 1000 rows each, so a value of `a` spans about 8 granules,
 -- and `b` restarts from 0 inside every `a`.

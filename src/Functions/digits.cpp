@@ -1,4 +1,3 @@
-#include <base/arithmeticOverflow.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
@@ -16,7 +15,6 @@
 
 #include <limits>
 #include <optional>
-#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -144,17 +142,16 @@ public:
              "Int8/Int16/Int32/Int64/UInt8/UInt16/UInt32/UInt64"}};
         validateFunctionArguments(*this, args_without_nullable, mandatory_args, optional_args);
 
-        DataTypePtr result = make_intrusive<DataTypeUInt64>();
+        DataTypePtr result = std::make_shared<DataTypeUInt64>();
         if (has_nullable)
             return makeNullable(result);
         return result;
     }
 
-    [[nodiscard]] NO_SANITIZE_UNSIGNED_OVERFLOW
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         if (arguments[0].column->onlyNull())
-            return makeNullable(make_intrusive<DataTypeUInt64>())->createColumnConstWithDefaultValue(input_rows_count);
+            return makeNullable(std::make_shared<DataTypeUInt64>())->createColumnConstWithDefaultValue(input_rows_count);
 
         auto combined_null_map = ColumnUInt8::create(input_rows_count, static_cast<UInt8>(0));
         auto & null_map_data = combined_null_map->getData();
@@ -203,7 +200,7 @@ public:
                         T num = data[i];
                         UInt64 magnitude = 0;
                         if constexpr (std::is_signed_v<T>)
-                            magnitude = num < 0 ? common::negateIgnoreOverflow(static_cast<UInt64>(num)) : static_cast<UInt64>(num);
+                            magnitude = num < 0 ? -static_cast<UInt64>(num) : static_cast<UInt64>(num);
                         else
                             magnitude = static_cast<UInt64>(num);
                         Int64 offset = getClampedInt64(*offset_column, i);

@@ -245,7 +245,7 @@ public:
     explicit GroupArraySorted(
         const DataTypePtr & data_type_, const Array & parameters_, UInt64 max_elements_)
         : IAggregateFunctionDataHelper<Data, GroupArraySorted<Data, T>>(
-            {data_type_}, parameters_, make_intrusive<DataTypeArray>(data_type_))
+            {data_type_}, parameters_, std::make_shared<DataTypeArray>(data_type_))
         , max_elements(max_elements_)
         , serialization(data_type_->getDefaultSerialization())
     {
@@ -295,7 +295,7 @@ public:
                 else
                 {
                     writeBinary(true, buf);
-                    serialization->serializeBinary(element, buf, getDefaultFormatSettings());
+                    serialization->serializeBinary(element, buf, {});
                 }
             }
         }
@@ -331,7 +331,7 @@ public:
                 bool has_value = false;
                 readBinary(has_value, buf);
                 if (has_value)
-                    serialization->deserializeBinary(element, buf, getDefaultFormatSettings());
+                    serialization->deserializeBinary(element, buf, {});
             }
         }
         else

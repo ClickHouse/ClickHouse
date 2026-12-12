@@ -49,7 +49,7 @@ public:
         const ColumnArray & col_arr = checkAndGetColumn<ColumnArray>(*col);
 
         const IColumn & arr_data = col_arr.getData();
-        ColumnArray::OffsetsView arr_offsets = col_arr.getOffsets();
+        const ColumnArray::Offsets & arr_offsets = col_arr.getOffsets();
 
         ColumnPtr col_res;
         if (input_rows_count == 0)
@@ -98,7 +98,7 @@ private:
     template <typename T>
     bool executeNumber(
         const IColumn & arr_data,
-        ColumnArray::OffsetsView arr_offsets,
+        const ColumnArray::Offsets & arr_offsets,
         Float64 min_percentile,
         Float64 max_percentile,
         Float64 k,
@@ -108,7 +108,7 @@ private:
         if (!src_data_concrete)
             return false;
 
-        PaddedSpan<const T> src_vec = src_data_concrete->getData();
+        const PaddedPODArray<T> & src_vec = src_data_concrete->getData();
 
         auto outliers = ColumnFloat64::create();
         auto & outlier_data = outliers->getData();

@@ -1,6 +1,5 @@
-#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/Serializations/SerializationInfo.h>
+#include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -47,14 +46,12 @@ namespace FailPoints
 namespace
 {
 
-/// Whether the virtual column of a text index can be read from the index in the part (direct read).
-bool canReadTextIndexVirtualColumnInPart(
+bool hasMaterializedTextIndex(
     const StorageSnapshotPtr & storage_snapshot,
-    const IndexReadTasks & index_read_tasks,
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     const String & virtual_column_name)
 {
-    if (index_read_tasks.empty() || storage_snapshot->metadata->virtuals.empty())
+    if (storage_snapshot->metadata->virtuals.empty())
         return false;
 
     const auto * virtual_column = storage_snapshot->metadata->virtuals.tryGetDescription(virtual_column_name, VirtualsKind::All, VirtualsMaterializationPlace::Reader);
@@ -62,11 +59,15 @@ bool canReadTextIndexVirtualColumnInPart(
         return false;
 
     /// Name of the text index is embedded as a comment to the virtual column.
-    auto it = index_read_tasks.find(virtual_column->comment);
-    if (it == index_read_tasks.end())
-        return false;
+    const auto & text_index_name = virtual_column->comment;
+    for (const auto & index_desc : storage_snapshot->metadata->getSecondaryIndices())
+    {
+        if (index_desc.type == "text" && index_desc.name == text_index_name)
+            if (const auto * loaded_part = dynamic_cast<const LoadedMergeTreeDataPartInfoForReader *>(&data_part_info_for_reader))
+                return loaded_part->getDataPart()->hasSecondaryIndex(index_desc.name, storage_snapshot->metadata);
+    }
 
-    return canReadTextIndexInPart(*it->second.index.index, data_part_info_for_reader);
+    return false;
 }
 
 /// Columns absent in part may depend on other absent columns so we are
@@ -77,7 +78,6 @@ bool injectRequiredColumnsRecursively(
     const StorageSnapshotPtr & storage_snapshot,
     const AlterConversionsPtr & alter_conversions,
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
-    const IndexReadTasks & index_read_tasks,
     const GetColumnsOptions & options,
     Names & columns,
     NameSet & required_columns,
@@ -100,11 +100,6 @@ bool injectRequiredColumnsRecursively(
     };
 
     auto column_in_storage = storage_snapshot->tryGetColumn(options, column_name);
-
-    bool share_nested = true;
-    if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(&storage_snapshot->storage))
-        share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
-
     if (column_in_storage)
     {
         auto column_name_in_part = column_in_storage->getNameInStorage();
@@ -112,6 +107,10 @@ bool injectRequiredColumnsRecursively(
             column_name_in_part = alter_conversions->getColumnOldName(column_name_in_part);
 
         auto column_in_part = data_part_info_for_reader.getColumnsDescription().tryGetPhysical(column_name_in_part);
+
+        bool share_nested = true;
+        if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(&storage_snapshot->storage))
+            share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 
         if (column_in_part
             /// If the column was dropped by a pending mutation that hasn't been applied yet,
@@ -136,24 +135,12 @@ bool injectRequiredColumnsRecursively(
             return true;
         }
         else if (isTextIndexVirtualColumn(column_name_in_part)
-            && canReadTextIndexVirtualColumnInPart(storage_snapshot, index_read_tasks, data_part_info_for_reader, column_name_in_part))
+            && hasMaterializedTextIndex(storage_snapshot, data_part_info_for_reader, column_name_in_part)
+            && canReadTextIndexInPart(alter_conversions))
         {
             /// If there is a materialized text index in the part, use the virtual column directly.
             add_column(column_name);
             return true;
-        }
-        else if (const auto * missing = data_part_info_for_reader.getSerializationInfos().getMissingColumnInfo(column_name_in_part);
-            missing && !missing->type_name.empty()
-            && !(alter_conversions
-                 && (alter_conversions->isColumnDropped(column_name_in_part, share_nested)
-                     || alter_conversions->isColumnDropped(column_in_storage->getNameInStorage(), share_nested))))
-        {
-            /// Filled by the reader from the marker, which is not a physical column; a subcolumn the marker type lacks is extracted from
-            /// the converted parent. A wide-part `Nested` leaf ignores the marker, so the inputs of its current default are still read.
-            if (isSubcolumnMissingFromMarkerType(data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName()))
-                add_column(column_in_storage->getNameInStorage());
-            else
-                add_column(column_name);
         }
     }
 
@@ -169,13 +156,7 @@ bool injectRequiredColumnsRecursively(
 
     ASTPtr default_expression = column_default.has_value() ? column_default->expression : nullptr;
     if (!default_expression)
-    {
-        /// A `Nested` member the part lacks is read as arrays of the sizes its stored siblings share.
-        if (column_in_storage && !column_in_storage->isSubcolumn() && share_nested && isArray(column_in_storage->type)
-            && Nested::extractTableName(column_in_storage->name) != column_in_storage->name)
-            add_column(column_name);
         return false;
-    }
 
     /// collect identifiers required for evaluation
     IdentifierNameSet identifiers;
@@ -184,7 +165,7 @@ bool injectRequiredColumnsRecursively(
     bool result = false;
     for (const auto & identifier : identifiers)
         result |= injectRequiredColumnsRecursively(
-            identifier, storage_snapshot, alter_conversions, data_part_info_for_reader, index_read_tasks,
+            identifier, storage_snapshot, alter_conversions, data_part_info_for_reader,
             options, columns, required_columns, injected_columns);
 
     return result;
@@ -192,30 +173,10 @@ bool injectRequiredColumnsRecursively(
 
 }
 
-bool canReadTextIndexInPart(const IMergeTreeIndex & index, const IMergeTreeDataPartInfoForReader & part_info)
+bool canReadTextIndexInPart(const AlterConversionsPtr & alter_conversions)
 {
-    /// The index may be not materialized in this part (e.g. after `ALTER TABLE ADD INDEX`), or its files
-    /// may be present on disk but absent from the checksums (e.g. left behind by a mutation). In both
-    /// cases there is nothing to read from, and the virtual columns have to be computed from the column data.
-    ///
-    /// This must be the same check as the one in the index readers (`getDeserializedFormat`), and not
-    /// `IMergeTreeDataPart::hasSecondaryIndex`, which also accepts index files that are not in the checksums.
-    if (!index.getDeserializedFormat(part_info, index.getFileName()))
-        return false;
-
     /// Patches are joined by the keys read in the first step, which the text index reader cannot read.
-    auto alter_conversions = part_info.isProjectionPart() ? nullptr : part_info.getAlterConversions();
     return !alter_conversions || !alter_conversions->hasPatches();
-}
-
-bool isSubcolumnMissingFromMarkerType(
-    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader, const String & name_in_part, const String & subcolumn_name)
-{
-    if (subcolumn_name.empty())
-        return false;
-    const auto * missing = data_part_info_for_reader.getSerializationInfos().getMissingColumnInfo(name_in_part);
-    return missing && !missing->type_name.empty()
-        && !DataTypeFactory::instance().get(missing->type_name)->tryGetSubcolumnType(subcolumn_name);
 }
 
 /** If some of the requested columns are not in the part,
@@ -226,7 +187,6 @@ bool isSubcolumnMissingFromMarkerType(
 NameSet injectRequiredColumns(
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     const StorageSnapshotPtr & storage_snapshot,
-    const IndexReadTasks & index_read_tasks,
     bool with_subcolumns,
     Names & columns)
 {
@@ -256,7 +216,6 @@ NameSet injectRequiredColumns(
             storage_snapshot,
             alter_conversions,
             data_part_info_for_reader,
-            index_read_tasks,
             options,
             columns,
             required_columns,
@@ -554,13 +513,6 @@ void addPatchPartsColumns(
     }
 }
 
-GetColumnsOptions getReadTaskColumnsOptions(bool with_subcolumns)
-{
-    return GetColumnsOptions(GetColumnsOptions::All)
-        .withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader)
-        .withSubcolumns(with_subcolumns);
-}
-
 MergeTreeReadTaskColumns getReadTaskColumns(
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     const StorageSnapshotPtr & storage_snapshot,
@@ -578,9 +530,11 @@ MergeTreeReadTaskColumns getReadTaskColumns(
     Names column_to_read_after_prewhere = required_columns;
 
     /// Inject columns required for defaults evaluation
-    injectRequiredColumns(data_part_info_for_reader, storage_snapshot, index_read_tasks, with_subcolumns, column_to_read_after_prewhere);
+    injectRequiredColumns(data_part_info_for_reader, storage_snapshot, with_subcolumns, column_to_read_after_prewhere);
 
-    const auto options = getReadTaskColumnsOptions(with_subcolumns);
+    auto options = GetColumnsOptions(GetColumnsOptions::All)
+        .withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader)
+        .withSubcolumns(with_subcolumns);
 
     auto add_step = [&](const PrewhereExprStep & step)
     {
@@ -613,7 +567,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
         {
             injectRequiredColumns(
                 data_part_info_for_reader, storage_snapshot,
-                index_read_tasks, with_subcolumns, step_column_names);
+                with_subcolumns, step_column_names);
         }
 
         /// More columns could have been added, filter them as well by the list of columns from previous steps.

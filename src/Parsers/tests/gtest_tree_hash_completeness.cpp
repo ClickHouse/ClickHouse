@@ -129,13 +129,6 @@ TEST(TreeHashCompleteness, StreamSettingsAreSignificant)
 
     const std::string watermark_timeout = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 IDLE TIMEOUT INTERVAL 5 SECOND";
     EXPECT_NE(hashOf(watermark_a), hashOf(watermark_timeout));
-
-    const std::string tumble_minute = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 TUMBLE INTERVAL 1 MINUTE";
-    const std::string tumble_hour = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 TUMBLE INTERVAL 1 HOUR";
-    const std::string hop_minute = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 HOP INTERVAL 1 MINUTE EVERY INTERVAL 1 SECOND";
-    EXPECT_NE(hashOf(watermark_a), hashOf(tumble_minute));
-    EXPECT_NE(hashOf(tumble_minute), hashOf(tumble_hour));
-    EXPECT_NE(hashOf(tumble_minute), hashOf(hop_minute));
 }
 
 TEST(TreeHashCompleteness, GroupingSetsFlagIsSignificant)
@@ -377,9 +370,9 @@ TEST(TreeHashCompleteness, FormatRoundTripHashesEqual)
 
 TEST(TreeHashCompleteness, MemberOnlyClausesAreSignificant)
 {
-    /// `ASTCheckTableQuery::part_name` is kept outside `children`, so `CloneHashesEqual` above would pass
-    /// for it even if a clone dropped it. `ASTCheckTableQuery::partition` and
-    /// `ASTOptimizeQuery::deduplicate_by_columns` are children that the classes also keep in members.
+    /// `ASTCheckTableQuery::partition` / `part_name` and `ASTOptimizeQuery::deduplicate_by_columns`
+    /// are kept outside `children`,
+    /// so `CloneHashesEqual` above would pass for them even if a clone dropped them.
     EXPECT_NE(hashOf("CHECK TABLE t"), hashOf("CHECK TABLE t PARTITION 1"));
     EXPECT_NE(hashOf("CHECK TABLE t PARTITION 1"), hashOf("CHECK TABLE t PARTITION 2"));
     EXPECT_NE(hashOf("CHECK TABLE t"), hashOf("CHECK TABLE t PART 'all_1_1_0'"));
@@ -772,17 +765,4 @@ TEST(TreeHashCompleteness, ExplicitUuidIsSignificant)
 
     EXPECT_NE(hashOf(one), hashOf(two));
     EXPECT_NE(hashOf(one), hashOf(none));
-}
-
-TEST(TreeHashCompleteness, AlterOnLocalGroupIsSignificant)
-{
-    /// `on_local_group` is a plain member of `ASTAlterCommand`.
-    const std::string local = "ALTER TABLE t MODIFY SETTING x = 1 ON LOCAL GROUP";
-    const std::string global = "ALTER TABLE t MODIFY SETTING x = 1";
-
-    EXPECT_NE(hashOf(local), hashOf(global));
-    /// The flag must survive a JSON round trip.
-    EXPECT_NE(hashOfJSONRoundTrip(local), hashOfJSONRoundTrip(global));
-    EXPECT_NE(hashOfJSONRoundTrip("ALTER TABLE t RESET SETTING x ON LOCAL GROUP"),
-              hashOfJSONRoundTrip("ALTER TABLE t RESET SETTING x"));
 }

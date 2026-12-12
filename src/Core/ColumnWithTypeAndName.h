@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
-#include <DataTypes/DataTypePtr_fwd.h>
 #include <base/types.h>
 
 #include <memory>
@@ -10,6 +9,7 @@ namespace DB
 {
 
 class IDataType;
+using DataTypePtr = std::shared_ptr<const IDataType>;
 class WriteBuffer;
 
 

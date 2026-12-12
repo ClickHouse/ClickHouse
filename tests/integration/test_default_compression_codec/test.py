@@ -82,15 +82,13 @@ CODECS_MAPPING = {
 
 
 def test_default_codec_single(start_cluster):
-    # Adaptive codec selection is off because the test reads the codec of the first block after a merge.
     for i, node in enumerate([node1, node2]):
         node.query(
             """
         CREATE TABLE compression_table (
             key UInt64,
             data1 String CODEC(Default)
-        ) ENGINE = ReplicatedMergeTree('/t', '{}') ORDER BY tuple() PARTITION BY key
-        SETTINGS enable_adaptive_codec_selection = 0, add_minmax_index_for_numeric_columns = 0;
+        ) ENGINE = ReplicatedMergeTree('/t', '{}') ORDER BY tuple() PARTITION BY key;
         """.format(
                 i
             )
@@ -255,9 +253,7 @@ def test_default_codec_multiple(start_cluster):
         CREATE TABLE compression_table_multiple (
             key UInt64,
             data1 String CODEC(NONE, Default)
-        ) ENGINE = ReplicatedMergeTree('/d', '{}') ORDER BY tuple() PARTITION BY key
-        -- See the comment in `test_default_codec_single`.
-        SETTINGS add_minmax_index_for_numeric_columns = 0;
+        ) ENGINE = ReplicatedMergeTree('/d', '{}') ORDER BY tuple() PARTITION BY key;
         """.format(
                 i
             ),

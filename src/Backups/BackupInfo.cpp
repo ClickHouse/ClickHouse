@@ -495,9 +495,15 @@ NamedCollectionPtr BackupInfo::getNamedCollection(ContextPtr context) const
         return frozen_named_collection;
     }
 
-    auto collection = NamedCollectionFactory::instance().tryGet(id_arg, context);
+    /// Load named collections (both from config and SQL-defined)
+    NamedCollectionFactory::instance().loadIfNot();
+
+    auto collection = NamedCollectionFactory::instance().tryGet(id_arg);
     if (!collection)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "There is no named collection `{}`", id_arg);
+
+    /// Check access rights for the named collection
+    context->checkAccess(AccessType::NAMED_COLLECTION, id_arg);
 
     /// Apply key-value overrides from the query (e.g., url='...', blob_path='...')
     if (!kv_args.empty())

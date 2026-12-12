@@ -6,14 +6,11 @@
 -- saves more than shipping the keys costs. Hence `max_threads` is pinned rather than left to the randomizer.
 -- The shipped keys are priced with ZSTD(3), so the table pins that codec too: CI randomizes the default codec,
 -- and an LZ4 part prices the read at about twice the shipped bytes, which makes the cost model apply.
--- The granularity is pinned for the same reason: CI randomizes `index_granularity` down to 1, and a compact part
--- compresses every granule separately. With 30 rows or fewer in a granule the part is about four times larger
--- or more, which prices the read at more than twice the shipped bytes as well.
 
 DROP TABLE IF EXISTS t_autopr_rejected_by_cost_model;
 
 CREATE TABLE t_autopr_rejected_by_cost_model (key UInt64) ENGINE = MergeTree ORDER BY key
-SETTINGS default_compression_codec = 'ZSTD(3)', index_granularity = 8192;
+SETTINGS default_compression_codec = 'ZSTD(3)';
 
 INSERT INTO t_autopr_rejected_by_cost_model SELECT number FROM numbers(100000);
 
