@@ -86,6 +86,7 @@ namespace ProfileEvents
     extern const Event ParquetColumnsFilterExpression;
     extern const Event ParquetReadPages;
     extern const Event ParquetPrunedPages;
+    extern const Event ParquetTopKPrunedPages;
     extern const Event ParquetColumnChunksPagesLocatedFromHeaders;
     extern const Event ParquetRowsDecodedAsDictionaryIndexes;
     extern const Event ParquetFooterReadMicroseconds;
@@ -685,11 +686,12 @@ void Reader::getHyperrectangleForRowGroup(size_t row_group_idx, Hyperrectangle &
 }
 
 static std::optional<Range> decodeExactStatisticsRange(
-    const Reader::PrimitiveColumnInfo & column_info, const parq::Statistics & statistics, const IDataType & output_block_type)
+    const Reader::PrimitiveColumnInfo & column_info, const std::string & min_value, const std::string & max_value,
+    const IDataType & output_block_type)
 {
     Range range = Range::createWholeUniverse();
-    column_info.decoder.decodeField(statistics.min_value, /*is_max=*/ false, *column_info.decoded_type, output_block_type, range.left);
-    column_info.decoder.decodeField(statistics.max_value, /*is_max=*/ true, *column_info.decoded_type, output_block_type, range.right);
+    column_info.decoder.decodeField(min_value, /*is_max=*/ false, *column_info.decoded_type, output_block_type, range.left);
+    column_info.decoder.decodeField(max_value, /*is_max=*/ true, *column_info.decoded_type, output_block_type, range.right);
 
     /// One unusable bound (`nan`, rescale overflow, sign mismatch) voids the other: the value behind it
     /// lands anywhere after `castColumn`, so the other bound no longer encloses what the query sees.
@@ -752,7 +754,8 @@ std::optional<Range> Reader::getTopKSortColumnRange(size_t row_group_idx) const
         if (WhichDataType(removeNullable(removeLowCardinality(output_block_type_ptr))).isUUID())
             return std::nullopt;
 
-        auto range = decodeExactStatisticsRange(column_info, column_meta.statistics, *output_block_type_ptr);
+        auto range = decodeExactStatisticsRange(
+            column_info, column_meta.statistics.min_value, column_meta.statistics.max_value, *output_block_type_ptr);
         if (!range)
             return std::nullopt;
 
@@ -952,7 +955,7 @@ std::optional<Chunk> Reader::readMinMaxFromStatistics(const std::optional<Unorde
             try
             {
                 /// Both bounds must be exactly representable in the output type, so the conversion moves no value across them.
-                auto range = decodeExactStatisticsRange(column_info, statistics, output_type);
+                auto range = decodeExactStatisticsRange(column_info, statistics.min_value, statistics.max_value, output_type);
                 if (!range)
                     return std::nullopt;
                 if (accurateLess(range->right, range->left))
@@ -1437,6 +1440,16 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
                                 && filterRejectsEmptyString(prewhere->prewhere_actions, prewhere->prewhere_column_name, column_name))
                             || (filter_dag && filterRejectsEmptyString(*filter_dag, column_name));
                     }
+                }
+
+                /// Page bounds do not enclose the rows in the sort order for `String` (truncated), floats (`nan`) and `UUID` (bytewise).
+                if (top_k_primitive_idx.has_value() && options.format.parquet.page_filter_push_down
+                    && format_filter_info->top_k_filter->filter_rows)
+                {
+                    const DataTypePtr & type
+                        = extended_sample_block_data_types.at(primitive_columns[*top_k_primitive_idx].idx_in_output_block);
+                    const WhichDataType which(removeNullable(removeLowCardinality(type)));
+                    top_k_page_skip = !hasTypeThatCanContainFloat(type) && !which.isUUID() && !which.isStringOrFixedString();
                 }
             }
         }
@@ -2060,7 +2073,8 @@ void Reader::initializePrefetches()
                 column.locate_pages_from_headers = true;
 
             /// Column index.
-            column.use_column_index = !primitive_columns[column_idx].column_index_conditions.empty()
+            const bool top_k_pages = top_k_page_skip && column_idx == *top_k_primitive_idx;
+            column.use_column_index = (!primitive_columns[column_idx].column_index_conditions.empty() || top_k_pages)
                 && (column.offset_index_prefetch || !column.offset_index.page_locations.empty())
                 && column.meta->__isset.column_index_offset && column.meta->__isset.column_index_length;
             if (column.use_column_index)
@@ -2072,10 +2086,12 @@ void Reader::initializePrefetches()
                 if (column.kept_column_index)
                     ProfileEvents::increment(ProfileEvents::ParquetMetadataCacheColumnIndexHits);
                 /// With the offset index taken from the cache, this column index would be a read of its own on every read of the file.
-                else if (!can_keep && !column.offset_index_prefetch && !format_filter_info->join_runtime_filter_reads_uncached_column_index
-                         && std::ranges::all_of(
-                             primitive_columns[column_idx].column_index_conditions,
-                             &PrimitiveColumnInfo::ColumnIndexCondition::from_join_runtime_filter))
+                else if (!can_keep && !column.offset_index_prefetch
+                         && (primitive_columns[column_idx].column_index_conditions.empty()
+                             || (!format_filter_info->join_runtime_filter_reads_uncached_column_index
+                                 && std::ranges::all_of(
+                                     primitive_columns[column_idx].column_index_conditions,
+                                     &PrimitiveColumnInfo::ColumnIndexCondition::from_join_runtime_filter))))
                     column.use_column_index = false;
                 else
                 {
@@ -3185,7 +3201,8 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
     try
     {
         chassert(column.use_column_index);
-        chassert(!column_info.column_index_conditions.empty());
+        const bool is_top_k_column = top_k_page_skip && &column_info == &primitive_columns[*top_k_primitive_idx];
+        chassert(!column_info.column_index_conditions.empty() || is_top_k_column);
 
         auto data = column.kept_column_index ? std::span<const char>(*column.kept_column_index)
                                              : prefetcher.getRangeData(column.column_index_prefetch);
@@ -3220,6 +3237,15 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
         size_t prev_row_idx = 0; // start of the latest range of rows that pass filter
         size_t pruned_pages = 0;
         size_t pruned_pages_by_join_runtime_filter = 0;
+
+        /// TopN: a page whose sort column minimum (ascending) or maximum (descending) is beyond the threshold holds no row of the result.
+        const ITopKThresholdTracker * top_k_tracker = is_top_k_column && format_filter_info->top_k_filter->threshold_tracker->isSet()
+            ? format_filter_info->top_k_filter->threshold_tracker.get()
+            : nullptr;
+        const bool top_k_ascending = top_k_tracker && top_k_tracker->getDirection() == 1;
+        const bool nullable_column = column_info.levels.back().def > 0;
+        size_t pruned_pages_by_top_k = 0;
+
         for (size_t page_idx = 0; page_idx < num_pages; ++page_idx)
         {
             Range & range = hyperrectangle[column_info.idx_in_output_block];
@@ -3256,7 +3282,22 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
                     return c.condition->checkInHyperrectangle(hyperrectangle, extended_sample_block_data_types).can_be_true;
                 });
 
-            if (first_failed != column_info.column_index_conditions.end())
+            /// The bounds describe only the non-null values, and the null rows of a page may belong to the top-K.
+            bool pruned_by_top_k = false;
+            if (first_failed == column_info.column_index_conditions.end() && top_k_tracker && !always_null
+                && !(nullable_column && can_be_null))
+            {
+                /// Not `range`: one of its bounds may be an infinity, and then the other one does not enclose the page.
+                auto page_range = decodeExactStatisticsRange(
+                    column_info, column_index.min_values[page_idx], column_index.max_values[page_idx], output_block_type);
+                if (page_range && adjustRangeFromIndexIfNeeded(*page_range, column_info, /*can_be_null=*/ false))
+                {
+                    const Field & boundary = top_k_ascending ? page_range->left : page_range->right;
+                    pruned_by_top_k = !top_k_tracker->isValueInsideThreshold(boundary);
+                }
+            }
+
+            if (first_failed != column_info.column_index_conditions.end() || pruned_by_top_k)
             {
                 size_t start_row = column.offset_index.page_locations[page_idx].first_row_index;
                 size_t end_row = page_idx + 1 < num_pages ? column.offset_index.page_locations[page_idx + 1].first_row_index : row_group.meta->num_rows;
@@ -3265,7 +3306,9 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
                     column.row_ranges_after_column_index.emplace_back(prev_row_idx, start_row);
                 prev_row_idx = end_row;
                 ++pruned_pages;
-                if (first_failed->from_join_runtime_filter)
+                if (pruned_by_top_k)
+                    ++pruned_pages_by_top_k;
+                else if (first_failed->from_join_runtime_filter)
                     ++pruned_pages_by_join_runtime_filter;
             }
         }
@@ -3275,6 +3318,8 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
 
         if (pruned_pages)
             ProfileEvents::increment(ProfileEvents::ParquetPrunedPages, pruned_pages);
+        if (pruned_pages_by_top_k)
+            ProfileEvents::increment(ProfileEvents::ParquetTopKPrunedPages, pruned_pages_by_top_k);
         if (pruned_pages_by_join_runtime_filter)
         {
             pages_pruned_by_join_runtime_filter += pruned_pages_by_join_runtime_filter;
@@ -3285,7 +3330,7 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
     {
         /// A `covering.bbox` column that only carries spatial conditions was injected for this
         /// optimization alone: it is neither an output column nor part of the query's own filter.
-        /// The column index of a column that only JOIN runtime filter conditions use is read for them alone too.
+        /// The column index of a column that only JOIN runtime filter conditions or the TopN page skip use is read for them alone too.
         /// Malformed page statistics for them must fail closed (no page pruning for this column)
         /// rather than abort the read, matching `getHyperrectangleForRowGroup`. A column the
         /// query itself filters on has static conditions too and keeps throwing.
