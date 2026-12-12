@@ -120,11 +120,11 @@ OrderByDescription parseOrderByDescription(const String & combinator_name, const
 class AggregateFunctionCombinatorOrderBy final : public IAggregateFunctionCombinator
 {
 public:
-    String getName() const override { return "OrderBy"; }
+    [[nodiscard]] String getName() const override { return "OrderBy"; }
 
     /// The OrderBy combinator consumes trailing arguments equal to the number of sort keys.
     /// The number of sort keys is determined by parsing the first parameter (the sort description string).
-    size_t getNumberOfNestedArguments(const DataTypes & arguments, const Array & parameters) const override
+    [[nodiscard]] size_t getNumberOfNestedArguments(const DataTypes & arguments, const Array & parameters) const override
     {
         const size_t sort_keys_count = parseOrderByDescription(getName(), parameters).elements.size();
 
@@ -140,14 +140,14 @@ public:
     /// transformArguments is called by the factory AFTER it has already sliced off the sort keys
     /// (using the count returned by getNumberOfNestedArguments). So `arguments` here are exactly
     /// the nested-function arguments — pass them through unchanged.
-    DataTypes transformArguments(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypes transformArguments(const DataTypes & arguments) const override
     {
         return arguments;
     }
 
     /// Strip the sort-description parameter (which also contains the optional LIMIT)
     /// before passing the rest to the nested function.
-    Array transformParameters(const Array & parameters) const override
+    [[nodiscard]] Array transformParameters(const Array & parameters) const override
     {
         if (parameters.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -156,7 +156,7 @@ public:
         return Array(parameters.begin() + 1, parameters.end());
     }
 
-    AggregateFunctionPtr transformAggregateFunction(
+    [[nodiscard]] AggregateFunctionPtr transformAggregateFunction(
         const AggregateFunctionPtr & nested_function,
         const AggregateFunctionProperties & /*properties*/,
         const DataTypes & arguments,
