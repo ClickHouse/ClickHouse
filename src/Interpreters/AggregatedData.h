@@ -6,6 +6,7 @@
 #include <Common/HashTable/HashSet.h>
 #include <Common/HashTable/HashTableTraits.h>
 #include <Common/HashTable/KeysAndPackedStringHashTable.h>
+#include <Common/HashTable/NullableFixedKeysHashTable.h>
 #include <Common/HashTable/StringHashMap.h>
 #include <Common/HashTable/TwoLevelHashMap.h>
 #include <Common/HashTable/TwoLevelStringHashMap.h>
@@ -72,6 +73,14 @@ using AggregatedDataWithKeys64AndPackedStringVoid = KeysAndPackedStringHashSet<U
 using AggregatedDataWithKeys128AndPackedStringVoid = KeysAndPackedStringHashSet<UInt128, UInt128HashCRC32>;
 
 using AggregatedDataWithKeys128Void = HashSet<UInt128, UInt128HashCRC32>;
+
+/// Nullable fixed-width keys whose values fit in 128 bits but not with their null bitmap, hashed as `nullable_keys256`
+/// hashes them, so a key takes the same two-level bucket as with that method (see `NullableFixedKeysHashTable`).
+using AggregatedDataWithNullableKeys128Split = NullableFixedKeysHashMap<UInt128, AggregateDataPtr, NullableKeys256CompatibleHash>;
+using AggregatedDataWithNullableKeys128SplitVoid = NullableFixedKeysHashSet<UInt128, NullableKeys256CompatibleHash>;
+using AggregatedDataWithNullableKeys128SplitTwoLevel
+    = TwoLevelNullableFixedKeysHashMap<UInt128, AggregateDataPtr, NullableKeys256CompatibleHash>;
+using AggregatedDataWithNullableKeys128SplitVoidTwoLevel = TwoLevelNullableFixedKeysHashSet<UInt128, NullableKeys256CompatibleHash>;
 using AggregatedDataWithKeys256Void = HashSet<UInt256, UInt256HashCRC32>;
 
 using AggregatedDataWithUInt32KeyTwoLevel = TwoLevelHashMap<UInt32, AggregateDataPtr, HashCRC32<UInt32>>;

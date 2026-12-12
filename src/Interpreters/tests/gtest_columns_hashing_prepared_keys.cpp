@@ -3,7 +3,9 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Arena.h>
+#include <Interpreters/AggregatedData.h>
 #include <Interpreters/AggregationCommon.h>
+#include <Interpreters/AggregationMethod.h>
 #include <Interpreters/KeysNullMap.h>
 #include <Interpreters/SetVariants.h>
 
@@ -445,4 +447,151 @@ TEST(ColumnsHashingPreparedKeys, NullableSubRangeShorterThanTheThresholdIsNotBat
             ASSERT_EQ(below_threshold.getKeyHolder(row, arena), keys.template expected<Key>(row)) << "row " << row;
         }
     });
+}
+
+namespace
+{
+
+using SplitMethod = AggregationMethodNullableFixedKeys<AggregatedDataWithNullableKeys128Split>;
+using SplitState = SplitMethod::State;
+using SplitRangeState = ColumnsHashing::SubRangeState<SplitState>;
+using SplitKey = SplitMethod::Key;
+
+static_assert(!std::is_same_v<SplitRangeState, SplitState>);
+
+/// Columns of one key set of the split method, with the nested columns and the null maps that the 256-bit packer reads.
+struct SplitKeyColumns
+{
+    Columns holders;
+    ColumnRawPtrs columns;
+    ColumnRawPtrs nested;
+    std::vector<const UInt8 *> null_maps;
+    Sizes sizes;
+
+    /// Adds a key column of `rows` values `value(row)`, `Nullable` if `is_null` is given, NULL where it returns true.
+    template <typename Column, typename Value, typename IsNull = std::nullptr_t>
+    void add(size_t rows, Value && value, IsNull && is_null = nullptr)
+    {
+        auto column = Column::create();
+        column->getData().resize(rows);
+        for (size_t row = 0; row < rows; ++row)
+            column->getData()[row] = static_cast<typename Column::ValueType>(value(row));
+        nested.push_back(column.get());
+        sizes.push_back(sizeof(typename Column::ValueType));
+
+        if constexpr (std::is_same_v<std::decay_t<IsNull>, std::nullptr_t>)
+        {
+            null_maps.push_back(nullptr);
+            holders.emplace_back(std::move(column));
+        }
+        else
+        {
+            auto nulls = ColumnUInt8::create();
+            nulls->getData().resize(rows);
+            for (size_t row = 0; row < rows; ++row)
+                nulls->getData()[row] = is_null(row);
+            auto nullable = ColumnNullable::create(std::move(column), std::move(nulls));
+            null_maps.push_back(nullable->getNullMapData().data());
+            holders.emplace_back(std::move(nullable));
+        }
+        columns.push_back(holders.back().get());
+    }
+
+    /// The `nullable_keys256` key of a row: the null bitmap in 4 bytes, then the values of the keys that are not NULL.
+    [[nodiscard]] UInt256 packed(size_t row) const
+    {
+        KeysNullMap<UInt256> bitmap{};
+        for (size_t key = 0; key < null_maps.size(); ++key)
+            if (null_maps[key] && null_maps[key][row])
+                bitmap[key / 8] |= static_cast<UInt8>(1u << (key % 8));
+        return packFixed<UInt256>(row, sizes.size(), nested, sizes, bitmap);
+    }
+};
+
+constexpr size_t num_split_rows = 3 * min_batched_rows;
+
+/// The key sets of the split method: values with high bits set, negative values and NULLs, a 15-byte set, a single
+/// 16-byte key whose value 2^120 has the bytes of its NULL, and 8 keys whose null bitmap takes the whole last byte.
+std::vector<SplitKeyColumns> splitKeySets()
+{
+    std::vector<SplitKeyColumns> sets(4);
+    const size_t rows = num_split_rows;
+
+    sets[0].add<ColumnInt64>(rows, [](size_t row) { return static_cast<Int64>(row % 50) - 25; }, [](size_t row) { return row % 3 == 0; });
+    sets[0].add<ColumnInt64>(rows, [](size_t row) { return row % 2 ? -static_cast<Int64>(row) : static_cast<Int64>(row << 40) + 5; });
+
+    sets[1].add<ColumnInt64>(rows, [](size_t row) { return static_cast<Int64>(row) << 33; }, [](size_t row) { return row % 4 == 1; });
+    sets[1].add<ColumnInt32>(rows, [](size_t row) { return -static_cast<Int32>(row % 7); });
+    sets[1].add<ColumnInt16>(rows, [](size_t row) { return static_cast<Int16>(row % 11); });
+    sets[1].add<ColumnUInt8>(rows, [](size_t row) { return row % 256; });
+
+    sets[2].add<ColumnInt128>(
+        rows, [](size_t row) { return row % 5 == 0 ? Int128(1) << 120 : (Int128(row) << 64) - Int128(row % 3); }, [](size_t row) { return row % 5 == 1; });
+
+    for (size_t key = 0; key < 8; ++key)
+        sets[3].add<ColumnUInt16>(rows, [key](size_t row) { return row * (key + 1); }, [key](size_t row) { return (row >> key) % 4 == 1; });
+
+    return sets;
+}
+
+}
+
+/// The hash of every key of the split method is the `UInt256HashCRC32` of its `nullable_keys256` key, and two rows
+/// have equal keys exactly when their `nullable_keys256` keys are equal, for the state of the whole block and for
+/// sub-ranges on both sides of the threshold of `min_rows_to_batch_pack_sub_range`. So a two-level table of either
+/// method stores a key in the same bucket, and servers of the two methods merge each other's two-level blocks.
+TEST(ColumnsHashingPreparedKeys, NullableSplitKeysHashAndBucketAsPackedKeys)
+{
+    for (const auto & keys : splitKeySets())
+    {
+        SCOPED_TRACE(std::to_string(keys.sizes.size()) + " keys");
+        Arena arena;
+
+        std::vector<SplitKey> split_keys;
+        std::vector<UInt256> packed_keys;
+        size_t keys_with_null = 0;
+
+        const SplitState whole_block(keys.columns, keys.sizes, nullptr);
+        for (size_t row = 0; row < num_split_rows; ++row)
+        {
+            split_keys.push_back(whole_block.getKeyHolder(row, arena));
+            packed_keys.push_back(keys.packed(row));
+            keys_with_null += split_keys.back().has_null;
+
+            const size_t hash = NullableKeys256CompatibleHash::hashOf(split_keys.back().narrow, split_keys.back().has_null);
+            ASSERT_EQ(hash, UInt256HashCRC32{}(packed_keys.back())) << "row " << row;
+            ASSERT_EQ(AggregatedDataWithNullableKeys128SplitTwoLevel::getBucketFromHash(hash),
+                AggregatedDataWithKeys256TwoLevel::getBucketFromHash(UInt256HashCRC32{}(packed_keys.back()))) << "row " << row;
+        }
+        ASSERT_GT(keys_with_null, 0);
+        ASSERT_LT(keys_with_null, num_split_rows);
+
+        for (size_t lhs = 0; lhs < num_split_rows; ++lhs)
+            for (size_t rhs = lhs + 1; rhs < num_split_rows; ++rhs)
+                ASSERT_EQ(split_keys[lhs] == split_keys[rhs], packed_keys[lhs] == packed_keys[rhs]) << "rows " << lhs << ", " << rhs;
+
+        for (const auto & [begin, end] : {std::pair<size_t, size_t>{10, 10 + min_batched_rows - 1}, std::pair<size_t, size_t>{100, 100 + 2 * min_batched_rows}})
+        {
+            const SplitRangeState ranged(keys.columns, keys.sizes, nullptr, {begin, end});
+            for (size_t row : {size_t{0}, begin, (begin + end) / 2, end - 1, end, num_split_rows - 1})
+                ASSERT_TRUE(ranged.getKeyHolder(row, arena) == split_keys[row]) << "range " << begin << ".." << end << " row " << row;
+        }
+
+        AggregatedDataWithNullableKeys128Split data;
+        for (const auto & key : split_keys)
+        {
+            AggregatedDataWithNullableKeys128Split::LookupResult it;
+            bool inserted = false;
+            data.emplace(key, it, inserted);
+        }
+        ASSERT_GT(data.getBufferSizeInBytes(), 2 * AggregatedDataWithNullableKeys128Split::initial_buffer_bytes);
+
+        const auto two_level = std::make_unique<AggregatedDataWithNullableKeys128SplitTwoLevel>(data);
+        ASSERT_EQ(two_level->size(), data.size());
+        for (size_t row = 0; row < num_split_rows; ++row)
+        {
+            const size_t bucket = AggregatedDataWithKeys256TwoLevel::getBucketFromHash(UInt256HashCRC32{}(packed_keys[row]));
+            ASSERT_TRUE(two_level->impls[bucket].find(split_keys[row]) != nullptr) << "row " << row;
+        }
+    }
 }

@@ -96,9 +96,10 @@ namespace
     }
 
     /// Prefetches the table slot of a staged record of `format` ahead of its emplace: hash-organized
-    /// tables by the routing hash, string tables from the key bytes and the hash, and a table of
+    /// tables by the routing hash, string tables from the key bytes and the hash, a table of
     /// fixed-width values and a string by the hash and by whether the string is empty, which the
-    /// record tells.
+    /// record tells, and a table that keeps nullable keys with a NULL apart by the hash and the
+    /// sub-table of the key.
     template <typename Key, typename Table, typename Format>
     void ALWAYS_INLINE prefetchStagedKey(Table & table, const Format & format, const char * record, size_t routing_hash)
     {
@@ -111,6 +112,8 @@ namespace
         }
         else if constexpr (is_keys_and_packed_string<Key>)
             table.prefetchByHash(routing_hash, /*empty_string=*/ !format.hasString(record));
+        else if constexpr (requires { Table::keyClassOfStoredKey(record); })
+            table.prefetchByHash(routing_hash, Table::keyClassOfStoredKey(format.key(record).first));
     }
 
     /// Whether a walk over staged records prefetches the table slots of the records ahead: into a table that has outgrown

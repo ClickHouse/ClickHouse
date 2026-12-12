@@ -843,6 +843,11 @@ AggregatedDataVariants::Type chooseMergeBlocksMethod(AggregatedDataVariants::Typ
         case AggregatedDataVariants::Type::keys64_packed_string_void:
         case AggregatedDataVariants::Type::keys128_packed_string_void:
             return AggregatedDataVariants::Type::prealloc_serialized_void_hash64;
+        /// The split nullable keys are packed as `nullable_keys256` packs them.
+        case AggregatedDataVariants::Type::nullable_keys128_split:
+            return AggregatedDataVariants::Type::nullable_keys256_hash64;
+        case AggregatedDataVariants::Type::nullable_keys128_split_void:
+            return AggregatedDataVariants::Type::nullable_keys256_void_hash64;
         default:
             break;
     }

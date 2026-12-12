@@ -1,6 +1,7 @@
 #include <Interpreters/AggregatedData.h>
 #include <Interpreters/AggregationCommon.h>
 #include <Interpreters/AggregationMethod.h>
+#include <Columns/ColumnNullable.h>
 #include <IO/ReadBufferFromString.h>
 
 namespace DB
@@ -154,6 +155,38 @@ void AggregationMethodKeysFixed<TData, has_nullable_keys, has_low_cardinality, c
     /// key bytes map onto the columns sequentially and no unpack order is needed.
     unpackFixedKeyIntoColumns<has_nullable_keys>(key, /*unpack_order=*/ nullptr, key_columns, key_sizes);
 }
+
+template <typename TData>
+void AggregationMethodNullableFixedKeys<TData>::insertKeyIntoColumns(
+    const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes, const IColumn::SerializationSettings *)
+{
+    /// The layout of the narrow form: see `NullableFixedKey`.
+    const char * bytes = reinterpret_cast<const char *>(&key.narrow);
+    const UInt8 bitmap = key.has_null ? static_cast<UInt8>(bytes[sizeof(key.narrow) - 1]) : 0;
+    size_t pos = 0;
+    for (size_t i = 0; i < key_columns.size(); ++i)
+    {
+        IColumn * column = key_columns[i];
+        if (auto * nullable_column = typeid_cast<ColumnNullable *>(column))
+        {
+            const bool is_null = (bitmap >> i) & 1;
+            nullable_column->getNullMapData().push_back(is_null);
+            column = &nullable_column->getNestedColumn();
+            if (is_null)
+            {
+                column->insertDefault();
+                continue;
+            }
+        }
+        column->insertData(bytes + pos, key_sizes[i]);
+        pos += key_sizes[i];
+    }
+}
+
+template struct AggregationMethodNullableFixedKeys<AggregatedDataWithNullableKeys128Split>;
+template struct AggregationMethodNullableFixedKeys<AggregatedDataWithNullableKeys128SplitTwoLevel>;
+template struct AggregationMethodNullableFixedKeys<AggregatedDataWithNullableKeys128SplitVoid>;
+template struct AggregationMethodNullableFixedKeys<AggregatedDataWithNullableKeys128SplitVoidTwoLevel>;
 
 template struct AggregationMethodKeysFixed<AggregatedDataWithUInt16Key, false, false, false>;
 template struct AggregationMethodKeysFixed<AggregatedDataWithUInt32Key>;
