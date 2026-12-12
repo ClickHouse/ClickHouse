@@ -1,0 +1,137 @@
+---
+title: 'Como rotear mensagens Kafka malformadas para um tópico dead-letter com o motor de tabela Kafka'
+sidebarTitle: 'Tópico dead-letter do motor de tabela Kafka'
+slug: /resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic
+description: 'Use kafka_handle_error_mode = stream e duas visões materializadas para inserir mensagens Kafka bem formadas em uma tabela e enviar as mensagens que não puderam ser analisadas para um tópico dead-letter.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Ingestion', 'Data Sources', 'Errors and Exceptions']
+keywords: ['Kafka', 'Kafka table engine', 'dead-letter topic', 'dead letter queue', 'kafka_handle_error_mode', '_raw_message', '_error', 'malformed messages']
+---
+
+Crie a tabela [`Kafka`](/pt-BR/reference/engines/table-engines/integrations/kafka) com `kafka_handle_error_mode = 'stream'`. Dessa forma, uma mensagem que não pode ser analisada deixa de interromper o consumo: ela chega como uma linha cujas colunas virtuais `_raw_message` e `_error` contêm a mensagem original e o erro de análise sintática. Uma visão materializada insere as linhas sem erro na sua tabela, e uma segunda grava as mensagens com falha em outro tópico Kafka por meio de uma segunda tabela `Kafka`.
+
+## Configuração {#setup}
+
+Os exemplos usam um broker em `kafka:9092`, um tópico de origem `events` com mensagens JSON e um tópico de dead-letter `events_dead_letter`.
+
+1. Crie a tabela que consome o tópico de origem, com o modo de erro definido como `stream`:
+
+```sql
+CREATE TABLE events_queue
+(
+    event_time DateTime,
+    user_id UInt64,
+    action String
+)
+ENGINE = Kafka
+SETTINGS
+    kafka_broker_list = 'kafka:9092',
+    kafka_topic_list = 'events',
+    kafka_group_name = 'clickhouse_events',
+    kafka_format = 'JSONEachRow',
+    kafka_handle_error_mode = 'stream';
+```
+
+2. Pare a tabela antes de anexar uma visão a ela:
+
+```sql
+SYSTEM STOP events_queue;
+```
+
+Uma tabela `Kafka` começa a consumir assim que sua primeira visão materializada é criada. Sem esta etapa, a visão da etapa 3 consumiria sozinha as mensagens que aguardam no tópico ou que chegam durante a configuração: seu filtro descarta uma mensagem malformada, o deslocamento é confirmado e a visão de dead-letter da etapa 5 nunca recebe essa mensagem.
+
+3. Crie a tabela de destino e uma visão materializada que mantenha apenas as linhas convertidas com sucesso:
+
+```sql
+CREATE TABLE events
+(
+    event_time DateTime,
+    user_id UInt64,
+    action String
+)
+ENGINE = MergeTree
+ORDER BY (user_id, event_time);
+
+CREATE MATERIALIZED VIEW events_mv TO events AS
+SELECT
+    event_time,
+    user_id,
+    action
+FROM events_queue
+WHERE length(_error) = 0;
+```
+
+4. Crie uma segunda tabela `Kafka` no tópico de dead-letter. Ela é usada apenas para gravação: cada linha inserida nela é produzida como uma mensagem no formato da tabela.
+
+```sql
+CREATE TABLE events_dead_letter_out
+(
+    topic String,
+    partition UInt64,
+    offset UInt64,
+    raw_message String,
+    error String
+)
+ENGINE = Kafka
+SETTINGS
+    kafka_broker_list = 'kafka:9092',
+    kafka_topic_list = 'events_dead_letter',
+    kafka_group_name = 'clickhouse_events_dead_letter',
+    kafka_format = 'JSONEachRow';
+```
+
+5. Crie a visão materializada que envia as mensagens com falha para essa tabela, junto com a posição delas no tópico de origem:
+
+```sql
+CREATE MATERIALIZED VIEW events_dead_letter_mv TO events_dead_letter_out AS
+SELECT
+    _topic AS topic,
+    _partition AS partition,
+    _offset AS offset,
+    _raw_message AS raw_message,
+    _error AS error
+FROM events_queue
+WHERE length(_error) > 0;
+```
+
+6. Agora que as duas visões já existem, inicie o consumo:
+
+```sql
+SYSTEM START events_queue;
+```
+
+<Note>
+  `SYSTEM STOP` e `SYSTEM START` funcionam para tabelas `Kafka` a partir do ClickHouse 26.7. Consulte [Gerenciando a atividade em segundo plano](/pt-BR/reference/statements/system#managing-background-activity). O estado de parada não é preservado após um restart do servidor. Em versões anteriores, omita as etapas 2 e 6. Nesse caso, o consumo começa com a visão da etapa 3, e uma mensagem malformada consumida antes da criação da visão da etapa 5 não chega ao tópico de dead-letter. Por padrão, um grupo de consumidores sem offsets confirmados lê o tópico desde o início, o que inclui mensagens malformadas produzidas muito antes da configuração.
+</Note>
+
+## Resultado {#result}
+
+Considere estas duas mensagens no tópico `events`:
+
+```json
+{"event_time": "2026-01-15 10:00:00", "user_id": 1, "action": "login"}
+{"event_time": "not a date", "user_id": 2, "action": "login"}
+```
+
+A primeira é inserida em `events`. O valor `event_time` da segunda não pode ser analisado como `DateTime` e, por isso, a mensagem não é inserida. Em vez disso, o tópico `events_dead_letter` recebe uma mensagem JSON com as chaves `topic`, `partition`, `offset`, `raw_message` (a mensagem original completa) e `error` (o texto da exceção de parsing). Um consumidor desse tópico pode contabilizar as falhas ou corrigir as mensagens e produzi-las novamente.
+
+## Como funciona {#how-it-works}
+
+* Com o valor default `kafka_handle_error_mode = 'default'`, uma mensagem que não pode ser analisada lança uma exceção e a tabela não consegue passar dela, a menos que `kafka_skip_broken_messages` permita ignorá-la.
+* Com `stream`, uma mensagem que falhou ainda gera uma linha. Todas as suas colunas de dados recebem valores default, `_raw_message` contém a mensagem e `_error` contém a mensagem de exceção. Para uma mensagem convertida com sucesso, ambas as colunas virtuais ficam vazias. É por isso que `events_mv` precisa do filtro `WHERE length(_error) = 0`: sem ele, uma linha com valores default é inserida para cada mensagem que falhou.
+* `_raw_message` e `_error` só existem quando a tabela é criada com `kafka_handle_error_mode = 'stream'`. Caso contrário, a criação das visões falha com `Unknown expression identifier`.
+* Somente erros de análise sintática são reportados dessa forma. Uma mensagem JSON com uma chave ausente ou desconhecida não é um erro: as colunas ausentes recebem valores default.
+* O motor de tabela `Kafka` oferece entrega at-least-once, portanto uma mensagem que falhou pode, ocasionalmente, ser gravada mais de uma vez no tópico dead-letter. Os campos `topic`, `partition` e `offset` identificam a mensagem original.
+* Uma visão recebe apenas as mensagens consumidas após a sua criação. É por isso que a configuração mantém a tabela `Kafka` parada até que ambas as visões existam.
+
+## Alternativas {#alternatives}
+
+* Para manter as mensagens com falha no ClickHouse em vez do Kafka, aponte a segunda visão materializada para uma tabela `MergeTree` com as mesmas cinco colunas.
+* Com `kafka_handle_error_mode = 'dead_letter_queue'`, não é necessária uma visão materializada para os erros: o ClickHouse grava as mensagens com falha na tabela [`system.dead_letter_queue`](/pt-BR/reference/system-tables/dead_letter_queue). A tabela precisa ser habilitada na seção `dead_letter_queue` da configuração do servidor; caso contrário, o `CREATE TABLE` falha. Nesse modo, uma mensagem com falha não gera nenhuma linha, portanto a visão principal não precisa de filtro.
+
+## Páginas relacionadas {#related-pages}
+
+* [Motor de tabela `Kafka`](/pt-BR/reference/engines/table-engines/integrations/kafka), incluindo a lista de [colunas virtuais](/pt-BR/reference/engines/table-engines/integrations/kafka#virtual-columns)
+* [Como usar o motor de tabela Kafka](/pt-BR/integrations/connectors/data-ingestion/kafka/kafka-table-engine)
+* [`system.dead_letter_queue`](/pt-BR/reference/system-tables/dead_letter_queue)

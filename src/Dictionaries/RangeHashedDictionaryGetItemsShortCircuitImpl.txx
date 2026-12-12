@@ -4,7 +4,7 @@
     template void RangeHashedDictionary<DictionaryKeyType>::getItemsShortCircuitImpl<ValueType, IsNullable>( \
         const Attribute & attribute, \
         const typename RangeHashedDictionary<DictionaryKeyType>::AttributeContainerType<ValueType> & attribute_container, \
-        const PaddedPODArray<UInt64> & value_indexes, \
+        PaddedSpan<const UInt64> value_indexes, \
         size_t keys_found, \
         typename RangeHashedDictionary<DictionaryKeyType>::ValueSetterFunc<ValueType> && set_value, \
         IColumn::Filter & default_mask) const;
@@ -23,7 +23,7 @@ template <typename ValueType, bool is_nullable>
 void RangeHashedDictionary<dictionary_key_type>::getItemsShortCircuitImpl(
     const Attribute & attribute,
     const typename RangeHashedDictionary<dictionary_key_type>::AttributeContainerType<ValueType> & attribute_container,
-    const PaddedPODArray<UInt64> & value_indexes,
+    PaddedSpan<const UInt64> value_indexes,
     size_t keys_found,
     typename RangeHashedDictionary<dictionary_key_type>::ValueSetterFunc<ValueType> && set_value,
     IColumn::Filter & default_mask) const

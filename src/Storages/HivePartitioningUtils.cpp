@@ -135,11 +135,11 @@ NamesAndTypesList extractHivePartitionColumnsFromPath(
             /// An empty value, `NULL`, `[]` or `{}` alone do not determine a type, and a type with `Nothing` anywhere in it
             /// (a `Variant` alternative included) cannot hold the other paths' values.
             if (!type || anyInTypeTree(*type, [](const IDataType & node) { return isNothing(node); }))
-                type = std::make_shared<DataTypeString>();
+                type = make_intrusive<DataTypeString>();
 
             if (type->canBeInsideLowCardinality() && isStringOrFixedString(type))
             {
-                hive_partition_columns_to_read_from_file_path.emplace_back(key, std::make_shared<DataTypeLowCardinality>(type));
+                hive_partition_columns_to_read_from_file_path.emplace_back(key, make_intrusive<DataTypeLowCardinality>(type));
             }
             else
             {

@@ -109,8 +109,8 @@ public:
             DataTypes types
             {
                 argument_types_[0],
-                std::make_shared<DataTypeUInt64>(),
-                std::make_shared<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
             };
 
             Strings names
@@ -120,12 +120,12 @@ public:
                 "error",
             };
 
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
                 std::move(types),
                 std::move(names)
             ));
         }
-        return std::make_shared<DataTypeArray>(argument_types_[0]);
+        return make_intrusive<DataTypeArray>(argument_types_[0]);
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
@@ -143,7 +143,7 @@ public:
         auto & set = this->data(place).value;
         ensureCapacity(set);
 
-        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
 
         if (if_argument_pos >= 0)
         {
@@ -183,7 +183,7 @@ public:
         auto & set = this->data(place).value;
         ensureCapacity(set);
 
-        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
 
         if (if_argument_pos >= 0)
         {
@@ -219,7 +219,7 @@ public:
         auto & set = this->data(place).value;
         ensureCapacity(set);
 
-        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
         if constexpr (is_weighted)
             set.insert(data[0], length * columns[1]->getUInt(0));
         else
@@ -357,8 +357,8 @@ public:
             DataTypes types
             {
                 argument_types_[0],
-                std::make_shared<DataTypeUInt64>(),
-                std::make_shared<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
             };
 
             Strings names
@@ -368,13 +368,13 @@ public:
                 "error",
             };
 
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
                 std::move(types),
                 std::move(names)
             ));
 
         }
-        return std::make_shared<DataTypeArray>(argument_types_[0]);
+        return make_intrusive<DataTypeArray>(argument_types_[0]);
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override
