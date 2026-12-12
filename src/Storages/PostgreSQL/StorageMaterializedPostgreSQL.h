@@ -184,13 +184,13 @@ public:
 
     StoragePtr tryGetNested() const;
 
-    /// Like `tryGetNested`, but returns nothing for a coordinated wrapper whose local nested table does not hold
-    /// the complete initial snapshot (not caught up yet, or being reloaded).
+    /// Like `tryGetNested`, but returns nothing for a coordinated wrapper or a database wrapper whose local nested
+    /// table does not hold the complete initial snapshot (not caught up yet, or being reloaded).
     StoragePtr tryGetAvailableNested() const;
 
-    /// Throw `error_code` if this is a coordinated wrapper whose local nested table does not hold the complete
-    /// initial snapshot (not caught up yet, or being reloaded).
-    void checkCoordinatedNestedAvailable(int error_code, const char * action) const;
+    /// Throw `error_code` if this is a coordinated wrapper or a database wrapper whose local nested table does not
+    /// hold the complete initial snapshot (not caught up yet, or being reloaded).
+    void checkNestedAvailable(int error_code, const char * action) const;
 
     /// Create a temporary MaterializedPostgreSQL table with current_table_name + TMP_SUFFIX.
     /// An empty wrapper is returned - it does not have inMemory metadata, just acts as an empty wrapper over
@@ -245,6 +245,12 @@ private:
     /// it, so `has_nested` and `nested_reset_count` decide whether the nested table can be exposed.
     bool isCoordinatedWrapper() const { return is_standalone_coordinated || is_coordinated; }
 
+    /// Whether `has_nested` decides if the nested table can be exposed to reads and backups: for coordinated
+    /// wrappers, and for the wrappers of a `MaterializedPostgreSQL` database, which publishes a table only once its
+    /// nested table holds the snapshot and resets the wrapper while the nested table is truncated and reloaded. The
+    /// plain single-table engine does not track it: its nested table is readable as soon as it exists.
+    bool tracksNestedAvailability() const { return isCoordinatedWrapper() || is_materialized_postgresql_database; }
+
     LoggerPtr log;
 
     /// Not nullptr only for single MaterializedPostgreSQL storage, because for MaterializedPostgreSQL
@@ -278,7 +284,7 @@ private:
     /// and updated by replication handler (only once).
     std::atomic<bool> has_nested = false;
 
-    /// Incremented by every `resetNested`. A coordinated `read` compares it before and after building its plan (and
+    /// Incremented by every `resetNested`. A `read` compares it before and after building its plan (and
     /// `backupData` before and after collecting the parts of the nested table), so a read or a backup that raced with
     /// a truncate-and-reload of the nested table fails instead of returning the emptied table.
     std::atomic<UInt64> nested_reset_count = 0;

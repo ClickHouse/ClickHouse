@@ -219,15 +219,15 @@ StoragePtr StorageMaterializedPostgreSQL::tryGetNested() const
 StoragePtr StorageMaterializedPostgreSQL::tryGetAvailableNested() const
 {
     /// Size and row-count estimates (`EXPLAIN`, `system.tables`, optimizer statistics) must not observe the partial
-    /// local copy of a coordinated replica that has not caught up yet (see `checkCoordinatedNestedAvailable`). They
-    /// are optional, so report them as unknown instead of throwing.
-    if (isCoordinatedWrapper() && !has_nested.load())
+    /// local copy of a coordinated replica that has not caught up yet, or a nested table being reloaded (see
+    /// `checkNestedAvailable`). They are optional, so report them as unknown instead of throwing.
+    if (tracksNestedAvailability() && !has_nested.load())
         return nullptr;
     return tryGetNested();
 }
 
 
-void StorageMaterializedPostgreSQL::checkCoordinatedNestedAvailable(int error_code, const char * action) const
+void StorageMaterializedPostgreSQL::checkNestedAvailable(int error_code, const char * action) const
 {
     /// In coordinated mode the local nested `ReplicatedReplacingMergeTree` exists before this replica holds the
     /// complete initial snapshot (a standby, or any replica right after a restart, fetches it through ClickHouse
@@ -235,13 +235,23 @@ void StorageMaterializedPostgreSQL::checkCoordinatedNestedAvailable(int error_co
     /// has caught up; until then reading or backing up the local copy would observe an empty or partial table.
     /// The database engine also hides such tables (see `DatabaseMaterializedPostgreSQL`), but a wrapper it has
     /// already handed out to a query can be reset afterwards (when the snapshot is reloaded), so the published
-    /// wrappers of a coordinated database are checked here as well.
-    if (isCoordinatedWrapper() && !has_nested.load())
+    /// wrappers of a database are checked here as well. This includes a plain (not coordinated) database, whose
+    /// wrapper is reset while its nested table is truncated and reloaded (for example by the compensation of a
+    /// failed `DETACH TABLE ... PERMANENTLY`).
+    if (!tracksNestedAvailability() || has_nested.load())
+        return;
+
+    if (isCoordinatedWrapper())
         throw Exception(error_code,
             "Cannot {} table {}: this replica of the coordinated MaterializedPostgreSQL setup has not caught up with "
             "its initial snapshot yet. Failing closed instead of exposing a partial result. Retry once the table is "
             "available",
             action, getStorageID().getNameForLogs());
+
+    throw Exception(error_code,
+        "Cannot {} table {}: its nested table does not hold the complete initial snapshot (it is being loaded or "
+        "reloaded). Failing closed instead of exposing a partial result. Retry once the table is available",
+        action, getStorageID().getNameForLogs());
 }
 
 
@@ -710,7 +720,7 @@ bool StorageMaterializedPostgreSQL::needRewriteQueryWithFinal(const Names & colu
 {
     /// Called while planning, before `read`: fail with the same "not available yet" error instead of whatever the
     /// lookup of the nested table would report.
-    checkCoordinatedNestedAvailable(ErrorCodes::NOT_INITIALIZED, "read");
+    checkNestedAvailable(ErrorCodes::NOT_INITIALIZED, "read");
     return needRewriteQueryWithFinalForStorage(column_names, getNested());
 }
 
@@ -825,7 +835,7 @@ void StorageMaterializedPostgreSQL::read(
     /// therefore incremented the counter after it was loaded here. A reset that cleared `has_nested` before the check
     /// either makes the check fail, or was already followed by a completed reload that published the table again.
     const UInt64 reset_count_before_read = nested_reset_count.load();
-    checkCoordinatedNestedAvailable(ErrorCodes::NOT_INITIALIZED, "read");
+    checkNestedAvailable(ErrorCodes::NOT_INITIALIZED, "read");
 
     auto nested_table = getNested();
 
@@ -837,7 +847,7 @@ void StorageMaterializedPostgreSQL::read(
     /// share lock does not block that truncate. By the ordering described above, if the counter is unchanged here,
     /// the parts were not taken from a nested table that is being truncated or reloaded. Otherwise fail the same
     /// way as a read that starts after the reset.
-    if (isCoordinatedWrapper() && nested_reset_count.load() != reset_count_before_read)
+    if (nested_reset_count.load() != reset_count_before_read)
         throw Exception(ErrorCodes::NOT_INITIALIZED,
             "Cannot read table {}: its nested table is being reloaded with a new initial snapshot. Failing closed "
             "instead of exposing a partial result. Retry once the table is available",
@@ -854,7 +864,7 @@ void StorageMaterializedPostgreSQL::backupData(
 {
     /// Read the reset counter before the availability check, for the same reason as in `read`.
     const UInt64 reset_count_before_backup = nested_reset_count.load();
-    checkCoordinatedNestedAvailable(ErrorCodes::CANNOT_BACKUP_TABLE, "back up");
+    checkNestedAvailable(ErrorCodes::CANNOT_BACKUP_TABLE, "back up");
 
     /// The data lives in the nested ReplacingMergeTree table, delegate the backup to it.
     auto nested = tryGetNested();
@@ -872,7 +882,7 @@ void StorageMaterializedPostgreSQL::backupData(
     /// replication handler may have reset and truncated the nested table (to reload the initial snapshot) after the
     /// availability check, and the share lock of the backup does not block that truncate. As in `read`, an unchanged
     /// counter here means the parts were not taken from a nested table that is being truncated or reloaded.
-    if (isCoordinatedWrapper() && nested_reset_count.load() != reset_count_before_backup)
+    if (nested_reset_count.load() != reset_count_before_backup)
         throw Exception(ErrorCodes::CANNOT_BACKUP_TABLE,
             "Cannot back up table {}: its nested table is being reloaded with a new initial snapshot. Failing closed "
             "instead of producing a backup of a partial table. Retry once the table is available",
