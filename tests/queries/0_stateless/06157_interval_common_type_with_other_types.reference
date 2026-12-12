@@ -1,0 +1,4 @@
+Array(Variant(IntervalDay, UUID))
+Array(Variant(IntervalDay, UInt8))
+Array(IntervalHour)	[24,2]
+Array(Nullable(IntervalDay))
