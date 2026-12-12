@@ -21,7 +21,6 @@ For more information and documentation see https://clickhouse.com/.
 -	The tags without a suffix point to the image built `FROM scratch`: it contains only ClickHouse and the few system files it needs, without a shell, a package manager, or coreutils. See [Image without a shell](#image-without-a-shell) below.
 -	Each tag has optional `-ubuntu` suffix for the image built on top of `ubuntu`, with a shell and the usual tools, which runs the shell script `entrypoint.sh`.
 -	Each tag has optional `-alpine` suffix to reflect that it's built on top of `alpine`.
--	Each tag has optional `-distroless` suffix for the image built on top of a distroless base image, which runs as the `clickhouse` user (uid 101) from the start.
 <!-- REMOVE UNTIL HERE -->
 <!-- docker-official-library:on -->
 
