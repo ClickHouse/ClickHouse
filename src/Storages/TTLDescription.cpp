@@ -1487,7 +1487,7 @@ ExpressionActionsPtr TTLAggregateDescription::buildExpression(const ContextPtr &
     ExpressionAnalyzer analyzer(ast, syntax_result, expression_context);
     auto dag = analyzer.getActionsDAG(false);
 
-    /// A scalar subquery without an alias gets a new one in every analysis, so the result can be named differently.
+    /// A subquery without an alias gets a new one in every analysis, so the result can be named differently.
     const auto * result = &dag.findInOutputs(ast->getColumnName());
     if (result->result_name != expression_result_column_name)
     {
