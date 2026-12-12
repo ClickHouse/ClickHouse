@@ -10,12 +10,11 @@ doc_type: 'reference'
 
 import SettingsInfoBlock from "/snippets/es/components/SettingsInfoBlock/SettingsInfoBlock.jsx";
 import { VersionHistory } from "/snippets/es/components/VersionHistory/VersionHistory.jsx";
+import { ExperimentalBadge } from "/snippets/es/components/ExperimentalBadge/ExperimentalBadge.jsx";
 
 Estas configuraciones están disponibles en [system.settings](/es/reference/system-tables/settings) y se autogeneran a partir del [código fuente](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-<div id="compile_aggregate_expressions">
-  ## compile_aggregate_expressions
-</div>
+## compile_aggregate_expressions {#compile_aggregate_expressions}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -30,9 +29,7 @@ Valores posibles:
 
 * [min&#95;count&#95;to&#95;compile&#95;aggregate&#95;expression](/es/reference/settings/session-settings/min-count#min_count_to_compile_aggregate_expression)
 
-<div id="compile_expressions">
-  ## compile_expressions
-</div>
+## compile_expressions {#compile_expressions}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -40,9 +37,7 @@ Valores posibles:
 
 Compila algunas funciones escalares y operadores a código nativo.
 
-<div id="compile_regular_expressions">
-  ## compile_regular_expressions
-</div>
+## compile_regular_expressions {#compile_regular_expressions}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -50,9 +45,17 @@ Compila algunas funciones escalares y operadores a código nativo.
 
 Compila expresiones regulares simples utilizadas en funciones como `match` y `extract` a código nativo. Los patrones que quedan fuera del subconjunto compatible recurren automáticamente al motor general.
 
-<div id="compile_sort_description">
-  ## compile_sort_description
-</div>
+## compile_regular_expressions_to_bitstreams {#compile_regular_expressions_to_bitstreams}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nuevo ajuste experimental para buscar coincidencias de expresiones regulares mediante flujos de bits."}]}]} />
+
+Compila las expresiones regulares de `match` en operaciones bit a bit que buscan coincidencias en todas las filas de una columna en una sola pasada, al estilo de Parabix. Este tipo de evaluador también admite alternancia y grupos repetidos, y su velocidad no depende de los datos. Solo funciona junto con `compile_regular_expressions`.
+
+## compile_sort_description {#compile_sort_description}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
