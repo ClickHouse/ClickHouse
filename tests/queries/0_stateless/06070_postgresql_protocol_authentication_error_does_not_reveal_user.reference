@@ -1,0 +1,5 @@
+unknown user: ErrorResponse S=ERROR C=28P01 M=Invalid user or password
+sha256_password user: ErrorResponse S=ERROR C=28P01 M=Invalid user or password
+unsupported scram_sha256_password configuration: ErrorResponse S=ERROR C=28P01 M=Invalid user or password
+plaintext_password user, wrong password: ErrorResponse S=ERROR C=28P01 M=Invalid user or password
+all replies identical: True

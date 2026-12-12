@@ -525,7 +525,7 @@ def test_scram_user_with_multiple_auth_methods(started_cluster):
             node.query(f"GRANT SELECT ON system.one TO {name}", password="123")
 
             if name in unsupported_configuration_users:
-                with pytest.raises(py_psql.OperationalError, match="Authentication configuration is not supported"):
+                with pytest.raises(py_psql.OperationalError, match="Invalid user or password"):
                     py_psql.connect(
                         host=node.ip_address,
                         port=server_port,
@@ -567,7 +567,7 @@ def test_scram_user_with_multiple_auth_methods(started_cluster):
                     database="system",
                 )
 
-        with pytest.raises(py_psql.OperationalError, match="Authentication configuration is not supported"):
+        with pytest.raises(py_psql.OperationalError, match="Invalid user or password"):
             py_psql.connect(
                 host=node.ip_address,
                 port=server_port,
