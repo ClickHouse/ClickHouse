@@ -140,6 +140,12 @@ std::optional<FunctionOfDayCall> tryGetFunctionOfDayCall(const ActionsDAG::Node 
     else
         call.time_zone = &moment_time_zone;
 
+    /// A function that returns a `DateTime`, such as `toStartOfDay`, takes the day in the time zone of its result. Without an
+    /// argument with the time zone, it is the time zone of the session when the type of the moment does not name one, and it
+    /// can differ from the time zone bound to the moment, in which `toDate` takes the day.
+    if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(node.result_type.get()))
+        call.time_zone = &date_time->getTimeZone();
+
     return call;
 }
 
