@@ -619,10 +619,7 @@ VectorWithMemoryTracking<ICacheProvider::CacheResolution> DiskCacheProvider::res
         return out;
     }
 
-    /// One transaction over the (object-clamped) ask: existing segments come
-    /// back whole, virgin territory comes back as demand-shaped segments cut by
-    /// the cache's `splitRange` on its own grid - the edge overhang is the
-    /// grid rounding `getOrSet` itself applies.
+    /// One transaction over the (object-clamped) ask: existing segments come back whole, new ones at most one cell each.
     CreateFileSegmentSettings create_settings;
     create_settings.temporary = cache_settings.cache_temporarily;
     auto got_holder = cache->getOrSet(
@@ -633,7 +630,8 @@ VectorWithMemoryTracking<ICacheProvider::CacheResolution> DiskCacheProvider::res
         create_settings,
         /*file_segments_limit=*/0,
         resolved_origin,
-        cache_settings.boundary_alignment);
+        cache_settings.boundary_alignment,
+        /*split_into_cells=*/true);
 
     /// A miss over the segment's WHOLE extent, carrying an OPEN writer on the same single-segment
     /// holder as the prefix hit (a partial segment shares the holder). The writer appends from the

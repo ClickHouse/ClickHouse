@@ -1,0 +1,20 @@
+1. cold
+sum_ok=1
+many=1	no_crossing=1
+1. warm
+sum_ok=1
+many=1	no_crossing=1
+2. large_alignment
+sum_ok=1
+many=1	no_crossing=1	cell_follows_alignment=1
+3. small_alignment
+sum_ok=1
+many=1	no_crossing=1	bounded=1
+4. readers
+sum_ok=1
+many=1	no_crossing=1
+name=cold	from_source=1
+name=warm	from_source=0
+name=large_alignment	from_source=1
+name=small_alignment	from_source=1
+name=readers	from_source=1
