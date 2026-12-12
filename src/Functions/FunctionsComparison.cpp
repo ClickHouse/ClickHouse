@@ -133,6 +133,25 @@ bool isDateLike(const IDataType & type)
     return which.isDateOrDate32() || which.isDateTime();
 }
 
+/// A `Decimal32` or `Decimal64` and a float, which `FunctionComparison` compares by converting both to `Float64`: the
+/// integer of the `Decimal` converted to `Float64` and divided by the multiplier of its scale, which is exact in `Float64`.
+/// The compiled code does the same, and its results are the same. A wider `Decimal` is not compiled: its integer is converted
+/// through `long double`, rounded twice, so its `Float64` may differ from the one of the compiled conversion.
+bool isDecimalAndFloat(const IDataType & left_type, const IDataType & right_type)
+{
+    const auto is_decimal = [](const IDataType & type)
+    {
+        const WhichDataType which(type);
+        return which.isDecimal32() || which.isDecimal64();
+    };
+    const auto is_float = [](const IDataType & type)
+    {
+        const WhichDataType which(type);
+        return which.isFloat32() || which.isFloat64();
+    };
+    return (is_decimal(left_type) && is_float(right_type)) || (is_float(left_type) && is_decimal(right_type));
+}
+
 /// Returns false if the comparison of the types is not compiled: one of them is not a native number,
 /// or they do not have a common native type (it is wider than 64 bits).
 bool findCompiledComparisonType(const IDataType * left_type, const IDataType * right_type, CompiledComparisonType & res)
@@ -166,6 +185,9 @@ bool isCompilableComparison(const DataTypes & arguments, const DataTypePtr & res
     if (!canBeNativeType(*arguments[0]) || !canBeNativeType(*arguments[1]) || !canBeNativeType(*result_type))
         return false;
 
+    if (isDecimalAndFloat(*arguments[0], *arguments[1]))
+        return true;
+
     /// A date is compared with a date of the same type, as the numbers that hold them. One of another type, of a
     /// `DateTime` with a `Date` or of a date with a number, is converted first.
     if (isDateLike(*arguments[0]) || isDateLike(*arguments[1]))
@@ -185,6 +207,14 @@ llvm::Value * compileComparison(
     {
         const bool is_signed = WhichDataType(arguments[0].type).isDate32();
         return b.CreateSelect(compile_operation(b, arguments[0].value, arguments[1].value, is_signed), b.getInt8(1), b.getInt8(0));
+    }
+
+    if (isDecimalAndFloat(*arguments[0].type, *arguments[1].type))
+    {
+        const auto float64 = std::make_shared<DataTypeFloat64>();
+        auto * left_value = nativeCastWithDecimalScale(b, arguments[0], float64);
+        auto * right_value = nativeCastWithDecimalScale(b, arguments[1], float64);
+        return b.CreateSelect(compile_operation(b, left_value, right_value, true), b.getInt8(1), b.getInt8(0));
     }
 
     CompiledComparisonType promoted;
